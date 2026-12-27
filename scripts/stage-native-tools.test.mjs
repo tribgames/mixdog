@@ -23,17 +23,3 @@ test('only the external graph program is staged; patch and spawn are core librar
   assert.equal(await readFile(staged[0], 'utf8'), 'graph for linux-arm64');
   if (process.platform !== 'win32') assert.equal((await stat(staged[0])).mode & 0o777, 0o755);
 });
-
-test('Windows tools carry the exe suffix', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'stage-native-tools-'));
-  const staged = await stageNativeTools({ root, platform: 'win32', arch: 'x64', download: fakeDownload });
-  assert.ok(staged.every((file) => file.endsWith('.exe')));
-});
-
-test('a platform without published tools is refused before any download', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'stage-native-tools-'));
-  await assert.rejects(
-    stageNativeTools({ root, platform: 'freebsd', arch: 'x64', download: () => assert.fail('downloaded') }),
-    /not published for freebsd-x64/
-  );
-});

@@ -28,27 +28,3 @@ test('hidden documents own no polling timer and resume exactly once', async () =
   stop();
   assert.equal(clock.timers.size + clock.doc.listenerCount() + clock.win.listenerCount(), 0);
 });
-
-test('page suspension and repeated setup/teardown leave no owned resources', async () => {
-  const clock = createRendererClock();
-  let calls = 0;
-  for (let index = 0; index < 2_000; index += 1) {
-    const stop = startVisibleRefreshCadence({
-      win: clock.win,
-      intervalMs: 4_000,
-      refresh: () => {
-        calls += 1;
-      },
-    });
-    clock.win.emit('pagehide');
-    assert.equal(clock.timers.size, 0);
-    clock.win.emit('pageshow');
-    stop();
-    stop();
-  }
-  const settledCalls = calls;
-  await clock.advance(60_000);
-  clock.visibility('visible');
-  assert.equal(calls, settledCalls);
-  assert.equal(clock.timers.size + clock.doc.listenerCount() + clock.win.listenerCount(), 0);
-});

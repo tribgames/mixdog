@@ -131,103 +131,6 @@ export function replaceAcrossRuns(xml, tag, find, replacement) {
   return { xml: rebuildTextNodes(xml, tag, nodes), count: occurrences.length };
 }
 
-function paragraphTokens(source, tokenPattern) {
-  return [...source.matchAll(tokenPattern)].map((match) => ({
-    start: match.index,
-    end: match.index + match[0].length,
-    raw: match[0],
-    isBreak: match[2] === undefined,
-    attrs: match[1] || '',
-    text: match[2] === undefined ? '\n' : xmlDecode(match[2]),
-    removed: false,
-  }));
-}
-
-function tokenAt(tokens, offset) {
-  let position = 0;
-  for (let index = 0; index < tokens.length; index += 1) {
-    if (offset < position + tokens[index].text.length) return { index, offset: offset - position };
-    position += tokens[index].text.length;
-  }
-  return { index: tokens.length - 1, offset: tokens.at(-1).text.length };
-}
-
-function replaceTokenMatches(tokens, matches, replacement) {
-  for (const match of [...matches].reverse()) {
-    const first = tokenAt(tokens, match.index);
-    const last = tokenAt(tokens, match.index + match[0].length - 1);
-    for (let index = first.index; index <= last.index; index += 1) {
-      const token = tokens[index];
-      if (token.isBreak) {
-        token.removed = true;
-        continue;
-      }
-      const from = index === first.index ? first.offset : 0;
-      const to = index === last.index ? last.offset + 1 : token.text.length;
-      token.text = `${token.text.slice(0, from)}${index === first.index ? replacement : ''}${token.text.slice(to)}`;
-    }
-    if (tokens[first.index].isBreak) {
-      const host = tokens.slice(first.index).find((token) => !token.isBreak);
-      if (host) host.text = `${replacement}${host.text}`;
-    }
-  }
-}
-
-function renderParagraphTokens(source, tokens, run) {
-  let rebuilt = '';
-  let cursor = 0;
-  for (const token of tokens) {
-    rebuilt += source.slice(cursor, token.start);
-    if (!token.removed) {
-      rebuilt += token.isBreak
-        ? token.raw
-        : `<${run}${spacePreserved(token.attrs, token.text)}>${xmlEncode(token.text)}</${run}>`;
-    }
-    cursor = token.end;
-  }
-  return rebuilt + source.slice(cursor);
-}
-
-// replace_text on a slide, paragraph by paragraph, reading a soft break as the space it stands for. An authored
-// deck pre-wraps Hangul by the eojeol with <a:br/> between runs, and the space at the wrap is gone: "올해 상반기에도"
-// is stored as "올해", a break, "상반기에도", so the phrase the reader sees could never be found. A space in find
-// matches a space or a break; a break inside a match is removed with it, so the new words run as one line. A match
-// never crosses from one paragraph (or shape) into the next.
-export function replaceInParagraphs(
-  xml,
-  find,
-  replacement,
-  { paragraph = 'a:p', run = 'a:t', lineBreak = 'a:br' } = {}
-) {
-  if (!find) throw new Error('replace_text requires non-empty find');
-  const words = String(find).trim().split(/\s+/).filter(Boolean);
-  if (!words.length) throw new Error('replace_text requires non-empty find');
-  const lead = /^\s/.test(find) ? '[ \\n]+' : '',
-    tail = /\s$/.test(find) ? '[ \\n]+' : '';
-  const pattern = new RegExp(`${lead}${words.map(tagPattern).join('[ \\n]+')}${tail}`, 'g');
-  const tokenPattern = new RegExp(
-    `<${tagPattern(run)}(\\s[^>]*)?>([\\s\\S]*?)</${tagPattern(run)}>|<${tagPattern(lineBreak)}\\b(?:[^>]*?/>|[^>]*>[\\s\\S]*?</${tagPattern(lineBreak)}>)`,
-    'g'
-  );
-  let count = 0;
-  const next = String(xml).replace(
-    new RegExp(`<${tagPattern(paragraph)}\\b[^>]*>[\\s\\S]*?</${tagPattern(paragraph)}>`, 'g'),
-    (source) => {
-      const tokens = paragraphTokens(source, tokenPattern);
-      const matches = [
-        ...tokens
-          .map((token) => token.text)
-          .join('')
-          .matchAll(pattern),
-      ];
-      if (!matches.length) return source;
-      count += matches.length;
-      replaceTokenMatches(tokens, matches, replacement);
-      return renderParagraphTokens(source, tokens, run);
-    }
-  );
-  return { xml: next, count };
-}
 export function paragraphTexts(xml, tag) {
   return textNodes(xml, tag)
     .map((node) => node.text)
@@ -260,81 +163,11 @@ export function blockText(xml, tag) {
   return text.replace(/\n+$/, '');
 }
 
-export function topLevelElements(fragment, acceptedTags) {
-  const accepted = new Set(acceptedTags);
-  const elements = [];
-  const stack = [];
-  let tracked = null;
-  const regex = /<([/]?)([A-Za-z_][\w:.-]*)(?:\s[^<>]*?)?([/]?)>/g;
-  for (let match = regex.exec(fragment); match; match = regex.exec(fragment)) {
-    const closing = match[1] === '/';
-    const name = match[2];
-    const selfClosing = match[3] === '/';
-    if (closing) {
-      const opened = stack.pop();
-      if (tracked && stack.length === 0 && opened === tracked.name) {
-        elements.push({
-          name: tracked.name,
-          start: tracked.start,
-          end: regex.lastIndex,
-          xml: fragment.slice(tracked.start, regex.lastIndex),
-        });
-        tracked = null;
-      }
-      continue;
-    }
-    if (stack.length === 0 && accepted.has(name)) {
-      if (selfClosing) {
-        elements.push({ name, start: match.index, end: regex.lastIndex, xml: match[0] });
-      } else {
-        tracked = { name, start: match.index };
-      }
-    }
-    if (!selfClosing) stack.push(name);
-  }
-  return elements;
-}
-
-export function containerInner(xml, tag, from = 0) {
-  const opener = new RegExp(`<${tagPattern(tag)}(?:\\s[^>]*?)?(/?)>`, 'g');
-  opener.lastIndex = from;
-  let open = opener.exec(xml);
-  while (open && open[1] === '/') open = opener.exec(xml);
-  if (!open) return null;
-  const scanner = new RegExp(`<${tagPattern(tag)}(?:\\s[^>]*?)?(/?)>|</${tagPattern(tag)}>`, 'g');
-  scanner.lastIndex = open.index + open[0].length;
-  let depth = 1;
-  for (let match = scanner.exec(xml); match; match = scanner.exec(xml)) {
-    if (match[0].startsWith('</')) {
-      depth -= 1;
-      if (depth > 0) continue;
-      const start = open.index + open[0].length;
-      return { start, end: match.index, inner: xml.slice(start, match.index) };
-    }
-    if (match[1] !== '/') depth += 1;
-  }
-  return null;
-}
-
 export function setXmlAttribute(attributes, name, value) {
   const pattern = new RegExp(`\\b${name}="[^"]*"`, 'i');
   return pattern.test(attributes)
     ? attributes.replace(pattern, () => `${name}="${value}"`)
     : `${attributes} ${name}="${value}"`;
-}
-
-export function elementSpans(fragment, tag) {
-  const spans = [];
-  const regex = new RegExp(`<${tagPattern(tag)}\\b([^>]*?)(\\/>|>[\\s\\S]*?<\\/${tagPattern(tag)}>)`, 'g');
-  for (let match = regex.exec(fragment); match; match = regex.exec(fragment)) {
-    spans.push({
-      start: match.index,
-      end: regex.lastIndex,
-      attrs: match[1],
-      xml: match[0],
-    });
-  }
-  return spans;
 }
 
 export function containerBody(xml, tag) {

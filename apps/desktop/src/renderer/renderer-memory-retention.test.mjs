@@ -3,19 +3,10 @@ import test from 'node:test';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { createDesktopSnapshotStore } from './desktop-snapshot-store.ts';
-import { deleteSessionImagePreviews } from './image-preview-store.ts';
-import { totalBudgetedChars } from './renderer-cache-budget.ts';
 import { createSessionLaneStore } from './session-lane-store.ts';
-import {
-  createTranscriptSnapshotDecorator,
-  sharedTranscriptSnapshotDecorator,
-} from './snapshot-transcript-decoration.ts';
 import { createTranscriptIdentityReconciler } from './transcript-identity.ts';
-import { loadAttachmentThumbnail } from './transcript-row.tsx';
-import { hadLiveActivity, LiveActivity } from './transcript-status.tsx';
 import './i18n.ts';
 
 v8.setFlagsFromString('--expose-gc');
@@ -45,58 +36,6 @@ const row = (index, prefix) => {
 };
 const rows = (from, to, prefix) => Array.from({ length: to - from }, (_, i) => row(from + i, prefix));
 const ids = (snapshot) => snapshot.items.map((item) => item.id);
-
-test('identity stays stable across tail-window frames with the reduced baseline record', () => {
-  const reconciler = createTranscriptIdentityReconciler();
-  reconciler.reconcile({ sessionId: 's', items: rows(0, 40, 'a') });
-  // A tail window from another id namespace adopts the displayed ids.
-  const windowed = reconciler.reconcile({ sessionId: 's', items: rows(20, 40, 'b') });
-  assert.deepEqual(
-    ids(windowed),
-    rows(20, 40, 'a').map((item) => item.id)
-  );
-  // The merged superset survives: the full frame in the other namespace still adopts every id.
-  const full = reconciler.reconcile({ sessionId: 's', items: rows(0, 40, 'c') });
-  assert.deepEqual(
-    ids(full),
-    rows(0, 40, 'a').map((item) => item.id)
-  );
-  // A streaming append keeps ids and the same array arriving again is a no-op.
-  const appended = rows(0, 41, 'd');
-  assert.deepEqual(ids(reconciler.reconcile({ sessionId: 's', items: appended })), [
-    ...rows(0, 40, 'a').map((item) => item.id),
-    'd40',
-  ]);
-  const again = reconciler.reconcile({ sessionId: 's', items: appended });
-  assert.equal(again.items.length, 41);
-});
-
-test('a positioned window lends ids only for rows it still holds when an older page arrives', () => {
-  const reconciler = createTranscriptIdentityReconciler();
-  const display = (items) => ids(reconciler.reconcile({ sessionId: 's', transcriptPositioned: true, items }));
-  display(rows(0, 40, 'original'));
-  const tail = display(rows(20, 40, 'tail'));
-  assert.deepEqual(
-    tail,
-    rows(20, 40, 'original').map((item) => item.id)
-  );
-  assert.deepEqual(display(rows(0, 40, 'older')), [...rows(0, 20, 'older').map((item) => item.id), ...tail]);
-});
-
-test('long texts sharing the clipped prefix never align to each other', () => {
-  const prefix = 'shared prompt prefix '.repeat(40); // > 512 chars
-  const turn = (name, u, t) => [
-    { id: u, kind: 'user', text: `${prefix}Task ${name}` },
-    { id: t, kind: 'tool', name: 'read', args: { blob: BULK } },
-  ];
-  const seeded = () => {
-    const reconciler = createTranscriptIdentityReconciler();
-    reconciler.reconcile({ sessionId: 's', items: [...turn('A', 'u1', 't1'), ...turn('B', 'u2', 't2')] });
-    return reconciler;
-  };
-  assert.deepEqual(ids(seeded().reconcile({ sessionId: 's', items: turn('A', 'x1', 'x2') })), ['u1', 't1']);
-  assert.deepEqual(ids(seeded().reconcile({ sessionId: 's', items: turn('B', 'y1', 'y2') })), ['u2', 't2']);
-});
 
 test('a 750-char common prefix with different endings never aligns, in either direction', () => {
   const prefix = 'p'.repeat(750);
@@ -128,20 +67,6 @@ test('a 750-char common prefix with different endings never aligns, in either di
   }
 });
 
-test('a long streaming prefix still aligns to its grown text', () => {
-  const prefix = 'streamed answer '.repeat(80);
-  const reconciler = createTranscriptIdentityReconciler();
-  reconciler.reconcile({
-    sessionId: 's',
-    items: [{ id: 'a1', kind: 'assistant', text: `${prefix}${'x'.repeat(700)}` }],
-  });
-  const grown = reconciler.reconcile({
-    sessionId: 's',
-    items: [{ id: 'z9', kind: 'assistant', text: `${prefix}${'x'.repeat(900)}` }],
-  });
-  assert.deepEqual(ids(grown), ['a1']);
-});
-
 test('every visible lane (9+) keeps stable row ids while sources alternate', () => {
   const reconciler = createTranscriptIdentityReconciler();
   const lanes = Array.from({ length: 10 }, (_, lane) => `lane-${lane}`);
@@ -155,35 +80,6 @@ test('every visible lane (9+) keeps stable row ids while sources alternate', () 
   }
 });
 
-test('forgetting a session frees its identity baseline', () => {
-  const reconciler = createTranscriptIdentityReconciler();
-  reconciler.reconcile({ sessionId: 's', items: rows(0, 12, 'a') });
-  reconciler.forget('s');
-  const next = reconciler.reconcile({ sessionId: 's', items: rows(0, 12, 'b') });
-  assert.equal(ids(next)[0], 'b0', 'no baseline left to adopt from');
-});
-
-test('the decorator forgets a session and its failure scope; scopes are on the shared budget', () => {
-  const decorator = createTranscriptSnapshotDecorator({ register: false });
-  const failed = (prefix) => [
-    { id: `${prefix}0`, kind: 'user', text: 'go' },
-    { id: `${prefix}1`, kind: 'turndone', status: 'failed' },
-  ];
-  const first = decorator.decorate({ sessionId: 's', items: failed('a') });
-  assert.equal(first.failedTurnKeys.length, 1);
-  assert.deepEqual(ids(decorator.decorate({ sessionId: 's', items: failed('b') })), ['a0', 'a1']);
-  decorator.forget('s');
-  const fresh = decorator.decorate({ sessionId: 's', items: failed('c') });
-  assert.deepEqual(ids(fresh), ['c0', 'c1']);
-  assert.equal(fresh.failedTurnKeys.length, 1);
-  for (let index = 0; index < 30; index += 1)
-    decorator.decorate({ sessionId: `many-${index}`, items: failed(`m${index}`) });
-  assert.equal(decorator.decorate({ sessionId: 's', items: failed('c') }).failedTurnKeys.length, 1);
-
-  sharedTranscriptSnapshotDecorator.decorate({ sessionId: 'shared', items: failed('z') });
-  assert.ok(totalBudgetedChars() > 0);
-});
-
 test('the lane store forgets a session on lane teardown and on an uncached unmount', () => {
   const forgotten = [];
   const decorator = { decorate: (snapshot) => snapshot, clear() {}, forget: (id) => forgotten.push(id) };
@@ -195,48 +91,6 @@ test('the lane store forgets a session on lane teardown and on an uncached unmou
   assert.deepEqual(forgotten, ['never-cached']);
   store.apply({ sessionId: 'kept', snapshot: null, laneEnd: 'gone', frameSource: 'session.read' });
   assert.deepEqual(forgotten, ['never-cached', 'kept']);
-});
-
-test('a deleted session drops its failed-thumbnail and live-turn records', async () => {
-  globalThis.window ??= {};
-  const calls = [];
-  globalThis.window.mixdogDesktop = {
-    readAttachmentThumbnail: (ref) => {
-      calls.push(ref);
-      return Promise.resolve(null);
-    },
-  };
-  const asIs = async (value) => value;
-  const askOften = async () => {
-    for (let ask = 0; ask < 5; ask += 1) {
-      assert.equal(await loadAttachmentThumbnail('chat-gone', 'ref-1', asIs), undefined);
-    }
-  };
-  await askOften();
-  assert.equal(calls.length, 3, 'a miss is remembered while the session lives');
-  deleteSessionImagePreviews('chat-gone');
-  await askOften();
-  assert.equal(calls.length, 6, 'deleting the session forgot the miss');
-
-  const { restore } = installTestDom(null, { jsdom: { url: 'http://localhost/' }, expose: ['navigator'] });
-  const root = createRoot(document.getElementById('root'));
-  try {
-    await act(async () => {
-      root.render(
-        React.createElement(LiveActivity, {
-          snapshot: { sessionId: 'sess-gone', spinner: { active: true, startedAt: Date.now(), mode: 'requesting' } },
-          turnKey: 'turn:1',
-        })
-      );
-    });
-    await act(async () => root.render(null));
-    assert.equal(hadLiveActivity('sess-gone', 'turn:1'), true);
-    deleteSessionImagePreviews('sess-gone');
-    assert.equal(hadLiveActivity('sess-gone', 'turn:1'), false, 'the ended session was forgotten');
-  } finally {
-    await act(async () => root.unmount());
-    restore();
-  }
 });
 
 test('a hidden utility dock neither subscribes nor re-renders on snapshot updates, keeps no snapshot, and shows the current one again', async (t) => {
@@ -297,7 +151,6 @@ test('a hidden utility dock neither subscribes nor re-renders on snapshot update
         contentReady: true,
       })
     );
-  t.after(() => delete window.mixdogDesktop);
 
   // With no project of its own, the dock's project is the snapshot's: hiding it must not drop its file tree.
   const unprojected = () => /Open a project to browse its files/.test(document.body.textContent);

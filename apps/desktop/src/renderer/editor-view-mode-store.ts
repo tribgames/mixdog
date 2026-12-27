@@ -3,7 +3,7 @@ import type { EditorViewMode, editorViewKindForPath } from './editor-delimited';
 
 type MarkdownDefaultView = DesktopEditorSettings['markdownDefaultView'];
 
-export const EDITOR_VIEW_MODE_LIMIT = 200;
+const EDITOR_VIEW_MODE_LIMIT = 200;
 const MODES_KEY = 'mixdog.desktop.editor-view-modes.v1';
 
 const MODE_OF_VIEW: Record<MarkdownDefaultView, EditorViewMode> = {
@@ -34,7 +34,7 @@ function modes(): Map<string, EditorViewMode> {
   return remembered;
 }
 
-export function readRememberedViewMode(path: string): EditorViewMode | null {
+function readRememberedViewMode(path: string): EditorViewMode | null {
   return modes().get(path) ?? null;
 }
 
@@ -50,11 +50,6 @@ export function rememberViewMode(path: string, mode: EditorViewMode): void {
   } catch {
     // The in-memory list still serves this renderer.
   }
-}
-
-/** Forgets the in-memory copy so the next read reloads storage (tests). */
-export function resetViewModeMemory(): void {
-  remembered = null;
 }
 
 /** The mode a file opens in when the user has not chosen one this session. */

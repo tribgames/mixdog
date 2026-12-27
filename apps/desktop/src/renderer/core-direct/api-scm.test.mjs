@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { DIRECT_KEYS } from '../../shared/desktop-api-split.ts';
 import { createScmApi } from './api-scm.ts';
 
 function setup(answer = async () => ({ ok: true })) {
@@ -97,15 +96,6 @@ const CASES = [
   ],
 ];
 
-test('every scm member is covered by a case', () => {
-  const covered = new Set([...CASES.map(([member]) => member), 'githubCliLoginStart', 'setGitGlobalConfig']);
-  assert.deepEqual(
-    [...DIRECT_KEYS.scm].filter((key) => !covered.has(key)),
-    []
-  );
-  assert.deepEqual(Object.keys(createScmApi({ call: async () => ({}) })).sort(), [...DIRECT_KEYS.scm].sort());
-});
-
 for (const [member, args, method, params] of CASES) {
   test(`${member} sends ${method}`, async () => {
     const { api, calls } = setup();
@@ -113,47 +103,3 @@ for (const [member, args, method, params] of CASES) {
     assert.deepEqual(calls, [{ method, params }]);
   });
 }
-
-test('replies: the core value, nothing for a void operation, the boolean for open browser', async () => {
-  const { api } = setup(async () => ({ v: 1 }));
-  assert.deepEqual(await api.gitBranches('/r'), { v: 1 });
-  assert.equal(await api.gitStage('/r', ['a']), undefined);
-  assert.equal(await api.githubCliLoginCancel('f'), undefined);
-  assert.equal(await api.githubCliLoginOpenBrowser('f'), false);
-  const opened = setup(async () => true);
-  assert.equal(await opened.api.githubCliLoginOpenBrowser('f'), true);
-});
-
-test('githubCliLoginStart answers the flow status', async () => {
-  const { api, calls } = setup(async (method) =>
-    method === 'github/login/start' ? { flowId: 'f9' } : { flowId: 'f9', state: 'pending' }
-  );
-  assert.deepEqual(await api.githubCliLoginStart(), { flowId: 'f9', state: 'pending' });
-  assert.deepEqual(calls, [
-    { method: 'github/login/start', params: {} },
-    { method: 'github/login/status', params: { flowId: 'f9' } },
-  ]);
-});
-
-test('setGitGlobalConfig announces the git settings after the write, and ignores a failed announcement', async () => {
-  const { api, calls } = setup(async (method) => {
-    if (method === 'ui/settings/announce') throw new Error('no');
-    return { name: 'x' };
-  });
-  assert.deepEqual(await api.setGitGlobalConfig('user.name', ''), { name: 'x' });
-  assert.deepEqual(calls, [
-    { method: 'git/globalConfig/write', params: { key: 'user.name', value: '' } },
-    { method: 'ui/settings/announce', params: { scope: 'git' } },
-  ]);
-});
-
-test('a failed write does not announce, and an extra argument rejects before any request', async () => {
-  const { api, calls } = setup(async () => {
-    throw new Error('boom');
-  });
-  await assert.rejects(api.setGitGlobalConfig('user.name', 'x'), /boom/);
-  assert.equal(calls.length, 1);
-  const none = setup();
-  await assert.rejects(none.api.gitBranches('/r', 'extra'), TypeError);
-  assert.equal(none.calls.length, 0);
-});

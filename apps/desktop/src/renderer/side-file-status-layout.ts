@@ -1,11 +1,11 @@
 /** Width ladder of the side file's footer. Narrowing hides the language
  *  first, then the cursor. Problems counts always stay. */
-export const SIDE_STATUS_PADDING = 12;
+const SIDE_STATUS_PADDING = 12;
 /** The footer shows no path, so it reserves no width for one. */
-export const SIDE_STATUS_PATH_MIN_WIDTH = 0;
-export const SIDE_STATUS_PROBLEMS_WIDTH = 68;
-export const SIDE_STATUS_CURSOR_WIDTH = 52;
-export const SIDE_STATUS_LANGUAGE_WIDTH = 88;
+const SIDE_STATUS_PATH_MIN_WIDTH = 0;
+const SIDE_STATUS_PROBLEMS_WIDTH = 68;
+const SIDE_STATUS_CURSOR_WIDTH = 52;
+const SIDE_STATUS_LANGUAGE_WIDTH = 88;
 
 export function sideStatusLayout(width: number): { cursor: boolean; language: boolean } {
   // Unmeasured row: show everything.

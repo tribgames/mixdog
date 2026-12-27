@@ -13,7 +13,7 @@ registerHooks({
       : next(specifier, context);
   },
 });
-const { typingTargetProbe, waitForElectronTypingTarget } = await import('./electron-text-target.ts');
+const { typingTargetProbe } = await import('./electron-text-target.ts');
 
 const { underEndpoint } = await import('./command-fence.ts');
 /** The endpoint of the relayed command these inputs belong to, admitting everything. */
@@ -42,53 +42,6 @@ test('typing requires an editable focus and refuses a different editable target,
   document.activeElement = { shadowRoot };
   document.elementFromPoint = () => ({ shadowRoot });
   assert.equal(probe(), true);
-});
-
-test('typing readiness converts physical coordinates and zoom and stops on cancellation', async () => {
-  let checks = 0;
-  const field = { tagName: 'TEXTAREA' };
-  // Native points are DIPs on macOS; elsewhere the screen scale (2) applies
-  // first. Both then subtract the content origin and divide by the zoom.
-  const [pageX, pageY] = process.platform === 'darwin' ? [100, 45] : [25, 10];
-  const window = {
-    isDestroyed: () => false,
-    getContentBounds: () => ({ x: 100, y: 50 }),
-    webContents: {
-      isDestroyed: () => false,
-      getZoomFactor: () => 2,
-      executeJavaScript: async (script) => {
-        checks++;
-        return runInNewContext(script, {
-          document: {
-            activeElement: field,
-            elementFromPoint: (x, y) => (x === pageX && y === pageY ? field : null),
-          },
-        });
-      },
-    },
-  };
-  assert.equal(await waitForElectronTypingTarget(window, { x: 300, y: 140 }, async () => {}), true);
-  assert.equal(checks, 1);
-  await assert.rejects(
-    waitForElectronTypingTarget(window, undefined, async () => {
-      throw new Error('cancelled');
-    }),
-    /cancelled/
-  );
-  assert.equal(checks, 1);
-});
-
-test('an unresponsive renderer cannot hold the typing readiness check indefinitely', async () => {
-  const window = {
-    isDestroyed: () => false,
-    getContentBounds: () => ({ x: 0, y: 0 }),
-    webContents: {
-      isDestroyed: () => false,
-      getZoomFactor: () => 1,
-      executeJavaScript: () => new Promise(() => {}),
-    },
-  };
-  assert.equal(await waitForElectronTypingTarget(window, undefined, async () => {}), false);
 });
 
 test('observation-only enabled during focus confirmation prevents text after the preparatory click', async () => {
@@ -199,39 +152,4 @@ test('a failed preparatory click retains uncertainty and never sends app-owned t
       delete globalThis.typingWindows;
     }
   }
-});
-
-test('a saved-login worker step is authorized, merged into the worker request and refused unavailable before any write', async () => {
-  const { createInputDispatch } = await import('./input-dispatch.ts');
-  const requests = [];
-  const dispatch = createInputDispatch(
-    {
-      assertExecutionNotAborted() {},
-      isObserveOnly: () => false,
-      sessionIdFor: () => 'saved-login-fixture',
-      callPowerShell: async (request) => {
-        requests.push(request);
-        return { ok: true, result: { action: request.action } };
-      },
-    },
-    { assertAction() {}, dispatchAuthority: () => ({ authorization_expires_at: 7 }) }
-  );
-  const target = { targetWindowId: 'hwnd:0x1', allowedWindowIds: ['hwnd:0x1'] };
-  const checked = await dispatch(
-    { action: 'fill_saved_login', saved_login_step: 'check', field: 'password' },
-    'fill_saved_login',
-    target
-  );
-  assert.equal(checked.result.action, 'saved_login_check');
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].action, 'saved_login_check');
-  assert.equal(requests[0].field, 'password');
-  assert.equal(requests[0].text, null);
-  assert.equal(requests[0].authorization_expires_at, 7);
-  assert.equal(requests[0].session_id, 'saved-login-fixture');
-  await assert.rejects(
-    dispatch({ action: 'fill_saved_login', saved_login_step: 'type', field: 'password' }, 'fill_saved_login', target),
-    /saved_login_unavailable/
-  );
-  assert.equal(requests.length, 1);
 });

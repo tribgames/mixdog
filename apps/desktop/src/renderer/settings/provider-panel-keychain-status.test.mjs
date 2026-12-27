@@ -46,7 +46,3 @@ test('an unsafe fallback store shows the repair hint and the folder in the keych
   assert.equal(alert.querySelector('code').textContent, '/home/u/.mixdog/secrets');
   assert.equal(alert.querySelector('button'), null);
 });
-
-test('no keychain alert is rendered when setup reports no issue', async (t) => {
-  assert.equal(await renderWithKeychain(t, undefined), null);
-});

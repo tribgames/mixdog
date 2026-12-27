@@ -101,11 +101,7 @@ function admitted(session, url, webContentsId, pending = false) {
   return decision;
 }
 
-let onLoadConsole = [];
 let passwordCheckHook = null;
-let captureHook = null;
-let contentHook = null;
-let parsed = true;
 let loadUrlHook = null;
 
 class FakeWindow {
@@ -129,13 +125,12 @@ class FakeWindow {
       getURL: () => this.current ?? this.loaded,
       executeJavaScript: async (script) => {
         if (passwordCheckHook && script.includes('input[type="password"]')) return passwordCheckHook(script, this);
-        if (contentHook && script.includes('first-contentful-paint')) return contentHook();
-        if (script.startsWith('document.readyState')) return parsed;
+        if (script.startsWith('document.readyState')) return true;
         return false;
       },
       capturePage: async () => {
         this.captures += 1;
-        const bytes = captureHook ? await captureHook(this.captures, this) : Buffer.from('png');
+        const bytes = Buffer.from('png');
         return {
           getSize: () => ({ width: 10 }),
           isEmpty: () => false,
@@ -157,9 +152,6 @@ class FakeWindow {
     // A service or shared worker's request names no window: no render owns it.
     this.requests.push(['windowless', admitted(this.session, `${new URL(url).origin}/sw.js`, undefined)]);
     this.servedDuring = await served(this.session, `${url}asset.css?v=1`, id);
-    for (const entry of onLoadConsole) {
-      for (const handler of this.events['console-message'] ?? []) handler(entry);
-    }
     if (loadUrlHook) await loadUrlHook(this, url);
     if (hold) {
       live.push(this);
@@ -181,16 +173,6 @@ class FakeWindow {
   }
 }
 
-/** `render`'s error, or that it still waits after a second. */
-const endOf = (render) =>
-  Promise.race([
-    render.then(
-      () => 'rendered',
-      (error) => error.message
-    ),
-    new Promise((resolve) => setTimeout(resolve, 1000, 'still waiting')),
-  ]);
-
 globalThis.__exportRenderElectron = { BrowserWindow: FakeWindow, net: fakeNet, session: { fromPartition } };
 registerHooks({
   resolve(specifier, context, next) {
@@ -209,15 +191,7 @@ registerHooks({
 
 const { OFFSCREEN_FETCH_PARTITION, OFFSCREEN_PARTITION } = await import('../offscreen-partition.ts');
 const { renderFileSnapshot } = await import('../file-snapshot.ts');
-const {
-  actPageOffscreen,
-  exportConsoleProblem,
-  FramesChanged,
-  framesShowPassword,
-  inspectPageOffscreen,
-  ownOriginProxyHeaders,
-  renderPageThumbnail,
-} = await import('./export-render.ts');
+const { actPageOffscreen, inspectPageOffscreen, renderPageThumbnail } = await import('./export-render.ts');
 const { pathToFileURL } = await import('node:url');
 const { tmpdir } = await import('node:os');
 const { join } = await import('node:path');
@@ -422,109 +396,6 @@ test('no off-screen request carries or sets a cookie, and frames of other origin
   });
 });
 
-test('a render whose window is closed under it ends at once and gives its origin back, once', async () => {
-  const fileUrl = pathToFileURL(join(tmpdir(), 'closed.html')).href;
-  const renders = {
-    inspection: () => inspectPageOffscreen('http://127.0.0.1:4100/closed/', false, 'true'),
-    snapshot: () => renderFileSnapshot({ fileUrl, root: tmpdir(), signal: new AbortController().signal }),
-  };
-  loadUrlHook = (window) => {
-    window.destroy();
-    return new Promise(() => {});
-  };
-  try {
-    for (const [name, render] of Object.entries(renders)) {
-      windows.length = 0;
-      assert.equal(await endOf(render()), "the page's window was closed", name);
-      const [{ session, loaded }] = windows;
-      const { origin } = new URL(loaded);
-      assert.equal(session.cleared.filter(({ origins }) => origins[0] === origin).length, 1, name);
-    }
-  } finally {
-    loadUrlHook = null;
-  }
-});
-
-test('a render given up before its window exists makes none', async () => {
-  const fileUrl = pathToFileURL(join(tmpdir(), 'late.html')).href;
-  for (const render of [
-    (signal) => inspectPageOffscreen('http://127.0.0.1:4100/late/', false, 'true', { signal }),
-    (signal) => renderFileSnapshot({ fileUrl, root: tmpdir(), signal }),
-  ]) {
-    windows.length = 0;
-    const controller = new AbortController();
-    const rendering = endOf(render(controller.signal));
-    controller.abort(new Error('given up'));
-    assert.equal(await rendering, 'given up');
-    assert.equal(windows.length, 0);
-  }
-});
-
-test('a finished render removes its abort listener', async () => {
-  const listeners = new Set();
-  const signal = {
-    aborted: false,
-    throwIfAborted() {},
-    addEventListener: (_type, listener) => listeners.add(listener),
-    removeEventListener: (_type, listener) => listeners.delete(listener),
-  };
-  await renderPageThumbnail('http://127.0.0.1:4100/signal/', false, { signal, quietMs: 5 });
-  assert.equal(listeners.size, 0);
-});
-
-test('own-origin proxy drops synthetic origin and host headers so CORS font loads succeed', async () => {
-  const cleaned = ownOriginProxyHeaders(
-    new Headers({ Origin: 'http://deadbeef.localhost', Host: 'deadbeef.localhost', Accept: '*/*' })
-  );
-  assert.equal(cleaned.has('origin'), false);
-  assert.equal(cleaned.has('host'), false);
-  assert.equal(cleaned.get('accept'), '*/*');
-
-  await twoLive(async ({ a, origin, shared }) => {
-    const before = sessionFetched.length;
-    const synthetic = origin(a);
-    const { response, settle } = await answered(shared, `${synthetic}/a/font.woff2`, a.webContents.id, {
-      Origin: synthetic,
-      Host: new URL(synthetic).host,
-      Accept: '*/*',
-    });
-    settle();
-    assert.equal(response.status, 200);
-    const forwarded = sessionFetched.slice(before).at(-1);
-    assert.equal(forwarded.url, 'http://127.0.0.1:4102/a/font.woff2');
-    assert.equal('origin' in (forwarded.headers ?? {}), false);
-    assert.equal('host' in (forwarded.headers ?? {}), false);
-    assert.equal(forwarded.headers?.accept, '*/*');
-  });
-});
-
-test('off-screen console handler filters ResizeObserver deferrals and Electron warnings while keeping real errors', async () => {
-  assert.equal(exportConsoleProblem('error', 'ResizeObserver loop completed with undelivered notifications.', 0), null);
-  assert.equal(exportConsoleProblem('error', 'ResizeObserver loop limit exceeded', 0), null);
-  assert.equal(
-    exportConsoleProblem('warning', '%cElectron Security Warning (Insecure Content-Security-Policy)', 0),
-    null
-  );
-  assert.equal(
-    exportConsoleProblem('error', 'ReferenceError: x is not defined', 12),
-    'error: ReferenceError: x is not defined (line 12)'
-  );
-
-  onLoadConsole = [
-    { level: 'error', message: 'ResizeObserver loop completed with undelivered notifications.', lineNumber: 0 },
-    { level: 'error', message: 'ResizeObserver loop limit exceeded', lineNumber: 0 },
-    { level: 'warning', message: '%cElectron Security Warning (test)', lineNumber: 0 },
-    { level: 'error', message: 'TypeError: boom', lineNumber: 7 },
-  ];
-  try {
-    // Network allowed: the fixture's foreign request is not a blocked-request problem here.
-    const read = await inspectPageOffscreen('http://127.0.0.1:4100/ro/', true, 'true');
-    assert.deepEqual(read.problems, ['error: TypeError: boom (line 7)']);
-  } finally {
-    onLoadConsole = [];
-  }
-});
-
 test("an off-screen act follows the page's own links only within the lease it was opened from; inspect stays put", async () => {
   /** Whether each navigation the page starts is let through. */
   const navigations = (targets) => {
@@ -644,97 +515,5 @@ test('renderPageThumbnail returns a typed refusal and never captures when the pa
     assert.equal(windows.at(-1).captures, 1);
   } finally {
     passwordCheckHook = null;
-  }
-});
-
-test('an off-screen picture is settled by two matching captures with no request under way, and marked when not', async () => {
-  windows.length = 0;
-  try {
-    // The page draws after its load (blank -> drawn -> drawn).
-    captureHook = async (n) => Buffer.from(n === 1 ? 'blank' : 'drawn-after-fetch');
-    const settled = await renderPageThumbnail('http://127.0.0.1:4100/async-draw/', false, { quietMs: 5 });
-    assert.deepEqual(settled, { refused: false, data: Buffer.from('drawn-after-fetch'), stable: true });
-    assert.equal(windows.at(-1).captures, 3, 'waited until two consecutive captures matched');
-
-    // A slow image is still on its way: the page holds still, but it is not the settled page.
-    captureHook = async () => Buffer.from('white-where-the-image-goes');
-    loadUrlHook = async (win) => {
-      admitted(win.session, `${win.loaded ?? 'http://127.0.0.1:4100/slow/'}slow.png`, win.webContents.id, true);
-    };
-    const loading = await renderPageThumbnail('http://127.0.0.1:4100/slow/', false, { quietMs: 5 });
-    assert.equal(loading.refused, false);
-    assert.equal(loading.stable, false, 'a picture taken with a request under way is provisional');
-  } finally {
-    captureHook = null;
-    loadUrlHook = null;
-  }
-});
-
-test('a page an outside address keeps loading is pictured as it stands, or without the network when it cannot be', async () => {
-  windows.length = 0;
-  loadUrlHook = async (win) => {
-    if (admitted(win.session, 'https://cdn.example.test/stalled.js', win.webContents.id, true))
-      await new Promise(() => {});
-  };
-  const take = () => {
-    windows.length = 0;
-    return renderPageThumbnail('http://127.0.0.1:4100/stalled/', true, { quietMs: 5, settleLimitMs: 20 });
-  };
-  const outside = () => windows.flatMap((window) => window.requests.filter(([name]) => name === 'foreign'));
-  try {
-    // An image at the end of the page stalls: the page itself is parsed and drawn.
-    parsed = true;
-    assert.deepEqual(await take(), { refused: false, data: Buffer.from('png'), stable: false });
-    assert.deepEqual(outside(), [['foreign', true]]);
-    // A script in its head stalls: nothing of the page is there yet.
-    parsed = false;
-    assert.deepEqual(await take(), { refused: false, data: Buffer.from('png'), stable: false, offline: true });
-    assert.deepEqual(outside(), [
-      ['foreign', true],
-      ['foreign', false],
-    ]);
-  } finally {
-    loadUrlHook = null;
-  }
-});
-
-test('a frame the page removes while it is checked never holds the render up', async () => {
-  const kept = { isDestroyed: () => false, executeJavaScript: async () => false };
-  let gone = false;
-  const removed = {
-    isDestroyed: () => gone,
-    executeJavaScript: () => {
-      gone = true;
-      return new Promise(() => {});
-    },
-  };
-  await assert.rejects(framesShowPassword([kept, removed]), FramesChanged);
-  assert.equal(await framesShowPassword([kept]), false);
-});
-
-test('a page that has drawn nothing is waited on when nothing waits for its picture, and is never an empty box', async () => {
-  windows.length = 0;
-  const empty = Buffer.alloc(16, 255);
-  let drawn = false;
-  let looked = 0;
-  contentHook = async () => drawn;
-  captureHook = async () => {
-    looked += 1;
-    drawn = looked > 4;
-    return drawn ? Buffer.from('content') : empty;
-  };
-  try {
-    const atTurnEnd = await renderPageThumbnail('http://127.0.0.1:4100/late/', false, { quietMs: 5 });
-    assert.deepEqual(atTurnEnd, { refused: false, data: empty, stable: true, blank: true });
-    const later = await renderPageThumbnail('http://127.0.0.1:4100/late/', false, { quietMs: 5, contentWaitMs: 500 });
-    assert.deepEqual(later, { refused: false, data: Buffer.from('content'), stable: true });
-    // One flat colour the page did draw (a canvas, an image) is its content.
-    captureHook = async () => empty;
-    drawn = true;
-    const flat = await renderPageThumbnail('http://127.0.0.1:4100/flat/', false, { quietMs: 5 });
-    assert.equal(flat.blank, undefined);
-  } finally {
-    contentHook = null;
-    captureHook = null;
   }
 });

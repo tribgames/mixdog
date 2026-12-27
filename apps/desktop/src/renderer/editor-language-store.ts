@@ -154,7 +154,7 @@ export function normalizeProjectPath(projectPath: string): string {
   return projectPath.replace(/\/+$/, '');
 }
 
-export function lspMarkerOwner(projectPath: string): string {
+function lspMarkerOwner(projectPath: string): string {
   return `mixdog-lsp:${normalizeProjectPath(projectPath)}`;
 }
 
@@ -435,7 +435,7 @@ function isDocumentOwnedOrActive(projectPath: string, relPath: string): boolean 
 }
 
 /** Register one owner (pane/editor) of a document. Pair with releaseEditorDocument. */
-export function acquireEditorDocument(projectPath: string, relPath: string, uri: string): void {
+function acquireEditorDocument(projectPath: string, relPath: string, uri: string): void {
   const projectKey = normalizeProjectPath(projectPath);
   let byProject = documentOwners.get(uri);
   if (!byProject) {
@@ -451,7 +451,7 @@ export function acquireEditorDocument(projectPath: string, relPath: string, uri:
  *  document statuses and diagnostics, clears remaining project-level statuses once
  *  the project has no remaining open documents, clears shared native problems/outline
  *  once no project still holds the URI, and returns true. */
-export function releaseEditorDocument(uri: string, projectPath?: string): boolean {
+function releaseEditorDocument(uri: string, projectPath?: string): boolean {
   const byProject = documentOwners.get(uri);
   if (!byProject) return false;
   const projectKey =

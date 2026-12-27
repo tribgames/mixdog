@@ -6,19 +6,6 @@ export const MAX_VIEW_BASELINE_BYTES = 8 * 1024 * 1024;
 const VIEW_BASELINE_TTL_MS = 5 * 60_000;
 const BASELINE_KEY_PATTERN = /^[a-f0-9]{64}$/;
 
-export function readViewBaselineOffer(value: unknown): Set<string> | null {
-  if (!value || typeof value !== 'object') return null;
-  const offer = value as { version?: unknown; keys?: unknown };
-  if (
-    offer.version !== 1 ||
-    !Array.isArray(offer.keys) ||
-    offer.keys.length > MAX_VIEW_BASELINES ||
-    offer.keys.some((key) => typeof key !== 'string' || !BASELINE_KEY_PATTERN.test(key))
-  )
-    return null;
-  return new Set(offer.keys as string[]);
-}
-
 export function createRemoteViewBaselineCache(maxBytes = MAX_VIEW_BASELINE_BYTES, now: () => number = Date.now) {
   const entries = new Map<string, { text: string; expires: number }>();
   let bytes = 0;

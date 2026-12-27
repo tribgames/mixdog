@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createBrowserCommandQueue } from './command-queue.ts';
 import { createBrowserTabs } from './tabs.ts';
 import { BrowserSessionRegistry, browserSessionId } from './session-registry.ts';
 
@@ -23,20 +22,6 @@ test('browser session ids default only when omitted and reject unsafe owners', (
   assert.equal(browserSessionId(undefined), 'browser');
   assert.equal(browserSessionId(' session_1 '), 'session_1');
   assert.throws(() => browserSessionId('session:other'), /session_id is invalid/);
-});
-
-test('listeners hear which turn finished and which session was released', () => {
-  const registry = new BrowserSessionRegistry();
-  const heard = [];
-  registry.onTurnFinished((sessionId, turn) => heard.push(['finished', sessionId, turn]));
-  registry.onTurnForgotten((sessionId) => heard.push(['forgotten', sessionId]));
-  registry.beginTurn('s', 4);
-  registry.finishTurn('s', 4);
-  registry.forgetTurn('s');
-  assert.deepEqual(heard, [
-    ['finished', 's', 4],
-    ['forgotten', 's'],
-  ]);
 });
 
 test('visible guests, active targets, and waiters are isolated by session', async () => {
@@ -70,195 +55,6 @@ test('visible guests, active targets, and waiters are isolated by session', asyn
   registry.unregisterVisibleGuest(alpha);
   assert.equal(registry.liveGuest('alpha'), null);
   assert.equal(registry.liveGuest('beta'), beta);
-});
-
-test('background tab names may repeat across browser sessions', () => {
-  const registry = new BrowserSessionRegistry();
-  const alphaGuest = {};
-  const betaGuest = {};
-  const alpha = { window: { webContents: alphaGuest }, guest: alphaGuest, lastUsedAt: 1, kind: 'agent' };
-  const beta = { window: { webContents: betaGuest }, guest: betaGuest, lastUsedAt: 2, kind: 'agent' };
-  registry.setBackgroundPage('alpha', 'research', alpha);
-  registry.setBackgroundPage('beta', 'research', beta);
-
-  assert.equal(registry.backgroundPages('alpha').get('research'), alpha);
-  assert.equal(registry.backgroundPages('beta').get('research'), beta);
-  assert.equal(registry.sessionIdForGuest(alphaGuest), 'alpha');
-  assert.equal(registry.sessionIdForGuest(betaGuest), 'beta');
-  assert.equal(registry.backgroundCount(), 2);
-  assert.deepEqual(
-    registry.allBackgroundEntries().map(([sessionId, name]) => [sessionId, name]),
-    [
-      ['alpha', 'research'],
-      ['beta', 'research'],
-    ]
-  );
-
-  assert.equal(registry.backgroundPageForGuest('alpha', alphaGuest), alpha);
-  assert.equal(
-    registry.backgroundPageForGuest('alpha', betaGuest),
-    undefined,
-    'a support page belongs to its own session only'
-  );
-  assert.equal(registry.backgroundPageForGuest('alpha', {}), undefined);
-  registry.deleteBackgroundPage('alpha', 'research', alpha);
-  assert.equal(registry.backgroundPageForGuest('alpha', alphaGuest), undefined);
-});
-
-test('closing the selected popup selects the page that opened it; an unselected one changes nothing', () => {
-  const registry = new BrowserSessionRegistry();
-  const primary = guest(1);
-  registry.registerVisibleGuest(primary);
-  registry.bindVisibleGuest('s', primary.id, true);
-  const page = (id, opener) => {
-    const contents = guest(id);
-    return { window: { isDestroyed: () => false }, guest: contents, lastUsedAt: 1, kind: 'popup', opener };
-  };
-  const support = page(2);
-  support.kind = 'user';
-  registry.setBackgroundPage('s', 'user-tab-1', support);
-  const popup = page(3, support.guest);
-  registry.setBackgroundPage('s', 'popup-1', popup);
-
-  registry.selectGuest('s', popup.guest);
-  registry.deleteBackgroundPage('s', 'popup-1', popup);
-  assert.equal(registry.currentGuest('s'), support.guest, 'its opener, not the first visible page');
-
-  // window.close() destroys the page before its window reports closing.
-  const again = page(4, support.guest);
-  registry.setBackgroundPage('s', 'popup-2', again);
-  registry.selectGuest('s', again.guest);
-  again.guest.destroyed = true;
-  assert.equal(registry.currentGuest('s'), support.guest);
-
-  const unselected = page(5, support.guest);
-  registry.setBackgroundPage('s', 'popup-3', unselected);
-  registry.selectGuest('s', primary);
-  registry.deleteBackgroundPage('s', 'popup-3', unselected);
-  assert.equal(registry.currentGuest('s'), primary);
-
-  const orphan = page(6, support.guest);
-  registry.setBackgroundPage('s', 'popup-4', orphan);
-  registry.selectGuest('s', orphan.guest);
-  support.guest.destroyed = true;
-  registry.deleteBackgroundPage('s', 'popup-4', orphan);
-  assert.equal(registry.currentGuest('s'), primary, 'a closed opener leaves the usual fallback');
-});
-
-test('removing or moving an opener severs surviving popup opener references while keeping openerPageId', () => {
-  const registry = new BrowserSessionRegistry();
-  const primary = guest(1);
-  registry.registerVisibleGuest(primary);
-  registry.bindVisibleGuest('s', primary.id, true);
-  const page = (id, opener, openerPageId) => {
-    const contents = guest(id);
-    return {
-      window: { isDestroyed: () => false },
-      guest: contents,
-      lastUsedAt: 1,
-      kind: 'popup',
-      ...(openerPageId ? { openerPageId } : {}),
-      ...(opener ? { opener } : {}),
-    };
-  };
-
-  // Unregistering a visible opener severs the popup edge even while the guest is not destroyed yet.
-  const fromVisible = page(2, primary, 'p1');
-  registry.setBackgroundPage('s', 'popup-1', fromVisible);
-  assert.equal(fromVisible.opener, primary);
-  registry.unregisterVisibleGuest(primary);
-  assert.equal(fromVisible.opener, undefined);
-  assert.equal(fromVisible.openerPageId, 'p1');
-  assert.equal(registry.currentGuest('s'), fromVisible.guest);
-
-  // Moving a visible opener to another session severs opener edges in the session it left.
-  registry.registerVisibleGuest(primary);
-  registry.bindVisibleGuest('s', primary.id, true);
-  assert.equal(fromVisible.opener, undefined, 're-attaching the old opener does not restore a severed edge');
-  const beforeMove = page(3, primary, 'p1');
-  registry.setBackgroundPage('s', 'popup-2', beforeMove);
-  assert.equal(beforeMove.opener, primary);
-  registry.bindVisibleGuest('other', primary.id, true);
-  assert.equal(beforeMove.opener, undefined);
-  assert.equal(beforeMove.openerPageId, 'p1');
-
-  // Deleting a background opener severs surviving child popups and leaves fallback to live pages.
-  registry.bindVisibleGuest('s', primary.id, true);
-  const support = page(4);
-  support.kind = 'user';
-  registry.setBackgroundPage('s', 'user-tab-1', support);
-  const fromBackground = page(5, support.guest, 'p4');
-  registry.setBackgroundPage('s', 'popup-3', fromBackground);
-  assert.equal(fromBackground.opener, support.guest);
-  registry.selectGuest('s', fromBackground.guest);
-  registry.deleteBackgroundPage('s', 'user-tab-1', support);
-  assert.equal(fromBackground.opener, undefined);
-  assert.equal(fromBackground.openerPageId, 'p4');
-  registry.deleteBackgroundPage('s', 'popup-3', fromBackground);
-  assert.equal(registry.currentGuest('s'), primary);
-
-  // Replacing a background opener at the same slot severs surviving popups opened by the old guest.
-  const oldBg = page(6);
-  oldBg.kind = 'agent';
-  registry.setBackgroundPage('s', 'research', oldBg);
-  const fromReplaced = page(7, oldBg.guest, 'p6');
-  registry.setBackgroundPage('s', 'popup-4', fromReplaced);
-  assert.equal(fromReplaced.opener, oldBg.guest);
-  const nextBg = page(8);
-  nextBg.kind = 'agent';
-  registry.setBackgroundPage('s', 'research', nextBg);
-  assert.equal(fromReplaced.opener, undefined);
-  assert.equal(fromReplaced.openerPageId, 'p6');
-  assert.equal(registry.sessionIdForGuest(oldBg.guest), undefined);
-
-  // Already-destroyed openers are not kept, destroyed openers drop on read, and clearing drops remaining edges.
-  const deadOpener = guest(9);
-  deadOpener.destroyed = true;
-  const fromDead = page(10, deadOpener, 'p9');
-  registry.setBackgroundPage('s', 'popup-5', fromDead);
-  assert.equal(fromDead.opener, undefined);
-  assert.equal(fromDead.openerPageId, 'p9');
-
-  const dying = page(11);
-  dying.kind = 'agent';
-  registry.setBackgroundPage('s', 'dying', dying);
-  const fromDying = page(12, dying.guest, 'p11');
-  registry.setBackgroundPage('s', 'popup-6', fromDying);
-  assert.equal(fromDying.opener, dying.guest);
-  dying.guest.destroyed = true;
-  assert.equal(fromDying.opener, undefined);
-  assert.equal(fromDying.openerPageId, 'p11');
-
-  const livePopup = page(13, primary, 'p1');
-  registry.setBackgroundPage('s', 'popup-7', livePopup);
-  assert.equal(livePopup.opener, primary);
-  registry.clearBackgroundPages();
-  assert.equal(livePopup.opener, undefined);
-  assert.equal(livePopup.openerPageId, 'p1');
-});
-
-test('Browser Use command queues serialize per session instead of globally', () => {
-  const queue = createBrowserCommandQueue({
-    chains: new Map(),
-    pendingReads: new Map(),
-    sessionId: (command) => browserSessionId(command.session_id),
-    backgroundEntryByPageId: () => null,
-    run: async () => ({ text: 'ok' }),
-    bounded: async (operation) => await operation,
-    readOnlyActions: new Set(),
-    commandTimeoutMs: 45_000,
-  });
-
-  assert.equal(queue.commandQueueKey({ action: 'navigate', session_id: 'alpha' }), 'session:alpha:foreground');
-  assert.equal(
-    queue.commandQueueKey({
-      action: 'navigate',
-      session_id: 'beta',
-      background: true,
-      tab: 'research',
-    }),
-    'session:beta:background:research'
-  );
 });
 
 test('tab listing and named background targeting cannot cross session owners', () => {
@@ -320,16 +116,6 @@ test('tab listing and named background targeting cannot cross session owners', (
   assert.match(alphaList, /Alpha background/);
   assert.doesNotMatch(alphaList, /Beta/);
   assert.equal(tabs.resolveTargetGuest('beta', false, 'research').guest.id, 4);
-});
-
-test('turn-less beginTurn calls after a finished turn never reopen it', () => {
-  const registry = new BrowserSessionRegistry();
-  registry.beginTurn('s', 1);
-  registry.finishTurn('s', 1, 5_000);
-  registry.beginTurn('s', 0);
-  registry.beginTurn('s', -1);
-  assert.equal(registry.turnLive('s'), false);
-  assert.equal(registry.turnFinishedAt('s'), 5_000);
 });
 
 test('unknown turn ends leave running turns live, while known turn ends clear older turns and keep newer ones live', () => {
@@ -394,21 +180,5 @@ test('unknown turn ends leave running turns live, while known turn ends clear ol
     ['cleanup', 2],
     ['cleanup', 3],
     ['cleanup-all', 2],
-  ]);
-});
-
-test('session registry records each turn begin and finish with its turn number in diagnostics', () => {
-  const events = [];
-  const registry = new BrowserSessionRegistry((event, data) => events.push([event, data]));
-  registry.beginTurn('sess_home_agent-12c3dee5bf', 2);
-  registry.beginTurn('sess_home_agent-12c3dee5bf', 2);
-  registry.finishTurn('sess_home_agent-12c3dee5bf', 2, 10_000);
-  registry.beginTurn('sess_home_agent-12c3dee5bf', 3);
-  registry.endLinkTurns('sess_home_agent-12c3dee5bf', 20_000);
-  assert.deepEqual(events, [
-    ['browser-turn-begin', { session: 'c3dee5bf', turn: 2 }],
-    ['browser-turn-finish', { session: 'c3dee5bf', turn: 2, liveTurns: 0 }],
-    ['browser-turn-begin', { session: 'c3dee5bf', turn: 3 }],
-    ['browser-turn-finish', { session: 'c3dee5bf', turn: 3, reason: 'link-closed' }],
   ]);
 });

@@ -13,7 +13,7 @@ import { liftNativeDrag } from './drag-lift';
 const DRAG_EDGE_SCROLL_ZONE = 48;
 const DRAG_EDGE_SCROLL_MAX_STEP = 18;
 
-export function dragEdgeScrollDelta(clientY: number, top: number, bottom: number): number {
+function dragEdgeScrollDelta(clientY: number, top: number, bottom: number): number {
   if (bottom <= top) return 0;
   if (clientY < top + DRAG_EDGE_SCROLL_ZONE) {
     const pressure = Math.min(1, Math.max(0, (top + DRAG_EDGE_SCROLL_ZONE - clientY) / DRAG_EDGE_SCROLL_ZONE));

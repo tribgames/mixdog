@@ -125,12 +125,3 @@ export function useBrowserSiteFavicon(url: string | undefined): string | undefin
   const origin = url ? originOf(url) : null;
   return useBrowserPageIdentity(origin ? `${origin}/` : undefined)?.favicon;
 }
-
-/** Test seam: forget every cached answer and the change subscription. */
-export function resetBrowserPageIdentityCache(): void {
-  unsubscribeChanges?.();
-  unsubscribeChanges = null;
-  stopWatchingReturn();
-  watched.clear();
-  entries.clear();
-}

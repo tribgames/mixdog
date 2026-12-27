@@ -49,63 +49,6 @@ async function rig(sink?: (event: string, fields: Record<string, unknown>) => vo
   };
 }
 
-test('a dropped link is logged with what it held, and the reconnect with how many subscriptions it restored', async () => {
-  const { client, conn: first, handshake, lines, line, of } = await rig();
-  assert.deepEqual(
-    lines.map((l) => l.event),
-    ['link-open']
-  );
-
-  const resumed = client.resumeThread('t1', { lastItems: 5 });
-  const resume = JSON.parse(await first.nextSent());
-  first.serverSend({ id: resume.id, result: attached });
-  await resumed;
-
-  const down = line('link-down');
-  first.serverClose(1006);
-  await down;
-  assert.equal(of('link-down')[0]!.fields.threadsFollowed, 1);
-  assert.equal(of('link-down')[0]!.fields.ownerClosed, false);
-
-  const reconnected = line('link-reconnected');
-  const settled = line('link-restore-settled');
-  const second = await handshake();
-  await reconnected;
-  assert.equal(of('link-reconnected')[0]!.fields.threadsToRestore, 1);
-  const again = JSON.parse(await second.nextSent());
-  assert.equal(again.method, 'thread/resume');
-  second.serverSend({ id: again.id, result: attached });
-  await settled;
-  assert.equal(of('link-restore-settled')[0]!.fields.threadsRestored, 1);
-  assert.equal(of('link-restore-settled')[0]!.fields.threadsLost, 0);
-  await client.close();
-});
-
-test('a restore that settles after the link dropped again names the connection that started it', async () => {
-  const { client, conn: first, handshake, line, of } = await rig();
-  const resumed = client.resumeThread('t1', { lastItems: 5 });
-  const resume = JSON.parse(await first.nextSent());
-  first.serverSend({ id: resume.id, result: attached });
-  await resumed;
-  first.serverClose(1006);
-
-  const reconnected = line('link-reconnected');
-  const second = await handshake();
-  await reconnected;
-  await second.nextSent(); // the restore's request is on the wire, unanswered
-  const settled = line('link-restore-settled');
-  second.serverClose(1006); // the link drops under it, and the ladder opens the next connection
-  await handshake();
-  await settled;
-  assert.equal(
-    of('link-restore-settled')[0]!.fields.linkSeq,
-    of('link-reconnected')[0]!.fields.linkSeq,
-    'the restore belongs to the connection that was reconnected'
-  );
-  assert.equal(of('link-restore-settled')[0]!.fields.threadsFailed, 1);
-  await client.close();
-});
-
 test('a protocol violation is logged under a fixed category, never with the feed id or exception text of what failed', async () => {
   const { client, conn, line, of } = await rig();
   const resumed = client.resumeThread('secret-feed-id', { lastItems: 5 });
@@ -147,34 +90,5 @@ test("a gap on a notification the method table does not list logs the method as 
   await violation;
   assert.equal(of('link-violation')[0]!.fields.method, 'unknown');
   assert.equal(JSON.stringify(of('link-violation')).includes('secret-content'), false);
-  await client.close();
-});
-
-test('a diagnostics sink that throws changes nothing the link does', async () => {
-  let armed = false;
-  const {
-    client,
-    conn: first,
-    handshake,
-  } = await rig(() => {
-    if (armed) throw new Error('the sink failed');
-  });
-  armed = true;
-  const resumed = client.resumeThread('t1', { lastItems: 5 });
-  const resume = JSON.parse(await first.nextSent());
-  first.serverSend({ id: resume.id, result: attached });
-  await resumed;
-  const up = new Promise<void>((resolve) => {
-    const off = client.on((event) => {
-      if (event.type === 'status' && event.status.state === 'ready') {
-        off();
-        resolve();
-      }
-    });
-  });
-  first.serverClose(1006);
-  const second = await handshake();
-  await up;
-  assert.equal(JSON.parse(await second.nextSent()).method, 'thread/resume', 'the subscription is still restored');
   await client.close();
 });

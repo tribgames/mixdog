@@ -77,15 +77,6 @@ const SELECTORS: Record<Owner | 'base', string> = {
   skin: `${BASE}:not([data-mixdog-skin])`,
 };
 
-/** Every role's tokens as the theme would paint them (supplied or not): what the reading surfaces are composed from. */
-export function roleTokenValues(colors: Record<ThemeRole, string>): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [role, rules] of Object.entries(ROLE_TOKENS) as Array<[ThemeRole, TokenRule[]]>) {
-    for (const rule of rules) out[rule.token] = rule.value ? rule.value(colors) : colors[role];
-  }
-  return out;
-}
-
 type Painted = Array<{ token: string; value: string; owner: Owner | 'base' }>;
 
 /** The token declarations a theme paints: its decided roles' tokens, and the inks no role names that the guard

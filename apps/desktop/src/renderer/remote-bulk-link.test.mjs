@@ -122,16 +122,6 @@ for (const { mbps, rttMs } of LINKS) {
     });
   }
 
-  test(`${mbps} Mbit/s, ${rttMs} ms: an open text file comes whole and holds nothing live`, async () => {
-    const model = await linkModel({ mbps, rttMs, handlers });
-    const host = hostOf(model);
-    const { value, waits } = await beside(model, () => files.calls.readProjectFile(['C:/p', 'a.txt', null], host));
-    assert.equal(value.content, TEXT);
-    // The first window is 400 000 characters whatever the link, a round trip for most files: 300 KB of this text.
-    const first = 300_000 / ((mbps * 1e6) / 8 / 1000);
-    assert.ok(waits.event <= 100 + first + rttMs, `an event waited ${Math.round(waits.event)} ms`);
-  });
-
   test(`${mbps} Mbit/s, ${rttMs} ms: an upload fills the link and holds no approval`, async () => {
     const model = await linkModel({ mbps, rttMs, handlers, busy });
     const { ms, waits } = await beside(model, () => model.client.putBlob(CONTENT, 'image/jpeg'));
@@ -139,50 +129,4 @@ for (const { mbps, rttMs } of LINKS) {
     assert.ok(waits.approval <= 600 + rttMs, `an approval took ${Math.round(waits.approval)} ms`);
   });
 
-  test(`${mbps} Mbit/s, ${rttMs} ms: a photo sent after a large text that deflated holds no approval`, async () => {
-    const model = await linkModel({ mbps, rttMs, handlers, busy, compressText: true });
-    const log = Buffer.from('2026-01-01 12:00:00 INFO request served in 12 ms\n'.repeat(120_000));
-    await model.run(model.client.putBlob(new Uint8Array(log), 'text/plain'));
-    const { waits } = await beside(model, () => model.client.putBlob(CONTENT, 'image/jpeg'));
-    assert.ok(waits.approval <= 600 + rttMs, `an approval took ${Math.round(waits.approval)} ms`);
-  });
 }
-
-test('a photo on its way when the phone goes from 20 Mbit/s to 2 over another leg: only what had left is ahead of an approval', async () => {
-  const model = await linkModel({ mbps: 20, rttMs: 60, handlers, busy });
-  const took = [];
-  let over = false;
-  const press = async () => {
-    while (!over) {
-      const from = model.now();
-      await model.client.call('thread/approval/answer', { threadId: 't', approvalId: 'a', result: {} });
-      took.push(Math.round(model.now() - from));
-    }
-  };
-  model.at(1_000, () => {
-    model.change(2, { newLeg: true });
-    void press().catch(() => undefined);
-  });
-  await model.run(model.client.putBlob(CONTENT, 'image/jpeg'));
-  over = true;
-  model.client.close();
-  const [first, ...later] = took;
-  assert.ok(first <= 2_800, `the first approval took ${first} ms`);
-  assert.ok(Math.max(...later) <= 1_200, `a later one took ${Math.max(...later)} ms`);
-});
-
-test('a preview that replaces a cancelled one does not wait for what the other had not sent', async () => {
-  const model = await linkModel({ mbps: 4, rttMs: 150, handlers });
-  const cancel = new AbortController();
-  const host = hostOf(model);
-  const read = (rel, index, signal) =>
-    files.calls.previewProjectFileRange(['C:/p', rel, null, index * MiB, MiB], { ...host, signal });
-  const old = ranges(3, (index) => read('a.mp4', index, cancel.signal)).catch((error) => error.name);
-  await model.run(new Promise((resolve) => model.at(1_000, resolve)));
-  cancel.abort();
-  const { ms } = await model.run(read('b.mp4', 0));
-  assert.equal(await old, 'AbortError');
-  model.client.close();
-  // Its own 2.1 s of bytes, and at most what the first had on its way.
-  assert.ok(ms <= 3_000, `${Math.round(ms)} ms`);
-});

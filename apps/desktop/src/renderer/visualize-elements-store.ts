@@ -7,7 +7,7 @@ export interface VisualizeElementPinRequest {
 }
 
 /** A request nobody took (Comment mode never came on) is dropped after this. */
-export const VISUALIZE_ELEMENT_PIN_TTL_MS = 5_000;
+const VISUALIZE_ELEMENT_PIN_TTL_MS = 5_000;
 
 let pending: (VisualizeElementPinRequest & { at: number }) | null = null;
 const listeners = new Set<() => void>();

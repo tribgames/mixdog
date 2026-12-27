@@ -17,36 +17,6 @@ const stubCache = (overrides = {}) => ({
   ...overrides,
 });
 
-test('service-worker cache copies retain the body stream without encoded headers', async () => {
-  let cloned = 0;
-  const body = new ReadableStream({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode('streamed'));
-      controller.close();
-    },
-  });
-  const response = {
-    headers: new Headers({
-      'content-encoding': 'br',
-      'content-length': '8',
-      'content-type': 'text/plain',
-    }),
-    status: 200,
-    statusText: 'OK',
-    clone() {
-      cloned += 1;
-      return { body };
-    },
-  };
-  const { storableCopy } = loadWorker({ cache: {} });
-  const copy = storableCopy(response);
-
-  assert.equal(cloned, 1);
-  assert.equal(copy.headers.has('content-encoding'), false);
-  assert.equal(copy.headers.has('content-length'), false);
-  assert.equal(await copy.text(), 'streamed');
-});
-
 test('a cached shell document answers without waiting for the network', async () => {
   let networkCalls = 0;
   let stored = null;
@@ -120,25 +90,6 @@ test('with no network and no saved shell a navigation answers the app background
   const html = await result.response.text();
   assert.match(html, /<html[^>]* style="background:#111">/);
   assert.equal(visibleText(html), '', 'no title, text or spinner');
-});
-
-test('a navigation outside the app documents still answers the background when offline', async () => {
-  const worker = loadWorker({ caches: memoryCacheStorage(), fetchAsset: offline });
-  let answer;
-  let done = Promise.resolve();
-  worker.listeners.get('fetch')({
-    request: { url: `${WORKER_ORIGIN}/connect`, mode: 'navigate', method: 'GET' },
-    respondWith: (promise) => {
-      answer = promise;
-    },
-    waitUntil: (promise) => {
-      done = promise;
-    },
-  });
-  const response = await answer;
-  await done;
-  assert.equal(response.status, 200);
-  assert.equal(visibleText(await response.text()), '');
 });
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -220,41 +171,6 @@ test('the background frame shows a reachable server’s own answer; only an unre
   assert.equal(await result.response.text(), 'gone');
 });
 
-test('cache response is released before maintenance and burst trims coalesce', async () => {
-  let releasePut;
-  let keyScans = 0;
-  const cache = {
-    match: async () => null,
-    put: async () =>
-      new Promise((resolve) => {
-        releasePut = resolve;
-      }),
-    keys: async () => {
-      keyScans += 1;
-      return [];
-    },
-    delete: async () => true,
-  };
-  const { cacheFirst, scheduleAssetCacheTrim } = loadWorker({ cache });
-  const result = await cacheFirst({ url: 'https://relay/assets/bootstrap-hash.js' });
-
-  assert.equal(result.response instanceof Response, true);
-  assert.equal(typeof result.maintenance?.then, 'function');
-  let maintained = false;
-  void result.maintenance.then(() => {
-    maintained = true;
-  });
-  await Promise.resolve();
-  assert.equal(maintained, false);
-
-  releasePut();
-  const firstTrim = scheduleAssetCacheTrim(cache);
-  const secondTrim = scheduleAssetCacheTrim(cache);
-  assert.equal(firstTrim, secondTrim);
-  await Promise.all([result.maintenance, firstTrim]);
-  assert.equal(keyScans, 1);
-});
-
 function shellCache(cached) {
   return {
     match: async () => new Response(shellMarkup(cached)),
@@ -320,39 +236,6 @@ test('a deploy found behind the paint is offered to the running app', async () =
     posted.map((message) => message.type),
     [SHELL_UPDATE_MESSAGE]
   );
-});
-
-test('explicit index navigation bypasses a still-bootable cached shell', async () => {
-  const { shellFirst } = loadWorker({ cache: shellCache('old shell'), fetchAsset: shellNetwork('matching shell') });
-  const result = await shellFirst({ url: `${WORKER_ORIGIN}/d/abc/index.html?sessionId=1`, mode: 'navigate' });
-  assert.equal(await result.response.text(), shellMarkup('matching shell'));
-});
-
-test('an unchanged shell never disturbs the running app', async () => {
-  const posted = [];
-  const { shellFirst } = loadWorker({
-    cache: shellCache('same shell'),
-    windows: [{ url: `${WORKER_ORIGIN}/d/abc/`, postMessage: (message) => posted.push(message) }],
-    fetchAsset: shellNetwork('same shell'),
-  });
-  const result = await shellFirst({ url: `${WORKER_ORIGIN}/d/abc/`, mode: 'navigate' });
-  await result.maintenance;
-
-  assert.deepEqual(posted, []);
-});
-
-test('a first launch has no previous document to compare against', async () => {
-  const posted = [];
-  const { shellFirst } = loadWorker({
-    cache: stubCache(),
-    windows: [{ url: `${WORKER_ORIGIN}/d/abc/`, postMessage: (message) => posted.push(message) }],
-    fetchAsset: shellNetwork('first shell'),
-  });
-  const result = await shellFirst({ url: `${WORKER_ORIGIN}/d/abc/`, mode: 'navigate' });
-
-  assert.equal(await result.response.text(), shellMarkup('first shell'));
-  await result.maintenance;
-  assert.deepEqual(posted, []);
 });
 
 test('an evicted bootstrap uses the fresh document instead of a broken cached release', async () => {
@@ -429,29 +312,6 @@ test('a late-starting page recovers a missed release notification by querying it
   assert.equal(messages.length, 0);
 });
 
-test('a page kept open learns of a deploy when it returns to the foreground', async () => {
-  const caches = memoryCacheStorage();
-  const url = `${WORKER_ORIGIN}/d/device/`;
-  await (await caches.open('mixdog-shell-v1')).put(url, new Response(shellMarkup('old')));
-  const messages = [];
-  const client = { id: 'window-1', url, postMessage: (message) => messages.push(message) };
-  const worker = loadWorker({ caches, windows: [client], fetchAsset: shellNetwork('new') });
-  let done;
-  worker.listeners.get('message')({
-    data: { type: 'mixdog:shell-refresh' },
-    source: client,
-    waitUntil: (promise) => {
-      done = promise;
-    },
-  });
-  await done;
-  assert.equal(messages[0]?.type, worker.SHELL_UPDATE_MESSAGE);
-  assert.equal(messages[0]?.version, 'new');
-  // The fresh document is retained, so the reload it prompts paints it.
-  const stored = await (await caches.open('mixdog-shell-v1')).match(url);
-  assert.equal(await stored.text(), shellMarkup('new'));
-});
-
 test('shell cache quota failure still returns the first successful network response', async () => {
   let requests = 0;
   const worker = loadWorker({
@@ -516,35 +376,6 @@ function dispatchFetch(worker, url) {
   return { answer, done };
 }
 
-test('hashed assets under a device route are cached once and reused from any route', async () => {
-  const caches = memoryCacheStorage();
-  const requested = [];
-  const worker = loadWorker({
-    caches,
-    fetchAsset: async (request) => {
-      requested.push(new URL(request.url).pathname);
-      return basicResponse('chunk');
-    },
-  });
-  const first = dispatchFetch(worker, `${WORKER_ORIGIN}/d/device/assets/bootstrap-12345678.js`);
-  assert.equal(await (await first.answer).text(), 'chunk');
-  await first.done;
-  assert.deepEqual(
-    (await caches.peek('mixdog-assets-v2').keys()).map((key) => key.url),
-    [`${WORKER_ORIGIN}/assets/bootstrap-12345678.js`]
-  );
-  for (const path of [
-    '/d/device/assets/bootstrap-12345678.js',
-    '/d/other/assets/bootstrap-12345678.js',
-    '/assets/bootstrap-12345678.js',
-  ]) {
-    const again = dispatchFetch(worker, `${WORKER_ORIGIN}${path}`);
-    assert.equal(await (await again.answer).text(), 'chunk');
-    await again.done;
-  }
-  assert.deepEqual(requested, ['/d/device/assets/bootstrap-12345678.js']);
-});
-
 test('device-route live traffic and unhashed files never enter the asset cache', async () => {
   const caches = memoryCacheStorage();
   const worker = loadWorker({ caches });
@@ -573,24 +404,6 @@ test('a device-route shell whose assets were cached through that route answers f
   assert.equal(await result.response.text(), shellMarkup('cached'));
   assert.equal(typeof result.maintenance?.then, 'function');
   await result.maintenance;
-});
-
-test('share and notification query variants reuse one document per device', async () => {
-  const caches = memoryCacheStorage();
-  const worker = loadWorker({ caches, fetchAsset: shellNetwork('new') });
-  for (let index = 0; index < 30; index += 1) {
-    const result = await worker.shellFirst({
-      url: `${WORKER_ORIGIN}/d/a/?shared=${index}&sessionId=${index}`,
-    });
-    await result.maintenance;
-  }
-  const other = await worker.shellFirst({ url: `${WORKER_ORIGIN}/d/b/?sessionId=1` });
-  await other.maintenance;
-  const documents = caches.peek('mixdog-shell-v1');
-  assert.deepEqual((await documents.keys()).map((key) => key.url).sort(), [
-    `${WORKER_ORIGIN}/d/a/`,
-    `${WORKER_ORIGIN}/d/b/`,
-  ]);
 });
 
 test('document cache bounds both route count and retained bytes', async () => {

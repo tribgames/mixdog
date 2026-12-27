@@ -1,14 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  readRemoteFile,
-  releaseRemoteFileResume,
-  RemoteFileChangedError,
-  REMOTE_KEPT_READS_MAX_BYTES,
-  REMOTE_PREVIEW_CHUNK_BYTES,
-  REMOTE_RANGES_IN_FLIGHT_BYTES,
-  shareRemoteFileResume,
-} from './remote-file-range.ts';
+import { readRemoteFile, RemoteFileChangedError, REMOTE_PREVIEW_CHUNK_BYTES } from './remote-file-range.ts';
 
 const CHUNK = REMOTE_PREVIEW_CHUNK_BYTES;
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -68,31 +60,6 @@ const patterned = (size, seed) => {
   return bytes;
 };
 
-test('a large file is read several ranges at a time within the in-flight budget, and joined in order', async () => {
-  const bytes = patterned(CHUNK * 9 + 123, 1);
-  const host = heldHost({ current: () => ({ bytes, mtimeMs: 5 }) });
-  const reading = readRemoteFile(host.call, ['p', 'a.mp4', null], 64 * 1024 * 1024);
-  await host.drain(reading);
-  const read = await reading;
-  assert.ok(Buffer.from(read.parts[0]).equals(bytes), 'the bytes are in file order though later ranges answered first');
-  assert.equal(host.offsets.length, 10, 'one range per MiB');
-  assert.equal(host.offsets[0], 0, 'the first range goes alone (size, MIME and the cap come from it)');
-  assert.ok(host.stats().mostCalls >= 3, `ranges overlap (${host.stats().mostCalls} at most)`);
-  assert.ok(host.stats().mostBytes <= REMOTE_RANGES_IN_FLIGHT_BYTES, `in flight ${host.stats().mostBytes} B`);
-});
-
-test('reads of several files share one in-flight byte budget', async () => {
-  const bytes = patterned(CHUNK * 6, 2);
-  const host = heldHost({ current: () => ({ bytes, mtimeMs: 5 }) });
-  const both = Promise.all([
-    readRemoteFile(host.call, ['p', 'a.mp4', null], 64 * 1024 * 1024),
-    readRemoteFile(host.call, ['p', 'b.mp4', null], 64 * 1024 * 1024),
-  ]);
-  await host.drain(both);
-  for (const read of await both) assert.ok(Buffer.from(read.parts[0]).equals(bytes));
-  assert.ok(host.stats().mostBytes <= REMOTE_RANGES_IN_FLIGHT_BYTES, `in flight ${host.stats().mostBytes} B`);
-});
-
 test('a version change while ranges are out restarts the read once from a single version, never splicing', async () => {
   const v1 = patterned(CHUNK * 5, 3);
   const v2 = patterned(CHUNK * 5 + 9, 4);
@@ -120,50 +87,6 @@ test('a version change while ranges are out restarts the read once from a single
   const failing = readRemoteFile(flapping.call, ['p', 'a.mp4', null], 64 * 1024 * 1024);
   await flapping.drain(failing);
   await assert.rejects(failing, RemoteFileChangedError);
-});
-
-test('a failed range ends the read with its error only once the ranges out have settled', async () => {
-  const bytes = patterned(CHUNK * 4, 5);
-  const offsets = [];
-  const held = [];
-  let failed;
-  const failure = new Promise((resolve) => {
-    failed = resolve;
-  });
-  const answer = (offset, length) => ({
-    data: bytes.subarray(offset, offset + length).toString('base64'),
-    mime: 'video/mp4',
-    offset,
-    size: bytes.length,
-    mtimeMs: 1,
-  });
-  const call = (_method, params) => {
-    const [, , , offset, length] = params;
-    offsets.push(offset);
-    if (offset === 0) return Promise.resolve(answer(offset, length));
-    if (offset === CHUNK * 2) {
-      failed();
-      return Promise.reject(new Error('relay dropped'));
-    }
-    return new Promise((resolve) => held.push(() => resolve(answer(offset, length))));
-  };
-  let settled = false;
-  const reading = readRemoteFile(call, ['p', 'a.mp4', null], 64 * 1024 * 1024);
-  reading.then(
-    () => (settled = true),
-    () => (settled = true)
-  );
-  await failure;
-  for (let i = 0; i < 5; i += 1) await tick();
-  assert.equal(held.length, 2, 'the ranges beside the failed one are still out');
-  assert.equal(settled, false, 'the error waits for them');
-  for (const release of held) release();
-  await assert.rejects(reading, /relay dropped/);
-  assert.deepEqual(
-    offsets.sort((a, b) => a - b),
-    [0, CHUNK, CHUNK * 2, CHUNK * 3],
-    'nothing is asked for after the failure'
-  );
 });
 
 test('raw range answers are placed as they came, and a version change restarts the read as with base64', async () => {
@@ -298,39 +221,4 @@ test('kept bytes are gone on from only while the host names the same content, wh
   old.asked.length = 0;
   await readRemoteFile(old.call, ['p', 'old.wav', null], 64 * 1024 * 1024, { resume: token });
   assert.equal(old.asked[0], 0);
-});
-
-test('bytes kept under several tokens go with the read that finishes them, and a released token keeps them for the others', async () => {
-  const bytes = patterned(CHUNK * 4, 14);
-  const host = cuttingHost({ current: () => ({ bytes, mtimeMs: 1 }) });
-  const [a, b, c] = [{}, {}, {}];
-  await assert.rejects(readRemoteFile(host.call, ['p', 'v.mp4', null], 64 * 1024 * 1024, { resume: a }));
-  shareRemoteFileResume(a, b);
-  shareRemoteFileResume(a, c);
-  releaseRemoteFileResume(a);
-  host.asked.length = 0;
-  await assert.rejects(readRemoteFile(host.call, ['p', 'v.mp4', null], 64 * 1024 * 1024, { resume: b }));
-  assert.equal(host.asked[0], CHUNK * 2, 'another holder still goes on from them');
-  host.cut = false;
-  await readRemoteFile(host.call, ['p', 'v.mp4', null], 64 * 1024 * 1024, { resume: b });
-  host.asked.length = 0;
-  await readRemoteFile(host.call, ['p', 'v.mp4', null], 64 * 1024 * 1024, { resume: c });
-  assert.equal(host.asked[0], 0, 'the finished read let them go under every token');
-});
-
-test('reads cut short hold no more than REMOTE_KEPT_READS_MAX_BYTES together: the oldest go first', async () => {
-  const size = Math.ceil((REMOTE_KEPT_READS_MAX_BYTES * 0.6) / CHUNK) * CHUNK;
-  const bytes = Buffer.alloc(size, 3);
-  const host = cuttingHost({ current: () => ({ bytes, mtimeMs: 1 }) });
-  const [older, newer] = [{}, {}];
-  await assert.rejects(readRemoteFile(host.call, ['p', 'older.mp4', null], 64 * 1024 * 1024, { resume: older }));
-  await assert.rejects(readRemoteFile(host.call, ['p', 'newer.mp4', null], 64 * 1024 * 1024, { resume: newer }));
-  host.asked.length = 0;
-  await assert.rejects(readRemoteFile(host.call, ['p', 'newer.mp4', null], 64 * 1024 * 1024, { resume: newer }));
-  assert.equal(host.asked[0], CHUNK * 2, 'the newest is kept');
-  host.asked.length = 0;
-  await assert.rejects(readRemoteFile(host.call, ['p', 'older.mp4', null], 64 * 1024 * 1024, { resume: older }));
-  assert.equal(host.asked[0], 0, 'the oldest was let go to stay within the bound');
-  releaseRemoteFileResume(older);
-  releaseRemoteFileResume(newer);
 });

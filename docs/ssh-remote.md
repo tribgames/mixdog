@@ -319,5 +319,3 @@ rm -rf ~/.mixdog-remote
 **Troubleshooting.** See the table in [문제 해결](#문제-해결); each row names the error code (for example `unsupported-platform`, `install-locked`, `daemon-busy-other-version`, `daemon-not-proxy`, `host-key-changed`, `auth`).
 
 **Removing Mixdog.** Use _Clean up Mixdog on the server…_ (stops the daemon Mixdog started, removes `~/.mixdog-remote`, optionally keeps or deletes `user-data` and the list entry), or by hand: `kill <pid from ~/.mixdog-remote/runtime/daemon.json>; rm -rf ~/.mixdog-remote`.
-
-**Automated test.** `npm run test:ssh:e2e --prefix apps/desktop` builds a throwaway Docker server and exercises pinning, install, attach, terminal, tunnel reconnect, daemon reuse and cleanup; it skips when Docker is unavailable.

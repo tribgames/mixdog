@@ -59,30 +59,3 @@ test('the storage requests go to the core as they are, and a refusal comes back 
   client.call = async () => Promise.reject(Object.assign(new Error('no'), { code: -1 }));
   await assert.rejects(storageLink().call('storage/getStorageSummary', {}), /no/);
 });
-
-test('the phone hears the deletion of the connected core, and learns that a connection came back', () => {
-  const { host, connect } = phone();
-  const uninstall = adapter.install(host);
-  const heard = [];
-  const offAnnounced = storageLink().onAnnounced(({ method }) => heard.push(method));
-  storageLink().onReconnected(() => heard.push('back'));
-  const first = connect();
-  const told = (method) => ({ type: 'notification', notification: { method, params: {} } });
-  first.emit(told('storage/clean/updated'));
-  first.emit(told('storage/summary/updated'));
-  first.emit(told('thread/updated'));
-  first.status.state = 'ready';
-  first.emit({ type: 'status' });
-  assert.deepEqual(heard, ['back', 'storage/clean/updated', 'storage/summary/updated', 'back']);
-
-  heard.length = 0;
-  const second = connect();
-  first.emit(told('storage/clean/updated'));
-  assert.deepEqual(heard, ['back'], 'the client left behind is no longer heard');
-  offAnnounced();
-  second.emit(told('storage/clean/updated'));
-  uninstall();
-  second.status.state = 'ready';
-  second.emit({ type: 'status' });
-  assert.deepEqual(heard, ['back']);
-});

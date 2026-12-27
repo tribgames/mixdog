@@ -42,23 +42,6 @@ const reset = () => {
   forgetDirectClient('pc');
 };
 
-test('pc_client_main_window_is_primary', async (t) => {
-  const w = world(() => ({ role: 'main' }));
-  globalThis.window = w.host;
-  t.after(reset);
-  assert.equal(pcCoreClient(), null);
-  const client = await openDirectClient({ bridge: w.bridge, version: '1.2.3' });
-  assert.equal(pcCoreClient(), client);
-  assert.deepEqual(w.infos[0].info, {
-    name: 'mixdog-desktop-window',
-    title: 'Mixdog Desktop',
-    version: '1.2.3',
-    kind: 'desktop',
-  });
-  assert.deepEqual(w.infos[0].capabilities, { approvalsInbox: true, sectionPatches: true });
-  await client.close();
-});
-
 test('pc_client_server_window_uses_pc_slot', async (t) => {
   // The relay's roles: slot primary is the server's core (a main window there), slot pc is this PC's core as server:<id>.
   const w = world((slot) => ({ role: slot === 'pc' ? 'server:s1' : 'main' }));

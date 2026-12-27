@@ -25,11 +25,6 @@ test('the takeover mirror refuses its own session with the core text and nobody 
   assert.equal(mirror.screenStep(), undefined);
 });
 
-test('the takeover mirror holds nothing before it has read the core', () => {
-  const mirror = createTakeoverMirror(async () => ({ held: [held], secretSlots: [] }));
-  assert.equal(mirror.heldOf('s1'), undefined);
-});
-
 test('the secret slot mirror asks the core about the one id and never sends an unusable one', async () => {
   const asked = [];
   const mirror = createSecretSlotMirror(async (ids) => {

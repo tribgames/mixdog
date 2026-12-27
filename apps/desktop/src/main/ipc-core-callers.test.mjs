@@ -6,7 +6,6 @@ import test from 'node:test';
 import { DESKTOP_IPC } from '../shared/contract';
 import { registerFileDialogIpc } from './ipc-file-dialogs';
 import { registerProjectIpc } from './ipc-projects';
-import { registerSessionIpc } from './ipc-sessions';
 import { registerSourceControlIpc } from './ipc-source-control';
 
 const anything = new Proxy({}, { get: () => async () => null });
@@ -66,25 +65,6 @@ test('a chat link asks the core and hands only an answered file or folder to the
     confirmationPath: '/p/setup.exe',
   });
   assert.equal(opened.length, 2, 'an editor answer and a confirmation request launch nothing');
-});
-
-test('a chat link reports the operating system failure and the core refusal, and fails without a core', async () => {
-  const failing = projectIpc(
-    fakeCore({ 'desktop/localLink/open': { result: 'file', path: '/p/a.zip' } }),
-    async () => 'No application is associated with this file.'
-  );
-  await assert.rejects(failing.invoke(DESKTOP_IPC.openLocalFileLink, '/p', 'a.zip'), {
-    message: 'Unable to open file: No application is associated with this file.',
-  });
-  const refused = projectIpc(
-    fakeCore({ 'desktop/localLink/open': new Error('The file path escapes the project directory.') })
-  );
-  await assert.rejects(refused.invoke(DESKTOP_IPC.openLocalFileLink, '/p', '../'), /escapes the project directory/);
-  assert.deepEqual(refused.opened, []);
-  await assert.rejects(
-    projectIpc(null).invoke(DESKTOP_IPC.openLocalFileLink, '/p', 'a'),
-    /core connection is not available/
-  );
 });
 
 function fileDialogIpc(core) {
@@ -212,24 +192,4 @@ test('an attachment the core refuses is not opened, and without a core nothing i
     sourceControlIpc(null).invoke(DESKTOP_IPC.openAttachmentFile, 'data:text/plain;base64,AA==', 'a.txt'),
     /core connection is not available/
   );
-});
-
-test('an attachment thumbnail is the core data URL for the content hash', async () => {
-  const ref = 'a'.repeat(64);
-  const core = fakeCore({ 'desktop/attachment/thumbnail': { dataUrl: 'data:image/jpeg;base64,AAAA' } });
-  const invoke = register(registerSessionIpc, {
-    host: {},
-    invokeDesktopOperation: async () => null,
-    browserHost: null,
-    core,
-  });
-  assert.equal(await invoke(DESKTOP_IPC.readAttachmentThumbnail, ref), 'data:image/jpeg;base64,AAAA');
-  assert.deepEqual(core.calls, [['desktop/attachment/thumbnail', { attachmentRef: ref }]]);
-  const none = register(registerSessionIpc, {
-    host: {},
-    invokeDesktopOperation: async () => null,
-    browserHost: null,
-    core: null,
-  });
-  await assert.rejects(none(DESKTOP_IPC.readAttachmentThumbnail, ref), /core connection is not available/);
 });

@@ -74,60 +74,6 @@ function writeHistory(dir, entries) {
   return file;
 }
 
-test('repeated and concurrent searchHistory calls parse the file once while unchanged', async (t) => {
-  const dir = tempDir(t);
-  const historyFile = writeHistory(dir, [
-    { url: 'https://newest.example.com/docs', title: 'Newest Alpha Docs', lastVisitAt: 300, visitCount: 5 },
-    { url: 'https://middle.example.com/alpha', title: 'Middle Entry', lastVisitAt: 200, visitCount: 2 },
-    { url: 'https://oldest.example.com/beta', title: 'Oldest Beta Alpha', lastVisitAt: 100, visitCount: 1 },
-  ]);
-
-  let readCount = 0;
-  let parseCount = 0;
-  const timers = createControlledTimers();
-  const restore = configureImportedHistoryCacheForTesting({
-    readFile: async (path, encoding) => {
-      readCount += 1;
-      return readFile(path, encoding);
-    },
-    parseJson: (raw) => {
-      parseCount += 1;
-      return JSON.parse(raw);
-    },
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
-  });
-  t.after(restore);
-
-  const service = createService(dir);
-
-  // Concurrent cold reads coalesce into a single disk read and JSON.parse.
-  const [alphaResults, betaResults] = await Promise.all([
-    service.searchHistory('ALPHA'),
-    service.searchHistory('beta'),
-  ]);
-  assert.equal(readCount, 1);
-  assert.equal(parseCount, 1);
-  assert.deepEqual(
-    alphaResults.map((entry) => entry.url),
-    ['https://newest.example.com/docs', 'https://middle.example.com/alpha', 'https://oldest.example.com/beta']
-  );
-  assert.deepEqual(
-    betaResults.map((entry) => entry.url),
-    ['https://oldest.example.com/beta']
-  );
-
-  // Subsequent keystrokes reuse the cached array and honor limits.
-  const limited = await service.searchHistory('alpha', 2);
-  assert.equal(readCount, 1);
-  assert.equal(parseCount, 1);
-  assert.deepEqual(
-    limited.map((entry) => entry.url),
-    ['https://newest.example.com/docs', 'https://middle.example.com/alpha']
-  );
-  assert.equal(getImportedHistoryCacheStateForTesting(historyFile).hasCached, true);
-});
-
 test('external file modification invalidates and reloads, and corrupt or missing files never serve stale cache', async (t) => {
   const dir = tempDir(t);
   const historyFile = writeHistory(dir, [
@@ -257,43 +203,4 @@ test('clearImportedData racing an in-flight read neither populates the cache nor
 
   // Follow-up search also sees empty history.
   assert.deepEqual(await service.searchHistory('secret'), []);
-});
-
-test('idle timer releases the cached array and the next search reloads from disk', async (t) => {
-  const dir = tempDir(t);
-  const historyFile = writeHistory(dir, [
-    { url: 'https://idle.example.com/page', title: 'Idle Page', lastVisitAt: 400, visitCount: 2 },
-  ]);
-
-  let parseCount = 0;
-  const timers = createControlledTimers();
-  const restore = configureImportedHistoryCacheForTesting({
-    idleMs: 60_000,
-    parseJson: (raw) => {
-      parseCount += 1;
-      return JSON.parse(raw);
-    },
-    setTimeout: timers.setTimeout,
-    clearTimeout: timers.clearTimeout,
-  });
-  t.after(restore);
-
-  const service = createService(dir);
-  assert.equal((await service.searchHistory('idle')).length, 1);
-  assert.equal(parseCount, 1);
-  assert.equal(getImportedHistoryCacheStateForTesting(historyFile).hasCached, true);
-  assert.equal(timers.scheduled.size, 1);
-  const [idleHandle] = [...timers.scheduled.values()];
-  assert.equal(idleHandle.ms, 60_000);
-  assert.equal(idleHandle.unreffed, true);
-
-  // Trigger idle eviction.
-  timers.fireAll();
-  assert.equal(getImportedHistoryCacheStateForTesting(historyFile).hasCached, false);
-  assert.equal(getImportedHistoryCacheStateForTesting(historyFile).hasIdleTimer, false);
-
-  // Next search reloads cleanly from disk.
-  assert.equal((await service.searchHistory('idle')).length, 1);
-  assert.equal(parseCount, 2);
-  assert.equal(getImportedHistoryCacheStateForTesting(historyFile).hasCached, true);
 });

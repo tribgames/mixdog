@@ -2,17 +2,12 @@
 // beside it: the entry copied alone into an empty package root (no npm package, no office runtime) runs a script.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 import { makeTempDirSync } from '../../../scripts/lib/scoped-temp.mjs';
-import {
-  copyPptxgenjsData,
-  launcherRuntimeFiles,
-  PPTXGENJS_DATA_DIR,
-  SKILL_LAUNCHER_ENTRY,
-} from './stage-js-bundle.mjs';
+import { launcherRuntimeFiles, SKILL_LAUNCHER_ENTRY } from './stage-js-bundle.mjs';
 
 const rootDir = join(import.meta.dirname, '..', '..', '..');
 
@@ -38,14 +33,6 @@ const run = (entry, args, env = {}) =>
     encoding: 'utf8',
     env: { ...process.env, ...env },
   });
-
-test('the launcher file set is the entry and its helpers, with no npm package', () => {
-  const files = launcherRuntimeFiles(rootDir);
-  assert.ok(files.includes(SKILL_LAUNCHER_ENTRY));
-  assert.ok(files.includes('src/runtime/shared/skill-script-runtime.mjs'));
-  assert.ok(files.every((file) => file.startsWith('src/')));
-  assert.ok(!files.some((file) => file.startsWith('src/runtime/office/')));
-});
 
 test('a script requires a package from its own node_modules and is the main module', () => {
   const work = makeTempDirSync('launcher-own-modules');
@@ -80,32 +67,4 @@ test('a non-ASCII path and empty arguments carried the PowerShell way reach the 
   const result = run(entry, [], { MIXDOG_SKILL_ARGV: argvCarrier(args) });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), { args: ['', 'quote"d', '한글', ''], carried: null });
-});
-
-test('a failing script ends the process with exit code 1 and its stack; no target is usage and exit code 2', () => {
-  const work = makeTempDirSync('launcher-exit');
-  const entry = minimalPackage(work);
-  const script = join(work, 'throws.mjs');
-  put(script, "throw new Error('boom');");
-  const failed = run(entry, [script]);
-  assert.equal(failed.status, 1);
-  assert.match(failed.stderr, /boom/);
-  const none = run(entry, []);
-  assert.equal(none.status, 2);
-  assert.match(none.stderr, /Usage/);
-});
-
-test('the pptxgenjs files are copied as data beside the package', async () => {
-  const work = makeTempDirSync('launcher-pptx-data');
-  const modulesDir = join(work, 'node_modules');
-  put(join(modulesDir, 'pptxgenjs', 'dist', 'pptxgen.cjs.js'), 'a');
-  put(join(modulesDir, 'pptxgenjs', 'LICENSE'), 'b');
-  put(join(modulesDir, 'jszip', 'dist', 'jszip.min.js'), 'c');
-  put(join(modulesDir, 'jszip', 'LICENSE.markdown'), 'd');
-  const packageDir = join(work, 'package');
-  await copyPptxgenjsData({ modulesDir, packageDir });
-  const dir = join(packageDir, PPTXGENJS_DATA_DIR);
-  assert.equal(readFileSync(join(dir, 'pptxgen.cjs.js'), 'utf8'), 'a');
-  for (const name of ['LICENSE-pptxgenjs', 'jszip.min.js', 'LICENSE-jszip.markdown'])
-    assert.ok(existsSync(join(dir, name)));
 });

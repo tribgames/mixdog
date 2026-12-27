@@ -16,18 +16,12 @@ const setup = (answer = async () => ({})) => {
   return { calls, api: createTakeoverApi(ctx) };
 };
 
-test('provideSecretInput sends approval/provideSecret and answers true', async () => {
+test('provideSecretInput sends approval/provideSecret with the trimmed request id and answers true', async () => {
   const { calls, api } = setup();
-  assert.equal(await api.provideSecretInput('secret_abcdefgh1234', 'hunter2'), true);
+  assert.equal(await api.provideSecretInput(' secret_abcdefgh1234 ', 'hunter2'), true);
   assert.deepEqual(calls, [
     { method: 'approval/provideSecret', params: { requestId: 'secret_abcdefgh1234', secret: 'hunter2' } },
   ]);
-});
-
-test('provideSecretInput trims the request id as the main handler did', async () => {
-  const { calls, api } = setup();
-  assert.equal(await api.provideSecretInput(' secret_abcdefgh1234 ', 'v'), true);
-  assert.equal(calls[0].params.requestId, 'secret_abcdefgh1234');
 });
 
 test('provideSecretInput takes the sign-in card suffix slots', async () => {

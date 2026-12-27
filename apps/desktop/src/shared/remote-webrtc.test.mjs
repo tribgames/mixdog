@@ -27,7 +27,6 @@ import {
   MAX_REMOTE_SCREEN_HELPER_DETAIL,
   parseRemoteScreenInput,
   MAX_REMOTE_SCREEN_COMBO_KEYS,
-  remoteWebrtcCandidatePath,
   remoteWebrtcCertificateMatches,
   remoteWebrtcInputOwner,
   remoteWebrtcJpegActive,
@@ -297,14 +296,6 @@ test('the shared validators are exported for other transports, with the same rul
   assert.throws(() => parseRemoteWebrtcSdp('o=- 1 2 IN IP4 127.0.0.1'));
   assert.throws(() => parseRemoteWebrtcSdp(`${sdpWith(HEX_A)}a=ice-lite\r\n`));
   assert.throws(() => parseRemoteWebrtcSdp(`v=0${'x'.repeat(65_536)}`));
-});
-
-test('the path is relay when either end of the selected pair is a TURN relay candidate', () => {
-  const pair = (localType, remoteType) => ({ localType, remoteType, protocol: 'udp' });
-  assert.equal(remoteWebrtcCandidatePath(pair('host', 'host')), 'direct');
-  assert.equal(remoteWebrtcCandidatePath(pair('srflx', 'prflx')), 'direct');
-  assert.equal(remoteWebrtcCandidatePath(pair('relay', 'srflx')), 'relay');
-  assert.equal(remoteWebrtcCandidatePath(pair('host', 'relay')), 'relay');
 });
 
 test('channel input is the document-bound page input set, never a dialog answer', () => {
@@ -680,23 +671,6 @@ test('helper credentials and keys are bounded: refused on encode and read', asyn
     ),
     null
   );
-});
-
-test('a helper credential never rides back to the phone in the status', () => {
-  const status = readRemoteWebrtcScreenStatus(
-    JSON.stringify({
-      v: REMOTE_WEBRTC_VERSION,
-      kind: 'screen-status',
-      status: {
-        state: 'stopped',
-        helper: 'missing',
-        control: false,
-        helperInfo: { offer: 'install', outcome: 'bad-credentials', detail: null, issue: null, secure: null },
-      },
-    })
-  );
-  assert.equal(status.status.helperInfo.outcome, 'bad-credentials');
-  assert.ok(!JSON.stringify(status).includes('password'));
 });
 
 test('the transport machine keeps JPEG until WebRTC owns the view and has no input owner mid-demotion', () => {

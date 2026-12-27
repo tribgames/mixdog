@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { sandboxStorageShimScript, withHeadScript, withSandboxStorageShim } from './sandbox-storage-shim.ts';
+import { sandboxStorageShimScript, withHeadScript } from './sandbox-storage-shim.ts';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
 const pageserver = resolve(repoRoot, 'native', 'core', 'crates', 'mixdog-workspace', 'src', 'pageserver');
@@ -21,12 +21,5 @@ test('the head script lands where the shared cases say', () => {
   assert.ok(cases.headScript.length > 0);
   for (const { html, out } of cases.headScript) {
     assert.equal(withHeadScript(html, 'S'), out, html);
-  }
-});
-
-test('withSandboxStorageShim puts the shim.js text where the head script goes', () => {
-  for (const { html, out } of cases.headScript) {
-    const expected = out.replace('<script>S</script>', () => `<script>${shimJs}</script>`);
-    assert.equal(withSandboxStorageShim(html), expected, html);
   }
 });

@@ -5,7 +5,7 @@ import { createCapabilityLane } from '../main/protocol/capability-route.ts';
 import { routeService } from '../main/protocol/service-route.ts';
 import { coreErrorForWindow } from '../main/protocol/core-error.ts';
 import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
-import { normalizedProviderModels } from '../main/desktop-support.ts';
+import { normalizedProviderModels } from '../shared/core-lanes/transcript-support.ts';
 import { createRemoteSessionInbox } from './remote-session-inbox.ts';
 
 test("a fresh recovery publishes the phone client's current projection to the page, with no resume from the feed cursor", async () => {

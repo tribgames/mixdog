@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { runInNewContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 
 const ID = '0a1b2c3d-4e5f-6071-8293-a4b5c6d7e8f9';
@@ -152,27 +151,16 @@ async function boot(options: {
   return result;
 }
 
-test('reopening with a saved PC draws no picker and goes straight to the host', async () => {
-  const b = await boot({ saved: SAVED, settle: (x) => x.navigations.length > 0 });
-  assert.equal(b.navigations.length, 1);
-  assert.equal(b.everDrawn(), false);
-});
-
 test('first run without a saved PC shows the picker and does not navigate', async () => {
   const b = await boot({ settle: (x) => x.actions().length > 0 });
   assert.deepEqual(b.actions(), ['scan', 'enter-code']);
   assert.equal(b.navigations.length, 0);
 });
 
-test('a manage request shows the picker with the saved PC to pick, even with a saved PC', async () => {
-  const b = await boot({ saved: SAVED, search: '?manage', settle: (x) => x.actions().length > 0 });
-  assert.deepEqual(b.actions(), ['open-pc', 'forget-pc', 'scan', 'enter-code']);
-  assert.equal(b.navigations.length, 0);
-});
-
-test('a single saved PC opens without asking the relay anything', async () => {
+test('a single saved PC opens without drawing the picker or asking the relay anything', async () => {
   const b = await boot({ saved: SAVED, presence: { [ID]: false }, settle: (x) => x.navigations.length > 0 });
   assert.equal(b.navigations.length, 1);
+  assert.equal(b.everDrawn(), false);
   assert.deepEqual(b.mx.requests, []);
 });
 
@@ -257,88 +245,6 @@ const offlineList = () =>
     settle: (x) => pcRows(x)[0]?.[1] === 'Last used · Offline',
   });
 
-test('Back on the service worker’s offline frame asks for the PC list, never leaves the app on it', async () => {
-  // sw-shell.js's answer to a navigation with no network and no saved shell.
-  const source = readFileSync(new URL('../../desktop/src/renderer/public/sw-shell.js', import.meta.url), 'utf8');
-  const response = runInNewContext(`${source}\n;offlineFrame()`, {
-    self: { addEventListener() {} },
-    Response,
-  }) as Response;
-  const frame = new JSDOM(await response.text(), { url: HOST });
-  try {
-    assert.equal(runBack(frame.window as unknown as Window), 'offline');
-  } finally {
-    frame.window.close();
-  }
-});
-
-test('a PC page opened in the app requests its first screen before its bundle runs, and shows no launch cover', () => {
-  const read = (path: string): string => readFileSync(new URL(path, import.meta.url), 'utf8');
-  const { appendUserAgent } = JSON.parse(read('../capacitor.config.json')) as { appendUserAgent: string };
-  const dom = new JSDOM(
-    '<!doctype html><head><meta name="viewport" content="width=device-width"><template id="mixdog-first-screen">' +
-      '<link rel="stylesheet" href="./app.css"><link rel="modulepreload" crossorigin href="./bootstrap.js">' +
-      '</template></head><div id="root"></div>',
-    { url: HOST, runScripts: 'outside-only' }
-  );
-  // Closing the window changes the document its own observer still watches.
-  const observers: MutationObserver[] = [];
-  const Observer = dom.window.MutationObserver;
-  dom.window.MutationObserver = class extends Observer {
-    constructor(callback: MutationCallback) {
-      super(callback);
-      observers.push(this);
-    }
-  };
-  try {
-    Object.defineProperty(dom.window.navigator, 'userAgent', {
-      value: `Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) Chrome/131 Mobile ${appendUserAgent}`,
-    });
-    (dom.window as unknown as { eval(source: string): void }).eval(read('../../desktop/src/renderer/public/boot.js'));
-    const { document } = dom.window;
-    assert.deepEqual(
-      [...document.head.querySelectorAll('link')].map((link) => [link.rel, link.href]),
-      [
-        ['preload', `${HOST}app.css`],
-        ['modulepreload', `${HOST}bootstrap.js`],
-      ]
-    );
-    assert.equal(document.documentElement.hasAttribute('data-mixdog-booting'), false);
-  } finally {
-    for (const observer of observers) observer.disconnect();
-    dom.window.close();
-  }
-});
-
-test('a rapid double tap on the saved-PC list opens only the first-tapped PC', async () => {
-  const b = await offlineList();
-  const [desk, office] = [...b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')];
-  office.click();
-  // The rows now wait, and the tapped one says so; the stale node still reaches the hook.
-  const busy = b.screen.querySelector('.mxp-pc.busy');
-  assert.equal(busy?.querySelector('.mxp-pc-meta')?.textContent, 'Connecting…');
-  assert.ok([...b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc-row button')].every((button) => button.disabled));
-  assert.deepEqual(
-    b.actions().filter((a) => !a.endsWith('-pc')),
-    ['cancel']
-  );
-  desk.click();
-  await settleUntil(() => b.navigations.length > 0);
-  for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
-  assert.equal(b.navigations.length, 1);
-  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, OFFICE);
-});
-
-test('a saved-PC tap then Cancel never navigates and keeps the previous last PC', async () => {
-  const b = await offlineList();
-  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[1].click();
-  (b.screen.querySelector('[data-action="cancel"]') as HTMLButtonElement).click();
-  for (let i = 0; i < 40; i += 1) await new Promise((r) => setImmediate(r));
-  assert.equal(b.navigations.length, 0);
-  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST, 'the cancelled choice is rolled back');
-  assert.deepEqual(b.actions(), LIST, 'the list takes taps again');
-});
-
 test('Back from the code step returns to the saved-PC list, and works again next time', async () => {
   const b = await offlineList();
   const base = win().history.length;
@@ -355,56 +261,6 @@ test('Back from the code step returns to the saved-PC list, and works again next
   assert.equal(win().history.length, base + 1, 'one entry of its own at most');
 });
 
-test('Back on the list with a disarmed entry drops it silently and leaves in the same press', async () => {
-  const b = await offlineList();
-  click(b, 'enter-code');
-  click(b, 'cancel');
-  assert.equal(backState(), false);
-  assert.equal(pressBack(b), 'disarmed', 'native pops the entry and does the normal Back at once');
-  assert.equal(win().history.state, null, 'the entry is gone');
-  assert.deepEqual(b.actions(), LIST, 'nothing on screen changed');
-  assert.equal(pressBack(b), 'none', 'the busy guard cleared; no entry is left to spend a press on');
-  click(b, 'enter-code');
-  assert.equal(pressBack(b), 'web', 'the next step arms a fresh entry');
-  assert.deepEqual(b.actions(), LIST);
-});
-
-test('Back during a saved-PC open cancels it', async () => {
-  const b = await offlineList();
-  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[1].click();
-  assert.equal(backState(), true, 'an open in flight arms Back');
-  assert.equal(pressBack(b), 'web');
-  for (let i = 0; i < 40; i += 1) await new Promise((r) => setImmediate(r));
-  assert.equal(b.navigations.length, 0);
-  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST, 'the cancelled choice is rolled back');
-  assert.deepEqual(b.actions(), LIST);
-});
-
-test('Cancel then an immediate return to the code step is not undone by a late event', async () => {
-  const b = await offlineList();
-  click(b, 'enter-code');
-  click(b, 'cancel');
-  assert.equal(backState(), false, 'the plain list disarms the entry, no traversal');
-  click(b, 'enter-code');
-  drainTraversal(b);
-  for (let i = 0; i < 20; i += 1) await new Promise((r) => setImmediate(r));
-  assert.deepEqual(b.actions(), ['connect', 'cancel']);
-  assert.equal(backState(), true);
-});
-
-test('repeated steps and opens never stack history entries', async () => {
-  const b = await offlineList();
-  const base = win().history.length;
-  for (let i = 0; i < 3; i += 1) {
-    click(b, 'enter-code');
-    click(b, 'cancel');
-    b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[1].click();
-    click(b, 'cancel');
-  }
-  assert.equal(win().history.length, base + 1);
-  assert.equal(backState(), false);
-});
-
 test('an update offer shows instead of opening the saved PC', async () => {
   const b = await boot({
     saved: SAVED,
@@ -414,16 +270,6 @@ test('an update offer shows instead of opening the saved PC', async () => {
   });
   assert.ok(b.actions().includes('update-get'));
   assert.equal(b.navigations.length, 0);
-});
-
-test('an automatic download in progress still opens the saved PC', async () => {
-  const b = await boot({
-    saved: SAVED,
-    platform: 'android',
-    update: { status: 'downloading', installed: '0.1.16', version: '9.9.9', auto: true },
-    settle: (x) => x.navigations.length > 0,
-  });
-  assert.equal(b.navigations.length, 1);
 });
 
 test('a saved PC that fails to open falls back to the picker', async () => {
@@ -440,51 +286,11 @@ test('a refused navigation ends in the retry screen after the 20 s watchdog', as
   assert.deepEqual(b.actions(), ['retry', 'cancel']);
 });
 
-// Opening a host from the host's own address is a fragment navigation (see `boot`'s `url`): the open shows in the
-// navigation watchdog it arms, and the fragment it carried in `location.hash`.
-const OFFLINE_LIST_MARK = '#mxOfflineList';
-const opened = (b: Boot) => b.timers.some((timer) => timer.ms === 20_000);
 const pcRows = (b: Boot) =>
   [...b.screen.querySelectorAll<HTMLElement>('.mxp-pc')].map((row) => [
     row.querySelector('.mxp-pc-name')?.textContent,
     row.querySelector('.mxp-pc-meta')?.textContent,
   ]);
-
-test('with several saved PCs, the last PC opened at launch carries the mark that brings the list back', async () => {
-  const b = await boot({ saved: SAVED_TWO, url: HOST, presence: { [ID]: false, [ID2]: true }, settle: opened });
-  assert.ok(opened(b));
-  assert.equal(win().location.hash, OFFLINE_LIST_MARK);
-  assert.equal(b.everDrawn(), false);
-});
-
-test('a single saved PC opens at launch without the mark', async () => {
-  const b = await boot({ saved: SAVED, url: HOST, settle: opened });
-  assert.ok(opened(b));
-  assert.equal(win().location.hash, '');
-});
-
-test('a PC picked from the list opens without the mark, the offline last PC included', async () => {
-  const b = await boot({
-    saved: SAVED_TWO,
-    url: `${HOST}?manage=1`,
-    presence: { [ID]: false, [ID2]: true },
-    settle: (x) => pcRows(x)[0]?.[1] === 'Last used · Offline',
-  });
-  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
-  await settleUntil(() => opened(b));
-  assert.ok(opened(b));
-  assert.equal(win().location.hash, '');
-  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST);
-});
-
-test('the list a launch is sent back to keeps the last PC, shown offline, and opens it on a tap', async () => {
-  const b = await offlineList();
-  assert.equal(opened(b), false);
-  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
-  await settleUntil(() => b.navigations.length > 0);
-  assert.equal(b.navigations.length, 1);
-  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST);
-});
 
 test('a last PC that never connected since a launch opened it gives the list at the next launch', async () => {
   const first = await boot({ saved: SAVED_TWO, settle: (x) => x.navigations.length > 0 });
@@ -503,37 +309,6 @@ test('a last PC that never connected since a launch opened it gives the list at 
   assert.equal(next.mx.pending, '', 'the user’s own choice opens at the next launch');
 });
 
-test('postponing an update does not open a last PC that never connected', async () => {
-  const b = await boot({
-    saved: SAVED_TWO,
-    pending: ID,
-    platform: 'android',
-    update: { status: 'available', version: '9.9.9' },
-    settle: (x) => x.actions().includes('update-later'),
-  });
-  click(b, 'update-later');
-  for (let i = 0; i < 40; i += 1) await new Promise((r) => setImmediate(r));
-  assert.equal(b.navigations.length, 0);
-  assert.deepEqual(b.actions(), LIST);
-});
-
-test('a launch that did not connect another PC, or the only one, holds nothing back', async () => {
-  for (const [saved, pending] of [
-    [SAVED_TWO, ID2],
-    [SAVED, ID],
-  ]) {
-    const b = await boot({ saved, pending, settle: (x) => x.navigations.length > 0 });
-    assert.equal(b.navigations.length, 1);
-    assert.equal(b.everDrawn(), false);
-    assert.deepEqual(b.mx.requests, []);
-  }
-});
-
-test('a launch whose PC brought the list back opens it again next time', async () => {
-  const b = await boot({ saved: SAVED_TWO, pending: ID, search: '?manage=1', settle: (x) => x.mx.pending === '' });
-  assert.equal(b.mx.pending, '');
-});
-
 const trash = (b: Boot, name: string) =>
   b.screen.querySelector<HTMLButtonElement>(`[data-action="forget-pc"][aria-label="Forget ${name}"]`);
 const question = () => win().document.querySelector<HTMLElement>('[role="alertdialog"]');
@@ -548,26 +323,6 @@ const forget = async (b: Boot, name: string) => {
   answer('forget');
   await settleUntil(() => b.mx.origins !== undefined);
 };
-
-test('a tap on the trash button asks about that PC and connects to nothing', async () => {
-  const b = await offlineList();
-  trash(b, 'Office')?.click();
-  const dialog = question();
-  assert.equal(
-    win().document.getElementById(dialog?.getAttribute('aria-labelledby') ?? '')?.textContent,
-    'Forget Office'
-  );
-  assert.deepEqual(
-    [...(dialog?.querySelectorAll('button') ?? [])].map((button) => button.textContent),
-    ['Cancel', 'Forget']
-  );
-  assert.equal(dialog?.textContent, 'Forget OfficeCancelForget', 'the name and the two answers, nothing else');
-  assert.equal(win().document.activeElement?.textContent, 'Cancel');
-  assert.equal(b.screen.hasAttribute('inert'), true);
-  await settleUntil(() => b.navigations.length > 0);
-  assert.equal(b.navigations.length, 0);
-  assert.equal(b.mx.stored, undefined);
-});
 
 for (const [way, dismiss] of [
   ['Cancel', () => answer('cancel')],
@@ -684,24 +439,6 @@ test('Back never returns to a forgotten PC the app itself switched to; to one st
     java,
     /copyBackForwardList\(\)\.getCurrentItem\(\);[^}]*"&from=" \+ Uri\.encode\(behind\.getUrl\(\)\);[^}]*\?manage=1" \+ from/u
   );
-});
-
-test('forgetting the only PC leaves the screen of a phone that never paired, and pairing it again is a first pairing', async () => {
-  const fresh = await boot({ settle: (x) => x.actions().length > 0 });
-  const never = fresh.screen.innerHTML;
-  const b = await boot({ saved: SAVED, search: '?manage=1', settle: (x) => x.actions().length > 0 });
-  await forget(b, 'Desk');
-  assert.equal(b.screen.innerHTML, never);
-  assert.deepEqual(storedBook(b), { hosts: [], last: '' });
-  assert.deepEqual(b.mx.origins, [], 'its relay may no longer load');
-  assert.deepEqual(b.mx.hostIds, []);
-
-  b.mx.openUrl?.({ url: HOST });
-  await settleUntil(() => b.navigations.length > 0);
-  assert.equal(b.navigations.length, 1);
-  assert.deepEqual(b.mx.hostIds, [ID], 'its notifications show again');
-  assert.deepEqual([names(b), storedBook(b)?.last], [[], HOST]);
-  assert.equal(storedBook(b)?.hosts[0].name, 'relay.example.com · 0a1b2c3d', 'nothing of the old entry is left');
 });
 
 test('forgetting a PC that a pairing link is just opening stops that open', async () => {

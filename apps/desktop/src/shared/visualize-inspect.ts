@@ -750,9 +750,3 @@ export function formatPageInspection(inspection: PageInspection, title: string):
     ? `${out.slice(0, MAX_INSPECT_TEXT - 40)}\n…output capped at ${MAX_INSPECT_TEXT} characters`
     : out;
 }
-
-/** "3 layout findings — run inspect", or '' when there are none. */
-export function inspectFindingsSummary(count: number): string {
-  if (!(count > 0)) return '';
-  return `${count} layout finding${count === 1 ? '' : 's'} — run inspect`;
-}

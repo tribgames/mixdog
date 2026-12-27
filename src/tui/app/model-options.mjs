@@ -1,7 +1,6 @@
 import { theme } from '../theme.mjs';
 import { displayModelName, effortDisplayLabel } from '../../../packages/protocol-client/src/rows/model-display.mjs';
 import { isRollingModelAlias } from '../lib/model-alias.mjs';
-import { describeError } from '../../../packages/protocol-client/src/rows/error-presentation.mjs';
 import { providerDisplayName } from '../lib/provider-display-name.mjs';
 import { DAYBREAK_PROVIDER, daybreakBlueOn } from '../lib/openai-daybreak.mjs';
 
@@ -162,112 +161,6 @@ export const normalizeModelOptions = (models) => {
 // Provider display names live in runtime/shared so error text can name the provider too.
 export { providerDisplayName };
 
-export const resolveProviderDisplayName = (provider, providerNames = null) =>
-  (String(provider || '')
-    .trim()
-    .startsWith('custom-') &&
-    providerNames?.[String(provider).trim()]) ||
-  providerDisplayName(provider);
-
-export const loadProviderDisplayNames = async (store) => {
-  let setup = null;
-  try {
-    setup = await store?.getProviderSetup?.();
-  } catch {
-    return {};
-  }
-  const names = {};
-  for (const group of ['api', 'oauth', 'local']) {
-    const entries = setup?.[group];
-    if (!Array.isArray(entries)) continue;
-    for (const entry of entries) {
-      if (!entry || typeof entry !== 'object') continue;
-      const id = String(entry.id || entry.provider || '').trim();
-      const name = String(entry.name || entry.label || '').trim();
-      if (id && name) names[id] = name;
-    }
-  }
-  return names;
-};
-
-/** Provider names for the picker: custom rows' own `providerName` first, then
- *  setup names over them (setup wins). Works when setup is missing or failed. */
-export const catalogProviderDisplayNames = (models, setupNames = null) => {
-  const names = {};
-  for (const model of Array.isArray(models) ? models : []) {
-    const provider = String(model?.provider || '').trim();
-    const name = String(model?.providerName || '').trim();
-    if (provider.startsWith('custom-') && name) names[provider] = name;
-  }
-  return { ...names, ...setupNames };
-};
-
-/** `{ id, text }` for each provider whose model list failed, with the reason
- *  (the setup row's `catalogError`) and what to do about it. */
-export const loadProviderCatalogFailures = async (store) => {
-  let setup = null;
-  try {
-    setup = await store?.getProviderSetup?.();
-  } catch {
-    return [];
-  }
-  const failures = [];
-  for (const group of ['api', 'oauth', 'local']) {
-    for (const entry of Array.isArray(setup?.[group]) ? setup[group] : []) {
-      const failure = entry?.catalogError;
-      if (!failure?.message) continue;
-      const { summary, recovery } = describeError({ message: failure.message, errorKind: failure.errorKind });
-      failures.push({ id: String(entry.id || '').trim(), text: [summary, recovery].filter(Boolean).join(' ') });
-    }
-  }
-  return failures;
-};
-
-/** Provider-list rows for failed providers that have no model rows, so an
- *  empty provider says why instead of being absent. */
-export const buildCatalogFailureItems = (failures, models, providerNames = null) =>
-  failures
-    .filter(({ id }) => id && !models.some((model) => model.provider === id))
-    .map(({ id, text }) => ({
-      value: `provider-failed:${id}`,
-      label: resolveProviderDisplayName(id, providerNames),
-      marker: '!',
-      markerColor: theme.error,
-      description: text,
-      _action: 'catalog-failed',
-      _failure: text,
-    }));
-
-const PROVIDER_DISPLAY_RANKS = {
-  default: 0,
-  'openai-oauth': 10,
-  'anthropic-oauth': 20,
-  'grok-oauth': 30,
-  'muse-code-oauth': 33,
-  'command-code-oauth': 33.5,
-  'mimo-oauth': 34,
-  'antigravity-oauth': 31,
-  'cursor-oauth': 32,
-  'devin-oauth': 32.5,
-  'opencode-go-oauth': 34.5,
-  openai: 40,
-  'openai-api': 40,
-  anthropic: 50,
-  'anthropic-api': 50,
-  gemini: 60,
-  'gemini-api': 60,
-  xai: 70,
-  'xai-api': 70,
-  deepseek: 90,
-  'deepseek-api': 90,
-  stepfun: 95,
-  'mixdog-local': 100,
-  // OpenRouter lists hundreds of models, so keep it behind every other provider.
-  openrouter: 950,
-};
-
-export const providerDisplayRank = (provider) => PROVIDER_DISPLAY_RANKS[String(provider || '').toLowerCase()] ?? 900;
-
 export { effortDisplayLabel };
 
 export const fastDisplayLabel = (enabled = true) => `Fast ${enabled ? 'On' : 'Off'}`;
@@ -285,44 +178,6 @@ const routeModelDisplayName = (route) =>
   ]
     .filter(Boolean)
     .join(' ');
-
-const groupModelsByProvider = (models, providerNames = null) => {
-  const providers = new Map();
-  for (const model of models) {
-    if (!providers.has(model.provider)) providers.set(model.provider, []);
-    providers.get(model.provider).push(model);
-  }
-
-  const orderedProviders = [...providers.keys()].sort((a, b) => {
-    const rank = providerDisplayRank(a) - providerDisplayRank(b);
-    if (rank !== 0) return rank;
-    const label = resolveProviderDisplayName(a, providerNames).localeCompare(
-      resolveProviderDisplayName(b, providerNames)
-    );
-    if (label !== 0) return label;
-    return a.localeCompare(b);
-  });
-  return { providers, orderedProviders };
-};
-
-export const buildModelProviderItems = (models, currentRoute = null, providerNames = null) => {
-  const { providers, orderedProviders } = groupModelsByProvider(models, providerNames);
-  return orderedProviders.map((provider) => {
-    const providerModels = providers.get(provider) || [];
-    const currentModel =
-      currentRoute?.provider === provider ? providerModels.find((model) => model.id === currentRoute.model) : null;
-    return {
-      value: `provider:${provider}`,
-      label: resolveProviderDisplayName(provider, providerNames),
-      marker: currentModel ? '✓' : '',
-      markerColor: theme.success,
-      meta: currentModel ? modelRecordDisplayName(currentModel) : '',
-      description: `${providerModels.length} model${providerModels.length === 1 ? '' : 's'}`,
-      _action: 'open-provider',
-      _provider: provider,
-    };
-  });
-};
 
 export const buildProviderModelItems = (models, provider, currentRoute = null) => {
   const providerModels = models.filter((model) => model.provider === provider);
@@ -350,13 +205,6 @@ const routeModelDetails = (route) =>
   [routeModelDisplayName(route), route.effort ? effortDisplayLabel(route.effort) : '', routeSpeedLabel(route)]
     .filter(Boolean)
     .join(' · ');
-
-export const routeLabel = (route, providerNames = null) => {
-  if (!route?.provider || !route?.model) return '(unset)';
-  return [resolveProviderDisplayName(route.provider, providerNames), routeModelDetails(route)]
-    .filter(Boolean)
-    .join(' · ');
-};
 
 export const routeModelLabel = (route) => (route?.model ? routeModelDetails(route) : '(unset)');
 

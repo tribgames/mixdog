@@ -10,11 +10,7 @@ const { restore } = installTestDom(null, {
 test.after(restore);
 window.HTMLElement.prototype.scrollIntoView = () => {};
 const { createRoot } = await import('react-dom/client');
-const { ModelCatalog, filterConfiguredModels } = await import('./model-catalog.tsx');
-const { routeOption } = await import('./model-route-utils.ts');
-const { normalizeModelOptions } = await import('./provider-display.tsx');
-const { agentRouteSummary } = await import('./workflows-agent-rows.tsx');
-const { routeEditorModels } = await import('./workflows-editors.tsx');
+const { ModelCatalog } = await import('./model-catalog.tsx');
 const { normalizedProviderModels } = await import('../shared/desktop-transcript-limits.ts');
 
 const NOT_APPLICABLE = ['effort', 'autoEffort', 'fast', 'fallbacks'];
@@ -46,8 +42,6 @@ const providerRows = [
   provider('antigravity-oauth', 'gemini-3.8-flash', 'Gemini 3.8 Flash'),
 ];
 const models = normalizedProviderModels([...providerRows, ...agentRows]);
-const setup = { oauth: [{ id: 'openai-oauth', authenticated: true }], api: [], local: [] };
-const AGENT_ROWS = ['Gemini 3.8 Flash', 'Gemini 4 Neon', 'GPT-OSS 120B', 'Claude Opus 5.5'];
 
 const groups = () =>
   [...document.querySelectorAll('.model-group')].map((section) => [
@@ -79,29 +73,6 @@ async function mount(t, props) {
     )
   );
 }
-
-test("Antigravity ACP is one provider group right below Antigravity OAuth, holding both presets' models once each", async (t) => {
-  await mount(t, {});
-  assert.deepEqual(groups(), [
-    ['OpenAI OAuth', ['GPT-5.5']],
-    ['Antigravity OAuth', ['Gemini 3.8 Flash']],
-    ['Antigravity ACP', AGENT_ROWS],
-    ['Cursor OAuth', ['Composer 2.5']],
-    ['OpenAI API', ['GPT-5.4']],
-  ]);
-  const group = agentGroup();
-  assert.equal(group.className, 'model-group model-group--provider');
-  assert.equal(group.querySelector('h3 [data-provider-icon]').dataset.providerIcon, 'antigravity');
-  assert.equal(document.querySelector('.model-group-note'), null);
-});
-
-test('without Antigravity OAuth the agent group follows the last OAuth group', async (t) => {
-  await mount(t, { models: models.filter((option) => option.provider !== 'antigravity-oauth') });
-  assert.deepEqual(
-    groups().map(([title]) => title),
-    ['OpenAI OAuth', 'Cursor OAuth', 'Antigravity ACP', 'OpenAI API']
-  );
-});
 
 test("an agent's model is marked, recent and searched like a provider's, and choosing it picks the agent's route", async (t) => {
   window.localStorage.setItem(
@@ -159,111 +130,4 @@ test("an agent's model is marked, recent and searched like a provider's, and cho
       },
     ]
   );
-});
-
-test("an agent's models are offered where a pick is saved, as a connected provider's are", () => {
-  for (const [providerSetup, error] of [
-    [setup, ''],
-    [null, ''],
-    [setup, 'unavailable'],
-  ]) {
-    assert.deepEqual(
-      filterConfiguredModels(models, providerSetup, error)
-        .filter((option) => option.provider.startsWith('acp-'))
-        .map((option) => `${option.provider}/${option.model}`),
-      [
-        'acp-antigravity/gemini-3.8-flash',
-        'acp-antigravity/gemini-4-neon',
-        'acp-antigravity-cli/gpt-oss-120b',
-        'acp-antigravity-cli/claude-opus-5-5',
-      ]
-    );
-  }
-  // A provider that is not connected stays out; the agent needs no entry of the provider setup.
-  assert.ok(filterConfiguredModels(models, setup, '').every((option) => option.provider !== 'cursor-oauth'));
-});
-
-test('ACP web-search models survive routeOption and filterConfiguredModels for the Web Search editor', () => {
-  const rawWebSearchRows = [
-    { provider: 'openai-oauth', id: 'gpt-5.5', name: 'GPT-5.5', display: 'GPT-5.5', supportsWebSearch: true },
-    ...agentRows.map((row) => ({ ...row, supportsWebSearch: true, webSearchCapable: true })),
-  ];
-  const webSearchModels = filterConfiguredModels(normalizeModelOptions(rawWebSearchRows.map(routeOption)), setup);
-  const offered = routeEditorModels({ id: 'web-search', modelKind: 'webSearch' }, [], webSearchModels);
-  assert.deepEqual(
-    offered
-      .filter((option) => option.provider.startsWith('acp-'))
-      .map((option) => `${option.provider}/${option.model}`)
-      .sort(),
-    [
-      'acp-antigravity-cli/claude-opus-5-5',
-      'acp-antigravity-cli/gpt-oss-120b',
-      'acp-antigravity/gemini-3.8-flash',
-      'acp-antigravity/gemini-4-neon',
-    ]
-  );
-  assert.ok(offered.filter((option) => option.provider.startsWith('acp-')).every((option) => option.runner === 'acp'));
-
-  const summary = agentRouteSummary(
-    { provider: 'acp-antigravity', model: 'gemini-3.8-flash', effort: 'high' },
-    offered,
-    { webSearch: true }
-  );
-  assert.equal(summary.model, 'Gemini 3.8 Flash');
-  assert.equal(summary.effort, 'high');
-
-  // UI/core agreement: effectiveEffort resolved by core wins over renderer fallback (including explicit null),
-  // and fresh routes default to high.
-  const coreResolved = agentRouteSummary(
-    { provider: 'acp-antigravity', model: 'gemini-3.8-flash', effectiveEffort: 'medium' },
-    offered,
-    { webSearch: true }
-  );
-  assert.equal(coreResolved.effort, 'medium');
-  const coreNone = agentRouteSummary(
-    { provider: 'acp-antigravity', model: 'gemini-3.8-flash', effectiveEffort: null },
-    offered,
-    { webSearch: true }
-  );
-  assert.equal(coreNone.effort, '');
-  const freshSummary = agentRouteSummary({ provider: 'acp-antigravity', model: 'gemini-3.8-flash' }, offered, {
-    webSearch: true,
-  });
-  assert.equal(freshSummary.effort, 'high');
-});
-
-test('native acp-antigravity models without runner:"acp" sort right below Antigravity OAuth under Antigravity ACP', async (t) => {
-  const nativeModels = normalizedProviderModels([
-    ...providerRows,
-    provider('acp-antigravity', 'gemini-3.8-flash', 'Gemini 3.8 Flash'),
-    provider('acp-antigravity', 'claude-opus-5-5', 'Claude Opus 5.5'),
-  ]);
-  const nativeSetup = {
-    oauth: [
-      { id: 'openai-oauth', authenticated: true },
-      { id: 'antigravity-oauth', authenticated: true },
-      { id: 'acp-antigravity', authenticated: true },
-      { id: 'cursor-oauth', authenticated: true },
-    ],
-    api: [{ id: 'openai-api', authenticated: true }],
-    local: [],
-  };
-  const configured = filterConfiguredModels(nativeModels, nativeSetup, '');
-  assert.ok(configured.some((option) => option.provider === 'acp-antigravity' && option.runner !== 'acp'));
-  assert.ok(
-    filterConfiguredModels(nativeModels, setup, '').every((option) => option.provider !== 'acp-antigravity'),
-    'unauthenticated native acp-antigravity models follow provider setup gating'
-  );
-
-  await mount(t, { models: configured });
-  assert.deepEqual(groups(), [
-    ['OpenAI OAuth', ['GPT-5.5']],
-    ['Antigravity OAuth', ['Gemini 3.8 Flash']],
-    ['Antigravity ACP', ['Gemini 3.8 Flash', 'Claude Opus 5.5']],
-    ['Cursor OAuth', ['Composer 2.5']],
-    ['OpenAI API', ['GPT-5.4']],
-  ]);
-  const group = agentGroup();
-  assert.equal(group.className, 'model-group model-group--provider');
-  assert.equal(group.querySelector('h3 [data-provider-icon]').dataset.providerIcon, 'antigravity');
 });

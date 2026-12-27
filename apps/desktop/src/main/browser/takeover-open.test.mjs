@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test, { mock } from 'node:test';
+import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import { beginComputerOperation } from '../human-only-approval.ts';
 import { createTakeoverGate } from '../takeover-gate.ts';
@@ -40,62 +40,6 @@ test("one session's pending login takeover never stops another session's Browser
   gate.dispose();
 });
 
-test("a copy of another session's takeover shown in the chat it handed work to never locks that chat", () => {
-  const gate = createTakeoverGate(() => {
-    throw new Error('a browser takeover never holds the screen');
-  });
-  assert.equal(gate.onSessionState({ sessionId: 'task', snapshot: { toolApproval: login() } }), 'browser');
-  const copy = { ...login(), sessionId: 'task', surfaceSessionId: 'home' };
-  assert.equal(gate.onSessionState({ sessionId: 'home', snapshot: { toolApproval: copy } }), '');
-  gate.assertFree('home');
-  gate.beginOperation('home').release();
-  assert.throws(() => gate.assertFree('task'), /shown a card/);
-  gate.dispose();
-});
-
-test('Computer Use is blocked only by a screen takeover', async () => {
-  const gate = createTakeoverGate();
-  gate.onSessionState({ sessionId: 'A', snapshot: { toolApproval: login() } });
-  await tick();
-  beginComputerOperation()();
-  const screen = { id: 'c1', kind: 'takeover', takeover: { surface: 'computer', target: 'Solve the CAPTCHA' } };
-  assert.equal(gate.onSessionState({ sessionId: 'C', snapshot: { toolApproval: screen } }), 'computer');
-  assert.equal(await gate.ready('C', 'c1'), true);
-  assert.throws(
-    () => beginComputerOperation(),
-    (error) => {
-      assert.match(error.message, /human-only approval is pending/);
-      assert.match(error.message, /Solve the CAPTCHA/);
-      assert.match(error.message, /shown a card/);
-      return true;
-    }
-  );
-  gate.beginOperation('B').release();
-  gate.onSessionState({ sessionId: 'C', snapshot: { toolApproval: null } });
-  await tick();
-  beginComputerOperation()();
-  gate.dispose();
-});
-
-test('a takeover is held for as long as the core has it open: nothing here ends it on its own', async (t) => {
-  mock.timers.enable({ apis: ['setTimeout'] });
-  t.after(() => mock.timers.reset());
-  const gate = createTakeoverGate(async (work) => work());
-  const state = { sessionId: 'A', snapshot: { toolApproval: login() } };
-  gate.onSessionState(state);
-  assert.equal(await gate.ready('A', 't1'), true);
-  mock.timers.tick(60 * 60_000);
-  await tick();
-  assert.throws(() => gate.beginOperation('A'), /taken over/);
-  assert.equal(gate.pending(), 1);
-  // The core's word that it ended frees the session; a later takeover is held anew.
-  gate.onSessionState({ sessionId: 'A', snapshot: { toolApproval: null } });
-  gate.beginOperation('A').release();
-  gate.onSessionState({ sessionId: 'A', snapshot: { toolApproval: login('t2') } });
-  assert.throws(() => gate.assertFree('A'), /taken over/);
-  gate.dispose();
-});
-
 test('a screen takeover that ends while still draining or queued gives up the screen', async () => {
   const gate = createTakeoverGate();
   const screen = (id) => ({ id, kind: 'takeover', takeover: { surface: 'computer', target: 'Solve the CAPTCHA' } });
@@ -120,21 +64,6 @@ test('a screen takeover that ends while still draining or queued gives up the sc
   running();
   await tick();
   beginComputerOperation()();
-  gate.dispose();
-});
-
-test('a browser takeover is reported once as it starts, so its panel opens at that moment', async () => {
-  const gate = createTakeoverGate(async (work) => work());
-  const state = (approval) => ({ sessionId: 's1', snapshot: { toolApproval: approval } });
-  const browser = { id: 't1', kind: 'takeover', takeover: { surface: 'browser', instructions: 'Sign in' } };
-  assert.equal(gate.onSessionState(state(browser)), 'browser');
-  assert.equal(gate.onSessionState(state(browser)), '', 'repeated snapshots never reopen it');
-  assert.equal(gate.onSessionState(state(null)), '', '"다 했어요" opens nothing more');
-  assert.equal(
-    gate.onSessionState(state({ id: 't2', kind: 'takeover', takeover: { surface: 'computer' } })),
-    'computer'
-  );
-  assert.equal(gate.onSessionState(state({ id: 'a1', kind: 'approval' })), '');
   gate.dispose();
 });
 

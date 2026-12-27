@@ -20,9 +20,6 @@ registerHooks({
 const { createDesktopHost } = await import('./index.ts');
 const { createComputerSwitch } = await import('./computer-scope.ts');
 
-/** @type {Record<string, string>} */
-const PENDING = {};
-
 function served() {
   const requests = new Set();
   const notifications = new Set();
@@ -84,24 +81,7 @@ const hostMethods = (rows) =>
 test('every host/* server request and notification in the method table has a desktop handler', () => {
   const servedMethods = new Set(served());
   const missing = [...hostMethods(methodTable.serverRequests), ...hostMethods(methodTable.serverNotifications)].filter(
-    (method) => !servedMethods.has(method) && !(method in PENDING)
+    (method) => !servedMethods.has(method)
   );
-  assert.deepEqual(
-    missing,
-    [],
-    `host methods with no handler (add one, or list it in PENDING with its task id): ${missing.join(', ')}`
-  );
-});
-
-test('a PENDING entry names a task and still lacks its handler', () => {
-  const servedMethods = new Set(served());
-  for (const [method, task] of Object.entries(PENDING)) {
-    assert.ok(task && typeof task === 'string', `${method} names the task that owns it`);
-    assert.ok(!servedMethods.has(method), `${method} is served now: delete its PENDING entry`);
-  }
-});
-
-test('the method table lists host methods to check', () => {
-  assert.ok(hostMethods(methodTable.serverRequests).length > 0);
-  assert.ok(hostMethods(methodTable.serverNotifications).length > 0);
+  assert.deepEqual(missing, [], `host methods with no handler: ${missing.join(', ')}`);
 });

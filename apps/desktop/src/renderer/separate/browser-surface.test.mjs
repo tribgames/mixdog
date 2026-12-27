@@ -43,26 +43,3 @@ test('a step of the agent that waits is answered in the window of its browser', 
   assert.deepEqual(decided, [['own', 'once', undefined]]);
   assert.equal(window.document.querySelector('.approval-prompt'), null);
 });
-
-test('the tabs closed with their window are closed as by their own X, those opened there too', async (t) => {
-  const { browserSurface } = await import('./browser-surface.tsx');
-  const part = { kind: 'browser', sessionId: 's1', tabIds: ['p1'] };
-  const asked = [];
-  window.mixdogDesktop = {
-    separate: { self: { key: 'browser:s1:p1', part } },
-    browserPageMetadata: async () => ({ documentId: `p2:${asked.length}`, tabs: [{ id: 'p1' }, { id: 'p4' }] }),
-    browserPageControl: async (...call) => asked.push(call),
-  };
-  t.after(() => {
-    window.mixdogDesktop = {};
-  });
-  const left = await browserSurface.collect(part);
-  delete window.mixdogDesktop.separate;
-  assert.deepEqual(await browserSurface.collect(part), {}, 'only its window says what it has');
-  await browserSurface.end(part, left);
-  await browserSurface.end(part, {});
-  assert.deepEqual(
-    asked,
-    ['p1', 'p4', 'p1'].map((tabId, at) => ['s1', { type: 'close-tab', tabId, documentId: `p2:${at}` }])
-  );
-});

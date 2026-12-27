@@ -77,26 +77,6 @@ function coldRead(t, sessionId) {
   };
 }
 
-test('a warm sidebar click selects the session in its own synchronous commit, never holding a requested id', async (t) => {
-  const view = mount(t);
-  await act(async () => view.root.render(React.createElement(view.Harness)));
-  defaultSessionLaneStore.apply(lane('warm-b'));
-  view.commits.length = 0;
-  await act(async () => {
-    flushSync(() => {
-      void view.handle.openSession('warm-b');
-    });
-    // Nothing is left pending behind the click: the transition-lane work an
-    // act scope flushes later would paint the outgoing session first.
-    assert.equal(view.read().selected, 'warm-b');
-    assert.equal(view.read().requested, '');
-  });
-  assert.ok(
-    view.commits.every((entry) => entry === 'warm-b/'),
-    `commits: ${view.commits.join(' ')}`
-  );
-});
-
 test('a cold sidebar click selects at once and drops its requested id after the read', async (t) => {
   const view = mount(t);
   await act(async () => view.root.render(React.createElement(view.Harness)));

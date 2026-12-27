@@ -62,7 +62,7 @@ function requiredString(value: unknown, name: string, maximum = 32_768): string 
 }
 
 /** The core's transcript history request check (boundary/validate/workspace_names.rs). */
-export function requiredTranscriptHistoryRequest(value: unknown): DesktopTranscriptHistoryRequest {
+function requiredTranscriptHistoryRequest(value: unknown): DesktopTranscriptHistoryRequest {
   const input = value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
   const id = input?.before ?? input?.after;
   const limit = input?.limit;

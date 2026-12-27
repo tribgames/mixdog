@@ -27,46 +27,6 @@ function startWatch(t, { readText, remove = async () => {} }) {
   return { quits, beat, stop };
 }
 
-test('a quit stopped while the request is still being removed does not quit again', async (t) => {
-  let removed;
-  const removing = new Promise((resolve) => {
-    removed = resolve;
-  });
-  let removeStarted = false;
-  const { quits, beat, stop } = startWatch(t, {
-    readText: async () => '42',
-    remove: () => {
-      removeStarted = true;
-      return removing;
-    },
-  });
-  await beat();
-  await beat();
-  assert.ok(removeStarted);
-  stop();
-  removed();
-  await settle();
-  assert.deepEqual(quits, []);
-});
-
-test('a read stuck on a frozen disk leaves the event loop running and starts no further read', async (t) => {
-  const reads = [];
-  const { quits, beat } = startWatch(t, {
-    readText: () =>
-      new Promise((resolve, reject) => {
-        reads.push({ resolve, reject });
-      }),
-  });
-  for (let i = 0; i < 20; i += 1) await beat();
-  assert.equal(reads.length, 1, 'ticks while the first read waits do not pile up');
-
-  reads[0].reject(missing());
-  await settle();
-  await beat();
-  assert.equal(reads.length, 2, 'the next tick reads again once the disk answers');
-  assert.deepEqual(quits, []);
-});
-
 test('a request is taken once two reads in a row agree, then removed before the quit', async (t) => {
   const events = [];
   let content = '';

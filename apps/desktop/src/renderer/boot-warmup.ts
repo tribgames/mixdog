@@ -115,7 +115,7 @@ let armed = false;
 let running = false;
 let idleHandle: number | null = null;
 let gapHandle: number | null = null;
-let host: IdleHost =
+const host: IdleHost =
   typeof window === 'undefined' ? { setTimeout: () => 0, clearTimeout: () => {} } : (window as unknown as IdleHost);
 
 function nextTask(): BootWarmupTask | undefined {
@@ -207,28 +207,4 @@ export function armBootWarmup(delayMs = 0): void {
     return;
   }
   pump();
-}
-
-export function _bootWarmupPendingForTest(): readonly string[] {
-  return pending.map((task) => task.id);
-}
-
-export function _resetBootWarmupForTest(nextHost?: IdleHost): void {
-  if (idleHandle !== null) {
-    host.cancelIdleCallback?.(idleHandle);
-    host.clearTimeout(idleHandle);
-  }
-  if (gapHandle !== null) host.clearTimeout(gapHandle);
-  pending.length = 0;
-  armed = false;
-  running = false;
-  idleHandle = null;
-  gapHandle = null;
-  lastInputAt = 0;
-  dragScrolling = false;
-  if (nextHost) host = nextHost;
-}
-
-export function _noteBootWarmupInputForTest(at = Date.now()): void {
-  lastInputAt = at;
 }

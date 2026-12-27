@@ -28,7 +28,7 @@ const SELECTION_SLOP_PX = 4;
 
 /** Only the primary button's release ends a selection gesture; a move that
  *  arrives without it means the release happened outside the renderer. */
-export function transcriptSelectionPrimaryButtonDown(buttons: number): boolean {
+function transcriptSelectionPrimaryButtonDown(buttons: number): boolean {
   return Number.isInteger(buttons) && (buttons & 1) === 1;
 }
 

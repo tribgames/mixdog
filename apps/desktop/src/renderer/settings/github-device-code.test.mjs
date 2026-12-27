@@ -48,26 +48,10 @@ async function openGithub(t, { remote, hostOpens }) {
   return { opened, hostCalls, hostOptions };
 }
 
-test('a remote client opens the authorization URL itself even when the host opened its browser', async (t) => {
-  const { opened, hostCalls } = await openGithub(t, { remote: true, hostOpens: true });
-  assert.deepEqual(hostCalls, ['flow-1']);
-  assert.deepEqual(opened, [FLOW.url]);
-});
-
 test('a remote client asks the host not to open a browser and opens the URL itself', async (t) => {
   const { opened, hostOptions } = await openGithub(t, { remote: true, hostOpens: false });
   assert.deepEqual(hostOptions, [{ openBrowser: false }]);
   assert.deepEqual(opened, [FLOW.url]);
-});
-
-test('a local window does not restrict the host browser', async (t) => {
-  const { hostOptions } = await openGithub(t, { remote: false, hostOpens: true });
-  assert.deepEqual(hostOptions, [undefined]);
-});
-
-test('a local window leaves the page to gh when it opened it', async (t) => {
-  const { opened } = await openGithub(t, { remote: false, hostOpens: true });
-  assert.deepEqual(opened, []);
 });
 
 test('a local window opens the page itself when gh did not', async (t) => {

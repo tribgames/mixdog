@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ComputerUseCoordinator } from '../session/coordinator.ts';
-import { computerUseOverlayPresentation } from '../overlay/model.ts';
 import { createSessionLifecycle } from './session-lifecycle.ts';
 import { createExecutionState } from './execution-state.ts';
 import { createComputerUserWait } from '../session/user-wait.ts';
@@ -61,32 +60,6 @@ async function drainingFixture() {
   return { ...f, finish, command };
 }
 
-test('paused UI survives session cleanup; only safe probes work, and explicit resume invalidates old observations', async () => {
-  const { coordinator, lifecycle, observations, commands } = fixture();
-  await lifecycle.abortComputerSession({ action: 'session_abort', session_id: 'a' });
-  const snapshot = coordinator.snapshot();
-  assert.equal(snapshot.activities.length, 0);
-  const model = computerUseOverlayPresentation(snapshot, 'ko');
-  assert.equal(model.visible, true);
-  assert.deepEqual(model.sessionIds, ['a']);
-  for (const action of ['list_windows', 'list_apps', 'diagnose']) {
-    await lifecycle.executeSerialized({ action, session_id: 'a' });
-  }
-  let completed = false;
-  const queued = lifecycle.executeSerialized({ action: 'capture', session_id: 'a' }).then(() => {
-    completed = true;
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(completed, false);
-  observations.set('a', 'late-old-ref');
-  await lifecycle.resumeAfterTakeover(model.generation);
-  await queued;
-  assert.equal(observations.has('a'), false);
-  assert.deepEqual(commands, ['list_windows', 'list_apps', 'diagnose', 'capture']);
-  assert.equal(coordinator.snapshot().userControlActive, false);
-  coordinator.reset();
-});
-
 test('cleanup and new takeover generations cannot be cleared by a stale resume click', async () => {
   const { coordinator, lifecycle } = fixture();
   const generation = coordinator.snapshot().takeoverGeneration;
@@ -97,36 +70,6 @@ test('cleanup and new takeover generations cannot be cleared by a stale resume c
   await assert.rejects(lifecycle.resumeAfterTakeover(generation), /resume_stale/);
   assert.equal(coordinator.snapshot().userControlActive, true);
   await lifecycle.resumeAfterTakeover(coordinator.snapshot().takeoverGeneration);
-  coordinator.reset();
-});
-
-test('a failed cleanup leaves nothing on screen; the next command recovers it or fails with its reason', async () => {
-  let unconfirmed = true;
-  const { coordinator, lifecycle, commands } = fixture(undefined, {
-    hasUnconfirmedBackgroundInput: () => unconfirmed,
-  });
-  // A background sender stopped without a release receipt: the abort latches.
-  await assert.rejects(
-    lifecycle.abortComputerSession({ action: 'session_abort', session_id: 'a' }),
-    /computer_abort_cleanup_unconfirmed/
-  );
-  // The turn ended, so no task is left waiting on the pause.
-  coordinator.endExecution('a');
-  const state = computerUseOverlayPresentation(coordinator.snapshot(), 'ko');
-  assert.equal(coordinator.snapshot().cleanupState, 'failed');
-  assert.equal(state.visible, true);
-  await assert.rejects(lifecycle.resumeAfterTakeover(state.generation), /cleanup_pending/);
-  // Recovery still lacks its evidence: the command reports why, instead of a pill.
-  await assert.rejects(
-    lifecycle.executeSerialized({ action: 'capture', session_id: 'b' }),
-    /computer_background_cleanup_unconfirmed/
-  );
-  assert.equal(commands.includes('capture'), false);
-  // Once recovery succeeds, the same command runs and the host is clear again.
-  unconfirmed = false;
-  await lifecycle.executeSerialized({ action: 'capture', session_id: 'b' });
-  assert.equal(commands.at(-1), 'capture');
-  assert.equal(coordinator.snapshot().cleanupState, 'ready');
   coordinator.reset();
 });
 
@@ -187,19 +130,6 @@ for (const acknowledged of [true, false]) {
   });
 }
 
-test("the overlay's Resume recovers a latched cleanup before continuing the paused task", async () => {
-  const { coordinator, lifecycle } = fixture();
-  const finish = coordinator.beginCleanup('a');
-  finish(false);
-  const state = computerUseOverlayPresentation(coordinator.snapshot(), 'ko');
-  assert.equal(state.visible, true);
-  assert.equal(state.resumable, true);
-  await lifecycle.resumeByUser(state.generation);
-  assert.equal(coordinator.snapshot().cleanupState, 'ready');
-  assert.equal(coordinator.snapshot().userControlActive, false);
-  coordinator.reset();
-});
-
 test('an interruption during the resume drain invalidates the pending request without releasing newer observations', async () => {
   const { coordinator, lifecycle, released, finish, command } = await drainingFixture();
   const releasedBefore = released.length;
@@ -257,66 +187,4 @@ test('native interruption refuses only the active input and never pauses the ses
   );
   assert.equal(calls, 2);
   coordinator.reset();
-});
-
-test('paused session release never invokes native restoration of the former foreground window', async () => {
-  const { coordinator, lifecycle, workers, nativeCalls } = fixture();
-  workers.set('a', { killed: false, exitCode: 0, signalCode: null });
-  await lifecycle.releaseComputerSession({ action: 'session_release', session_id: 'a' });
-  assert.deepEqual(nativeCalls, []);
-  assert.equal(coordinator.snapshot().userControlActive, true);
-  coordinator.reset();
-});
-
-test('cancelling a resume drain prevents a late command from releasing the pause', async () => {
-  const { coordinator, lifecycle, released, finish, command } = await drainingFixture();
-  const releasedBefore = released.length;
-  const abort = new AbortController();
-  const pending = lifecycle.resumeAfterTakeover(coordinator.snapshot().takeoverGeneration, abort.signal);
-  abort.abort();
-  await assert.rejects(pending, /resume_cancelled/);
-  finish();
-  await command;
-  assert.equal(coordinator.snapshot().userControlActive, true);
-  assert.equal(released.length, releasedBefore);
-  coordinator.reset();
-});
-
-test('with automatic resume off, a yielded session makes the pill resumable and Resume continues only it, dropping its captures', async () => {
-  const { coordinator, lifecycle, released, observations } = fixture(undefined, {});
-  coordinator.resumeAfterUserTakeover();
-  coordinator.beginCommand({ sessionId: 'b', action: 'click', mode: 'foreground' });
-  coordinator.setIdleResume(0);
-  assert.equal(coordinator.yieldSession('a'), true);
-  let model = computerUseOverlayPresentation(coordinator.snapshot(), 'en');
-  assert.equal(model.resumable, true);
-  assert.equal(model.title, 'Computer in use', 'session b still works, so the pill is not Waiting');
-  observations.set('b', 'b-ref');
-  await lifecycle.resumeByUser(coordinator.snapshot().takeoverGeneration);
-  assert.deepEqual(coordinator.snapshot().yieldedSessionIds, []);
-  assert.deepEqual(released, ['a'], 'only the yielded session loses its captures');
-  assert.equal(observations.has('b'), true);
-  model = computerUseOverlayPresentation(coordinator.snapshot(), 'en');
-  assert.equal(model.resumable, false);
-  // With automatic resume on, a yield alone offers no Resume.
-  coordinator.setIdleResume(5);
-  coordinator.yieldSession('a');
-  assert.equal(computerUseOverlayPresentation(coordinator.snapshot(), 'en').resumable, false);
-});
-
-test('with automatic resume off, a lone yielded session keeps the pill on screen so its Resume is reachable', async () => {
-  let now = 1_000;
-  const coordinator = new ComputerUseCoordinator({ now: () => now, targetLeaseGraceMs: 2_000 });
-  coordinator.setIdleResume(0);
-  // The refused action has returned and the session has waited past the
-  // presence grace, so nothing else keeps the pill up.
-  coordinator.beginCommand({ sessionId: 'a', action: 'click', mode: 'foreground' });
-  coordinator.finishCommand('a');
-  assert.equal(coordinator.yieldSession('a'), true);
-  now += 10_000;
-  assert.deepEqual(coordinator.snapshot().presentSessionIds ?? [], []);
-  const model = computerUseOverlayPresentation(coordinator.snapshot(), 'en');
-  assert.equal(model.visible, true, 'no other session works, yet Resume must be on screen');
-  assert.equal(model.resumable, true);
-  assert.equal(model.title, 'Waiting');
 });

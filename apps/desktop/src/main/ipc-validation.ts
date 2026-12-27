@@ -51,7 +51,6 @@ import {
   type DesktopNewTaskDraft,
   type DesktopPromptContent,
   type DesktopSubmitOptions,
-  type DesktopTextFileEncoding,
   type DesktopWorkspaceTextWrite,
   type ToolApprovalDecision,
 } from '../shared/contract';
@@ -2074,15 +2073,6 @@ export function requiredTextFileContent(value: unknown, name: string): string {
     throw new TypeError(`${name} is invalid.`);
   }
   return value;
-}
-
-export function requiredTextFileEncoding(value: unknown): DesktopTextFileEncoding | undefined {
-  // The remote lane is JSON: an omitted encoding arrives as `null`.
-  if (value === undefined || value === null) return undefined;
-  if (value === 'utf8' || value === 'utf8bom' || value === 'utf16le' || value === 'utf16be') {
-    return value;
-  }
-  throw new TypeError('file encoding is invalid.');
 }
 
 export function requiredLspDocumentInput(value: unknown): DesktopLspDocumentInput {

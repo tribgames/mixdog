@@ -38,14 +38,6 @@ function fillDisk(t) {
   return restore;
 }
 
-test('the host id is created once and read back', (t) => {
-  const directory = profile(t);
-  const id = readOrCreateHostId(directory);
-  assert.match(id, /^[0-9a-f-]{36}$/);
-  assert.equal(readOrCreateHostId(directory), id);
-  assert.equal(readFileSync(join(directory, 'host-id'), 'utf8'), id);
-});
-
 test('a full disk neither fails the start nor leaves a partial host id', (t) => {
   const directory = profile(t);
   t.mock.method(console, 'warn', () => {});

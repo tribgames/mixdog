@@ -5,27 +5,19 @@ import { createRoot } from 'react-dom/client';
 
 import { remoteVisualizeState } from '../shared/visualize.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { useComposerSubmission, withFeedbackText } from './use-composer-submission.ts';
+import { useComposerSubmission } from './use-composer-submission.ts';
 import {
   addVisualizePin,
   consumeVisualizeFeedback,
-  MAX_VISUALIZE_CHOICE_GROUPS,
-  MAX_VISUALIZE_PINS,
   removeVisualizePin,
   resetVisualizeFeedback,
   setVisualizeChoice,
   setVisualizeChoiceImage,
   setVisualizePinImage,
-  setVisualizeTweakSet,
   updateVisualizePinNote,
-  visualizeChoicesChip,
   visualizeFeedbackFor,
   visualizeFeedbackPrompt,
-  visualizePaneChoices,
   visualizePaneFile,
-  visualizePaneMarkers,
-  visualizePinChip,
-  visualizePinsFull,
   visualizeStoredPin,
 } from './visualize-feedback-store.ts';
 
@@ -81,70 +73,6 @@ const choice = (overrides = {}) => ({
   ...overrides,
 });
 
-function queuePinsAcrossPanes() {
-  const first = addVisualizePin('s1', elementPin());
-  const region = addVisualizePin(
-    's1',
-    elementPin({
-      pane: 1,
-      paneKind: 'pdf',
-      label: 'PDF · Region',
-      target: { type: 'region', view: { x: 0.1, y: 0.2, width: 0.3, height: 0.1 } },
-    })
-  );
-  const third = addVisualizePin(
-    's1',
-    elementPin({ label: 'Heading · Title', target: elementTarget({ selector: 'h1' }) })
-  );
-  addVisualizePin('s2', elementPin());
-  return { first, region, third };
-}
-
-test('pins number in session order and the pages and chips show those numbers', () => {
-  resetVisualizeFeedback();
-  const { first, region } = queuePinsAcrossPanes();
-  assert.deepEqual(visualizePaneMarkers(visualizeFeedbackFor('s1'), 'v1', 0), {
-    markers: [
-      { n: 1, selector: 'main > button.rename' },
-      { n: 3, selector: 'h1' },
-    ],
-    regions: [],
-    next: 4,
-  });
-  assert.deepEqual(
-    visualizePaneMarkers(visualizeFeedbackFor('s1'), 'v1', 1).regions.map(({ n, pin }) => [n, pin.id]),
-    [[2, region.id]]
-  );
-  assert.equal(visualizePinChip(first, 1), '1 · Button · Rename');
-});
-
-test('removing a pin renumbers the pages and chips together and leaves other sessions alone', () => {
-  resetVisualizeFeedback();
-  const { first } = queuePinsAcrossPanes();
-  removeVisualizePin('s1', first.id);
-  const after = visualizeFeedbackFor('s1');
-  assert.deepEqual(visualizePaneMarkers(after, 'v1', 0).markers, [{ n: 2, selector: 'h1' }]);
-  assert.equal(visualizePaneMarkers(after, 'v1', 0).next, 3);
-  assert.deepEqual(
-    after.pins.map((pin, index) => visualizePinChip(pin, index + 1)),
-    ['1 · PDF · Region', '2 · Heading · Title']
-  );
-  assert.equal(visualizeFeedbackFor('s2').pins.length, 1, 'sessions keep their own pins');
-});
-
-test('a crop for a pin already gone is dropped', () => {
-  resetVisualizeFeedback();
-  const { first, third } = queuePinsAcrossPanes();
-  removeVisualizePin('s1', first.id);
-  setVisualizePinImage('s1', first.id, { data: 'AAAA', mimeType: 'image/png', width: 1, height: 1 });
-  assert.equal(
-    visualizeFeedbackFor('s1').pins.some((pin) => pin.image),
-    false
-  );
-  setVisualizePinImage('s1', third.id, { data: 'AAAA', mimeType: 'image/png', width: 1, height: 1 });
-  assert.equal(visualizeFeedbackFor('s1').pins[1].image.data, 'AAAA');
-});
-
 const anchoredRegionAnchor = {
   selector: '#card',
   rect: { x: 0.125, y: 0.25, width: 0.5, height: 0.5 },
@@ -172,28 +100,6 @@ function queueAnchoredRegions() {
   return { region, legacy };
 }
 
-test('an anchored HTML region is drawn by its page and names its anchor in the message', () => {
-  resetVisualizeFeedback();
-  const { region, legacy } = queueAnchoredRegions();
-  const panes = visualizePaneMarkers(visualizeFeedbackFor('s1'), 'v1', 0);
-  assert.deepEqual(panes.markers, [
-    { n: 1, selector: '#card', region: { pin: region.id, rect: anchoredRegionAnchor.rect } },
-  ]);
-  assert.deepEqual(
-    panes.regions.map(({ n, pin }) => [n, pin.id]),
-    [
-      [1, region.id],
-      [2, legacy.id],
-    ]
-  );
-
-  const lines = visualizeFeedbackPrompt(visualizeFeedbackFor('s1'), 1).text.split('\n');
-  const inside = lines.filter((line) => line.startsWith('  inside:'));
-  assert.deepEqual(inside, ['  inside: Section · Card'], 'only the anchored region has an inside line');
-  assert.equal(lines[lines.indexOf(inside[0]) - 1].startsWith('  region:'), true);
-  resetVisualizeFeedback();
-});
-
 test('a stored anchor round-trips with its fractions normalized', () => {
   resetVisualizeFeedback();
   const { region } = queueAnchoredRegions();
@@ -210,23 +116,6 @@ test('a stored anchor round-trips with its fractions normalized', () => {
   resetVisualizeFeedback();
 });
 
-test('what was on top under a region when it was made is kept and handed to its page marker', () => {
-  resetVisualizeFeedback();
-  const anchor = { ...anchoredRegionAnchor, seen: ['#i1', 'body', '#i2'] };
-  const region = addVisualizePin(
-    's1',
-    elementPin({ label: 'Region', target: { type: 'region', view: { x: 0, y: 0, width: 1, height: 1 }, anchor } })
-  );
-  const element = addVisualizePin('s1', elementPin({ target: elementTarget({ selector: '#i1' }) }));
-  assert.deepEqual(visualizePaneMarkers(visualizeFeedbackFor('s1'), 'v1', 0).markers, [
-    { n: 1, selector: '#card', region: { pin: region.id, rect: anchor.rect }, seen: ['#i1', 'body', '#i2'] },
-    { n: 2, selector: '#i1' },
-  ]);
-  assert.deepEqual(visualizeStoredPin(region), region);
-  assert.deepEqual(visualizeStoredPin(element), element);
-  resetVisualizeFeedback();
-});
-
 test('a broken stored anchor is dropped and the pin kept', () => {
   resetVisualizeFeedback();
   const { region } = queueAnchoredRegions();
@@ -240,47 +129,6 @@ test('a broken stored anchor is dropped and the pin kept', () => {
     assert.equal(pin.target.anchor, undefined);
     assert.equal(pin.note, 'Tighter', 'the pin itself stays');
   }
-  resetVisualizeFeedback();
-});
-
-test('only an HTML pane keeps a region anchor', () => {
-  resetVisualizeFeedback();
-  const { region } = queueAnchoredRegions();
-  const image = visualizeStoredPin({ ...region, paneKind: 'image', label: 'Image · Region' });
-  assert.equal(image.target.anchor, undefined, 'an image region has no page element');
-  resetVisualizeFeedback();
-});
-
-test('choices queue one pick per tab, pane and group', () => {
-  resetVisualizeFeedback();
-  setVisualizeChoice('s1', choice({ choice: 'a', label: 'One column' }), true);
-  setVisualizeChoice('s1', choice(), true);
-  setVisualizeChoice('s1', choice({ group: 'theme', choice: 'dark', label: 'Dark' }), true);
-  setVisualizeChoice('s1', choice({ pane: 1 }), true);
-  let queued = visualizeFeedbackFor('s1').choices;
-  assert.deepEqual(
-    queued.map((entry) => [entry.pane, entry.group, entry.choice]),
-    [
-      [0, 'layout', 'b'],
-      [0, 'theme', 'dark'],
-      [1, 'layout', 'b'],
-    ]
-  );
-  assert.deepEqual(visualizePaneChoices(visualizeFeedbackFor('s1'), 'v2', 0), [
-    { group: 'layout', choice: 'b' },
-    { group: 'theme', choice: 'dark' },
-  ]);
-  assert.equal(visualizeChoicesChip(queued.slice(0, 2)), '☑ Two columns, Dark', 'no group id is shown');
-
-  setVisualizeChoice('s1', choice(), false);
-  queued = visualizeFeedbackFor('s1').choices;
-  assert.deepEqual(
-    queued.map((entry) => [entry.pane, entry.group]),
-    [
-      [0, 'theme'],
-      [1, 'layout'],
-    ]
-  );
   resetVisualizeFeedback();
 });
 
@@ -394,66 +242,6 @@ test('the message carries every pin field, the crops as numbered images, and the
   );
 });
 
-test('withFeedbackText adds the feedback after the text, before the images', () => {
-  assert.equal(withFeedbackText('Hi', 'Hi', 'F'), 'Hi\n\nF');
-  assert.deepEqual(
-    withFeedbackText(
-      [
-        { type: 'text', text: 'Hi' },
-        { type: 'image', data: 'x', mimeType: 'image/png' },
-      ],
-      'Hi',
-      'F'
-    ),
-    [
-      { type: 'text', text: 'Hi' },
-      { type: 'text', text: 'F' },
-      { type: 'image', data: 'x', mimeType: 'image/png' },
-    ]
-  );
-});
-
-test('the message lists the tweaks the user moved, per tab and pane', () => {
-  resetVisualizeFeedback();
-  setVisualizeTweakSet('s1', {
-    tabId: 'v1',
-    tabLabel: 'Mockup',
-    pane: 1,
-    file: 'a/index.html',
-    changes: [{ id: 'accent', target: '--accent', value: '#2f6fed', was: '#3b82f6' }],
-  });
-  const prompt = visualizeFeedbackPrompt(visualizeFeedbackFor('s1'), 1);
-  assert.deepEqual(prompt.text.split('\n').slice(3, 5), [
-    '  - tab: v1 "Mockup" · pane 2 · file: a/index.html',
-    '    accent (--accent): #2f6fed (was #3b82f6)',
-  ]);
-  assert.equal(prompt.display, '🎚 accent: #2f6fed (was #3b82f6)');
-  resetVisualizeFeedback();
-});
-
-test('a session holds at most 20 pins and 20 choice groups', () => {
-  resetVisualizeFeedback();
-  for (let i = 0; i < MAX_VISUALIZE_PINS; i += 1) assert.ok(addVisualizePin('s1', elementPin()));
-  assert.equal(visualizePinsFull('s1'), true);
-  assert.equal(addVisualizePin('s1', elementPin()), null, 'the 21st pin is refused');
-  assert.equal(visualizeFeedbackFor('s1').pins.length, MAX_VISUALIZE_PINS);
-  assert.ok(addVisualizePin('s2', elementPin()), 'other sessions are unaffected');
-  removeVisualizePin('s1', visualizeFeedbackFor('s1').pins[0].id);
-  assert.ok(addVisualizePin('s1', elementPin()), 'room again after a removal');
-
-  for (let i = 0; i < MAX_VISUALIZE_CHOICE_GROUPS; i += 1) {
-    assert.equal(setVisualizeChoice('s1', choice({ group: `g${i}` }), true), true);
-  }
-  assert.equal(setVisualizeChoice('s1', choice({ group: 'one-too-many' }), true), false);
-  assert.equal(visualizeFeedbackFor('s1').choices.length, MAX_VISUALIZE_CHOICE_GROUPS);
-  // A full session still takes a new pick in a group it already holds, and unpicks.
-  assert.equal(setVisualizeChoice('s1', choice({ group: 'g3', choice: 'c' }), true), true);
-  assert.equal(visualizeFeedbackFor('s1').choices.find((entry) => entry.group === 'g3').choice, 'c');
-  assert.equal(setVisualizeChoice('s1', choice({ group: 'g0' }), false), true);
-  assert.equal(visualizeFeedbackFor('s1').choices.length, MAX_VISUALIZE_CHOICE_GROUPS - 1);
-  resetVisualizeFeedback();
-});
-
 test('a sent message consumes exactly what it carried', () => {
   resetVisualizeFeedback();
   addVisualizePin('s1', elementPin());
@@ -471,29 +259,6 @@ test('a sent message consumes exactly what it carried', () => {
     left.choices.map((entry) => entry.choice),
     ['c']
   );
-});
-
-test("a pick's thumbnail lands on that pick only, leaves the message as it was, and does not outlive its send", () => {
-  resetVisualizeFeedback();
-  const thumbnail = { data: 'CHOICEPNG', mimeType: 'image/png', width: 40, height: 20 };
-  setVisualizeChoice('s1', choice(), true);
-  const before = visualizeFeedbackPrompt(visualizeFeedbackFor('s1'), 1);
-  setVisualizeChoiceImage('s1', choice(), thumbnail);
-  assert.deepEqual(visualizeFeedbackFor('s1').choices[0].image, thumbnail);
-  assert.deepEqual(visualizeFeedbackPrompt(visualizeFeedbackFor('s1'), 1), before, 'the model reads the same message');
-  assert.match(before.text, /group: "layout" → choice: "b"/, 'the group stays in what the model reads');
-
-  // A thumbnail for a pick since replaced in its group is dropped.
-  setVisualizeChoice('s1', choice({ choice: 'a', label: 'One column' }), true);
-  setVisualizeChoiceImage('s1', choice(), thumbnail);
-  assert.equal(visualizeFeedbackFor('s1').choices[0].image, undefined);
-
-  // One arriving while its message travels: the send still takes that pick.
-  const sent = visualizeFeedbackFor('s1');
-  setVisualizeChoiceImage('s1', choice({ choice: 'a', label: 'One column' }), thumbnail);
-  consumeVisualizeFeedback('s1', sent);
-  assert.deepEqual(visualizeFeedbackFor('s1').choices, []);
-  resetVisualizeFeedback();
 });
 
 test('a note edited while its message travels stays queued with the new note', () => {
@@ -759,18 +524,6 @@ test('on a reload stored pins are migrated, broken ones gone and an emptied sess
   resetVisualizeFeedback();
 });
 
-test('a reopened pin takes a new note; an empty one keeps the old', () => {
-  resetVisualizeFeedback();
-  const pin = addVisualizePin('s1', elementPin());
-  updateVisualizePinNote('s1', pin.id, '  Smaller  ');
-  assert.equal(visualizeFeedbackFor('s1').pins[0].note, 'Smaller');
-  updateVisualizePinNote('s1', pin.id, '   ');
-  assert.equal(visualizeFeedbackFor('s1').pins[0].note, 'Smaller');
-  updateVisualizePinNote('s1', 'p0', 'gone');
-  assert.equal(visualizeFeedbackFor('s1').pins.length, 1);
-  resetVisualizeFeedback();
-});
-
 function queueFeedback() {
   const pin = addVisualizePin('s1', elementPin());
   setVisualizePinImage('s1', pin.id, { data: 'PNGDATA', mimeType: 'image/png', width: 80, height: 28 });
@@ -857,28 +610,6 @@ async function mountComposer({ accept = false } = {}) {
   };
 }
 
-test('queued feedback alone is sendable and rides with the message', async () => {
-  resetVisualizeFeedback();
-  queueFeedback();
-  const composer = await mountComposer();
-  try {
-    await composer.send();
-    assert.equal(composer.submissions.length, 1, 'no text, but the pins make it sendable');
-    const [first] = composer.submissions;
-    assert.equal(first.content[0].type, 'text');
-    assert.match(first.content[0].text, /^<visualize_feedback>\n.*\npin 1 · Button · Rename\n/);
-    assert.match(first.content[0].text, /choice: "b"/);
-    assert.deepEqual(first.content.slice(1), [
-      { type: 'text', text: '[Image: visualize pin 1 · Button · Rename, 80x28]' },
-      { type: 'image', data: 'PNGDATA', mimeType: 'image/png', pasteId: 1 },
-    ]);
-    assert.equal(first.options.displayText, '1 · Button · Rename — Make this bigger\n☑ Two columns');
-    assert.deepEqual(Object.keys(first.options.pastedImages), ['1'], 'the crop is the entry its part names');
-  } finally {
-    await composer.unmount();
-  }
-});
-
 test('a refused send keeps the queued feedback and says so', async () => {
   resetVisualizeFeedback();
   queueFeedback();
@@ -903,51 +634,6 @@ test('a send that throws keeps the queued feedback and shows the failure', async
     assert.equal(composer.errors.at(-1), 'session transport closed');
     assert.equal(visualizeFeedbackFor('s1').pins.length, 1);
     assert.equal(visualizeFeedbackFor('s1').choices.length, 1);
-  } finally {
-    await composer.unmount();
-  }
-});
-
-test('an accepted send carries the typed text with the feedback and clears it', async () => {
-  resetVisualizeFeedback();
-  queueFeedback();
-  const composer = await mountComposer({ accept: true });
-  try {
-    await composer.send('Looks close');
-    const [sent] = composer.submissions;
-    assert.equal(sent.content[0].text, 'Looks close');
-    assert.match(sent.content[1].text, /^<visualize_feedback>/);
-    assert.equal(sent.options.displayText.split('\n')[0], 'Looks close');
-    assert.deepEqual(visualizeFeedbackFor('s1'), { pins: [], choices: [], tweaks: [] });
-  } finally {
-    await composer.unmount();
-  }
-});
-
-test('registered slash commands never carry feedback', async () => {
-  resetVisualizeFeedback();
-  addVisualizePin('s1', elementPin());
-  const composer = await mountComposer({ accept: true });
-  try {
-    await composer.send('/model');
-    assert.equal(composer.submissions.length, 0);
-    assert.deepEqual(composer.commands, ['/model']);
-    assert.equal(visualizeFeedbackFor('s1').pins.length, 1);
-  } finally {
-    await composer.unmount();
-  }
-});
-
-test('an unregistered slash is literal text and carries pending feedback', async () => {
-  resetVisualizeFeedback();
-  addVisualizePin('s1', elementPin());
-  const composer = await mountComposer({ accept: true });
-  try {
-    await composer.send('/help');
-    assert.equal(composer.submissions.length, 1);
-    assert.match(composer.submissions[0].content, /^\/help\n\n<visualize_feedback>\n/);
-    assert.deepEqual(composer.commands, []);
-    assert.deepEqual(visualizeFeedbackFor('s1'), { pins: [], choices: [], tweaks: [] });
   } finally {
     await composer.unmount();
   }

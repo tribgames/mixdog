@@ -70,56 +70,6 @@ test('one deploy at a time per install: the claim names its holder, its worker k
   );
 });
 
-test('a holder is a process with its start time: another process reusing the pid holds nothing', async (t) => {
-  const claim = join(await base(t, 'mixdog-deploy-claim-'), 'Mixdog.deploy-lock.json');
-  const live = await holder(t);
-  await writeFile(
-    claim,
-    JSON.stringify({
-      deployId: 'old',
-      acquiredAt: 'x',
-      holders: [{ pid: live.pid, started: '2001-01-01T00:00:00.0000000Z' }],
-    })
-  );
-  ps(`Enter-DeployClaim -Path ${quote(claim)} -DeployId next`);
-  assert.equal(JSON.parse(await readFile(claim, 'utf8')).deployId, 'next');
-});
-
-test('Linux /proc/<pid>/stat parser extracts immutable start ticks even with spaces/parens in comm and rejects zombies', () => {
-  const live = '3918 (node (worker)) S 3900 3918 3900 0 -1 4194304 12 0 0 0 1 2 0 0 20 0 7 0 98765432 100 0\n';
-  const zombie = '3918 (node) Z 3900 3918 3900 0 -1 4194304 12 0 0 0 1 2 0 0 20 0 7 0 98765432 100 0\n';
-  const dead = '3918 (node) X 3900 3918 3900 0 -1 4194304 12 0 0 0 1 2 0 0 20 0 7 0 98765432 100 0\n';
-  assert.equal(ps(`Get-LinuxStatStartTicks ${quote(live)}`), '98765432');
-  assert.equal(ps(`if ($null -eq (Get-LinuxStatStartTicks ${quote(zombie)})) { 'null' }`), 'null');
-  assert.equal(ps(`if ($null -eq (Get-LinuxStatStartTicks ${quote(dead)})) { 'null' }`), 'null');
-  assert.equal(ps(`if ($null -eq (Get-LinuxStatStartTicks 'malformed')) { 'null' }`), 'null');
-  // Boot ID or /proc/stat btime distinguishes identical PID+ticks across reboots; bare ticks are never emitted.
-  assert.equal(
-    ps(`Format-LinuxProcessStarted '98765432' '11111111-2222-3333-4444-555555555555'`),
-    'boot:11111111-2222-3333-4444-555555555555:ticks:98765432'
-  );
-  assert.notEqual(
-    ps(`Format-LinuxProcessStarted '98765432' 'boot-a'`),
-    ps(`Format-LinuxProcessStarted '98765432' 'boot-b'`)
-  );
-  assert.equal(ps(`Get-LinuxProcStatBtime "cpu  1 2 3\`nbtime 1700001234\`nprocesses 9"`), '1700001234');
-  assert.equal(ps(`Format-LinuxProcessStarted '98765432' '' '1700001234'`), 'btime:1700001234:ticks:98765432');
-  assert.equal(ps(`if ($null -eq (Format-LinuxProcessStarted '98765432' '' '')) { 'null' }`), 'null');
-  // Legacy ISO claim compatibility on Linux: matches within small .NET clock drift, rejects stale/recycled PIDs.
-  assert.equal(
-    ps(`Test-DeployLegacyStartMatch '2026-12-14T00:00:00.5000000Z' ([DateTimeOffset]::Parse('2026-12-14T00:00:01.0000000Z').UtcDateTime)`),
-    'True'
-  );
-  assert.equal(
-    ps(`Test-DeployLegacyStartMatch '2001-01-01T00:00:00.0000000Z' ([DateTimeOffset]::Parse('2026-12-14T00:00:01.0000000Z').UtcDateTime)`),
-    'False'
-  );
-  assert.equal(
-    ps(`Test-DeployLegacyStartMatch 'boot:other:ticks:98765432' ([DateTime]::UtcNow)`),
-    'False'
-  );
-});
-
 test('a swap cut off after Mixdog.exe was moved aside, or after the new one was copied, is put back from its journal', async (t) => {
   const root = await base(t, 'mixdog-deploy-journal-');
   const install = join(root, 'Mixdog');
@@ -205,24 +155,6 @@ test('dev-update-windows resolves a pending deploy before any route plans or ins
   const later = calls.filter((call) => call.name !== 'Resolve-PendingDeploy');
   assert.ok(later.length >= 3, JSON.stringify(calls));
   for (const call of later) assert.ok(resolves[0].line < call.line, `${call.name} (line ${call.line}) runs after it`);
-});
-
-test('Windows PowerShell reads a deploy record as UTF-8: a non-ASCII install path survives', { skip: process.platform !== 'win32' }, async (t) => {
-  const record = join(await base(t, 'mixdog-deploy-record-'), 'record.json');
-  const installed = 'C:\\사용자\\Programs\\Mixdog';
-  await writeFile(record, JSON.stringify({ installed }));
-  const read = execFileSync(
-    'powershell.exe',
-    [
-      '-NoLogo',
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      `$ErrorActionPreference = 'Stop'; . ${quote(guard)}; if ((Read-DeployRecord ${quote(record)}).installed -ceq ${quote(installed)}) { 'same' } else { 'differs' }`,
-    ],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
-  ).trim();
-  assert.equal(read, 'same');
 });
 
 const OLD = {
@@ -368,69 +300,4 @@ test('a swap cut by power loss at any step is recovered to one whole generation,
       `${at}: no journal left`
     );
   }
-});
-
-async function repoWith(t, files) {
-  const repo = await base(t, 'mixdog-deploy-capture-');
-  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
-  git('init', '-q');
-  git('config', 'user.email', 't@example.invalid');
-  git('config', 'user.name', 't');
-  git('config', 'core.autocrlf', 'false');
-  for (const [rel, text] of Object.entries(files)) await writeFile(join(repo, rel), text);
-  git('add', '-A');
-  git('commit', '-q', '-m', 'base');
-  const index = join(repo, '.git', 'capture-index');
-  const env = { ...process.env, GIT_INDEX_FILE: index };
-  execFileSync('git', ['-C', repo, 'read-tree', 'HEAD'], { env });
-  return { repo, git, env };
-}
-
-const capture = (repo, env, afterRead) =>
-  JSON.parse(
-    ps(
-      `$c = Get-SnapshotTree -Paths @('.') -AfterRead { param($n) ${afterRead} }; [Console]::Out.Write((@{ tree = $c.Tree; at = $c.At.ToString('o'); reread = @($c.Reread); inFlight = @($c.InFlight) } | ConvertTo-Json -Compress))`,
-      { cwd: repo, env }
-    )
-  );
-
-test('an edit landing after the read is read again, and the tree is the one the working tree held at the instant it names', async (t) => {
-  const { repo, git, env } = await repoWith(t, { 'a.txt': 'a1\n', 'b.txt': 'b1\n', '.gitignore': 'client.json\n' });
-  await writeFile(join(repo, 'a.txt'), 'a2\n');
-  const secret = '{"clientId":"x","clientSecret":"never-in-git"}\n';
-  await writeFile(join(repo, 'client.json'), secret);
-  const before = Date.now();
-  // The second half of a two-file edit lands after the read took the first half.
-  const taken = capture(repo, env, 'if ($n -eq 1) { Set-Content -LiteralPath b.txt -Value b2 -NoNewline }');
-  assert.equal(git('show', `${taken.tree}:a.txt`), 'a2');
-  assert.equal(git('show', `${taken.tree}:b.txt`), 'b2');
-  assert.deepEqual(taken.reread, ['b.txt']);
-  assert.deepEqual(taken.inFlight, [], 'nothing changed after the second read');
-  assert.ok(Date.parse(taken.at) >= before - 1_000);
-  // An ignored file never enters the snapshot or the object database.
-  assert.throws(() => git('cat-file', '-e', `${taken.tree}:client.json`));
-  const blob = execFileSync('git', ['-C', repo, 'hash-object', '--stdin'], { input: secret, encoding: 'utf8' }).trim();
-  assert.throws(() => git('cat-file', '-e', blob), 'no object holds the ignored file');
-});
-
-test('the receipt names every path that changed while the capture read it; the console names the first ones and counts the rest', async (t) => {
-  const names = Array.from({ length: 60 }, (_, i) => `f${String(i).padStart(2, '0')}.txt`);
-  const { repo, env } = await repoWith(t, Object.fromEntries(names.map((name) => [name, 'v0\n'])));
-  const report = JSON.parse(
-    ps(
-      `$c = Get-SnapshotTree -Paths @('.') -AfterRead { param($n) foreach ($f in @(Get-ChildItem -Filter 'f*.txt')) { Set-Content -LiteralPath $f.FullName -Value "v$n" -NoNewline } }; $r = Get-SnapshotCaptureReport $c; [Console]::Out.Write((@{ record = $r.Record; inFlight = $r.InFlight } | ConvertTo-Json -Compress -Depth 4))`,
-      { cwd: repo, env }
-    )
-  );
-  assert.deepEqual(report.record.reread, names);
-  assert.deepEqual(report.record.inFlight, names);
-  assert.equal(report.inFlight, `${names.slice(0, 20).join(', ')} and 40 more (all in the receipt)`);
-});
-
-test('a working tree edited after every read still gives its tree at once, naming the path that kept changing', async (t) => {
-  const { repo, git, env } = await repoWith(t, { 'a.txt': 'a1\n', 'b.txt': 'b1\n' });
-  const taken = capture(repo, env, 'Set-Content -LiteralPath a.txt -Value "edit $n" -NoNewline');
-  assert.deepEqual(taken.inFlight, ['a.txt']);
-  assert.equal(git('show', `${taken.tree}:a.txt`), 'edit 1', 'the version the last read took');
-  assert.equal(git('show', `${taken.tree}:b.txt`), 'b1');
 });

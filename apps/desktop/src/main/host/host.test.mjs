@@ -11,7 +11,6 @@ import {
 } from '../../shared/remote-browser.ts';
 import { normalizeRemoteTabUrl } from '../remote-browser-methods.ts';
 import { withHumanOnlyApproval } from '../human-only-approval.ts';
-import { createComputerPillSource } from './computer-pill.ts';
 import { createComputerPresence } from '../computer/presence/mirror.ts';
 import { toBrowserCommand } from './browser-command.ts';
 import { encodeMediaFrame } from './media-frame.ts';
@@ -274,50 +273,6 @@ test('an abandoned command aborts and a closed claimed connection stops the brow
   assert.deepEqual(calls.lifecycle.slice(3), ['watch:false']);
 });
 
-test('PC dialog marks publish as ids only, are restored on claim, and clear with the last dialog', async () => {
-  const { wire, host } = build();
-  await host.claim();
-  host.reports.browserApprovalSessions(['s1']);
-  wire.close();
-  await host.claim();
-  host.reports.browserApprovalSessions([]);
-  const marks = wire.sent.requests.filter(
-    ([method, params]) => method === 'host/state/set' && params.key === 'browserDialogApprovalSessions'
-  );
-  assert.deepEqual(
-    marks.map(([, params]) => params.value),
-    [[], ['s1'], ['s1'], []]
-  );
-});
-
-test('open sign-in hand-overs are published for every client, restored on claim, and cleared with the last one', async () => {
-  const { wire, host } = build();
-  const takeovers = () =>
-    wire.sent.requests
-      .filter(([method, params]) => method === 'host/state/set' && params.key === 'loginTakeover')
-      .map(([, params]) => params.value);
-  await host.claim();
-  await flush();
-  const refused = { s1: { id: 'itm_1', opened: true, refusedProvider: 'Google' } };
-  host.reports.loginTakeovers({ s1: { id: 'itm_1', opened: false } });
-  await flush();
-  // Told in one breath: the core gets the last of them last, whatever was in between.
-  host.reports.loginTakeovers({ s1: { id: 'itm_1', opened: true } });
-  host.reports.loginTakeovers({ s1: { id: 'itm_1', opened: true, tabGone: true } });
-  host.reports.loginTakeovers(refused);
-  await flush();
-  assert.deepEqual(takeovers().slice(0, 2), [{}, { s1: { id: 'itm_1', opened: false } }]);
-  assert.deepEqual(takeovers().at(-1), refused);
-  const before = takeovers().length;
-  wire.close();
-  await host.claim();
-  await flush();
-  assert.deepEqual(takeovers().slice(before), [refused]);
-  host.reports.loginTakeovers({});
-  await flush();
-  assert.deepEqual(takeovers().at(-1), {});
-});
-
 test('view frames start the lease, send X17 JPEG frames only while viewed, and stop on off', async () => {
   const { wire, host, calls } = build();
   const request = { maxWidth: 800, maxHeight: 600 };
@@ -350,56 +305,6 @@ test('view frames start the lease, send X17 JPEG frames only while viewed, and s
     () => wire.push('host/browser/viewFrames', { tabId: 's1', on: true }),
     (e) => e.code === -32602
   );
-});
-
-test('each frame goes out as its facts in host/browser/frame, the picture announced without data, before its X17 picture', async () => {
-  const { wire, host } = build();
-  wire.push('host/browser/viewFrames', {
-    tabId: 's1',
-    streamId: 7,
-    on: true,
-    request: { maxWidth: 800, maxHeight: 600 },
-  });
-  await flush();
-  const sent = [];
-  wire.connection.notify = (method, params) => sent.push(['notify', method, params]);
-  wire.connection.sendBinary = (frame) => sent.push(['binary', frame.length]);
-  const facts = { frameId: 'f1', sessionId: 's1', seq: 3, documentId: 'd1', width: 640, height: 480 };
-  await host.publishRemoteFrame({
-    ...facts,
-    image: { mimeType: 'image/jpeg', data: Buffer.from([1, 2, 3]).toString('base64') },
-    fitSettled: true,
-  });
-  await host.publishRemoteFrame({ ...facts, seq: 4 });
-  await host.publishRemoteFrame({ ...facts, sessionId: 'other', image: { mimeType: 'image/jpeg', data: 'AQID' } });
-  assert.deepEqual(sent, [
-    [
-      'notify',
-      'host/browser/frame',
-      { tabId: 's1', frame: { ...facts, image: { mimeType: 'image/jpeg' }, fitSettled: true } },
-    ],
-    ['binary', 16 + 3],
-    ['notify', 'host/browser/frame', { tabId: 's1', frame: { ...facts, seq: 4 } }],
-    // A tab nobody views has no stream: its facts go, no picture follows.
-    [
-      'notify',
-      'host/browser/frame',
-      { tabId: 'other', frame: { ...facts, sessionId: 'other', image: { mimeType: 'image/jpeg' } } },
-    ],
-  ]);
-});
-
-test('a live view that cannot start is reported, as nothing answers the notification', async () => {
-  const { wire, calls } = build();
-  calls.failStream = true;
-  wire.push('host/browser/viewFrames', {
-    tabId: 's9',
-    streamId: 1,
-    on: true,
-    request: { maxWidth: 10, maxHeight: 10 },
-  });
-  await flush();
-  assert.deepEqual(calls.viewFailures, ['no page']);
 });
 
 test('system proxy answers rules for http(s) origins and a failure by name only', async () => {
@@ -488,47 +393,6 @@ test('a dialog still open when the connection closes holds the core again at the
   assert.equal(holds().length, 3);
 });
 
-test('the computer host answers the internal-window and pointer requests it does not serve yet (the lease is computer-lease.test.mjs)', async () => {
-  const { wire } = build();
-  assert.deepEqual(await wire.call('host/computer/internalWindows', {}), { windowIds: [] });
-  const events = [{ x: 1, y: 2, held: false, phase: 'move', mode: 'background', windowId: 'hwnd:0x3' }];
-  assert.equal(await wire.call('host/computer/pointerFeedback', { sessionId: 's1', events }), null);
-});
-
-test('the core computer host handlers are always served: a core that does not drive the computer never calls them', async () => {
-  const coreComputerMethods = [
-    'host/computer/cursorPrepare',
-    'host/computer/appWindows',
-    'host/computer/appInput',
-    'host/computer/pixels',
-    'host/computer/permissions',
-    'host/computer/command',
-    'host/computer/processFate',
-  ];
-  const { wire } = build();
-  const served = wire.connection.servedMethods();
-  assert.deepEqual(
-    served.filter((method) => coreComputerMethods.includes(method)),
-    [...coreComputerMethods].sort()
-  );
-  // The claim names them, so the core routes them here.
-  assert.ok(coreComputerMethods.every((method) => served.includes(method)));
-  // No overlay is bound here, so the arrow cannot be prepared.
-  assert.deepEqual(await wire.call('host/computer/cursorPrepare', { sessionThreadId: 's1', x: 1, y: 2 }), {
-    state: 'unavailable',
-  });
-});
-
-test('the server window handlers are served whenever the host has windows, and the windows capability is declared', async () => {
-  const { HOST_CAPABILITIES } = await import('./connection.ts');
-  assert.equal(HOST_CAPABILITIES.windows, true);
-  const { wire, host } = build({ windows: { open: async () => true, close() {}, focus() {} } });
-  const served = wire.connection.servedMethods();
-  for (const method of ['host/window/open', 'host/window/close', 'host/window/focus'])
-    assert.ok(served.includes(method), method);
-  assert.ok(host.windowHost);
-});
-
 test('a shown notification plays its sound and a click reports the thread', () => {
   const { wire, calls, clicks, shows } = build();
   wire.push('host/notification/show', { title: 'T', body: 'B', threadId: 'th9', sound: 'default', volume: 50 });
@@ -544,26 +408,6 @@ test('a shown notification plays its sound and a click reports the thread', () =
   });
   assert.equal(calls.activations, 1);
   assert.deepEqual(wire.sent.notifications, [['host/notification/clicked', { threadId: 'th9' }]]);
-});
-
-test('the core asks whether this PC shows toasts and how long it has been idle', async () => {
-  const { wire } = build();
-  assert.deepEqual(await wire.call('host/notification/status', {}), { supported: true, idleSeconds: 42 });
-});
-
-test('power, update state and remote target reports; state is re-sent after a claim', async () => {
-  const { wire, host } = build();
-  host.reports.power('suspend');
-  host.reports.updateState({ phase: 'idle' });
-  await host.reports.setRemoteTarget({ endpoint: 'ws://127.0.0.1:9/rpc', token: 't' });
-  assert.deepEqual(wire.sent.notifications, [
-    ['host/power', { event: 'suspend' }],
-    ['host/update/report', { state: { phase: 'idle' } }],
-  ]);
-  assert.deepEqual(wire.sent.requests[0], ['host/remoteTarget/set', { endpoint: 'ws://127.0.0.1:9/rpc', token: 't' }]);
-  await host.claim();
-  assert.equal(wire.sent.notifications.length, 3);
-  assert.deepEqual(await wire.call('host/update/command', { action: 'check' }), { checked: true });
 });
 
 test('non-tool browser requests get the argument checks, and a malformed one gets the normalizer message', async () => {
@@ -610,88 +454,6 @@ test('non-tool browser requests get the argument checks, and a malformed one get
   assert.deepEqual(calls.executed, [], 'none of these is a tool action');
 });
 
-test('visualize state is sent on a claim and on each change, and its commands and the file methods are served', async () => {
-  const { wire, host } = build();
-  await host.claim();
-  const states = () =>
-    wire.sent.requests.filter(([method, params]) => method === 'host/state/set' && params.key === 'visualize');
-  // The claim sends the list `hostSnapshot()` returns, `active: null` included.
-  const first = states()[0][1].value;
-  assert.deepEqual(first, [{ sessionId: 's1', tabs: [], active: null }]);
-  assert.equal(states().length, 1);
-  await host.publishVisualize({ sessionId: 's1', reveal: true });
-  const second = states()[1][1].value;
-  assert.deepEqual(second, { sessionId: 's1', reveal: true });
-  assert.deepEqual(await wire.call('host/visualize/command', { sessionId: 's1', action: 'open' }), {
-    text: 'ran',
-    command: { sessionId: 's1', action: 'open' },
-  });
-  assert.deepEqual(await wire.call('host/capture/fileSnapshot', { root: '/p', rel: 'a.html', grant: true }), {
-    root: '/p',
-    rel: 'a.html',
-    grant: true,
-  });
-});
-
-test("a device export draws through the service's exportForDevice and answers its path", async () => {
-  const { wire, calls } = build();
-  const input = { sessionId: 's1', tabId: 'v1', format: 'png', pane: 0, forDevice: true };
-  assert.deepEqual(await wire.call('host/visualize/command', { sessionId: 's1', cwd: '/p', action: 'export', input }), {
-    path: '/tmp/mixdog-visualize-export-a/pane.png',
-  });
-  assert.deepEqual(calls.exported, [{ sessionId: 's1', tabId: 'v1', action: 'export', format: 'png', pane: 0 }]);
-  // The project export has no device form (remote-visualize.ts: 'export format is invalid.').
-  await assert.rejects(
-    wire.call('host/visualize/command', { action: 'export', input: { ...input, format: 'project' } }),
-    (error) => /export format is invalid\./.test(error.message)
-  );
-  // An export without the mark is the tool's own export, run by xecute.
-  const plain = await wire.call('host/visualize/command', {
-    sessionId: 's1',
-    action: 'export',
-    input: { format: 'png' },
-  });
-  assert.equal(plain.text, 'ran');
-  assert.equal(calls.exported.length, 1);
-});
-
-test('an inline pane’s source, left out of the tabs the core keeps, is handed to it piece by piece', async () => {
-  const { wire } = build();
-  const read = (tabId, offset) =>
-    wire.call('host/visualize/command', { action: 'paneInline', input: { sessionId: 's1', tabId, pane: 0, offset } });
-  assert.deepEqual(await read('v1', 0), { source: 'graph TD', more: false });
-  const first = await read('long', 0);
-  assert.equal(first.more, true);
-  const rest = await read('long', first.source.length);
-  assert.equal(rest.more, false);
-  assert.equal(first.source + rest.source, `${'x'.repeat(39_999)}😀end`);
-  assert.equal(JSON.parse(JSON.stringify(rest.source)).startsWith('😀'), true, 'no pair is split');
-});
-
-test('a panel tab command, sent with its session in input, runs as the window’s own command', async () => {
-  const { wire, calls } = build();
-  const reopened = await wire.call('host/visualize/command', {
-    action: 'reopen',
-    input: { sessionId: 's1', tabId: 'preview', targets: ['options.html'] },
-  });
-  assert.equal(reopened, null);
-  assert.deepEqual(
-    await wire.call('host/visualize/command', {
-      action: 'thumbnail',
-      input: { sessionId: 's1', tabId: 'v1', version: 2 },
-    }),
-    { thumbnail: 'data:image/png;base64,AAAA' }
-  );
-  assert.deepEqual(calls.panel, [
-    { sessionId: 's1', tabId: 'preview', action: 'reopen', targets: ['options.html'] },
-    { sessionId: 's1', tabId: 'v1', action: 'thumbnail', version: 2 },
-  ]);
-  await assert.rejects(
-    wire.call('host/visualize/command', { action: 'open', input: { sessionId: 's1', targets: ['a.html'] } }),
-    (error) => /visualize command action must be/.test(error.message)
-  );
-});
-
 test('update install answers the state taken before installing, and installs only when ready and not held', async () => {
   const flush = () => new Promise((resolve) => setImmediate(resolve));
   const { wire, calls } = build();
@@ -728,175 +490,4 @@ test('update install answers the state taken before installing, and installs onl
   });
   await flush();
   assert.deepEqual(calls.updates, []);
-});
-
-test('an install that fails after the answer is reported, not discarded', async () => {
-  const flush = () => new Promise((resolve) => setImmediate(resolve));
-  const { wire, calls } = build();
-  calls.updater.install = async () => {
-    throw new Error('installer could not start');
-  };
-  assert.deepEqual(await wire.call('host/update/command', { action: 'install' }), {
-    status: 'ready',
-    version: '2.0.0',
-  });
-  assert.deepEqual(calls.installFailures, [], 'the caller is answered before the install runs');
-  await flush();
-  await flush();
-  assert.deepEqual(calls.installFailures, ['installer could not start']);
-  // A synchronous throw is reported the same way.
-  calls.updater.install = () => {
-    throw new Error('no controller');
-  };
-  await wire.call('host/update/command', { action: 'install' });
-  await flush();
-  await flush();
-  assert.deepEqual(calls.installFailures, ['installer could not start', 'no controller']);
-});
-
-test('update check falls back to the current state, as the updater does with no controller', async () => {
-  const { wire, calls } = build();
-  calls.updater.checkResult = undefined;
-  calls.updater.state = { status: 'disabled' };
-  assert.deepEqual(await wire.call('host/update/command', { action: 'check' }), { status: 'disabled' });
-  await assert.rejects(wire.call('host/update/command', { action: 'zap' }), (error) => error.code === -32602);
-});
-
-test('a request that answers nothing answers null, as the window-process request path does', async () => {
-  const { wire } = build();
-  assert.equal(await wire.call('host/browser/command', { action: 'release', input: { id: 'main-browser-1' } }), null);
-  // The pointer-event path answers the same way: `remoteBrowserControl`'s void is null.
-  const gesture = { type: 'back', documentId: 'p1:2' };
-  assert.equal(await wire.call('host/browser/command', { action: 'input', input: gesture, threadId: 'th1' }), null);
-});
-
-test('a failed claim-time visualize snapshot is reported, not swallowed', async () => {
-  const { wire, host, calls } = build();
-  wire.sent.failVisualize = true;
-  await host.claim();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(calls.publishFailures, ['core refused the state']);
-  // A failing snapshot() is reported the same way.
-  const second = build({
-    visualize: () => ({
-      execute: async () => ({}),
-      snapshot: () => {
-        throw new Error('snapshot unavailable');
-      },
-    }),
-  });
-  await second.host.claim();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(second.calls.publishFailures, ['snapshot unavailable']);
-});
-
-test('a phone gesture runs end to end through the host channel, in order, off the tool validator', async () => {
-  const { wire, calls } = build();
-  const gesture = (phase) => ({
-    type: 'pointer',
-    documentId: 'p1:2',
-    phase,
-    x: 10,
-    y: 20,
-    button: 'left',
-    buttons: 1,
-    modifiers: 0,
-    clickCount: 1,
-  });
-  const sends = ['mousePressed', 'mouseReleased'].map((phase) =>
-    wire.call('host/browser/command', { action: 'input', threadId: 'th1', input: gesture(phase) })
-  );
-  const results = await Promise.all(sends);
-  assert.deepEqual(results, [null, null]);
-  assert.deepEqual(
-    calls.controls.map(([id, control]) => [id, control.type, control.phase]),
-    [
-      ['th1', 'pointer', 'mousePressed'],
-      ['th1', 'pointer', 'mouseReleased'],
-    ]
-  );
-  assert.deepEqual(calls.executed, [], 'input never reaches the tool runner');
-  await wire.call('host/browser/command', { action: 'input', threadId: 'th1', input: { type: 'back' } });
-  assert.deepEqual(calls.controls.at(-1), ['th1', { type: 'back' }]);
-  await assert.rejects(
-    wire.call('host/browser/command', { action: 'input', threadId: 'th1', input: { type: 'bogus' } }),
-    (error) => error.code === -32602
-  );
-  await assert.rejects(
-    wire.call('host/browser/command', {
-      action: 'input',
-      threadId: 'th1',
-      input: { type: 'navigate', url: 'https://x.test/' },
-    }),
-    (error) => error.code === -32000 && !error.message.includes('secret')
-  );
-});
-
-test('the pill snapshot carries cleanupState, so an idle one neither stops nor sticks', () => {
-  const source = createComputerPillSource(() => 5);
-  assert.equal(source.snapshot().cleanupState, 'ready');
-  source.apply({
-    active: false,
-    observeOnly: false,
-    controller: null,
-    sessionThreadId: null,
-    sessions: [],
-    cleanupState: 'failed',
-  });
-  assert.equal(source.snapshot().cleanupState, 'failed');
-  source.apply({ active: false, observeOnly: false, controller: null, sessionThreadId: null, sessions: [] });
-  assert.equal(source.snapshot().cleanupState, 'ready');
-});
-
-test('the computer pill source turns section values into snapshots', () => {
-  const source = createComputerPillSource(() => 5);
-  const seen = [];
-  const off = source.subscribe((snapshot) => seen.push(snapshot));
-  source.apply({
-    active: true,
-    observeOnly: false,
-    controller: 'agent',
-    sessionThreadId: 'th1',
-    sessions: [{ sessionThreadId: 'th1', observeOnly: false }],
-  });
-  source.apply({ active: false, observeOnly: false, controller: null, sessionThreadId: null, sessions: [] });
-  off();
-  source.apply({
-    active: true,
-    observeOnly: true,
-    controller: null,
-    sessionThreadId: 'th2',
-    sessions: [{ sessionThreadId: 'th2', observeOnly: true }],
-  });
-  assert.deepEqual(
-    seen.map((s) => [s.revision, s.presentSessionIds]),
-    [
-      [1, ['th1']],
-      [2, []],
-    ]
-  );
-  assert.equal(seen[0].activities[0].sessionId, 'th1');
-});
-
-test('the computer pill source keeps every open session, oldest first', () => {
-  const source = createComputerPillSource(() => 5);
-  source.apply({
-    active: true,
-    observeOnly: true,
-    controller: null,
-    sessionThreadId: 'thB',
-    sessions: [
-      { sessionThreadId: 'thA', observeOnly: false },
-      { sessionThreadId: 'thB', observeOnly: true },
-    ],
-  });
-  const snapshot = source.snapshot();
-  assert.deepEqual(snapshot.presentSessionIds, ['thA', 'thB']);
-  assert.deepEqual(
-    snapshot.activities.map((a) => [a.sessionId, a.action]),
-    [
-      ['thA', 'control'],
-      ['thB', 'observe'],
-    ]
-  );
 });

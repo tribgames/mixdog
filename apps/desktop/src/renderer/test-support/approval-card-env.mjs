@@ -8,13 +8,7 @@ export const dom = new JSDOM('<!doctype html><section class="conversation"><div 
 dom.window.Element.prototype.scrollIntoView = () => {};
 // jsdom's hasFocus() is true only while an element holds focus; a window with
 // the keyboard focus but nothing focused is the real browser's usual state.
-let windowHasFocus = true;
-dom.window.document.hasFocus = () => windowHasFocus;
-export const setWindowFocus = (on) =>
-  act(async () => {
-    windowHasFocus = on;
-    dom.window.dispatchEvent(new dom.window.Event(on ? 'focus' : 'blur'));
-  });
+dom.window.document.hasFocus = () => true;
 for (const key of [
   'window',
   'document',

@@ -1,5 +1,5 @@
 {
-  "description": "mixdog-native-push-v1 cross-check vector (from apps/desktop/src/shared/native-push-crypto.ts NATIVE_PUSH_TEST_VECTOR). Native decryptors must turn mx into plaintext using devicePrivatePkcs8 (base64url PKCS#8) or the raw devicePrivateKey scalar.",
+  "description": "mixdog-native-push-v1 cross-check vector. Native decryptors must turn mx into plaintext using devicePrivatePkcs8 (base64url PKCS#8) or the raw devicePrivateKey scalar.",
   "devicePublicKey": "BA3gsNuflWc_YtOOjL4UlR6XsAjDlhnotjRhlhX8bD2uYLd8QaH-VWyEfF8_Q92IyBYFsmuaJEWaMF0OYB5m71o",
   "devicePrivateKey": "MkQCGyPWPK3k6ZYSbLs_DKdI0CN8OO6PnSLcS0m0Dtw",
   "devicePrivatePkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgMkQCGyPWPK3k6ZYSbLs_DKdI0CN8OO6PnSLcS0m0DtyhRANCAAQN4LDbn5VnP2LTjoy-FJUel7AIw5YZ6LY0YZYV_Gw9rmC3fEGh_lVshHxfP0PdiMgWBbJrmiRFmjBdDmAeZu9a",

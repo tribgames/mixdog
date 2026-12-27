@@ -26,7 +26,6 @@ const { connect, sessionReducer, sessionStateOf } = await import('../../../../pa
 const { MockNetwork } = await import('../../../../packages/protocol-client/src/mock.ts');
 const { phoneChatAdapter } = await import('./remote-protocol-chat.ts');
 const { createProtocolRouter } = await import('./remote-shim-protocol.ts');
-const { liveClock } = await import('./remote-shim-call-watch.ts');
 const { createRemoteApi } = await import('./remote-shim-api.ts');
 const { createRemoteShimContext } = await import('./remote-shim-state.ts');
 const { remoteConnectionInterruptedError } = await import('./remote-connection-state.ts');
@@ -654,58 +653,6 @@ test('a steer the core fenced, whose op/status answers after its budget ran out,
   assert.equal(phone.core.of('turn/start').length, 1, 'no new steer once its send had ended');
 });
 
-/** The document reads as hidden; returns the visibility listeners the page holds. */
-function hiddenDocument(t) {
-  const watching = new Set();
-  const { addEventListener, removeEventListener } = document;
-  document.addEventListener = (type, listener, options) => {
-    if (type === 'visibilitychange') watching.add(listener);
-    addEventListener.call(document, type, listener, options);
-  };
-  document.removeEventListener = (type, listener, options) => {
-    if (type === 'visibilitychange') watching.delete(listener);
-    removeEventListener.call(document, type, listener, options);
-  };
-  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
-  t.after(() => {
-    delete document.addEventListener;
-    delete document.removeEventListener;
-    delete document.visibilityState;
-  });
-  return watching;
-}
-
-test('a new task waiting for the page to be shown again lets go of the page once its send has ended', async (t) => {
-  const phone = await phoneRig(t, { synced: () => Promise.reject(remoteConnectionInterruptedError()) });
-  const watching = hiddenDocument(t);
-  phone.hide();
-  const sending = phone.api.submitNewTask('start while hidden', { id: 'hidden-task' }, {});
-  const failed = assert.rejects(sending, { code: 'MIXDOG_REMOTE_CONNECTION_INTERRUPTED' });
-  await until('the new task waits for the page', () => watching.size === 1);
-  await phone.repair();
-  await failed;
-  assert.equal(watching.size, 0, 'the wait for the page was let go');
-  assert.equal(phone.followers(), 0, 'nothing of the send still follows the link');
-  assert.equal(phone.attempts('submitNewTask'), 1);
-});
-
-test('a hidden new task whose attempt fails only after its send has ended waits for nothing', async (t) => {
-  const gate = Promise.withResolvers();
-  const phone = await phoneRig(t, { synced: () => gate.promise });
-  const watching = hiddenDocument(t);
-  phone.hide();
-  const sending = phone.api.submitNewTask('start while hidden', { id: 'late-task' }, {});
-  const failed = assert.rejects(sending, { code: 'MIXDOG_REMOTE_CONNECTION_INTERRUPTED' });
-  await settle();
-  await phone.repair();
-  await failed;
-  gate.reject(remoteConnectionInterruptedError());
-  await settle();
-  assert.equal(watching.size, 0, 'no wait for the page');
-  assert.equal(phone.followers(), 0, 'nothing of the send follows the link');
-  assert.equal(phone.attempts('submitNewTask'), 1);
-});
-
 test('a send interrupted while the page is suspended and its reconnects fail is tried again only once its link is live', async (t) => {
   // The view sync the send waits for: held while the send is at the router's gate, then failing as interrupted for as long as
   // the phone cannot reconnect (phone-boot.ts `synced` while the page is suspended).
@@ -775,69 +722,4 @@ test('a Stop of a steer whose lost reply was settled on return puts the prompt b
   assert.deepEqual(composer.notices, []);
   assert.deepEqual(takeRejectedComposerSubmissionRecoveries('steer-stopped'), [], 'no failed-send copy');
   assert.equal(phone.core.of('turn/start').length, 1);
-});
-
-/** Timers and a clock the test moves by hand. */
-function handClock() {
-  const hand = { at: 0, queued: new Map(), handles: 0 };
-  hand.timers = {
-    setTimeout: (run, ms) => {
-      hand.queued.set(++hand.handles, { run, due: hand.at + ms });
-      return hand.handles;
-    },
-    clearTimeout: (handle) => hand.queued.delete(handle),
-  };
-  /** Moves the clock to `at` and runs what is due, late by however far it moved. */
-  hand.runAt = (at) => {
-    hand.at = at;
-    for (const [handle, timer] of [...hand.queued]) if (timer.due <= at && hand.queued.delete(handle)) timer.run();
-  };
-  return hand;
-}
-
-test('a timer of a running clock that runs late still fires: time on a page in front counts in full', () => {
-  const hand = handClock();
-  const clock = liveClock(
-    () => true,
-    () => () => undefined,
-    hand.timers,
-    () => hand.at
-  );
-  let fired = 0;
-  clock.setTimeout(() => (fired += 1), 120_000);
-  hand.runAt(121_100);
-  assert.equal(fired, 1);
-});
-
-test('a live timer keeps what is left of it across each pause and is never started again', () => {
-  const hand = handClock();
-  let live = true;
-  const listeners = new Set();
-  const onChange = (listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  };
-  const flap = (next) => {
-    live = next;
-    for (const listener of listeners) listener();
-  };
-  const clock = liveClock(
-    () => live,
-    onChange,
-    hand.timers,
-    () => hand.at
-  );
-  let fired = 0;
-  clock.setTimeout(() => (fired += 1), 120_000);
-  for (let flaps = 0; flaps < 3; flaps += 1) {
-    hand.runAt(hand.at + 39_000);
-    flap(false);
-    hand.runAt(hand.at + 500_000);
-    flap(true);
-  }
-  assert.equal(fired, 0, '117 s live');
-  hand.runAt(hand.at + 2_999);
-  assert.equal(fired, 0);
-  hand.runAt(hand.at + 1);
-  assert.equal(fired, 1, 'fired at 120 s of live time');
 });

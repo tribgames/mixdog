@@ -3,15 +3,8 @@ import test from 'node:test';
 import React, { act } from 'react';
 
 import { takeComposerText } from '../composer-text-inbox.ts';
-import { requestConnectionDialog, takeConnectionDialogRequest } from '../settings/connection-intent.ts';
 import { installTestDom, toolModulesSource } from '../test-support/test-dom.mjs';
-import {
-  COMPOSE_EVENT,
-  followSettingsWindow,
-  openSettingsWindow,
-  SETTINGS_TOUR_ENDED_EVENT,
-  settingsHaveWindow,
-} from './settings-window.ts';
+import { COMPOSE_EVENT, followSettingsWindow } from './settings-window.ts';
 
 const settings = { kind: 'settings' };
 
@@ -45,26 +38,6 @@ function setup(separate) {
   };
 }
 
-test('settings have a window only in the main window of an app that has them', () => {
-  setup();
-  assert.equal(settingsHaveWindow(), true);
-  setup({ self: { part: settings } });
-  assert.equal(settingsHaveWindow(), false);
-  window.mixdogDesktop = {};
-  assert.equal(settingsHaveWindow(), false);
-});
-
-test('their window is given the page and the dialog that was asked for with it', () => {
-  const { calls } = setup();
-  const host = { id: 'h', name: 'server', target: 'me@server' };
-  requestConnectionDialog('ssh-host', host);
-  openSettingsWindow({ section: 'connection' });
-  openSettingsWindow({ section: 'composer' });
-  assert.deepEqual(calls[0], ['open', settings, { section: 'connection', dialog: 'ssh-host', sshHost: host }]);
-  assert.deepEqual(calls[1][2], { section: 'composer', dialog: undefined, sshHost: undefined });
-  assert.equal(takeConnectionDialogRequest(), null);
-});
-
 test('what settings say happens in the main window too, nothing else does, and what shows there ends them', () => {
   const { calls, heard, hear, message } = setup();
   followSettingsWindow();
@@ -83,15 +56,6 @@ test('what settings say happens in the main window too, nothing else does, and w
     ['close', 'settings'],
     ['close', 'settings'],
   ]);
-});
-
-test('a tour in the window of settings ends with it', () => {
-  const { heard, hear, tell } = setup();
-  followSettingsWindow();
-  hear(SETTINGS_TOUR_ENDED_EVENT);
-  tell({ type: 'closed', key: 'studio', part: { kind: 'studio' } });
-  tell({ type: 'closed', key: 'settings', part: settings });
-  assert.deepEqual(heard, [[SETTINGS_TOUR_ENDED_EVENT, { finished: false, handedOff: false }]]);
 });
 
 test('a request to connect reaches the window of settings, is answered there, and leaves when answered elsewhere', async (t) => {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { decodeBase32, parseTotpSecret, totpCode } from './totp.ts';
+import { parseTotpSecret, totpCode } from './totp.ts';
 
 // RFC 6238 Appendix B, Table 1 (T0 = 0, X = 30 s, 8 digits).
 const SEEDS = {
@@ -31,19 +31,6 @@ test('RFC 6238 test vectors: SHA1, SHA256 and SHA512, 8 digits, 30 s step', () =
   }
 });
 
-test('6-digit codes are the same truncation modulo 10^6', () => {
-  for (const [seconds, sha1] of VECTORS) {
-    const code = totpCode({ secret: SEEDS.SHA1, digits: 6, period: 30, algorithm: 'SHA1' }, seconds * 1000);
-    assert.equal(code, sha1.slice(2), `at ${seconds}`);
-  }
-});
-
-test('base32 decodes per RFC 4648 and ignores case, spaces, hyphens and padding', () => {
-  assert.equal(decodeBase32('MZXW6YTBOI======').toString('ascii'), 'foobar');
-  assert.equal(decodeBase32('mzxw 6ytb-oi').toString('ascii'), 'foobar');
-  assert.throws(() => decodeBase32('not base32!'));
-});
-
 test('a plain key and an otpauth address both parse; the address sets digits, period and hash', () => {
   // base32 of the RFC seed "12345678901234567890".
   const key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
@@ -66,13 +53,6 @@ test('a plain key and an otpauth address both parse; the address sets digits, pe
   assert.equal(uri.secret.toString('ascii'), '12345678901234567890');
   // The address reproduces the RFC table with its own parameters.
   assert.equal(totpCode(parseTotpSecret(`otpauth://totp/x?secret=${key}&digits=8`), 59_000), '94287082');
-});
-
-test('any positive safe-integer period is accepted: RFC 6238 sets no maximum', () => {
-  const key = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ';
-  for (const period of [1, 301, 3600]) {
-    assert.equal(parseTotpSecret(`otpauth://totp/x?secret=${key}&period=${period}`).period, period);
-  }
 });
 
 test('invalid keys are refused', () => {

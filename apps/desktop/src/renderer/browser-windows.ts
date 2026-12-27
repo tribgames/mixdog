@@ -13,9 +13,7 @@ export type BrowserStand = BrowserPart | { kind: 'conversation'; sessionId: stri
 
 /** What a pane is asked from outside it: an address to open, its import dialog, the agent's page again. */
 export type BrowserPaneAsk =
-  | { type: 'page'; url: string; newTab: boolean; requestId?: string }
-  | { type: 'import' }
-  | { type: 'reveal' };
+  { type: 'page'; url: string; newTab: boolean; requestId?: string } | { type: 'import' } | { type: 'reveal' };
 
 type BrowserNote =
   | { type: 'who' }
@@ -28,7 +26,6 @@ let answer: ((ask: BrowserPaneAsk) => void) | null = null;
 /** The parts that stand in other windows. */
 const away = new Map<string, BrowserStand>();
 let channel: BroadcastChannel | null = null;
-let stopEnded: (() => void) | undefined;
 
 function take(note: BrowserNote): void {
   if (note.type === 'who') {
@@ -46,7 +43,7 @@ function connected(): BroadcastChannel | null {
   // A window that ends is gone before its page can say so.
   const separate = window.mixdogDesktop?.separate;
   if (separate && !separate.self)
-    stopEnded = separate.on((event) => {
+    separate.on((event) => {
       if (event.type !== 'closed' && event.type !== 'putBack' && event.type !== 'moved') return;
       const part = away.get(event.key);
       if (!part) return;
@@ -102,16 +99,4 @@ export function askBrowserPane(sessionId: string, ask: BrowserPaneAsk, here: () 
   void holderOf(sessionId)
     .catch(() => null)
     .then((part) => (part ? tell({ type: 'asked', key: separateKey(part), ask }) : here()));
-}
-
-/** Test seam. */
-export function resetBrowserWindows(): void {
-  channel?.close();
-  channel = null;
-  stopEnded?.();
-  stopEnded = undefined;
-  own = null;
-  answer = null;
-  away.clear();
-  connected();
 }

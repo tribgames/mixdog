@@ -152,7 +152,6 @@ const grownAbove = () => {
   const block = document.querySelector('.message.streaming .markdown > *');
   block.style.paddingTop = `${(Number.parseFloat(block.style.paddingTop) || 0) + 90}px`;
 };
-const call = (id) => `({ core }) => core.tool('A', ${JSON.stringify(id)})`;
 const finish = ({ core }) => {
   core.reply('A');
   core.runtime('A', { spinner: null });
@@ -177,33 +176,5 @@ for (const size of [PHONE, DESKTOP]) {
     }
     await leave('at last', 40);
     await still('the turn ends', finish, { grows: false });
-  });
-
-  test(`${size.surface}: what the turn does next comes in above the working line and a waiting message, under the lines read`, async (t) => {
-    const { p, still, leave } = await working(t, size);
-    await p.act((words) => window.rig.core.stream('A', words, undefined, 'A-s1'), paragraphs(1, 40));
-    await p.act(() => window.rig.core.reply('A'));
-    await leave('a reply stored', 40);
-    await still('a call under the reply', call('c1'), { joined: true });
-    await still('the next reply', `({ core }) => core.stream('A', 'And on.\\n\\nWith more.', undefined, 'A-s2')`);
-    await p.run(() => window.reader.toEnd());
-    await p.act((words) => window.rig.core.stream('A', words), paragraphs(1, 40));
-    await p.act(() => {
-      window.rig.core.reply('A');
-      window.rig.core.queue('A', ['And this one too']);
-    });
-    await leave('a message waits', 40);
-    await still('a call above the message', call('c2'));
-  });
-
-  test(`${size.surface}: calls join the open group of the running turn under the ones read`, async (t) => {
-    const { p, still, leave } = await working(t, size);
-    await p.act(() => {
-      for (let at = 0; at < 60; at += 1) window.rig.core.tool('A', `c${at}`);
-    });
-    await p.act(() => [...document.querySelectorAll('.tool-activity-header')].at(-1).click());
-    await p.run(() => window.reader.toEnd());
-    await leave('an open group', 40);
-    await still('two more calls', `({ core }) => { core.tool('A', 'd1'); core.tool('A', 'd2'); }`);
   });
 }

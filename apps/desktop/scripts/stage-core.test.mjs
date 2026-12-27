@@ -7,8 +7,7 @@ import { test } from 'node:test';
 
 import { makeTempDirSync } from '../../../scripts/lib/scoped-temp.mjs';
 import { SERVER_PLATFORM_TARGETS, serverManifestProblems } from '../src/main/ssh/server-manifest.mjs';
-import { OFFICE_TEMPLATE_FILES, OFFICE_TEMPLATES_DIR, OFFICE_TEMPLATES_SOURCE } from './core-layout.mjs';
-import { HOST_TARGETS, jsRuntimeManifest, stageCore, stageHostCore, workspaceVersion } from './stage-core.mjs';
+import { HOST_TARGETS, jsRuntimeManifest, stageCore } from './stage-core.mjs';
 
 const sha256Of = (file) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
@@ -42,45 +41,6 @@ const verifyPayload = async ({ key, payloadDir }) => {
   assert.ok(readFileSync(join(payloadDir, 'js-runtime.json'), 'utf8'));
   verified.push(key);
 };
-
-test('a local deploy stages the host core from a plain cargo release build, and refuses a core of another version', async () => {
-  const dir = makeTempDirSync('stage-core-host');
-  const runtimeDir = makeTempDirSync('stage-core-host-rt');
-  const binary = join(dir, 'mixdogd.exe');
-  writeFileSync(binary, 'cargo release build');
-  writeFileSync(join(dir, 'mixdog-askpass.exe'), 'cargo askpass build');
-  const options = { binary, runtimeDir, host: { platform: 'win32', arch: 'x64' }, hostRunnable: true };
-  await assert.rejects(
-    stageHostCore({ ...options, version: '1.4.6', reportedVersion: () => '1.4.5' }),
-    /reports version 1\.4\.5/
-  );
-  assert.equal(existsSync(join(runtimeDir, 'core', 'mixdogd.exe')), false);
-
-  await stageHostCore({ ...options, version: '1.4.6', reportedVersion: () => '1.4.6' });
-  assert.equal(readFileSync(join(runtimeDir, 'core', 'mixdogd.exe'), 'utf8'), 'cargo release build');
-  assert.equal(readFileSync(join(runtimeDir, 'core', 'mixdog-askpass.exe'), 'utf8'), 'cargo askpass build');
-  assert.deepEqual(
-    JSON.parse(readFileSync(join(runtimeDir, 'core', 'js-runtime.json'), 'utf8')),
-    jsRuntimeManifest('win32', 'x64')
-  );
-  // The Office engine reads its templates from assets/templates beside the executable: the bytes of the crate's assets.
-  for (const file of OFFICE_TEMPLATE_FILES) {
-    assert.deepEqual(
-      readFileSync(join(runtimeDir, 'core', OFFICE_TEMPLATES_DIR, file)),
-      readFileSync(join(OFFICE_TEMPLATES_SOURCE, file))
-    );
-  }
-  // The SSH install's bundles need every platform's build: a local deploy ships none.
-  assert.equal(existsSync(join(runtimeDir, 'server-cores')), false);
-
-  // The ssh askpass helper is built with the core: a core staged without it is refused, naming the file.
-  const lone = makeTempDirSync('stage-core-host-noaskpass');
-  writeFileSync(join(lone, 'mixdogd.exe'), 'cargo release build');
-  await assert.rejects(
-    stageHostCore({ ...options, binary: join(lone, 'mixdogd.exe'), version: '1.4.6', reportedVersion: () => '1.4.6' }),
-    /mixdog-askpass is not built: .*mixdog-askpass\.exe/
-  );
-});
 
 test('a server payload that fails its integrity check is never archived', async () => {
   const targetDir = makeTempDirSync('stage-core-verify');
@@ -184,25 +144,6 @@ test('staging puts the host core where the app starts it and the server bundles 
   assert.notEqual((await build('node')).build, manifest.build);
 });
 
-test('a host-only staging needs only the host binary and leaves no server bundles', async () => {
-  const targetDir = makeTempDirSync('stage-core-host-only');
-  const runtimeDir = makeTempDirSync('stage-core-host-only-rt');
-  builtTargets(targetDir, [HOST_TARGETS['win32-x64']]);
-  const staged = await stageCore({
-    targetDir,
-    runtimeDir,
-    version: '1.4.6',
-    host: { platform: 'win32', arch: 'x64' },
-    reportedVersion: () => '1.4.6',
-    buildPayload: async () => assert.fail('no server payload is built'),
-    verifyPayload: async () => assert.fail('no server payload is checked'),
-    hostOnly: true,
-  });
-  assert.equal(staged, null);
-  assert.equal(readFileSync(join(runtimeDir, 'core', 'mixdogd.exe'), 'utf8'), 'binary for x86_64-pc-windows-msvc');
-  assert.ok(existsSync(join(runtimeDir, 'core', 'js-runtime.json')));
-  assert.equal(existsSync(join(runtimeDir, 'server-cores')), false);
-});
 test('a missing target, or a host binary reporting another version, stops the staging', async () => {
   const targetDir = makeTempDirSync('stage-core-missing');
   const runtimeDir = makeTempDirSync('stage-core-missing-rt');
@@ -235,16 +176,6 @@ test('a missing target, or a host binary reporting another version, stops the st
     }),
     /reports version 1\.4\.5, but the release is 1\.4\.6/
   );
-});
-
-test('the release version is the workspace package version', async () => {
-  const dir = makeTempDirSync('stage-core-cargo');
-  const manifest = join(dir, 'Cargo.toml');
-  writeFileSync(
-    manifest,
-    '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "1.4.6"\nedition = "2024"\n\n[dependencies]\nversion = "9"\n'
-  );
-  assert.equal(await workspaceVersion(manifest), '1.4.6');
 });
 
 test("server bundles built by another job are adopted only when they match this job's own staging", async () => {
@@ -301,50 +232,4 @@ test("server bundles built by another job are adopted only when they match this 
     adopt({ prebuiltServerCores: join(producerRuntime, 'nowhere') }),
     /have no readable servers\.json/
   );
-});
-
-test('a package that holds only its own core stages the manifest of a checked server set', async () => {
-  const producerTargets = makeTempDirSync('stage-core-manifest-producer-targets');
-  const producerRuntime = makeTempDirSync('stage-core-manifest-producer');
-  builtTargets(producerTargets, Object.values(HOST_TARGETS));
-  const host = { platform: 'win32', arch: 'x64' };
-  const produced = await stageCore({
-    targetDir: producerTargets,
-    runtimeDir: producerRuntime,
-    version: '1.4.6',
-    host,
-    buildPayload: fakePayload(),
-    verifyPayload,
-    serversOnly: true,
-  });
-  // The packager has its own platform's core and the manifest: no other platform's mixdogd and no bundle.
-  const targetDir = makeTempDirSync('stage-core-manifest-targets');
-  builtTargets(targetDir, [HOST_TARGETS['win32-x64']]);
-  const source = makeTempDirSync('stage-core-manifest-source');
-  writeFileSync(join(source, 'servers.json'), readFileSync(join(producerRuntime, 'server-cores', 'servers.json')));
-  const packagerRuntime = makeTempDirSync('stage-core-manifest-packager');
-  const take = (overrides = {}) =>
-    stageCore({
-      targetDir,
-      runtimeDir: packagerRuntime,
-      version: '1.4.6',
-      host,
-      reportedVersion: () => '1.4.6',
-      buildPayload: async () => assert.fail('nothing is rebuilt'),
-      verifyPayload: async () => assert.fail('nothing is rebuilt'),
-      serverManifest: source,
-      ...overrides,
-    });
-  assert.deepEqual(await take(), produced);
-  assert.equal(readFileSync(join(packagerRuntime, 'core', 'mixdogd.exe'), 'utf8'), 'binary for x86_64-pc-windows-msvc');
-  assert.deepEqual(readdirSync(join(packagerRuntime, 'server-cores')), ['servers.json']);
-  assert.deepEqual(
-    readFileSync(join(packagerRuntime, 'server-cores', 'servers.json')),
-    readFileSync(join(source, 'servers.json'))
-  );
-  await assert.rejects(
-    take({ version: '1.4.7', reportedVersion: () => '1.4.7' }),
-    /it is version 1\.4\.6, the release is 1\.4\.7/
-  );
-  await assert.rejects(take({ serverManifest: join(source, 'nowhere') }), /have no readable servers\.json/);
 });

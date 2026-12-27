@@ -1,7 +1,7 @@
 /** Loops that step at 24 fps (decorative-motion-steps.test.mjs holds their CSS to it). A CSS animation starts on the display frame
  *  that mounted or resumed it, so anchoring every loop's start time to the timeline origin puts them on one 1/24 s grid: loops
  *  stepping apart each add their own 24 window frames a second. */
-export const DECORATIVE_LOOPS: ReadonlySet<string> = new Set([
+const DECORATIVE_LOOPS: ReadonlySet<string> = new Set([
   'live-activity-arc-flow',
   'live-activity-logo-spin',
   'live-activity-persistent-trace',
@@ -106,7 +106,7 @@ function coversShimmer(target: Element): boolean {
  *  phone chat list's are ::before), and every spinner: ProgressSpinner's box,
  *  then the bare glyphs. The Server ports refresh icon is not one: it turns
  *  from its resting pose, which a locked start would jump away from. */
-export const DECORATIVE_LOOP_HOSTS = [
+const DECORATIVE_LOOP_HOSTS = [
   '.live-activity-arcs',
   '.live-activity-arc-strip',
   '.persistent-glyph-trace',
@@ -125,12 +125,12 @@ export const DECORATIVE_LOOP_HOSTS = [
 ].join(', ');
 
 /** The attributes the loops' own rules read, below the root: a change of one starts a loop on an element that stays. */
-export const LOOP_STATES = ['data-state', 'data-kind', 'data-finished', 'data-reserved'];
+const LOOP_STATES = ['data-state', 'data-kind', 'data-finished', 'data-reserved'];
 
 /** The attributes below the root whose changes pause or resume these loops
  *  (the CSS pause rules). A resumed CSS animation restarts its clock where it
  *  was held, and no event reports it. */
-export const MOTION_SIGNALS = [
+const MOTION_SIGNALS = [
   'data-offscreen',
   'data-conversation-parked',
   'data-parked',

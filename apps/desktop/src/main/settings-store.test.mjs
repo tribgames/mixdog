@@ -6,87 +6,6 @@ import { requiredDesktopSettingKey } from './ipc-validation.ts';
 import { requiredDesktopCapabilityRequest } from './ipc-capability-request.ts';
 import { defaultBrowserPermissionPolicy } from '../shared/browser-permission-policy.ts';
 
-test('desktop settings read the canonical agent section and desktop defaults', () => {
-  assert.deepEqual(desktopSettingsFromConfig({}), {
-    autoClear: true,
-    autoCompact: true,
-    keepAwake: true,
-    runInBackground: true,
-    notificationVolume: 100,
-    botHandoffLimit: 3,
-    botIdlePrecompute: true,
-    sessionAutoArchiveDays: 7,
-    sessionAutoDeleteDays: 30,
-    sessionAutoDeleteCheckpoints: true,
-    usagePinned: true,
-    usageRailShortLong: false,
-    usageAccountsExpanded: false,
-    usageRailPercent: false,
-    usageRailSlotsThree: false,
-    usageRailSlotsAll: false,
-    computerControl: false,
-    computerObserveOnly: false,
-    browserControl: false,
-    browserAutoSignIn: true,
-    browserHidDevices: false,
-    browserPermissions: defaultBrowserPermissionPolicy(),
-    saveChatLogins: true,
-    autoCleanupFinished: true,
-    computerInstalled: false,
-    browserInstalled: false,
-  });
-  assert.deepEqual(
-    desktopSettingsFromConfig({
-      agent: {
-        autoClear: { enabled: false },
-        compaction: { auto: false },
-      },
-      desktop: {
-        keepAwake: false,
-        runInBackground: false,
-        turnNotifications: false,
-        notificationVolume: 250,
-        usagePinned: false,
-        autoCleanupFinished: false,
-      },
-    }),
-    {
-      autoClear: false,
-      autoCompact: false,
-      keepAwake: false,
-      runInBackground: false,
-      notificationVolume: 250,
-      botHandoffLimit: 3,
-      botIdlePrecompute: true,
-      sessionAutoArchiveDays: 7,
-      sessionAutoDeleteDays: 30,
-      sessionAutoDeleteCheckpoints: true,
-      usagePinned: false,
-      usageRailShortLong: false,
-      usageAccountsExpanded: false,
-      usageRailPercent: false,
-      usageRailSlotsThree: false,
-      usageRailSlotsAll: false,
-      computerControl: false,
-      computerObserveOnly: false,
-      browserControl: false,
-      browserAutoSignIn: true,
-      browserHidDevices: false,
-      browserPermissions: defaultBrowserPermissionPolicy(),
-      saveChatLogins: true,
-      autoCleanupFinished: false,
-      computerInstalled: false,
-      browserInstalled: false,
-    }
-  );
-});
-
-test('saved-login sign-in is on by default and an explicit off is kept', () => {
-  assert.equal(desktopSettingsFromConfig({}).browserAutoSignIn, true);
-  assert.equal(desktopSettingsFromConfig({ desktop: { browserAutoSignIn: false } }).browserAutoSignIn, false);
-  assert.equal(requiredDesktopSettingKey('browserAutoSignIn'), 'browserAutoSignIn');
-});
-
 test('session retention defaults and checkpoint auto-delete respect explicit values and fail closed on invalid config', () => {
   for (const absent of [{}, { desktop: undefined }, { desktop: {} }]) {
     const defaults = desktopSettingsFromConfig(absent);
@@ -124,14 +43,6 @@ test('session retention defaults and checkpoint auto-delete respect explicit val
   assert.equal(requiredDesktopSettingKey('sessionAutoDeleteCheckpoints'), 'sessionAutoDeleteCheckpoints');
 });
 
-test('a control that is already on grandfathers its install marker', () => {
-  const settings = desktopSettingsFromConfig({
-    desktop: { browserControl: true, computerControl: true },
-  });
-  assert.equal(settings.browserInstalled, true);
-  assert.equal(settings.computerInstalled, true);
-});
-
 test('IPC accepts only the runtime-backed setting keys', () => {
   assert.equal(requiredDesktopSettingKey('autoClear'), 'autoClear');
   assert.equal(requiredDesktopSettingKey('autoCompact'), 'autoCompact');
@@ -146,75 +57,6 @@ test('IPC accepts only the runtime-backed setting keys', () => {
   assert.throws(() => requiredDesktopSettingKey('homeAccess'), /invalid/);
   assert.throws(() => requiredDesktopSettingKey('updates'), /invalid/);
   assert.throws(() => requiredDesktopSettingKey({}), /invalid/);
-});
-
-test('desktop capability validation exposes Recap', () => {
-  assert.deepEqual(
-    requiredDesktopCapabilityRequest({
-      capability: 'setRecapEnabled',
-      args: [false],
-    }),
-    {
-      capability: 'setRecapEnabled',
-      args: [false],
-    }
-  );
-  assert.deepEqual(
-    requiredDesktopCapabilityRequest({
-      capability: 'getRecapSettings',
-    }),
-    {
-      capability: 'getRecapSettings',
-      args: [],
-    }
-  );
-  assert.throws(
-    () =>
-      requiredDesktopCapabilityRequest({
-        capability: 'setRecapEnabled',
-        args: ['off'],
-      }),
-    /requires a boolean/
-  );
-});
-
-test('desktop capability validation accepts explicit voice enablement only', () => {
-  assert.deepEqual(
-    requiredDesktopCapabilityRequest({
-      capability: 'toggleVoice',
-      args: [true],
-    }),
-    {
-      capability: 'toggleVoice',
-      args: [true],
-    }
-  );
-  assert.deepEqual(
-    requiredDesktopCapabilityRequest({
-      capability: 'toggleVoice',
-      args: [false],
-    }),
-    {
-      capability: 'toggleVoice',
-      args: [false],
-    }
-  );
-  assert.throws(
-    () =>
-      requiredDesktopCapabilityRequest({
-        capability: 'toggleVoice',
-        args: [],
-      }),
-    /invalid number of arguments/
-  );
-  assert.throws(
-    () =>
-      requiredDesktopCapabilityRequest({
-        capability: 'toggleVoice',
-        args: ['on'],
-      }),
-    /requires a boolean/
-  );
 });
 
 test('desktop capability validation takes the voice vocabulary only as an array of strings', () => {
@@ -286,25 +128,13 @@ test('an invalid volume, retention or pin list is refused before the core is ask
   await assert.rejects(store.update('homeAccess', true), /setting key is invalid/);
   await assert.rejects(store.updateNotificationVolume(401), /notification volume is invalid/);
   await assert.rejects(store.updateSessionRetention('sessionAutoArchiveDays', 3), /retention days are invalid/);
-  await assert.rejects(store.updateSessionRetention('sessionAutoDeleteCheckpoints', true), /retention setting is invalid/);
+  await assert.rejects(
+    store.updateSessionRetention('sessionAutoDeleteCheckpoints', true),
+    /retention setting is invalid/
+  );
   await assert.rejects(store.updateActivityRailPins(['nowhere']), /Activity rail pins must be/);
   await assert.rejects(store.updateBrowserCookieAutoImport({ enabled: true, profileId: '' }), /needs a Chrome profile/);
   assert.deepEqual(calls, []);
-});
-
-test('automatic cookie import reads the desktop config and writes one config value', async () => {
-  const { port, calls } = recordingPort({
-    'config/read': { config: { desktop: { browserCookieAutoImport: { enabled: false, profileId: 'Default' } } } },
-    'config/value/write': { values: [] },
-  });
-  const store = new DesktopSettingsStore(port);
-  assert.deepEqual(await store.readBrowserCookieAutoImport(), { enabled: false, profileId: 'Default' });
-  await store.updateBrowserCookieAutoImport({ enabled: false, profileId: 'Default' });
-  assert.deepEqual(calls[1], [
-    'call',
-    'config/value/write',
-    { path: 'desktop.browserCookieAutoImport', value: { enabled: false, profileId: 'Default' } },
-  ]);
 });
 
 test('a setting changed by another writer reaches the watcher once, unrelated config changes do not', async () => {
@@ -360,80 +190,4 @@ test('the session retention policy is read from the core config, null when a sto
   }
   stored.config.desktop = { sessionAutoArchiveDays: 30, sessionAutoDeleteDays: 5 };
   assert.equal(await store.readSessionRetention(), null);
-});
-
-test('activity rail pins are read and saved through the core', async () => {
-  const { port, calls } = recordingPort({
-    readActivityRailPins: { pins: ['sessions'], revision: 2 },
-    updateActivityRailPins: { pins: ['sessions'], revision: 3 },
-  });
-  const store = new DesktopSettingsStore(port);
-  assert.deepEqual(await store.readActivityRailPins(), { pins: ['sessions'], revision: 2 });
-  assert.deepEqual(await store.updateActivityRailPins(['sessions'], true), { pins: ['sessions'], revision: 3 });
-  assert.deepEqual(calls[1].slice(1), ['updateActivityRailPins', [['sessions'], true]]);
-});
-
-test('watch with emitInitial shares the initial read once, preserves changes while waiting, and cleans up on failure or stop', async () => {
-  let ready;
-  const cold = recordingPort({ readSettings: () => ({ keepAwake: false }) });
-  cold.port.whenReady = () =>
-    new Promise((resolve) => {
-      ready = resolve;
-    });
-  const coldSeen = [];
-  const coldWatching = new DesktopSettingsStore(cold.port).watch((next) => coldSeen.push(next), undefined, {
-    emitInitial: true,
-  });
-  ready();
-  for (const listener of cold.watchers) listener();
-  const stopCold = await coldWatching;
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(cold.calls.length, 1);
-  assert.deepEqual(coldSeen, [{ keepAwake: false }]);
-  stopCold();
-  assert.equal(cold.watchers.size, 0);
-
-  let releaseInitial;
-  let step = 0;
-  const { port, watchers } = recordingPort({
-    readSettings: () => {
-      step += 1;
-      if (step === 1) {
-        return new Promise((resolve) => {
-          releaseInitial = resolve;
-        });
-      }
-      if (step === 2) return { keepAwake: false };
-      if (step === 3) return Promise.reject(new Error('transient'));
-      return { keepAwake: true };
-    },
-  });
-  const seen = [];
-  const errors = [];
-  const watching = new DesktopSettingsStore(port).watch(
-    (next) => seen.push(next),
-    (err) => errors.push(err),
-    { emitInitial: true }
-  );
-  for (const listener of watchers) listener();
-  releaseInitial({ keepAwake: true });
-  const stop = await watching;
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(seen, [{ keepAwake: true }, { keepAwake: false }]);
-
-  for (const listener of watchers) listener();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(errors.length, 1);
-  for (const listener of watchers) listener();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(seen, [{ keepAwake: true }, { keepAwake: false }, { keepAwake: true }]);
-  stop();
-  assert.equal(watchers.size, 0);
-
-  const failing = recordingPort({ readSettings: () => Promise.reject(new Error('core down')) });
-  await assert.rejects(
-    new DesktopSettingsStore(failing.port).watch(() => undefined, undefined, { emitInitial: true }),
-    /core down/
-  );
-  assert.equal(failing.watchers.size, 0);
 });

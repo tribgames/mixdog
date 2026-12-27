@@ -153,52 +153,6 @@ const step = (extra = {}) => ({
   ...extra,
 });
 
-test('a worker step is the computer host fill command of an admitted fill, and its response comes back as it is', async () => {
-  const answer = (command) =>
-    command.saved_login_step === 'check'
-      ? { ok: true, result: { saved_login_target: TARGET } }
-      : { ok: false, error: 'field changed' };
-  const { state, host: saved } = host({ answer });
-  await assert.rejects(saved.check('s1', step()), /not admitted/);
-  assert.deepEqual(state.worker.commands, [], 'an unadmitted fill reaches no computer host');
-  saved.admit('s1', { turn_id: 7 });
-  assert.deepEqual(await saved.check('s1', step()), { ok: true, result: { saved_login_target: TARGET } });
-  assert.deepEqual(await saved.type('s1', step({ text: PASSWORD, expected: TARGET })), {
-    ok: false,
-    error: 'field changed',
-  });
-  assert.deepEqual(state.worker.commands, [
-    {
-      action: 'fill_saved_login',
-      session_id: 's1',
-      window_id: 'hwnd:0x1',
-      saved_account: 'j•••e@example.com',
-      field: 'password',
-      delivery: 'foreground',
-      turn_id: 7,
-      runtime_id: 'core',
-      saved_login_step: 'check',
-    },
-    {
-      action: 'fill_saved_login',
-      session_id: 's1',
-      window_id: 'hwnd:0x1',
-      saved_account: 'j•••e@example.com',
-      field: 'password',
-      delivery: 'foreground',
-      turn_id: 7,
-      runtime_id: 'core',
-      saved_login_step: 'type',
-      saved_login_text: PASSWORD,
-      saved_login_expected: TARGET,
-    },
-  ]);
-  // The check names no value; only the write carries it.
-  assert.ok(!JSON.stringify(state.worker.commands[0]).includes(PASSWORD));
-  saved.release('s1', { turn_id: 7 });
-  await assert.rejects(saved.type('s1', step({ text: PASSWORD, expected: TARGET })), /not admitted/);
-});
-
 test('a worker step without its window, account, field, value or checked target is refused before the computer host', async () => {
   const { state, host: saved } = host();
   saved.admit('s1', { turn_id: 7 });

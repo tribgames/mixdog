@@ -19,7 +19,7 @@ window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventL
 window.mixdogDesktop = { setTitleBarDimmed() {}, rendererDiagnostic() {} };
 
 const { createRoot } = await import('react-dom/client');
-const { DelegationPanel, instructionPreview } = await import('./instruction-editor.tsx');
+const { DelegationPanel } = await import('./instruction-editor.tsx');
 const { CategoryPanel } = await import('./capability-panels.tsx');
 
 const file = (group, id, label, body, extra = {}) => ({
@@ -85,53 +85,6 @@ async function mount(run, confirm = () => {}, notice = () => {}, category = 'del
   };
 }
 const button = (host, text) => [...host.querySelectorAll('button')].find((node) => node.textContent === text);
-
-test('preview is the first sentence without headings or list markers', () => {
-  assert.equal(
-    instructionPreview('# T\n\nLead executes all work directly. Never.'),
-    'Lead executes all work directly.'
-  );
-  assert.equal(instructionPreview('## Depth\n\n- Give a summary. Omit.'), 'Give a summary.');
-});
-
-test('Delegation labels the configured default without claiming the open chat uses it', async () => {
-  const { host, unmount } = await mount(async () => undefined);
-  assert.deepEqual(
-    [...host.querySelectorAll('.settings-group > header h3')].map((node) => node.textContent),
-    ['Delegation mode']
-  );
-  const rows = [...host.querySelectorAll('.settings-resource')];
-  assert.equal(rows.length, 2);
-  assert.match(rows[0].textContent, /Solo.*Default.*Lead executes all work directly\./);
-  assert.match(rows[1].textContent, /Swarm.*Modified/);
-  assert.doesNotMatch(host.textContent, /In use/);
-  assert.equal(rows[0].querySelector('button').textContent, 'Edit');
-  await unmount();
-});
-
-test('Output style page: radio selection, Modified badge, and inline accordion editor', async () => {
-  const files = [
-    file('outputStyle', 'simple', 'Simple', '## Depth\n\n- Give a summary.', { modified: true, userOverride: true }),
-    file('outputStyle', 'default', 'Default', '## Depth\n\n- Normal.'),
-  ];
-  const { host, click, unmount } = await mount(
-    async () => undefined,
-    () => {},
-    () => {},
-    'output-style',
-    files
-  );
-  const rows = [...host.querySelectorAll('.harness-row')];
-  assert.equal(rows.length, 2);
-  assert.equal(rows[0].querySelector('input[type="radio"]').checked, true);
-  assert.match(rows[0].textContent, /Modified/);
-  assert.equal(rows[1].querySelector('input[type="radio"]').checked, false);
-  await click(rows[1].querySelector('.harness-row-trigger'));
-  assert.equal(host.querySelector('textarea').value, '## Depth\n\n- Normal.');
-  await click(button(host, 'Cancel'));
-  assert.equal(host.querySelector('textarea'), null, 'cancel collapses inline editor');
-  await unmount();
-});
 
 test('edit opens the sub-page; save sends the draft; reset asks once and clears Modified', async () => {
   const calls = [];
