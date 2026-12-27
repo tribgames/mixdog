@@ -2,7 +2,7 @@
 // kept from the panel until the turn ends; check / inspect / capture still
 // answer mid-turn, off screen.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { mock } from 'node:test';
@@ -145,7 +145,7 @@ test('a failed turn-end step still publishes the final state, then reports the f
       hostStateOf: (sessionId) => ({ sessionId, tabs: [], active: null }),
     },
     tabs: { closeVerify() {} },
-    reloads: { reload: async () => {} },
+    reloads: { reload: async () => {}, writtenSinceLoad: async () => false },
     thumbnails: {
       async takeAtTurnEnd() {
         throw new Error('thumbnail failed');
@@ -170,6 +170,116 @@ test('a failed turn-end step still publishes the final state, then reports the f
     warned.some((line) => line.includes('thumbnail failed')),
     'the failure is still reported'
   );
+});
+
+test('marks made after the last load outlive the turn, a park and late events; a write after that load reloads once', async () => {
+  const kept = mkdtempSync(join(tmpdir(), 'mixdog-turn-hold-versions-'));
+  const t = setup({
+    versions: { directory: kept },
+    recentShownLimit: 0,
+    thumbnailOffscreen: async (_sessionId, tab) => Buffer.from(`PIC${tab.versions.at(-1).n}`),
+  });
+  const page = join(t.cwd, 'site', 'a.html');
+  const changed = () => t.watched.get(page)();
+  const open = () => t.run('open', { targets: ['site/a.html'] });
+  const annotate = () => t.run('annotate', { tab: 'v1', add: [{ selector: 'h1', label: 'Title' }] });
+  const shown = () => {
+    const { revision, annotations, versions, thumbnail } = t.shown().at(-1).state.tabs[0];
+    return {
+      revision,
+      marks: (annotations ?? []).map((mark) => mark.selector),
+      versions: versions.map((version) => [version.n, version.turns?.length ?? 0]),
+      picture: Buffer.from(thumbnail.split(',')[1], 'base64').toString(),
+    };
+  };
+  try {
+    await t.service.setShownSessions([SESSION]);
+    await t.service.setTurnActive(SESSION, true);
+    await open();
+    writeFileSync(page, '<h1>two</h1>');
+    changed();
+    await open();
+    await annotate();
+    changed();
+    await t.service.setTurnActive(SESSION, false);
+    const marked = { revision: 1, marks: ['h1'], versions: [[1, 0], [2, 1]], picture: 'PIC2' };
+    assert.deepEqual(shown(), marked, 'the reopened content is not loaded again');
+    changed();
+    await t.service.settled();
+    assert.deepEqual(shown(), marked, 'nor by an event that comes after the end');
+
+    await t.service.setShownSessions(['other']);
+    assert.equal(t.watched.size, 0, 'the hidden session is parked');
+    await t.service.setShownSessions([SESSION]);
+    changed();
+    await t.service.settled();
+    assert.deepEqual(shown(), marked, 'nor by one that comes after the session was parked');
+
+    await t.service.setTurnActive(SESSION, true);
+    writeFileSync(page, '<h1>two</h1>');
+    changed();
+    await t.service.setTurnActive(SESSION, false);
+    const rewritten = { revision: 2, marks: [], versions: [[1, 0], [2, 2]], picture: 'PIC2' };
+    assert.deepEqual(shown(), rewritten, 'the same bytes written again reload: what the page reads may be new');
+
+    await t.service.setTurnActive(SESSION, true);
+    writeFileSync(page, '<h1>three</h1>');
+    t.service.reportNavigation(t.shown().at(-1).state.tabs[0].panes[0].url, 404);
+    await t.service.settled();
+    await t.service.setTurnActive(SESSION, false);
+    const reloaded = { revision: 3, marks: [], versions: [[1, 0], [2, 2], [3, 1]], picture: 'PIC3' };
+    assert.deepEqual(shown(), reloaded, 'a write without an event is loaded at the end, a renewed lease or not');
+    changed();
+    await t.service.settled();
+    assert.deepEqual(shown(), reloaded, 'and only once');
+  } finally {
+    t.cleanup();
+    await t.service.settled();
+    rmSync(kept, { recursive: true, force: true });
+  }
+});
+
+test('a write that lands while a tab opens, reloads or returns from a park reloads it once afterwards', async () => {
+  let landing = null;
+  let loads = 0;
+  const t = setup({
+    recentShownLimit: 0,
+    async preparePane(target) {
+      loads += 1;
+      const picture = readFileSync(target.path, 'utf8');
+      landing?.();
+      landing = null;
+      return `http://127.0.0.1:1/${'t'.repeat(32)}/${picture}`;
+    },
+  });
+  const file = join(t.cwd, 'chart.png');
+  const loaded = async () => {
+    await t.service.settled();
+    const count = loads;
+    loads = 0;
+    return [t.shown().at(-1).state.tabs[0].panes[0].url.split('/').at(-1), count];
+  };
+  try {
+    await t.service.setShownSessions([SESSION]);
+    landing = () => writeFileSync(file, 'opened');
+    await t.run('open', { targets: ['chart.png'] });
+    assert.deepEqual(await loaded(), ['opened', 2]);
+
+    landing = () => {
+      writeFileSync(file, 'second save');
+      t.watched.get(file)();
+    };
+    writeFileSync(file, 'first');
+    t.watched.get(file)();
+    assert.deepEqual(await loaded(), ['second save', 2]);
+
+    await t.service.setShownSessions(['other']);
+    landing = () => writeFileSync(file, 'returned');
+    await t.service.setShownSessions([SESSION]);
+    assert.deepEqual(await loaded(), ['returned', 2]);
+  } finally {
+    t.cleanup();
+  }
 });
 
 test('an open followed by a pending question is shown before the answer; work after the answer is held again', async () => {

@@ -708,9 +708,9 @@ export function createOpenActions(ctx: OpenContext) {
     const files = targets as FileTarget[];
     const key = fileTargetsKey(files);
     if (user && viewFileWithoutOpening(ctx, sessionId, cwd, files, key)) return { text: '' };
-    const panes = await ctx.panes.preparePanes(files);
-    assertSessionHeld(ctx, sessionId, releaseEpoch, panes);
+    // Taken first: a write while the panes are prepared must find an older stamp.
     const liveStat = await liveFilesFingerprint(files);
+    const panes = await ctx.panes.preparePanes(files);
     assertSessionHeld(ctx, sessionId, releaseEpoch, panes);
     const state = sessionOf(sessionId);
     const activeHold = user ? ctx.holds.get(sessionId) : undefined;
