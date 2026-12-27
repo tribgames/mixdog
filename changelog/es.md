@@ -70,6 +70,7 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 ### Correcciones de errores
 
 - Se corrigió que escribir en el editor de mensajes se sintiera lento en la vista dividida y mientras había una respuesta en curso, incluida la entrada en coreano y japonés.
+- Se corrigió que durante trabajos largos los pasos completados no se marcaran en la lista de tareas a medida que terminaban y que los pasos terminados por un agente pudieran informarse como pendientes; ahora la lista refleja el progreso real.
 - Se corrigió que el indicador de finalización del agente desapareciera y volviera a aparecer.
 - Se corrigió que Visualizar no se abriera después de llevar la aplicación abierta durante mucho tiempo.
 - Se corrigió que permanecieran recuerdos de conversaciones eliminadas, que aparecieran valores sensibles en la salida y que el comportamiento fuera inconsistente al editar documentos repetidamente o usar pestañas de terminal compartidas (#702).

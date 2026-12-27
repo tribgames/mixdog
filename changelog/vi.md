@@ -69,6 +69,7 @@ Bản phát hành này cho phép bạn tùy chỉnh ô nhập và menu bên trá
 ### Sửa lỗi
 
 - Sửa lỗi gõ chữ trong ô nhập bị chậm khi chia đôi màn hình và trong lúc câu trả lời đang chạy, bao gồm cả khi nhập tiếng Hàn và tiếng Nhật.
+- Sửa lỗi trong quá trình làm việc kéo dài, các bước đã hoàn thành không được đánh dấu xong trong danh sách việc cần làm khi kết thúc và các bước agent đã làm xong có thể bị báo là chưa xong; danh sách nay bám sát tiến độ thực tế.
 - Sửa lỗi chỉ báo hoàn tất của agent biến mất rồi hiện lại.
 - Sửa lỗi không mở được “Trực quan hóa” sau khi ứng dụng chạy trong thời gian dài.
 - Sửa lỗi ký ức từ cuộc trò chuyện đã xóa vẫn còn lưu lại, giá trị nhạy cảm xuất hiện trong đầu ra, và hành vi thiếu nhất quán khi chỉnh sửa tài liệu lặp lại hoặc dùng chung thẻ terminal (#702).

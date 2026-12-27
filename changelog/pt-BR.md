@@ -69,6 +69,7 @@ Esta versão permite personalizar o campo de mensagem e o menu esquerdo no PC e 
 ### Correções de bugs
 
 - Corrigida a lentidão ao digitar no campo de mensagem na visualização dividida e enquanto uma resposta estava em andamento, incluindo digitação em coreano e japonês.
+- Corrigido o problema em que, durante tarefas longas, as etapas concluídas não eram marcadas na lista de tarefas à medida que terminavam e etapas concluídas por um agente podiam ser informadas como pendentes; agora a lista acompanha o progresso real.
 - Corrigido o indicador de conclusão do agente que sumia e reaparecia.
 - Corrigida a falha ao abrir o Visualizar depois de o aplicativo ficar aberto por muito tempo.
 - Corrigidas memórias de conversas excluídas que permaneciam, valores sensíveis aparecendo na saída e comportamento inconsistente ao editar documentos repetidamente ou usar abas de terminal compartilhadas (#702).

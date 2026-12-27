@@ -69,6 +69,7 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 ### Fehlerbehebungen
 
 - In der geteilten Ansicht und während einer laufenden Antwort reagierte das Tippen im Eingabefeld träge, einschließlich koreanischer und japanischer Eingaben.
+- Bei längeren Aufgaben wurden erledigte Schritte in der Aufgabenliste nicht rechtzeitig abgehakt, und von einem Agenten erledigte Schritte konnten als offen gemeldet werden; beides ist nun behoben, sodass die Liste dem tatsächlichen Fortschritt folgt.
 - Die Abschlussanzeige für Agenten verschwand und tauchte wieder auf.
 - „Visualisieren“ ließ sich nicht mehr öffnen, nachdem die App lange gelaufen war.
 - Erinnerungen aus gelöschten Unterhaltungen blieben erhalten, sensible Werte erschienen in Ausgaben, und bei wiederholter Dokumentbearbeitung oder gemeinsam genutzten Terminal-Tabs verhielt sich die App uneinheitlich (#702).

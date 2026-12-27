@@ -69,6 +69,7 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 ### Correzioni di bug
 
 - Risolta la lentezza durante la digitazione nel campo di input in vista divisa e mentre era in corso una risposta, inclusa la digitazione in coreano e giapponese.
+- Risolto il problema per cui, durante un lavoro lungo, i passaggi completati non venivano spuntati nell’elenco «Da fare» man mano che terminavano e i passaggi completati da un agente potevano risultare ancora da svolgere; ora l’elenco segue l’avanzamento effettivo.
 - Risolto il problema dell’indicatore di completamento dell’agente che scompariva e riappariva.
 - Risolto il mancato avvio di Visualizza dopo che l’app era rimasta aperta a lungo.
 - Risolti i ricordi di conversazioni eliminate che rimanevano, i valori sensibili esposti nell’output e il comportamento incoerente modificando ripetutamente documenti o usando schede del terminale condivise (#702).

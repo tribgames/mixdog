@@ -71,6 +71,7 @@ This release lets you tailor the composer and left menu on PC and phone, open co
 ### Bug fixes
 
 - Fixed typing in the composer feeling slow in split view and while a reply was running, including with Korean and Japanese input.
+- Fixed the to-do list not checking off finished steps during long work and an agent’s finished steps being reported as not done, so the list now follows actual progress.
 - Fixed the agent completion indicator disappearing and reappearing.
 - Fixed Visualize failing to open after the app had been running for a long time.
 - Fixed memories from deleted conversations remaining, sensitive values appearing in output, and inconsistent behavior when repeatedly editing documents or using shared terminal tabs (#702).

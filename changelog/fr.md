@@ -70,6 +70,7 @@ Cette version vous permet de personnaliser la zone de saisie et le menu de gauch
 ### Corrections de bugs
 
 - Correction de la saisie dans la zone de saisie qui paraissait lente en vue scindée et pendant qu’une réponse était en cours, y compris avec la saisie en coréen et en japonais.
+- Correction des étapes terminées qui n’étaient pas cochées au fur et à mesure dans la liste « À faire » lors d’un long travail et des étapes terminées par un agent pouvant être signalées comme non faites ; la liste suit désormais l’avancement réel.
 - Correction de l’indicateur de fin d’agent qui disparaissait puis réapparaissait.
 - Correction de l’impossibilité d’ouvrir Visualiser après que l’application a fonctionné longtemps.
 - Correction de souvenirs de discussions supprimées qui persistaient, de valeurs sensibles apparaissant dans la sortie et de comportements incohérents lors d’éditions répétées de documents ou avec des onglets de terminal partagés (#702).
