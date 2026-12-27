@@ -345,15 +345,9 @@ export interface SpeedSort {
   turned: boolean;
 }
 
-/** The wanted column if it is shown, or the first that more than half of the models have a figure for: kept code comes a
- *  week after the others. Without one it is the column most have. */
-export function speedSort(all: readonly SpeedRow[], wanted: SpeedSort | null, shown: readonly SpeedFact[]): SpeedSort {
-  if (wanted && shown.includes(wanted.key)) return wanted;
-  const known = (key: SpeedFact) => all.filter((row) => row[key] !== undefined).length;
-  const key =
-    shown.find((one) => known(one) > all.length / 2) ??
-    shown.reduce((best, one) => (known(one) > known(best) ? one : best), shown[0] ?? 'kept');
-  return { key, turned: false };
+/** The wanted column if it is shown, or the first: kept code, once a model has it. */
+export function speedSort(wanted: SpeedSort | null, shown: readonly SpeedFact[]): SpeedSort {
+  return wanted && shown.includes(wanted.key) ? wanted : { key: shown[0] ?? 'kept', turned: false };
 }
 
 /** Best first; a model without the figure stands below, whichever way round. */

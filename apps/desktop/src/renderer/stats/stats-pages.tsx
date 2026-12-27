@@ -259,7 +259,6 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
   const facts = SPEED_FACTS.filter(({ key }) => rows.some((row) => row[key] !== undefined));
   const shown = phone ? facts.slice(0, 3) : facts;
   const sort = speedSort(
-    rows,
     wanted,
     shown.map(({ key }) => key)
   );
