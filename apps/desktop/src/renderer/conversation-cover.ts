@@ -4,7 +4,7 @@ import { usePhoneSurfaceMarked } from './mobile-surface';
 import { usePaneKey } from './pane-key-context';
 import { parseColor } from './titlebar-dim';
 
-/** On the root while an opaque layer hides the phone's whole conversation: the loops' pause rules read it
+/** On the root while an opaque layer hides the phone's whole conversation: the loops' rules read it
  *  (14-live-activity.css, 22-markdown.css). */
 const COVERED_ATTRIBUTE = 'data-mixdog-conversation-covered';
 

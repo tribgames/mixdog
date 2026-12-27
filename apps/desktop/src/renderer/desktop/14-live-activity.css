@@ -491,33 +491,29 @@ html[data-pet-over-transcript] .live-activity-tokens,
 :root[data-mixdog-motion="paused"] .live-activity-arcs {
   animation: none;
 }
-/* Loops nobody can see hold still (a loop off screen or under an opaque pane
+/* Loops nobody can see do not run (a loop off screen or under an opaque pane
    still costs a composited frame per step), each signal an exact fact the
    app already has: a transcript row outside the virtualizer's visible range
    (per row: one still on screen keeps all its loops), a conversation parked under
    a utility tab, a retained pane surface, a dock pane that is not the open
-   dock's active view, a Studio behind another tab, the phone's conversation and title under an opaque
-   full-screen layer (conversation-cover.ts). The spinners, dots and pulses also hold with a hidden
-   document (the mark drops to its static pose above). The session rail's
-   agent dots are pseudo-elements, which :is() cannot hold. */
+   dock's active view, a Studio behind another tab, a parked browser surface, the phone's conversation and
+   title under an opaque full-screen layer (conversation-cover.ts). They are taken away, not paused: with a
+   paused loop out of sight, Chromium runs a main-thread frame for each step of any other unseen loop that
+   steps as often as the screen refreshes. Shown again they start on the shared beat
+   (decorative-motion-sync.ts). The session rail's agent dots are pseudo-elements, which :is() cannot hold. */
 :is(
-    .transcript-virtual-row[data-offscreen="true"],
-    [data-conversation-parked="true"],
-    [data-retained],
-    .utility-dock-pane[data-surface-active="false"],
-    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
-  )
-  :is(.live-activity-arcs, .live-activity-arc-strip),
-:is(
-    :root[data-mixdog-motion="paused"],
     .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
     [data-retained],
     .utility-dock-pane[data-surface-active="false"],
     .studio-root[data-surface-active="false"],
+    .session-browser-surface-container[data-parked="true"],
     [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
   )
   :is(
+    .live-activity-arcs,
+    .live-activity-arc-strip,
+    .persistent-glyph-trace,
     .spin,
     .turn-status-dots > span,
     .mx-chat-dots > i,
@@ -526,7 +522,6 @@ html[data-pet-over-transcript] .live-activity-tokens,
     .mx-bot-sent-dot
   ),
 :is(
-    :root[data-mixdog-motion="paused"],
     .transcript-virtual-row[data-offscreen="true"],
     [data-conversation-parked="true"],
     [data-retained],
@@ -536,6 +531,19 @@ html[data-pet-over-transcript] .live-activity-tokens,
   .session-rail
   ul.composer-island-jobs
   .sidebar-resource-icon::before {
+  animation: none;
+}
+/* With a hidden document the spinners, dots and pulses hold their pose (the mark drops to its static pose above). */
+:root[data-mixdog-motion="paused"]
+  :is(
+    .spin,
+    .turn-status-dots > span,
+    .mx-chat-dots > i,
+    .agent-room-dots > i,
+    .composer-island-pulse,
+    .mx-bot-sent-dot
+  ),
+:root[data-mixdog-motion="paused"] .session-rail ul.composer-island-jobs .sidebar-resource-icon::before {
   animation-play-state: paused;
 }
 /* A Persistent turn's mark (persistent-effort.tsx): a light runs round the ∞ on the arcs' 1/60 s grid and
@@ -576,16 +584,6 @@ html[data-pet-over-transcript] .live-activity-tokens,
   .persistent-glyph-trace {
     animation: none;
   }
-}
-:is(
-    .transcript-virtual-row[data-offscreen="true"],
-    [data-conversation-parked="true"],
-    [data-retained],
-    .utility-dock-pane[data-surface-active="false"],
-    [data-mixdog-conversation-covered] :is(.pane-conversation-slot, .workspace-tabs-shell)
-  )
-  .persistent-glyph-trace {
-  animation-play-state: paused;
 }
 /* A transcript diff is the same class of object as a fenced code card, so it
    wears that card's chrome: the muted hairline and the shared card surface.

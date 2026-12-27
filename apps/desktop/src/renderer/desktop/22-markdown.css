@@ -1449,12 +1449,12 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
 :root[data-mixdog-motion="paused"] [data-component="text-shimmer"] [data-slot="text-shimmer-glint"]::before {
   animation-play-state: paused !important;
 }
-/* A sweep nobody can see holds still, on the same signals as the running
-   mark (14-live-activity.css): a transcript row outside the virtualizer's
-   visible range, a parked conversation, a retained pane surface, a dock pane
-   that is not the open dock's active view, a covered phone conversation. Its cadence is unchanged. :root
-   outranks the phone's single-mask sweep rule, which restates the animation
-   shorthand (and with it a running play state). */
+/* A sweep nobody can see does not run, on the same signals and for the same
+   reason as the running mark (14-live-activity.css): a transcript row outside
+   the virtualizer's visible range, a parked conversation, a retained pane
+   surface, a dock pane that is not the open dock's active view, a covered
+   phone conversation. :root outranks the phone's single-mask sweep rule,
+   which restates the animation. */
 :root
   :is(
     .transcript-virtual-row[data-offscreen="true"],
@@ -1475,7 +1475,7 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
   )
   [data-component="text-shimmer"]
   [data-slot="text-shimmer-glint"]::before {
-  animation-play-state: paused;
+  animation: none;
 }
 
 /* Finished composer and command surfaces. These rules intentionally stay

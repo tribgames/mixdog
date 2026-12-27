@@ -29,9 +29,8 @@ interface ShimmerMask {
 const maskGlints = new Map<Element, ShimmerMask | null>();
 let maskTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** The cadence the glint's CSS declares, or `null` while its pause rules hold
- *  it (the same rules that paused the animation: `animation-play-state`, and
- *  reduced motion hiding the glint). The duration is read as a number: its
+/** The cadence the glint's CSS declares, or `null` while it declares none (out
+ *  of sight), pauses it (`animation-play-state`) or reduced motion hides it. The duration is read as a number: its
  *  serialized text keeps only six digits, which drift off the timeline's grid. */
 function readShimmerMask(glint: Element): ShimmerMask | null {
   const style = glint.ownerDocument.defaultView?.getComputedStyle(glint);
@@ -127,9 +126,8 @@ const DECORATIVE_LOOP_HOSTS = [
 /** The attributes the loops' own rules read, below the root: a change of one starts a loop on an element that stays. */
 const LOOP_STATES = ['data-state', 'data-kind', 'data-finished', 'data-reserved'];
 
-/** The attributes below the root whose changes pause or resume these loops
- *  (the CSS pause rules). A resumed CSS animation restarts its clock where it
- *  was held, and no event reports it. */
+/** The attributes below the root whose changes stop these loops or start them again (the CSS rules for loops out of
+ *  sight): one that starts again needs its lock ahead of the paint. */
 const MOTION_SIGNALS = [
   'data-offscreen',
   'data-conversation-parked',
@@ -138,12 +136,11 @@ const MOTION_SIGNALS = [
   'data-surface-active',
 ];
 
-/** Icons given `spin` while mounted. They turn from their resting pose, so their loop keeps the start it got: the clock's pose,
- *  at once or on a later resume, would be a jump. */
+/** Icons given `spin` while mounted. They turn from their resting pose, so their loop keeps the start it got: the clock's pose
+ *  would be a jump. */
 const fromRest = new WeakSet<Element>();
 
-/** Whether a signal's current value holds the loops below it (the CSS pause
- *  rules): a pause needs no lock, only the resume does. */
+/** Whether a signal's current value stops the loops below it: only their start needs a lock. */
 function signalHolds(target: Element, attribute: string): boolean {
   if (attribute === 'data-retained') return target.hasAttribute(attribute);
   if (attribute === 'data-surface-active') return target.getAttribute(attribute) === 'false';

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import puppeteer from 'puppeteer-core';
 import { freshPage } from './test-support/shared-chrome.mjs';
 import React, { act } from 'react';
 import { appStyles } from './test-support/app-styles.mjs';
@@ -67,7 +68,11 @@ const PAGE = Object.entries(CONTEXTS)
   .join('');
 
 async function launch(t) {
-  const page = await freshPage(t);
+  // Without a GPU Chrome draws 60 frames a second whatever the machine's screen: a loop then steps once a frame, which on a
+  // faster screen it does not.
+  const page = await freshPage(t, {
+    launch: (options) => puppeteer.launch({ ...options, args: ['--disable-gpu'] }),
+  });
   await page.setViewport({ width: 1200, height: 900 });
   const lazy = await Promise.all(
     ['ui/tokens.css', 'agent-rooms.css', 'session-rail.css', 'session-browser-surfaces.css'].map((sheet) =>
