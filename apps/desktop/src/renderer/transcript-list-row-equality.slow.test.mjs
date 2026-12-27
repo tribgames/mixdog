@@ -9,7 +9,7 @@ import puppeteer from 'puppeteer-core';
 import { appStyles } from './test-support/app-styles.mjs';
 import { build } from './test-support/cached-build.mjs';
 import { pageAssets } from './test-support/page-assets.mjs';
-import { freshPage } from './test-support/shared-chrome.mjs';
+import { warmPage } from './test-support/shared-chrome.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const HARNESS = `
@@ -414,7 +414,7 @@ const RUNS = [
 for (const { mode, seeds, steps } of RUNS) {
   for (const seed of seeds) {
     test(`rows left undrawn are the rows drawn again, in a ${mode} conversation that changes at random (${seed})`, async (t) => {
-      const page = await freshPage(t, { launch });
+      const page = await warmPage(t, { launch });
       const errors = [];
       page.on('pageerror', (error) => errors.push(String(error.stack ?? error)));
       await page.setViewport({ width: 1300, height: 560 });

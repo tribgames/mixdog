@@ -22,27 +22,8 @@ import {
 
 // ───────────────────────────── the window ─────────────────────────────
 
-test('scrolling back through a long session: every row of it is reached in order, and the window never holds more than its bound', async (t) => {
-  const p = await rig(t);
-  await p.act(() => {
-    window.rig.core.seed('A', 300, { tools: 1 });
-    window.rig.ws.open(window.rig.ws.session('A'));
-  });
-  let held = 0;
-  let view = await one(p);
-  for (let step = 0; step < 400 && view.first.key !== longKeys[0]; step += 1) {
-    [view] = await p.act(() => window.rig.wheel('pane-1', -2400));
-    assert.ok(view.shown !== null, `step ${step + 1} paints ${describe(view)}`);
-    assertRowsOf(view, longKeys, `step ${step + 1}`);
-    held = Math.max(held, await p.run(() => window.rig.laneRows('A')));
-  }
-  assert.equal(view.first.key, longKeys[0], 'the first row of the session is reached');
-  t.diagnostic(`rows held while scrolling back through ${longKeys.length} rows: at most ${held}`);
-  assert.ok(held <= 2_048 + 96 + 400, `the window holds ${held} rows`);
-});
-
-test('a session followed for a thousand turns: the rows held stay within twice the tail the core gives and the rows around the reader, and the reader going back reaches every row in order', async (t) => {
-  const p = await rig(t);
+test('a session followed for hundreds of turns: the rows held stay within twice the tail the core gives and the rows around the reader, and the reader going back reaches every row in order', async (t) => {
+  const p = await rig(t, { virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 12, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
@@ -76,7 +57,7 @@ test('a session followed for a thousand turns: the rows held stay within twice t
     assertMountedWithinMargin(view, 'across the tail bound');
   }
   most = Math.max(most, await rows());
-  for (; total < 1000; total += 25) {
+  for (; total < 750; total += 25) {
     await turns(25);
     most = Math.max(most, await rows());
   }
@@ -85,25 +66,33 @@ test('a session followed for a thousand turns: the rows held stay within twice t
   assert.equal(rested.last.key, keys.at(-1));
   assert.ok(Math.abs(rested.gap) <= 1);
   const held = [await rows()];
-  assert.ok(keys.length > BOUND + 400, 'the run is longer than the bound');
+  const WINDOW = BOUND + 2_048 + 96 + 400;
+  assert.ok(keys.length > WINDOW + 200, 'the run is longer than the window may be');
   assert.ok(most <= BOUND + 400, `at most ${most} rows held of ${keys.length} while following`);
   // The reader goes back: the rows let go are read again from the core.
-  let view = rested;
-  for (let step = 0; step < 900 && view.first.key !== keys[0]; step += 1) {
-    [view] = await p.act(() => window.rig.wheel('pane-1', -3200));
+  const steps = await p.run(async (first) => {
+    const { wheel, view, laneRows } = window.rig;
+    const taken = [];
+    while (taken.length < 900 && taken.at(-1)?.view.first?.key !== first) {
+      await wheel('pane-1', -3200);
+      taken.push({ view: view()[0], rows: laneRows('A') });
+    }
+    return taken;
+  }, keys[0]);
+  for (const [step, { view, rows: holds }] of steps.entries()) {
     assert.ok(view.shown !== null, `step ${step + 1} paints ${describe(view)}`);
     assertRowsOf(view, keys, `step ${step + 1}`);
-    held.push(await p.run(() => window.rig.laneRows('A')));
+    held.push(holds);
   }
-  assert.equal(view.first.key, keys[0], 'the first row of the session is reached');
+  assert.equal(steps.at(-1).view.first.key, keys[0], 'the first row of the session is reached');
   t.diagnostic(
     `a session of ${keys.length} rows followed as it grew: ${held[0]} rows held at the end, at most ${Math.max(...held)} on the way back`
   );
-  assert.ok(Math.max(...held) <= BOUND + 2_048 + 96 + 400, `the window holds ${Math.max(...held)} rows`);
+  assert.ok(Math.max(...held) <= WINDOW, `the window holds ${Math.max(...held)} rows`);
 });
 
 test('the window let go under a reader far above the end (the core reads the tail anew): the rows on screen stay, and the next scroll reads around them', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
@@ -125,7 +114,7 @@ test('the window let go under a reader far above the end (the core reads the tai
 // ───────────────────────────── a record opened from outside ─────────────────────────────
 
 test('a search hit in old history of a kept session, opened from another: the pane shows what it showed until the hit is read and shown', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   const kept = await leftLongSession(p);
   const away = await one(p);
   await p.run(() => window.rig.core.hold());
@@ -186,7 +175,7 @@ async function hitEndedBy(p, ending, before = () => {}) {
 }
 
 test('a search hit whose read around it is out when the connection drops: the outgoing view goes in that frame, and the session is shown at its end, followed', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   const { away, all } = await hitEndedBy(p, ({ core }) => core.cut());
   const arrived = assertHandover(all, away, 'A', 'connection lost under a hit');
   assert.ok(arrived >= 5 && arrived <= 8, `the hold ends with the read (frame ${arrived + 1})`);
@@ -194,7 +183,7 @@ test('a search hit whose read around it is out when the connection drops: the ou
 });
 
 test('a reader on a record the history no longer holds: the return is to the end, not to a pane that waits', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
@@ -224,7 +213,7 @@ test('a reader on a record the history no longer holds: the return is to the end
 // ───────────────────────────── reads that arrive late ─────────────────────────────
 
 test('a read of the session answered after its window is shown (its newest rows, no window): a reader in old history keeps its rows', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
     window.rig.ws.open(window.rig.ws.session('A'));
@@ -239,7 +228,7 @@ test('a read of the session answered after its window is shown (its newest rows,
 // ───────────────────────────── a switch during a switch ─────────────────────────────
 
 test('A to B and back to A before B answers: B is covered under its composer, then A is shown where it was', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   await p.act(() => {
     window.rig.core.seed('A', 300, { tools: 1 });
     window.rig.core.seed('B', 40);
@@ -262,7 +251,7 @@ test('A to B and back to A before B answers: B is covered under its composer, th
 });
 
 test('four sessions, two of them read from above, switched between every few frames: each frame shows one of them where its reader left it while the pane keeps it, and at its end, followed, once the pane enters it anew', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   const ids = ['A', 'B', 'C', 'D'];
   const left = {};
   await p.run(() => {

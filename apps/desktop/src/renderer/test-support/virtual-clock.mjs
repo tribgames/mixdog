@@ -153,6 +153,7 @@ export const VIRTUAL_CLOCK = `
       const rest = Math.min(FRAME_MS, at - now - idled);
       if (rest <= 0) return false;
       waits = 'real work, with only timers that renew themselves left';
+      keepDrawing(false);
       await new Promise((resolve) => {
         const beat = real.setTimeout(() => {
           idled += rest;
@@ -189,9 +190,26 @@ export const VIRTUAL_CLOCK = `
     const beat = document.createElement('frame-beat');
     beat.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;pointer-events:none;contain:strict';
     const pixel = beat.attachShadow({ mode: 'closed' }).appendChild(document.createElement('i'));
+    let beats = 0;
     const repaint = () => {
       if (!beat.isConnected) document.documentElement.append(beat);
-      pixel.style.cssText = 'display:block;height:1px;background:rgb(0 0 0 / ' + (1 + (realFrames % 2)) + '%)';
+      beats += 1;
+      pixel.style.cssText = 'display:block;height:1px;background:rgb(0 0 0 / ' + (1 + (beats % 3)) + '%)';
+    };
+    // An animation that runs, a stopped one too, asks the browser for frame after frame, and one of those that draws
+    // nothing holds the next back for the screen: each draws, until the clock's own frame or while it stands.
+    let drawing = false;
+    let asked = false;
+    const draw = () => {
+      asked = false;
+      repaint();
+      keepDrawing(drawing);
+    };
+    const keepDrawing = (on) => {
+      drawing = on;
+      if (!on || asked) return;
+      asked = true;
+      real.raf(draw);
     };
     // Runs act among a real frame's callbacks, then lets that frame lay out and deliver its observers.
     // A page that is not on screen gets no frames: the timeout keeps the clock going (its observers then do not fire).
@@ -204,6 +222,7 @@ export const VIRTUAL_CLOCK = `
         const run = () => {
           if (ran) return;
           ran = true;
+          keepDrawing(false);
           repaint();
           act().catch(report);
           void channelTask().then(resolve);
@@ -246,6 +265,7 @@ export const VIRTUAL_CLOCK = `
         await settle();
         if (held) {
           waits = 'its release';
+          keepDrawing(false);
           await new Promise((resolve) => (wake = resolve));
           continue;
         }
@@ -254,7 +274,7 @@ export const VIRTUAL_CLOCK = `
         if (frameAt !== Infinity && !(timer && timer.timer.at <= frameAt)) {
           await realFrame(() => stepFrame(frameAt));
           // What the frame's layout started, it started at the frame's time.
-          if (now === frameAt) runningAnimations();
+          if (now === frameAt) keepDrawing(runningAnimations().length > 0);
           eventsOwed = true;
           continue;
         }
@@ -265,6 +285,7 @@ export const VIRTUAL_CLOCK = `
         }
         if (!timer) {
           waits = 'a timer or a frame to be asked for';
+          keepDrawing(false);
           await new Promise((resolve) => (wake = resolve));
           continue;
         }

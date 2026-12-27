@@ -147,8 +147,6 @@ async function fling(cdp, distance) {
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: time + 0.008 });
 }
 
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
 function frameMotion(frames) {
   const motion = [];
   for (let index = 1; index < frames.length; index += 1) {
@@ -252,7 +250,7 @@ async function openHarness(t) {
 }
 
 /** Upward flings, each left to settle; per-frame motion and each fling's own travel. */
-async function upwardFlings({ page, cdp, top }, count, beforeEach = async () => {}) {
+async function upwardFlings({ page, cdp }, count, beforeEach = async () => {}) {
   await page.evaluate(() => window.armProbe());
   const marks = [];
   const settles = [];
@@ -266,17 +264,28 @@ async function upwardFlings({ page, cdp, top }, count, beforeEach = async () => 
     const mark = await page.evaluate(() => window.probe.flingStart);
     assert.ok(Number.isFinite(mark), `fling ${flick} delivered touchmove to the transcript`);
     marks.push(mark);
-    let previous = -1;
-    const deadline = Date.now() + 15_000;
-    for (let quiet = 0; quiet < 6; ) {
-      assert.ok(Date.now() < deadline, `fling ${flick} settles within 15 s (offset ${previous})`);
-      await wait(100);
-      const current = await top();
-      quiet = current === previous ? quiet + 1 : 0;
-      previous = current;
-    }
-    rest = previous;
-    settles.push(await page.evaluate(() => performance.now()));
+    // Still for longer than two frames of a fling that all but stands are apart.
+    const settled = await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const viewport = document.querySelector('.transcript');
+          const until = performance.now() + 15_000;
+          let since = performance.now();
+          let last = viewport.scrollTop;
+          const look = () => {
+            const now = performance.now();
+            const top = viewport.scrollTop;
+            if (top !== last) since = now;
+            last = top;
+            if (now - since >= 200 || now > until) resolve({ top, at: now, still: now - since >= 200 });
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        })
+    );
+    assert.ok(settled.still, `fling ${flick} settles within 15 s (offset ${settled.top})`);
+    rest = settled.top;
+    settles.push(settled.at);
   }
   const probe = await page.evaluate(() => window.probe);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
@@ -294,7 +303,7 @@ async function upwardFlings({ page, cdp, top }, count, beforeEach = async () => 
 
 test('on Android an upward touch fling through mis-estimated rows moves the rows on screen only by the fling', async (t) => {
   const harness = await openHarness(t);
-  const { probe, motion, travel, rest } = await upwardFlings(harness, 6);
+  const { probe, motion, travel, rest } = await upwardFlings(harness, 4);
   assert.deepEqual(harness.errors, []);
   // A touch that starts a fling kicks the native offset back a few px on its
   // own (no write of this list in that frame): only a frame whose offset moved

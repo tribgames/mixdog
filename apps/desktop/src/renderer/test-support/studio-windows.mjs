@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
+import { after } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createStudioStarts } from '../../main/separate/studio-starts.ts';
 import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { appStyles } from './app-styles.mjs';
 import { build } from './cached-build.mjs';
-import { freshContext } from './shared-chrome.mjs';
+import { pageAssets } from './page-assets.mjs';
+import { sharedBrowser } from './shared-chrome.mjs';
+import { clearOrigin, openBeside, openKeeper } from './warm-pages.mjs';
 
 // Two real windows of one profile, each with the renderer's own modules; the core behind both is this file.
 const HARNESS = `
@@ -115,12 +118,41 @@ const bundle = () => {
       ],
     }),
     appStyles(),
-  ]).then(([{ outputFiles }, styles]) => ({
-    script: outputFiles.find((file) => file.path.endsWith('.js')).text,
-    css: `${styles}\n${outputFiles.find((file) => file.path.endsWith('.css'))?.text ?? ''}`,
-  }));
+  ]).then(([{ outputFiles }, styles]) => {
+    const script = outputFiles.find((file) => file.path.endsWith('.js')).text;
+    return {
+      script,
+      install: pageAssets(script, ''),
+      css: `${styles}\n${outputFiles.find((file) => file.path.endsWith('.css'))?.text ?? ''}`,
+    };
+  });
   return bundled;
 };
+
+/** The file's one profile: where its windows load from, and for each of the two a page whose process has compiled the app
+ *  (openBeside). */
+let profile;
+after(async () => {
+  const { server } = (await profile) ?? {};
+  server?.closeAllConnections();
+  server?.close();
+});
+const openProfile = () =>
+  (profile ??= (async () => {
+    const { css } = await bundle();
+    const shell = `<!doctype html><html lang="en"><head><style>${css} html,body,#root{height:100%;margin:0}
+    #root{display:flex} #root>*{flex:1;min-width:0}</style><script>${BRIDGE}</script></head>
+    <body><div id="root"></div></body></html>`;
+    const server = createServer((request, response) => {
+      const media = request.url.startsWith('/media/');
+      response.setHeader('content-type', media ? 'image/svg+xml' : 'text/html; charset=utf-8');
+      response.end(media ? PICTURE : shell);
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const origin = `http://localhost:${server.address().port}`;
+    const context = await (await sharedBrowser()).createBrowserContext();
+    return { server, origin, main: await openKeeper(context, origin), apart: await openKeeper(context, origin) };
+  })());
 
 const LANE = {
   id: 'mock',
@@ -165,21 +197,9 @@ export async function openCore(
     modelOf = (model) => model,
   } = {}
 ) {
-  const { script, css } = await bundle();
-  const shell = `<!doctype html><html lang="en"><head><style>${css} html,body,#root{height:100%;margin:0}
-    #root{display:flex} #root>*{flex:1;min-width:0}</style><script>${BRIDGE}</script></head>
-    <body><div id="root"></div></body></html>`;
-  const server = createServer((request, response) => {
-    const media = request.url.startsWith('/media/');
-    response.setHeader('content-type', media ? 'image/svg+xml' : 'text/html; charset=utf-8');
-    response.end(media ? PICTURE : shell);
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => {
-    server.closeAllConnections();
-    server.close();
-  });
-  const { port } = server.address();
+  const { script, install } = await bundle();
+  const { origin, ...keepers } = await openProfile();
+  await clearOrigin(keepers.main, origin);
   const starts = [];
   const { promise: asked, resolve: heard } = Promise.withResolvers();
   const { promise: answered, resolve: hasAnswered } = Promise.withResolvers();
@@ -188,7 +208,8 @@ export async function openCore(
   let assets = Array.from({ length: works }, (_, index) => asset(`work-${index}`, 1_000 - index));
   const runs = new Map();
   let revision = 0;
-  const context = await freshContext(t);
+  const opened = [];
+  t.after(() => Promise.all(opened.map((page) => page.isClosed() || page.close())));
   const windows = new Set();
   const setRun = async (job) => {
     const entry = { section: 'mediaJobs', key: job.id, revision: ++revision, value: job };
@@ -247,11 +268,12 @@ export async function openCore(
   };
   const studioStarts = createStudioStarts((input) => answers.startMediaJob(input));
   const openWindow = async ({ apart = false, width = 900, height = 700 } = {}) => {
-    const page = await context.newPage();
+    const page = await openBeside(apart ? keepers.apart : keepers.main);
+    opened.push(page);
     page.setDefaultTimeout(10_000);
     page.on('pageerror', (error) => assert.fail(error.stack ?? error.message));
     await page.setViewport({ width, height });
-    await page.setUserAgent(`${await context.browser().userAgent()} Electron/40.0.0`);
+    await page.setUserAgent(`${await page.browser().userAgent()} Electron/40.0.0`);
     await page.exposeFunction('hostSnapshot', () => ({ status: 'ready', entries: [...runs.values()] }));
     await page.exposeFunction('hostInvoke', async ({ capability, args = [] }) => ({
       ok: true,
@@ -261,8 +283,8 @@ export async function openCore(
     await page.exposeFunction('hostAnswer', (id) => studioStarts.answer(id));
     await page.exposeFunction('hostHeard', (id) => studioStarts.heard(id));
     await page.exposeFunction('hostTold', (note) => void told.push(note));
-    await page.goto(`http://localhost:${port}/shell${apart ? '?apart' : ''}`);
-    await page.addScriptTag({ content: script });
+    await page.goto(`${origin}/shell${apart ? '?apart' : ''}`);
+    await install(page);
     windows.add(page);
     return page;
   };
