@@ -63,8 +63,9 @@ export function hideRailItem(layout: ActivityRailLayout, id: ActivityRailItemId)
   return { ...layout, hidden: [...layout.hidden, id] };
 }
 
-/** Back at the place it kept. */
+/** Back at the place it kept. The same layout for one that is not hidden. */
 export function showRailItem(layout: ActivityRailLayout, id: ActivityRailItemId): ActivityRailLayout {
+  if (!layout.hidden.includes(id)) return layout;
   return { ...layout, hidden: layout.hidden.filter((item) => item !== id) };
 }
 

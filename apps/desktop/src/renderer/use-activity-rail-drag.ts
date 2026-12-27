@@ -132,13 +132,14 @@ export function useRailDrag({
     if (held.current) currentLift()?.end();
     held.current = null;
   });
-  // Another device hides the item, or More closes over its row. A touch on an element out of the document is heard by
-  // that element alone: nothing would end the drag.
+  // A side panel took the item, another device hides it, or More closes over its row. A touch on an element out of the
+  // document is heard by that element alone: nothing would end the drag.
   useLayoutEffect(() => {
     const hold = held.current;
     const source = hold?.source ?? press.current?.source;
     if (!source || (source.isConnected && !(hold?.home && !railPlaceOf(items, hold.id)))) return;
     cancel();
+    if (drag) mark();
     setDrag(null);
   });
   useEffect(() => cancel, [cancel]);

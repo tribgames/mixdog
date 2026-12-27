@@ -30,7 +30,7 @@ import {
   sideViewHost,
 } from './side-view-groups';
 import { useSideViewLead } from './side-view-lead';
-import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
+import type { WorkbenchSide, WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
 import type { WorkbenchSideViewLayout } from './workbench-side-view-model';
 import './side-view-parts.css';
 
@@ -38,6 +38,8 @@ import './side-view-parts.css';
 export interface SideViewArrangement {
   layout: WorkbenchSideViewLayout;
   descriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
+  /** Where the user put it: `panel` also while `layout` has it on the left, for a panel with no room now. */
+  sideOf(id: WorkbenchSideViewId): WorkbenchSide | 'panel';
   canMoveTo(id: WorkbenchSideViewId, host: SideViewHost): boolean;
   /** To the end of that side: the side panel, or the group the left shows. */
   moveTo(id: WorkbenchSideViewId, host: SideViewHost): void;
@@ -52,6 +54,11 @@ export const SideViewArrangementProvider = ArrangementContext.Provider;
 
 export function useSideViewArrangement(): SideViewArrangement | null {
   return useContext(ArrangementContext);
+}
+
+/** Whether `view` was moved to the side panel, on screen or not: the activity rail has no icon of it then. */
+export function standsInSidePanel(arrangement: SideViewArrangement | null, view?: WorkbenchSideViewId): boolean {
+  return view !== undefined && arrangement?.sideOf(view) === 'panel';
 }
 
 /** A dock's own menu entry that moves its view `id` to the side panel; none where that cannot be. */

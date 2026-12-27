@@ -26,7 +26,7 @@ import { ActivityRailNavigation, type RailItem } from './activity-rail-navigatio
 import { RAIL_CELL, railItems } from './activity-rail-places';
 import { openSharedStats } from './shared-stats-window';
 import { useSideUsageSlot } from './side-usage-slot';
-import { SideViewScope, useSideViewMenu } from './side-view-title';
+import { SideViewScope, standsInSidePanel, useSideViewArrangement, useSideViewMenu } from './side-view-title';
 import { useStatsEntry } from './stats/use-stats-entry';
 import { useActivityRailLayout } from './use-activity-rail-layout';
 import { RemotePcSwitcher, remotePcSurface } from './RemotePcSwitcher';
@@ -373,8 +373,6 @@ export const ActivityRail = memo(function ActivityRail({
   const usageMenu = useSideViewMenu('usage');
   const plainBrowserChrome = usePlainBrowserChrome();
   const usageEnabled = desktopFeatureEnabled('usage');
-  // The list on a side says it all while it is on screen.
-  const usageOffered = usageEnabled && !attachedShown;
   const settingsOffered = desktopFeatureEnabled('settings');
   const statsOffered = useStatsEntry();
   const railLayout = useActivityRailLayout();
@@ -383,11 +381,12 @@ export const ActivityRail = memo(function ActivityRail({
   const railRef = useRef<HTMLElement | null>(null);
   const railHeight = useRailHeight(railRef);
   const railUpdate = useRailUpdate(desktopUpdaterState, onInstallDesktopUpdate, onOpenSettings);
+  const arrangement = useSideViewArrangement();
+  const views = [...navigationItems.map(({ id }) => id), ...(usageEnabled ? ['usage' as const] : [])];
   const onRail = railItems(
     railLayout.layout,
-    new Set([
-      ...navigationItems.map(({ id }) => id),
-      ...(usageOffered ? ['usage'] : []),
+    new Set<string>([
+      ...views.filter((id) => !standsInSidePanel(arrangement, id)),
       ...(statsOffered ? ['statistics'] : []),
       ...(settingsOffered ? ['settings'] : []),
     ])
@@ -494,7 +493,7 @@ export const ActivityRail = memo(function ActivityRail({
       onPrefetch: entry.onPrefetch,
     };
   });
-  if (usageOffered)
+  if (usageEnabled)
     destinations.push({
       id: 'usage',
       label: t('Usage'),
@@ -506,7 +505,7 @@ export const ActivityRail = memo(function ActivityRail({
         usagePinLoading,
         railPercent ? (railBars === 'short-long' ? 'two' : 'one') : ''
       ),
-      active: false,
+      active: activeNavigationIds.includes('usage'),
       button: {
         ...usageMenu.menuProps,
         className: `sidebar-usage-toggle ${usageOpen ? 'is-active' : ''}${usagePinRows.length ? ' is-pinned' : ''}`,
@@ -568,7 +567,7 @@ export const ActivityRail = memo(function ActivityRail({
         // Directly above Settings (user: 설정 버튼 위).
         update={railUpdate && <RailUpdateSlot update={railUpdate} />}
       />
-      {usageOffered && usageOpen && (
+      {usageOpen && !attachedShown && (
         <div
           ref={usagePopup}
           className="rail-usage-popup"

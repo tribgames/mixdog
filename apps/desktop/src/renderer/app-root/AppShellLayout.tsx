@@ -51,11 +51,12 @@ function useArrangement(
   descriptors: AppWorkbenchHubs['sideViewDescriptors']
 ) {
   const phone = useMobileRemoteSurface();
-  const { layout } = sideDocks.workbenchSideLayout;
+  const { layout, sideOf } = sideDocks.workbenchSideLayout;
   const { canMoveTo, moveTo, canPlace, place, takeOut, resetPlaces } = sideDocks.sideViewPlaces;
   const arrangement = useMemo(
-    () => (phone ? null : { layout, descriptors, canMoveTo, moveTo, canPlace, place, takeOut, reset: resetPlaces }),
-    [phone, layout, descriptors, canMoveTo, moveTo, canPlace, place, takeOut, resetPlaces]
+    () =>
+      phone ? null : { layout, descriptors, sideOf, canMoveTo, moveTo, canPlace, place, takeOut, reset: resetPlaces },
+    [phone, layout, descriptors, sideOf, canMoveTo, moveTo, canPlace, place, takeOut, resetPlaces]
   );
   useSideViewDrags(arrangement);
   return arrangement;

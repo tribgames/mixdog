@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import React, { act, useRef, useState } from 'react';
+import React, { act, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { normalizeActivityRailLayout } from '../shared/activity-rail-layout.ts';
+import { ActivityRail } from './ActivityRail.tsx';
 import { ActivityRailNavigation } from './activity-rail-navigation.tsx';
 import { railItems } from './activity-rail-places.ts';
+import { useSideViewColumn, useSideViewDrags } from './side-view-drag.ts';
+import { railSideViews } from './side-view-groups.ts';
+import { SideViewArrangementProvider } from './side-view-title.tsx';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useActivityRailLayout } from './use-activity-rail-layout.ts';
+import { useWorkbenchSideViewLayout } from './workbench-side-view-model.ts';
 
 const LAYOUT_KEY = 'mixdog.desktop.activity-rail-layout.v1';
 const OFFERED = [
@@ -256,6 +261,153 @@ test('an item another device hides while its row is dragged stays hidden', async
   assert.equal((await fire(document.body, 'dragover')).defaultPrevented, false);
   await fire(document.body, 'drop');
   assert.deepEqual(rail(), [UPPER.filter((id) => id !== 'agents'), LOWER]);
+});
+
+/** The whole rail beside a side panel at x 500, with the arrangement both change. */
+async function mountArranged(t) {
+  const { root } = installTestDom(t, {
+    rootId: 'root',
+    jsdom: { url: 'http://localhost/', pretendToBeVisual: true },
+    expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'MutationObserver'],
+    globals: {
+      ResizeObserver: class {
+        observe() {}
+        disconnect() {}
+      },
+    },
+  });
+  const app = { selected: [], shown: true };
+  const views = ['sessions', 'agents', 'schedules', 'workflows', 'projects', 'usage'];
+  function App() {
+    const [, render] = useState(0);
+    const workbench = useWorkbenchSideViewLayout(views);
+    const { layout, sideOf, attach, canAttach, detach, reset } = workbench;
+    const arrangement = useMemo(
+      () => ({
+        layout,
+        sideOf,
+        descriptors: new Map(),
+        canPlace: (id, { host, target, placement }) => canAttach(id, host, target, placement),
+        place: (id, { host, target, placement }) => attach(id, host, target, placement),
+        takeOut: detach,
+        reset,
+      }),
+      [layout, sideOf, attach, canAttach, detach, reset]
+    );
+    const panel = useRef(null);
+    useSideViewDrags(arrangement);
+    useSideViewColumn(panel, { host: 'panel', leafId: 'a', open: app.shown });
+    Object.assign(app, { workbench, arrangement, render });
+    const shownViews = app.shown ? (layout.panel ?? []) : [];
+    return React.createElement(
+      SideViewArrangementProvider,
+      { value: arrangement },
+      React.createElement(ActivityRail, {
+        settingsOpen: false,
+        onOpenSettings() {},
+        navigationItems: railSideViews(layout).map((id) => ({ id, label: id, icon: () => null })),
+        activeNavigationIds: ['sessions', ...shownViews],
+        onSelectNavigation: (id) => app.selected.push(id),
+        onShowAttachedUsage: () => Boolean(app.selected.push('usage')),
+      }),
+      React.createElement(
+        'div',
+        { ref: panel, 'data-panel': '' },
+        React.createElement('div', { 'data-side-part': 'session' })
+      )
+    );
+  }
+  await act(async () => root.render(React.createElement(App)));
+  const box = { left: 500, top: 0, right: 800, bottom: 600, width: 300, height: 600 };
+  for (const element of document.querySelectorAll('[data-panel], [data-side-part]'))
+    element.getBoundingClientRect = () => box;
+  const button = (id) => document.querySelector(`[data-rail-key="${id}"]`);
+  const fireAt = (target, type, x) =>
+    act(async () => {
+      target.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: 5 }));
+    });
+  return {
+    app,
+    button,
+    more: () => button('more'),
+    row: (id) => document.querySelector(`[data-action-id="${id}"]`),
+    pinned: (id) => document.querySelector(`[data-pin-id="${id}"]`).getAttribute('aria-checked'),
+    rail: () =>
+      ['upper', 'lower'].map((name) =>
+        [
+          ...document.querySelectorAll(
+            `[data-rail-section="${name}"] > button[data-rail-key]:not([data-activity-more])`
+          ),
+        ].map(({ dataset }) => dataset.railKey)
+      ),
+    click: (element) => act(async () => element.click()),
+    run: (change) => act(async () => void change(app)),
+    fireAt,
+    dragToPanel: async (id) => {
+      const source = button(id);
+      source.focus();
+      await fireAt(source, 'dragstart', 5);
+      await fireAt(document.body, 'dragover', 600);
+      await fireAt(document.body, 'drop', 600);
+      assert.equal(source.isConnected, false);
+      await fireAt(source, 'dragend', 600);
+    },
+  };
+}
+
+test('a view and the usage list dropped in the side panel leave the rail for More, and come back to their places', async (t) => {
+  const { app, button, more, row, pinned, rail, click, run, fireAt, dragToPanel } = await mountArranged(t);
+  const first = [UPPER, ['usage', 'settings']];
+  assert.deepEqual(rail(), first);
+  await dragToPanel('agents');
+  assert.equal(document.querySelector('.rail-gap, .drag-lift, [data-held], [data-reordering]'), null);
+  assert.equal(document.activeElement, more(), 'the focus of the button that left');
+  await dragToPanel('usage');
+  const without = [UPPER.filter((id) => id !== 'agents'), ['settings']];
+  assert.deepEqual([app.workbench.layout.panel, rail()], [['agents', 'usage'], without]);
+  assert.equal(more().hasAttribute('aria-current'), false, 'the left shows nothing of More');
+
+  // The panel closed, or without room so that the left opens the view.
+  await run(() => {
+    app.shown = false;
+    app.render((count) => count + 1);
+    app.workbench.showAtHome('agents');
+  });
+  assert.deepEqual([app.workbench.layout.panel, rail()], [['usage'], without]);
+
+  await click(more());
+  assert.deepEqual(['sessions', 'agents', 'usage'].map(pinned), ['true', 'false', 'false']);
+  await click(row('agents'));
+  await click(more());
+  await click(row('usage'));
+  assert.deepEqual(app.selected, ['agents', 'usage']);
+
+  // Its row held over the rail's foot, which is where jsdom has every cell.
+  await click(more());
+  await fireAt(row('agents'), 'dragstart', 5);
+  await fireAt(document.body, 'dragover', 5);
+  await fireAt(document.body, 'drop', 5);
+  assert.deepEqual(app.workbench.layout.panel, ['usage']);
+  assert.ok(rail()[1].includes('agents'));
+  await click(document.querySelector('[data-action-id="reset"]'));
+  assert.deepEqual(rail(), [UPPER, ['settings']]);
+
+  const stored = window.localStorage.getItem(LAYOUT_KEY);
+  await click(more());
+  await click(document.querySelector('[data-pin-id="usage"]'));
+  assert.deepEqual([app.workbench.layout.panel, rail()], [undefined, first]);
+  await run(() => app.arrangement.place('agents', { host: 'panel', target: null, placement: 'after' }));
+  assert.equal(button('agents'), null);
+  await run(() => app.arrangement.takeOut('agents'));
+  assert.deepEqual(rail(), first);
+  await run(() => app.arrangement.place('usage', { host: 'panel', target: null, placement: 'after' }));
+  assert.equal(button('usage'), null);
+  await run(() => app.arrangement.reset());
+  assert.deepEqual(rail(), first);
+  assert.equal(window.localStorage.getItem(LAYOUT_KEY), stored, 'the layout the phone shares is not written');
+
+  await run(() => app.arrangement.place('usage', { host: 'left', target: 'sessions', placement: 'after' }));
+  assert.deepEqual([app.workbench.layout.left[0], rail()], [['sessions', 'usage'], first]);
 });
 
 test('under a host that stores the pins alone only its items move, within the upper section', async (t) => {

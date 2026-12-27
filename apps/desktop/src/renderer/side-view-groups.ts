@@ -153,8 +153,8 @@ export function detachSideView(layout: WorkbenchSideViewLayout, id: WorkbenchSid
   return arranged(layout, left, rest.panel);
 }
 
-/** The rail's entries: every left view, one attached in the side panel at its own place. Usage has its button at the
- *  rail's foot. */
+/** The views More lists, in order: every left one, one attached in the side panel at its own place. Usage is no view of
+ *  the left's own. */
 export function railSideViews(layout: WorkbenchSideViewLayout): WorkbenchSideViewId[] {
   let groups: readonly WorkbenchSideViewGroup[] = layout.left;
   for (const id of layout.panel ?? [])
