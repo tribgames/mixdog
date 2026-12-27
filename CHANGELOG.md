@@ -30,10 +30,10 @@ This release lets you tailor the composer and left menu on PC and phone, open co
 
 ### New features
 
-- **Reply style** — Added choosing “Concise” (default) or “Full” under Settings → General → Reply style. When collapsed, a single line above the reply shows only tool activity—such as the running tool or “4 tools used”—and clicking it expands the full work, including reasoning, along a connected line; progress status, waiting agents and completion time appear below the reply.
+- **Reply style** — Added choosing “Concise” (default) or “Full” under Settings → General → Reply style. When collapsed, a single line above the reply shows only tool activity—the running tool or, once finished, what was done such as files edited, commands run and files read with total added and removed lines—and clicking it expands the full work, including reasoning, along a connected line; progress status, waiting agents and completion time appear below the reply.
 - **Reasoning display** — Added viewing a model’s reasoning. It stays hidden while collapsed and appears alongside the other work when you expand the activity line above the reply.
 - **Storage** — Added Settings → Storage to see what uses space, preview what will be removed, and clear items one by one or with “Clean up all”. New downloads and image or video generation also pause when free disk space runs low.
-- **Statistics** — Added the Statistics window to compare popular models, subscriptions and performance; a one-time popup asks whether to join, counting your last 7 days right away and showing figures from the first participant on. It collects only usage figures—never personal details or the contents of chats, code or files—and you can turn off joining in Settings → General at any time, while connection counts and app version are counted regardless of joining.
+- **Statistics** — Added the Statistics window to compare popular models, every connected subscription account and performance, including a line chart of performance over time with a choice of metric and of 1, 7 or 30 days; a one-time popup asks whether to join, counting your last 7 days right away and showing figures from the first participant on. It collects only usage figures—never personal details or the contents of chats, code or files—and you can turn off joining in Settings → General at any time, while connection counts and app version are counted regardless of joining.
 - **Composer layout** — Added separate composer layouts for PC and phone, and for New task and chats. In Settings → Composer, pick from Usage, Context, Time, Project, Other conversations, PR, Outputs, Schedules and Studio; each opens right above the composer.
 - **Separate window mode** — Added separate windows for conversations, terminal, browser, Visualize, Studio and Settings, even on another monitor. Drag a tab or panel title out to open one and back in to return it; closing a detached terminal's window ends the terminal (#420).
 - **Flexible panels** — Added stacking, reordering and detaching panels like Files and Usage across side panels and split panes by dragging their icons or titles.
@@ -64,6 +64,9 @@ This release lets you tailor the composer and left menu on PC and phone, open co
 - Changed the Usage list and Settings → Providers to share one custom provider order; drag provider names to reorder.
 - Changed automatic skill selection to read up to 250 characters of each skill’s description instead of 100 (#570).
 - Changed Studio on the phone to be laid out like a conversation, with its size, select and clean-up tools at the top, and to show large pictures sharp instead of blurred.
+- Changed New task’s branch menu to add a “New worktree” checkbox so a worktree—shared by the conversation and its agents and given a readable two-word name—is created only when checked or requested, with unused worktrees folded away.
+- Changed worktree cleanup to go by when a folder was last used, remove several worktrees at once in Settings → Worktrees, and skip any worktree still in use.
+- Changed streaming replies to glide up smoothly with new words fading in, repeating motions such as spinners to run smoothly, and tool rows to open and close as one.
 
 ### Bug fixes
 
@@ -96,6 +99,7 @@ This release lets you tailor the composer and left menu on PC and phone, open co
 - Fixed read-only `gh api` commands piped to another program asking for delete approval (#697).
 - Fixed Word documents created from HTML leaving a verification PDF in the folder, and edited documents saved under another name leaving a working copy there (#338).
 - Fixed agents that work in a separate copy of the project failing to start when its dependencies could not be installed.
+- Fixed finished agents blocking worktree removal.
 
 ## v1.5.9 - 2026-12-24
 

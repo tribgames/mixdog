@@ -29,10 +29,10 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 
 ### Nuevas funciones
 
-- **Vista de respuesta** — Se añadió la opción de elegir «Concisa» (predeterminada) o «Completa» en Configuración → General → Vista de respuesta. Cuando está contraída, una sola línea sobre la respuesta muestra solo las herramientas (como la herramienta en ejecución o «4 herramientas usadas»); al pulsarla se despliega todo el trabajo enlazado con una línea, incluido el razonamiento, mientras que el progreso, la espera de agentes y la hora de finalización aparecen debajo de la respuesta.
+- **Vista de respuesta** — Se añadió la opción de elegir «Concisa» (predeterminada) o «Completa» en Configuración → General → Vista de respuesta. Cuando está contraída, una sola línea sobre la respuesta muestra solo las herramientas —la herramienta en ejecución o, al terminar, lo realizado como archivos editados, comandos ejecutados y archivos leídos junto con el total de líneas añadidas y eliminadas—; al pulsarla se despliega todo el trabajo enlazado con una línea, incluido el razonamiento, mientras que el progreso, la espera de agentes y la hora de finalización aparecen debajo de la respuesta.
 - **Visualización del razonamiento** — Se añadió la opción de ver el razonamiento del modelo. Permanece oculto cuando está contraído y aparece junto al resto del trabajo al desplegar la línea de trabajo sobre la respuesta.
 - **Almacenamiento** — Se añadió Configuración → Almacenamiento para ver qué ocupa espacio, previsualizar qué se eliminará y borrar elementos uno por uno o con «Limpiar todo». Las nuevas descargas y la generación de imágenes o vídeos también se pausan cuando queda poco espacio libre en disco.
-- **Estadísticas** — Se añadió la ventana Estadísticas para comparar modelos populares, suscripciones y rendimiento; una ventana emergente pregunta una sola vez si deseas participar, contando tus últimos 7 días al instante y mostrando cifras desde el primer participante. Solo recopila cifras de uso —nunca datos personales ni el contenido de chats, código o archivos— y puedes desactivar tu participación en Configuración → General en cualquier momento, mientras que el número de conexiones y la versión de la aplicación se contabilizan independientemente de si participas.
+- **Estadísticas** — Se añadió la ventana Estadísticas para comparar modelos populares, todas las cuentas de suscripción conectadas y el rendimiento, incluido un gráfico de líneas de rendimiento en el tiempo donde puedes elegir la métrica y cambiar entre 1, 7 o 30 días; una ventana emergente pregunta una sola vez si deseas participar, contando tus últimos 7 días al instante y mostrando cifras desde el primer participante. Solo recopila cifras de uso —nunca datos personales ni el contenido de chats, código o archivos— y puedes desactivar tu participación en Configuración → General en cualquier momento, mientras que el número de conexiones y la versión de la aplicación se contabilizan independientemente de si participas.
 - **Diseño del editor de mensajes** — Se añadieron diseños independientes para el editor de mensajes en PC y teléfono, así como para Nueva tarea y chats. En Configuración → Editor de mensajes, elige entre Uso, Contexto, Hora, Proyecto, Otras conversaciones, PR, Resultados, Programaciones y Studio; cada uno se abre justo encima del editor de mensajes.
 - **Modo de ventana independiente** — Se añadieron ventanas independientes para conversaciones, terminal, navegador, Visualizar, Studio y Configuración, incluso en otro monitor. Arrastra una pestaña o el título de un panel hacia fuera para abrirlo y de vuelta para devolverlo; al cerrar la ventana de una terminal separada, la terminal finaliza (#420).
 - **Paneles flexibles** — Se añadió la posibilidad de apilar, reordenar y separar paneles como Archivos y Uso entre paneles laterales y vistas divididas arrastrando sus iconos o títulos.
@@ -63,6 +63,9 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 - La lista Uso y Configuración → Proveedores ahora comparten un mismo orden personalizado de proveedores; arrastra los nombres de los proveedores para reordenarlos.
 - La selección automática de habilidades ahora lee hasta 250 caracteres de la descripción de cada habilidad en lugar de 100 (#570).
 - Studio en el teléfono ahora tiene una disposición similar a la de una conversación, con las herramientas de tamaño, selección y limpieza en la parte superior, y muestra las imágenes grandes nítidas en lugar de borrosas.
+- El menú de ramas de «Nueva tarea» ahora incluye la casilla «Nuevo worktree» para crear un worktree con un nombre legible de dos palabras —compartido por la conversación y sus agentes— solo cuando está marcada o se solicita, manteniendo plegados los worktrees sin uso.
+- La limpieza de worktrees ahora tiene en cuenta cuándo se usó por última vez cada carpeta, permite eliminar varios worktrees a la vez en Configuración → Worktrees y omite los que siguen en uso.
+- Las respuestas en transmisión ahora se deslizan hacia arriba con suavidad mientras las palabras nuevas aparecen gradualmente, las animaciones repetitivas como los indicadores de carga se mueven de forma fluida y las filas de herramientas se abren y cierran de una sola vez.
 
 ### Correcciones de errores
 
@@ -95,6 +98,7 @@ Esta versión te permite personalizar el editor de mensajes y el menú izquierdo
 - Se corrigió que los comandos `gh api` de solo lectura redirigidos por tubería a otro programa pidieran aprobación de eliminación (#697).
 - Se corrigió que los documentos de Word creados a partir de HTML dejaran un PDF de verificación en la misma carpeta y que los documentos editados guardados con otro nombre dejaran allí una copia de trabajo (#338).
 - Se corrigió que los agentes que trabajan en una copia separada del proyecto no arrancaran si no se podían instalar sus dependencias.
+- Se corrigió que los agentes ya finalizados impidieran eliminar un worktree.
 
 ## v1.5.9 - 2026-12-24
 

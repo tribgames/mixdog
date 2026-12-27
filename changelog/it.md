@@ -28,10 +28,10 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 
 ### Nuove funzionalità
 
-- **Vista della risposta** — Aggiunta la possibilità di scegliere «Concisa» (predefinita) o «Completa» in Impostazioni → Generale → Vista della risposta. Quando è compressa, una sola riga sopra la risposta mostra solo gli strumenti (come lo strumento in esecuzione o «4 strumenti usati»); toccandola si espande tutto il lavoro collegato da una linea, ragionamento incluso, mentre avanzamento, attesa degli agenti e orario di completamento compaiono sotto la risposta.
+- **Vista della risposta** — Aggiunta la possibilità di scegliere «Concisa» (predefinita) o «Completa» in Impostazioni → Generale → Vista della risposta. Quando è compressa, una sola riga sopra la risposta mostra solo gli strumenti — lo strumento in esecuzione oppure, al termine, il lavoro svolto come file modificati, comandi eseguiti e file letti con il totale delle righe aggiunte e rimosse —; toccandola si espande tutto il lavoro collegato da una linea, ragionamento incluso, mentre avanzamento, attesa degli agenti e orario di completamento compaiono sotto la risposta.
 - **Visualizzazione del ragionamento** — Aggiunta la possibilità di visualizzare il ragionamento del modello. Resta nascosto quando è compresso e appare insieme al resto del lavoro quando espandi la riga di lavoro sopra la risposta.
 - **Archiviazione** — Aggiunta la sezione Impostazioni → Archiviazione per vedere cosa occupa spazio, visualizzare in anteprima cosa verrà rimosso ed eliminare gli elementi uno per uno o con «Pulisci tutto». Anche i nuovi download e la generazione di immagini o video si mettono in pausa quando lo spazio libero su disco scarseggia.
-- **Statistiche** — Aggiunta la finestra Statistiche per confrontare modelli popolari, abbonamenti e prestazioni; un popup chiede una sola volta se partecipare, conteggiando subito gli ultimi 7 giorni e mostrando i dati fin dal primo partecipante. Raccoglie solo cifre di utilizzo — mai dati personali né il contenuto di chat, codice o file — e puoi disattivare la partecipazione in Impostazioni → Generale in qualsiasi momento, mentre il numero di connessioni e la versione dell’app vengono conteggiati indipendentemente dalla partecipazione.
+- **Statistiche** — Aggiunta la finestra Statistiche per confrontare modelli popolari, tutti gli account in abbonamento collegati e le prestazioni, incluso un grafico a linee delle prestazioni nel tempo con scelta dell’indicatore e del periodo tra 1, 7 o 30 giorni; un popup chiede una sola volta se partecipare, conteggiando subito gli ultimi 7 giorni e mostrando i dati fin dal primo partecipante. Raccoglie solo cifre di utilizzo — mai dati personali né il contenuto di chat, codice o file — e puoi disattivare la partecipazione in Impostazioni → Generale in qualsiasi momento, mentre il numero di connessioni e la versione dell’app vengono conteggiati indipendentemente dalla partecipazione.
 - **Layout del campo di input** — Aggiunti layout separati per il campo di input su PC e telefono, e per Nuova attività e chat. In Impostazioni → Campo di input, scegli tra Utilizzo, Contesto, Ora, Progetto, Altre conversazioni, PR, Risultati, Pianificazioni e Studio; ciascuno si apre subito sopra il campo di input.
 - **Modalità finestra separata** — Aggiunte finestre separate per conversazioni, terminale, browser, Visualizza, Studio e Impostazioni, anche su un altro monitor. Trascina una scheda o il titolo di un pannello verso l’esterno per aprirlo e verso l’interno per riportarlo indietro; chiudere la finestra di un terminale staccato termina il terminale (#420).
 - **Pannelli flessibili** — Aggiunta la possibilità di impilare, riordinare e staccare pannelli come File e Utilizzo tra pannelli laterali e riquadri divisi trascinandone le icone o i titoli.
@@ -62,6 +62,9 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 - L’elenco Utilizzo e Impostazioni → Provider condividono ora lo stesso ordine personalizzato dei provider; trascina i nomi dei provider per riordinarli.
 - La selezione automatica delle skill legge ora fino a 250 caratteri della descrizione di ciascuna skill anziché 100 (#570).
 - Studio sul telefono è ora organizzato come una conversazione, con gli strumenti di dimensione, selezione e pulizia in alto, e mostra le immagini grandi nitide anziché sfocate.
+- Il menu dei branch di «Nuova attività» ora include la casella «Nuovo worktree» così da creare un worktree con un nome leggibile di due parole — condiviso dalla conversazione e dai suoi agenti — solo se spuntata o richiesta, tenendo ripiegati i worktree inutilizzati.
+- La pulizia dei worktree ora si basa sull’ultimo utilizzo della cartella, rimuove più worktree alla volta in Impostazioni → Worktree e salta quelli ancora in uso.
+- Le risposte in streaming ora scorrono verso l’alto in modo fluido con le nuove parole che compaiono gradualmente, le animazioni ripetute come gli indicatori di caricamento scorrono senza scatti e le righe degli strumenti si aprono e si chiudono all’unisono.
 
 ### Correzioni di bug
 
@@ -94,6 +97,7 @@ Questa versione ti permette di personalizzare il campo di input e il menu a sini
 - Risolti i comandi `gh api` di sola lettura inviati in pipe a un altro programma che chiedevano l’approvazione per l’eliminazione (#697).
 - Risolti i documenti Word creati da HTML che lasciavano un PDF di verifica nella stessa cartella e i documenti modificati salvati con un altro nome che vi lasciavano una copia di lavoro (#338).
 - Risolto il mancato avvio degli agenti che lavorano in una copia separata del progetto quando non è possibile installarne le dipendenze.
+- Risolto il problema degli agenti già terminati che bloccavano la rimozione dei worktree.
 
 ## v1.5.9 - 2026-12-24
 

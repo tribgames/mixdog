@@ -28,10 +28,10 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 
 ### Neue Funktionen
 
-- **Antwortansicht** — Unter Einstellungen → Allgemein → Antwortansicht können Sie jetzt zwischen „Kompakt“ (Standard) und „Vollständig“ wählen. Eingeklappt zeigt eine einzige Zeile über der Antwort nur die Tool-Aktivität – etwa das laufende Tool oder „4 Tools verwendet“ – und ein Klick klappt alle Arbeitsschritte samt Reasoning entlang einer Verbindungslinie aus; Fortschrittsstatus, wartende Agenten und Abschlusszeit stehen unter der Antwort.
+- **Antwortansicht** — Unter Einstellungen → Allgemein → Antwortansicht können Sie jetzt zwischen „Kompakt“ (Standard) und „Vollständig“ wählen. Eingeklappt zeigt eine einzige Zeile über der Antwort nur die Tool-Aktivität – das laufende Tool oder nach Abschluss die erledigten Schritte wie bearbeitete Dateien, ausgeführte Befehle und gelesene Dateien samt Summe der hinzugefügten und entfernten Zeilen – und ein Klick klappt alle Arbeitsschritte samt Reasoning entlang einer Verbindungslinie aus; Fortschrittsstatus, wartende Agenten und Abschlusszeit stehen unter der Antwort.
 - **Reasoning-Anzeige** — Die Überlegungen eines Modells lassen sich jetzt anzeigen. Im eingeklappten Zustand bleiben sie verborgen und erscheinen zusammen mit den übrigen Schritten, sobald Sie die Arbeitszeile über der Antwort aufklappen.
 - **Speicher** — Unter Einstellungen → Speicher sehen Sie, was Speicherplatz belegt, prüfen vorab die zu löschenden Einträge und entfernen sie einzeln oder über „Alles aufräumen“. Bei knappem freiem Speicherplatz pausieren außerdem neue Downloads sowie die Bild- und Videoerstellung.
-- **Statistiken** — Im neuen Fenster „Statistiken“ vergleichen Sie beliebte Modelle, Abonnements und Leistungswerte; ein einmaliges Pop-up fragt nach der Teilnahme, rechnet bei Zustimmung Ihre letzten 7 Tage sofort mit ein und zeigt Werte ab dem ersten Teilnehmer an. Erfasst werden nur Nutzungszahlen – niemals persönliche Daten oder Inhalte von Chats, Code oder Dateien –, und die Teilnahme lässt sich jederzeit unter Einstellungen → Allgemein ausschalten, während Verbindungszahlen und App-Version unabhängig von einer Teilnahme gezählt werden.
+- **Statistiken** — Im neuen Fenster „Statistiken“ vergleichen Sie beliebte Modelle, alle verbundenen Abonnement-Konten und Leistungswerte, einschließlich eines Liniendiagramms zur Leistung im Zeitverlauf mit wählbarer Kennzahl für 1, 7 oder 30 Tage; ein einmaliges Pop-up fragt nach der Teilnahme, rechnet bei Zustimmung Ihre letzten 7 Tage sofort mit ein und zeigt Werte ab dem ersten Teilnehmer an. Erfasst werden nur Nutzungszahlen – niemals persönliche Daten oder Inhalte von Chats, Code oder Dateien –, und die Teilnahme lässt sich jederzeit unter Einstellungen → Allgemein ausschalten, während Verbindungszahlen und App-Version unabhängig von einer Teilnahme gezählt werden.
 - **Eingabefeld-Layout** — Für PC und Smartphone sowie für „Neue Aufgabe“ und laufende Chats gibt es jetzt getrennte Layouts für das Eingabefeld. Wählen Sie unter Einstellungen → Eingabefeld aus Nutzung, Kontext, Uhrzeit, Projekt, Andere Unterhaltungen, PR, Ergebnisse, Zeitpläne und Studio; jedes Element öffnet sich direkt über dem Eingabefeld.
 - **Modus für separate Fenster** — Unterhaltungen, Terminal, Browser, Visualisieren, Studio und Einstellungen lassen sich jetzt in eigenen Fenstern öffnen – auch auf einem anderen Monitor. Ziehen Sie einen Tab oder Bereichstitel zum Öffnen heraus und zum Zurückholen wieder hinein; das Schließen eines abgelösten Terminal-Fensters beendet das Terminal (#420).
 - **Flexible Bereiche** — Bereiche wie „Dateien“ und „Nutzung“ lassen sich durch Ziehen ihrer Symbole oder Titel in Seitenleisten und geteilten Ansichten stapeln, neu anordnen und ablösen.
@@ -62,6 +62,9 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 - Die Liste „Nutzung“ und Einstellungen → Anbieter teilen sich jetzt eine eigene Anbieterreihenfolge; ziehen Sie Anbieternamen zum Umsortieren.
 - Die automatische Skill-Auswahl liest jetzt bis zu 250 statt 100 Zeichen der Beschreibung jedes Skills (#570).
 - Studio auf dem Smartphone ist jetzt wie eine Unterhaltung aufgebaut, sammelt Werkzeuge für Größe, Auswahl und Aufräumen oben und zeigt große Bilder scharf statt unscharf an.
+- Im Branch-Menü von „Neue Aufgabe“ gibt es jetzt das Kontrollkästchen „Neuer Worktree“, sodass nur bei Auswahl oder auf Wunsch ein von der Unterhaltung und ihren Agenten gemeinsam genutzter Worktree mit lesbarem Zwei-Wort-Namen angelegt wird, während ungenutzte Worktrees eingeklappt bleiben.
+- Die Worktree-Bereinigung richtet sich jetzt danach, wann ein Ordner zuletzt genutzt wurde, löscht unter Einstellungen → Worktrees mehrere Worktrees auf einmal und überspringt laufende Worktrees.
+- Streamende Antworten gleiten jetzt sanft nach oben, während neue Wörter weich eingeblendet werden, wiederkehrende Animationen wie Ladekreise laufen flüssig und Tool-Zeilen öffnen und schließen sich in einem Zug.
 
 ### Fehlerbehebungen
 
@@ -94,6 +97,7 @@ Mit dieser Version passen Sie das Eingabefeld und das linke Menü auf PC und Sma
 - Nur lesende `gh api`-Befehle, deren Ausgabe an ein anderes Programm weitergeleitet wurde, fragten nach einer Löschfreigabe (#697).
 - Aus HTML erstellte Word-Dokumente hinterließen eine Prüf-PDF im selben Ordner, und unter anderem Namen gespeicherte bearbeitete Dokumente ließen dort eine Arbeitskopie zurück (#338).
 - Agenten, die in einer eigenen Arbeitskopie des Projekts arbeiten, starteten nicht, wenn sich dessen Abhängigkeiten nicht installieren ließen.
+- Bereits beendete Agenten blockierten das Entfernen von Worktrees.
 
 ## v1.5.9 - 2026-12-24
 
