@@ -7228,6 +7228,7 @@
   "This branch is already checked out in {{path}}.": "Questo branch è già estratto in {{path}}.",
   "This branch is already checked out in another worktree.": "Questo branch è già estratto in un altro worktree.",
   "This branch is checked out. Remove or leave its worktree first.": "Questo branch è già estratto. Rimuovi o lascia prima il suo worktree.",
+  "This branch no longer exists.": "Questo branch non esiste più.",
   "This browser has no push service, so it cannot notify you while the app is closed.": "Questo browser non dispone di un servizio push, quindi non può avvisarti mentre l'app è chiusa.",
   "This build cannot commit selected files.": "Questa build non può eseguire il commit dei file selezionati.",
   "This build cannot import cookies.": "Questa versione non può importare i cookie.",

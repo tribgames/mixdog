@@ -7023,6 +7023,7 @@
   "This branch is already checked out in {{path}}.": "このブランチはすでに {{path}} でチェックアウトされています。",
   "This branch is already checked out in another worktree.": "このブランチはすでに別のワークツリーでチェックアウトされています。",
   "This branch is checked out. Remove or leave its worktree first.": "このブランチはチェックアウトされています。先にワークツリーを削除するか、別の作業場所に切り替えてください。",
+  "This branch no longer exists.": "このブランチはもう存在しません。",
   "This browser has no push service, so it cannot notify you while the app is closed.": "このブラウザにはプッシュサービスがないため、アプリを閉じている間は通知できません。",
   "This build cannot commit selected files.": "このビルドでは選択したファイルをコミットできません。",
   "This build cannot import cookies.": "このビルドではCookieをインポートできません。",

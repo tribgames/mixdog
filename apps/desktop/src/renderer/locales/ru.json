@@ -7332,6 +7332,7 @@
   "This branch is already checked out in {{path}}.": "Эта ветка уже открыта в {{path}}.",
   "This branch is already checked out in another worktree.": "Эта ветка уже открыта в другом worktree.",
   "This branch is checked out. Remove or leave its worktree first.": "Эта ветка открыта в worktree. Сначала удалите или покиньте этот worktree.",
+  "This branch no longer exists.": "Этой ветки больше не существует.",
   "This browser has no push service, so it cannot notify you while the app is closed.": "В этом браузере нет службы push-уведомлений, поэтому он не может уведомлять вас, когда приложение закрыто.",
   "This build cannot commit selected files.": "Эта сборка не может создать коммит из выбранных файлов.",
   "This build cannot import cookies.": "Эта сборка не может импортировать файлы cookie.",

@@ -7023,6 +7023,7 @@
   "This branch is already checked out in {{path}}.": "이 브랜치는 이미 {{path}}에서 사용 중입니다.",
   "This branch is already checked out in another worktree.": "이 브랜치는 다른 워크트리에서 사용 중입니다.",
   "This branch is checked out. Remove or leave its worktree first.": "이 브랜치는 체크아웃되어 있습니다. 먼저 워크트리를 삭제하거나 유지하세요.",
+  "This branch no longer exists.": "이 브랜치가 더 이상 없습니다.",
   "This browser has no push service, so it cannot notify you while the app is closed.": "이 브라우저에는 푸시 서비스가 없으므로 앱이 닫혀 있는 동안 알림을 보낼 수 없습니다.",
   "This build cannot commit selected files.": "이 빌드에서는 선택한 파일을 커밋할 수 없습니다.",
   "This build cannot import cookies.": "이 빌드에서는 쿠키를 가져올 수 없습니다.",

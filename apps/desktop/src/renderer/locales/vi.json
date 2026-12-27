@@ -7023,6 +7023,7 @@
   "This branch is already checked out in {{path}}.": "Nhánh này đã được checkout trong {{path}}.",
   "This branch is already checked out in another worktree.": "Nhánh này đã được checkout trong một worktree khác.",
   "This branch is checked out. Remove or leave its worktree first.": "Nhánh này đang được checkout. Xóa hoặc rời khỏi worktree của nhánh trước.",
+  "This branch no longer exists.": "Nhánh này không còn tồn tại.",
   "This browser has no push service, so it cannot notify you while the app is closed.": "Trình duyệt này không có dịch vụ đẩy nên không thể thông báo cho bạn khi đóng ứng dụng.",
   "This build cannot commit selected files.": "Bản dựng này không thể commit các tệp đã chọn.",
   "This build cannot import cookies.": "Bản dựng này không thể nhập cookie.",

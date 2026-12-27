@@ -625,6 +625,30 @@ test("the box of a New Task's menu decides where the picked branch is worked on"
   assert.equal((await send(() => ({ accepted: true, sessionId: 'next' }))).sent, undefined);
 });
 
+test("a New Task's choice is sent the same from the window it goes to, before that one has read a menu", async (t) => {
+  t.after(() => model.releaseWorktreeDraft('d-moved'));
+  /** Sent from another window: `core` answered the Project menu of the first alone. */
+  const sentElsewhere = async (core, worktree) => {
+    model.noteNewWorktreeSupport(core);
+    model.chooseBranchIntent('d-moved', 'dev', false);
+    model.chooseWorktreeIntent('d-moved', worktree);
+    const choice = structuredClone(model.draftWorktreeChoice('d-moved'));
+    model.releaseWorktreeDraft('d-moved');
+    model.noteNewWorktreeSupport({});
+    model.adoptWorktreeChoice('d-moved', choice);
+    let sent;
+    await model.sendDraftWithWorktreeIntent('d-moved', async (fields) => {
+      sent = fields;
+      return { accepted: true, sessionId: 'moved' };
+    });
+    return sent;
+  };
+  const core = { acceptsNewWorktree: true };
+  assert.deepEqual(await sentElsewhere(core, false), { branch: 'dev', create: false, newWorktree: false });
+  assert.deepEqual(await sentElsewhere(core, true), { branch: 'dev', create: false, newWorktree: true });
+  assert.deepEqual(await sentElsewhere({}, true), { branch: 'dev', create: false }, 'an older core refuses the field');
+});
+
 test('the worktrees of past work wait behind one row with their count, and a search finds them', async (t) => {
   setUiLanguagePreference('en');
   await initUiLanguage();
@@ -894,6 +918,13 @@ test('typed failures carry their details across IPC: disk sizes and the holder p
   assert.equal(
     model.worktreeFailureText(model.worktreeFailure(new Error('WORKTREE_BRANCH_OCCUPIED: taken'))),
     'This branch is already checked out in another worktree.'
+  );
+  const missing = (text) => model.worktreeFailureText(model.worktreeFailure(new Error(`WORKTREE_MISSING: ${text}`)));
+  assert.equal(missing('Branch does not exist.'), 'This branch no longer exists.');
+  assert.equal(missing('The local branch no longer exists.'), 'This branch no longer exists.');
+  assert.equal(
+    missing('The managed worktree no longer exists.\n[worktree-details] {"path":"/wt"}'),
+    'The worktree folder is missing. Pick a project branch to continue.'
   );
   assert.equal(
     model.worktreeFailureText(model.worktreeFailure(new Error('WORKTREE_REMOVAL_INCOMPLETE: partly'))),

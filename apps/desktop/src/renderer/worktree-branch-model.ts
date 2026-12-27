@@ -174,6 +174,9 @@ function worktreeRefusalText(reason: unknown): string | null {
   }
 }
 
+/** The runtime's texts for a WORKTREE_MISSING that means the branch: nothing but the text tells it from the folder. */
+const MISSING_BRANCH_TEXTS = new Set(['Branch does not exist.', 'The local branch no longer exists.']);
+
 /** User-facing text for a typed failure; untyped failures keep their message.
  *  `checkout`: the failure answers a branch switch in the project folder, so
  *  WORKTREE_DIRTY means the project folder (it carries no details over IPC).
@@ -220,7 +223,9 @@ export function worktreeFailureText(
     case 'WORKTREE_PATH_UNSAFE':
       return t('The worktree folder is not a managed checkout of this project, so nothing was deleted.');
     case 'WORKTREE_MISSING':
-      return t('The worktree folder is missing. Pick a project branch to continue.');
+      return MISSING_BRANCH_TEXTS.has(runtimeText(failure))
+        ? t('This branch no longer exists.')
+        : t('The worktree folder is missing. Pick a project branch to continue.');
     case 'WORKTREE_REVISION_CONFLICT':
       return t('The workspace changed, so the menu was refreshed. Try again.');
     case 'WORKTREE_NOT_IMPLEMENTED':
@@ -454,9 +459,7 @@ export function sharedCleanupPreview(repoCommonDir: string, read: () => Promise<
 }
 
 export type BranchChipState =
-  | { kind: 'branch'; label: string }
-  | { kind: 'intent'; label: string }
-  | { kind: 'worktree'; label: string };
+  { kind: 'branch'; label: string } | { kind: 'intent'; label: string } | { kind: 'worktree'; label: string };
 
 /** `draft`: a New Task names its branch, which its icon alone tells to be worked on in a worktree. */
 export function branchChipState(
@@ -556,17 +559,19 @@ export function forgetBranchIntent(key: string) {
   if (branchIntents.delete(key)) emitIntent();
 }
 
-/** What the user chose for the draft `key`, as it goes to another window with it; null for nothing. */
+/** What the user chose for the draft `key`, as it goes to another window with it; null for nothing. `boxDecides` goes
+ *  too: the choice may be sent there before that window has read a Project menu. */
 export function draftWorktreeChoice(key: string) {
-  return chosenIntents.has(key) ? { worktree: getWorktreeIntent(key), branch: branchIntents.get(key) } : null;
+  return chosenIntents.has(key)
+    ? { worktree: getWorktreeIntent(key), branch: branchIntents.get(key), boxDecides }
+    : null;
 }
 
-export function adoptWorktreeChoice(
-  key: string,
-  { worktree, branch }: NonNullable<ReturnType<typeof draftWorktreeChoice>>
-) {
-  chooseWorktreeIntent(key, worktree);
-  if (branch) setBranchIntent(key, branch.branch, branch.create);
+export function adoptWorktreeChoice(key: string, choice: NonNullable<ReturnType<typeof draftWorktreeChoice>>) {
+  // Only what the other window heard from the core counts: not having heard yet says nothing.
+  if (choice.boxDecides) boxDecides = true;
+  chooseWorktreeIntent(key, choice.worktree);
+  if (choice.branch) setBranchIntent(key, choice.branch.branch, choice.branch.create);
 }
 
 export function getBranchIntent(key: string) {
