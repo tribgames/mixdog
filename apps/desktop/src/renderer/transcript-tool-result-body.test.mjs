@@ -41,3 +41,23 @@ test('desktop activity shows an edit in a batch its own file patch and counts', 
   // A change counts the lines its own diff adds and removes.
   assert.deepEqual(edit('note.txt').diffCounts, { additions: 1, deletions: 0 });
 });
+
+test('an edit in several places without a diff shows every old and new text', () => {
+  const shown = desktopToolActivityItemPresentation({
+    kind: 'tool',
+    id: 'edits',
+    name: 'edit',
+    args: {
+      file_path: 'a.ts',
+      edits: [
+        { old_string: 'one', new_string: '1' },
+        { old_string: 'two', new_string: '2' },
+      ],
+    },
+    result: 'Error: edits[1]: edit failed',
+    isError: true,
+    completedAt: 1,
+  });
+  assert.equal(shown.beforeText, 'one\ntwo');
+  assert.equal(shown.afterText, '1\n2');
+});

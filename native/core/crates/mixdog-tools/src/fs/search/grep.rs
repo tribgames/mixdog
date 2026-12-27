@@ -2012,6 +2012,30 @@ impl Tool for GrepTool {
         &self.spec
     }
 
+    /// What the search refuses is judged as it was sent. A glob list is judged by its first entry.
+    fn settled_args(&self, args: &JsonValue) -> JsonValue {
+        let Ok(mut given) = promote_output_mode(promote_legacy_args(args.clone(), true)) else { return args.clone() };
+        if guard_scope_args(&mut given).is_err() {
+            return args.clone();
+        }
+        let mut settled = serde_json::Map::new();
+        match given.get("pattern") {
+            Some(JsonValue::String(pattern)) => settled.insert("pattern".to_owned(), pattern.as_str().into()),
+            Some(JsonValue::Array(_)) => settled.insert("pattern".to_owned(), pattern_list(&arg_strings(&given, "pattern")).0.into()),
+            _ => None,
+        };
+        settled.extend(given.get("path").map(|path| ("path".to_owned(), path.clone())));
+        settled.extend(arg_strings(&given, "glob").into_iter().next().map(|glob| ("glob".to_owned(), glob.into())));
+        settled.extend(arg_str(&given, "mode").filter(|mode| ["content", "files", "count"].contains(mode)).map(|mode| ("mode".to_owned(), mode.into())));
+        for (key, most) in [("limit", u64::MAX), ("offset", u64::MAX), ("section", u64::MAX), ("context", 200), ("-B", 200), ("-A", 200)] {
+            settled.extend(arg_u64(&given, key).map(|n| (key.to_owned(), n.min(most).into())));
+        }
+        for key in ["-o", "-i", "multiline", "include_noise", "text"] {
+            settled.insert(key.to_owned(), arg_bool(&given, key).into());
+        }
+        JsonValue::Object(settled)
+    }
+
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let output = with_broad_times(self.respond(ctx, args.clone())).await?;
         // An answer past the inline limit reaches the model as a preview, which shows none of its rows for sure; a list
@@ -2043,10 +2067,9 @@ impl GrepTool {
     /// executeBuiltinTool caps it (builtin.mjs `_budgetBuiltinOutput`: `capLineOrientedToolOutput` at
     /// `GREP_OUTPUT_MAX_BYTES` bytes with `_grepBudgetFooter`).
     async fn respond(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
+        let asks_context = arg_str(&args, "output_mode").is_some_and(|mode| mixdog_js::js_trim(mode) == "content_with_context");
         let mut args = promote_output_mode(promote_legacy_args(args, true))?;
         let mode = mode_of(&args);
-        let is_context = mode == Mode::Content && Window::of(&args, mode).context != BARE;
-        let cap = if is_context { super::super::grep_context::context_max_bytes() } else { grep_max_bytes() };
         let mut complete = true;
         let mut sources = SourceCache::default();
         let output = |text, complete| {
@@ -2069,6 +2092,17 @@ impl GrepTool {
                 }
             }
         }
+        // Every section would add lines around its matches: a call of several shows them only when it asks for them.
+        if mode == Mode::Content
+            && !asks_context
+            && Window::of(&args, mode).context.is_none()
+            && section_count(&args) > 1
+            && let Some(object) = args.as_object_mut()
+        {
+            object.insert("context".to_owned(), 0.into());
+        }
+        let is_context = mode == Mode::Content && Window::of(&args, mode).context != BARE;
+        let cap = if is_context { super::super::grep_context::context_max_bytes() } else { grep_max_bytes() };
         // A resumed fan-out (`section`) goes straight to the sections it names. A call with one section is its own section 0.
         if let Some(section) = args.get("section").cloned() {
             if let Some(text) = self.fanout_paged((ctx, &mut sources), &args, cap, None, Cut::Section, &mut complete).await? {

@@ -31,24 +31,18 @@ pub(super) fn edit_line_spec(base: &ToolSpec) -> ToolSpec {
             "view".to_owned(),
             serde_json::json!({ "type": "string", "description": "The TAG of the [path#TAG] line the line numbers come from (an edit's or refusal's stands below its rows); with it the lines are followed through this session's own edits and, after the file changed otherwise, found again where their text or the lines right beside them still tell which they are. Without it the numbers are those earlier responses' reads, searches and edits showed, and a line that has moved or changed since is refused." }),
         );
-        properties.insert(
-            "edits".to_owned(),
-            serde_json::json!({
-                "type": "array",
-                "minItems": 1,
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "lines": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "maxItems": 2 },
-                        "before": { "type": "integer", "minimum": 1 },
-                        "after": { "type": "integer", "minimum": 0 },
-                        "text": { "type": "string" }
-                    },
-                    "required": ["text"],
-                    "additionalProperties": false
-                }
-            }),
-        );
+        // An item is of one form or the other; which keys it needs is told by the call's own refusal, as not every
+        // provider takes a schema of alternatives.
+        if let Some(item) = properties.get_mut("edits").and_then(|edits| edits.get_mut("items")).and_then(JsonValue::as_object_mut) {
+            item.shift_remove("required");
+            if let Some(keys) = item.get_mut("properties").and_then(JsonValue::as_object_mut) {
+                let line = |minimum: u64| serde_json::json!({ "type": "integer", "minimum": minimum });
+                keys.insert("lines".to_owned(), serde_json::json!({ "type": "array", "items": line(1), "minItems": 1, "maxItems": 2 }));
+                keys.insert("before".to_owned(), line(1));
+                keys.insert("after".to_owned(), line(0));
+                keys.insert("text".to_owned(), serde_json::json!({ "type": "string" }));
+            }
+        }
     }
     spec
 }
@@ -103,6 +97,18 @@ pub(super) struct LineOp {
     pub text: Vec<String>,
 }
 
+impl LineOp {
+    /// The entry of `edits` this is read from, in the form the schema declares.
+    pub(super) fn argument(&self) -> JsonValue {
+        let text = self.text.join("\n");
+        match self.kind {
+            Kind::Replace { start, end } => serde_json::json!({ "lines": [start, end], "text": text }),
+            Kind::Insert { anchor, after: true } => serde_json::json!({ "after": anchor, "text": text }),
+            Kind::Insert { anchor, after: false } => serde_json::json!({ "before": anchor, "text": text }),
+        }
+    }
+}
+
 /// A call's `view` (`None` when it names none; `Err` holds one that is not a tag) and its `edits`.
 pub(super) struct LineEdits {
     pub view: Option<Result<String, String>>,
@@ -137,7 +143,7 @@ pub(super) fn line_edits(args: &JsonValue) -> Result<Option<LineEdits>, ToolErro
         return Err(shape(format!("takes either view and edits or old_string/new_string/op, not both (got keys: {})", given_keys(args))));
     }
     let Some(items) = args.get("edits").and_then(JsonValue::as_array).filter(|items| !items.is_empty()) else {
-        return Err(shape("by lines needs edits: [{lines:[a,b]|before:n|after:n, text}]".to_owned()));
+        return Err(shape("needs edits: [{lines:[a,b]|before:n|after:n, text}] or [{old_string, new_string}]".to_owned()));
     };
     let view = match args.get("view") {
         None | Some(JsonValue::Null) => None,
@@ -148,7 +154,7 @@ pub(super) fn line_edits(args: &JsonValue) -> Result<Option<LineEdits>, ToolErro
     };
     let mut ops = Vec::with_capacity(items.len());
     for (i, item) in items.iter().enumerate() {
-        let wrong = || shape(format!("edits[{i}] needs one of lines:[a,b], before:n or after:n, and text"));
+        let wrong = || shape(format!("edits[{i}] needs one of lines:[a,b], before:n or after:n, and text; or old_string and new_string"));
         let Some(text) = item.get("text").and_then(JsonValue::as_str) else { return Err(wrong()) };
         let named: Vec<&str> = ["lines", "before", "after"].into_iter().filter(|key| item.get(*key).is_some_and(|v| !v.is_null())).collect();
         let kind = match named.as_slice() {

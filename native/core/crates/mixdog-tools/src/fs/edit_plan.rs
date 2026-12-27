@@ -282,6 +282,93 @@ pub(super) struct Replaced {
     pub splices: Vec<(usize, usize, usize)>,
 }
 
+/// One text replacement of a call.
+#[derive(Clone, Copy)]
+pub(super) struct TextEdit<'a> {
+    pub old: &'a str,
+    pub new: &'a str,
+    pub replace_all: bool,
+}
+
+/// `items` made in order, each on the text the ones before it left. `listed`: they are the call's `edits`, so the one that
+/// fails is named.
+#[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+#[allow(clippy::too_many_arguments, reason = "the edit call's inputs, passed through to replace")]
+pub(super) fn replace_each(
+    content: &str,
+    preserve_trailing_blanks: bool,
+    items: &[TextEdit<'_>],
+    listed: bool,
+    utf8: bool,
+    occupation: Option<EditOccurrence>,
+    shown: Option<&str>,
+    views: bool,
+) -> Result<Replaced, ToolError> {
+    let mut done = Replaced { text: content.to_owned(), count: 0, typographic: false, splices: Vec::new() };
+    for (i, &TextEdit { old, new, replace_all }) in items.iter().enumerate() {
+        let next = if old == new {
+            Err(same_strings_error(shown, &done.text, old))
+        } else {
+            replace(&done.text, preserve_trailing_blanks, old, new, replace_all, utf8, occupation, shown, views)
+        };
+        let next = next.map_err(|e| if listed { item_error(i, e) } else { e })?;
+        done = Replaced {
+            text: next.text,
+            count: done.count + next.count,
+            typographic: done.typographic || next.typographic,
+            splices: joined_splices(&done.splices, &next.splices),
+        };
+    }
+    Ok(done)
+}
+
+/// The failure of item `i` of `edits`, which kept the whole call from being written. Its lines are those of the text the
+/// items before it left, not of the file.
+fn item_error(i: usize, mut error: ToolError) -> ToolError {
+    let text = error.message_for_model.strip_prefix("Error: ").unwrap_or(&error.message_for_model);
+    let (head, rest) = text.split_once('\n').map_or((text, String::new()), |(head, rest)| (head, format!("\n{rest}")));
+    let (counted, rest) = match rest.strip_prefix("\ncurrent file ") {
+        _ if i == 0 => ("", rest),
+        Some(tail) => ("; its lines count the edits before it", format!("\nwith the edits before it, file {tail}")),
+        None => ("; its lines count the edits before it", rest),
+    };
+    error.message_for_model = format!("Error: edits[{i}]: {head} — nothing was written{counted}{rest}");
+    error
+}
+
+/// `first`, then `second` of the text it left, as the splices of the text before both; ones that meet become one.
+fn joined_splices(first: &[(usize, usize, usize)], second: &[(usize, usize, usize)]) -> Vec<(usize, usize, usize)> {
+    // In the text between: where each starts and ends, how much longer its range was before and is after.
+    let mut marks: Vec<(usize, usize, isize, isize)> = Vec::with_capacity(first.len() + second.len());
+    let mut shift = 0isize;
+    for &(start, end, written) in first {
+        let (at, grown) = (start.strict_add_signed(shift), written as isize - (end - start) as isize);
+        marks.push((at, at + written, -grown, 0));
+        shift += grown;
+    }
+    marks.extend(second.iter().map(|&(start, end, written)| (start, end, 0, written as isize - (end - start) as isize)));
+    marks.sort_unstable();
+    let mut met: Vec<(usize, usize, isize, isize)> = Vec::with_capacity(marks.len());
+    for mark in marks {
+        match met.last_mut() {
+            Some(last) if mark.0 <= last.1 => {
+                last.1 = last.1.max(mark.1);
+                last.2 += mark.2;
+                last.3 += mark.3;
+            }
+            _ => met.push(mark),
+        }
+    }
+    let mut shift = 0isize;
+    met.into_iter()
+        .map(|(at, to, before, after)| {
+            let start = at.strict_add_signed(shift);
+            shift += before;
+            (start, to.strict_add_signed(shift), (to - at).strict_add_signed(after))
+        })
+        .collect()
+}
+
 /// The edit of `content`. `old` is read without line-number prefixes only as [`unnumbered`] decides, before any
 /// tolerant matching.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]

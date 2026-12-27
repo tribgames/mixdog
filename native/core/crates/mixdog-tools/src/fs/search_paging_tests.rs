@@ -452,6 +452,27 @@ mod grep_audit_tests {
         assert!(grouped.contains(" (2 hits)\n10\tline 010 needle\n30\tline 030 needle"), "{grouped}");
     }
 
+    /// Lines around the matches are multiplied by the sections of a call, so one of several shows them only when asked.
+    #[tokio::test]
+    async fn several_sections_show_matching_rows_alone_unless_the_call_asks_for_context() {
+        let body: String = (1..=40).map(|n| format!("line {n:03} {}\n", if n == 10 { "needle" } else { "plain" })).collect();
+        let (_dir, ctx) = tree(vec![("f.txt".to_owned(), body.clone().into_bytes()), ("g.txt".to_owned(), body.into_bytes())]).await;
+        for call in [json!({ "pattern": "needle", "path": ["f.txt", "g.txt"] }), json!({ "pattern": ["needle", "line 030"], "path": "f.txt" })] {
+            let text = grep(&ctx, call.clone()).await;
+            assert!(text.contains("line 010 needle") && !text.contains("line 009"), "{text}");
+            for (key, value) in [("context", json!(1)), ("-B", json!(1)), ("output_mode", json!("content_with_context"))] {
+                let mut asked = call.clone();
+                asked[key] = value;
+                let text = grep(&ctx, asked).await;
+                assert!(text.contains("line 009"), "{key}: {text}");
+            }
+        }
+        for path in [json!("f.txt"), json!(["f.txt"])] {
+            let text = grep(&ctx, json!({ "pattern": "needle", "path": path })).await;
+            assert!(text.contains("line 002") && text.contains("line 022"), "{text}");
+        }
+    }
+
     /// Binary files are reported (named on explicit path, counted in directory search) with `text:true` hint.
     #[tokio::test]
     async fn binary_file_reported_for_directory_and_explicit_path() {

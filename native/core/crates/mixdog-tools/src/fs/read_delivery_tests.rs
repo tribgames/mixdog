@@ -114,6 +114,37 @@ async fn batch_windows_of_files_of_unequal_size_overflow_and_every_remainder_can
     assert_eq!(delivered["big3.txt"], all(1..=300));
 }
 
+/// Files named without a range share one read's budget, each cut one naming the offset after its last row; a range named
+/// beside them, or of one of them, is served as asked.
+#[tokio::test]
+async fn files_named_without_a_range_share_one_budget_and_leave_a_named_range_whole() {
+    let big = || lines(300, |i| format!("r{i:04}-{}", "y".repeat(194)));
+    let (_dir, ctx) = workspace(vec![("a.txt", small()), ("b1.txt", big()), ("b2.txt", big()), ("b3.txt", big()), ("b4.txt", big())]).await;
+    let cap = super::super::common::output_max_bytes();
+    let tool = ReadTool::new(None, None);
+    let section = |out: &str, file: &str| {
+        let at = out.find(&format!("{file} [ok]")).unwrap_or_else(|| panic!("{file} is not named:\n{out}"));
+        out[at..].split("\n\nb").next().unwrap().to_owned()
+    };
+    let last_row = |text: &str| text.lines().filter_map(|l| l.split_once("\tr")?.0.parse::<u64>().ok()).max().unwrap();
+
+    let out = run(&tool, &ctx, serde_json::json!({ "file_path": ["a.txt", "b1.txt", "b2.txt", "b3.txt", "b4.txt"] })).await;
+    assert!(out.len() <= cap && out.len() > cap / 2, "{} bytes", out.len());
+    assert!(has_row(&out, "a1") && has_row(&out, "a3"), "a small file is whole");
+    for file in ["b1.txt", "b2.txt", "b3.txt", "b4.txt"] {
+        let part = section(&out, file);
+        assert!(part.contains(&format!("re-read this file with offset:{} ", last_row(&part) + 1)), "{file}:\n{part}");
+    }
+
+    let out = run(&tool, &ctx, serde_json::json!({ "file_path": ["b2.txt", win("b1.txt", 21, 200), "b3.txt"] })).await;
+    let part = section(&out, "b1.txt");
+    assert!((21..=220).all(|i| part.contains(&format!("\n{i}\tr{i:04}-"))) && !part.contains("NOT returned"), "{part}");
+    assert!(section(&out, "b2.txt").len() + section(&out, "b3.txt").len() <= cap);
+
+    let out = run(&tool, &ctx, serde_json::json!({ "file_path": ["b1.txt", "b2.txt", "b3.txt", win("b1.txt", 150, 50)] })).await;
+    assert!(last_row(&section(&out, "b1.txt")) >= 199, "a range named beside its whole file");
+}
+
 #[tokio::test]
 async fn batch_windows_of_utf8_text_end_on_whole_rows() {
     let row = |i: u64| format!("r{i:04}-{}", "é".repeat(300));

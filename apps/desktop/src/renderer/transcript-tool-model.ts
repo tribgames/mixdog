@@ -530,14 +530,14 @@ function presentationSubject(
   );
 }
 
-/** The new text of an `edit` by lines (`edits: [{lines|before|after, text}]`), which names lines instead of old text. */
-function lineEditText(args: Record<string, unknown>): string {
+/** One side of an `edit`'s `edits`, by the names it goes by: `{old_string, new_string}` items carry both, an edit by lines
+ *  (`{lines|before|after, text}`) only its new text. */
+function listedEditText(args: Record<string, unknown>, ...keys: string[]): string {
   if (!Array.isArray(args.edits)) return '';
   return args.edits
-    .map((edit) => (edit && typeof edit === 'object' ? (edit as Record<string, unknown>).text : undefined))
-    .filter((text): text is string => typeof text === 'string' && text.trim() !== '')
-    .join('\n')
-    .trim();
+    .map((edit) => toolActivityFirstText(asRecord(edit) ?? {}, ...keys))
+    .filter(Boolean)
+    .join('\n');
 }
 
 /** The texts an edit or write shows when the call carries no diff. A written
@@ -551,12 +551,14 @@ function presentationEditTexts(
   targetPath: string
 ) {
   const previewText = !diffPatch && originalName === 'write' && typeof args.content === 'string' ? args.content : '';
-  const beforeText =
-    !diffPatch && normalizedName === 'edit' ? toolActivityFirstText(args, 'old_string', 'oldString', 'old_str') : '';
-  const afterText =
-    !diffPatch && normalizedName === 'edit'
-      ? toolActivityFirstText(args, 'new_string', 'newString', 'new_str') || lineEditText(args)
-      : '';
+  const edit = !diffPatch && normalizedName === 'edit';
+  const beforeText = edit
+    ? toolActivityFirstText(args, 'old_string', 'oldString', 'old_str') || listedEditText(args, 'old_string', 'old_str')
+    : '';
+  const afterText = edit
+    ? toolActivityFirstText(args, 'new_string', 'newString', 'new_str') ||
+      listedEditText(args, 'new_string', 'new_str', 'text')
+    : '';
   const replacementLanguage = beforeText || afterText ? toolActivityCodeLanguage(targetPath) : '';
   return { previewText, beforeText, afterText, replacementLanguage };
 }

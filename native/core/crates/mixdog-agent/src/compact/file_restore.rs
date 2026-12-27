@@ -967,34 +967,7 @@ impl FileRestoreState {
         let scope_part = if glob.is_empty() { scope.clone() } else { format!("{scope} ({glob})") };
         let key = format!("grep:{mode}:{pattern}:{scope_part}");
 
-        let mut matched_files: Vec<String> = Vec::new();
-        let mut match_headers = 0usize;
-        for line in result_text.lines() {
-            if let Some(path) = parse_grep_header_path(line) {
-                match_headers += 1;
-                if matched_files.len() < MAX_GREP_FILES_PER_CALL && !matched_files.iter().any(|p| p == &path) {
-                    matched_files.push(path);
-                }
-            } else if line.starts_with("# :") && line.contains(" [lines ") && line.ends_with(']') {
-                match_headers += 1;
-            } else if mode == "files" {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() && !trimmed.starts_with('[') && !trimmed.starts_with('#') && !trimmed.starts_with("No matches") {
-                    match_headers += 1;
-                    if let Some(norm) = normalize_path(trimmed)
-                        && matched_files.len() < MAX_GREP_FILES_PER_CALL
-                        && !matched_files.iter().any(|p| p == &norm)
-                    {
-                        matched_files.push(norm);
-                    }
-                }
-            } else if let Some(path) = parse_bare_grep_line_path(line) {
-                match_headers += 1;
-                if matched_files.len() < MAX_GREP_FILES_PER_CALL && !matched_files.iter().any(|p| p == &path) {
-                    matched_files.push(path);
-                }
-            }
-        }
+        let (matched_files, match_headers) = grep_matches(result_text, mode, args.get("path"));
         for path in &matched_files {
             self.touch_file(path, false, false, None);
         }
@@ -1013,7 +986,7 @@ impl FileRestoreState {
         let trimmed_result = js_trim(result_text);
         let outcome = if match_headers > 0 {
             format!("{match_headers} hits{top}")
-        } else if trimmed_result.is_empty() || trimmed_result.starts_with("No matches") {
+        } else if trimmed_result.is_empty() || trimmed_result.starts_with("No matches") || trimmed_result.starts_with("(no matches") {
             "0 hits".to_owned()
         } else {
             "completed".to_owned()
@@ -1540,6 +1513,103 @@ fn parse_grep_header_path(line: &str) -> Option<String> {
         return None;
     }
     normalize_path(path_part)
+}
+
+/// `# path [2/26 hits, rest offset:2]` of a grep page cut to the first lines of each file, or `[2/26 hits…]` alone under
+/// the section of one file: the file it names and its matches.
+fn parse_grep_hit_count(line: &str) -> Option<(Option<&str>, usize)> {
+    let (path, note) = match line.strip_prefix("# ") {
+        Some(rest) => rest.rsplit_once(" [").map(|(path, note)| (Some(path), note))?,
+        None => (None, line.strip_prefix('[')?),
+    };
+    let (count, tail) = note.split_once(" hits")?;
+    if tail != "]" && !tail.starts_with(", rest offset:") {
+        return None;
+    }
+    Some((path, count.rsplit('/').next()?.trim_end_matches('+').parse().ok()?))
+}
+
+/// The first files a grep answer names and how many matches it tells of. Its rows without a path are of the file named
+/// above them: a group's path line, the `# grep <path>` line of a section, or the call's one `scope`.
+fn grep_matches(text: &str, mode: &str, scope: Option<&Value>) -> (Vec<String>, usize) {
+    let mut files: Vec<String> = Vec::new();
+    let mut hits = 0usize;
+    let mut found = |path: Option<String>, count: usize| {
+        hits += count;
+        if let Some(path) = path
+            && files.len() < MAX_GREP_FILES_PER_CALL
+            && !files.contains(&path)
+        {
+            files.push(path);
+        }
+    };
+    let mut owner = match scope {
+        Some(Value::String(path)) => normalize_path(path),
+        Some(Value::Array(paths)) if paths.len() == 1 => paths[0].as_str().and_then(normalize_path),
+        _ => None,
+    };
+    let mut lines = text.lines().peekable();
+    while let Some(line) = lines.next() {
+        if let Some(section) = line.strip_prefix("# grep ") {
+            owner = if section.contains("pattern:") { None } else { normalize_path(section) };
+        } else if let Some((path, count)) = parse_grep_hit_count(line) {
+            found(path.map_or_else(|| owner.clone(), normalize_path), count);
+            owner = None;
+        } else if let Some(path) = parse_grep_header_path(line) {
+            found(Some(path), 1);
+            owner = None;
+        } else if line.starts_with("# :") && line.contains(" [lines ") && line.ends_with(']') {
+            found(None, 1);
+            owner = None;
+        } else if mode == "files" {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with(['[', '#']) && !trimmed.starts_with("No matches") && !trimmed.starts_with("(no matches") {
+                found(normalize_path(trimmed), 1);
+            }
+        } else if numbered_row(line).is_some() {
+            if owner.is_some() {
+                found(owner.clone(), 1);
+            }
+        } else if let Some(others) = line.strip_prefix("[also lines: ") {
+            found(None, others.split(',').count());
+        } else if !line.is_empty() && !line.starts_with(['#', '[']) && lines.peek().is_some_and(|next| numbered_row(next).is_some()) {
+            let path = line.strip_suffix(" hits)").and_then(|head| head.rsplit_once(" (")).map_or(line, |(path, _)| path);
+            owner = normalize_path(path);
+        } else if let Some(path) = parse_bare_grep_line_path(line) {
+            found(Some(path), 1);
+        }
+    }
+    (files, hits)
+}
+
+#[cfg(test)]
+mod grep_index_tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Each text is one the `grep` tool writes for the call; the index names its files and its matches.
+    #[test]
+    fn the_index_names_the_files_and_matches_of_every_shape_of_a_grep_answer() {
+        let several = json!(["src/a.rs", "lib"]);
+        let one = json!("src/a.rs");
+        for (text, scope, files, hits) in [
+            ("# grep src/a.rs\n3\tx\n9\tx\n\n# grep lib\nlib/b.rs (2 hits)\n1\tx\n2\tx\nlib/c.rs\n7\tx", &several, vec!["src/a.rs", "lib/b.rs", "lib/c.rs"], 5),
+            ("# grep src/a.rs\n3\tx\n\n(no matches) paths=[\"lib\"]", &several, vec!["src/a.rs"], 1),
+            (
+                "# grep src/a.rs\n[26 matches in 1 files, too long to show whole]\n[2/26 hits, rest offset:2]\n3\tx\n9\tx\n\n# grep lib\n[4 matches in 1 files, too long]\n# lib/b.rs [1/4 hits, rest offset:1]\n1\tx",
+                &several,
+                vec!["src/a.rs", "lib/b.rs"],
+                30,
+            ),
+            ("# grep src/a.rs\n# src/a.rs:3 [lines 2-4]\n2\ty\n3\tx\n4\ty\n# :9 [lines 9-9]\n9\tx", &several, vec!["src/a.rs"], 2),
+            ("# grep src/a.rs pattern:\"x\"\nsrc/a.rs:3:x\n\n# grep lib pattern:\"x\"\nlib/b.rs:1:x", &several, vec!["src/a.rs", "lib/b.rs"], 2),
+            ("3\tx\n9\tx", &one, vec!["src/a.rs"], 2),
+        ] {
+            assert_eq!(grep_matches(text, "content", Some(scope)), (files.into_iter().map(str::to_owned).collect(), hits), "{text}");
+        }
+        assert_eq!(grep_matches("# grep lib\nlib/b.rs\n\n(no matches) paths=[\"src\"]", "files", Some(&several)), (vec!["lib/b.rs".to_owned()], 1));
+    }
 }
 
 #[cfg(test)]

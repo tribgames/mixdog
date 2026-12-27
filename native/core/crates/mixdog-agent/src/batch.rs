@@ -273,6 +273,15 @@ pub(crate) async fn retry_in_group(call: ToolCall, env: Arc<CallEnv>, group: Opt
     executed
 }
 
+/// The `old_string` the failed edit `call` looked for: its own, or that of the item of `edits` its error `text` names.
+fn missed_old<'a>(call: &'a ToolCall, text: &str) -> Option<&'a str> {
+    let from = match text.strip_prefix("Error: edits[") {
+        Some(named) => call.arguments.get("edits")?.get(named.split(']').next()?.parse::<usize>().ok()?)?,
+        None => &call.arguments,
+    };
+    from.get("old_string").or_else(|| from.get("old_str"))?.as_str().filter(|old| !old.is_empty())
+}
+
 /// Explains a same-response `old_string not found` failure when an earlier succeeded edit to the
 /// same file in this batch had the target text before it ran.
 fn annotate_prior_edit_miss(call: &ToolCall, message: &mut AgentMessage, history: &[(usize, Arc<String>)]) -> bool {
@@ -282,7 +291,7 @@ fn annotate_prior_edit_miss(call: &ToolCall, message: &mut AgentMessage, history
     if !text.contains("old_string not found") {
         return false;
     }
-    let Some(old) = call.arguments.get("old_string").or_else(|| call.arguments.get("old_str")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+    let Some(old) = missed_old(call, text) else {
         return false;
     };
     let norm_old = old.replace("\r\n", "\n").replace('\r', "\n");
