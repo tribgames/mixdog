@@ -1855,10 +1855,14 @@ struct SavedLoginRuntimeHooks {
 }
 
 impl mixdog_core_session::session::runtime_hooks::RuntimeHooks for SavedLoginRuntimeHooks {
-    fn started(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) {
+    fn started(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64, moved: Arc<tokio::sync::Notify>) {
         self.clock.runtime_started(thread, runtime);
         self.office.started(thread);
-        self.inner.started(thread, runtime);
+        self.inner.started(thread, runtime, moved);
+    }
+
+    fn shown_questions(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) -> Option<Vec<serde_json::Value>> {
+        self.inner.shown_questions(thread, runtime)
     }
 
     fn stopped(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) {
@@ -4336,11 +4340,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let route_facts: Arc<dyn mixdog_core::run_host::route_change::RouteFacts> = route_facts_ai.clone();
     let delegated = mixdog_core_session::session::delegated_host::DelegatedApprovalHost::new(); // also the hub below and `HostHandoffs`
     let handoff_hub = mixdog_core_session::session::runtime_hooks::HandoffQuestionsHub::new(delegated.clone()); // `SessionDeps.runtime_hooks`; the room approvals ask the same hub
-    handoff_hub.bind(Arc::new(LateThreads(late.clone()))).map_err(|_| ComposeError::AlreadyBound("handoff questions feed"))?;
     let late_agent_status = Arc::new(crate::late_session::LateAgentStatus::default()); // `SessionDeps.agent_status`, bound once the agent registry and the shell jobs exist
     let late_turn_admission = Arc::new(crate::late_session::LateTurnAdmission::default()); // `SessionDeps.turn_admission`, bound with the session workspaces
     let late_live_workspace = Arc::new(crate::late_session::LateLiveWorkspace::default()); // `SessionDeps.live_workspace`, bound with the session workspaces
     let late_room_members = Arc::new(mixdog_core::run_host::room_approvals::LateRoomMembers::default()); // `SessionDeps.room_members`: bound to the rooms below
+    let handed_rooms: Arc<dyn mixdog_core_session::session::RoomMemberEvents> = late_room_members.clone();
+    delegated.bind_rooms(&handed_rooms).map_err(|_| ComposeError::AlreadyBound("rooms of handed questions"))?;
     let late_list_rooms = Arc::new(crate::late_session::LateListRooms::default()); // `SessionDeps.rooms`: bound to the room rows of the thread list below
     let late_live_rooms: Arc<std::sync::OnceLock<std::sync::Weak<mixdog_core_rooms::rooms::live::LiveRooms>>> = Arc::default();
     let route_change = Arc::new(mixdog_core::run_host::route_change::RunHostRouteChange::new(route_facts, clock_agent.clone()));

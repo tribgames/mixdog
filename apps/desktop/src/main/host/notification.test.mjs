@@ -19,7 +19,11 @@ function build(overrides = {}) {
     handleNotification: (method, handler) => handlers.set(method, handler),
     handleRequest: (method, handler) => handlers.set(method, handler),
     notify: (method, params) => sent.push([method, params]),
+    onClose: (listener) => {
+      coreGone = listener;
+    },
   };
+  let coreGone;
   const calls = { toasts: [], activations: [], focused: [], steps: [], sounds: [] };
   const listeners = [];
   const closeAll = registerNotificationHost(connection, {
@@ -55,8 +59,9 @@ function build(overrides = {}) {
   const fire = (toast, event, ...args) => {
     for (const [t, e, fn] of listeners) if (t === toast && e === event) fn(...args);
   };
-  const closeConnection = (connectionId) => handlers.get('host/notification/close')({ connectionId });
-  return { show, calls, sent, fire, closeAll, closeConnection };
+  const close = (params) => handlers.get('host/notification/close')(params);
+  const closeConnection = (connectionId) => close({ connectionId });
+  return { show, calls, sent, fire, closeAll, close, closeConnection, coreGone };
 }
 
 test('a click on a local toast brings the window forward on the session it names and reports the click to the core', () => {
@@ -202,4 +207,36 @@ test("a server's toast that failed or could not be shown is no longer held by it
   broken.show({ title: 'T', body: 'B', connectionId: 'srv' });
   broken.closeConnection('srv');
   assert.equal(broken.calls.toasts[0].closed, undefined, 'a toast that never showed is not held');
+});
+
+test('the notification of a request goes once nothing waits any more, though the OS already put its banner away', () => {
+  const { show, calls, fire, close } = build();
+  show({ title: 'T', body: 'B', threadId: 'a', waitId: 'w1' });
+  show({ title: 'T', body: 'B', threadId: 'a', waitId: 'w2' });
+  show({ title: 'T', body: 'B', threadId: 'a' });
+  fire(calls.toasts[0], 'close');
+  close({ waitId: 'w1' });
+  close({ waitId: 'w1' });
+  fire(calls.toasts[1], 'click');
+  close({ waitId: 'w2' });
+  assert.deepEqual(
+    calls.toasts.map((toast) => toast.closed),
+    [1, undefined, undefined]
+  );
+});
+
+test('the notifications of requests go with the core that waited and with the app; what is finished stays told without the core', () => {
+  for (const end of ['coreGone', 'closeAll']) {
+    const host = build();
+    host.show({ title: 'T', body: 'B', threadId: 'a', waitId: 'banner-gone' });
+    host.show({ title: 'T', body: 'B', threadId: 'a', waitId: 'showing' });
+    host.show({ title: 'T', body: 'B', threadId: 'a' });
+    host.fire(host.calls.toasts[0], 'close');
+    host[end]();
+    host[end]();
+    assert.deepEqual(
+      host.calls.toasts.map((toast) => toast.closed),
+      [1, 1, end === 'closeAll' ? 1 : undefined]
+    );
+  }
 });

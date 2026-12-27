@@ -3253,10 +3253,15 @@ export type HostNotificationClickedParams = { threadId: ThreadId,
 connectionId?: string, };
 
 /**
- * `host/notification/close`: closes the toasts still showing for a server's connection (its notifier ended), so a toast cannot be
- * clicked after the link it is about is gone.
+ * `host/notification/close`: closes the notification of one approval or question (`waitId`) that was answered or withdrawn, or
+ * without one every toast still showing for a server's connection (its notifier ended), so a toast cannot be clicked after what
+ * it is about is gone.
  */
-export type HostNotificationCloseParams = { connectionId: string, };
+export type HostNotificationCloseParams = {
+/**
+ * The server connection the notification is for; none for this PC's own.
+ */
+connectionId?: string, waitId?: string, };
 
 export type HostNotificationShowParams = { title: string, body: string, threadId?: ThreadId, sound?: string, volume?: number,
 /**
@@ -3266,7 +3271,11 @@ connectionId?: string,
 /**
  * The server's name, shown as the notification's source.
  */
-label?: string, };
+label?: string,
+/**
+ * The approval or question the notification tells of: `host/notification/close` names it once nothing waits any more.
+ */
+waitId?: string, };
 
 /**
  * Result of `host/notification/status` (Node's host method `notificationStatus`).

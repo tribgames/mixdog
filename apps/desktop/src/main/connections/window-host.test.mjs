@@ -151,6 +151,7 @@ test('a click on a server notification focuses that server window and reports th
     handleRequest() {},
     handleNotification: (m, h) => notifications.set(m, h),
     notify: (m, p) => sent.push([m, p]),
+    onClose() {},
   };
   const sent = [];
   const clicks = [];

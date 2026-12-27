@@ -206,6 +206,7 @@ fn shown(title: &str) -> HostNotificationShowParams {
         volume: None,
         connection_id: Some("srv".to_owned()),
         label: Some("Server".to_owned()),
+        wait_id: None,
     }
 }
 
