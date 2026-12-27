@@ -119,12 +119,9 @@ export function createReloads(
       const targets: FileTarget[] = yield* step(
         Promise.all(tab.targets.map((target) => resolveTargetWithin(cwd, target.target, [target.root])))
       );
-      const panes = yield* step(ctx.panes.preparePanes(targets));
-      if (superseded()) {
-        ctx.tabs.releasePanes(panes);
-        return { outcome: 'superseded' };
-      }
+      // Taken first: a write while the panes are prepared must find an older stamp.
       const liveStat = yield* step(liveFilesFingerprint(targets));
+      const panes = yield* step(ctx.panes.preparePanes(targets));
       if (superseded()) {
         ctx.tabs.releasePanes(panes);
         return { outcome: 'superseded' };
@@ -135,7 +132,8 @@ export function createReloads(
       installLivePanes(tab, panes, {
         loadedStamp: stamp,
         targets,
-        ...(liveStat ? { liveStat } : { liveStat: undefined }),
+        // A refresh is no load of the content: a write since the last one still has its reload to come.
+        ...(mode === 'reload' ? { liveStat } : {}),
       });
       const state = sessions.get(sessionId);
       if (state) rekeyFileTab(state, tab, targets);
@@ -271,6 +269,29 @@ export function createReloads(
     return run;
   };
 
+  const stampChanged = async (tab: TabState): Promise<boolean> => {
+    if (!tab.liveStat) return true;
+    try {
+      const targets = await Promise.all(
+        tab.targets.map((target) => resolveTargetWithin(tab.cwd, target.target, [target.root]))
+      );
+      return (await liveFilesFingerprint(targets)) !== tab.liveStat;
+    } catch {
+      return true;
+    }
+  };
+
+  /** Whether a watched file of the tab was written after the tab last loaded it, the same bytes included: data the
+   *  page reads itself may have changed with it. A change that cannot be told (files gone, or a kept version on screen)
+   *  is the reload's to decide. */
+  const writtenSinceLoad = async (tab: TabState): Promise<boolean> =>
+    Boolean(tab.missing || tab.shown) || stampChanged(tab);
+
+  /** The reload a change event asked for: an event that comes after its change was loaded reloads nothing. */
+  const reloadWritten = async (sessionId: string, tab: TabState): Promise<void> => {
+    if (await writtenSinceLoad(tab)) await reload(sessionId, tab);
+  };
+
   const scheduleReload = (sessionId: string, tab: TabState): void => {
     cancelScheduledReload(tab);
     // A verify-only tab is read off screen from the files as they are; it
@@ -296,17 +317,24 @@ export function createReloads(
     tab.reloadTimer = setTimeout(() => {
       tab.reloadTimer = null;
       reloadSettlers.delete(tab);
-      void reload(sessionId, tab).finally(settle);
+      void reloadWritten(sessionId, tab).finally(settle);
     }, deps.reloadDebounceMs ?? RELOAD_DEBOUNCE_MS);
     tab.reloadTimer.unref?.();
   };
 
   const watchTab = (sessionId: string, tab: TabState): void => {
     tab.unwatch = tab.targets.map((target) => deps.watch(target.path, () => scheduleReload(sessionId, tab)));
+    // No watch reported a write that landed while the tab was loading.
+    const check = stampChanged(tab).then((changed) => {
+      if (changed) scheduleReload(sessionId, tab);
+    });
+    pendingReloads.add(check);
+    void check.finally(() => pendingReloads.delete(check));
   };
 
   return {
     reload,
+    writtenSinceLoad,
     refreshLease,
     watchTab,
     armMissingRetry,

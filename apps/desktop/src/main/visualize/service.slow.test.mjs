@@ -232,6 +232,7 @@ test('open reuses tabs, splits panes, reloads on change, and closes', async () =
     const before = service.snapshot()[0].tabs.find((tab) => tab.id === 'v1').revision;
     const change = [...watched.entries()].find(([path]) => path.endsWith('index.html'))[1];
     const eventsBefore = events.length;
+    writeFileSync(join(cwd, 'site', 'index.html'), '<h1>changed</h1>');
     change();
     change();
     await service.settled();

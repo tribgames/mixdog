@@ -186,10 +186,11 @@ async function hydrateFileTab(
       parked.targets.map((target) => resolveTargetWithin(parked.cwd, target.target, [target.root]))
     );
     if (!stillParked()) return { kind: 'aborted' };
+    // Taken first: a write while the panes are prepared must find an older stamp.
+    currentLiveStat = await liveFilesFingerprint(tabTargets);
     tabPanes = await ctx.panes.preparePanes(tabTargets);
     preparedPanes.push(...tabPanes);
     missing = false;
-    currentLiveStat = await liveFilesFingerprint(tabTargets);
   } catch (error) {
     if (error instanceof OutsideRecordedRootError) {
       outsideRoot = true;

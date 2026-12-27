@@ -68,7 +68,7 @@ test('hidden session releases file watchers, inline sources and thumbnails, then
       cwd: root,
       input: { content: { kind: 'mermaid', title: 'Flow', source: 'graph TD; A-->C;' } },
     });
-    service.setTurnActive('s1', false);
+    await service.setTurnActive('s1', false);
     await service.settled();
     assert.equal(activeWatchers.size, 1, 'open file tab holds an fs.watch while shown');
     assert.equal(service.snapshot().length, 1);
