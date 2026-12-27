@@ -51,8 +51,8 @@ async fn an_upsert_over_the_budget_appends_its_evictions() {
     assert_eq!(ids(read_back(&store_in(data.path()), "budget").await), ["cp-2", "cp-3"]);
 }
 
-/// View-only patches of `worktree` (shell-made) entries must drop before evicting an earlier
-/// turn's replayable undo record, and an earlier shell-only turn must evict before an undoable one.
+/// A large view-only patch of a `worktree` (shell-made) entry must drop before evicting an earlier
+/// turn's replayable undo record, and an earlier large shell-only turn must evict before an undoable one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
     let data = tempfile::tempdir().unwrap();
@@ -117,6 +117,52 @@ async fn a_large_shell_diff_does_not_evict_an_earlier_turns_undo_record() {
     store2.upsert_turn_change_record("evict-order", mid_shell.as_object().unwrap()).await.unwrap();
     store2.upsert_turn_change_record("evict-order", big("cp-3-undo", 12 * 1024, "c").as_object().unwrap()).await.unwrap();
     assert_eq!(ids_of(&read_back(&store2, "evict-order").await), ["cp-1-undo", "cp-3-undo"], "view-only shell turn must evict before an earlier undoable turn");
+}
+
+/// In a session whose undo records fill the budget, the newest turns' small display patches stay and the
+/// oldest undo record goes; a huge one beside them is dropped and costs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_session_still_keeps_the_newest_turns_small_display_patches() {
+    const BUDGET: usize = 32 * 1024;
+    let data = tempfile::tempdir().unwrap();
+    let store = store_in(data.path());
+    store.set_change_budget(BUDGET);
+    let undo_turn = |id: &str| big(id, 10 * 1024 + 256, "u");
+    for id in ["cp-1", "cp-2", "cp-3"] {
+        store.upsert_turn_change_record("full", undo_turn(id).as_object().unwrap()).await.unwrap();
+    }
+    assert_eq!(store.count_turn_change_records("full").await, 3);
+    let viewed = |path: &str, bytes: usize| json!({"path": path, "status": "M", "revertable": false, "patch": null, "viewPatch": "v".repeat(bytes)});
+    let small = json!({
+        "checkpointId": "cp-view",
+        "kind": "git",
+        "root": "/work/repo",
+        "files": [],
+        "worktree": [viewed("gen.txt", 16 * 1024)],
+        "outside": [viewed("/else/a.rs", 300), viewed("/else/b.rs", 300)]
+    });
+    store.upsert_turn_change_record("full", small.as_object().unwrap()).await.unwrap();
+
+    let shown = |record: &Value| {
+        assert_eq!(record["checkpointId"], "cp-view");
+        assert_eq!(record["worktree"][0]["patchOmitted"], json!(true), "the huge diff is dropped");
+        for file in record["outside"].as_array().unwrap() {
+            assert_eq!(file["viewPatch"].as_str().map(str::len), Some(300));
+            assert!(file.get("patchOmitted").is_none());
+        }
+    };
+    let within_budget = |records: &[Value]| assert!(records.iter().map(|r| mixdog_js::json_stringify(r).len()).sum::<usize>() <= BUDGET);
+    let records = read_back(&store, "full").await;
+    assert_eq!(ids_of(&records), ["cp-2", "cp-3", "cp-view"], "only the oldest undo record makes room");
+    shown(&records[2]);
+    within_budget(&records);
+
+    // The next turn does not take them away either: the oldest undo record goes again.
+    store.upsert_turn_change_record("full", undo_turn("cp-4").as_object().unwrap()).await.unwrap();
+    let records = read_back(&store_in(data.path()), "full").await;
+    assert_eq!(ids_of(&records), ["cp-3", "cp-view", "cp-4"]);
+    shown(&records[1]);
+    within_budget(&records);
 }
 
 fn turn(checkpoint: &str) -> Value {
@@ -341,7 +387,7 @@ async fn evicted_no_edit_checkpoint_survives_compaction_and_clears_on_reupsert()
     });
     store.upsert_turn_change_record("s", shell.as_object().unwrap()).await.unwrap();
 
-    // Cross the 4 MiB budget so cp-chat, cp-shell, and cp-edit-1 are evicted.
+    // Cross the 4 MiB budget so cp-chat and cp-edit-1 are evicted; cp-shell is small enough to stay for now.
     store.upsert_turn_change_record("s", big("cp-edit-2", 2 * 1024 * 1024, "b").as_object().unwrap()).await.unwrap();
     assert!(store.load_turn_change_record("s", "cp-chat").await.is_none());
     assert!(store.is_evicted_no_edit_checkpoint("s", "cp-chat").await);
@@ -360,6 +406,8 @@ async fn evicted_no_edit_checkpoint_survives_compaction_and_clears_on_reupsert()
     // Re-upserting `cp-chat` with an actual edit clears its no-edit marker; if evicted again it stays false.
     fresh.upsert_turn_change_record("s", big("cp-chat", 2176 * 1024, "d").as_object().unwrap()).await.unwrap();
     assert!(!fresh.is_evicted_no_edit_checkpoint("s", "cp-chat").await);
+    assert!(fresh.load_turn_change_record("s", "cp-shell").await.is_none());
+    assert!(!fresh.is_evicted_no_edit_checkpoint("s", "cp-shell").await);
     fresh.upsert_turn_change_record("s", big("cp-edit-3", 2176 * 1024, "e").as_object().unwrap()).await.unwrap();
     assert!(fresh.load_turn_change_record("s", "cp-chat").await.is_none());
     assert!(!store_in(data.path()).is_evicted_no_edit_checkpoint("s", "cp-chat").await);

@@ -46,6 +46,7 @@ use super::super::patch::obj_str;
 use super::super::ports::BlockingFs;
 use super::super::ports::ReadFs;
 use super::super::review_diff::Obj;
+use super::super::review_diff::REVIEW_PATCH_MAX_BYTES;
 use super::CHANGE_INDEX_CACHE_BYTES;
 use super::CHANGE_INDEX_CACHE_SESSIONS;
 use super::CHANGE_RECORD_TTL_MS;
@@ -1363,6 +1364,13 @@ fn is_no_edit_record(record: &Obj, session_id: &str) -> bool {
     }
 }
 
+/// The part of a session's budget display patches may take from older turns' undo records: 2 MiB of
+/// 32, what one review reply shows of a turn.
+fn view_share(budget: usize) -> usize {
+    budget / (MAX_CHANGE_BYTES_PER_SESSION / REVIEW_PATCH_MAX_BYTES)
+}
+
+/// Drops `record`'s largest view-only patches until it fits the budget or the rest fit [`view_share`].
 fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usize, budget: usize) -> usize {
     let mut total = (state_live + record_bytes(record)).saturating_sub(prior_bytes);
     if total <= budget {
@@ -1383,11 +1391,13 @@ fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usiz
         }
     }
     targets.sort_by_key(|t| std::cmp::Reverse(t.2));
+    let mut view: usize = targets.iter().map(|t| t.2).sum();
     let mut stripped = false;
     for (list, i, w) in targets {
-        if total <= budget {
+        if total <= budget || view <= view_share(budget) {
             break;
         }
+        view -= w;
         total = total.saturating_sub(w);
         if let Some(file) = record.get_mut(list).and_then(Value::as_array_mut).and_then(|a| a[i].as_object_mut()) {
             file.shift_remove("viewPatch");
@@ -1399,16 +1409,25 @@ fn drop_view_only_patches(record: &mut Obj, state_live: usize, prior_bytes: usiz
 }
 
 /// What it takes to store `record` (replacing `prior_bytes` of its checkpoint's earlier record)
-/// within the session's byte budget: view-only patches (`worktree` / non-revertable `outside`) are
-/// dropped first so view-only data never costs an earlier turn its undo record; then view-only
-/// older turns and finally oldest undoable turns are evicted; a turn that alone exceeds the budget
-/// drops its largest replay patches instead of the whole record.
+/// within the session's byte budget: its view-only patches (`worktree` / non-revertable `outside`)
+/// past [`view_share`] are dropped first, largest first, so a huge one costs no earlier turn its undo
+/// record; then turns without an undo record are evicted, except the newest that fit the share, and
+/// finally the oldest turns of any kind; a turn that alone exceeds the budget drops its largest
+/// patches instead of the whole record.
 fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize, budget: usize) -> (Obj, Vec<(String, usize)>) {
     let keep = obj_str(&record, "checkpointId").to_owned();
     let mut total = drop_view_only_patches(&mut record, state.live, prior_bytes, budget);
     let mut evict = Vec::new();
     if total > budget {
-        // Evict view-only older turns before any turn that still holds a replayable undo record.
+        let mut room = view_share(budget);
+        let mut kept_views: Vec<&str> = Vec::new();
+        for (id, entry) in state.records.iter().rev() {
+            // A no-edit turn has nothing to show, and its id is remembered once evicted.
+            if *id != keep && !entry.has_undo && !entry.is_no_edit && entry.bytes <= room {
+                room -= entry.bytes;
+                kept_views.push(id);
+            }
+        }
         for only_view_turns in [true, false] {
             for (id, entry) in &state.records {
                 if total <= budget {
@@ -1417,7 +1436,7 @@ fn bound_change_record(state: &ChangeIndex, mut record: Obj, prior_bytes: usize,
                 if *id == keep || evict.iter().any(|(gone, _)| gone == id) {
                     continue;
                 }
-                if only_view_turns && entry.has_undo {
+                if only_view_turns && (entry.has_undo || kept_views.contains(&id.as_str())) {
                     continue;
                 }
                 total = total.saturating_sub(entry.bytes);
