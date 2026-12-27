@@ -49,8 +49,11 @@ function placeholder(): StatsFigures | null {
     v: 1,
     period: 30,
     to: '2026-01-31',
-    picks: Object.fromEntries(AGENTS.map((id) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])),
-    share: { all: rows, lead: rows.map((row) => ({ ...row, gain: 3.3 })) },
+    share: {
+      ...Object.fromEntries(AGENTS.map((id) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])),
+      all: rows,
+      lead: rows.map((row) => ({ ...row, gain: 3.3 })),
+    },
     speed: Object.fromEntries(['all', ...AGENTS].map((id) => [id, speeds])),
     trend: rows.slice(0, 6).map(({ maker, model }, index) => ({
       maker,

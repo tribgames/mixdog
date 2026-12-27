@@ -10,14 +10,16 @@ import { ConnectorAct, connectorName, extensionName, useConnectorServers, useSta
 import { PlanFlow, Rod, Spark } from './stats-charts';
 import { CurveChart, spanOf, stepOf } from './stats-curves';
 import {
+  type AddonKind,
+  addonsOf,
   byLead,
   endsToday,
   evenedOf,
   hasDays,
   type ModelFilter,
-  type PickRow,
   picksOf,
   plansOf,
+  type ShareRow,
   sharesOf,
   SPEED_FACTS,
   type SpeedFact,
@@ -70,7 +72,7 @@ export const collecting = () => <Empty text={t('Collecting data')} />;
 export const nothing = ({ filter }: StatsView) => (filter ? <Empty text={t('No models')} /> : collecting());
 
 /** The button of a recommendation: only what a connected provider runs can be set, the rest leads to connecting one. */
-function PickAct({ view, agent, row }: { view: StatsView; agent: StatsAgent; row: PickRow }) {
+function PickAct({ view, agent, row }: { view: StatsView; agent: StatsAgent; row: ShareRow }) {
   const { routes } = view;
   const place = routes.placeOf(agent.id, row);
   const usable = place !== 'elsewhere';
@@ -107,7 +109,7 @@ export function PicksPage({ view }: { view: StatsView }) {
                   <ModelMark maker={row.maker} model={row.model} />
                   <ModelName model={row.model} effort={row.effort} />
                   <b className="pubstats-big">
-                    <Word>{`${uiNumber(Math.round(row.share))}%`}</Word>
+                    <Word>{`${uiNumber(row.share)}%`}</Word>
                   </b>
                   <PickAct view={view} agent={agent} row={row} />
                 </li>
@@ -319,8 +321,8 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
               <>
                 {!phone && <Cell>{rank ? <Rank rank={rank} /> : <span className="pubstats-none">—</span>}</Cell>}
                 <ModelCell row={row} opens={leads.has(row.model)} />
-                {shown.map(({ key }, at) => (
-                  <Cell key={key} className={at ? 'pubstats-end' : 'pubstats-end pubstats-big'}>
+                {shown.map(({ key }) => (
+                  <Cell key={key} className={key === sort.key ? 'pubstats-end pubstats-big' : 'pubstats-end'}>
                     {speedFigure(row, key, words[key])}
                   </Cell>
                 ))}
@@ -484,12 +486,12 @@ export function SpeedTrendPage({
 }
 
 export function PlansPage({ view: { figures } }: { view: StatsView }) {
-  const { phone, height } = useStatsLayout();
+  const { height } = useStatsLayout();
   const groups = plansOf(figures);
   if (!groups.length) return collecting();
   return (
     <div className="pubstats-page">
-      <PlanFlow groups={groups} high={phone ? 620 : height - 64} />
+      <PlanFlow groups={groups} high={height - 32} />
     </div>
   );
 }
@@ -580,7 +582,7 @@ const Swatch = ({ soft = false }: { soft?: boolean }) => (
   <i className={soft ? 'pubstats-swatch is-soft' : 'pubstats-swatch'} />
 );
 
-export function AddonMark({ kind, id, size = 28 }: { kind: 'extensions' | 'connectors'; id: string; size?: number }) {
+export function AddonMark({ kind, id, size = 28 }: { kind: AddonKind; id: string; size?: number }) {
   return (
     <span className="pubstats-tile is-raw" style={{ '--s': `${size}px` } as React.CSSProperties} aria-hidden="true">
       {kind === 'extensions' ? (
@@ -597,18 +599,18 @@ function AddonsPage({
   figures,
   act,
 }: {
-  kind: 'extensions' | 'connectors';
+  kind: AddonKind;
   figures: StatsFigures;
   /** What stands at the end of a row. */
   act(id: string, name: string): ReactNode;
 }) {
   const { phone, tight } = useStatsLayout();
-  const all = figures[kind];
-  if (!all.length) return collecting();
   const nameOf = kind === 'extensions' ? extensionName : connectorName;
+  const all = addonsOf(figures, kind, nameOf);
+  if (!all.length) return collecting();
   const title = kind === 'extensions' ? t('Extensions') : t('Connectors');
   const cols = phone
-    ? 'minmax(0,1fr) 42px 54px 74px'
+    ? 'minmax(0,1fr) 56px 54px 74px'
     : tight
       ? '56px minmax(0,1fr) 56px 72px 92px'
       : '64px 172px minmax(0,1fr) 72px 76px 104px';
@@ -660,10 +662,10 @@ function AddonsPage({
                   <Rod on={row.on} used={row.used} />
                 </Cell>
               )}
-              <Cell className="pubstats-end">
+              <Cell className="pubstats-end pubstats-big">
                 <Word>{whole(row.used)}</Word>
               </Cell>
-              <Cell className="pubstats-end pubstats-big">
+              <Cell className="pubstats-end">
                 <Word>{whole(row.on)}</Word>
               </Cell>
               <Cell className="pubstats-end">{act(row.id, name)}</Cell>

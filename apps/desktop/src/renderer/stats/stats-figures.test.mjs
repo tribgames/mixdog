@@ -27,8 +27,8 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 test('what does not fit is left out, and what is not known has no figure', () => {
   const row = { model: 'a', maker: 'openai', share: 40, rank: 1 };
   const figures = read({
-    picks: { lead: { rows: [null, 7, { ...row, share: '40' }, { ...row, rank: 0 }, { ...row, extra: 1 }, row] } },
     share: {
+      lead: { rows: [null, 7, { ...row, share: '40' }, { ...row, rank: 0 }, { ...row, extra: 1 }, row] },
       all: {
         rows: [
           { ...row, share: 101 },
@@ -54,7 +54,7 @@ test('what does not fit is left out, and what is not known has no figure', () =>
     extensions: [{ id: 'git', on: 90, used: 'x', rank: 1 }],
   });
   const { sweet, plans, mix, value, extensions } = plain(figures);
-  assert.deepEqual(plain([...figures.picks]), [['lead', [row]]]);
+  assert.deepEqual(plain(figures.share.get('lead')), [row]);
   assert.deepEqual(plain(figures.share.get('all')), [{ ...row, course: [null, null, null, null, 1, null, null] }]);
   assert.deepEqual(plain(figures.speed.get('all')), [{ model: 'a', maker: '', taskLimit: 0 }]);
   assert.deepEqual(sweet, [
@@ -103,7 +103,7 @@ test('an amount beyond what it can be is not known', () => {
 test('no name in the figures or of an agent is one an object has', () => {
   const row = { model: 'a', maker: 'openai', share: 1, rank: 1 };
   const own = JSON.parse(`{"__proto__": [${JSON.stringify(row)}], "worker": [${JSON.stringify(row)}]}`);
-  const figures = read({ picks: own, share: own, speed: own });
+  const figures = read({ share: own, speed: own });
   for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
     assert.deepEqual(picksOf(figures, name), []);
     assert.deepEqual(speedsOf(figures, name, { key: 'kept', turned: false }), []);

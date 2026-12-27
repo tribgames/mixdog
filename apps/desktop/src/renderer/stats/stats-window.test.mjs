@@ -84,6 +84,38 @@ test('Recommended models: one press sets the model for its agent alone, through 
   assert.deepEqual(opened, ['closed', 'providers']);
 });
 
+test('the agents are the shipped ones the figures tell of, as the app names them, and none a person made', async (t) => {
+  const row = { model: 'gpt-6.3-astra', maker: 'openai', effort: 'high', rank: 1 };
+  const rowsOf = (...shares) => ({ rows: shares.map((share, index) => ({ ...row, model: `m-${index}`, share })) });
+  const share = {
+    all: rowsOf(100),
+    lead: rowsOf(100),
+    reviewer: rowsOf(100),
+    explore: rowsOf(83.5, 16.5),
+    worker: rowsOf(60, 20, 15, 5),
+  };
+  // As the core lists them: it has the shipped agents under `custom`, too.
+  const agents = [
+    { id: 'maintainer', label: 'Maintainer' },
+    { id: 'explore', label: 'Explore' },
+    { id: 'worker', label: 'Builder', custom: true, kind: null },
+    { id: 'reviewer', label: 'Reviewer', custom: true, kind: null },
+    { id: 'my-helper', label: 'My helper', custom: true, kind: 'agent' },
+    { id: 'my-bot', label: 'My bot', custom: true, kind: 'bot' },
+  ];
+  const { all, texts, goTo, click } = await open(t, {
+    agents,
+    answers: { 7: { figures: sharedFigures(7, { share }) } },
+  });
+  assert.deepEqual(texts('.is-picks small > span:first-child'), ['Lead', 'Builder', 'Reviewer']);
+  await goTo('Recommended models');
+  assert.deepEqual(texts('.pubstats-picks h3'), ['Lead', 'Explore', 'Builder', 'Reviewer']);
+  assert.deepEqual(texts('.pubstats-picks .pubstats-big'), ['100%', '84%', '16%', '60%', '20%', '15%', '100%']);
+  await goTo('Performance');
+  await click(all('.pubstats-tools button').find(({ textContent }) => textContent.trim() === 'All agents'));
+  assert.deepEqual(texts('[role="option"]'), ['All agents', 'Lead', 'Explore', 'Builder', 'Reviewer']);
+});
+
 /** Figures a server of another mind could send: every page stands all the same. */
 const odd = (period) => {
   const none = [null, 7, 'x', [], {}, { model: '' }, { model: 'half' }, { provider: 'half' }, { id: 'half' }];
@@ -92,8 +124,11 @@ const odd = (period) => {
   const course = Array.from({ length: period }, (_, day) => (day % 3 ? 0 : 'x'));
   const tiers = Array.from({ length: 40 }, (_, index) => ({ tier: `t-${index}`, share: index ? 0 : 100 }));
   return sharedFigures(period, {
-    picks: { lead: { rows: [...none, { ...model, ...zero }] }, worker: 7 },
-    share: { all: { rows: [...none, { ...model, ...zero, course }] }, lead: null },
+    share: {
+      all: { rows: [...none, { ...model, ...zero, course }] },
+      lead: { rows: [...none, { ...model, ...zero }] },
+      worker: 7,
+    },
     speed: { all: [...none, { ...model, kept: null, taskMs: 0, tokS: 'x' }], lead: [{ ...model, taskMs: 0 }] },
     languages: [...none, { lang: 'constructor', rows: [...none, { ...model, kept: 0 }] }, { lang: 'go' }],
     trend: [...none, { ...model, kept: course, taskMs: course, tokS: course }],

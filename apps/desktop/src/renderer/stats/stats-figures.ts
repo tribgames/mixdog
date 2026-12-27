@@ -16,13 +16,10 @@ interface ModelRow {
   maker: string;
   effort?: string;
 }
-interface RankedRow extends ModelRow {
+export interface ShareRow extends ModelRow {
   share: number;
   rank: number;
   move?: Move;
-}
-export type PickRow = RankedRow;
-interface ShareRow extends RankedRow {
   /** The change of `share` in points. */
   gain?: number;
   course?: Array<number | null>;
@@ -90,7 +87,6 @@ interface ValueRow {
 export interface StatsFigures {
   /** The last day they cover, `YYYY-MM-DD`. */
   to: string;
-  picks: ReadonlyMap<string, PickRow[]>;
   /** By built-in agent, and `all` of them together. */
   share: ReadonlyMap<string, ShareRow[]>;
   speed: ReadonlyMap<string, SpeedRow[]>;
@@ -178,7 +174,6 @@ function rankedOf<T>(row: RecordValue, own: T): (T & { share: number; rank: numb
   return share === undefined || rank === undefined ? null : { ...own, share, rank, move: moveOf(row.move) };
 }
 
-const picksIn = (list: unknown) => modelsOf<PickRow>(list, rankedOf);
 const sharesIn = (days: StatsPeriod) => (list: unknown) =>
   modelsOf<ShareRow>(list, (row, own) =>
     rankedOf(row, { ...own, gain: change(row.gain), course: courseOf(row.course, days, portion) })
@@ -253,7 +248,6 @@ const isDay = (value: unknown): value is string =>
 
 const read = (figures: RecordValue, to: string, days: StatsPeriod): StatsFigures => ({
   to,
-  picks: byAgent(figures.picks, picksIn),
   share: byAgent(figures.share, sharesIn(days)),
   speed: byAgent(figures.speed, speedsIn),
   languages: listOf(figures.languages, languageIn, ({ lang }) => lang),
@@ -307,9 +301,13 @@ function wholeUnits(values: readonly number[], total: number): number[] {
 
 export type ModelFilter = (row: { model: string; maker: string }) => boolean;
 
-/** The first `most` models of an agent; their shares stay those of everybody who uses it. */
-export function picksOf(figures: StatsFigures, agent: string, filter?: ModelFilter, most = 3): PickRow[] {
-  const all = figures.picks.get(agent) ?? [];
+/** The first `most` models by an agent's requests; their shares stay those of all its requests, as whole per cents that
+ *  add up. */
+export function picksOf(figures: StatsFigures, agent: string, filter?: ModelFilter, most = 3): ShareRow[] {
+  const rows = figures.share.get(agent) ?? [];
+  const shares = rows.map(({ share }) => share);
+  const units = wholeUnits(shares, Math.round(sum(shares)));
+  const all = rows.map((row, index) => ({ ...row, share: units[index] ?? 0 }));
   return (filter ? all.filter(filter) : all).slice(0, most);
 }
 
@@ -347,11 +345,14 @@ export interface SpeedSort {
   turned: boolean;
 }
 
-/** The wanted column if it is shown, or the one most models have a figure for, the first of several. */
+/** The wanted column if it is shown, or the first that more than half of the models have a figure for: kept code comes a
+ *  week after the others. Without one it is the column most have. */
 export function speedSort(all: readonly SpeedRow[], wanted: SpeedSort | null, shown: readonly SpeedFact[]): SpeedSort {
   if (wanted && shown.includes(wanted.key)) return wanted;
   const known = (key: SpeedFact) => all.filter((row) => row[key] !== undefined).length;
-  const key = shown.reduce((best, one) => (known(one) > known(best) ? one : best), shown[0] ?? 'kept');
+  const key =
+    shown.find((one) => known(one) > all.length / 2) ??
+    shown.reduce((best, one) => (known(one) > known(best) ? one : best), shown[0] ?? 'kept');
   return { key, turned: false };
 }
 
@@ -373,9 +374,18 @@ export function speedsOf(
   });
 }
 
+export type AddonKind = 'extensions' | 'connectors';
+
+/** The add-ons by how many used them, then by how many have them on, then by name. The published places and moves go by the
+ *  second alone: of a move only that it is new holds here, too. */
+export const addonsOf = (figures: StatsFigures, kind: AddonKind, nameOf: (id: string) => string): AddonRow[] =>
+  [...figures[kind]]
+    .sort((a, b) => b.used - a.used || b.on - a.on || nameOf(a.id).localeCompare(nameOf(b.id)))
+    .map((row, index) => ({ ...row, rank: index + 1, move: row.move === null ? null : undefined }));
+
 /** The most used Lead model first; one that is no longer among them stands last. */
 export function byLead(figures: StatsFigures): (a: { model: string }, b: { model: string }) => number {
-  const leads = (figures.picks.get('lead') ?? []).map(({ model }) => model);
+  const leads = (figures.share.get('lead') ?? []).map(({ model }) => model);
   const place = ({ model }: { model: string }) => (leads.includes(model) ? leads.indexOf(model) : leads.length);
   return (a, b) => place(a) - place(b);
 }
@@ -606,16 +616,21 @@ const FIRST_AGENTS: readonly StatsAgent[] = [
 /** They stand before the agents that work for another. */
 const SERVICES = ['explore', 'maintainer'];
 
-/** The built-in agents of this app as its Workflows page has them; until they are read, those the figures are about. */
+/** The agents the figures tell of, and the `chosen` one: built-in ones alone, which the app's own list does not tell from
+ *  those a person made. Named and ordered as the app's Workflows page has them; until that is read, as the figures do. */
 export function statsAgents(
-  live: ReadonlyArray<{ id: string; label: string; custom: boolean; contact: boolean }>,
-  figures?: StatsFigures | null
+  live: ReadonlyArray<{ id: string; label: string; contact: boolean }>,
+  figures: StatsFigures | null | undefined,
+  chosen: string
 ): StatsAgent[] {
-  const own = live.filter(({ custom, contact }) => !custom && !contact).map(({ id, label }) => ({ id, name: label }));
-  const told = [...(figures?.picks.keys() ?? [])].filter((id) => !FIRST_AGENTS.some((first) => first.id === id));
-  const known = own.length ? own : told.map((id) => ({ id, name: titled(id) }));
+  const told = new Set([...(figures?.share.keys() ?? []), ...(figures?.speed.keys() ?? []), chosen]);
+  told.delete('all');
+  const first = FIRST_AGENTS.filter(({ id }) => told.delete(id));
+  const known = live.length
+    ? live.filter(({ id, contact }) => !contact && told.has(id)).map(({ id, label }) => ({ id, name: label }))
+    : [...told].map((id) => ({ id, name: titled(id) }));
   const services = SERVICES.flatMap((service) => known.find(({ id }) => id === service) ?? []);
-  return [...FIRST_AGENTS, ...services, ...known.filter((agent) => !services.includes(agent))];
+  return [...first, ...services, ...known.filter((agent) => !services.includes(agent))];
 }
 
 /** The ink a provider or a maker has in every picture of the window, by the names stats.css has them under; what has none
@@ -667,12 +682,12 @@ const PLAN_BRANDS = new Map([
   ['meta', 'Muse'],
   ['antigravity', ''],
 ]);
-/** A plan's full name on two lines, "Claude / Pro", "ChatGPT / Pro 200"; on one where it is sold under no brand, or its
- *  name says it ("SuperGrok Heavy"). */
+/** A plan's full name on two lines: "Claude / Pro", "ChatGPT / Pro 200". Where it is sold under no brand, or its name says
+ *  it, the last word has the second: "AI Ultra / 20x", "SuperGrok / Heavy". */
 export function planLines(provider: string, tier: string): string[] {
   const brand = PLAN_BRANDS.get(provider) ?? subscriptionLabel(providerOf(provider) ?? '');
   const name = titled(tier);
-  return brand && !name.includes(brand) ? [brand, name] : [name];
+  return brand && !name.includes(brand) ? [brand, name] : name.split(/ (?=\S+$)/);
 }
 
 /** The makers of models: the name in the list of choices, and the id its mark is drawn from. */

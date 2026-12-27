@@ -229,6 +229,8 @@
   height: 100%;
 }
 .pubstats-page {
+  /* The room under its last list is a part of it: else a page that scrolls ends without. */
+  display: flow-root;
   box-sizing: border-box;
   padding: 0 40px;
   font-variant-numeric: tabular-nums;
@@ -270,15 +272,12 @@
 .pubstats-tilefield > h3 > *,
 .pubstats-mix-head > span:not(.sr-only),
 .pubstats-worth-name > span,
-.pubstats-worth section li > button > span,
 .pubstats-flow ul > li > span > span,
-.pubstats-flow ol > li > span,
 .pubstats-chart li > button > span,
 .pubstats-curve-names button > span > span,
 .is-share li > span,
 .is-plans li > span,
 .is-plans p > small,
-.is-value li > span:not(.sr-only) > span,
 .is-addons b {
   min-width: 0;
   max-width: 100%;
@@ -592,77 +591,59 @@
   grid-template-columns: 20px 40px minmax(0, 1fr) 56px 88px;
 }
 
-/* ── plan share: one bar, its plans running out of it to their names ── */
+/* ── plan share: a block for each provider, its plans running out of it as rows to the page's edge ── */
+.pubstats-page:has(> .pubstats-flow) {
+  overflow-x: auto;
+}
 .pubstats-flow {
-  margin-bottom: 32px;
-  padding-block: 16px;
-}
-.pubstats-flow > div {
   position: relative;
+  margin-bottom: 32px;
 }
-.pubstats-flow > div > svg {
+.pubstats-flow > svg {
   position: absolute;
   inset: 0;
 }
-.pubstats-flow g {
-  fill: var(--ink);
-}
-.pubstats-flow ul {
-  position: relative;
-}
 .pubstats-flow li {
   position: absolute;
+  box-sizing: border-box;
   display: flex;
+  justify-content: space-between;
   white-space: nowrap;
+}
+.pubstats-flow ul > li {
+  width: inherit;
+  flex-direction: column;
+  padding: 12px 14px;
 }
 .pubstats-flow ul > li > span {
   min-width: 0;
-  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
+  font-weight: var(--mx-weight-semibold);
 }
-.pubstats-flow i:not([class]) {
-  width: 16px;
-}
-.pubstats-window .pubstats-flow b {
+.pubstats-window .pubstats-flow ul > li:not([data-low]) > b {
+  font-size: calc(28px * var(--mx-content-scale, 1));
   font-weight: var(--mx-weight-medium);
+  line-height: calc(32px * var(--mx-content-scale, 1));
+  letter-spacing: -0.03em;
 }
-.pubstats-flow ul > li {
-  width: 100%;
-  flex-direction: column;
-  gap: 2px;
-  translate: 0 -50%;
-}
-.pubstats-flow ul > li > span {
-  font-weight: var(--mx-weight-medium);
-}
-.pubstats-flow ul svg {
-  color: var(--mx-text-soft);
-}
-.pubstats-flow ul > [data-low] {
+.pubstats-flow ul > [data-low],
+.pubstats-flow ol > li {
   flex-direction: row;
   align-items: center;
-  justify-content: space-between;
   gap: 6px;
-}
-.pubstats-window .pubstats-flow strong {
-  /* Its unit stands lower: with this the two lines stand at the middle of their part. */
-  margin-bottom: 4px;
-  margin-inline-start: -1px;
-  font-size: calc(28px * var(--mx-content-scale, 1));
-  line-height: calc(32px * var(--mx-content-scale, 1));
-}
-.pubstats-window .pubstats-flow strong small {
-  font-size: calc(16px * var(--mx-content-scale, 1));
+  padding: 0 12px 0 14px;
 }
 .pubstats-flow ol > li {
   right: 0;
-  align-items: center;
-  justify-content: space-between;
 }
+/* A long name takes two lines, which stay within its row, and leaves the share its place. */
 .pubstats-flow ol > li > span {
-  color: var(--mx-text-soft);
+  min-width: 0;
+  line-height: 13px;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 /* ── plan combinations ── */
@@ -889,7 +870,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-worth > section {
   min-width: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) var(--list);
+  grid-template-rows: minmax(0, 1fr) minmax(var(--list), auto);
   padding: 14px 12px 4px;
 }
 :is(.pubstats-worth, .pubstats-trend) > section {
@@ -952,16 +933,16 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   color: var(--mx-text-soft);
 }
 .pubstats-worth section li {
-  height: 51px;
+  min-height: 51px;
+  display: grid;
   color: var(--mx-text-soft);
   box-shadow: 0 -1px var(--stats-line);
   white-space: nowrap;
 }
 .pubstats-window .pubstats-worth section li > button {
-  width: 100%;
-  height: 100%;
+  padding-block: 6px;
   display: grid;
-  grid-template: "name name" 20px "price factor" 18px / auto 1fr;
+  grid-template: "name name" minmax(20px, auto) "price factor" 18px / auto 1fr;
   align-content: center;
 }
 .pubstats-worth section li:hover {
@@ -969,7 +950,11 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-worth section li > button > span {
   grid-area: name;
-  justify-self: start;
+  place-self: center start;
+  /* A long name has the edge beside it, then a second line. */
+  margin-inline-end: -8px;
+  line-height: 16px;
+  white-space: normal;
 }
 .pubstats-worth section li > button:hover > span {
   text-decoration: underline color-mix(in srgb, currentColor 40%, transparent);
@@ -1280,7 +1265,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-medium);
 }
-.pubstats-window .pubstats-tilefield:hover > h3 {
+.pubstats-window .pubstats-tilefield:is(.is-picks, :hover) > h3 {
   color: var(--mx-text);
 }
 /* The whole field is what one is at. */
@@ -1434,6 +1419,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-window .is-plans strong small {
   font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
 }
 .is-plans ol {
   align-self: stretch;
@@ -1464,13 +1450,12 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   flex: 1;
   min-height: 0;
   display: flex;
-  justify-content: center;
   gap: 6px;
-  margin-top: 8px;
+  margin: 8px -8px 0;
 }
 .is-value li {
-  min-width: 0;
-  flex: 0 0 calc((100% - 30px) / 6);
+  /* As wide as the others, and never narrower than its name. */
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -1491,9 +1476,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   opacity: 0.35;
 }
 .is-value li > span:not(.sr-only) {
-  /* Into the gaps beside it: the next one's words are rarely as long. */
-  width: max-content;
-  max-width: calc(100% + 16px);
   flex: none;
   height: 32px;
   display: grid;
@@ -1503,10 +1485,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-micro);
   text-align: center;
-}
-/* A plan without a brand has both lines for its name. */
-.is-value li > span:not(.sr-only) > span:only-child {
-  white-space: normal;
+  white-space: nowrap;
 }
 .pubstats-window .is-value > p:not(.pubstats-wait) {
   position: absolute;
@@ -1589,6 +1568,25 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 [data-phone] .pubstats-many {
   margin: 0 8px;
+}
+[data-tight] .pubstats-flow {
+  font-size: var(--mx-font-meta);
+}
+[data-tight] .pubstats-flow ul > li {
+  padding: 10px;
+}
+.pubstats-window [data-tight] .pubstats-flow ul > li:not([data-low]) > b {
+  font-size: calc(22px * var(--mx-content-scale, 1));
+  line-height: calc(24px * var(--mx-content-scale, 1));
+}
+[data-tight] .pubstats-flow ul > [data-low] {
+  padding: 0 8px;
+}
+[data-tight] .pubstats-flow ol > li {
+  padding: 0 10px;
+}
+.pubstats-flow[data-narrow] :is(ol, ul > [data-low]) {
+  font-size: var(--mx-font-micro);
 }
 [data-phone] .pubstats-worth {
   gap: 8px;
@@ -1673,11 +1671,11 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   ) {
   visibility: hidden;
 }
-[data-loading] .pubstats-page .pubstats-flow > div > svg {
+[data-loading] .pubstats-page .pubstats-flow > svg {
   visibility: visible;
 }
-[data-loading] .pubstats-flow g {
-  fill: color-mix(in srgb, var(--mx-text) 34%, var(--mx-popup-bg));
+[data-loading] .pubstats-flow :is(path, stop) {
+  --ink: color-mix(in srgb, var(--mx-text) 34%, var(--mx-popup-bg));
 }
 [data-loading] :is(.pubstats-whole, .pubstats-tile) {
   background: var(--mx-hover);

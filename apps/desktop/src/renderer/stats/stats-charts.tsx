@@ -2,7 +2,7 @@ import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
 import { type PlanGroup, planName, subscriptionOf } from './stats-figures';
 import { percent } from './stats-format';
-import { Big, inked, useStatsLayout, Word } from './stats-parts';
+import { inked, useStatsLayout, Word } from './stats-parts';
 
 export const cut = (value: number) => Math.round(value * 10) / 10;
 
@@ -52,9 +52,10 @@ export function Rod({ on, used }: { on: number; used: number }) {
   );
 }
 
-/** How much of the ink a plan's band has, and the mark at its end; the largest plan comes first. */
-const BAND_TONES = [0.42, 0.31, 0.23, 0.16];
-const MARK_TONES = [1, 0.8, 0.6, 0.45];
+/** How much of the ink a provider's plans have, the largest first; the block has as much as the first, and at the page's
+ *  edge all have the same. */
+const TONES = [0.5, 0.36, 0.26, 0.18];
+const EDGE_TONE = 0.07;
 
 /** `parts` as heights that fill `total`: in proportion, but none below `wanted`, or below what each has if all are
  *  alike; so they are where all are nothing. */
@@ -71,125 +72,138 @@ export function heights(given: readonly number[], total: number, wanted: number)
   }
 }
 
-/** What a provider's line needs, and a plan's. */
-const LEAST_PART = 28;
-const LEAST_LINE = 22;
-/** As thin as a plan's band may get. */
+/** What a provider's block needs, and a plan's row: where it is tight, for a name on two lines. */
+const LEAST_BLOCK = 28;
+const LEAST_ROW = { full: 26, tight: 28 };
+/** Below this the page scrolls sideways. */
+const LEAST_WIDE = 286;
+/** As thin as a plan's band may get where it leaves the block. */
 const LEAST_BAND = 4;
+/** Between two blocks, between the rows of one provider, and between those of two. */
+const BLOCK_GAP = 5;
+const ROW_GAP = 3;
+const GROUP_GAP = 12;
 
-/** From this height on a provider's share stands large beneath its name. */
-const TALL_PART = 60;
+/** `parts` as heights that fill `total`: in proportion where the smallest has `least` so, else as much more alike as it
+ *  takes to give it that. */
+function evened(given: readonly number[], total: number, least: number): number[] {
+  const parts = given.some((part) => part > 0) ? given : given.map(() => 1);
+  const all = parts.reduce((sum, part) => sum + part, 0);
+  const smallest = Math.min(...parts) / all;
+  const short = least - total * smallest;
+  const same = short > 0 ? Math.min(total / parts.length, short / (1 - parts.length * smallest)) : 0;
+  return parts.map((part) => same + ((total - same * parts.length) * part) / all);
+}
 
-/** All subscriptions as one bar cut by provider, the plans run out of it to their names. It fills `high`, whoever there
- *  is, and grows beyond where the lines need more. */
+/** All subscriptions as blocks, a provider each and as high as its share; its plans run out of it as rows to the page's
+ *  edge. Few plans fill `room` by their shares; the more there are, the more alike their rows, and those it has no room
+ *  for make the drawing higher. */
 export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[]; high: number }) {
-  const { phone, small, tight, width } = useStatsLayout();
-  const wide = width - (phone ? 24 : 32);
-  const [left, end] = small ? [102, wide - 112] : phone ? [124, 206] : tight ? [130, 238] : [152, 404];
-  const thick = 14;
-  const gap = 4;
-  const space = 8;
-  const start = left + thick;
-  const mid = start + 8;
+  const { phone, tight, width } = useStatsLayout();
+  const wide = Math.max(width, LEAST_WIDE);
+  const narrow = wide < 360;
+  const left = narrow ? 122 : tight ? 134 : 186;
+  // The rest has the longest name beside its share: on one line, or where it is tight on two.
+  const end = Math.min(phone ? 206 : 420, wide - (narrow ? 140 : tight ? 162 : 210));
+  const least = tight ? LEAST_ROW.tight : LEAST_ROW.full;
+  const start = left + 1;
+  const mid = left + (tight ? 10 : 14);
   const half = (mid + end) / 2;
   const count = groups.reduce((all, { plans }) => all + plans.length, 0);
-  const between = groups.length - 1;
-  const high = Math.max(room, count * LEAST_LINE + space * between);
+  const gaps = (count - groups.length) * ROW_GAP + (groups.length - 1) * GROUP_GAP;
+  const high = Math.max(room, count * least + gaps);
   const talls = heights(
     groups.map(({ share }) => share),
-    high - gap * between,
-    LEAST_PART
+    high - BLOCK_GAP * (groups.length - 1),
+    LEAST_BLOCK
   );
-  const slots = heights(
+  const slots = evened(
     groups.flatMap(({ plans }) => plans.map(({ share }) => share)),
-    high - space * between,
-    LEAST_LINE
+    high - gaps,
+    least
   );
   let top = 0;
   let line = 0;
   let next = 0;
   const parts = groups.map((group, at) => {
-    const from = top;
     const tall = talls[at] ?? 0;
+    const from = Math.round(top);
+    const to = Math.round(top + tall);
     const bands = heights(
       group.plans.map(({ share }) => share),
-      tall,
+      to - from,
       LEAST_BAND
     );
-    let y = top;
-    const ways = group.plans.map((plan, index) => {
-      const row = line;
-      const slot = slots[next++] ?? LEAST_LINE;
+    let y = from;
+    const rows = group.plans.map((plan, index) => {
       const y0 = y + (index ? 0.75 : 0);
       y += bands[index] ?? 0;
-      line += slot;
       const y1 = Math.max(y0 + 1, y - (index < group.plans.length - 1 ? 0.75 : 0));
-      const [r0, r1] = [row + 2, row + slot - 2];
-      const way = `M${start} ${cut(y0)}H${mid}C${half} ${cut(y0)} ${half} ${cut(r0)} ${end} ${cut(r0)}V${cut(r1)}C${half} ${cut(r1)} ${half} ${cut(y1)} ${mid} ${cut(y1)}H${start}Z`;
-      const tone = Math.min(index, BAND_TONES.length - 1);
-      return { ...plan, way, row, slot, band: BAND_TONES[tone], mark: MARK_TONES[tone] };
+      const r0 = Math.round(line);
+      line += slots[next++] ?? least;
+      const r1 = Math.round(line);
+      line += ROW_GAP;
+      const way = `M${start} ${cut(y0)}H${mid}C${half} ${cut(y0)} ${half} ${r0} ${end} ${r0}H${wide - 5}a5 5 0 0 1 5 5V${r1 - 5}a5 5 0 0 1 -5 5H${end}C${half} ${r1} ${half} ${cut(y1)} ${mid} ${cut(y1)}H${start}Z`;
+      return { ...plan, way, r0, r1, tone: TONES[index] ?? TONES.at(-1), fade: `pubstats-plan-${at}-${index}` };
     });
-    top += tall + gap;
-    line += space;
-    return { ...group, ...subscriptionOf(group.provider), from, tall, ways };
+    top += tall + BLOCK_GAP;
+    line += GROUP_GAP - ROW_GAP;
+    return { ...group, ...subscriptionOf(group.provider), from, to, rows };
   });
   return (
-    <div className="pubstats-frame pubstats-flow">
-      <div style={{ height: cut(high) }}>
-        <svg width={wide} height={cut(high)} aria-hidden="true">
-          {parts.map(({ provider, ink, from, tall, ways }) => (
-            <g key={provider} style={inked(ink)}>
-              <rect x={left} y={cut(from)} width={thick} height={cut(tall)} rx="3" />
-              {ways.map(({ tier, way, row, slot, band, mark }) => (
-                <g key={tier}>
-                  <path d={way} fillOpacity={band} />
-                  <rect x={end} y={cut(row + 2)} width="3" height={cut(slot - 4)} rx="1.5" fillOpacity={mark} />
-                </g>
-              ))}
-            </g>
-          ))}
-        </svg>
-        <ul style={{ width: left - (tight ? 7 : 12) }}>
-          {parts.map(({ provider, name, icon, share, from, tall }) => {
-            const low = tall < TALL_PART;
-            return (
-              <li key={provider} data-low={low ? '' : undefined} style={{ top: cut(from + tall / 2) }}>
+    <div className="pubstats-flow" data-narrow={narrow ? '' : undefined} style={{ width: wide, height: high }}>
+      <svg width={wide} height={high} aria-hidden="true">
+        {parts.map(({ provider, ink, from, to, rows }) => (
+          <g key={provider} style={inked(ink)}>
+            <path
+              fill="var(--ink)"
+              fillOpacity={TONES[0]}
+              d={`M6 ${from}H${left}V${to}H6a6 6 0 0 1 -6 -6V${from + 6}a6 6 0 0 1 6 -6Z`}
+            />
+            {rows.map(({ tier, way, tone, fade }) => (
+              <g key={tier}>
+                <linearGradient id={fade} gradientUnits="userSpaceOnUse" x1={end} x2={wide} y1="0" y2="0">
+                  <stop offset="0" stopColor="var(--ink)" stopOpacity={tone} />
+                  <stop offset="1" stopColor="var(--ink)" stopOpacity={EDGE_TONE} />
+                </linearGradient>
+                <path fill={`url(#${fade})`} d={way} />
+              </g>
+            ))}
+          </g>
+        ))}
+      </svg>
+      <ul style={{ width: left }}>
+        {parts.map(({ provider, name, icon, share, from, to }) => {
+          const low = to - from < (tight ? 60 : 76);
+          return (
+            <li key={provider} data-low={low ? '' : undefined} style={{ top: from, height: to - from }}>
+              <span>
+                {icon && !narrow && !(tight && low) && <ProviderIcon provider={icon} width={18} height={18} />}
                 <span>
-                  {icon && !(tight && low) && <ProviderIcon provider={icon} width={16} height={16} />}
-                  {!icon && !tight && <i aria-hidden="true" />}
-                  <span>
-                    <Word>{name}</Word>
-                  </span>
+                  <Word>{name}</Word>
                 </span>
-                {low ? (
-                  <b>
-                    <Word>{percent(share)}</Word>
-                  </b>
-                ) : (
-                  <Big>{percent(share)}</Big>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-        <ol>
-          {parts.flatMap(({ provider, ways }) =>
-            ways.map(({ tier, share, row, slot }) => (
-              <li
-                key={`${provider} ${tier}`}
-                style={{ top: cut(row), height: cut(slot), left: end + (phone ? 10 : 12) }}
-              >
-                <span>
-                  <Word>{planName(tier) || t('Unknown plan')}</Word>
-                </span>
-                <b>
-                  <Word>{percent(share)}</Word>
-                </b>
-              </li>
-            ))
-          )}
-        </ol>
-      </div>
+              </span>
+              <b>
+                <Word>{percent(share)}</Word>
+              </b>
+            </li>
+          );
+        })}
+      </ul>
+      <ol>
+        {parts.flatMap(({ provider, rows }) =>
+          rows.map(({ tier, share, r0, r1 }) => (
+            <li key={`${provider} ${tier}`} style={{ top: r0, height: r1 - r0, left: end }}>
+              <span>
+                <Word>{planName(tier) || t('Unknown plan')}</Word>
+              </span>
+              <b>
+                <Word>{percent(share)}</Word>
+              </b>
+            </li>
+          ))
+        )}
+      </ol>
     </div>
   );
 }

@@ -164,24 +164,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
   line-height: 20px;
 }
 
-/* the plans */
-.pubstats-window [data-small] .pubstats-flow :is(ul > li > span, ul > li > b) {
-  font-size: 13px;
-}
-.pubstats-window [data-small] .pubstats-flow :is(ol > li, ul > [data-low] > *) {
-  font-size: 12px;
-}
-[data-small] .pubstats-flow ul > [data-low] {
-  gap: 4px;
-}
-[data-small] .pubstats-flow ul > li > span > span {
-  line-height: 16px;
-  white-space: normal;
-}
-[data-small] .pubstats-flow ul > [data-low] > span > span {
-  line-height: 13px;
-}
-
 /* the curves' names */
 [data-small] .pubstats-trend {
   grid-template-columns: minmax(0, 1fr);
@@ -226,6 +208,7 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
   display: grid;
   grid-template: repeat(6, 25px) / max-content minmax(24px, 1fr) auto;
   gap: 0 8px;
+  margin-inline: 0;
 }
 [data-small] .is-value li {
   grid-column: 1 / -1;
@@ -249,7 +232,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
 }
 [data-small] .is-value li > span:not(.sr-only) {
   grid-column: 1;
-  max-width: none;
   height: auto;
   display: flex;
   gap: 4px;

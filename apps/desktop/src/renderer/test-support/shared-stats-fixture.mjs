@@ -38,15 +38,12 @@ export function sharedFigures(period = 7, over = {}) {
     period,
     from: '2026-12-18',
     to: '2026-12-24',
-    picks: {
-      lead: { rows: ranked(MODELS.map((row, index) => ({ ...row, share: 40 - index * 10 }))) },
-      worker: { rows: ranked([{ ...MODELS[1], share: 55 }]) },
-    },
     share: {
       all: { rows: ranked(MODELS.map((row, index) => ({ ...row, share: 50 - index * 10, gain: 0, ...curves }))) },
       lead: {
         rows: ranked(MODELS.map((row, index) => ({ ...row, share: 50 - index * 10, gain: index * 1.2, ...curves }))),
       },
+      worker: { rows: ranked([{ ...MODELS[1], share: 100, ...curves }]) },
     },
     speed: {
       all: MODELS.map((row, index) => ({
@@ -152,7 +149,7 @@ export function sharedStatsHost({
   answers = {},
   kept = {},
   lead = LEAD,
-  agents = [{ id: 'worker', label: 'Worker', routeConfigured: true, route: LEAD }],
+  agents = [{ id: 'worker', label: 'Worker', custom: true, kind: null, routeConfigured: true, route: LEAD }],
   webSearch = FOLLOWS_MAIN,
   modules = MODULES,
   settings = {},

@@ -217,7 +217,10 @@ export function useStatsContent({
   const loading = !ready || (answer === undefined && !held.current);
   const shown = loading ? { figures: placeholderFigures(), days } : held.current;
 
-  const agents = useMemo(() => statsAgents(routes.agents, shown?.figures), [routes.agents, shown?.figures]);
+  const agents = useMemo(
+    () => statsAgents(routes.agents, shown?.figures, agent),
+    [routes.agents, shown?.figures, agent]
+  );
   // Kept code alone is told by language, of all agents together.
   const languages = (typeof answer === 'object' ? answer : held.current?.figures)?.languages ?? [];
   const lang = page === 'speed' && languages.some((one) => one.lang === spoken) ? spoken : 'all';

@@ -50,7 +50,7 @@ export interface MenuPage {
 }
 
 const some = (lists: ReadonlyMap<string, readonly unknown[]>) => [...lists.values()].some(({ length }) => length > 0);
-const VALUE = t('Full limit at API prices, against the plan price');
+const VALUE = t('Full limit at API prices and standard speed, against the plan price');
 
 /** Whether any page has something: before the first report there is nothing on all of them. */
 export const hasAny = (figures: StatsFigures): boolean =>
@@ -75,7 +75,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         hint: t("By share of each agent's requests"),
         icon: ThumbsUp,
         choices: ['period', 'models'],
-        has: ({ picks }) => some(picks),
+        has: ({ share }) => [...share].some(([agent, { length }]) => agent !== 'all' && length > 0),
       },
     ],
   },

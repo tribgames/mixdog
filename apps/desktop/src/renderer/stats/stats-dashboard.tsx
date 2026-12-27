@@ -5,6 +5,8 @@ import { ProviderIcon } from '../provider-display';
 import { connectorName, extensionName } from './stats-addon-names';
 import { cut } from './stats-charts';
 import {
+  type AddonKind,
+  addonsOf,
   makerMark,
   picksOf,
   planLines,
@@ -248,7 +250,7 @@ function ValueTile({ figures, onPress }: { figures: StatsFigures | null; onPress
     <Tile
       name="value"
       title={t('Plan value')}
-      tip={t('Full limit at API prices, against the plan price')}
+      tip={t('Full limit at API prices and standard speed, against the plan price')}
       known={all.length > 0}
       onPress={onPress}
     >
@@ -291,18 +293,18 @@ function AddonsTile({
   title,
   onPress,
 }: {
-  kind: 'extensions' | 'connectors';
+  kind: AddonKind;
   figures: StatsFigures;
   title: string;
   onPress(): void;
 }) {
   const { slim } = useStatsLayout();
   const nameOf = kind === 'extensions' ? extensionName : connectorName;
-  const all = figures[kind].slice(0, 3);
+  const all = addonsOf(figures, kind, nameOf).slice(0, 3);
   return (
-    <Tile name="addons" title={title} tip={t('People who have it on')} known={all.length > 0} onPress={onPress}>
+    <Tile name="addons" title={title} tip={t('People who used it')} known={all.length > 0} onPress={onPress}>
       <ol>
-        {all.map(({ id, on }) => (
+        {all.map(({ id, used }) => (
           <li key={id}>
             <AddonMark kind={kind} id={id} size={slim ? 24 : 28} />
             <span>
@@ -310,7 +312,7 @@ function AddonsTile({
                 <Word>{nameOf(id)}</Word>
               </b>
               <small>
-                <Word>{whole(on)}</Word>
+                <Word>{whole(used)}</Word>
               </small>
             </span>
           </li>

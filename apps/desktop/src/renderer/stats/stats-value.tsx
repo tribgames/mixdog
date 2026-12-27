@@ -49,6 +49,8 @@ export interface OpenedValue {
 }
 
 const LIST_LINE = 51;
+/** The lines a list has on a page the tiles fill, however few plans there are: the columns do not grow into them. */
+const LEAST_LINES = 3;
 
 /** 효율: a tile for each provider, what its best plan gives as a column, its plans beneath. */
 export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(opened: OpenedValue): void }) {
@@ -118,7 +120,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
           const from = Math.floor(index / across) * across;
           const line = all.slice(from, from + across);
           const max = line[0]?.plans[0]?.factor || 1;
-          const lines = Math.max(...line.map((one) => one.plans.length));
+          const lines = Math.max(stacked ? 1 : LEAST_LINES, ...line.map((one) => one.plans.length));
           const [best] = plans;
           return (
             best && (
