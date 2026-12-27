@@ -114,7 +114,7 @@ test('what a group did is said in the order and with the comma of the language',
     toolItem('todo', { op: 'view' }, 'ok'),
   ];
   await inKorean(() => {
-    assert.equal(toolWorkSummary(calls), '코드 검색 1번, 파일 1개 편집, 커맨드 2개 실행 외 1개');
+    assert.equal(toolWorkSummary(calls), '코드 검색 1회, 파일 1개 편집, 커맨드 2회 실행 외 1개');
   });
   try {
     i18n.addResourceBundle(
