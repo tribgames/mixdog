@@ -6,13 +6,12 @@ import { ProviderIcon } from '../provider-display';
 import { cut } from './stats-charts';
 import { CurveChart, dated, PointCard, type PointedRow, spanOf, stepOf } from './stats-curves';
 import {
+  figureOn,
   latelyOf,
-  levelOn,
   planName,
   type PlanValue,
   type StatsFigures,
   subscriptionOf,
-  valueOn,
   valuesOf,
 } from './stats-figures';
 import { dollars, times } from './stats-format';
@@ -231,7 +230,7 @@ export function ValueTrendPage({
     <div ref={page} className="pubstats-page pubstats-trend">
       {all.map(({ provider, plans }) => {
         const { name, icon, ink } = subscriptionOf(provider);
-        // A day may lie well over the level of its limit.
+        // The level of its limit may lie over the days in sight.
         const drawn = plans.flatMap(({ factor, days: line }) => [factor, ...line.map(({ value }) => value)]);
         const top = Math.max(...drawn) * 1.12 || 1;
         return (
@@ -269,8 +268,10 @@ export function ValueTrendPage({
               }}
               pointed={(day) =>
                 plans
-                  .filter(({ days: line }) => valueOn(line, day) !== null)
-                  .map((plan) => ({ plan, factor: levelOn(plan, day) }))
+                  .flatMap((plan) => {
+                    const factor = figureOn(plan.days, day);
+                    return factor === undefined ? [] : [{ plan, factor }];
+                  })
                   .sort((a, b) => b.factor - a.factor || a.plan.usd - b.plan.usd)
                   .map(({ plan, factor }) => worthRow(plan, factor))
               }

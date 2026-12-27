@@ -7960,7 +7960,7 @@
   "Your ssh config forwards ports for {{name}}, and Mixdog could not set them aside for this connection. If you continue, these forwards also run while connected:": "ssh 設定中包含 {{name}} 的連接埠轉送，無法在此次連線中停用。若繼續，連線期間以下轉送也會生效：",
   "Your ssh config forwards ports for {{name}}, and the app could not set them aside for this connection. If you continue, these forwards also run while connected:": "ssh 設定中包含 {{name}} 的連接埠轉送，無法在此次連線中停用。若繼續，連線期間以下轉送也會生效：",
   "Your title and experience level.": "稱呼與經驗程度。",
-  "Your usage of the last 7 days is included right away.": "從最近 7 天的使用量開始立即計入。",
+  "Your usage of the last 30 days is included right away.": "從最近 30 天的使用量開始立即計入。",
   "Your work continues on your PC. Retry this screen or reload the interface.": "工作仍在電腦上持續進行。請重試此畫面或重新載入介面。",
   "Zone: Below": "下方",
   "Zone: Composer": "輸入框",

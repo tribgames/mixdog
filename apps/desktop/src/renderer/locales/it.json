@@ -8188,7 +8188,7 @@
   "Your ssh config forwards ports for {{name}}, and Mixdog could not set them aside for this connection. If you continue, these forwards also run while connected:": "La configurazione SSH prevede inoltri di porte per {{name}} che non è stato possibile escludere per questa connessione. Se continui, anche questi inoltri resteranno attivi durante la connessione:",
   "Your ssh config forwards ports for {{name}}, and the app could not set them aside for this connection. If you continue, these forwards also run while connected:": "La configurazione SSH prevede inoltri di porte per {{name}} che non è stato possibile escludere per questa connessione. Se continui, anche questi inoltri resteranno attivi durante la connessione:",
   "Your title and experience level.": "L'appellativo e il livello di esperienza.",
-  "Your usage of the last 7 days is included right away.": "L'utilizzo degli ultimi 7 giorni viene incluso subito.",
+  "Your usage of the last 30 days is included right away.": "L'utilizzo degli ultimi 30 giorni viene incluso subito.",
   "Your work continues on your PC. Retry this screen or reload the interface.": "Il tuo lavoro continua sul PC. Riprova questa schermata oppure ricarica l’interfaccia.",
   "Zone: Below": "Sotto",
   "Zone: Composer": "Campo di input",

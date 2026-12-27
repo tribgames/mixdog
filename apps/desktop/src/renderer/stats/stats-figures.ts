@@ -445,7 +445,7 @@ export function plansOf(figures: StatsFigures): PlanGroup[] {
     .sort((a, b) => b.share - a.share);
 }
 
-/** A point of a line through the days, `ago` days before the last one; the oldest comes first. */
+/** The published figure of a day, `ago` days before the last one; the oldest comes first. */
 export interface CurveDay {
   ago: number;
   value: number;
@@ -458,7 +458,7 @@ export interface PlanValue {
   factor: number;
   /** The same where the period begins. */
   was: number;
-  /** Where its limit changed: how many days before the last one of the figures, and the factor from then on. */
+  /** Where its limit changed: how many days before the last one of the figures the new factor was reached. */
   changes: Array<{ ago: number; factor: number }>;
   days: CurveDay[];
 }
@@ -481,63 +481,55 @@ function putIn(sorted: number[], value: number): number {
   return Math.max(0, low - value, value - high);
 }
 
-/** The line through the days: the fewest level stretches that explain them, each at the median of its days. A day is off
- *  by a few, since use is told in whole per cents: a new stretch must save more than it costs, and is no single day. */
-export function levelsOf(course: ReadonlyArray<number | null>): Array<{ ago: number; factor: number }> {
-  const days = course.flatMap((value, at) => (value === null ? [] : [{ value, at }]));
-  const values = days.map(({ value }) => value);
-  const price = middle(values) * 0.12;
+/** What a new level costs, in what its days are off by: two days a third off each. */
+const LEVEL_PRICE = 0.6;
+/** How far a day must have gone from one level to the next to have reached it. */
+const REACHED = 0.75;
+
+/** The fewest level stretches that explain the days, each at the median of its own. A day is off by a part of its figure:
+ *  a new stretch must save more than it costs, and is no single day. A change can take more than one: the new level begins
+ *  where it is reached. */
+function levelsOf(days: readonly CurveDay[]): CurveDay[] {
+  // Nothing is no part of anything.
+  const known = days.filter(({ value }) => value > 0);
+  const shortest = Math.min(2, known.length);
   const least = [0];
   const from = [0];
-  for (let end = 1; end <= values.length; end++) {
+  for (let end = 1; end <= known.length; end++) {
     least[end] = Number.POSITIVE_INFINITY;
     // The stretch grows towards the first day, and with it what its days are off by.
     const stretch: number[] = [];
     let off = 0;
     for (let start = end - 1; start >= 0; start--) {
-      off += putIn(stretch, values[start] ?? 0);
-      if (start && end - start < 2) continue;
-      const cost = (least[start] ?? 0) + price + off;
+      off += putIn(stretch, Math.log(known[start]?.value ?? 1));
+      if (end - start < shortest) continue;
+      const cost = (least[start] ?? 0) + LEVEL_PRICE + off;
       if (cost <= (least[end] ?? 0)) {
         least[end] = cost;
         from[end] = start;
       }
     }
   }
-  const levels: Array<{ ago: number; factor: number }> = [];
-  for (let end = values.length; end > 0; end = from[end] ?? 0) {
-    const start = from[end] ?? 0;
-    levels.unshift({ ago: course.length - 1 - (days[start]?.at ?? 0), factor: middle(values.slice(start, end)) });
+  const stretches: CurveDay[][] = [];
+  for (let end = known.length; end > 0; end = from[end] ?? 0) stretches.unshift(known.slice(from[end] ?? 0, end));
+  const levels: CurveDay[] = [];
+  for (const stretch of stretches) {
+    const value = middle(stretch.map((day) => day.value));
+    const was = levels.at(-1)?.value ?? 0;
+    const reached = stretch.find((day) => (day.value - was) / (value - was) >= REACHED);
+    if (reached) levels.push({ ago: reached.ago, value });
   }
-  return levels.filter(({ factor }, index) => !index || factor !== levels[index - 1]?.factor);
+  return levels;
 }
 
-const REACH = [3, 2, 1];
+/** The days that have a figure. */
+export const daysOf = (course: ReadonlyArray<number | null> = []): CurveDay[] =>
+  course.flatMap((value, at) => (value === null ? [] : [{ ago: course.length - 1 - at, value }]));
 
-/** The days as a line: each evened with the two on either side, the nearest weighing most. It runs from the first day
- *  that has a figure to the last; one between them that lacks it is made of its neighbours. With `open` the last day is
- *  not over yet: it stands as it is, and evens no other. */
-export function evenedOf(course: ReadonlyArray<number | null>, open = false): CurveDay[] {
-  const over = open ? course.length - 1 : course.length;
-  const first = course.findIndex((value) => value !== null);
-  const last = course.findLastIndex((value) => value !== null);
-  return course.flatMap((own, at) => {
-    if (first < 0 || at < first || at > last) return [];
-    if (at === over) return own === null ? [] : [{ ago: 0, value: own }];
-    let total = 0;
-    let weight = 0;
-    for (let step = -2; step <= 2; step++) {
-      const value = at + step < over ? (course[at + step] ?? null) : null;
-      const part = REACH[Math.abs(step)] ?? 0;
-      if (value === null) continue;
-      total += value * part;
-      weight += part;
-    }
-    return weight ? [{ ago: course.length - 1 - at, value: total / weight }] : [];
-  });
-}
+/** The published figure of a day, if it has one. */
+export const figureOn = (days: readonly CurveDay[], ago: number) => days.find((day) => day.ago === ago)?.value;
 
-/** Where a line is on a day; null before it begins and after it ends. */
+/** Where a line is on a day, or between two; null before it begins and after it ends. */
 export function valueOn(days: readonly CurveDay[], ago: number): number | null {
   const next = days.findIndex((day) => day.ago <= ago);
   const [before, after] = [days[next - 1], days[next]];
@@ -546,8 +538,8 @@ export function valueOn(days: readonly CurveDay[], ago: number): number | null {
   return after.value + ((before.value - after.value) * (ago - after.ago)) / (before.ago - after.ago);
 }
 
-/** The factor of a day by the limits of that day; its line lies beside it by what one day is off. */
-export const levelOn = ({ was, changes }: PlanValue, ago: number) =>
+/** The factor of a day by the limits of that day; its own figure lies beside it by what one day is off. */
+const levelOn = ({ was, changes }: PlanValue, ago: number) =>
   changes.findLast((change) => change.ago >= ago)?.factor ?? was;
 
 /** A plan as its line runs from `since` days before the last one. */
@@ -558,9 +550,9 @@ export const latelyOf = (plan: PlanValue, since: number): PlanValue => ({
   days: plan.days.filter(({ ago }) => ago <= since),
 });
 
-function planValue({ tier, usd, factor, course = [] }: ValueRow, open: boolean): PlanValue {
-  const [first, ...changes] = levelsOf(course);
-  const days = evenedOf(course, open);
+function planValue({ tier, usd, factor, course }: ValueRow): PlanValue {
+  const days = daysOf(course);
+  const [first, ...changes] = levelsOf(days).map(({ ago, value }) => ({ ago, factor: value }));
   const now = changes.at(-1)?.factor;
   // The published factor is the period's median; where the limit changed within it, what it is now counts.
   return first && now !== undefined
@@ -571,11 +563,10 @@ function planValue({ tier, usd, factor, course = [] }: ValueRow, open: boolean):
 /** The providers by their best plan, each with its plans by factor. */
 export function valuesOf(figures: StatsFigures): ProviderValue[] {
   const found = new Map<string, PlanValue[]>();
-  const open = endsToday(figures);
   for (const row of figures.value) {
     const plans = found.get(row.provider);
-    if (plans) plans.push(planValue(row, open));
-    else found.set(row.provider, [planValue(row, open)]);
+    if (plans) plans.push(planValue(row));
+    else found.set(row.provider, [planValue(row)]);
   }
   return [...found]
     .map(([provider, plans]) => ({
@@ -588,8 +579,6 @@ export function valuesOf(figures: StatsFigures): ProviderValue[] {
 /** How many days the last day of the figures lies back: they end today, or when they were kept. */
 export const daysBehind = ({ to }: StatsFigures, now = Date.now()) =>
   Math.max(0, Math.floor((now - dayStart(to)) / DAY));
-/** Whether their last day is not over yet. */
-export const endsToday = (figures: StatsFigures) => daysBehind(figures) === 0;
 
 /** The date `ago` days before the last day of the figures. */
 export const dayOf = ({ to }: StatsFigures, ago: number, locale: string) =>

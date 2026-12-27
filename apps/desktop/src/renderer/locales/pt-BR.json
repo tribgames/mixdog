@@ -8190,7 +8190,7 @@
   "Your ssh config forwards ports for {{name}}, and Mixdog could not set them aside for this connection. If you continue, these forwards also run while connected:": "Sua configuração do SSH redireciona portas para {{name}}, e não foi possível desativar esses redirecionamentos nesta conexão. Se continuar, eles também ficarão ativos enquanto você estiver conectado:",
   "Your ssh config forwards ports for {{name}}, and the app could not set them aside for this connection. If you continue, these forwards also run while connected:": "Sua configuração do SSH redireciona portas para {{name}}, e o app não conseguiu desativar esses redirecionamentos nesta conexão. Se continuar, eles também ficarão ativos enquanto você estiver conectado:",
   "Your title and experience level.": "Sua forma de tratamento e nível de experiência.",
-  "Your usage of the last 7 days is included right away.": "Seu uso dos últimos 7 dias é incluído imediatamente.",
+  "Your usage of the last 30 days is included right away.": "Seu uso dos últimos 30 dias é incluído imediatamente.",
   "Your work continues on your PC. Retry this screen or reload the interface.": "Seu trabalho continua no seu PC. Tente esta tela novamente ou recarregue a interface.",
   "Zone: Below": "Abaixo",
   "Zone: Composer": "Campo de mensagem",

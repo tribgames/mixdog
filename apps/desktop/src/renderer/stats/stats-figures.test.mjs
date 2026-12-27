@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { sharedFigures } from '../test-support/shared-stats-fixture.mjs';
-import { byLead, picksOf, readStatsFigures, sharesOf, speedsOf } from './stats-figures.ts';
+import { byLead, picksOf, readStatsFigures, sharesOf, speedsOf, valuesOf } from './stats-figures.ts';
 
 const read = (over) => readStatsFigures(sharedFigures(7, over));
 
@@ -98,6 +98,32 @@ test('an amount beyond what it can be is not known', () => {
       assert.deepEqual([share.get('all')[0].move, share.get('all')[0].gain], [undefined, undefined]);
     assert.deepEqual(extensions, [], `${wrong}`);
   }
+});
+
+test('a plan has the published figure of each day, and a change where its new level is reached', () => {
+  const planOf = (...course) => {
+    const value = [{ provider: 'openai', tier: 'plus', usd: 20, factor: 60, course }];
+    const [{ plans }] = valuesOf(readStatsFigures(sharedFigures(30, { value })));
+    const [{ was, factor, changes, days }] = plain(plans);
+    return { was, factor, changes, days };
+  };
+  const level = [54, 55, 40, 52, 59, 54, 44, 51, 50, 45];
+  const changed = planOf(...level, 69, 88, null, 129, 130, 129, 133);
+  assert.deepEqual(
+    changed.days.map(({ value }) => value),
+    [...level, 69, 88, 129, 130, 129, 133]
+  );
+  assert.deepEqual(
+    changed.days.slice(-5).map(({ ago }) => ago),
+    [5, 3, 2, 1, 0]
+  );
+  assert.deepEqual([changed.was, changed.factor, changed.changes], [52, 129, [{ ago: 3, factor: 129 }]]);
+  for (const odd of [
+    [129, ...level],
+    [...level, 129, ...level],
+    [...level, 129],
+  ])
+    assert.deepEqual(planOf(...odd).changes, [], `${odd}`);
 });
 
 test('no name in the figures or of an agent is one an object has', () => {

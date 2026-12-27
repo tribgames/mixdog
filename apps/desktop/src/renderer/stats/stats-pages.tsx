@@ -13,8 +13,8 @@ import {
   type AddonKind,
   addonsOf,
   byLead,
-  endsToday,
-  evenedOf,
+  daysOf,
+  figureOn,
   hasDays,
   type ModelFilter,
   picksOf,
@@ -33,7 +33,6 @@ import {
   statsModelName,
   subscriptionOf,
   type TrendFact,
-  valueOn,
 } from './stats-figures';
 import { duration, onOneLine, percent, perSecond, perTask, tokens, whole } from './stats-format';
 import {
@@ -400,12 +399,6 @@ function LanguagePage({ view, lang }: { view: StatsView; lang: string }) {
 /** As many curves as can be told apart. */
 const TREND_MODELS = 6;
 
-/** A time as its curve has it: beyond a minute to ten seconds. */
-const roundTime = (ms: number) => {
-  const step = ms < 1000 ? 1 : ms < 59_500 ? 1000 : 10_000;
-  return Math.round(ms / step) * step;
-};
-
 /** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed stands in front. */
 export function SpeedTrendPage({
   figures,
@@ -424,13 +417,11 @@ export function SpeedTrendPage({
   const [day, setDay] = useState<number | null>(null);
   if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
   const words = speedFacts();
-  const say = { kept: percent, taskMs: (value: number) => words.taskMs.say(roundTime(value)), tokS: words.tokS.say }[
-    fact
-  ];
+  const say = { kept: percent, taskMs: words.taskMs.say, tokS: words.tokS.say }[fact];
   const curves = [...figures.trend]
     .sort(byLead(figures))
     .flatMap((row) => {
-      const line = evenedOf(row[fact] ?? [], endsToday(figures)).filter(({ ago }) => ago <= days);
+      const line = daysOf(row[fact]).filter(({ ago }) => ago <= days);
       const end = line.at(-1)?.value;
       if (end === undefined) return [];
       const name = statsModelName(row.model);
@@ -469,8 +460,8 @@ export function SpeedTrendPage({
           pointed={(at) =>
             curves
               .flatMap(({ id, name, days: line }) => {
-                const value = valueOn(line, at);
-                return value === null ? [] : [{ id, name, value }];
+                const value = figureOn(line, at);
+                return value === undefined ? [] : [{ id, name, value }];
               })
               .sort((a, b) => b.value - a.value)
               .map(({ id, name, value }) => ({ id, name, says: [say(value)] }))
