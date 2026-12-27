@@ -208,6 +208,10 @@ struct Turns {
     live_cwd: Option<AbsPath>,
     /// What storing a summary does besides: the fold of the prompt it takes.
     on_summary: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Told as the turn, its summary made, asks what goes on from it.
+    after_summary: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// The turn's clock (epoch ms); `None` stands at 0.
+    clock: Option<Arc<std::sync::atomic::AtomicI64>>,
 }
 
 impl Turns {
@@ -284,6 +288,9 @@ impl Conversation for Turns {
     }
 
     fn live_cwd(&self) -> Option<AbsPath> {
+        if let Some(told) = &self.after_summary {
+            told();
+        }
         self.live_cwd.clone()
     }
 }
@@ -1172,8 +1179,10 @@ impl World {
             last_context_tokens: turns.last_context_tokens,
             context_window: turns.context_window,
         };
+        let clock = turns.clock.clone().unwrap_or_default();
         let context = TurnContext {
             model: model.to_owned(),
+            now_ms: Arc::new(move || clock.load(Ordering::SeqCst)),
             progress: turns.progress.clone(),
             calls: turns.calls.clone(),
             selected_window: turns.selected_window.map(mixdog_acp::runs::AcpWindow::Tokens).unwrap_or_default(),

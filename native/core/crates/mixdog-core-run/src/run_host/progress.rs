@@ -399,6 +399,29 @@ impl RunProgress {
         e.last_progress_at = now;
     }
 
+    /// The turn waits on work of its own that has its own limit (`phase`), which no watchdog reads as silence. The next submission or
+    /// ask ends it.
+    pub fn local_wait(&mut self, phase: Option<&'static str>, now: i64) {
+        if let Some(e) = self.entry.as_mut().filter(|e| e.live()) {
+            e.local_wait = phase;
+            e.last_progress_at = now;
+        }
+    }
+
+    /// A compaction of an outside agent's turn began or ended: a [`Self::local_wait`] that a settled entry takes too, as a
+    /// continuation round compacts before its ask starts. Its end starts the open waits anew.
+    pub fn compaction(&mut self, begin: bool, now: i64) {
+        let Some(e) = self.entry.as_mut().filter(|e| !e.aborted) else { return };
+        if begin {
+            e.local_wait = Some("preparing");
+        } else if e.local_wait.take().is_none() {
+            return;
+        } else if e.model_request_started_at != 0 {
+            e.model_request_started_at = now;
+        }
+        e.last_progress_at = now;
+    }
+
     /// A boundary of an attempt's response, observed at `now` (`RunEvent::Boundary`). It counts only if it carries the current
     /// submission: the late event of an older one, its attempt's start included, changes nothing. An attempt's start gives it fresh
     /// state, and every later boundary moves the phase of that attempt only. The phase is the *active* attempt: a failed or ended
@@ -760,12 +783,7 @@ impl ProgressPublisher {
     }
 
     pub fn local_wait(&self, phase: Option<&'static str>) {
-        self.apply(|p, now| {
-            if let Some(e) = p.entry.as_mut().filter(|e| e.live()) {
-                e.local_wait = phase;
-                e.last_progress_at = now;
-            }
-        });
+        self.apply(|p, now| p.local_wait(phase, now));
     }
 
     pub fn tool_call(&self, name: Option<&str>) {
@@ -1491,10 +1509,10 @@ mod tests {
         assert!(stale(&p, 302_000 + 120_001, &agent).is_some(), "the retried request's own wait is supervised from its start");
     }
 
-    /// A tool owns its time and a wait for execution capacity is the pool's: however long either is quiet, and with no heartbeat at
-    /// all, neither is read as a silent model. The model's own silence still is.
+    /// A tool owns its time, a wait for execution capacity is the pool's and a compaction's summary has its own limit: however long
+    /// any of them is quiet, and with no heartbeat at all, none is read as a silent model. The model's own silence still is.
     #[test]
-    fn a_quiet_tool_or_capacity_wait_is_never_read_as_a_silent_model() {
+    fn a_quiet_tool_capacity_wait_or_compaction_is_never_read_as_a_silent_model() {
         use mixdog_agent::agent_tool::progress::{WatchdogPolicy, stale_report};
         let policy = WatchdogPolicy { first_transport_ms: 0, first_semantic_ms: 0, idle_stale_ms: 60_000 };
         let mut p = RunProgress::default();
@@ -1506,6 +1524,11 @@ mod tests {
         assert_eq!(stale_report(&p.snapshot(10_000 + hour).unwrap(), 10_000 + hour, &policy), None, "a wait for a slot");
         p.stage_change("streaming", 20_000);
         assert!(stale_report(&p.snapshot(20_000 + 60_001).unwrap(), 20_000 + 60_001, &policy).is_some(), "a silent model");
+        p.local_wait(Some("preparing"), 30_000);
+        assert_eq!(stale_report(&p.snapshot(30_000 + hour).unwrap(), 30_000 + hour, &policy), None, "a compaction");
+        p.submission_started(1, 40_000);
+        p.stream_delta(StreamKind::Text, 41_000);
+        assert!(stale_report(&p.snapshot(41_000 + 60_001).unwrap(), 41_000 + 60_001, &policy).is_some(), "the model after it");
     }
 
     /// A model wait is the driver's: whatever phase a live driven attempt of the current submission is in, however long it has run

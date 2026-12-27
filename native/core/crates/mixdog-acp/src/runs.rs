@@ -1059,6 +1059,7 @@ async fn serve_with_refusal(
             Rollover::Threshold { due, effective_window, .. } => (*due, Some(*effective_window)),
             Rollover::Overflow { due, effective_window, .. } => (*due, *effective_window),
         };
+        let compacting = context.compacting();
         let _ = surface.stage("compacting").await;
         let began = (context.now_ms)();
         // Run summarization on its own task so an ACP-backed compactor does not nest a second full turn on the active
@@ -1085,6 +1086,7 @@ async fn serve_with_refusal(
                 Err(error) => Err(format!("mid-turn compaction task failed: {error}")),
             },
         };
+        drop(compacting);
         let _ = surface.stage("requesting").await;
         let summary = match made {
             Ok(Some(summary)) => {
@@ -1491,6 +1493,7 @@ async fn begin(
         } else {
             // The pass shows as a provider's does: the spinner's `compacting` while the summary is made, the divider of the
             // compaction it stores, and the loop's marker of the pass, which the session shows where the loop's would be.
+            let compacting = context.compacting();
             let _ = surface.stage("compacting").await;
             let began = (context.now_ms)();
             let mut compact_task = mixdog_rt::spawn(
@@ -1515,6 +1518,7 @@ async fn begin(
                     Err(error) => Err(format!("pre-turn compaction task failed: {error}")),
                 },
             };
+            drop(compacting);
             let _ = surface.stage("requesting").await;
             match made {
                 Ok(Some(summary)) => {
@@ -1701,6 +1705,7 @@ async fn begin(
             // The summary is the session's compaction too: the spinner shows it as one while it is made.
             None => {
                 summarized = conversation.hand_over_summarizes();
+                let compacting = summarized.then(|| context.compacting());
                 if summarized {
                     let _ = surface.stage("compacting").await;
                 }
@@ -1713,6 +1718,7 @@ async fn begin(
                     }
                     handed = conversation.hand_over() => handed,
                 };
+                drop(compacting);
                 if summarized {
                     let _ = surface.stage("requesting").await;
                 }

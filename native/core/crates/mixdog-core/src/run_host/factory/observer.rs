@@ -657,6 +657,8 @@ impl RunObserver for PortObserver {
             }
             // The pass shows as the spinner's `compacting`; the next send's `requesting` or the turn's end takes it off, a skipped or failed pass included.
             RunEvent::Stage(Stage::Compacting) => {
+                // The summary has a limit of its own, longer than a silent agent is given.
+                self.progress.local_wait(Some("preparing"));
                 let _ = self.out.send(Shown::Stage("compacting".to_owned(), None));
             }
             RunEvent::Stage(Stage::ModelFallback { model }) => {
