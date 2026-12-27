@@ -1,4 +1,4 @@
-import { type CSSProperties, type ReactNode, useContext, useState } from 'react';
+import { createContext, type CSSProperties, type ReactNode, useContext, useState } from 'react';
 
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
@@ -26,6 +26,9 @@ import { worthRow } from './stats-value';
 
 type Target = 'picks' | 'share' | 'plans' | 'value' | 'extensions' | 'connectors';
 
+/** The day is over: what it has no figures of comes no more. */
+const DayOverContext = createContext(false);
+
 /** A field of the dashboard: pressed anywhere it opens its page, for the keys through its head. Without figures it keeps
  *  its place, and has no page yet. */
 function Tile({
@@ -33,7 +36,7 @@ function Tile({
   title,
   tip,
   known = true,
-  missing = <p className="pubstats-wait">{t('Collecting data')}</p>,
+  missing,
   onPress,
   children,
 }: {
@@ -46,6 +49,7 @@ function Tile({
   onPress(): void;
   children: ReactNode;
 }) {
+  const over = useContext(DayOverContext);
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the button in its head answers to the keys
     // biome-ignore lint/a11y/noStaticElementInteractions: the button in its head is what it is
@@ -63,7 +67,9 @@ function Tile({
           <span {...told(tip)}>{title}</span>
         )}
       </h3>
-      {known ? children : missing}
+      {known
+        ? children
+        : (missing ?? <p className="pubstats-wait">{over ? t('No data on this day') : t('Collecting data')}</p>)}
     </section>
   );
 }
@@ -324,10 +330,13 @@ function AddonsTile({
 
 export function DashboardPage({
   view,
+  over,
   onPage,
   onDiscipline,
 }: {
   view: StatsView;
+  /** The figures are of a day that is over. */
+  over: boolean;
   onPage(page: Target): void;
   /** Opens the performance of the models used as Lead, sorted by it. */
   onDiscipline(key: SpeedFact): void;
@@ -353,63 +362,65 @@ export function DashboardPage({
   const models = sharesOf(figures).slice(0, 5);
   const most = models[0]?.share || 1;
   return (
-    <div className="pubstats-page is-full">
-      <div className="pubstats-board">
-        <PicksTile view={view} onPress={() => onPage('picks')} />
-        <div className="pubstats-strip is-facts">
-          {first('kept', t('Best kept code'))}
-          {first('taskLimit', t('Lowest limit per task'))}
-          {first('taskMs', t('Fastest'))}
-          <FactTile
-            label={t('Statistics: Rising')}
-            tip={t('Against the day before')}
-            figure={risen ? points(risen.gain ?? 0) : undefined}
-            model={risen?.model}
+    <DayOverContext.Provider value={over}>
+      <div className="pubstats-page is-full">
+        <div className="pubstats-board">
+          <PicksTile view={view} onPress={() => onPage('picks')} />
+          <div className="pubstats-strip is-facts">
+            {first('kept', t('Best kept code'))}
+            {first('taskLimit', t('Lowest limit per task'))}
+            {first('taskMs', t('Fastest'))}
+            <FactTile
+              label={t('Statistics: Rising')}
+              tip={t('Against the day before')}
+              figure={risen ? points(risen.gain ?? 0) : undefined}
+              model={risen?.model}
+              onPress={() => onPage('share')}
+            />
+          </div>
+          <Tile
+            name="share"
+            title={t('Model share')}
+            tip={t('Of all requests')}
+            known={models.length > 0}
             onPress={() => onPage('share')}
-          />
+          >
+            <ol>
+              {models.map(({ model, maker, share }) => {
+                const icon = makerMark(maker);
+                return (
+                  <li key={model} style={{ '--h': (share / most).toFixed(4) } as CSSProperties}>
+                    <span>{icon && <ProviderIcon provider={icon} width={16} height={16} />}</span>
+                    <span>
+                      <Word>{statsModelName(model)}</Word>
+                    </span>
+                    <i className="pubstats-whole" />
+                    <b>
+                      <Word>{percent(share)}</Word>
+                    </b>
+                  </li>
+                );
+              })}
+            </ol>
+          </Tile>
+          <div className="pubstats-strip">
+            <AddonsTile
+              kind="extensions"
+              figures={figures}
+              title={t('Extensions')}
+              onPress={() => onPage('extensions')}
+            />
+            <AddonsTile
+              kind="connectors"
+              figures={figures}
+              title={t('Connectors')}
+              onPress={() => onPage('connectors')}
+            />
+          </div>
+          <PlansTile figures={figures} onPress={() => onPage('plans')} />
+          <ValueTile figures={figures} onPress={() => onPage('value')} />
         </div>
-        <Tile
-          name="share"
-          title={t('Model share')}
-          tip={t('Of all requests')}
-          known={models.length > 0}
-          onPress={() => onPage('share')}
-        >
-          <ol>
-            {models.map(({ model, maker, share }) => {
-              const icon = makerMark(maker);
-              return (
-                <li key={model} style={{ '--h': (share / most).toFixed(4) } as CSSProperties}>
-                  <span>{icon && <ProviderIcon provider={icon} width={16} height={16} />}</span>
-                  <span>
-                    <Word>{statsModelName(model)}</Word>
-                  </span>
-                  <i className="pubstats-whole" />
-                  <b>
-                    <Word>{percent(share)}</Word>
-                  </b>
-                </li>
-              );
-            })}
-          </ol>
-        </Tile>
-        <div className="pubstats-strip">
-          <AddonsTile
-            kind="extensions"
-            figures={figures}
-            title={t('Extensions')}
-            onPress={() => onPage('extensions')}
-          />
-          <AddonsTile
-            kind="connectors"
-            figures={figures}
-            title={t('Connectors')}
-            onPress={() => onPage('connectors')}
-          />
-        </div>
-        <PlansTile figures={figures} onPress={() => onPage('plans')} />
-        <ValueTile figures={figures} onPress={() => onPage('value')} />
       </div>
-    </div>
+    </DayOverContext.Provider>
   );
 }

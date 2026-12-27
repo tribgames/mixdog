@@ -296,6 +296,7 @@ export function useStatsContent({
         return (
           <DashboardPage
             view={view}
+            over={typeof from === 'string'}
             onPage={goTo}
             onDiscipline={(key) => {
               setAgent('lead');
