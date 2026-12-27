@@ -1,19 +1,20 @@
 # Clear a test suite
 
 Read only when the user asks to clear or review the tests of a project or a
-large area, or to keep them from growing back. Paths here start at this file's
-folder. Each removal follows `test-suite-slop.md`, the bar and the kinds of junk
-are in `../../test-suite/references/junk.md`; the sequence is here. A request to
-review ends after step 1 with the inventory table and proposed batches. A
-request to clear covers every removal and repair within the rules, not a commit.
+large area, or to keep them from growing back. Each removal follows
+`test-suite-slop.md`; the bar and the kinds of junk are in
+`../../test-suite/references/junk.md`, from this file's folder. A request to
+review does steps 1 to 3 without edits and ends with the marks and proposed
+batches. A request to clear covers every removal and repair within the rules,
+not a commit.
 
 ## 1. Baseline and target
 
-Run the inventory command of the `SKILL.md` that led here
-(`../scripts/inventory.mjs`; `--json` for data). It gives files, lanes, skips and
-risk markers per area for JS/TS, Python, Go and Rust; count others by hand.
-Markers are leads, not verdicts: a timer in a test about timers is correct.
-Skips it calls `untracked`, `tracked` or `expired` hide a defect; report them.
+Run the inventory command of the `SKILL.md` that led here (`--json` for data).
+It gives files, lanes, skips and risk markers per area for JS/TS, Python, Go and
+Rust; count others by hand. Markers and skips are leads, not verdicts: a timer
+in a test about timers is correct, and a skip hides a defect only when reading
+it shows so.
 
 At one named commit, in a record that is a scratch file outside the repository
 and the only file written about the work, note:
@@ -26,8 +27,7 @@ and the only file written about the work, note:
   the project has. If it has none, do not install one unasked: the spot checks
   of step 5 then carry the proof, and the report says so;
 - the target: every test judged and none left below the bar; the user's number
-  if there is one. Tell the user and go on; the first easy finds are not the
-  end.
+  if there is one. Tell the user and go on.
 
 Result: the numbers, the commands that gave them and the target are written.
 
@@ -45,12 +45,13 @@ Result: a list in which no test file is missing or named twice.
 
 ## 3. Judge, then look for layers
 
-Read each test in full with the code it exercises. Ask the bar first, then mark
-what is above it keep, repair, merge or remove. Then look at the scope as a
-whole, because much of the volume is in layers: several suites replaying one
-helper through mocks while a stronger one uses the real helper, fixtures that
-outgrew their tests, exports only tests use. Name the owner of each contract
-above the bar, the one nearest to what the user or caller sees.
+Read each test in full with the code it exercises, also before calling a whole
+file below the bar. Ask the bar first, then mark what is above it keep, repair,
+merge or remove. Then look at the scope as a whole, because much of the volume
+is in layers: several suites replaying one helper through mocks while a stronger
+one uses the real helper, fixtures that outgrew their tests, exports only tests
+use. Name the owner of each contract above the bar, the one nearest to what the
+user or caller sees.
 
 Merge tests that each pay for the same expensive start (process, page,
 database) when a failure still names its case.
@@ -85,8 +86,9 @@ stands beside the target.
   only lines the removed tests reached, one thing at a time, in a separate copy
   when others work in the tree, and undo exactly your own edit; a mutation tool
   the project has gets the same bounds.
-- **Second reader.** Someone who removed nothing in the scope checks the record
-  against the bar and the named owners.
+- **Second reader.** Someone who removed nothing in the scope reads the removed
+  assertions, those marked below the bar too, against the product and the named
+  owners.
 
 ## 6. Stop and report
 

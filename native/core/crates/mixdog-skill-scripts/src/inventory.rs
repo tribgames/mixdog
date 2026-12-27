@@ -102,8 +102,7 @@ struct Patterns {
     until: JsRegex,
     lane: JsRegex,
     py_file: JsRegex,
-    comment_line: JsRegex,
-    slash_comment_line: JsRegex,
+    comment_lines: [JsRegex; 4],
     py_keyword: JsRegex,
     py_positional_conditional: JsRegex,
     py_positional: JsRegex,
@@ -138,8 +137,7 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     until: re(r"until (\d{4}-\d{2}-\d{2})", ""),
     lane: re(r"\.(slow|live|electron|e2e|integration)\.(?:test|spec)\.", ""),
     py_file: re(r"^test_.+\.py$|_test\.py$", ""),
-    comment_line: re(r"^\s*#", ""),
-    slash_comment_line: re(r"^\s*//", ""),
+    comment_lines: [re(r"^\s*(?://|/?\*)", ""), re(r"^\s*#", ""), re(r"^\s*//", ""), re(r"^\s*(?://|/?\*)", "")],
     py_keyword: re(r##"\breason\s*=\s*(['"])((?:(?!\1).)*)\1"##, ""),
     py_positional_conditional: re(r##",\s*(['"])((?:(?!\1).)*)\1\s*\)?\s*$"##, ""),
     py_positional: re(r##"\(\s*(['"])((?:(?!\1).)*)\1"##, ""),
@@ -192,13 +190,17 @@ static PATTERNS: LazyLock<Patterns> = LazyLock::new(|| Patterns {
     ],
 });
 
-fn markers_of(lang: Lang) -> &'static Markers {
-    &PATTERNS.langs[match lang {
+fn lang_index(lang: Lang) -> usize {
+    match lang {
         Lang::Js => 0,
         Lang::Python => 1,
         Lang::Go => 2,
         Lang::Rust => 3,
-    }]
+    }
+}
+
+fn markers_of(lang: Lang) -> &'static Markers {
+    &PATTERNS.langs[lang_index(lang)]
 }
 
 /// The lane a test file runs in: the tag in `name.<tag>.test.ext`, otherwise `fast`.
@@ -269,8 +271,12 @@ fn group_text<'a>(caps: &Caps<'a>, group: usize) -> &'a str {
 
 fn skip_sites(lines: &[&str], lang: Lang) -> Vec<SkipSite> {
     let p = &*PATTERNS;
+    let comment_line = &p.comment_lines[lang_index(lang)];
     let mut sites = Vec::new();
     for (index, line) in lines.iter().copied().enumerate() {
+        if comment_line.is_match(line) {
+            continue;
+        }
         let mut add = |reason: &str, conditional: bool| sites.push(SkipSite { index, reason: reason.to_owned(), conditional });
         match lang {
             Lang::Js => {
@@ -289,9 +295,6 @@ fn skip_sites(lines: &[&str], lang: Lang) -> Vec<SkipSite> {
             }
             Lang::Python => {
                 let Some(found) = p.py_skip.captures(line) else { continue };
-                if p.comment_line.is_match(line) {
-                    continue;
-                }
                 let name = (1..=3).map(|group| group_text(&found, group)).find(|text| !text.is_empty()).unwrap_or_default();
                 let conditional = matches!(name, "skipif" | "skipIf" | "skipUnless" | "importorskip");
                 let call = call_text(lines, index, found.range().start);
@@ -301,7 +304,7 @@ fn skip_sites(lines: &[&str], lang: Lang) -> Vec<SkipSite> {
                 add(&reason, conditional);
             }
             Lang::Go => {
-                let found = p.go_skip.find(line).filter(|_| !p.slash_comment_line.is_match(line));
+                let found = p.go_skip.find(line);
                 if let Some(found) = found {
                     let reason = p.quoted.captures(&line[found.start..]).map(|caps| group_text(&caps, 2).to_owned());
                     add(&reason.unwrap_or_default(), false);
@@ -666,7 +669,7 @@ impl Report {
             ));
         }
         out.push(String::new());
-        out.push(format!("## Skips needing action ({})", self.attention_total));
+        out.push(format!("## Skips to look at ({})", self.attention_total));
         out.push(String::new());
         for item in &self.attention {
             let reason = if item.reason.is_empty() { "(no reason)" } else { item.reason.as_str() };

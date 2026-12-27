@@ -10,9 +10,9 @@ in one line what you checked and what you saw. One-off checks and reproductions
 live in a temp directory outside the repository, are never committed, and are
 deleted when the task ends.
 
-A test stays only above the bar in `references/junk.md`. Then search the
-existing tests for the behaviour, by the function, command, message or screen
-it shows in, and take the first line that applies:
+A test stays only above the bar in `junk.md`. Then search the existing tests
+for the behaviour, by the function, command, message or screen it shows in, and
+take the first line that applies:
 
 1. An existing test fails when the behaviour breaks → add nothing.
 2. An existing test owns the behaviour but misses this case → extend it.
@@ -22,25 +22,24 @@ it shows in, and take the first line that applies:
 A test that needs an export, flag or hook only tests would use is at the wrong
 boundary: move it to one that exists.
 
-| Change                                   | Permanent tests                                                                                      |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Fix of a bug                             | One regression test above the bar; below it none, the reproduction run before and after is the proof |
-| New behaviour                            | Above the bar: the way through it and its worst failure                                              |
-| Refactor, rename, move                   | None; the existing tests must still pass unchanged                                                   |
-| Removal                                  | None; delete the removed behaviour's tests, never assert the absence                                 |
-| Docs, copy, style, config values, wiring | None                                                                                                 |
+| Change                                    | Permanent tests                                                                                      |
+| ----------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Fix of a bug                              | One regression test above the bar; below it none, the reproduction run before and after is the proof |
+| New behaviour                             | Above the bar: the way through it and its worst failure                                              |
+| Refactor, rename, move                    | None; the existing tests must still pass unchanged                                                   |
+| Removal                                   | None; delete the removed behaviour's tests, never assert the absence                                 |
+| Docs, copy, style, routine config, wiring | None; a default that must fail closed, or wiring whose loss is above the bar, counts as behaviour    |
 
 ## Steps
 
 1. Name the behaviour and the one test that owns it, beside the code it
-   exercises (`references/suite-design.md`). Result: one file and test name
-   chosen.
+   exercises (`suite-design.md`). Result: one file and test name chosen.
 2. Write it through the user's interface (caller, CLI, HTTP, rendered output).
    Assert the rendered output, not the inputs: render tests passed while the
    real screen hid a row. Show a new regression test failing first: the failure
    names the missing behaviour, not a broken import or fixture. An existing
    failing test already counts as that evidence.
-3. Apply `references/reliability.md` for any time, process, port, file,
+3. Apply `reliability.md` for any time, process, port, file,
    environment, locale or platform dependency. Result: no fixed sleep, no
    fixed port, no unrestored global, no host-locale assumption.
 4. Make it pass with the smallest change, then rerun the same file. Add no
@@ -50,7 +49,7 @@ boundary: move it to one that exists.
 ## Before handing over
 
 1. Put each added or changed test through the bar and the kinds in
-   `references/junk.md`; repair, merge or remove what fails. Remove an older
+   `junk.md`; repair, merge or remove what fails. Remove an older
    test only when the change removed its behaviour or a stronger test you name
    owns it. Leave tests the change did not touch alone.
 2. Count the net new test lines (`git diff --numstat` against the change's

@@ -45,9 +45,9 @@ those changes go through our own testing first. Open an issue instead.
   in one pull request, not one each.
 - **Proof that it works.** Say what you ran and what you saw, before and after
   the change. A new test is welcome only when no test covers the failure yet
-  and we would drop our work to fix it, it loses data, money, permissions or
-  work, or it has come back before. Looks, wording and rare cases with a
-  harmless end get no test.
+  and we would drop our work to fix it, it harms data, money, permissions,
+  secrets, work or recovery, or it has come back before. Harmless looks,
+  wording and rare cases get no test.
 - **The smallest change that fixes the problem.** Extra abstraction, defensive
   branches for cases nobody hits, and broad rewrites are not merged.
 - **Land one pull request before opening the next.** Don't open many at once;

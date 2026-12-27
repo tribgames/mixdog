@@ -2,9 +2,9 @@
 // Read-only inventory of a project's test files across JS/TS, Python, Go and
 // Rust: lane, area, risk markers and skip records. Prints Markdown, or JSON
 // with --json. Never writes files, never follows links, never runs anything.
-import { closeSync, openSync, readSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, openSync, readSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const SKIP_DIRS = new Set([
   'node_modules',
@@ -56,6 +56,7 @@ const PY_CONDITIONAL = new Set(['skipif', 'skipIf', 'skipUnless', 'importorskip'
 const GO_SKIP = /\.Skip(?:f|Now)?\s*\(/;
 const RUST_IGNORE = /#\[\s*ignore\s*(?:=\s*(['"])((?:(?!\1).)*)\1)?\s*(?:\(.*?\))?\s*\]/;
 const RUST_CFG_IGNORE = /#\[\s*cfg_attr\([^\]]*\bignore\b/;
+const COMMENT_LINE = { js: /^\s*(?:\/\/|\/?\*)/, python: /^\s*#/, go: /^\s*\/\//, rust: /^\s*(?:\/\/|\/?\*)/ };
 
 const LANGS = {
   js: {
@@ -184,6 +185,7 @@ function callText(lines, index, from) {
 function skipSites(lines, lang) {
   const sites = [];
   lines.forEach((line, index) => {
+    if (COMMENT_LINE[lang].test(line)) return;
     const add = (reason, conditional) => sites.push({ index, reason, conditional });
     if (lang === 'js') {
       const reasons = [...line.matchAll(JS_SKIP_REASON)];
@@ -194,7 +196,7 @@ function skipSites(lines, lang) {
       }
     } else if (lang === 'python') {
       const match = PY_SKIP.exec(line);
-      if (!match || /^\s*#/.test(line)) return;
+      if (!match) return;
       const conditional = PY_CONDITIONAL.has(match[1] || match[2] || match[3]);
       const call = callText(lines, index, match.index);
       const keyword = /\breason\s*=\s*(['"])((?:(?!\1).)*)\1/.exec(call);
@@ -204,8 +206,7 @@ function skipSites(lines, lang) {
       add((keyword || positional)?.[2] || '', conditional);
     } else if (lang === 'go') {
       const match = GO_SKIP.exec(line);
-      if (match && !/^\s*\/\//.test(line))
-        add(/(['"`])((?:(?!\1).)*)\1/.exec(line.slice(match.index))?.[2] || '', false);
+      if (match) add(/(['"`])((?:(?!\1).)*)\1/.exec(line.slice(match.index))?.[2] || '', false);
     } else {
       const match = RUST_IGNORE.exec(line);
       if (match) add(match[2] || '', false);
@@ -306,7 +307,7 @@ function markdown(report) {
       `| ${row.area} | ${row.files} | ${row.fast} | ${row.slow} | ${row.other} | ${cell(row.langs)} | ${cell(row.markers)} | ${cell(row.skips)} |`
     );
   }
-  out.push('', `## Skips needing action (${report.attentionTotal})`, '');
+  out.push('', `## Skips to look at (${report.attentionTotal})`, '');
   for (const item of report.attention)
     out.push(`- ${item.kind}: \`${item.file}:${item.line}\` — ${item.reason || '(no reason)'}`);
   out.push(...more(report.attentionTotal, report.attention.length));
@@ -316,7 +317,15 @@ function markdown(report) {
   return out.join('\n');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+function invokedDirectly() {
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (invokedDirectly()) {
   const args = process.argv.slice(2);
   const json = args.includes('--json');
   const unknown = args.find((arg) => arg.startsWith('--') && arg !== '--json');
