@@ -1,6 +1,7 @@
 //! The history reads of a lineage: pages of rows and units, anchors, dividers, call results and compaction entries.
 
 use super::*;
+use crate::schema::record::Record;
 
 /// One live history row of a page, newest first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -432,11 +433,11 @@ impl SqliteStore {
                     let texts = ["agent", "owner", "sourceType", "sourceName"].into_iter().enumerate();
                     let header = texts.map(|(at, key)| Ok((key, r.get::<_, Option<String>>(at)?))).collect::<rusqlite::Result<Vec<_>>>()?;
                     let pos = FramePos { ordinal: r.get::<_, i64>(4)? as u64, file_no: r.get(5)?, offset: r.get::<_, i64>(6)? as u64 };
-                    Ok((header, pos, r.get::<_, i64>(7)? as u64))
+                    Ok((header, pos, r.get::<_, i64>(7)? as u64, r.get::<_, Option<String>>(8)?))
                 })
                 .optional()?)
         })?;
-        let Some((header, pos, len)) = found else { return Ok(None) };
+        let Some((header, pos, len, turn)) = found else { return Ok(None) };
         let body = match crate::log::read_frame(lane, &self.shared.data.join("sessions").join(session), pos, len) {
             Ok(crate::schema::record::Record::Item(item)) => item.body,
             Ok(crate::schema::record::Record::Amend(amend)) => amend.body,
@@ -445,7 +446,7 @@ impl SqliteStore {
         let crate::schema::blob::Slot::Inline(body) = body else { return Ok(None) };
         let mut told: serde_json::Map<_, _> = header.into_iter().filter_map(|(key, value)| Some((key.to_owned(), value?.into()))).collect();
         told.insert("id".to_owned(), session.into());
-        Ok(Some(TurnInput { header: told, body }))
+        Ok(Some(TurnInput { header: told, body, turn: turn.unwrap_or_default() }))
     }
 }
 
@@ -479,14 +480,82 @@ impl SqliteStore {
     /// The messages the model wrote in `turn` of `session`, to be read one by one.
     pub fn answers_on_lane(&self, _lane: &InLane<MaintenanceIo>, session: &str, turn: &str) -> Result<TurnAnswers, DbError> {
         let frames = self.with_of(&[session], |c| {
-            let mut rows = c.prepare_cached(
-                "SELECT ordinal, file_no, frame_offset, frame_len FROM history
-                 WHERE session = ?1 AND turn = ?2 AND model = 1 AND json_extract(facets, '$.role') = 'assistant' ORDER BY ordinal",
-            )?;
+            let mut rows = c.prepare_cached(TURN_ANSWERS_SQL)?;
             Ok(rows.query_map([session, turn], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         Ok(TurnAnswers { folder: self.shared.data.join("sessions").join(session), frames, reader: crate::log::FrameReader::default() })
     }
+
+    /// How `turn` of `session` came to its end; none for one that did not by itself, or whose end is no record of its own.
+    pub fn turn_worked_on_lane(&self, lane: &InLane<MaintenanceIo>, session: &str, turn: &str) -> Result<Option<TurnWorked>, DbError> {
+        let (began, shown) = self.with_of(&[session], |c| {
+            let began = c.prepare_cached(TURN_BEGAN_SQL)?.query_row([session, turn], |r| frame_at(r, 0)).optional()?;
+            let mut shown = c.prepare_cached(TURN_SHOWN_SQL)?;
+            let shown = shown.query_map([session, turn], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((began, shown))
+        })?;
+        let Some((began, _)) = began else { return Ok(None) };
+        let folder = self.shared.data.join("sessions").join(session);
+        let mut reader = crate::log::FrameReader::default();
+        let end = shown.into_iter().find_map(|frame| Some((frame.0, body_at(&mut reader, lane, &folder, frame))).filter(|(_, row)| row["kind"] == "turndone"));
+        let Some((ended, row)) = end.filter(|(_, row)| row["status"] == "done") else { return Ok(None) };
+        let (Some(at), Some(ms)) = (row["at"].as_i64(), row["elapsedMs"].as_i64()) else { return Ok(None) };
+        let tools = row["toolCount"].as_u64().is_some_and(|count| count > 0);
+        let (mut started, mut asked, mut waits) = (None, HashMap::new(), Vec::new());
+        let read = crate::log::records_between(lane, &folder, began, ended, &[br#"{"k":"run""#, br#"{"k":"approval""#], |record| match record {
+            Record::Run(run) if run.rid.as_str() == turn && run.phase == RunPhase::Started => started = run.at,
+            Record::Approval(ask) if ask.rid.as_str() == turn => match ask.phase {
+                ApprovalPhase::Requested => {
+                    asked.insert(ask.aid.as_str().to_owned(), ask.at);
+                }
+                ApprovalPhase::Decided | ApprovalPhase::Expired => waits.extend(asked.remove(ask.aid.as_str()).map(|since| (since, ask.at))),
+            },
+            _ => {}
+        });
+        waits.extend(asked.into_values().map(|since| (since, at)));
+        let waited = waited(waits);
+        let without_waits = read.is_ok() && started.is_some_and(|started| ms + waited <= at - started + WAITS_APART_MS);
+        Ok(Some(TurnWorked { at, ms: without_waits.then_some(ms), tools }))
+    }
+}
+
+/// The time an end leaves out as waits and that between the records of the questions are this far apart at the most.
+const WAITS_APART_MS: i64 = 1000;
+
+/// How long at least one of `waits` was open.
+fn waited(mut waits: Vec<(i64, i64)>) -> i64 {
+    waits.sort_unstable();
+    let (mut sum, mut until) = (0, i64::MIN);
+    for (from, to) in waits {
+        sum += (to - from.max(until)).max(0);
+        until = until.max(to);
+    }
+    sum
+}
+
+/// The message that began turn `?2`, as it was first written. The index is named, here and below: the planner otherwise walks
+/// the whole session for each turn asked about.
+const TURN_BEGAN_SQL: &str = "SELECT ordinal, file_no, frame_offset, frame_len FROM history INDEXED BY history_turn
+     WHERE session = ?1 AND turn = ?2 AND model = 1 ORDER BY ordinal LIMIT 1";
+
+const TURN_ANSWERS_SQL: &str = "SELECT ordinal, file_no, frame_offset, frame_len FROM history INDEXED BY history_turn
+     WHERE session = ?1 AND turn = ?2 AND model = 1 AND json_extract(facets, '$.role') = 'assistant' ORDER BY ordinal";
+
+/// The rows of the completed turn `?2` that are no messages, the last first: its end is one of them.
+const TURN_SHOWN_SQL: &str = "SELECT h.ordinal, h.file_no, h.frame_offset, h.frame_len FROM turns t
+     CROSS JOIN history h ON h.session = t.session AND h.ordinal > t.started_ordinal AND h.ordinal < t.end_ordinal
+     WHERE t.session = ?1 AND t.rid = ?2 AND t.phase = 'completed' AND h.turn = ?2 AND h.form = 1 ORDER BY h.ordinal DESC";
+
+/// What [`SqliteStore::turn_worked_on_lane`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnWorked {
+    /// When it ended.
+    pub at: i64,
+    /// How long it was at work without its waits on the person. None where its end counts them in, as those stored before 1.5.8 do:
+    /// what was asked in the turn, and when it was answered, tells.
+    pub ms: Option<i64>,
+    /// A tool ran in it.
+    pub tools: bool,
 }
 
 /// Where a frame is, in four columns from `first` on, and its length.
@@ -559,11 +628,13 @@ pub struct TurnInput {
     /// Whose the session is: `id`, `agent`, `owner`, `sourceType` and the folded `sourceName`.
     pub header: serde_json::Map<String, serde_json::Value>,
     pub body: serde_json::Value,
+    /// The turn's own name; empty where it has none.
+    pub turn: String,
 }
 
 /// The oldest model message named `?2`, read from its newest amend where it has one.
 const TURN_INPUT_SQL: &str = "SELECT s.agent, json_extract(s.listed, '$.owner'), s.source_type, s.source_fold,
-        COALESCE(a.ordinal, h.ordinal), COALESCE(a.file_no, h.file_no), COALESCE(a.frame_offset, h.frame_offset), COALESCE(a.frame_len, h.frame_len)
+        COALESCE(a.ordinal, h.ordinal), COALESCE(a.file_no, h.file_no), COALESCE(a.frame_offset, h.frame_offset), COALESCE(a.frame_len, h.frame_len), h.turn
      FROM (SELECT ordinal FROM history WHERE session = ?1 AND iid = ?2
            UNION SELECT ordinal FROM history_alias WHERE session = ?1 AND alias = ?2) named
      CROSS JOIN history h ON h.session = ?1 AND h.ordinal = named.ordinal

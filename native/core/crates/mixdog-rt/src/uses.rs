@@ -16,9 +16,11 @@ static ENDED: Mutex<Vec<Ended>> = Mutex::new(Vec::new());
 static STARTED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 static ENDS: AtomicU64 = AtomicU64::new(0);
 
-/// A task under way, in ms of [`awake_ms`].
+/// A turn under way, in ms of [`awake_ms`].
 struct Task {
     turn: String,
+    /// The turn whose work it goes on with.
+    of: Option<String>,
     /// The change record of the turn is kept under it.
     checkpoint: String,
     started: u64,
@@ -27,14 +29,31 @@ struct Task {
     waiting: Option<u64>,
 }
 
-/// A task that came to its end by itself.
+/// A turn, as its requests are counted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Running {
+    /// The turn its task began with.
+    pub turn: String,
+    /// Its own name, where the app went on in it with the task of another; else empty.
+    pub part: String,
+    pub checkpoint: String,
+    /// How long it has been at work, without its waits on the person and without the time this PC slept.
+    pub ms: u64,
+}
+
+/// A turn that came to its end by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ended {
+    /// [`Running::turn`]
     pub turn: String,
+    /// [`Running::part`]
+    pub part: String,
     /// Epoch ms.
     pub at: i64,
-    /// As [`task`] counts it.
+    /// [`Running::ms`]
     pub ms: u64,
+    /// A tool ran in it.
+    pub tools: bool,
 }
 
 /// The built-in tools that belong to an extension.
@@ -122,9 +141,10 @@ fn with_task<T>(turn: &str, change: impl FnOnce(&mut Task) -> T) -> Option<T> {
     TASKS.lock().unwrap_or_else(PoisonError::into_inner).iter_mut().find(|task| task.turn == turn).map(change)
 }
 
-pub fn task_started(turn: &str, checkpoint: &str) {
+/// A turn starts; `of` is the one whose work the app goes on with in it, where nobody asked for anything new.
+pub fn task_started(turn: &str, of: Option<String>, checkpoint: &str) {
     if offered() {
-        let task = Task { turn: turn.to_owned(), checkpoint: checkpoint.to_owned(), started: awake_ms(), waited: 0, waiting: None };
+        let task = Task { turn: turn.to_owned(), of, checkpoint: checkpoint.to_owned(), started: awake_ms(), waited: 0, waiting: None };
         TASKS.lock().unwrap_or_else(PoisonError::into_inner).push(task);
         STARTED.notify_waiters();
     }
@@ -152,25 +172,26 @@ pub fn task_waits(turn: &str, waits: bool) {
     });
 }
 
-/// The task of `turn` is over at `at` (epoch ms); `by_itself`, not stopped or failed.
-pub fn task_ended(turn: &str, at: i64, by_itself: bool) {
+/// The task of `turn` is over at `at` (epoch ms); `by_itself`, not stopped or failed; `tools` ran in it.
+pub fn task_ended(turn: &str, at: i64, by_itself: bool, tools: bool) {
     if offered() {
         if by_itself
             && LISTENING.load(Ordering::Relaxed)
-            && let Some((_, ms)) = task(turn)
+            && let Some(Running { turn, part, ms, .. }) = task(turn)
         {
-            ENDED.lock().unwrap_or_else(PoisonError::into_inner).push(Ended { turn: turn.to_owned(), at, ms });
+            ENDED.lock().unwrap_or_else(PoisonError::into_inner).push(Ended { turn, part, at, ms, tools });
         }
         TASKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|task| task.turn != turn);
         ENDS.fetch_add(1, Ordering::Relaxed);
     }
 }
 
-/// The checkpoint of the task of `turn`, and how long it has been at work, without its waits on the person and without the
-/// time this PC slept.
-pub fn task(turn: &str) -> Option<(String, u64)> {
+/// What is known of `turn` while it is under way.
+pub fn task(turn: &str) -> Option<Running> {
     with_task(turn, |task| {
         let now = awake_ms();
-        (task.checkpoint.clone(), now - task.started - task.waited - task.waiting.map_or(0, |since| now - since))
+        let ms = now - task.started - task.waited - task.waiting.map_or(0, |since| now - since);
+        let (of, part) = task.of.clone().map_or_else(|| (turn.to_owned(), String::new()), |of| (of, turn.to_owned()));
+        Running { turn: of, part, checkpoint: task.checkpoint.clone(), ms }
     })
 }

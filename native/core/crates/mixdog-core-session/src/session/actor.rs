@@ -198,6 +198,7 @@ mod step_publication_tests;
 mod turn_end_amend;
 mod turn_ops;
 mod turn_start;
+pub use turn_start::continues_work;
 mod undo_ops;
 mod units;
 mod work_stop;

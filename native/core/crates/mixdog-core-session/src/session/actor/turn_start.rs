@@ -48,20 +48,34 @@ fn prompt_state(input: &TurnInput, submitter: Option<&Submitter>, wake: bool) ->
 /// `inherited`: the newest admitted turn's.
 fn requester_of(body: &Value, wake: bool, inherited: &'static str) -> &'static str {
     use super::super::reads::{REQUESTED_BY_SESSION, REQUESTED_BY_USER};
-    let transcript = body.pointer("/meta/transcript");
-    if let Some(by) = transcript.and_then(|transcript| transcript.get(super::super::quota_lane::RETRIED_BY)).and_then(Value::as_str) {
-        return if by == super::super::quota_lane::RETRIED_BY_USER { REQUESTED_BY_USER } else { inherited };
+    if continues(body, wake) {
+        inherited
+    } else if retried_by(body).is_some() || is_users(body) {
+        REQUESTED_BY_USER
+    } else {
+        REQUESTED_BY_SESSION
     }
-    if wake {
-        return inherited;
+}
+
+fn retried_by(body: &Value) -> Option<&str> {
+    body.pointer("/meta/transcript")?.get(super::super::quota_lane::RETRIED_BY)?.as_str()
+}
+
+fn is_users(body: &Value) -> bool {
+    mixdog_protocol::message_class::is_typed(body) || body.pointer("/meta/transcript/routineTrigger").is_some_and(Value::is_object)
+}
+
+fn continues(body: &Value, wake: bool) -> bool {
+    if let Some(by) = retried_by(body) {
+        return by != super::super::quota_lane::RETRIED_BY_USER;
     }
-    if mixdog_protocol::message_class::is_typed(body) || transcript.and_then(|transcript| transcript.get("routineTrigger")).is_some_and(Value::is_object) {
-        return REQUESTED_BY_USER;
-    }
-    if mixdog_protocol::message_class::meta_source(body).is_some_and(|source| !source.is_empty()) {
-        return inherited;
-    }
-    REQUESTED_BY_SESSION
+    wake || (!is_users(body) && mixdog_protocol::message_class::meta_source(body).is_some_and(|source| !source.is_empty()))
+}
+
+/// Whether the runtime started the turn whose stored input row is `body`, to go on with the work of the turn before it
+/// ([`requester_of`]): nobody asked for anything new.
+pub fn continues_work(body: &Value) -> bool {
+    continues(body, false)
 }
 
 struct TurnLaunch {
@@ -464,10 +478,15 @@ impl SessionActor {
         goal_reminder
     }
 
-    /// Stores who asked for the work of `turn` ([`TURN_REQUESTER`](super::super::reads::TURN_REQUESTER)).
-    fn store_requester(&mut self, turn: &str, requester: &'static str) {
+    /// Stores who asked for the work of `turn`, and the turn whose work it goes on with, if any
+    /// ([`TURN_REQUESTER`](super::super::reads::TURN_REQUESTER)).
+    fn store_requester(&mut self, turn: &str, requester: &'static str, of: Option<&str>) {
+        let mut asked = json!({ "turnId": turn, "requester": requester });
+        if let Some(of) = of {
+            asked[super::super::reads::CONTINUES] = json!(of);
+        }
         let mut set = serde_json::Map::new();
-        set.insert(super::super::reads::TURN_REQUESTER.into(), json!({ "turnId": turn, "requester": requester }));
+        set.insert(super::super::reads::TURN_REQUESTER.into(), asked);
         self.accept_header(Some(HeaderChange { set, ..Default::default() }));
     }
 
@@ -499,7 +518,8 @@ impl SessionActor {
     pub(super) fn requested_by_user(&mut self, turn: &str) {
         let (stored, requester) = super::super::reads::turn_requester(&self.projected.header);
         if stored == Some(turn) && requester != super::super::reads::REQUESTED_BY_USER {
-            self.store_requester(turn, super::super::reads::REQUESTED_BY_USER);
+            let of = super::super::reads::continued_turn(&self.projected.header).map(str::to_owned);
+            self.store_requester(turn, super::super::reads::REQUESTED_BY_USER, of.as_deref());
         }
     }
 
@@ -745,8 +765,12 @@ impl SessionActor {
         self.accept_header(super::super::usage_books::turn_started(&self.projected.header));
         // Who asked for the turn's work goes out with its start, so a reopen reads it for the turn's answer and a continuation
         // admitted after it inherits it.
-        let requester = requester_of(&input_body, wake, super::super::reads::turn_requester(&self.projected.header).1);
-        self.store_requester(turn.as_str(), requester);
+        let (before, inherited) = super::super::reads::turn_requester(&self.projected.header);
+        let requester = requester_of(&input_body, wake, inherited);
+        // The first turn of the work; the turn itself where none before it is known.
+        let first =
+            continues(&input_body, wake).then(|| super::super::reads::continued_turn(&self.projected.header).or(before).unwrap_or(turn.as_str()).to_owned());
+        self.store_requester(turn.as_str(), requester, first.as_deref());
         self.read_notice(&input_body);
         self.goal_retried_by_user = false;
         let started = Record::Run(RunRecord {
@@ -844,7 +868,7 @@ impl SessionActor {
             shown: shown.clone(),
             _core_abort: core_abort,
         });
-        mixdog_rt::uses::task_started(turn.as_str(), &checkpoint);
+        mixdog_rt::uses::task_started(turn.as_str(), first, &checkpoint);
         self.sync_wake_pending();
         // `onGoalTurnStarted`: the turn takes the Goal's open clock segment.
         let (goals, thread) = (self.deps.goals.clone(), self.id.clone());

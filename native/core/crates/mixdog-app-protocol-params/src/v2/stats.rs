@@ -44,9 +44,12 @@ pub enum StatsAwaits {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "codegen", ts(optional_fields))]
 pub struct SharedStatsQuery {
-    /// Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.
+    /// Days the figures cover up to today: 1, 7 or 30. Without it and `day` only `sharing` is answered and nothing is fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<u32>,
+    /// The day before today the figures are about, `YYYY-MM-DD`, in place of a period.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<String>,
     /// Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,

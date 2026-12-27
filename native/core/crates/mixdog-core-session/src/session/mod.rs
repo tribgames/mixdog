@@ -21,6 +21,7 @@
 
 mod actor;
 pub use actor::STOP_NOT_SAVED;
+pub use actor::continues_work;
 pub mod agent_activity;
 #[cfg(test)]
 mod agent_activity_tests;

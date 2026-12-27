@@ -23,10 +23,12 @@ use mixdog_core_config::tool_modules::value::module_enabled;
 use mixdog_core_domains::domains::ai_account::admin::same_account;
 use mixdog_core_domains::domains::ai_account::collaborators::OAuthProvider;
 use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
+use mixdog_core_session::session::continues_work;
 use mixdog_ledger::quota::QuotaHistoryOptions;
-use mixdog_ledger::quota::get_quota_history;
+use mixdog_ledger::quota::Selection;
 use mixdog_ledger::quota::quota_reading_at;
 use mixdog_ledger::quota::quota_selection;
+use mixdog_ledger::quota::quota_values_by_day;
 use mixdog_ledger::share::Route;
 use mixdog_mcp::mcp_glue::McpGlue;
 use mixdog_rt::CancellationToken;
@@ -34,6 +36,7 @@ use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
 use mixdog_rt::MaintenanceIo;
 use mixdog_store::sqlite::SqliteStore;
+use mixdog_store::sqlite::TurnWorked;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -50,7 +53,7 @@ use super::report::Setup;
 use crate::compose_domains::EnvReader;
 
 /// A reading of a limit older than this says nothing of the day.
-const READING_MS: f64 = 36.0 * 3_600_000.0;
+const READING_MS: i64 = 36 * 3_600_000;
 /// So many turns of a session are read at once at the most.
 const PORTION: usize = 100;
 const LATELY: i64 = 3_600_000;
@@ -66,9 +69,14 @@ pub struct HostFacts {
     pub ledger: Arc<dyn LedgerAccess>,
     /// Meter provider -> every provider whose turns count against that meter.
     pub meter_providers: BTreeMap<String, Vec<String>>,
-    pub sessions: SqliteStore,
-    pub lane: MaintenanceIo,
+    pub sessions: Sessions,
     pub now: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+/// What the sessions tell of the requests that were not counted as they were made.
+pub struct Sessions {
+    pub store: SqliteStore,
+    pub lane: MaintenanceIo,
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -152,23 +160,12 @@ pub(super) fn each_once(accounts: Vec<Connected>) -> Vec<Connected> {
     once
 }
 
-/// How far the weekly limit of `history` is used up, and what a percent of it is worth: both of a limit read lately alone, as
-/// the last window of a subscription may be months old.
-pub(super) fn week_of(history: &Value, now: f64) -> (Option<u32>, Option<f64>) {
-    let focus = &history["focus"];
-    if !focus["readAt"].as_f64().is_some_and(|at| now - at < READING_MS) {
-        return (None, None);
-    }
-    (focus["usedPct"].as_f64().and_then(percent), worth_of(history))
-}
-
-fn percent(used: f64) -> Option<u32> {
-    (0.0..=100.0).contains(&used).then(|| used.round() as u32)
-}
-
-/// What a percent of the window of `history` is worth at standard speed.
-fn worth_of(history: &Value) -> Option<f64> {
-    history["summary"]["standardCostPerPercent"].as_f64().map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd))
+/// How far a weekly limit was used up at `at` by its last `reading`, and what a percent of it was `worth`: both of a limit read
+/// lately alone, as the last window of a subscription may be months old.
+pub(super) fn week_at(at: i64, reading: Option<(i64, f64)>, worth: Option<f64>) -> (Option<u32>, Option<f64>) {
+    let Some((_, used)) = reading.filter(|(seen, _)| at - seen < READING_MS) else { return (None, None) };
+    let worth = worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd));
+    ((0.0..=100.0).contains(&used).then(|| used.round() as u32), worth)
 }
 
 /// When the model's message was done, and the provider and model it is from.
@@ -255,67 +252,34 @@ impl HostFacts {
         each_once(accounts)
     }
 
-    /// The history of a weekly limit of the account: of the window called `anchor`, else of the last one; none, and nothing read,
-    /// where it has no such limit.
-    async fn window(&self, provider: &str, account: &str, anchor: Option<String>) -> Option<Value> {
+    /// How far the account's weekly limit was used up at the end of each of `days`, or is now, and what a percent of it was worth on
+    /// the day; nothing where it has no such limit.
+    async fn weeks(&self, provider: &str, account: &str, days: &[(i64, i64)]) -> Vec<(Option<u32>, Option<f64>)> {
         let options = QuotaHistoryOptions {
             provider: Some(provider.to_owned()),
             account: Some(account.to_owned()),
             window: Some("7D".to_owned()),
-            anchor,
-            meter_providers: self.meter_providers.clone(),
             ..QuotaHistoryOptions::default()
         };
-        let (now, own) = ((self.now)(), (provider.to_owned(), account.to_owned()));
+        let (now, spans, meters) = ((self.now)(), days.to_vec(), self.meter_providers.clone());
         let read = move |conn: &_| {
-            let in_use = BTreeMap::new();
-            let selection = quota_selection(conn, &options, &in_use)?;
-            if !selection.is_some_and(|picked| picked.is_weekly() && (picked.provider, picked.account) == own) {
-                return Ok(None);
-            }
-            get_quota_history(conn, &options, &in_use, now).map(Some)
+            let own = |picked: &Selection| Some(&picked.provider) == options.provider.as_ref() && Some(&picked.account) == options.account.as_ref();
+            let picked = quota_selection(conn, &options, &BTreeMap::new())?;
+            let Some(limit) = picked.filter(|picked| picked.is_weekly() && own(picked)) else { return Ok(None) };
+            let values = quota_values_by_day(conn, std::slice::from_ref(&limit), &meters, &spans, now)?;
+            let week = |((_, end), worth): (&(i64, i64), Option<f64>)| {
+                let at = (end - 1).min(now);
+                Ok(week_at(at, quota_reading_at(conn, &limit.provider, &limit.account, &limit.label, at)?, worth))
+            };
+            spans.iter().zip(values).map(week).collect::<mixdog_ledger::Result<Vec<_>>>().map(Some)
         };
-        let ledger = self.ledger.ledger().await.ok()?;
-        ledger.writer.settle_writes().await;
-        // Nobody waits for it: `UsageLedger::get_quota_history` reads at the priority of a screen.
-        ledger.reader.share(false, read).await.ok()?
-    }
-
-    /// How far the weekly limit was used up at each of `times`, the last of which is now, and what a percent of it was worth then.
-    async fn weeks(&self, provider: &str, account: &str, times: &[i64]) -> Vec<(Option<u32>, Option<f64>)> {
-        let mut weeks = vec![(None, None); times.len()];
-        let mut history = self.window(provider, account, None).await;
-        let Some(label) = history.as_ref().map(|history| text(&history["selection"], "label").to_owned()) else { return weeks };
-        if let (Some(last), Some(history)) = (weeks.last_mut(), &history) {
-            *last = week_of(history, (self.now)() as f64);
-        }
-        let past = times[..times.len().saturating_sub(1)].to_vec();
-        let (provider_, account_) = (provider.to_owned(), account.to_owned());
-        let read = move |conn: &_| past.iter().map(|at| quota_reading_at(conn, &provider_, &account_, &label, *at)).collect::<Result<Vec<_>, _>>();
-        let Some(ledger) = self.ledger.ledger().await.ok() else { return weeks };
-        let Ok(readings) = ledger.reader.share(false, read).await else { return weeks };
-        let mut open: Vec<usize> = Vec::new();
-        for (at, reading) in readings.into_iter().enumerate() {
-            if let Some((seen, used)) = reading.filter(|(seen, _)| ((times[at] - seen) as f64) < READING_MS) {
-                debug_assert!(seen <= times[at]);
-                weeks[at].0 = percent(used);
-                open.push(at);
-            }
-        }
-        // From the newest window back to the one the first of them is in.
-        while let Some(window) = history {
-            let (from, worth) = (window["period"]["fromMs"].as_f64().unwrap_or(f64::MIN), worth_of(&window));
-            open.retain(|at| {
-                let within = times[*at] as f64 >= from;
-                if within {
-                    weeks[*at].1 = worth;
-                }
-                !within
-            });
-            let Some(before) = window["period"]["previousAnchor"].as_str().filter(|_| !open.is_empty()) else { break };
-            history = self.window(provider, account, Some(before.to_owned())).await;
-        }
-        weeks
+        let weeks = async {
+            let ledger = self.ledger.ledger().await.ok()?;
+            ledger.writer.settle_writes().await;
+            // Nobody waits for it.
+            ledger.reader.share(false, read).await.ok()?
+        };
+        weeks.await.unwrap_or_else(|| vec![(None, None); days.len()])
     }
 }
 
@@ -330,7 +294,7 @@ impl AppFacts for HostFacts {
         }
     }
 
-    async fn plans(&self, known: &[AccountPlan]) -> Vec<AccountPlan> {
+    async fn plans(&self, known: &[AccountPlan], day: (i64, i64)) -> Vec<AccountPlan> {
         let mut plans = Vec::new();
         for account in self.connected().await {
             let key = account.key();
@@ -340,17 +304,16 @@ impl AppFacts for HostFacts {
                 plans.push(known.clone());
                 continue;
             }
-            let week = self.window(account.provider, &account.id, None).await;
-            let (week_pct, usd_per_pct) = week.map(|history| week_of(&history, (self.now)() as f64)).unwrap_or_default();
+            let (week_pct, usd_per_pct) = self.weeks(account.provider, &account.id, &[day]).await[0];
             plans.push(AccountPlan { account: key, row: PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct } });
         }
         plans
     }
 
-    async fn plans_at(&self, times: &[i64]) -> Vec<Vec<AccountPlan>> {
-        let mut plans = vec![Vec::new(); times.len()];
+    async fn plans_at(&self, days: &[(i64, i64)]) -> Vec<Vec<AccountPlan>> {
+        let mut plans = vec![Vec::new(); days.len()];
         for account in self.connected().await {
-            let weeks = self.weeks(account.provider, &account.id, times).await;
+            let weeks = self.weeks(account.provider, &account.id, days).await;
             for (plans, (week_pct, usd_per_pct)) in plans.iter_mut().zip(weeks) {
                 let row = PlanRow { provider: account.subscription, tier: account.tier, week_pct, usd_per_pct };
                 plans.push(AccountPlan { account: account.key(), row });
@@ -359,13 +322,32 @@ impl AppFacts for HostFacts {
         plans
     }
 
-    async fn past(&self, session: &str, since: i64, mut made: Made) -> Option<Past> {
+    async fn past(&self, session: &str, since: i64, made: Made) -> Option<Past> {
+        self.sessions.past(session, since, made).await
+    }
+
+    async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn> {
+        self.sessions.turn(session, checkpoint).await
+    }
+}
+
+impl Sessions {
+    /// How a completed turn came to its end, where that is kept; the outer is none where nothing can be read now.
+    async fn worked(&self, session: &str, turn: &str) -> Option<Option<TurnWorked>> {
+        let (sessions, session, turn) = (self.store.clone(), session.to_owned(), turn.to_owned());
+        let read = move |lane: &InLane<MaintenanceIo>| sessions.turn_worked_on_lane(lane, &session, &turn);
+        self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()
+    }
+
+    pub(super) async fn past(&self, session: &str, since: i64, mut made: Made) -> Option<Past> {
         let mut after = uuid::Builder::from_unix_timestamp_millis(since.max(0) as u64, &[0; 10]).into_uuid().to_string();
+        // The last turn somebody asked for.
+        let mut asked: Option<String> = None;
         let mut past: Option<Past> = None;
         let mut settled = None;
         let mut answers = Vec::new();
         loop {
-            let (sessions, id, from) = (self.sessions.clone(), session.to_owned(), after.clone());
+            let (sessions, id, from) = (self.store.clone(), session.to_owned(), after.clone());
             let read = move |lane: &InLane<MaintenanceIo>| sessions.turns_on_lane(lane, &id, &from, PORTION);
             let found = self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()??;
             if past.is_none() {
@@ -376,22 +358,32 @@ impl AppFacts for HostFacts {
                 settled = keeps.then(|| (of("provider").to_owned(), model_key(of("model")), of("effort").to_owned()));
                 past = Some(Past { role, source: of("sourceType").to_owned(), turns: Vec::new(), others: Vec::new() });
             }
-            let read = found.turns.len();
+            let mut more = found.turns.len() == PORTION;
             after = found.turns.last().map(|kept| kept.turn.clone()).unwrap_or_default();
             let past = past.as_mut()?;
             for kept in found.turns {
                 // The name of a turn holds the time it was made.
                 let Some(at) = uuid::Uuid::parse_str(&kept.turn).ok().and_then(|turn| turn.get_timestamp()) else { continue };
                 let (seconds, nanos) = at.to_unix();
+                let at = seconds as i64 * 1000 + i64::from(nanos / 1_000_000);
+                if at > made.until {
+                    more = false;
+                    break;
+                }
+                let of = continues_work(&kept.input).then(|| asked.clone().unwrap_or_else(|| kept.turn.clone()));
+                if of.is_none() {
+                    asked = Some(kept.turn.clone());
+                }
                 let sent = match EffortSnapshot::from_body(&kept.input) {
                     // The automatic adjustment may have changed the effort at each step, which is not kept in one place.
                     Some(sent) => (!sent.judged).then_some((sent.provider, sent.model, sent.effort)),
                     None => settled.clone(),
                 };
-                past.turns.push(Began { at: seconds as i64 * 1000 + i64::from(nanos / 1_000_000), turn: kept.turn, sent });
+                let ended = if kept.completed { self.worked(session, &kept.turn).await? } else { None };
+                past.turns.push(Began { at, turn: kept.turn, of, sent, ended });
                 answers.push((kept.answers, kept.completed));
             }
-            if read < PORTION {
+            if !more {
                 break;
             }
         }
@@ -408,7 +400,7 @@ impl AppFacts for HostFacts {
             if over && of_turn.len() == count {
                 continue;
             }
-            let (sessions, id, turn) = (self.sessions.clone(), session.to_owned(), past.turns[number].turn.clone());
+            let (sessions, id, turn) = (self.store.clone(), session.to_owned(), past.turns[number].turn.clone());
             let (of_turn, routes, until) = (of_turn.to_vec(), routes.clone(), made.until);
             let read = move |lane: &InLane<MaintenanceIo>| {
                 let mut kept = sessions.answers_on_lane(lane, &id, &turn)?;
@@ -419,13 +411,13 @@ impl AppFacts for HostFacts {
         Some(past)
     }
 
-    async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn> {
-        let (sessions, session, checkpoint) = (self.sessions.clone(), session.to_owned(), checkpoint.to_owned());
+    pub(super) async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn> {
+        let (sessions, session, checkpoint) = (self.store.clone(), session.to_owned(), checkpoint.to_owned());
         let read = move |lane: &InLane<MaintenanceIo>| sessions.turn_input_on_lane(lane, &session, &checkpoint);
         let input = self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()??;
         // The automatic adjustment may have changed the effort at each step of the turn, which its input does not tell.
         let sent = EffortSnapshot::from_body(&input.body).filter(|sent| !sent.judged)?;
         let at = input.body.pointer("/meta/transcript/at")?.as_i64()?;
-        Some(Turn { at, role: role_of(&input.header)?, provider: sent.provider, model: sent.model, effort: sent.effort })
+        Some(Turn { at, turn: input.turn, role: role_of(&input.header)?, provider: sent.provider, model: sent.model, effort: sent.effort })
     }
 }

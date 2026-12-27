@@ -134,6 +134,8 @@ function validate(defs, schema, v, at = '$') {
 const OP_ID = (n) => `0190f3c2-7a31-7c00-8000-${String(n).padStart(12, '0')}`;
 /** A blob digest the core deserializes (`BlobDigest`: `sha256:` and 64 lowercase hex digits); the schema only says string. */
 const DIGEST = `sha256:${'0'.repeat(64)}`;
+/** What stands for a string whose form the core reads, by the name of the field. */
+const STRINGS = { digest: DIGEST, day: '2026-01-31' };
 let opCounter = 0;
 const CYCLE = Symbol('cycle');
 
@@ -157,7 +159,7 @@ function example(defs, schema, full, name = '', stack = []) {
   const types = typesOf(schema).filter((t) => t !== 'null');
   const t = types[0];
   if (!t) return {};
-  if (t === 'string') return name === 'opId' ? OP_ID(++opCounter) : name === 'digest' ? DIGEST : `${name || 'text'}-1`;
+  if (t === 'string') return name === 'opId' ? OP_ID(++opCounter) : (STRINGS[name] ?? `${name || 'text'}-1`);
   if (t === 'integer') return Math.max(1, schema.minimum ?? 1);
   if (t === 'number') return 1;
   if (t === 'boolean') return true;

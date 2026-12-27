@@ -6380,9 +6380,13 @@ unreachable: boolean, };
 
 export type SharedStatsQuery = {
 /**
- * Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.
+ * Days the figures cover up to today: 1, 7 or 30. Without it and `day` only `sharing` is answered and nothing is fetched.
  */
 period?: number,
+/**
+ * The day before today the figures are about, `YYYY-MM-DD`, in place of a period.
+ */
+day?: string,
 /**
  * Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.
  */

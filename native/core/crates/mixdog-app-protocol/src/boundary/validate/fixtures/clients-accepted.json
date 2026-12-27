@@ -7560,6 +7560,7 @@
     "method": "stats/getSharedStats",
     "params": {
       "input": {
+        "day": "2026-01-31",
         "held": true,
         "period": 1
       },
@@ -11430,6 +11431,7 @@
     "params": {
       "threadId": "thread-1",
       "input": {
+        "day": "2026-01-31",
         "held": true,
         "period": 1
       }

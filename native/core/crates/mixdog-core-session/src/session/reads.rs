@@ -1417,8 +1417,10 @@ pub(super) fn holds_final_turn(rows: &[Value]) -> bool {
 }
 
 /// Header field of who asked for the work of the newest admitted turn, stored with its start:
-/// `{ turnId, requester: "user" | "session" }`.
+/// `{ turnId, requester: "user" | "session", continues? }`.
 pub(super) const TURN_REQUESTER: &str = "turnRequester";
+/// The member of [`TURN_REQUESTER`] of a turn the runtime started: the first turn of the work it goes on with.
+pub(super) const CONTINUES: &str = "continues";
 pub(super) const REQUESTED_BY_USER: &str = "user";
 /// Another session asked for the turn's work and relays its answer itself.
 pub(super) const REQUESTED_BY_SESSION: &str = "session";
@@ -1430,6 +1432,11 @@ pub(super) fn turn_requester(fields: &serde_json::Map<String, Value>) -> (Option
     let turn = stored.and_then(|stored| stored.get("turnId")).and_then(Value::as_str);
     let session = stored.and_then(|stored| stored.get("requester")).and_then(Value::as_str) == Some(REQUESTED_BY_SESSION);
     (turn, if session { REQUESTED_BY_SESSION } else { REQUESTED_BY_USER })
+}
+
+/// The stored [`CONTINUES`] of `fields`.
+pub(super) fn continued_turn(fields: &serde_json::Map<String, Value>) -> Option<&str> {
+    fields.get(TURN_REQUESTER)?.get(CONTINUES)?.as_str()
 }
 
 /// `sessionFinalAnswer(snapshot, startedAt)` over display rows: the answer of the turn that

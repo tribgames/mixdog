@@ -193,7 +193,7 @@ pub(crate) struct LiveCounts {
     reasoning_units: u64,
     /// Words of a thought were shown, or the line of one whose words are redacted.
     thought_shown: bool,
-    tool_cards: u64,
+    pub tool_cards: u64,
     /// `stream.thinkingStartedAt` is set: the turn thought at all.
     thought: bool,
     /// `stream.accumulatedThinkingMs`.

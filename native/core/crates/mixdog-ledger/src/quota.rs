@@ -41,6 +41,10 @@ use mixdog_js::math::max;
 use mixdog_js::math::min;
 use mixdog_js::math::round;
 
+mod by_day;
+
+pub use by_day::quota_values_by_day;
+
 const MINUTE: f64 = 60_000.0;
 const HOUR: f64 = 60.0 * MINUTE;
 // Codex reports its reset as a countdown, so one window's reset drifts by the request latency
@@ -2158,6 +2162,7 @@ pub fn get_quota_history(conn: &Connection, options: &QuotaHistoryOptions, in_us
 mod tests {
     use super::*;
 
+    mod by_day;
     mod recorded;
 
     const MIN_MS: f64 = 60_000.0;

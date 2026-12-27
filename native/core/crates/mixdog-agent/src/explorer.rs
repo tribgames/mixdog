@@ -153,14 +153,14 @@ struct Exploration {
 impl Exploration {
     fn begin() -> Self {
         let id = mixdog_ai::registry::accounting::random_uuid();
-        mixdog_rt::uses::task_started(&id, "");
+        mixdog_rt::uses::task_started(&id, None, "");
         Self { id, finished: None }
     }
 }
 
 impl Drop for Exploration {
     fn drop(&mut self) {
-        mixdog_rt::uses::task_ended(&self.id, self.finished.unwrap_or_default(), self.finished.is_some());
+        mixdog_rt::uses::task_ended(&self.id, self.finished.unwrap_or_default(), self.finished.is_some(), true);
     }
 }
 

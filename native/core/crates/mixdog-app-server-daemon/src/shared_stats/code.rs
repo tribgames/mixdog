@@ -1,6 +1,7 @@
-//! The code agents wrote and what still stands of it a week later. What was written is read from the change records of the
+//! The code agents wrote and what still stands of it a day later. What was written is read from the change records of the
 //! turns (`mixdog-core-review`), which hold the patches of the agents' own file tools and nothing a shell command or the person
-//! changed; what stands, from the blobs of those files at the committed state. Of a line only a short hash is kept.
+//! changed; what stands, from the blobs of those files at the committed state, as it is or as Git's logs of its refs tell it was. Of a
+//! line only a short hash is kept.
 //!
 //! All of it runs in the background, at a quiet moment where one comes in time. A project's files are never read, and a repository
 //! on a network drive is left alone.
@@ -42,7 +43,7 @@ type Line = [u8; 6];
 const FILE_LINES: usize = 5000;
 /// What is noted of one day at the most, less than a megabyte. The server takes no more of a row either.
 const DAY_LINES: usize = 100_000;
-/// The blobs read of one repository for one day; one with more is not measured.
+/// The blobs read of one repository for the files of one day that are looked at together; one with more is not measured.
 const MAX_BLOBS: u64 = 64 * 1024 * 1024;
 
 pub struct Code {
@@ -85,6 +86,20 @@ struct Checkout {
     log: String,
 }
 
+/// A noted file that is looked at, as of a time or now.
+struct Looked {
+    number: usize,
+    file: Written,
+    at: Option<i64>,
+}
+
+/// What is known of `HEAD` and of branches by their names.
+#[derive(Default)]
+struct Refs {
+    head: Option<String>,
+    branches: HashMap<String, String>,
+}
+
 impl Checkout {
     /// The branch and the commit that were checked out at `at`; none where the log does not reach back so far.
     fn stood(&self, at: i64) -> Option<(String, String)> {
@@ -100,6 +115,20 @@ impl Checkout {
         }
         Some((self.branch.clone(), base?.to_owned()))
     }
+}
+
+/// The commit a ref was at by `at`, by Git's `log` of it; none where that does not reach back so far.
+fn stood_at(log: &str, at: i64) -> Option<String> {
+    let mut stood = None;
+    for line in log.lines() {
+        // `<old> <new> <who> <seconds> <zone>\t<what>`
+        let who = line.split('\t').next().unwrap_or_default();
+        if who.rsplit(' ').nth(1)?.parse::<i64>().ok()? * 1000 > at {
+            break;
+        }
+        stood = who.split(' ').nth(1);
+    }
+    stood.map(str::to_owned)
 }
 
 fn hash(line: &str) -> Option<Line> {
@@ -246,7 +275,7 @@ fn fresh(changes: Vec<(i64, PathBuf, Change)>, known: Vec<(i64, Written)>, trees
             }
             *count += lines.len();
             let (repo, branch, base) = (tree.common.clone(), branch.clone(), base.clone());
-            files.push((root.clone(), day, Written { turn: turn.clone(), at: since, repo, branch, base, path, lines: packed(&lines) }));
+            files.push((root.clone(), day, Written { turn: turn.clone(), at: since, last, of: 0, repo, branch, base, path, lines: packed(&lines) }));
         }
     }
     files
@@ -354,7 +383,13 @@ impl Code {
         let trees = Arc::new(trees);
         let of = trees.clone();
         let files = self.on_lane(move || fresh(found, known, &of)).await?;
-        Some(self.without_ignored(files, &trees).await)
+        let mut files = self.without_ignored(files, &trees).await;
+        let mut of_task: HashMap<String, u32> = HashMap::new();
+        for (_, file) in &files {
+            *of_task.entry(file.turn.clone()).or_default() += unpacked(&file.lines).len() as u32;
+        }
+        files.iter_mut().for_each(|(_, file)| file.of = of_task[&file.turn]);
+        Some(files)
     }
 
     /// Leaves out what Git is told to ignore, and what the project itself marks as generated.
@@ -378,92 +413,124 @@ impl Code {
         files.into_iter().map(|(_, day, file)| (day, file)).collect()
     }
 
-    /// What stands of `files`; one that cannot be measured is left out.
-    pub async fn standing(&self, files: Vec<Written>) -> Vec<Standing> {
-        let mut repos: BTreeMap<String, Vec<Written>> = BTreeMap::new();
-        for file in files {
-            repos.entry(file.repo.clone()).or_default().push(file);
+    /// What stands of each of `files`, now or, where a time is given, what stood by then; none of one that cannot be measured.
+    pub async fn standing(&self, files: Vec<(Written, Option<i64>)>) -> Vec<Option<Standing>> {
+        let mut standing: Vec<Option<Standing>> = files.iter().map(|_| None).collect();
+        let mut repos: BTreeMap<String, Vec<Looked>> = BTreeMap::new();
+        for (number, (file, at)) in files.into_iter().enumerate() {
+            repos.entry(file.repo.clone()).or_default().push(Looked { number, file, at });
         }
-        let mut standing = Vec::new();
         for (repo, files) in repos {
-            standing.extend(self.standing_in(Path::new(&repo), files).await.unwrap_or_default());
+            for (number, stood) in self.standing_in(Path::new(&repo), files).await.unwrap_or_default() {
+                standing[number] = Some(stood);
+            }
         }
         standing
     }
 
-    async fn standing_in(&self, repo: &Path, files: Vec<Written>) -> Option<Vec<Standing>> {
-        if !on_this_pc(repo) {
-            return None;
-        }
-        let branches: HashSet<String> = files.iter().map(|file| file.branch.clone()).filter(|branch| !branch.is_empty()).collect();
+    /// The commits `HEAD` and the `branches` are at.
+    async fn tips(&self, repo: &Path, branches: Vec<String>) -> Option<Refs> {
         let mut refs = vec!["HEAD^{commit}".to_owned()];
         refs.extend(branches.iter().map(|branch| format!("refs/heads/{branch}^{{commit}}")));
         let folder = repo.to_path_buf();
         let tips = self
             .on_lane(move || repo::resolve_refs(&repo::RepoIdentity { work_tree: None, git_dir: folder.clone(), common_dir: folder }, &refs).ok())
             .await??;
-        let mut tips = tips.into_iter();
-        let head = tips.next().flatten().map(|oid| oid.0);
-        let tips: HashMap<String, String> = branches.into_iter().zip(tips).filter_map(|(branch, oid)| Some((branch, oid?.0))).collect();
-        // Where its branch is, or, without one, where the work tree stood when the file was noted.
-        let tip = |file: &Written| tips.get(&file.branch).unwrap_or(&file.base).clone();
-        let commits: HashSet<String> = files.iter().map(tip).filter(|tip| !tip.is_empty()).collect();
+        let mut tips = tips.into_iter().map(|oid| oid.map(|oid| oid.0));
+        let head = tips.next().flatten();
+        Some(Refs { head, branches: branches.into_iter().zip(tips).filter_map(|(branch, oid)| Some((branch, oid?))).collect() })
+    }
+
+    /// Git's logs of `HEAD` and the `branches`; it deletes that of a branch with it.
+    #[allow(clippy::disallowed_methods, reason = "small files, in a job of the maintenance lane")]
+    async fn logs(&self, repo: &Path, branches: Vec<String>) -> Option<Refs> {
+        let folder = repo.join("logs");
+        let read = move || {
+            let log = |name: &str| std::fs::read(folder.join(name)).ok().map(|log| String::from_utf8_lossy(&log).into_owned());
+            let branches = branches.into_iter().filter_map(|branch| Some((log(&format!("refs/heads/{branch}"))?, branch))).map(|(log, branch)| (branch, log));
+            Refs { head: log("HEAD"), branches: branches.collect() }
+        };
+        self.on_lane(read).await
+    }
+
+    async fn standing_in(&self, repo: &Path, files: Vec<Looked>) -> Option<Vec<(usize, Standing)>> {
+        if !on_this_pc(repo) {
+            return None;
+        }
+        let branches: HashSet<&String> = files.iter().map(|looked| &looked.file.branch).filter(|branch| !branch.is_empty()).collect();
+        let branches: Vec<String> = branches.into_iter().cloned().collect();
+        let tips = if files.iter().any(|looked| looked.at.is_none()) { self.tips(repo, branches.clone()).await? } else { Refs::default() };
+        let logs = if files.iter().any(|looked| looked.at.is_some()) { self.logs(repo, branches).await? } else { Refs::default() };
+        // `HEAD`, the branch of the file, and where that is, or, without it, where the work tree stood when the file was noted.
+        let refs = |Looked { file, at, .. }: &Looked| {
+            let (head, branch) = match at {
+                None => (tips.head.clone(), tips.branches.get(&file.branch).cloned()),
+                Some(at) => (logs.head.as_ref().and_then(|log| stood_at(log, *at)), logs.branches.get(&file.branch).and_then(|log| stood_at(log, *at))),
+            };
+            let tip = branch.clone().unwrap_or_else(|| file.base.clone());
+            (head, branch.is_some(), tip)
+        };
+        let files: Vec<_> = files.into_iter().map(|looked| (refs(&looked), looked)).collect();
+        let commits: HashSet<&String> = files.iter().map(|((.., tip), _)| tip).filter(|tip| !tip.is_empty()).collect();
         let asked = commits.iter().map(|commit| format!("{commit}\n")).collect::<String>().into_bytes();
         let times = self.git(repo, &["log", "--no-walk", "--ignore-missing", "--format=%H %ct", "--stdin"], Some(asked)).await?;
         let times = String::from_utf8_lossy(&times).into_owned();
         let times: HashMap<&str, i64> = times.lines().filter_map(|line| line.split_once(' ')).filter_map(|(oid, at)| Some((oid, at.parse().ok()?))).collect();
-        let mut merged: HashMap<String, bool> = HashMap::new();
-        let mut states: BTreeMap<String, Vec<Written>> = BTreeMap::new();
-        for file in files {
-            let tip = tip(&file);
+        let mut merged: HashMap<(String, String), bool> = HashMap::new();
+        let mut states = Vec::new();
+        for ((head, has_branch, tip), Looked { number, file, .. }) in files {
             // With no commit on it since, nobody has said yet whether the lines stay.
             if times.get(tip.as_str()).is_none_or(|committed| *committed < file.at / 1000) {
                 continue;
             }
-            if let Some(head) = &head
-                && !merged.contains_key(&tip)
+            let way = head.map(|head| (tip.clone(), head));
+            if let Some((tip, head)) = &way
+                && !merged.contains_key(&(tip.clone(), head.clone()))
             {
-                let common = if tip == *head { None } else { self.git(repo, &["merge-base", &tip, head], None).await };
-                merged.insert(tip.clone(), tip == *head || common.is_some_and(|common| String::from_utf8_lossy(&common).trim() == tip));
+                let common = if tip == head { None } else { self.git(repo, &["merge-base", tip, head], None).await };
+                merged.insert((tip.clone(), head.clone()), tip == head || common.is_some_and(|common| String::from_utf8_lossy(&common).trim() == tip));
             }
             // What went into HEAD goes on there. A branch that is gone otherwise took its lines with it, whatever HEAD has.
-            let state = match &head {
-                Some(head) if merged[&tip] => head.clone(),
-                _ if tips.contains_key(&file.branch) => tip,
-                _ => continue,
+            let state = match way.filter(|way| merged[way]) {
+                Some((_, head)) => head,
+                None if has_branch => tip,
+                None => continue,
             };
-            states.entry(state).or_default().push(file);
+            states.push((number, file, state));
         }
-        let (mut standing, mut left) = (Vec::new(), Some(self.max_blobs));
-        for (state, files) in states {
-            standing.extend(self.standing_at(repo, &state, files, &mut left).await.unwrap_or_default());
-            // Over the limit it is left out whole.
-            left?;
-        }
-        Some(standing)
+        self.standing_at(repo, states).await
     }
 
-    async fn standing_at(&self, repo: &Path, state: &str, files: Vec<Written>, left: &mut Option<u64>) -> Option<Vec<Standing>> {
-        let mut blobs = self.blobs(repo, state, files.iter().map(|file| file.path.clone()).collect(), left).await?;
-        let mut renames: HashMap<&str, Option<Vec<(String, String)>>> = HashMap::new();
-        let mut moved: HashMap<(&str, &str), Option<String>> = HashMap::new();
-        for file in files.iter().filter(|file| !blobs.contains_key(&file.path)) {
-            if !renames.contains_key(file.base.as_str()) {
-                renames.insert(&file.base, self.renames(repo, &file.base, state).await);
+    /// What stood of each file at the state beside it. What several states have in common is read once.
+    async fn standing_at(&self, repo: &Path, files: Vec<(usize, Written, String)>) -> Option<Vec<(usize, Standing)>> {
+        let mut blobs = self.blobs(repo, files.iter().map(|(_, file, state)| (state.clone(), file.path.clone())).collect()).await?;
+        let mut renames: HashMap<(&str, &str), Option<Vec<(String, String)>>> = HashMap::new();
+        let mut moved: HashMap<(&str, &str, &str), Option<String>> = HashMap::new();
+        for (_, file, state) in &files {
+            if blobs.contains_key(&(state.clone(), file.path.clone())) {
+                continue;
+            }
+            let way = (file.base.as_str(), state.as_str());
+            if !renames.contains_key(&way) {
+                renames.insert(way, self.renames(repo, &file.base, state).await);
             }
             let follow = |path: String, (old, new): &(String, String)| if *old == path { new.clone() } else { path };
-            let now = renames[file.base.as_str()].as_ref().map(|renames| renames.iter().fold(file.path.clone(), follow));
-            moved.insert((&file.base, &file.path), now);
+            let now = renames[&way].as_ref().map(|renames| renames.iter().fold(file.path.clone(), follow));
+            moved.insert((&file.base, state, &file.path), now);
         }
-        blobs.extend(self.blobs(repo, state, moved.values().flatten().cloned().collect(), left).await?);
-        let standing = files.iter().filter_map(|file| {
-            let path = match moved.get(&(file.base.as_str(), file.path.as_str())) {
+        let there = moved.iter().filter_map(|((_, state, _), path)| Some(((*state).to_owned(), path.clone()?))).collect();
+        blobs.extend(self.blobs(repo, there).await?);
+        let lines = self.lines(repo, blobs.values().cloned().collect()).await?;
+        let standing = files.iter().filter_map(|(number, file, state)| {
+            let path = match moved.get(&(file.base.as_str(), state.as_str(), file.path.as_str())) {
                 Some(moved) => moved.as_ref()?,
                 None => &file.path,
             };
             let written = unpacked(&file.lines);
-            let kept = blobs.get(path).map_or(0, |lines| written.iter().filter(|line| lines.contains(*line)).count());
-            Some(Standing { turn: file.turn.clone(), path: file.path.clone(), written: written.len() as u32, kept: kept as u32 })
+            let there = blobs.get(&(state.clone(), path.clone())).and_then(|(blob, _)| lines.get(blob));
+            let kept = there.map_or(0, |lines| written.iter().filter(|line| lines.contains(*line)).count());
+            let standing = Standing { turn: file.turn.clone(), path: file.path.clone(), written: written.len() as u32, kept: kept as u32, of: file.of };
+            Some((*number, standing))
         });
         Some(standing.collect())
     }
@@ -481,37 +548,47 @@ impl Code {
         Some(renames)
     }
 
-    /// The lines of each of `paths` that `state` has. `left` is what the repository may still take; `None` once it would take more.
-    async fn blobs(&self, repo: &Path, state: &str, paths: HashSet<String>, left: &mut Option<u64>) -> Option<HashMap<String, HashSet<Line>>> {
+    /// The blob, and its size, at each of the paths of a state that has a file there.
+    async fn blobs(&self, repo: &Path, paths: HashSet<(String, String)>) -> Option<HashMap<(String, String), (String, u64)>> {
         if paths.is_empty() {
             return Some(HashMap::new());
         }
-        let paths: Vec<String> = paths.into_iter().collect();
-        let input = paths.iter().map(|path| format!("{state}:{path}\n")).collect::<String>().into_bytes();
-        let room = (*left)?;
-        let out = match self.git_within(repo, &["cat-file", "--batch"], Some(input), room).await {
-            Err(ScmFailure::OutputTooLarge { .. }) => {
-                *left = None;
-                return None;
-            }
-            out => out.ok().flatten()?,
+        let paths: Vec<(String, String)> = paths.into_iter().collect();
+        let input = paths.iter().map(|(state, path)| format!("{state}:{path}\n")).collect::<String>().into_bytes();
+        let out = self.git(repo, &["cat-file", "--batch-check"], Some(input)).await?;
+        let out = String::from_utf8_lossy(&out).into_owned();
+        // `<oid> <type> <size>`, or `<what was asked> missing`.
+        let blob = |line: &str| {
+            let mut fields = line.rsplitn(3, ' ');
+            let size = fields.next()?.parse().ok()?;
+            (fields.next() == Some("blob")).then_some((fields.next()?.to_owned(), size))
         };
-        *left = Some(room.saturating_sub(out.len() as u64));
+        Some(paths.into_iter().zip(out.lines()).filter_map(|(path, line)| Some((path, blob(line)?))).collect())
+    }
+
+    /// The lines of each of the `blobs`; none where they are too large together.
+    async fn lines(&self, repo: &Path, blobs: HashSet<(String, u64)>) -> Option<HashMap<String, HashSet<Line>>> {
+        if blobs.is_empty() {
+            return Some(HashMap::new());
+        }
+        let size: u64 = blobs.iter().map(|(_, size)| size).sum();
+        if size > self.max_blobs {
+            return None;
+        }
+        let input = blobs.iter().map(|(blob, _)| format!("{blob}\n")).collect::<String>().into_bytes();
+        // A line of its own is before each.
+        let most = size + 100 * blobs.len() as u64;
+        let out = self.git_within(repo, &["cat-file", "--batch"], Some(input), most).await.ok().flatten()?;
         let read = move || {
-            let (mut out, mut blobs) = (out.as_slice(), HashMap::new());
-            for path in paths {
-                let end = out.iter().position(|byte| *byte == b'\n')?;
-                let (head, rest) = (String::from_utf8_lossy(&out[..end]).into_owned(), &out[end + 1..]);
-                out = rest;
-                // `<oid> <type> <size>`, or `<what was asked> missing`.
-                let mut fields = head.rsplitn(3, ' ');
-                let Some(size) = fields.next().and_then(|size| size.parse::<usize>().ok()) else { continue };
-                if fields.next() == Some("blob") {
-                    blobs.insert(path, String::from_utf8_lossy(rest.get(..size)?).lines().filter_map(hash).collect());
-                }
-                out = rest.get(size + 1..)?;
+            let (mut out, mut lines) = (out.as_slice(), HashMap::new());
+            for (blob, size) in blobs {
+                mixdog_rt::job_progress();
+                let text = out.iter().position(|byte| *byte == b'\n')? + 1;
+                let end = text + size as usize;
+                lines.insert(blob, String::from_utf8_lossy(out.get(text..end)?).lines().filter_map(hash).collect());
+                out = out.get(end + 1..)?;
             }
-            Some(blobs)
+            Some(lines)
         };
         self.on_lane(read).await?
     }

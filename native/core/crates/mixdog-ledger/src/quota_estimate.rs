@@ -1,6 +1,7 @@
 //! What a quota point is worth in dollars, from the meter rises the records cover.
 
 use std::collections::HashSet;
+use std::hash::Hash;
 
 /// Distinct records a value must rest on before it is shown in dollars.
 pub(crate) const MIN_VALUE_SAMPLES: usize = 10;
@@ -85,4 +86,33 @@ pub(crate) fn quota_value(own: &[&Interval], earlier: &[&Interval], records: imp
     let share = |cost: f64, points: f64, weight: f64| if points > 0.0 { cost * weight / points } else { 0.0 };
     let cost = share(own_cost, own_points, held) + share(earlier_cost, earlier_points, filled);
     (held + filled > 0.0).then(|| Estimate { cost_per_percent: cost / (held + filled), samples: seen.len() })
+}
+
+/// Dollars per point on a day: the median of what a point was worth on that day and on the days before it, each weighted by
+/// the points it moved. `days` are (cost, points, records), the day itself first, then backwards; each weighs no more than
+/// is still missing of [`MIN_VALUE_POINTS`], and no more than its share of [`MIN_VALUE_SAMPLES`] bears out. A median, as use
+/// from outside that no reading tells apart makes a day of little use look cheap, which would pull a sum down.
+pub(crate) fn day_value<R: Eq + Hash>(days: impl Iterator<Item = (f64, f64, HashSet<R>)>) -> Option<Estimate> {
+    let mut missing = MIN_VALUE_POINTS;
+    let mut seen: HashSet<R> = HashSet::new();
+    let mut weighed: Vec<(f64, f64)> = Vec::new();
+    for (cost, points, records) in days {
+        let weight = points.min(MIN_VALUE_POINTS * records.len() as f64 / MIN_VALUE_SAMPLES as f64).min(missing);
+        weighed.push((cost / points, weight));
+        seen.extend(records);
+        missing -= weight;
+        if missing <= 0.0 {
+            break;
+        }
+    }
+    weighed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let half = weighed.iter().map(|(_, weight)| weight).sum::<f64>() / 2.0;
+    let mut below = 0.0;
+    let middle = weighed.iter().position(|(_, weight)| {
+        below += weight;
+        below >= half
+    })?;
+    // Where the days part evenly, midway between the two in the middle.
+    let upper = if below == half { weighed.get(middle + 1).unwrap_or(&weighed[middle]) } else { &weighed[middle] };
+    Some(Estimate { cost_per_percent: (weighed[middle].0 + upper.0) / 2.0, samples: seen.len() })
 }

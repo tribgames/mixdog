@@ -699,6 +699,56 @@ pub fn read_frame<L: IoLane>(lane: &InLane<L>, dir: &Path, pos: FramePos, frame_
     FrameReader::default().read(lane, dir, pos, frame_len)
 }
 
+/// Hands `each` the records from `from` up to `to` whose payload begins as one of `kinds` does. Of every other frame the header
+/// alone is read, so a long span costs little.
+pub fn records_between<L: IoLane>(
+    lane: &InLane<L>,
+    dir: &Path,
+    from: FramePos,
+    to: FramePos,
+    kinds: &[&[u8]],
+    mut each: impl FnMut(Record),
+) -> Result<(), ReadError> {
+    let mut reader = FrameReader::default();
+    let mut at = from;
+    while at.file_no <= to.file_no {
+        let path = dir.join(log_name(at.file_no));
+        // The numbers of the files have gaps.
+        let file = match File::open(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && at.offset == 0 => {
+                at.file_no += 1;
+                continue;
+            }
+            file => file.map_err(err(IoOp::Open, &path))?,
+        };
+        let size = if at.file_no == to.file_no { to.offset } else { file.metadata().map_err(err(IoOp::Read, &path))?.len() };
+        let mut file = io::BufReader::with_capacity(1024, file);
+        file.seek(SeekFrom::Start(at.offset)).map_err(err(IoOp::Read, &path))?;
+        while at.offset < size {
+            let mut head = [0; HEADER_LEN];
+            file.read_exact(&mut head).map_err(err(IoOp::Read, &path))?;
+            // Zeros past the last frame of a file.
+            if head[0] == 0 {
+                break;
+            }
+            let Ok(Some(len)) = framing::check_header(&head, at.ordinal) else { return Err(damaged_at(at)) };
+            let mut begins = [0; 24];
+            let begins = &mut begins[..len.min(24)];
+            file.read_exact(begins).map_err(err(IoOp::Read, &path))?;
+            let frame_len = (len + FRAME_OVERHEAD) as u64;
+            if kinds.iter().any(|kind| begins.starts_with(kind)) {
+                each(reader.read(lane, dir, at, frame_len)?);
+            }
+            file.seek_relative((len - begins.len() + 1) as i64).map_err(err(IoOp::Read, &path))?;
+            at.offset += frame_len;
+            // A marker has the ordinal of the frame after it.
+            at.ordinal += u64::from(!begins.starts_with(GROUP_MARKER));
+        }
+        (at.file_no, at.offset) = (at.file_no + 1, 0);
+    }
+    Ok(())
+}
+
 /// The ordinal of the `session` frame (0, or a fork's `base.end_ordinal_exclusive`),
 /// from the header of `log.000000`; checked by the read that follows.
 pub(crate) fn first_ordinal_unlaned(dir: &Path) -> Result<u64, OpenError> {

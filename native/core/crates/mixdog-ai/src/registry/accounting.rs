@@ -128,13 +128,15 @@ pub struct ShareTag {
     pub auto: bool,
     /// The session the send is of.
     pub thread: String,
-    /// The task the send belongs to.
+    /// The task the send belongs to: the turn it began with.
     pub turn: String,
-    /// The change record of the task's turn is kept under it.
+    /// The turn the send is of, where the app went on in it with the task of another ([`mixdog_rt::uses::Running::part`]).
+    pub part: String,
+    /// The change record of the send's turn is kept under it.
     pub checkpoint: String,
     /// The row is the request's outcome, not an attempt it gave up or one the user cancelled.
     pub request: bool,
-    /// How long the task has taken so far.
+    /// How long the send's turn has taken so far.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_ms: Option<u64>,
 }
@@ -790,9 +792,9 @@ impl SendAccounting {
             Ok(mut built) => {
                 let request = matches!(row.outcome, Some(RowOutcome::Completed { .. } | RowOutcome::Failed { .. }));
                 // A deferred step used nothing yet: the request that settles its prompt has it all.
-                built.share = self.share.clone().filter(|_| !deferred).map(|share| {
-                    let (checkpoint, ms) = mixdog_rt::uses::task(&share.turn).unzip();
-                    ShareTag { request, checkpoint: checkpoint.unwrap_or_default(), task_ms: ms, ..share }
+                built.share = self.share.clone().filter(|_| !deferred).map(|share| match mixdog_rt::uses::task(&share.turn) {
+                    Some(mixdog_rt::uses::Running { turn, part, checkpoint, ms }) => ShareTag { request, turn, part, checkpoint, task_ms: Some(ms), ..share },
+                    None => ShareTag { request, ..share },
                 });
                 sink.record_queued(built).await
             }

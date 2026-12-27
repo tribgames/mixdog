@@ -87,8 +87,13 @@ impl Work {
 
     /// Path, written and kept of each file that can be measured.
     async fn standing(&self, noted: Vec<(i64, Written)>) -> Vec<(String, u32, u32)> {
-        let standing = code(self.dir.path()).standing(noted.into_iter().map(|(_, file)| file).collect()).await;
-        let mut standing: Vec<_> = standing.into_iter().map(|file| (file.path, file.written, file.kept)).collect();
+        self.stood(noted, None).await
+    }
+
+    /// The same as of a time.
+    async fn stood(&self, noted: Vec<(i64, Written)>, at: Option<i64>) -> Vec<(String, u32, u32)> {
+        let standing = code(self.dir.path()).standing(noted.into_iter().map(|(_, file)| (file, at)).collect()).await;
+        let mut standing: Vec<_> = standing.into_iter().flatten().map(|file| (file.path, file.written, file.kept)).collect();
         standing.sort();
         standing
     }
@@ -109,7 +114,7 @@ fn row(path: &str, written: u32, kept: u32) -> (String, u32, u32) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn lines_that_stand_a_week_later_are_kept_wherever_they_went() {
+async fn lines_that_stand_a_day_later_are_kept_wherever_they_went() {
     let work = Work::new(&[(".gitignore", "out/\n"), (".gitattributes", "api.rs linguist-generated\n"), ("old name.rs", &lines("before", 0..20))]);
     let top = work.top.clone();
     work.write("a", &top, "kept.rs", &format!("fn a() {{\n{}}}\n\n", lines("kept", 0..4))).await;
@@ -203,9 +208,35 @@ async fn a_line_is_whose_who_wrote_it_first_and_never_the_persons() {
     let together = work.noted(&["lead", "worker"], &[]).await;
     let later = [first.clone(), work.noted(&["lead"], &first).await].concat();
     for noted in [together, later] {
-        let standing = code(work.dir.path()).standing(noted.into_iter().map(|(_, file)| file).collect()).await;
-        let mut by: Vec<_> = standing.iter().map(|file| (file.turn.as_str(), file.written, file.kept)).collect();
+        let standing = code(work.dir.path()).standing(noted.into_iter().map(|(_, file)| (file, None)).collect()).await;
+        let mut by: Vec<_> = standing.iter().flatten().map(|file| (file.turn.as_str(), file.written, file.kept)).collect();
         by.sort_unstable();
         assert_eq!(by, [("turn of lead", 3, 3), ("turn of worker", 4, 2)]);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_look_sees_what_stood_a_day_after_the_writing() {
+    let work = Work::new(&[]);
+    let top = work.top.clone();
+    work.write("worker", &top, "a.rs", &lines("a", 0..4)).await;
+    work.write("worker", &top, "never.rs", &lines("n", 0..4)).await;
+    let noted = work.noted(&["worker"], &[]).await;
+    let (now, due) = (real_now(), noted[0].1.due());
+    git_at(&top, now, &["add", "a.rs"]);
+    git_at(&top, now, &["commit", "-q", "-m", "c"]);
+    put(&top, "a.rs", &lines("a", 0..3));
+    git_at(&top, now + 20 * HOUR, &["commit", "-q", "-a", "-m", "c"]);
+    put(&top, "a.rs", "");
+    work.commit_at(now + 30 * HOUR);
+    assert_eq!(work.standing(noted.clone()).await, [row("a.rs", 4, 0), row("never.rs", 4, 4)]);
+    assert_eq!(work.stood(noted.clone(), Some(due)).await, [row("a.rs", 4, 3), row("never.rs", 4, 0)]);
+    // No state is known of before the first commit, after a branch was deleted and made again, or without Git's log.
+    assert_eq!(work.stood(noted.clone(), Some(now - 2 * DAY)).await, []);
+    git_at(&top, now + 40 * HOUR, &["checkout", "-q", "-b", "other"]);
+    git_at(&top, now + 40 * HOUR, &["branch", "-q", "-D", "main"]);
+    git_at(&top, now + 40 * HOUR, &["branch", "-q", "main"]);
+    assert_eq!(work.stood(noted.clone(), Some(due)).await, []);
+    std::fs::remove_dir_all(top.join(".git/logs")).unwrap();
+    assert_eq!(work.stood(noted, Some(due)).await, []);
 }
