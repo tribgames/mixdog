@@ -25,7 +25,6 @@ async function setup(run) {
       mountSidebarPanel: (name) => calls.sidebar.push(name),
       trackSidebarPanelModule() {},
       setSettingsSection() {},
-      uiOpenRequest: null,
       sessionId: 's',
       openConversationCommandSurface() {},
       setupUiRequest: null,

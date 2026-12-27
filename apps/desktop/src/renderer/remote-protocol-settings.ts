@@ -23,6 +23,7 @@ import {
   requiredNotificationPreferencesPatch,
   requiredNotificationTarget,
 } from '../shared/settings-input';
+import { SETUP_HOST_REQUEST_METHOD, setupOpenRequestOf } from '../shared/setup-open-request';
 import { shownOncePath } from '../shared/shown-once';
 import { phoneCallError } from './remote-protocol-scm';
 import type { NodeCall, PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
@@ -323,6 +324,15 @@ function install(host: PhoneProtocolHost): (() => void) | undefined {
     const offEvents = client.on((event) => {
       if (event.type !== 'notification') return;
       const { method, params } = (event as { notification: { method: string; params?: unknown } }).notification;
+      const open =
+        method === SETUP_HOST_REQUEST_METHOD
+          ? setupOpenRequestOf(params, (name, answer) => client.notify(name, answer))
+          : null;
+      if (open) {
+        if (ctx.setupOpenListeners.size === 0) open.decline();
+        else ctx.fanOut(ctx.setupOpenListeners, open);
+        return;
+      }
       const announced = announcedEvent(method, params);
       if (!announced) return;
       if (announced.name === SETTINGS_CHANGED_EVENT)

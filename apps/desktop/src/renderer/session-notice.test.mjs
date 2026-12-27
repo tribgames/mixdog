@@ -471,6 +471,7 @@ test('every shared session notice code renders localized Korean copy with no uni
     'acp-prompt-rebuild-failed': {},
     'heartbeat-breaker-tripped': { kind: 'provider', count: '5' },
     'disk-full-stopped': {},
+    'worktree-setup': { status: 'failed' },
   };
   for (const code of SESSION_NOTICE_CODES) {
     const rendered = sessionNoticeText({ code, params: samples[code] });

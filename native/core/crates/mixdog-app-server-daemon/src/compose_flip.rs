@@ -129,11 +129,15 @@ impl mixdog_core_session::session::terminal_host::AppFeedAudience for OutgoingAu
     }
 }
 
-/// The connection table as the setup requests' view of the Desktop windows.
-struct OutgoingWindows(Arc<mixdog_app_server::Outgoing>);
+/// The connection table and the paired devices as the setup requests' view of the apps.
+struct OutgoingWindows(Arc<mixdog_app_server::Outgoing>, Arc<mixdog_remote::registry::DeviceRegistry>);
 
 fn setup_host_request(request_id: &str) -> serde_json::Value {
-    let params = mixdog_app_protocol::v2::thread::SetupHostRequestParams { id: request_id.to_owned() };
+    setup_request(request_id, None)
+}
+
+fn setup_request(request_id: &str, open: Option<mixdog_app_protocol::v2::thread::SetupOpenPage>) -> serde_json::Value {
+    let params = mixdog_app_protocol::v2::thread::SetupHostRequestParams { id: request_id.to_owned(), open };
     serde_json::to_value(params).expect("setup request params serialize")
 }
 
@@ -148,6 +152,16 @@ impl mixdog_core_session::session::setup_ui::DesktopWindows for OutgoingWindows 
     }
     fn holders(&self, thread: &mixdog_protocol::ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
         self.0.desktop_windows_on(thread)
+    }
+    fn phones(&self, thread: &mixdog_protocol::ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
+        self.1.connections_showing(thread.as_str()).into_iter().map(mixdog_core_api::ids::ConnectionId).collect()
+    }
+    fn terminal(&self, thread: &mixdog_protocol::ThreadId) -> Option<mixdog_core_api::ids::ConnectionId> {
+        self.0.terminal_on(thread)
+    }
+    fn tell_open(&self, to: mixdog_core_api::ids::ConnectionId, request_id: &str, thread: &mixdog_protocol::ThreadId, target: &str) -> bool {
+        let page = mixdog_app_protocol::v2::thread::SetupOpenPage { thread_id: thread.clone(), target: target.to_owned() };
+        self.0.opens_pages(to) && mixdog_core_api::ConnectionNotifier::notify(&*self.0, to, SETUP_HOST_REQUEST, setup_request(request_id, Some(page))).is_ok()
     }
 }
 
@@ -5015,7 +5029,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         b.log.line_log(),
     ));
     late_setup_ui
-        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(directory.clone(), Arc::new(OutgoingWindows(b.outgoing.clone())))))
+        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(
+            directory.clone(),
+            Arc::new(OutgoingWindows(b.outgoing.clone(), built_remote.registry.clone())),
+        )))
         .map_err(|_| ComposeError::AlreadyBound("setup ui"))?;
     b.outgoing.set_window_hook(Arc::new(SetupWindowHook(pre.setup_requests.clone()))).map_err(|_| ComposeError::AlreadyBound("window hook"))?;
     warmup_schedulers.schedule_provider_warmup(); // the boot's scheduleProviderWarmup() (session.mjs:121)

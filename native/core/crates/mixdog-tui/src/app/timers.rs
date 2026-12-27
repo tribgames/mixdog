@@ -8,6 +8,7 @@ use mixdog_session_view::store::{OAUTH_FLOW_TTL, OAUTH_POLL, StoreEvent};
 use serde_json::{Value, json};
 
 use super::AppState;
+use super::picker::AppPicker;
 use crate::handlers::exit::ExitStep;
 use crate::panels::context::open_context_panel;
 use crate::panels::context_refresh::ContextRefreshFields;
@@ -17,6 +18,10 @@ use crate::pickers::provider::{oauth_settled, open_auth_step, prefetched_agents,
 use crate::pickers::settings::picker::run_live_refresh;
 use crate::slash::host::Tone;
 use crate::slash::notices::truthy;
+use crate::surface::owner::SurfaceEvent;
+
+/// The name this app claims a setup request under.
+const SETUP_OWNER: &str = "mixdog-tui";
 
 /// How often a sign-in flow's status is read while it is pending: the store's [`OAUTH_POLL`], in milliseconds.
 fn oauth_poll_ms() -> u64 {
@@ -197,11 +202,27 @@ impl AppState {
         self.btw = btw;
     }
 
-    /// The setup tool's `open` request (`useUiOpenRequest`): each new `seq` runs that slash command as typed.
-    pub fn on_ui_open_request(&mut self, command: &str, seq: u64) {
+    /// The setup tool's `open` request `id` (`useUiOpenRequest`): claimed, its `command` runs as typed, and the tool is told
+    /// whether what it opens is on screen.
+    pub fn on_ui_open_request(&mut self, id: &str, command: &str, seq: u64) {
+        match self.call_store("claimSetupRequest", json!([id, SETUP_OWNER])) {
+            Ok(claim) if truthy(&claim) => {}
+            _ => return,
+        }
+        self.surface.take_events();
         let mut gate = std::mem::take(&mut self.ui_open);
-        gate.run(self, &json!({ "command": command, "seq": seq }));
+        let reported = gate.run(self, &json!({ "command": command, "seq": seq }));
         self.ui_open = gate;
+        let opened = reported
+            || self.surface.take_events().iter().any(|event| match event {
+                SurfaceEvent::Picker(Some(AppPicker::Slash(_))) => false,
+                SurfaceEvent::Picker(panel) => panel.is_some() && self.surface.picker().is_some(),
+                SurfaceEvent::Context(panel) => panel.is_some() && self.surface.context().is_some(),
+                SurfaceEvent::Usage(panel) => panel.is_some() && self.surface.usage().is_some(),
+            });
+        if let Err(error) = self.call_store("completeSetupRequest", json!([id, SETUP_OWNER, { "result": { "opened": opened } }])) {
+            self.notice(&format!("the setup tool was not answered: {error}"), Tone::Error);
+        }
     }
 
     /// What the store told its subscribers: a published state runs the effects of a commit, a setup `open` request runs its
@@ -209,7 +230,7 @@ impl AppState {
     pub fn on_store_event(&mut self, event: &StoreEvent) {
         match event {
             StoreEvent::State(_) => self.on_state_published(),
-            StoreEvent::UiOpenRequest { command, seq } => self.on_ui_open_request(command, *seq),
+            StoreEvent::UiOpenRequest { id, command, seq } => self.on_ui_open_request(id, command, *seq),
             StoreEvent::SessionLost { reason } => self.notice(&format!("session lost: {reason}"), Tone::Error),
             StoreEvent::Notice { .. } | StoreEvent::Toast(_) | StoreEvent::ConnectionStatus(_) | StoreEvent::PromptRestore(_) => {}
         }

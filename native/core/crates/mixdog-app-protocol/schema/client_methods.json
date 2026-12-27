@@ -7281,6 +7281,13 @@
             "null"
           ]
         },
+        "openPages": {
+          "description": "Opens a page for the person looking at it: answers a `setup/hostRequest` with `open`. A client without it is never sent one.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "optOutNotificationMethods": {
           "description": "Exact notification methods suppressed for this connection.",
           "items": {

@@ -5057,6 +5057,24 @@
         "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
         "lib",
         "mixdog_app_server_daemon",
+        "compose::session_project_flow_tests::the_setup_tool_opens_a_page_in_the_app_that_shows_the_conversation"
+      ],
+      "platform": "windows",
+      "kind": "ignored",
+      "reasonCode": "nextest-ignored",
+      "owner": "release-engineering",
+      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
+      "replacement": {
+        "kind": "runs",
+        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
+      }
+    },
+    {
+      "id": [
+        "rust",
+        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
+        "lib",
+        "mixdog_app_server_daemon",
         "compose::unconverted_delete_tests::the_time_the_deletes_of_the_sessions_removed_unconverted_take"
       ],
       "platform": "linux",
