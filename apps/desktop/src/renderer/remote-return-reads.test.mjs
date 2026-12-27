@@ -150,10 +150,13 @@ test('a read whose bound ran out while the page was away is asked again on the r
   await page.leg(false);
   assert.equal(moves.length, 3);
   await act(async () => moves[2].reject(unanswered()));
-  assert.equal(shown().historyFailed, true, 'unanswered for its full bound over a live link');
-  assert.equal(moves.length, 3);
+  assert.equal(shown().historyFailed, false, 'unanswered for its full bound over a live link: asked once more');
+  assert.equal(moves.length, 4);
+  await act(async () => moves[3].reject(unanswered()));
+  assert.equal(shown().historyFailed, true, 'and told when that fails too');
+  assert.equal(moves.length, 4);
   await act(async () => shown().retryHistory());
-  assert.equal(moves.length, 4, 'Retry asks');
+  assert.equal(moves.length, 5, 'Retry asks');
   assert.equal(shown().historyFailed, false);
 });
 
@@ -176,11 +179,12 @@ test('the notice of a read that failed goes on the next return, which asks it ag
   const page = openPage(t);
   const { moves, shown } = await showTranscript(page);
   await act(async () => moves[0].reject(unanswered()));
+  await act(async () => moves[1].reject(unanswered()));
   assert.equal(shown().historyFailed, true);
   await page.hide();
   await page.show();
   assert.equal(shown().historyFailed, false);
-  assert.equal(moves.length, 2);
+  assert.equal(moves.length, 3);
 });
 
 test("the reader's place, its read cut by the return: the place is kept and read again, not left for the end", async (t) => {
@@ -204,20 +208,24 @@ test("the reader's place, its read cut by the return: the place is kept and read
   await page.leg(false);
   assert.equal(at().length, 3);
   await act(async () => at()[2].reject(unanswered()));
+  assert.equal(pendingReaderPlace(PANE, SESSION)?.position, 'p:far', 'asked once more');
+  await act(async () => at()[3].reject(unanswered()));
   assert.equal(pendingReaderPlace(PANE, SESSION), null);
   assert.equal(shown().historyFailed, true, 'a real failure is told as before');
 });
 
-test('a desktop window tells a failed page at once, hidden meanwhile or not', async (t) => {
+test('a desktop window tells a page that failed twice, hidden meanwhile or not', async (t) => {
   const page = openPage(t, 'desktop');
   const { moves, shown } = await showTranscript(page);
   await page.hide();
   await page.show();
   await act(async () => moves[0].reject(unanswered()));
+  assert.deepEqual([shown().historyFailed, moves.length], [false, 2]);
+  await act(async () => moves[1].reject(unanswered()));
   assert.equal(shown().historyFailed, true);
   await page.hide();
   await page.show();
-  assert.deepEqual([shown().historyFailed, moves.length], [true, 1], 'and keeps it until Retry');
+  assert.deepEqual([shown().historyFailed, moves.length], [true, 2], 'and keeps it until Retry');
 });
 
 test('a page cut by a connection that then ended for good is asked once more, and its failure told', async (t) => {
@@ -228,6 +236,7 @@ test('a page cut by a connection that then ended for good is asked once more, an
   await page.clear();
   assert.equal(moves.length, 2);
   await act(async () => moves[1].reject(unanswered()));
+  await act(async () => moves[2].reject(unanswered()));
   assert.equal(shown().historyFailed, true);
 });
 

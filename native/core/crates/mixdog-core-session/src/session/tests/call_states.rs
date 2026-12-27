@@ -127,6 +127,51 @@ async fn a_history_page_reads_a_running_turns_call_open_and_an_ended_turns_not_a
     assert_eq!(paged().await, Some((false, Some(1), Some(mixdog_protocol::ItemStatus::Interrupted))), "the ended turn's call reads not answered");
 }
 
+/// A thought and a later text of a stored reply, which are no record's id, are found by the ids they were shown under once the
+/// thread is no longer loaded, from their record and not through the whole history, which on a long conversation takes longer
+/// than any reader waits. So they are in a thread whose rows an earlier build indexed without those names, which are completed once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replys_later_parts_are_read_by_the_ids_they_were_shown_under() {
+    let data = tempfile::tempdir().expect("data dir");
+    let (stored, index) = real_store_and_index(data.path()).await;
+    let store = crate::session::testing::CallCounted::paging(stored);
+    let rig = Rig::new();
+    rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let thought = json!({ "kind": "reasoning", "id": "itm_thought", "content": ["hm"], "at": 6, "startedAt": 5 });
+            let segments = json!([
+                { "id": "a1", "len": 5, "after": 0 },
+                { "id": "itm_thought", "len": 0, "after": 0, "thought": thought },
+                { "id": "itm_later", "len": 6, "after": 0 },
+            ]);
+            let body = json!({ "role": "assistant", "content": "firstsecond", "meta": { "segments": segments } });
+            run.port.commit_item(visible_row("a1", "assistant", body)).await.expect("reply");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = record_directory(&rig, store.clone());
+    let handle = start_thread(&directory).await;
+    let thread = handle.id.clone();
+    turn(&handle, "think", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
+    drop((handle, directory));
+
+    let rig = Rig::new();
+    let directory = record_directory(&rig, store.clone());
+    let ids = json!({ "threadId": thread, "itemIds": ["itm_thought", "itm_later"] });
+    for indexed in ["as now", "by an earlier build", "completed"] {
+        if indexed == "by an earlier build" {
+            index.forget_names(thread.as_str()).await.expect("the index forgets");
+        }
+        let Reply::Value(read) = directory.request(request("thread/items/read", ids.clone(), indexed)).await.expect(indexed) else { panic!("a value") };
+        assert_eq!((&read["items"][0]["content"], &read["items"][1]["text"]), (&json!(["hm"]), &json!("second")), "{indexed}: {read}");
+    }
+    let names = store.calls().iter().filter(|call| **call == "missing_names").count();
+    assert_eq!(names, 2, "read once, and once more to find none left");
+    assert!(!store.calls().contains(&"history_tail_decor"), "no whole history was read");
+}
+
 /// A log whose turns end on their last message (written before a turn's end was a record of its own).
 #[tokio::test]
 async fn a_call_with_no_stored_result_reads_not_answered_in_a_log_that_ends_turns_on_the_message() {

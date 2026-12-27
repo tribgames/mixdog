@@ -1001,6 +1001,13 @@ impl SqliteStore {
         self.ask_of(session, |ack| Command::OffloadScan { session: id, ordinal, sources, ack }).await
     }
 
+    /// Writes the aliases of the bodies [`naming_frames_on_lane`](Self::naming_frames_on_lane) named, by the ordinal of the row each
+    /// names, and that the session's are whole below the ordinal `below`; resolves once committed.
+    pub async fn write_names(&self, session: &str, below: u64, names: Vec<(u64, Vec<String>)>) -> Result<(), DbError> {
+        let id = session.to_owned();
+        self.ask_of(session, |ack| Command::Names { session: id, below, names, ack }).await
+    }
+
     /// The raw header `title` of a session (1.4.5 `readStoredSessionMetadata`'s
     /// `session.title || null`); `None` when it has none, is not listed or was deleted.
     pub async fn title(&self, session: &str) -> Result<Option<String>, DbError> {
@@ -1349,6 +1356,13 @@ impl SqliteStore {
     pub async fn forget_thread_op(&self, session: &str, op_id: &str) -> Result<(), DbError> {
         let (id, op_id) = (session.to_owned(), op_id.to_owned());
         self.ask_of(session, |ack| Command::ForgetThreadOp { session: id, op_id, ack }).await
+    }
+
+    /// Test support: `session`'s aliases removed, as an earlier build that knew none of them leaves its rows.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn forget_names(&self, session: &str) -> Result<(), DbError> {
+        let id = session.to_owned();
+        self.ask_of(session, |ack| Command::ForgetNames { session: id, ack }).await
     }
 
     /// Test support: `session`'s `worker` map replaced (`None`: removed) by a connection of its own, committed as another

@@ -8,7 +8,10 @@ export const DEFAULT_REQUEST_TIMEOUT_MS = 120_000;
  *  opened transport may leave `initialize` unanswered; the next call opens the connection again. The dial itself is not timed
  *  (see `establish`). The Node build waited 55 s for a failed first start (`desktop-service-client.ts`). */
 export const DEFAULT_FIRST_CONNECT_DEADLINE_MS = 55_000;
+/** How long a reader waits for the rows it asked for (the rows around a record opened, the page above a tail with no row)
+ *  before it is told: a move that failed is asked again within it. */
+export const TRANSCRIPT_WINDOW_READER_WAIT_MS = 15_000;
 /** The one sent request with a bound of its own: a move of a positioned transcript's window (`thread/window/set`) and the
- *  change it brings. A reader waits on it (the rows around a record opened, the page above a tail with no row), so one left
- *  unanswered fails the move, and the window's next move goes out. */
-export const TRANSCRIPT_WINDOW_TIMEOUT_MS = 15_000;
+ *  change it brings. One left unanswered fails the move, and the window's next move goes out. Half the reader's wait, which
+ *  leaves as long for the second request; an answer that comes past it still brings its rows, which then serve that one. */
+export const TRANSCRIPT_WINDOW_TIMEOUT_MS = TRANSCRIPT_WINDOW_READER_WAIT_MS / 2;

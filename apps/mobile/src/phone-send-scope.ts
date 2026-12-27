@@ -26,9 +26,18 @@ const OPTIONS_AT: Readonly<Record<string, number>> = {
   putBlob: 2,
 };
 
+/** What each call's client was made of. */
+const scopes = new WeakMap<object, { client: object; claim: FrameClaim }>();
+
+/** The client `scoped` stands for, the same for every call of a connection, and the call's own claim: what a connection keeps
+ *  by its client is kept by this one. A client made for no call stands for itself. */
+export function unscoped<C extends object>(scoped: C): { client: C; claim?: FrameClaim } {
+  return (scopes.get(scoped) as { client: C; claim: FrameClaim } | undefined) ?? { client: scoped };
+}
+
 /** The client for one call: every request-writing method gets that call's claim as its `sent` option. */
 export function scopeClient<C extends object>(client: C, claim: FrameClaim, onChunkAccepted?: () => void): C {
-  return new Proxy(client, {
+  const scoped = new Proxy(client, {
     get(target, key) {
       const value = Reflect.get(target, key, target) as unknown;
       const at = typeof key === 'string' ? OPTIONS_AT[key] : undefined;
@@ -45,4 +54,6 @@ export function scopeClient<C extends object>(client: C, claim: FrameClaim, onCh
       };
     },
   });
+  scopes.set(scoped, { client, claim });
+  return scoped;
 }

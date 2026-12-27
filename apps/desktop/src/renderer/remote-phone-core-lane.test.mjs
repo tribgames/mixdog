@@ -5,7 +5,9 @@ import test from 'node:test';
 
 import { connect, sessionReducer } from '../../../../packages/protocol-client/src/index.ts';
 import { MockNetwork } from '../../../../packages/protocol-client/src/mock.ts';
+import { scopeClient } from '../../../mobile/src/phone-send-scope.ts';
 import { phoneChatAdapter } from './remote-protocol-chat.ts';
+import { runQueued } from './remote-protocol-queue.ts';
 import { createRemoteSessionInbox } from './remote-session-inbox.ts';
 import { remoteCatchUpPending, subscribeRemoteCatchUp } from './remote-catch-up.ts';
 import { totalBudgetedChars } from './renderer-cache-budget.ts';
@@ -29,7 +31,7 @@ async function accepted(net, serve) {
 
 /** A client of the library whose core answers every request with `serve(request, conn)`; `redial()` ends its connection and
  *  serves the one it opens next. Its folds never spend their turn's time, so all of one is done before `settled()` ends. */
-async function realClient(serve) {
+async function realClient(serve, options = {}) {
   const net = new MockNetwork();
   const connecting = connect({
     target: { id: 'local' },
@@ -40,6 +42,7 @@ async function realClient(serve) {
     clock: { sleep: () => Promise.resolve() },
     random: () => 0,
     turn: { now: () => 0 },
+    ...options,
   });
   let conn = await accepted(net, serve);
   const client = await connecting;
@@ -476,6 +479,89 @@ test('"show full output" of an aggregate\'s member reads the row from the core u
     "the live member is asked for under the core's id"
   );
   stop();
+  await phone.client.close();
+});
+
+test('the moves of two panes, each a call of its own, are one line that keeps both places, whatever output is still read', async () => {
+  const c = core();
+  const position = (id) => `h1:0:${id}`;
+  const units = (ids) =>
+    ids.map((id) => ({
+      position: position(id),
+      items: [{ type: 'agentMessage', id, text: id, meta: { ext: { historyPosition: position(id) } } }],
+    }));
+  const tail = { id: 'tail', older: { kind: 'continuation', position: position('r8') }, newer: { kind: 'end' } };
+  const sets = [];
+  const phone = await realClient(
+    (request, conn) => {
+      if (request.method === 'thread/window/set') return void sets.push(request);
+      if (request.method !== 'thread/resume') return c.serve(request, conn);
+      const subscription = { id: 'sub-1', mode: 'snapshot', epoch: 'e1', startSeq: 1 };
+      conn.serverSend({ id: request.id, result: { thread: row('t1'), subscription } });
+      const window = {
+        windowVersion: 1,
+        lineage: 0,
+        ranges: [tail],
+        added: [{ range: 'tail', units: units(['r8', 'r9']) }],
+        followTail: true,
+      };
+      conn.serverSend({
+        method: 'thread/snapshot',
+        params: { thread: row('t1'), state: {}, items: [], hasOlder: true, window },
+        feed: { id: 't1', epoch: 'e1', seq: 1 },
+      });
+    },
+    { positionedTranscripts: true }
+  );
+  const adapter = phoneChatAdapter();
+  const page = pageOf(phone.client);
+  await phone.client.resumeThread('t1', { lastItems: 50 });
+  await settled();
+  const output = Promise.withResolvers();
+  const read = runQueued(page.ctx, 'readTranscriptItem', ['t1', 'call1'], () => output.promise);
+  const sentBy = [];
+  const move = (reader, asked) => {
+    const params = ['t1', { ...asked, reader }];
+    const host = { ...page.host, client: () => scopeClient(phone.client, () => sentBy.push(reader)) };
+    return runQueued(page.ctx, 'moveTranscriptWindow', params, () => adapter.calls.moveTranscriptWindow(params, host));
+  };
+  const answer = async (version, ranges, added) => {
+    const { id, params } = sets.at(-1);
+    phone.conn().serverSend({ id, result: { requestId: params.requestId } });
+    phone.conn().serverSend({
+      method: 'thread/window/changed',
+      params: {
+        threadId: 't1',
+        subscriptionId: 'sub-1',
+        requestId: params.requestId,
+        windowVersion: version,
+        lineage: 0,
+        atFeedPosition: { epoch: 'e1', seq: 1 },
+        ranges,
+        removed: [],
+        added,
+        followTail: true,
+      },
+      feed: { id: 't1', epoch: 'e1', seq: 1 },
+    });
+    await settled();
+  };
+  const hit = move('left', { kind: 'at', position: position('r2') });
+  const above = move('right', { kind: 'read', first: 'r8', last: 'r9' });
+  await settled();
+  assert.deepEqual([sets.length, sentBy], [1, ['left']], 'one request of the thread at a time');
+  const found = { id: 'hit', older: { kind: 'end' }, newer: { kind: 'continuation', position: position('r3') } };
+  await answer(2, [tail, found], [{ range: 'hit', units: units(['r2', 'r3']) }]);
+  assert.equal(await hit, true);
+  assert.deepEqual([sets.length, sentBy], [2, ['left', 'right']]);
+  assert.equal(sets[1].params.baseWindowVersion, 2, 'asked of the window the move before it left');
+  const kept = sets[1].params.want.ranges.filter(({ at }) => at === 'retain').map(({ id }) => id);
+  assert.deepEqual(kept.sort(), ['hit', 'tail'], "and it keeps the other pane's place");
+  const joined = { id: 'page', older: { kind: 'end' }, newer: { kind: 'continuation', position: position('r8') } };
+  await answer(3, [tail, found, joined], [{ range: 'page', units: units(['r7', 'r8']) }]);
+  assert.equal(await above, true);
+  output.resolve();
+  await read;
   await phone.client.close();
 });
 

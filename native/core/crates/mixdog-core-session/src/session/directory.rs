@@ -677,6 +677,8 @@ pub(crate) struct DirState {
     loads: std::sync::atomic::AtomicU64,
     /// The record reads of listed headers under way ([`DirInner::read_listed_record`]), by session and members asked for.
     listed_reads: Mutex<HashMap<ListedKey, ListedRead>>,
+    /// Held while the names a thread's index lacks are completed ([`DirInner::complete_names`]): one thread's at a time.
+    pub(super) naming: tokio::sync::Mutex<()>,
     /// Creates in flight (`getSessionCreatePromise()`): the idle probes of the background warm-ups read it.
     creating: std::sync::atomic::AtomicUsize,
     /// Durable launch provenance store for wake suppression and actor integration.
@@ -1653,6 +1655,7 @@ impl SessionDirectory {
             opens: Default::default(),
             loads: Default::default(),
             listed_reads: Default::default(),
+            naming: Default::default(),
             creating: Default::default(),
             provenance: Mutex::new(None),
             undo_work: Mutex::new(None),

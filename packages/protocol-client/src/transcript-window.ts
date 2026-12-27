@@ -1,6 +1,6 @@
 // What a reader of a positioned transcript asks the core to hold (`thread/window/set`): the followed tail, and the rows
 // around where the reader is. Rows the reader scrolled away from are let go; scrolling back asks for them again.
-import type { ProtocolClient } from './api.ts';
+import type { ProtocolClient, SentClaim } from './api.ts';
 import {
   placeInRun,
   rangeRows,
@@ -335,6 +335,8 @@ export function windowWant(
 type Step = TranscriptMove | { readonly kind: 'keep' };
 interface Asked {
   move: Step;
+  /** The claims of the calls that asked: its request is the frame of each. */
+  readonly sent: SentClaim[];
   readonly settle: { resolve(served: boolean): void; reject(error: unknown): void }[];
 }
 interface Driving {
@@ -461,15 +463,22 @@ function unansweredAfter(ms: number): { expired: Promise<never>; stop(): void } 
 
 /** One move asked of the core, from the window the fold holds now. Rejects when its request failed other than by the
  *  core's refusal, or went unanswered (`TranscriptWindowUnanswered`). */
-async function step(client: ProtocolClient<SessionFold>, threadId: string, move: Step): Promise<boolean> {
+async function step(
+  client: ProtocolClient<SessionFold>,
+  threadId: string,
+  move: Step,
+  claims: readonly SentClaim[]
+): Promise<boolean> {
   // What the window owes is read before a reader's move is decided from it.
   const owing = client.store.thread(threadId)?.state.held;
-  if (move.kind !== 'keep' && owing && owedNow(client, threadId, owing)) await step(client, threadId, { kind: 'keep' });
+  if (move.kind !== 'keep' && owing && owedNow(client, threadId, owing))
+    await step(client, threadId, { kind: 'keep' }, claims);
   const held = client.store.thread(threadId)?.state.held;
-  const subscriptionId = client.threadSubscription(threadId).subscriptionId;
+  const { subscriptionId, followed } = client.threadSubscription(threadId);
   if (!held || !subscriptionId) {
-    // A thread no longer followed has no readers: each says where it stands again when it is.
-    releaseTranscriptWindow(client, threadId);
+    // A thread no longer followed has no readers: each says where it stands again when it is. One only waiting for its
+    // connection to come back keeps them.
+    if (!held || !followed) releaseTranscriptWindow(client, threadId);
     return false;
   }
   let owed = false;
@@ -501,7 +510,16 @@ async function step(client: ProtocolClient<SessionFold>, threadId: string, move:
             requestId: `w${Date.now().toString(36)}.${++requests}`,
             want: now,
           } as never,
-          { timeoutMs: TRANSCRIPT_WINDOW_TIMEOUT_MS }
+          {
+            timeoutMs: TRANSCRIPT_WINDOW_TIMEOUT_MS,
+            ...(claims.length
+              ? {
+                  sent: (left: Promise<void>) => {
+                    for (const claim of claims) claim(left);
+                  },
+                }
+              : {}),
+          }
         );
         // Answered past its bound, the call is no one's to wait for: the change it brings is folded as any.
         sent.catch(() => undefined);
@@ -536,11 +554,15 @@ async function step(client: ProtocolClient<SessionFold>, threadId: string, move:
  *  place asked for is always read), and is decided from the window the request before it left. Resolves with whether the
  *  move, or the one that replaced it, was served (false: the thread is not followed positioned, the core refused it, or
  *  the window it left holds no row of the record asked for). Rejects when its request failed otherwise, or went unanswered
- *  (`TranscriptWindowUnanswered`): the window is as it was, and the thread's next move goes out. */
+ *  (`TranscriptWindowUnanswered`): the window is as it was, and the thread's next move goes out.
+ *
+ *  `client` is the connection's own, the same object for every caller: the thread's line, its readers and its failures are
+ *  kept by it. A caller that watches its own request gives its claim as `sent`. */
 export function moveTranscriptWindow(
   client: ProtocolClient<SessionFold>,
   threadId: string,
-  move: TranscriptMove
+  move: TranscriptMove,
+  sent?: SentClaim
 ): Promise<boolean> {
   const stood = mapFor(standing, client);
   let readers = stood.get(threadId);
@@ -554,7 +576,7 @@ export function moveTranscriptWindow(
     }
     readers.set(move.reader ?? '', move);
   }
-  return drive(client, threadId, move);
+  return drive(client, threadId, move, sent);
 }
 
 /** Asks for what the thread's window owes while no reader moves (`windowOwes`: a hole in its tail, a tail past its
@@ -569,7 +591,8 @@ export function keepTranscriptWindow(client: ProtocolClient<SessionFold>, thread
   return drive(client, threadId, { kind: 'keep' });
 }
 
-function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step): Promise<boolean> {
+function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step, sent?: SentClaim): Promise<boolean> {
+  const claims = sent ? [sent] : [];
   const threads = mapFor(driving, client);
   let d = threads.get(threadId);
   if (!d) {
@@ -594,8 +617,9 @@ function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step
       const olderAsked = asked.kind === 'read' && asked.older === true && move.kind === 'read' && move.older !== true;
       waiting.move = olderAsked ? { ...move, older: true } : move;
       waiting.settle.push(settle);
+      waiting.sent.push(...claims);
     } else {
-      lane.queue.push({ move, settle: [settle] });
+      lane.queue.push({ move, settle: [settle], sent: claims });
     }
     if (lane.running) return;
     lane.running = true;
@@ -606,7 +630,7 @@ function drive(client: ProtocolClient<SessionFold>, threadId: string, move: Step
         let served = false;
         let failure: { error: unknown } | null = null;
         try {
-          served = await step(client, threadId, next.move);
+          served = await step(client, threadId, next.move, next.sent);
         } catch (error) {
           // What the window owes is asked again by its one rule (`owedNow`); a reader's move fails to its reader.
           if (!keeping) failure = { error };

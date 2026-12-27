@@ -28,6 +28,26 @@ pub(super) fn write_aliases(tx: &Transaction<'_>, session: &str, aliases: &[Stri
     Ok(())
 }
 
+/// The alias under which a session's `history_alias` rows say how far its aliases are known to be whole: the ordinal every stored body
+/// below which had its names written ([`SqliteStore::write_names`]). No client's id: those are printable.
+pub(super) const NAMES_WHOLE_BELOW: &str = "\u{1}whole-below";
+
+/// Writes the aliases `names` of `session`'s rows, whole below the ordinal `below` from here. Nothing for a session that is gone.
+pub(super) fn write_names_on(tx: &Transaction<'_>, session: &str, below: i64, names: &[(u64, Vec<String>)]) -> rusqlite::Result<()> {
+    // A deleted session's rows are still read through a fork of it.
+    let held = tx
+        .prepare_cached("SELECT 1 FROM sessions WHERE id = ?1 AND (deleted = 0 OR EXISTS (SELECT 1 FROM fork_edges e WHERE e.base = ?1))")?
+        .exists([session])?;
+    if !held {
+        return Ok(());
+    }
+    for (ordinal, aliases) in names {
+        write_aliases(tx, session, aliases, *ordinal as i64)?;
+    }
+    tx.prepare_cached("DELETE FROM history_alias WHERE session = ?1 AND alias = ?2 AND ordinal < ?3")?.execute(params![session, NAMES_WHOLE_BELOW, below])?;
+    write_aliases(tx, session, &[NAMES_WHOLE_BELOW.to_owned()], below)
+}
+
 pub(super) fn serde_name<T: serde::Serialize>(v: &T) -> String {
     match serde_json::to_value(v).expect("enum encodes") {
         serde_json::Value::String(s) => s,

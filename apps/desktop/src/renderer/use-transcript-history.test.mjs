@@ -455,7 +455,9 @@ test("a positioned short tail's backfill is out from the render that owes it unt
     assert.equal(moves.length, 2, 'the window advanced: the backfill is asked again');
     assert.equal(shown.olderReading, true);
     await act(async () => moves[1].reject(new Error('connection lost')));
-    assert.equal(shown.olderReading, false, 'a failed read is answered');
+    assert.equal(shown.olderReading, true, 'a failed read is asked once more');
+    await act(async () => moves[2].reject(new Error('connection lost')));
+    assert.equal(shown.olderReading, false, 'a read that failed twice is answered');
   } finally {
     await act(async () => {
       for (const move of moves) move.resolve(false);
