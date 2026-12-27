@@ -609,28 +609,27 @@ mod retire_tests {
         assert!(marked(&index).await.is_empty());
     }
 
+    /// A shutdown of `directory` that only the retirement of a writer holds: it has done the step that follows all its other waits,
+    /// and does not return.
+    async fn held_by_a_retirement(directory: SessionDirectory, rig: &Rig) -> tokio::task::JoinHandle<()> {
+        let mut stopping = tokio::spawn(async move { directory.shutdown().await });
+        eventually_on!(&[&rig.snapshots.1], || rig.snapshots.0.lock().unwrap().iter().any(|call| call == "dispose").then_some(())).await;
+        assert!(mixdog_rt::time::timeout(HELD, &mut stopping).await.is_err(), "the shutdown returned before the retirement settled");
+        stopping
+    }
+
     /// A shutdown that finds a runtime already unloading, its retirement unanswered: it waits for that retirement as it
     /// does for the writers it retires itself, past its wait for the close work, and returns once it has settled.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_shutdown_waits_for_the_retirement_of_a_runtime_already_unloading() {
-        let (_data, index, threads, _rig, directory) = world_over_threads().await;
-        let directory = Arc::new(directory);
+        let (_data, index, threads, rig, directory) = world_over_threads().await;
         let handle = start_thread(&directory).await;
         let id = handle.id.clone();
         said(&handle, "first", "op-1").await;
         let (reached, held) = threads.hold_index();
         reached.await.expect("the projector holds");
         left(&directory, &handle).await;
-        let mut stopping = tokio::spawn({
-            let directory = directory.clone();
-            async move { directory.shutdown().await }
-        });
-        // Past the shutdown's wait for the close work, so only the retirement can still hold it.
-        let past_close_work = std::time::Duration::from_secs(4);
-        assert!(
-            mixdog_rt::time::timeout(past_close_work, &mut stopping).await.is_err(),
-            "the shutdown returned before the unloading runtime's retirement settled"
-        );
+        let stopping = held_by_a_retirement(directory, &rig).await;
         assert_eq!(marked(&index).await, [id.as_str()]);
         drop(held);
         stopping.await.expect("the shutdown ran");
@@ -656,15 +655,14 @@ mod retire_tests {
     /// and whatever bounds the shutdown ends the wait): the session stays marked, and the next open of the index repairs it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_shutdown_cut_off_before_a_retirement_settles_leaves_the_session_marked_for_the_next_open() {
-        let (data, index, threads, _rig, directory) = world_over_threads().await;
+        let (data, index, threads, rig, directory) = world_over_threads().await;
         let handle = start_thread(&directory).await;
         let id = handle.id.clone();
         said(&handle, "first", "op-1").await;
         let (reached, _held) = threads.hold_index();
         reached.await.expect("the projector holds");
-        // The test's stand-in for the stop's budget, past the shutdown's own waits so the cut falls in the retirement's.
-        let cut = mixdog_rt::time::timeout(std::time::Duration::from_secs(4), directory.shutdown()).await;
-        assert!(cut.is_err(), "the shutdown returned with a retirement the index could not have answered");
+        // The test's stand-in for the stop's budget: the cut falls in the wait for the retirement.
+        held_by_a_retirement(directory, &rig).await.abort();
         assert_eq!(marked(&index).await, [id.as_str()], "a retirement that did not settle cleared the mark");
         // The process ends here: the index closes with the retirement unanswered.
         index.close();

@@ -1,26 +1,19 @@
 # Suite design
 
 How a suite stays small, fast and honest. Apply when writing, placing or
-reviewing tests.
+reviewing tests. What makes a test worthless is in `references/junk.md`.
 
 ## A good test
 
-- **Names the break.** Before writing, state the production change that should
-  make it fail, and whether that change is a bug or a decision. Cannot name
-  one → redesign around an observable behaviour.
 - **Independent expected value.** A literal or hand-checked fixture, never a
   value recomputed with the code under test or its helpers.
-- **No change detectors.** If only intentional decisions can fail it (a
-  constant, exact message wording, private structure), test the behaviour that
-  depends on the decision instead.
-- **Your code, not the framework's.** Test the contract at your boundaries;
-  trivial getters and forwarding earn tests only when they validate,
-  normalize, derive or cause side effects.
 - **Through the interface.** Mock only at system boundaries (network, clock,
-  randomness, slow or external stores), never your own modules; pass
-  dependencies in so a boundary is easy to replace.
+  randomness, slow or external stores), never your own modules or data objects;
+  pass dependencies in so a boundary is easy to replace. When storage or
+  queries are the subject, use a real test store.
 - **One behaviour per test**, small enough that a failure points at one cause.
-  Write one test at a time, as needed; never bulk-generate cases.
+  Cases that differ only in values share one table-driven test. Write one test
+  at a time, as needed; never bulk-generate cases.
 
 ## One invariant, one owning test
 
@@ -29,15 +22,6 @@ other: when the contract changes, one is updated and the other keeps asserting
 a retired behaviour. Name an owner per contract; every other test covers a
 distinct observable boundary. When an overlap appears, reduce both to what is
 distinct, or keep the owner and move the unique cases into it.
-
-## Text matching is a last resort
-
-Asserting against source text pins names, spacing and constants instead of
-behaviour. It breaks on harmless refactors and passes on wrong behaviour, so it
-proves neither direction. Reserve it for artifacts with no runnable surface
-(generated scripts, workflow YAML, prompt text) or for ordering invariants in
-code a test cannot import (a guard must precede a send), and say why in the
-test. Keep the list of such files short and known.
 
 ## A contract suite must run in CI
 
@@ -48,6 +32,12 @@ it a CI job. Checks that need a built artifact run after the build step, not
 nowhere. Scripts that are not test files (smoke scripts, harness runners) get a
 scheduled sweep that enumerates them, so new ones join automatically and stale
 exclusions fail closed.
+
+## Where a test lives
+
+Beside the code it exercises, in the same area directory. A contract suite
+that crosses areas lives in its own directory. Owner, area and lane follow from
+the place and the name; a hand-written registry of tests drifts from the code.
 
 ## One domain per file
 
@@ -68,9 +58,13 @@ not a slow file: Diagnose, do not move it.
 ## Selection beats retries
 
 During a change run the files that reach the changed code (the project's
-changed-files selection, a path or name filter, a single test id). The full
-lanes gate the push. A suite that takes minutes is a design problem to fix by
-selection and sharding in CI, not by waiting on the user's machine.
+changed-files selection, a path or name filter, a single test id), plus new
+and lately failed tests where the runner knows them. A change that cannot be
+mapped to tests (build configuration, generated or shared data) selects
+everything, in CI. The full suite still runs before a push or on a schedule,
+as the project has it: selection misses a few faults. A suite that takes
+minutes is a design problem to fix by selection and sharding in CI, not by
+waiting on the user's machine.
 
 ## Published artifacts carry no tests
 

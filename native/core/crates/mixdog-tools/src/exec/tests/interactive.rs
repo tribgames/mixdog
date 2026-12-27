@@ -130,6 +130,36 @@ pub(super) async fn result(call: tokio::task::JoinHandle<ToolOutcome>) -> String
     body(tokio::time::timeout(LIMIT, call).await.expect("the command did not end").unwrap())
 }
 
+/// Lets `by` pass at once: whoever sleeps through it without standing still is done. What the last event woke runs first, so it
+/// has seen the event when its time goes on.
+#[cfg(windows)]
+async fn pass(by: Duration) {
+    tokio::task::yield_now().await;
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
+/// Holds a command where it says [`Self::wait`] until the test lets it go on.
+#[cfg(windows)]
+struct Gate(std::net::TcpListener);
+
+#[cfg(windows)]
+impl Gate {
+    fn new() -> Self {
+        Self(std::net::TcpListener::bind("127.0.0.1:0").unwrap())
+    }
+
+    fn wait(&self) -> String {
+        format!("[void][Net.Sockets.TcpClient]::new('127.0.0.1', {}).GetStream().ReadByte()", self.0.local_addr().unwrap().port())
+    }
+
+    async fn open(self) {
+        let open = move || std::io::Write::write_all(&mut self.0.accept().unwrap().0, b"x").unwrap();
+        tokio::time::timeout(LIMIT, tokio::task::spawn_blocking(open)).await.expect("the command came to no gate").unwrap();
+    }
+}
+
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_no_question_is_answered_and_the_exit_code_is_the_programs() {
@@ -208,11 +238,12 @@ async fn the_last_native_exit_code_is_no_line_of_the_output() {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_in_the_last_moment_is_not_ended_as_expired() {
-    let on = asking();
-    let call = on.ask("m1", "$a = Read-Host 'Name?'; sleep 2; \"got $a\"");
+    let (on, gate) = (asking(), Gate::new());
+    let call = on.ask("m1", &format!("$a = Read-Host 'Name?'; {}; \"got $a\"", gate.wait()));
     let prompt = on.prompt("").await;
     assert_eq!(on.reply(&prompt.id, text("Ada")).await, Ok(PromptOutcome::Accepted));
     on.runtime.expire_prompt(&on.runtime.get_by_id("task-m1").unwrap(), &on.rig.manager);
+    gate.open().await;
     let shown = result(call).await;
     assert!(shown.contains("got Ada") && shown.contains("[input: answered by the user]"), "{shown}");
 }
@@ -325,9 +356,10 @@ async fn the_first_answer_wins_and_the_later_one_is_told_whose_it_was() {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prompt_is_withdrawn_when_the_command_goes_on_by_itself() {
-    let on = asking();
-    let call = on.ask("w1", "[Console]::Write('Overwrite? [y/n] '); Start-Sleep -Seconds 4; 'skipped'");
+    let (on, gate) = (asking(), Gate::new());
+    let call = on.ask("w1", &format!("[Console]::Write('Overwrite? [y/n] '); {}; 'skipped'", gate.wait()));
     let prompt = on.prompt("").await;
+    gate.open().await;
     assert_eq!(on.ended(&prompt.id).await.end, PromptEnd::Withdrawn);
     assert_eq!(
         on.reply(&prompt.id, text("y")).await,
@@ -337,13 +369,24 @@ async fn a_prompt_is_withdrawn_when_the_command_goes_on_by_itself() {
     assert!(shown.contains("skipped") && !shown.contains("[input:"), "{shown}");
 }
 
+/// The process manager counts a limit on whatever the command waits for, so an interactive command is started without one: its job keeps it.
+#[tokio::test]
+async fn an_interactive_command_is_started_without_its_run_limit() {
+    let rig = super::rig();
+    for (call, interactive) in [("i1", true), ("i2", false)] {
+        rig.shell.call(&ctx(&rig, call), serde_json::json!({ "command": "echo hi", "interactive": interactive, "timeout_ms": 60_000 })).await.unwrap();
+    }
+    assert_eq!(*rig.processes.spawn_limits.lock().unwrap(), [None, Some(Duration::from_secs(60))]);
+}
+
 #[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_run_limit_and_the_hold_stand_still_while_the_user_is_asked() {
     let on = asking();
-    let call = on.run("d1", serde_json::json!({ "command": "$a = Read-Host 'Name?'; \"got $a\"", "interactive": true, "timeout_ms": 6000, "wait_ms": 5000 }));
+    let call =
+        on.run("d1", serde_json::json!({ "command": "$a = Read-Host 'Name?'; \"got $a\"", "interactive": true, "timeout_ms": 60_000, "wait_ms": 50_000 }));
     let prompt = on.prompt("").await;
-    tokio::time::sleep(Duration::from_secs(7)).await;
+    pass(Duration::from_secs(70)).await;
     on.reply(&prompt.id, text("Ada")).await.unwrap();
     let shown = result(call).await;
     assert!(shown.contains("got Ada"), "{shown}");
@@ -366,17 +409,31 @@ async fn a_question_nobody_answers_ends_the_command_with_a_plain_result() {
 }
 
 #[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test]
 async fn a_closed_prompt_does_not_come_back_and_the_command_goes_to_the_background() {
-    let on = asking();
-    let call = on.run("x1", serde_json::json!({ "command": "Read-Host 'Name?'", "interactive": true, "wait_ms": 4000 }));
+    let (on, goes_on, asked_again, other) = (asking(), Gate::new(), Gate::new(), Gate::new());
+    let again = "[Console]::Write('Sure? [y/n] ')";
+    let asks_twice = format!("[Console]::Write('Name? '); {}; {again}; {}; Read-Host", goes_on.wait(), asked_again.wait());
+    let asks_later = format!("{}; Start-Sleep -Milliseconds 300; {again}; Read-Host", other.wait());
+    let run = |call: &str, command: &str| on.run(call, serde_json::json!({ "command": command, "interactive": true, "wait_ms": 60_000 }));
+    let (closed, asking_still) = (run("x1", &asks_twice), run("x2", &asks_later));
     let prompt = on.prompt("").await;
     assert_eq!(on.reply(&prompt.id, PromptReply::Dismiss).await, Ok(PromptOutcome::Accepted));
-    let shown = result(call).await;
+    goes_on.open().await;
+    asked_again.open().await;
+    // The same question, asked later by a command whose prompt nobody closed, does open one.
+    other.open().await;
+    on.prompt(&prompt.id).await;
+    let open: Vec<String> = on.runtime.prompts().0.into_iter().map(|open| open.task_id).collect();
+    assert_eq!(open, ["task-x2"], "the closed prompt came back");
+    pass(Duration::from_secs(60)).await;
+    let shown = result(closed).await;
     assert!(shown.contains("moved to background") && !shown.contains("input:"), "{shown}");
-    assert!(on.runtime.prompts().0.is_empty());
-    on.rig.manager.kill(&ProcessHandle::from("task-x1")).unwrap();
+    for task in ["task-x1", "task-x2"] {
+        on.rig.manager.kill(&ProcessHandle::from(task)).unwrap();
+    }
     on.completion("task-x1").await;
+    result(asking_still).await;
 }
 
 /// `choice` reads the hidden console of an ordinary background command: a person may stop it, or have it run again where it can ask.

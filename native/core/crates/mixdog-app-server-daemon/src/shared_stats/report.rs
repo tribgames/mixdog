@@ -6,20 +6,25 @@ use std::collections::HashMap;
 
 use mixdog_ledger::share::Counted;
 use mixdog_ledger::share::Spent;
+use mixdog_ledger::share::Standing;
 use mixdog_ledger::share::Tasks;
+use serde::Deserialize;
 use serde::Serialize;
 
 use super::catalogue;
 use super::catalogue::Id;
-use super::code::Standing;
 
+/// In place of an effort nobody kept. It is no effort, so such a request tells of its provider alone.
+pub(super) const UNTOLD: &str = "untold";
 /// The number of the way the figures are measured. It goes up with every change of what one of them means: the server can then
 /// leave out those that were measured wrongly.
 const MEASURE: u32 = 2;
-/// The server takes no larger report.
-const MAX_BYTES: usize = 32 * 1024;
+/// The server takes no larger report than 32 KB, the revision ([`sent`]) included.
+const MAX_BYTES: usize = 32 * 1024 - 64;
 /// So many languages of a day go by their names, those with the most lines.
 const MOST_LANGUAGES: usize = 8;
+/// The field that tells which of two reports of a day is the later one. The server knows it by this name.
+const REVISION: &str = "rev";
 
 /// A report as it is sent. Every text in it is an [`Id`].
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -222,7 +227,13 @@ impl Tally {
         if provider == catalogue::LOCAL {
             self.extensions.extend(catalogue::extension("localProvider"));
         }
-        let Some(key) = key_of(&row.role, &row.provider, &row.model, &row.effort, row.auto) else { return };
+        let Some(key) = key_of(&row.role, &row.provider, &row.model, &row.effort, row.auto) else {
+            if row.effort == UNTOLD && !row.turn.is_empty() {
+                // What this request has to do with its task is not known, so what the task took is not either.
+                self.tasks.entry(row.turn).or_insert_with(|| Task { key: None, spent: Spent::default() }).key = None;
+            }
+            return;
+        };
         let tally = self.models.entry(key).or_default();
         if row.request {
             tally.requests += 1;
@@ -250,6 +261,11 @@ impl Tally {
 
     pub fn is_empty(&self) -> bool {
         self.providers.is_empty() && self.models.is_empty()
+    }
+
+    /// Whether a task the person gave is over: the agents that work for it end theirs before.
+    pub fn has_ended(&self) -> bool {
+        self.tasks.iter().any(|(turn, task)| task.spent.role == "lead" && mixdog_rt::uses::task(turn).is_none())
     }
 
     /// What the tasks among `turns` took.
@@ -308,6 +324,35 @@ impl Tally {
             connectors: setup.map(|setup| add_ons(&setup.connectors, &self.connectors)),
         }
     }
+}
+
+/// What goes to the server of a report: its `body` with its `revision`; 0 is none.
+pub fn sent(body: &str, revision: u64) -> String {
+    match body.strip_prefix('{') {
+        Some(rest) if revision > 0 => format!("{{\"{REVISION}\":{revision},{rest}"),
+        _ => body.to_owned(),
+    }
+}
+
+/// The plans in `told`, the body of an earlier report.
+pub fn plans_in(told: &str) -> Vec<PlanRow> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Row {
+        provider: String,
+        tier: String,
+        week_pct: Option<u32>,
+        usd_per_pct: Option<f64>,
+    }
+    #[derive(Deserialize)]
+    struct Body {
+        plans: Vec<Row>,
+    }
+    let plan = |Row { provider, tier, week_pct, usd_per_pct }| {
+        let (provider, tier) = catalogue::plan(&provider, &tier)?;
+        Some(PlanRow { provider, tier, week_pct, usd_per_pct })
+    };
+    serde_json::from_str(told).map_or_else(|_| Vec::new(), |body: Body| body.plans.into_iter().filter_map(plan).collect())
 }
 
 impl Report {

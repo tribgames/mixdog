@@ -106,6 +106,7 @@ impl GatewayUsage {
             "model": get("model"),
             "effort": session_effort(header),
             "fast": get("fast") == Some(&Value::Bool(true)),
+            "modelParameters": get("modelParameters"),
             "contextWindow": first_truthy(&[get("contextWindow")]),
             "rawContextWindow": first_truthy(&[get("rawContextWindow"), get("contextWindow")]),
         });
@@ -147,11 +148,11 @@ impl GatewayUsage {
             return;
         }
         let session_route = get("provider") == Some(&provider) && get("model") == Some(&model);
-        let (effort, fast) = match &spend.effort {
-            None if session_route => (session_effort(header), get("fast") == Some(&Value::Bool(true))),
-            named => (Value::from(named.clone().unwrap_or_default()), spend.fast),
+        let (effort, fast, parameters) = match &spend.effort {
+            None if session_route => (session_effort(header), get("fast") == Some(&Value::Bool(true)), get("modelParameters")),
+            named => (Value::from(named.clone().unwrap_or_default()), spend.fast, None),
         };
-        let route = json!({ "provider": provider, "model": model, "effort": effort, "fast": fast });
+        let route = json!({ "provider": provider, "model": model, "effort": effort, "fast": fast, "modelParameters": parameters });
         let input_excludes_cache = !event::is_inclusive(Some(&provider));
         let usage = mixdog_agent::compact::summary_run::restated_usage(spend.usage.clone(), spend.input_excludes_cache, input_excludes_cache);
         let provider_out = json!({ "usage": usage_value(&usage), "model": spend.response_model });

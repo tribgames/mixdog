@@ -280,8 +280,8 @@ pub struct Completed {
 /// How a send ended.
 pub enum Outcome<'a> {
     Completed(Completed),
-    /// A completed send that only parked work on an open upstream prompt: written as a request-log-only
-    /// `cost_source = "none"` row, excluded from statistics and quota totals.
+    /// A completed send that only parked work on an open upstream prompt, or ended such a pause that used nothing: written
+    /// as a request-log-only `cost_source = "none"` row, excluded from statistics and quota totals.
     Deferred(Completed),
     /// The user cancelled; `reported` is the last observed usage and `model` is its serving model when known.
     Cancelled {

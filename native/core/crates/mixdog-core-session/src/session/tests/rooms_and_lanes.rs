@@ -285,10 +285,8 @@ async fn a_cancel_whose_store_write_fails_still_disarms_the_pending_resume() {
     turn(&handle, "build the parser", "op-failed").await;
     let entry = eventually_on!(&[&rig.quota_changed, &handle.cell.stepped], || rig.quota.entry(&id)).await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    // The next store write fails: the file's place becomes a directory (the atomic rename cannot land).
-    let file = rig._data.path().join(mixdog_core_base::quota_resume::QUOTA_RESUME_FILE);
-    crate::session::fixture_fs::remove_file(&file);
-    crate::session::fixture_fs::create_dir_all(&file);
+    // The next store write fails: the atomic rename cannot land.
+    crate::session::fixture_fs::refuse_replacing(rig._data.path().join(mixdog_core_base::quota_resume::QUOTA_RESUME_FILE));
     directory.cancelled(&handle.id).await.unwrap();
     assert!(rig.quota.entry(&id).is_some(), "the entry is still stored: the write failed");
 

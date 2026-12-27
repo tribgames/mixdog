@@ -1110,10 +1110,10 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-window .pubstats-chart > p > b {
   font-weight: var(--mx-weight-medium);
 }
-.pubstats-chart[data-slim] > p > span {
+.pubstats-window .pubstats-chart > p[data-stacked] > * {
   display: block;
 }
-.pubstats-window .pubstats-chart > p[data-front] > b {
+.pubstats-window .pubstats-chart > p > b[data-front] {
   color: var(--mx-text);
   font-weight: var(--mx-weight-semibold);
 }

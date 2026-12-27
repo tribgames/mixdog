@@ -99,6 +99,8 @@ pub(crate) enum StepDisposition {
     /// One or more upstream prompts settled on this send (`wall` is `Some` when settlement
     /// spanned multiple sends or combined prompts; `None` keeps ordinary single-send timing).
     Settled { wall: Option<SettledWall> },
+    /// As `Settled`, on a send that parked again, where a prompt that opened its own request settled without a measurement.
+    Unmeasured { wall: Option<SettledWall> },
 }
 
 /// Handle passed into a spawned provider task to publish its step disposition without relying on task-local propagation.
@@ -260,7 +262,7 @@ fn admitted(mut stages: mixdog_core_api::domain::provider::SendStages) -> mixdog
 pub struct Scope {
     /// `opts.usageSessionId || opts.sessionId`: the session whose spend this is.
     pub session_id: Option<String>,
-    /// `session.sourceType || opts.sourceType || opts.requestKind`.
+    /// `opts.sourceType || opts.requestKind || session.sourceType`.
     pub source_type: String,
     pub owner_session_id: Option<String>,
     /// `session.routeFallbackPrimary` while the session stands on `provider`.
@@ -793,9 +795,14 @@ impl ModelStream for AccountedStream {
                 let ended = (self.now)();
                 let (partial, model) = report.partial();
                 let facts = report.usage.as_ref().or(partial).map(Facts::from);
-                let parked_only = report.disposition == Some(StepDisposition::ParkedOnly) && matches!(stop, Some(StopReason::ToolUse)) && facts.is_none();
+                // Neither parking a tool call nor the end of a parked pause that used nothing is a request.
+                let paused = matches!(report.disposition, Some(StepDisposition::ParkedOnly | StepDisposition::Settled { wall: Some(_) }))
+                    && matches!(stop, Some(StopReason::ToolUse))
+                    && facts.is_none();
                 let settled_wall = match report.disposition {
-                    Some(StepDisposition::Settled { wall: Some(wall) }) if !parked_only => Some(wall.resolve(ended, mixdog_rt::time::Instant::now())),
+                    Some(StepDisposition::Settled { wall: Some(wall) } | StepDisposition::Unmeasured { wall: Some(wall) }) if !paused => {
+                        Some(wall.resolve(ended, mixdog_rt::time::Instant::now()))
+                    }
                     _ => None,
                 };
                 let done = Completed {
@@ -813,7 +820,7 @@ impl ModelStream for AccountedStream {
                 };
                 self.leave_wire();
                 let parked = matches!(stop, Some(StopReason::ToolUse)).then_some(report.cancellation).flatten();
-                let outcome = if parked_only { Outcome::Deferred(done) } else { Outcome::Completed(done) };
+                let outcome = if paused { Outcome::Deferred(done) } else { Outcome::Completed(done) };
                 let write = self.pending.write(async move {
                     let recorded = accounting.finish(outcome).await;
                     if let Some(rx) = parked {

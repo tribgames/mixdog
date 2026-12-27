@@ -2,7 +2,7 @@ import { type CSSProperties, type ReactNode, useContext, useState } from 'react'
 
 import { t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
-import { connectorName, extensionName } from './stats-addons';
+import { connectorName, extensionName } from './stats-addon-names';
 import { cut } from './stats-charts';
 import {
   makerMark,

@@ -4,7 +4,7 @@
 //! - [`argv`]: the `MIXDOG_SKILL_ARGV` carrier and the entry contract of `skill-script-entry.mjs`.
 //! - [`parse_args`]: the part of `node:util` `parseArgs` the shipped scripts use, with Node's error text.
 //! - [`validate_skill`]: `skill-creator/scripts/validate-skill.mjs`.
-//! - [`inventory`]: `test-suite/scripts/inventory.mjs`.
+//! - [`inventory`]: `code-tidy/scripts/inventory.mjs`.
 //! - [`shipped`]: which script a path names, by location under the built-in skills root or by content.
 //! - [`run`]: [`skill_run`], the program `mixdog-skill-node` starts (`mixdogd skill-run`): the replacement of
 //!   `skill-script-entry.mjs`.

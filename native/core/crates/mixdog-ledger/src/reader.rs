@@ -11,6 +11,7 @@ use mixdog_rt::MaintenanceIo;
 use rusqlite::OpenFlags;
 use serde_json::Value;
 
+use crate::corrections::Correction;
 use crate::db::Connection;
 use crate::error::LedgerError;
 use crate::error::Result;
@@ -275,6 +276,11 @@ impl UsageReader {
             }
         })
         .await
+    }
+
+    /// The records an earlier release stored wrong.
+    pub(crate) async fn corrections(self: &Arc<Self>) -> Result<Vec<Correction>> {
+        self.run_named("corrections", ReadLane::Maintenance, crate::corrections::plan).await
     }
 
     /// The change token of a group of sessions (see [`read_usage_token`]).

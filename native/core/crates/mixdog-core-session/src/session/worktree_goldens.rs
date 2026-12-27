@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::worktree_tests::Rig;
 use super::worktree_tests::enter;
+use super::worktree_tests::entered_rig;
 use super::worktree_tests::git;
 use super::worktree_tests::rig;
 use super::worktree_tests::run;
@@ -115,31 +116,29 @@ async fn stale_revision_and_running_turn_texts_are_what_the_user_reads() {
 
 #[tokio::test]
 async fn dirty_worktree_removal_text_is_what_the_user_reads() {
-    let rig = rig();
-    let entered = run(&rig, enter("feat", "c1:enter")).await.unwrap();
+    let (rig, entered) = entered_rig(false).await;
     let worktree = worktree_of(&entered);
     std::fs::write(std::path::Path::new(&worktree).join("new.txt"), "wip\n").unwrap();
     let refused = run(&rig, SessionOp::Remove { session_id: None, branch: None, force: false, tx_id: "c2:remove".into() }).await;
     assert_eq!(recorded(&rig, Some(&worktree), thrown(refused)), expected(DIRTY_WORKTREE_REMOVE), "dirty_worktree_remove");
 }
 
-async fn merged_cleanup(rig: &Rig) -> Value {
-    let entered = run(rig, enter("feat", "c1:enter")).await.unwrap();
+async fn merged_cleanup(auto_cleanup: bool) -> Value {
+    let (rig, entered) = entered_rig(true).await;
+    rig.auto_cleanup.store(auto_cleanup, Ordering::SeqCst);
     let worktree = worktree_of(&entered);
-    std::fs::write(std::path::Path::new(&worktree).join("g.txt"), "x\n").unwrap();
-    git(std::path::Path::new(&worktree), &["add", "."]);
-    git(std::path::Path::new(&worktree), &["commit", "-q", "-m", "edit g.txt"]);
-    let merged = run(rig, SessionOp::Merge { session_id: None, tx_id: "c2:merge".into() }).await.unwrap();
-    recorded(rig, Some(&worktree), json!({ "merged": merged["merged"], "cleanup": merged["cleanup"] }))
+    let merged = run(&rig, SessionOp::Merge { session_id: None, tx_id: "c2:merge".into() }).await.unwrap();
+    recorded(&rig, Some(&worktree), json!({ "merged": merged["merged"], "cleanup": merged["cleanup"] }))
 }
 
 #[tokio::test]
-async fn merge_cleanup_texts_are_what_the_user_reads() {
-    let rig = rig();
-    assert_eq!(merged_cleanup(&rig).await, expected(MERGE_CLEANUP_REFUSED), "merge_cleanup_refused");
-    let off = self::rig();
-    off.auto_cleanup.store(false, Ordering::SeqCst);
-    assert_eq!(merged_cleanup(&off).await, expected(MERGE_CLEANUP_OFF), "merge_cleanup_off");
+async fn a_refused_merge_cleanups_text_is_what_the_user_reads() {
+    assert_eq!(merged_cleanup(true).await, expected(MERGE_CLEANUP_REFUSED), "merge_cleanup_refused");
+}
+
+#[tokio::test]
+async fn the_text_of_a_merge_cleanup_that_is_off_is_what_the_user_reads() {
+    assert_eq!(merged_cleanup(false).await, expected(MERGE_CLEANUP_OFF), "merge_cleanup_off");
 }
 
 #[tokio::test]
@@ -190,8 +189,7 @@ async fn the_three_transition_refusals_say_what_is_in_progress() {
 
 #[tokio::test]
 async fn a_missing_worktree_turn_text_is_what_the_user_reads() {
-    let rig = rig();
-    let entered = run(&rig, enter("feat", "c1:enter")).await.unwrap();
+    let (rig, entered) = entered_rig(false).await;
     let worktree = worktree_of(&entered);
     std::fs::remove_dir_all(&worktree).unwrap();
     let recovery = restore_workspace_after_resume(rig.state.lock().unwrap().workspace.as_ref(), false);
