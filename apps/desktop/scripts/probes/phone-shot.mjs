@@ -13,6 +13,7 @@ import { parseArgs } from 'node:util';
 import puppeteer from 'puppeteer-core';
 
 import { ensureInstance, findLeaseByPort, isolatedRoot, phoneBrowserEndpoint } from '../dev-isolated.mjs';
+import { PHONE_USER_AGENT, pageSettled } from './page-settled.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -162,8 +163,7 @@ try {
   });
   const page = (await browser.pages())[0] ?? (await browser.newPage());
   await page.emulate({
-    userAgent:
-      'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+    userAgent: PHONE_USER_AGENT,
     viewport: viewport(widths[0]),
   });
   const problems = [];
@@ -200,49 +200,11 @@ try {
       return run();
     }
   };
-  // What a capture waits for: fonts, the animations that end, a DOM that stopped changing for 100 ms, two frames. A page
-  // that never stops is captured after 3 s and named in `problems`.
-  const settled = (step) =>
-    onPage(async () => {
-      const quiet = await page.evaluate(async () => {
-        const started = performance.now();
-        const within = (wait) =>
-          Promise.race([
-            wait.then(() => true),
-            new Promise((done) => setTimeout(done, Math.max(0, 3000 - (performance.now() - started)), false)),
-          ]);
-        await document.fonts.ready;
-        const ending = document
-          .getAnimations()
-          .filter((animation) => Number.isFinite(animation.effect?.getComputedTiming().endTime));
-        const ended = await within(Promise.allSettled(ending.map((animation) => animation.finished)));
-        const still = await within(
-          new Promise((done) => {
-            let timer;
-            const observer = new MutationObserver(arm);
-            function arm() {
-              clearTimeout(timer);
-              timer = setTimeout(() => {
-                observer.disconnect();
-                done();
-              }, 100);
-            }
-            observer.observe(document.documentElement, {
-              subtree: true,
-              childList: true,
-              attributes: true,
-              characterData: true,
-            });
-            arm();
-          })
-        );
-        const frame = () => new Promise((done) => requestAnimationFrame(done));
-        await frame();
-        await frame();
-        return ended && still;
-      });
-      if (!quiet) problems.push(`${step}: the page was still changing after 3 s`);
-    });
+  // A page that never stops changing is captured all the same and named in `problems`.
+  const settled = async (step) => {
+    if (!(await onPage(() => page.evaluate(pageSettled))))
+      problems.push(`${step}: the page was still changing after 3 s`);
+  };
 
   const files = [];
   const results = {};
