@@ -162,6 +162,8 @@ pub fn call_background_message(ask: Option<BackgroundAsk>, elapsed_ms: u64) -> S
 #[serde(deny_unknown_fields)]
 pub(super) struct Args {
     command: String,
+    /// What the command does, for the texts that name it: nothing that runs, guards or asks reads it.
+    description: Option<String>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
     wait_ms: Option<u64>,
@@ -182,8 +184,12 @@ pub(super) fn guard_shell_args(args: JsonValue) -> Result<JsonValue, String> {
     };
     a.retain(|_, v| !v.is_null());
     normalize_string_list_args(&mut a);
-    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "command" | "cwd" | "timeout_ms" | "wait_ms" | "background" | "interactive")) {
-        return Err(format!("Error: shell arg \"{key}\" is unsupported; use only command, cwd, timeout_ms, wait_ms, background, and interactive"));
+    // A label alone never refuses a command.
+    if a.get("description").is_some_and(|description| !description.is_string()) {
+        a.shift_remove("description");
+    }
+    if let Some(key) = a.keys().find(|k| !matches!(k.as_str(), "command" | "description" | "cwd" | "timeout_ms" | "wait_ms" | "background" | "interactive")) {
+        return Err(format!("Error: shell arg \"{key}\" is unsupported; use only command, description, cwd, timeout_ms, wait_ms, background, and interactive"));
     }
     if let Some(cwd) = a.get("cwd")
         && !cwd.as_str().is_some_and(|s| !mixdog_js::js_trim(s).is_empty())
@@ -252,7 +258,7 @@ impl ForeignShellTool {
             spec.aliases = aliases.iter().map(|alias| (*alias).to_owned()).collect();
             Arc::new(Self { shell: shell.clone(), spec, posix })
         };
-        vec![tool("bash", &[], true), tool("run", &["runcommand", "terminal", "run_terminal_cmd"], false)]
+        vec![tool("bash", &[], true), tool("run", &mixdog_protocol::tool_units::RUN_ALIASES, false)]
     }
 
     /// The refusal of a call that is not a command: worded by the name the model called, as Node's fallback is.
@@ -275,15 +281,17 @@ impl Tool for ForeignShellTool {
         self.shell.outbound_as(args, self.posix, super::gh_effect::gh_question)
     }
 
-    /// `adaptBash`: only the command is required; the other CLI's own extras (a description, a timeout in its unit) are
-    /// dropped, but `workdir` reaches the shell's guard so it is refused rather than silently running in the session directory.
+    /// `adaptBash`: only the command is required; the other CLI's own extras (a timeout in its unit) are dropped, but `workdir`
+    /// reaches the shell's guard so it is refused rather than silently running in the session directory.
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         let given = match args {
             JsonValue::Object(given) if given.get("command").and_then(JsonValue::as_str).is_some_and(|command| !command.is_empty()) => given,
             _ => return Err(failed(ToolErrorCode::InvalidArgs { field: "command".into(), reason: "required".into() }, self.refusal(ctx))),
         };
-        let kept: serde_json::Map<String, JsonValue> =
-            given.into_iter().filter(|(key, _)| matches!(key.as_str(), "command" | "cwd" | "workdir" | "timeout_ms" | "wait_ms" | "background")).collect();
+        let kept = given
+            .into_iter()
+            .filter(|(key, _)| matches!(key.as_str(), "command" | "description" | "cwd" | "workdir" | "timeout_ms" | "wait_ms" | "background"));
+        let kept: serde_json::Map<String, JsonValue> = kept.collect();
         self.shell.call_as(ctx, JsonValue::Object(kept), self.posix).await
     }
 }
@@ -973,6 +981,11 @@ impl Tool for ShellTool {
         self.outbound_as(args, false, super::gh_effect::gh_question)
     }
 
+    /// What the shell refuses is judged as it was sent.
+    fn settled_args(&self, args: &JsonValue) -> JsonValue {
+        guard_shell_args(args.clone()).unwrap_or_else(|_| args.clone())
+    }
+
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
         self.call_as(ctx, args, false).await
     }
@@ -1255,6 +1268,7 @@ struct RunPlan {
     command: String,
     /// What the agent wrote, where `command` was made from it.
     written: Option<String>,
+    description: Option<String>,
     shell_program: String,
     cwd: AbsPath,
     vars: Vec<(String, String)>,
@@ -1369,8 +1383,9 @@ async fn queue_saturated(
     sat_ms: u64,
     guard_note: &str,
 ) -> ToolOutcome {
+    let title = runtime.title(&ctx.thread_id, plan.description.as_deref(), plan.written.as_ref().unwrap_or(&plan.command));
     let queued_prov = match runtime.provenance() {
-        Some(prov) => match admit_shell(prov.as_ref(), ctx, &plan.task_id, "shell-queued", &plan.command, runtime.now_ms()).await {
+        Some(prov) => match admit_shell(prov.as_ref(), ctx, &plan.task_id, "shell-queued", &title, runtime.now_ms()).await {
             Ok(admitted) => Some(admitted),
             Err(error) => {
                 discard(runtime, plan.hoist_path).await;
@@ -1383,6 +1398,7 @@ async fn queue_saturated(
         plan.task_id.clone(),
         plan.command.clone(),
         plan.written.clone(),
+        plan.description.clone(),
         plan.cwd.as_path().to_string_lossy().into_owned(),
         ctx.thread_id.clone(),
         plan.time_limit.max(plan.background_limit),
@@ -1427,11 +1443,11 @@ async fn admit_shell(
     ctx: &ToolContext,
     task_id: &str,
     operation: &str,
-    command: &str,
+    label: &str,
     admitted_at_ms: u64,
 ) -> Result<(mixdog_core_api::work_provenance::LaunchProvenance, mixdog_core_api::work_provenance::WorkLease), mixdog_core_api::work_provenance::AdmitError> {
     let state = mixdog_core_api::work_provenance::WorkState::Admitted;
-    let record = build_shell_provenance(Some(prov), ctx, ShellProvenanceSpec { task_id, operation, command, promoted: false, state, admitted_at_ms });
+    let record = build_shell_provenance(Some(prov), ctx, ShellProvenanceSpec { task_id, operation, label, promoted: false, state, admitted_at_ms });
     let lease = prov.admit(record.clone()).await?;
     Ok((record, lease))
 }
@@ -1627,15 +1643,10 @@ fn admit_error_outcome(error: mixdog_core_api::work_provenance::AdmitError) -> T
     }
 }
 
-fn shell_provenance_label(command: &str) -> Option<String> {
-    let first = command.lines().map(str::trim).find(|line| !line.is_empty())?;
-    Some(first.to_owned())
-}
-
 struct ShellProvenanceSpec<'a> {
     task_id: &'a str,
     operation: &'a str,
-    command: &'a str,
+    label: &'a str,
     promoted: bool,
     state: mixdog_core_api::work_provenance::WorkState,
     admitted_at_ms: u64,
@@ -1656,7 +1667,7 @@ fn build_shell_provenance(
         tool_call_id: Some(ctx.call_id.as_str().to_owned()),
         parent_task_id,
         operation: Some(spec.operation.to_owned()),
-        label: shell_provenance_label(spec.command),
+        label: Some(spec.label.to_owned()).filter(|label| !label.is_empty()),
         worker_session_id: None,
         worker_turn_id: None,
         queued_id: None,
@@ -1724,10 +1735,12 @@ impl ShellTool {
         }
         let interactive = args.interactive == Some(true);
         let written = given["command"].as_str().filter(|written| *written != command).map(str::to_owned);
+        let description = runtime.described(&ctx.thread_id, args.description.as_deref());
         let plan = RunPlan {
             task_id,
             command,
             written,
+            description,
             shell_program,
             cwd,
             vars,
@@ -1898,7 +1911,7 @@ struct Launched {
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunPlan, background: bool) -> Result<Launched, ToolError> {
     let prepared = prepare_shell_spawn(runtime, &ctx.processes, &ctx.cancel, &ctx.thread_id, &ctx.call_id, &plan).await;
-    let RunPlan { task_id, command, written, shell_program: fallback_shell, hoist_path, time_limit, background_limit, .. } = plan;
+    let RunPlan { task_id, command, written, description, shell_program: fallback_shell, hoist_path, time_limit, background_limit, .. } = plan;
     let SpawnPlan { request, tee_path, fed_script, script_file } = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -1923,8 +1936,9 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
     let hand_off = super::standby::hand_off_prelude(&request.env, &request.cwd.as_path().to_string_lossy());
     let start_limit = Some(spawn_limit(time_limit, background_limit, ctx.options.answer_by));
     let prov_store = runtime.provenance();
+    let title = runtime.title(&ctx.thread_id, description.as_deref(), written.as_ref().unwrap_or(&command));
     let pre_admission = match prov_store.as_deref() {
-        Some(prov) if background => admit_shell(prov, ctx, &task_id, "shell-bg", &command, runtime.now_ms()).await.map(Some),
+        Some(prov) if background => admit_shell(prov, ctx, &task_id, "shell-bg", &title, runtime.now_ms()).await.map(Some),
         Some(prov) => {
             let parent_task_id =
                 ctx.options.parent_task_id.as_deref().map(str::to_owned).or_else(|| prov.parent_task_for_turn(ctx.thread_id.as_str(), ctx.turn_id.as_str()));
@@ -1947,6 +1961,7 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
             task_id,
             command.clone(),
             written,
+            description,
             ctx.thread_id.clone(),
             time_limit.max(background_limit),
             ctx.review.clone(),
@@ -1967,7 +1982,7 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
                     ShellProvenanceSpec {
                         task_id: &job.id,
                         operation: "shell",
-                        command: &command,
+                        label: &title,
                         promoted: false,
                         state: mixdog_core_api::work_provenance::WorkState::Admitted,
                         admitted_at_ms: job.started_ms,
@@ -2039,7 +2054,7 @@ impl StartedCommand<'_> {
                     ShellProvenanceSpec {
                         task_id: &job.id,
                         operation: "shell",
-                        command: &self.command,
+                        label: &job.label(),
                         promoted: true,
                         state: mixdog_core_api::work_provenance::WorkState::Running,
                         admitted_at_ms: promoted,

@@ -197,7 +197,8 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], leads: Opti
         .iter()
         .map(|kept| {
             let status = kept.end().map_or("state-unavailable", |end| end.status.as_str());
-            format!("- {} shell {status} recovered=true command={}", kept.id, serde_json::to_string(&kept.command()).unwrap_or_default())
+            let label = runtime.title(&ctx.thread_id, kept.description().as_deref(), &kept.command());
+            format!("- {} shell {status} recovered=true label={label}", kept.id)
         })
         .collect();
     if !recovered.is_empty() {

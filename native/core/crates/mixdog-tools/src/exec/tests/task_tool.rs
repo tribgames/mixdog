@@ -272,7 +272,7 @@ async fn task_read_and_list_report_a_finished_and_a_running_task() {
     assert!(running.ends_with("[stdout]\ntick\n") && !running.contains("Wait ceiling"), "{running}");
     assert_eq!(
         normalize(&body(rig.task.call(&c, serde_json::json!({"action": "list"})).await)),
-        "background tasks: 2\n- JOB shell/shell completed label=echo done-out\n- JOB shell/shell running label=echo tick; Start-Sleep 30"
+        "background tasks: 2\n- JOB shell/shell completed label=echo done-out\n- JOB shell/shell running label=echo tick"
     );
 }
 

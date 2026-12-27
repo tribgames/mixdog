@@ -88,7 +88,6 @@ pub use jobs::check_in_interval_ms;
 pub use jobs::checked_in_job;
 pub use jobs::ended_by_lead;
 pub use jobs::most_significant_duration;
-pub use jobs::row_label;
 pub use jobs::signal_name;
 pub use outcome::Kind as OutcomeKind;
 pub use outcome::outcome_of;

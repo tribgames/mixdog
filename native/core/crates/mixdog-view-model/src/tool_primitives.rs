@@ -80,6 +80,11 @@ pub(crate) fn picked_text(args: &Value, keys: &[&str]) -> String {
     text_or_empty(first_truthy(args, keys))
 }
 
+/// What the model says a command does; `None` where it says nothing (a blank text, another type).
+pub(crate) fn said_of_command(args: &Value) -> Option<&str> {
+    field(args, "description").and_then(Value::as_str).filter(|text| !js_trim(text).is_empty())
+}
+
 /// `String(a.k1 || a.k2 || '').toLowerCase()`.
 pub(crate) fn picked_lower(args: &Value, keys: &[&str]) -> String {
     js_to_lowercase(&picked_text(args, keys))

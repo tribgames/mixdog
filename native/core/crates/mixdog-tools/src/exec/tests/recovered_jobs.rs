@@ -102,10 +102,24 @@ async fn a_foreground_record_and_another_threads_job_are_unknown() {
 #[tokio::test]
 async fn the_list_shows_the_threads_recovered_jobs() {
     let rig = rig_with_kept_jobs();
+    let record = |command: &str, description: serde_json::Value| serde_json::json!({"pid": 1, "state": "running", "background": true, "ownerSessionId": "t", "command": command, "description": description, "cwd": "/w", "startedAtMs": golden_ms()});
+    let script = "python3 - <<'EOF'\nprint(1)\nEOF";
+    kept_job(&rig, "task-said", record(script, "Read the usage table".into()), "");
+    kept_job(&rig, "task-script", record(script, JsonValue::Null), "");
     let c = ctx(&rig, "c1");
+    let listed = body(rig.task.call(&c, serde_json::json!({"action": "list"})).await);
+    let mut lines: Vec<&str> = listed.lines().collect();
+    lines[2..].sort_unstable();
     assert_eq!(
-        body(rig.task.call(&c, serde_json::json!({"action": "list"})).await),
-        "background tasks: 0\n[recovered shell tasks]\n- task-done shell completed recovered=true command=\"echo DONE\"\n- task-live shell state-unavailable recovered=true command=\"sleep 9\""
+        lines,
+        [
+            "background tasks: 0",
+            "[recovered shell tasks]",
+            "- task-done shell completed recovered=true label=echo DONE",
+            "- task-live shell state-unavailable recovered=true label=sleep 9",
+            "- task-said shell state-unavailable recovered=true label=Read the usage table",
+            "- task-script shell state-unavailable recovered=true label=python3 -",
+        ]
     );
 }
 

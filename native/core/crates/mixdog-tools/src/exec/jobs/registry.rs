@@ -36,6 +36,10 @@ impl KeptJob {
         self.text("command")
     }
 
+    pub(crate) fn description(&self) -> Option<String> {
+        Some(self.text("description")).filter(|description| !description.is_empty())
+    }
+
     /// How the job ended; `None` while the record says it runs.
     pub(crate) fn end(&self) -> Option<ExitFacts> {
         ExitFacts::of_record(&self.record)
@@ -181,6 +185,10 @@ impl Drop for ReapGuard<'_> {
 
 /// A command with the remembered secrets of the thread that ran it hidden.
 pub type CommandMask = Box<dyn Fn(&ThreadId, &str) -> String + Send + Sync>;
+
+pub(super) fn masked(mask: &std::sync::OnceLock<CommandMask>, owner: &ThreadId, text: &str) -> String {
+    mask.get().map_or_else(|| text.to_owned(), |mask| mask(owner, text))
+}
 
 /// The jobs of one runtime.
 pub struct ExecRuntime {
@@ -428,6 +436,21 @@ impl ExecRuntime {
     /// Binds what hides an owner's remembered secrets in a command before any of it is cut.
     pub fn set_mask(&self, mask: CommandMask) {
         let _ = self.mask.set(mask);
+    }
+
+    fn masked(&self, owner: &ThreadId, text: &str) -> String {
+        masked(&self.mask, owner, text)
+    }
+
+    /// A call's description as every surface takes it: one line without the owner's remembered secrets; `None` when it says
+    /// nothing.
+    pub(in crate::exec) fn described(&self, owner: &ThreadId, description: Option<&str>) -> Option<String> {
+        Some(label_of(&self.masked(owner, description?))).filter(|text| !text.is_empty())
+    }
+
+    /// What a person is shown a command as: its description, else what `command`, as the agent wrote it, runs.
+    pub(in crate::exec) fn title(&self, owner: &ThreadId, description: Option<&str>, command: &str) -> String {
+        self.described(owner, description).unwrap_or_else(|| row_label(&self.masked(owner, command), self.config.powershell))
     }
 
     /// Configured launch provenance store, if any.
@@ -836,6 +859,7 @@ impl ExecRuntime {
         task_id: String,
         command: String,
         written: Option<String>,
+        description: Option<String>,
         owner: ThreadId,
         time_limit_ms: u64,
         review: Option<Arc<dyn TurnReviewApi>>,
@@ -844,6 +868,7 @@ impl ExecRuntime {
         spawn_limit: Option<(Duration, u64)>,
     ) -> Result<Arc<Job>, StartError> {
         let cwd = request.cwd.as_path().to_string_lossy().into_owned();
+        let label = self.title(&owner, description.as_deref(), written.as_ref().unwrap_or(&command));
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
         let logs = spill::LogWriter::new(self.config.lanes.pty, &stdout_log, &stderr_log);
         self.ensure_log_sweep();
@@ -865,7 +890,7 @@ impl ExecRuntime {
                 command: command.clone(),
                 cwd: cwd.clone(),
                 owner: Some(owner.as_str().to_owned()),
-                powershell: self.config.powershell,
+                label,
                 foreground: true,
                 process: Some(handle.clone()),
                 started_at_ms: started_ms,
@@ -875,6 +900,8 @@ impl ExecRuntime {
             id: task_id.clone(),
             command,
             written,
+            description,
+            powershell: self.config.powershell,
             cwd,
             owner,
             handle,
@@ -912,6 +939,7 @@ impl ExecRuntime {
         task_id: String,
         command: String,
         written: Option<String>,
+        description: Option<String>,
         cwd: String,
         owner: ThreadId,
         time_limit_ms: u64,
@@ -919,6 +947,7 @@ impl ExecRuntime {
         notify: Option<ToolNotify>,
     ) -> (Arc<Job>, CancellationToken, spill::LogWriter) {
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
+        let label = self.title(&owner, description.as_deref(), written.as_ref().unwrap_or(&command));
         let logs = spill::LogWriter::new(self.config.lanes.pty, &stdout_log, &stderr_log);
         self.ensure_log_sweep();
         let (settled, _) = watch::channel(false);
@@ -942,7 +971,7 @@ impl ExecRuntime {
                 command: command.clone(),
                 cwd: cwd.clone(),
                 owner: Some(owner.as_str().to_owned()),
-                powershell: self.config.powershell,
+                label,
                 foreground: false,
                 process: None,
                 started_at_ms: started_ms,
@@ -952,6 +981,8 @@ impl ExecRuntime {
             id: task_id.clone(),
             command,
             written,
+            description,
+            powershell: self.config.powershell,
             cwd,
             owner,
             handle: ProcessHandle(task_id.clone()),
@@ -1281,7 +1312,7 @@ impl ExecRuntime {
                 command: job.command.clone(),
                 cwd: job.cwd.clone(),
                 owner: Some(job.owner.as_str().to_owned()),
-                powershell: self.config.powershell,
+                label: job.label(),
                 foreground: false,
                 process: Some(job.handle.clone()),
                 started_at_ms: job.started_ms,
@@ -1316,6 +1347,8 @@ impl ExecRuntime {
             id: job.id.clone(),
             command: job.command.clone(),
             written: job.written.clone(),
+            description: job.description.clone(),
+            powershell: self.config.powershell,
             cwd: job.cwd.clone(),
             owner: job.owner.clone(),
             handle: job.handle.clone(),
@@ -1596,6 +1629,8 @@ impl ExecRuntime {
             id: kept.id.clone(),
             command: kept.command(),
             written: None,
+            description: kept.description(),
+            powershell: self.config.powershell,
             cwd: kept.text("cwd"),
             owner: kept.owner(),
             handle: ProcessHandle(kept.id.clone()),

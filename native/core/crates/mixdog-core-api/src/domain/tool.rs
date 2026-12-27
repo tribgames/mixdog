@@ -758,6 +758,12 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// `args` as this tool reads them, where it takes looser ones than its schema declares (a null for "not sent", a number cut to
+    /// its maximum): what a check against the schema judges. [`Self::call`] is still given the arguments as sent.
+    fn settled_args(&self, args: &JsonValue) -> JsonValue {
+        args.clone()
+    }
+
     /// Set by a tool that is only the name of another tool's call (the bridge's `call_tool`): the
     /// loop replaces such a call by its target before anything judges it, so every layer sees the
     /// target itself (Node `resolveExecutionToolCalls`).

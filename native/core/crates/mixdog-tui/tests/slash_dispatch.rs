@@ -212,14 +212,14 @@ fn stop_fake(stop_result: Value, jobs: Value) -> Fake {
 }
 
 fn two_jobs() -> Value {
-    json!([{"taskId": "job_a", "command": "npm run dev"}, {"taskId": "job_b", "command": "tail -f log"}])
+    json!([{"taskId": "job_a", "command": "npm run dev", "label": "Run the dev server"}, {"taskId": "job_b", "command": "tail -f log"}])
 }
 
 #[test]
 fn stop_confirms_once_with_the_commands_and_stops_only_after_the_stop_item() {
     let mut fake = stop_fake(json!({"stopped": 2, "stopping": 0}), two_jobs());
     run_slash_command(&mut fake, "stop", "");
-    assert!(fake.log.contains(&json!(["paintStop", "Stop background shells (2)?", ["npm run dev", "tail -f log"]])));
+    assert!(fake.log.contains(&json!(["paintStop", "Stop background shells (2)?", ["Run the dev server", "tail -f log"]])));
     assert!(!names(&fake).contains(&"stopShellJobs".to_owned()), "nothing is stopped before the confirmation");
     fake.select("stop");
     assert_eq!(names(&fake).last().map(String::as_str), Some("stopShellJobs"));
