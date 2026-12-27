@@ -17,12 +17,6 @@ import {
 } from './transcript-tool-core';
 import { flattenedToolActivityItems, toolItemDone } from './transcript-tool-model';
 
-/** Words of the working line. `still`: no light goes over them. */
-export interface LineWords {
-  text: string;
-  still?: true;
-}
-
 const reportless = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
 
 /** The calls the turn itself made among `items`, each of a card its own: what the runtime reported meanwhile is none. */
@@ -202,12 +196,12 @@ export function paceThinking(pace: Pace, { busy, rests }: { busy: boolean; rests
   return Math.max(0, wait);
 }
 
-/** The words the session's working line shows now (none: the mark alone): that the model thinks. What its calls do is said
- *  over it, by the line or the group's header of the work it stands under (`fold`). */
-export function useLineWords(
+/** Whether the session's working line says now that the model thinks. What its calls do is said over it, by the line or the
+ *  group's header of the work it stands under (`fold`). */
+export function useLineThinks(
   sessionId: string,
   { work, writing = false, fold }: { work?: ToolActivityRow; writing?: boolean; fold?: TurnWorkRow }
-): LineWords | null {
+): boolean {
   const pace = usePace(sessionId, fold?.key ?? work?.key);
   const outcomeUnknown = useToolOutcomeUnknown();
   const made = useMemo(() => (fold ? callsIn(fold.rows) : work ? callsMade(work.items) : []), [fold, work]);
@@ -220,5 +214,5 @@ export function useLineWords(
     const timer = setTimeout(wake, wait);
     return () => clearTimeout(timer);
   });
-  return pace.thinks ? { text: thinkingLabel() } : null;
+  return pace.thinks === true;
 }

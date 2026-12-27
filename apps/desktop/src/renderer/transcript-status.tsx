@@ -43,7 +43,7 @@ import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-
 import type { ConversationView, SessionWorkFacts } from './desktop-snapshot-store';
 import type { SessionWork } from './session-work';
 import type { ToolActivityRow, TurnWorkRow } from './transcript-rows';
-import { type LineWords, useLineWords } from './working-line';
+import { useLineThinks } from './working-line';
 import {
   effectiveSessionCompactEpoch,
   type ObservedCompactMeasurement,
@@ -51,7 +51,7 @@ import {
   useEffectiveSessionCompactEpoch,
 } from './session-glance-store';
 import { localizedTurnFailureReason } from './transcript-failure-text';
-import { activityVerb, isResponsePhaseMode } from './activity-verbs';
+import { activityVerb, isResponsePhaseMode, thinkingLabel, workPhrase } from './activity-verbs';
 import { QuietCue, useLaneSpinnerQuiet, useLaneSpinnerResponse, useLaneSpinnerStopping } from './quiet-cue';
 import { quietProgressParts } from '../../../../packages/protocol-client/src/rows/quiet-progress.mjs';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
@@ -931,14 +931,6 @@ function resolveActivityClock(
   return state.startedAt;
 }
 
-function LineLabel({ text, still }: LineWords) {
-  return (
-    <span className="live-activity-words">
-      <TextShimmer text={text} active={!still} />
-    </span>
-  );
-}
-
 /** Whether `box` cuts its words short. Its scroll width counts the shimmer's light too, which reaches past them. */
 function cutsWords(box: Element): boolean {
   if (box.scrollWidth <= box.clientWidth + 1 || !box.firstChild) return false;
@@ -1033,19 +1025,16 @@ export function LiveActivity({
   const activeTurn = Boolean(
     snapshot.busy || snapshot.commandBusy || shownPhase || activity || optimisticActivity || startedAt
   );
-  const lineWords = useLineWords(liveSessionId, { work, writing, fold });
+  const lineThinks = useLineThinks(liveSessionId, { work, writing, fold });
+  // The first start named for the turn: its phrase goes by it, so that the phrase does not turn as the turn goes on.
+  const phraseSince = useRef(0);
   const statusRef = useRef<HTMLDivElement | null>(null);
   const fitted = useRef('');
   // Too narrow for the words, the line drops its tokens first.
   useLayoutEffect(() => {
     const status = statusRef.current;
-    const words = status?.querySelector('.live-activity-words');
-    // That the model thinks may stand behind the numbers, in their box.
-    const boxes = words
-      ? [...words.children].map((part) => part.firstElementChild ?? part)
-      : [...(status?.querySelectorAll('.live-activity-meta') ?? [])];
-    if (!status || boxes.length === 0) {
-      status?.removeAttribute('data-tight');
+    const words = status?.querySelector('.live-activity-words [data-slot="text-shimmer-char"]');
+    if (!status || !words) {
       fitted.current = '';
       return;
     }
@@ -1053,9 +1042,10 @@ export function LiveActivity({
     if (fitted.current === shown) return;
     fitted.current = shown;
     status.removeAttribute('data-tight');
-    status.toggleAttribute('data-tight', boxes.some(cutsWords));
+    status.toggleAttribute('data-tight', cutsWords(words));
   });
   if (!activeTurn) {
+    phraseSince.current = 0;
     heldActivityRef.current = null;
     return null;
   }
@@ -1065,10 +1055,14 @@ export function LiveActivity({
   if (mode === 'compacting' && compacted) mode = phase && phase !== 'compacting' ? phase : fallbackMode;
   if (stopping) mode = 'stopping';
   if (mode === 'resuming' && !snapshot.busy && !shownPhase) {
+    phraseSince.current = 0;
     heldActivityRef.current = null;
     return null;
   }
   if (mode === 'resuming') mode = fallbackMode;
+  if (!phraseSince.current || (startedAt > 0 && Math.abs(startedAt - phraseSince.current) > 5_000)) {
+    phraseSince.current = startedAt || nowMs;
+  }
   const rawPhase = phase === 'compacting' && compacted ? fallbackMode : phase;
   const responseAllowed =
     !stopping &&
@@ -1110,11 +1104,8 @@ export function LiveActivity({
   if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
   else if (startedAt) elapsedMs = Math.max(0, nowMs - startedAt - personWaitMs(activity, nowMs));
   const asked = phase === 'tool-approval' ? asRecord(snapshot.toolApproval) : null;
-  let words: LineWords | null = verb === null ? lineWords : { text: verb };
-  if (asked) {
-    const text = asked.kind === 'question' ? t('Waiting for your answer') : t('Waiting for approval');
-    words = { text, still: true };
-  }
+  let words = verb ?? workPhrase(phraseSince.current, nowMs, language);
+  if (asked) words = asked.kind === 'question' ? t('Waiting for your answer') : t('Waiting for approval');
   let metaActivity = activity;
   if (activity) {
     heldActivityRef.current = { session: liveSessionId, activity, from: startedAt };
@@ -1126,9 +1117,8 @@ export function LiveActivity({
   const metaShown = elapsedMs >= LIVE_META_AFTER_MS;
   const waitingOnPerson = Number(asRecord(metaActivity)?.pausedSince) > 0;
   // That the model thinks stands behind the numbers: they keep their place as it comes and goes.
-  const thinks = verb === null && !asked ? lineWords?.text : undefined;
+  const thinks = lineThinks && verb === null && !asked ? thinkingLabel(language) : '';
   const activityMeta = liveActivityMeta(metaShown && !waitingOnPerson ? elapsedMs : 0, metaShown ? tokens : 0, thinks);
-  const behind = activityMeta ? thinks : undefined;
   // `quiet` uses the fixed verb without duplicating the wait text; `waiting` leaves the quiet cue visible since meta holds the turn total.
   const hideQuietText = stalledResponse === 'quiet' && responseQuietCovered;
   const showQuietCue = Boolean(quietParts && (!hideQuietText || (quietParts.escalated && liveSessionId)));
@@ -1144,14 +1134,9 @@ export function LiveActivity({
       ) : (
         <LiveActivityIcon gradientId={logoGradientId} />
       )}
-      {words && !behind ? (
-        <LineLabel {...words} />
-      ) : (
-        // The line over folded work says itself what is done there.
-        <span className="sr-only" aria-hidden={fold && !writing && !behind ? true : undefined}>
-          {behind || (writing ? t('Writing') : t('Working'))}
-        </span>
-      )}
+      <span className="live-activity-words">
+        <TextShimmer text={words} active={!asked} />
+      </span>
       {activityMeta ? (
         // A screen reader would tell each second of the clock.
         <span className="live-activity-meta" aria-hidden="true">

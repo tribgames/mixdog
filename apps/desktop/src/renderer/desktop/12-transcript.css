@@ -742,12 +742,12 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The turn's end time, in the size a detail of the status beside it takes; after the status it takes that detail's quiet
-   middot too. */
+/* The turn's end time: the sent message's time (.message.user .message-time), the size a detail of the status beside it
+   takes; after the status it takes that detail's quiet middot too. */
 .response-time {
   flex: none;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
+  color: var(--mx-text-time);
+  font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -903,8 +903,8 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 /* A prompt's send time in its foot line, always shown. */
 .message.user .message-time {
   flex: none;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
+  color: var(--mx-text-time);
+  font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;

@@ -1,5 +1,23 @@
 import { t, uiFormatLocale, type UiLanguage } from './i18n';
 import { formatElapsed } from './text-format';
+// @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
+import { SPINNER_VERBS, spinnerVerbFor } from '../../../../src/tui/spinner-verbs.mjs';
+
+/** The phrases of a turn at work outside English: every one is a catalog key in all 11 locales. */
+const LOCALIZED_WORK_PHRASES: string[] = [
+  'Thinking',
+  'Pondering',
+  'Musing',
+  'Mulling',
+  'Ruminating',
+  'Contemplating',
+  'Considering',
+  'Deliberating',
+  'Cogitating',
+  'Inferring',
+  'Ideating',
+  'Envisioning',
+];
 
 /** What a mode that is a state, not the turn's work, says for as long as it lasts. */
 const MODE_VERB_KEYS: Record<string, string> = {
@@ -147,8 +165,13 @@ function reconnectActivityVerb(runtimeVerb: string, language: UiLanguage, wait: 
   return retryWords(reasonClass, counter, seconds);
 }
 
-/** What the turn's state says in place of its work (a compaction, a retry, a stall, the stop); null while the working line
- *  names the work itself (working-line.ts). */
+/** The phrase of the turn that began at `since`: the time alone turns it to another, never what the turn does meanwhile. */
+export function workPhrase(since: number, now: number, language: UiLanguage = uiFormatLocale()): string {
+  const pool = language === 'en' ? SPINNER_VERBS : LOCALIZED_WORK_PHRASES;
+  return localizedOrFallback(String(spinnerVerbFor(since, now, pool)), language);
+}
+
+/** What the turn's state says in place of its phrase (a compaction, a retry, a stall, the stop); null while it works. */
 export function activityVerb({
   mode,
   runtimeVerb = '',
@@ -187,7 +210,7 @@ export function activityVerb({
   return null;
 }
 
-/** What the working line says while the model thinks and gives no words of it. */
+/** What the working line says behind its numbers while the model thinks. */
 export function thinkingLabel(language: UiLanguage = uiFormatLocale()): string {
   return t('Thinking (spinner)', { defaultValue: language === 'en' ? 'Thinking' : t('Thinking') });
 }

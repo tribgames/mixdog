@@ -932,12 +932,12 @@ html[data-mixdog-mobile-tabs] .tool-activity[data-surface="desktop"] > .tool-act
 .tool-activity[data-surface="desktop"] > .tool-activity-header .tool-activity-title b {
   flex: 0 1 auto;
 }
-/* Level 1 of three (summary → call rows → call detail), in the reply's size as all lines between its parts are. Its ink is
-   muted: in full ink it read as transcript body text. */
+/* Level 1 of three (summary → call rows → call detail), a pixel below the reply as all lines between its parts are. Its ink
+   is muted: in full ink it read as transcript body text. */
 .tool-activity[data-surface="desktop"] .tool-activity-title b {
   color: var(--mx-text-muted);
   font-family: var(--mx-font-sans);
-  font-size: var(--mx-font-reply);
+  font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
   line-height: var(--mx-line-ui);

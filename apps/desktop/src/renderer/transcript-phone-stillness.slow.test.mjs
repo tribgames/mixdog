@@ -21,7 +21,7 @@ test.after(async () => {
 
 /** Where the working line (`line`), the line a turn or a compaction ended in (`status`, the last one, of the row
  *  `endedIn`) and the text of each row in view (its key) stand, as each of `count` frames paints them, `act(rig)` running in
- *  the first. The two lines are read at their middle: while a reply is written the working line shows its mark alone. */
+ *  the first. The two lines are read at their middle. */
 const painted = (p, act, count = 40) =>
   p.run(
     (source, total) =>
