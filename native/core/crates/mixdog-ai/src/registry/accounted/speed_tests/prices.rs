@@ -138,6 +138,26 @@ async fn gemini_audio_input_costs_the_audio_rate() {
         // Text 550k * $0.3/M + audio 350k * $1/M + cached 50k * $0.03/M and 50k * $0.1/M + 100k * $2.5/M.
         assert_eq!(row.cost_usd, Some(0.7715), "{provider}");
     }
+
+    // models.dev repeats the text rate as the audio rate of both; only the second model's audio really costs that.
+    let litellm = json!({
+        "gemini/gemini-2.5-flash": {
+            "litellm_provider": "gemini", "mode": "chat", "input_cost_per_token": 3e-07, "input_cost_per_audio_token": 1e-06, "output_cost_per_token": 2.5e-06,
+            "input_cost_per_token_priority": 5.4e-07, "input_cost_per_audio_token_priority": 1.8e-06, "output_cost_per_token_priority": 4.5e-06,
+            "input_cost_per_token_flex": 1.5e-07, "input_cost_per_audio_token_flex": 5e-07, "output_cost_per_token_flex": 1.25e-06
+        },
+        "gemini/gemini-3.5-flash-lite": { "litellm_provider": "gemini", "mode": "chat", "input_cost_per_token": 3e-07, "output_cost_per_token": 2.5e-06 }
+    });
+    let cost = json!({ "cost": { "input": 0.3, "input_audio": 0.3, "output": 2.5 } });
+    let (service, _dir) = catalog_of(litellm, json!({ "google": { "models": { "gemini-2.5-flash": cost, "gemini-3.5-flash-lite": cost } } })).await;
+    let meta = json!({ "promptTokenCount": 400_000, "candidatesTokenCount": 100_000, "promptTokensDetails": [{ "modality": "AUDIO", "tokenCount": 400_000 }] });
+    // 400k audio at $1, $1.8 or $0.5 + 100k at $2.5, $4.5 or $1.25; the other: 400k * $0.3 + 100k * $2.5.
+    for (model, tier, cost) in
+        [("gemini-2.5-flash", "", 0.65), ("gemini-2.5-flash", "priority", 1.17), ("gemini-2.5-flash", "flex", 0.325), ("gemini-3.5-flash-lite", "", 0.37)]
+    {
+        let row = row_of(&service, "gemini", model, tier, completed_usage(usage_of(&meta, UsageStyle::Inclusive))).await;
+        assert_eq!(row.cost_usd, Some(cost), "{model} {tier}");
+    }
 }
 
 #[tokio::test]

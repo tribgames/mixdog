@@ -781,7 +781,7 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     let run = |role: &str, provider: &str, model: &str, effort: &str| json!({ "role": role, "provider": provider, "model": model, "effort": effort, "requests": 1, "tokS": 50, "ttftMs": 700, "taskTokens": 1000, "taskUsd": 0.02, "taskMs": 9000 });
     let expected = json!({
         "v": 1,
-        "measure": 1,
+        "measure": 2,
         "models": [run("lead", "anthropic", "claude-opus-4-5", "high"), run("lead", "api", "gpt-5.5", "high"), run("reviewer", "openai", "gpt-5.5", "none")],
         "code": [
             { "role": "worker", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "auto": true, "lang": "rust", "written": 30, "kept": 20, "usd": 0.75, "ms": 6000 },

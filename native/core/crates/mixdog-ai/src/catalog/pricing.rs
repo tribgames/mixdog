@@ -122,7 +122,7 @@ impl CatalogService {
     }
 }
 /// Media billed outside the text token slots (`args.media`).
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Media {
     /// A provider-billed figure: the price, with or without a catalog row.
@@ -168,6 +168,11 @@ impl Reported {
             web_searches: searches.iter().find_map(|at| raw.pointer(at).and_then(Value::as_f64)).map_or(0.0, n),
         }
     }
+
+    /// The tier that served a request `sent` at one: Anthropic can serve one sent fast at standard speed, and bills that.
+    pub fn served<'a>(&self, sent: Option<&'a str>) -> Option<&'a str> {
+        sent.filter(|tier| *tier != "fast" || self.speed.as_deref() != Some("standard"))
+    }
 }
 /// The arguments of `priceUsage(args)`. A token count that is not a finite
 /// non-negative number counts as zero, as in Node.
@@ -194,6 +199,57 @@ pub struct UsageArgs {
     pub historical_aggregate: bool,
     pub media: Option<Media>,
     pub reported: Reported,
+}
+
+impl UsageArgs {
+    /// The counts that are priced apart from the token slots, by their names in the rates of a stored row.
+    fn counts(&self) -> [(&'static str, f64); 8] {
+        let (reported, none) = (&self.reported, Media::default());
+        let media = self.media.as_ref().unwrap_or(&none);
+        [
+            ("webSearchCalls", reported.web_searches),
+            ("inputAudioTokens", reported.audio_input_tokens),
+            ("cacheReadAudioTokens", reported.audio_cache_read_tokens),
+            ("inputImageTokens", media.input_image_tokens),
+            ("outputImageTokens", media.output_image_tokens),
+            ("outputVideoTokens", media.output_video_tokens),
+            ("images", media.images),
+            ("seconds", media.seconds),
+        ]
+    }
+
+    /// An unpriced row's rates keep every count, so that [`Self::with_stored_counts`] prices it later as it would have been.
+    fn keep_counts(&self, rates: &mut Obj) {
+        for (key, count) in self.counts().into_iter().filter(|(_, count)| n(*count) > 0.0) {
+            rates.entry(key).or_insert_with(|| jnum(count));
+        }
+        if let Some(resolution) = self.media.as_ref().and_then(|media| media.resolution.as_deref()) {
+            rates.insert("resolution".into(), Value::from(resolution));
+        }
+    }
+
+    /// These arguments with the counts the `rates` of an unpriced row keep.
+    pub fn with_stored_counts(self, rates: &Value) -> Self {
+        let count = |key: &str| rates.get(key).and_then(Value::as_f64).map_or(0.0, n);
+        let text = |key: &str| rates.get(key).and_then(Value::as_str);
+        let media = Media {
+            reported_cost_usd: None,
+            input_image_tokens: count("inputImageTokens"),
+            output_image_tokens: count("outputImageTokens"),
+            output_video_tokens: count("outputVideoTokens"),
+            images: count("images"),
+            seconds: count("seconds"),
+            resolution: text("resolution").map(str::to_owned),
+        };
+        let reported = Reported {
+            speed: None,
+            audio_input_tokens: count("inputAudioTokens"),
+            audio_cache_read_tokens: count("cacheReadAudioTokens"),
+            web_searches: count("webSearchCalls"),
+        };
+        let is_media = media != Media::default() || text("unpricedReason") == Some("usage-not-reported");
+        Self { media: is_media.then_some(media), reported, ..self }
+    }
 }
 
 /// `{input, costUsd, rates}`: `None` is an unknown price, not a free request.
@@ -400,8 +456,7 @@ impl PricingCatalog {
         if args.input_tokens_known == Some(false) {
             provenance.insert("inputTokensKnown".into(), Value::Bool(false));
         }
-        // Anthropic can serve a request sent fast at standard speed, and bills what it served.
-        let sent = non_empty(&args.request_service_tier).filter(|tier| *tier != "fast" || args.reported.speed.as_deref() != Some("standard"));
+        let sent = args.reported.served(non_empty(&args.request_service_tier));
         if let Some(tier) = sent {
             provenance.insert("requestServiceTier".into(), Value::from(tier));
         }
@@ -417,6 +472,7 @@ impl PricingCatalog {
             provenance.insert("webSearchCalls".into(), jnum(searches));
         }
         let unpriced = |mut rates: Obj, reason: &str| {
+            args.keep_counts(&mut rates);
             rates.insert("unpricedReason".into(), Value::from(reason));
             PricedUsage { input, cost_usd: None, rates }
         };
@@ -529,6 +585,7 @@ impl PricingCatalog {
             return unpriced(rates, "usage-not-reported");
         }
         if !missing.is_empty() {
+            args.keep_counts(&mut rates);
             rates.insert("unpricedReason".into(), Value::from("missing-rate"));
             rates.insert("missingRates".into(), Value::from(missing));
             return PricedUsage { input, cost_usd: None, rates };

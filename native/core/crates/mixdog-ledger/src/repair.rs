@@ -79,6 +79,8 @@ pub struct PriceRequest {
     pub ts: i64,
     /// Imports are priced at their day, live records at their exact request time.
     pub historical: bool,
+    /// The rates the record is stored with: they hold the counts it has no column for (searches, audio and picture tokens).
+    pub stored_rates: Option<Value>,
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +247,7 @@ fn reprice_signature(
             kind: kind.to_owned(),
             ts: row.ts,
             historical: text_at(signature, 6) != "live",
+            stored_rates: old_rates.cloned(),
         })?
     };
     let cost = priced.cost_usd;

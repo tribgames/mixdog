@@ -239,10 +239,14 @@ fn merge_metadata(base: Option<Obj>, overlay: Option<Obj>, preserve_costs: bool,
         put(&mut out, key, value.cloned());
     }
     if !preserve_costs {
-        for key in AUDIO_KEYS {
-            if let Some(rate) = overlay.get(key) {
-                out.insert(key.into(), rate.clone());
-            }
+        // A source without a rate of its own for audio may repeat its text rate there, which says less than another's own
+        // audio rate. With no audio rate left, audio costs the text rate.
+        for (key, text) in AUDIO_KEYS.into_iter().zip(["inputCostPerM", "cacheReadCostPerM"]) {
+            let own = |meta: &Obj| meta.get(key).filter(|rate| Some(*rate) != meta.get(text)).cloned();
+            match own(&overlay).or_else(|| own(&base)) {
+                Some(rate) => out.insert(key.into(), rate),
+                None => out.shift_remove(key),
+            };
         }
     }
     let tiers = if !preserve_costs && is_array_nonempty(overlay.get("pricingTiers")) {

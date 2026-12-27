@@ -404,7 +404,8 @@ pub fn make_usage_record(args: &RecordArgs, pricing: &dyn UsagePricing, new_id: 
 
 /// [`make_usage_record`] with the attempt's dispatched tier (`priority`, `fast`, `ultrafast`, `flex`, or empty): only
 /// speed tiers (`priority`, `fast`, `ultrafast`) are written beside the price snapshot as `sentSpeedTier` so `flex`
-/// still groups as Standard speed; pricing reads `args.request_service_tier`.
+/// still groups as Standard speed, as does a `fast` one reported served at standard speed; pricing reads
+/// `args.request_service_tier`.
 pub fn make_usage_record_with(args: &RecordArgs, speed_tier: &str, pricing: &dyn UsagePricing, new_id: &dyn Fn() -> String) -> Result<UsageRow, String> {
     make_usage_record_inner(args, speed_tier, false, pricing, new_id)
 }
@@ -471,8 +472,8 @@ fn make_usage_record_inner(
     if !facts.output_tokens_known && !no_usage {
         rates_obj.insert("outputTokensKnown".into(), Value::Bool(false));
     }
-    if matches!(speed_tier, "priority" | "fast" | "ultrafast") {
-        rates_obj.insert("sentSpeedTier".into(), json!(speed_tier));
+    if let Some(tier @ ("priority" | "fast" | "ultrafast")) = facts.reported.served(Some(speed_tier)) {
+        rates_obj.insert("sentSpeedTier".into(), json!(tier));
     }
     let cost_source = if no_usage { NO_USAGE_COST_SOURCE } else { cost_source_of(kind, cost_usd.is_some(), reported) };
     let session_id = match args.session_id.as_deref() {

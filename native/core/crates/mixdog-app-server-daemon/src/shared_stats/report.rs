@@ -15,7 +15,7 @@ use super::code::Standing;
 
 /// The number of the way the figures are measured. It goes up with every change of what one of them means: the server can then
 /// leave out those that were measured wrongly.
-const MEASURE: u32 = 1;
+const MEASURE: u32 = 2;
 /// The server takes no larger report.
 const MAX_BYTES: usize = 32 * 1024;
 /// So many languages of a day go by their names, those with the most lines.
