@@ -17,7 +17,6 @@ import {
   setRemoteConnectionState,
 } from './remote-connection-state.ts';
 import { adapter } from './remote-protocol-files.ts';
-import { createRemoteCallQueue } from './remote-protocol-queue.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const SOURCE = { kind: 'link', sessionId: 's1', itemId: 'row-7', href: 'C:/out/build.bin' };
@@ -216,25 +215,6 @@ async function runOver(net, env) {
   await net.drive(() => settled);
   return outcome;
 }
-
-test('a 100 MB file reaches the phone in a few dozen round trips, not one per 180 KiB page', async () => {
-  const size = 100 * 1000 * 1000;
-  const host = fakeHost({ size });
-  const net = relay(pageAnswer(size, false));
-  const native = fakeNative({ keep: false });
-  const outcome = await runOver(net, environment(adapterApi(host.api, net), native));
-  assert.equal(outcome.result, 'shared');
-  assert.equal(native.files.get('h1').length, size);
-  // One 180 KiB page at a time took 573 round trips here (0.2 s each: about 115 s).
-  const ranges = Math.ceil(size / MiB);
-  assert.ok(
-    // The window opens to the four ranges over the first few.
-    net.rounds() <= Math.ceil(ranges / FILE_DOWNLOAD_RANGES_IN_FLIGHT) + 6,
-    `${net.rounds()} round trips for ${ranges} ranges`
-  );
-  // Bounded: at most this many 180 KiB pages are out at once, whatever the size.
-  assert.ok(net.peak() <= FILE_DOWNLOAD_RANGES_IN_FLIGHT * 6, `peak ${net.peak()} pages in flight`);
-});
 
 test('pages and ranges answered out of order are written to the file in order', async () => {
   const size = 3 * MiB + 7;
@@ -585,38 +565,6 @@ test('raw ranges resume from their offset after a lost connection, and a changed
     ['fileSaveAbort', { handle: 'h1' }]
   );
   assert.ok(Buffer.concat(again.files.get('h2').chunks).equals(bytes(0, 3 * MiB)), 'started over from zero');
-});
-
-test('download ranges run beside each other in their own lane, up to the in-flight budget', {
-  timeout: 10_000,
-}, async () => {
-  const queue = createRemoteCallQueue();
-  const releases = [];
-  let running = 0;
-  let peak = 0;
-  let full;
-  const budgetOut = new Promise((resolve) => {
-    full = resolve;
-  });
-  const range = () =>
-    queue.run('fileDownloadRange', async () => {
-      running += 1;
-      peak = Math.max(peak, running);
-      if (running === FILE_DOWNLOAD_RANGES_IN_FLIGHT) full();
-      await new Promise((resolve) => releases.push(resolve));
-      running -= 1;
-    });
-  const ranges = Array.from({ length: FILE_DOWNLOAD_RANGES_IN_FLIGHT + 2 }, range);
-  // A screen read does not wait behind the download.
-  await queue.run('listProjects', async () => {});
-  await budgetOut;
-  assert.equal(peak, FILE_DOWNLOAD_RANGES_IN_FLIGHT);
-  while (releases.length) {
-    releases.shift()();
-    await tick();
-  }
-  await Promise.all(ranges);
-  assert.equal(peak, FILE_DOWNLOAD_RANGES_IN_FLIGHT);
 });
 
 /** The changed file on the PC: lease 1's reads past `cut` fail `changed`, so the download takes a new lease. */

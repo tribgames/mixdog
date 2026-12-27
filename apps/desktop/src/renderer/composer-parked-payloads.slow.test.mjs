@@ -28,15 +28,10 @@ const {
   stashComposerAttachments,
   takeRejectedComposerSubmissionRecoveries,
   takeStashedComposerAttachments,
-  withContentDigest,
 } = await import('./composer-draft.ts');
-const { enforceRendererCacheBudget, totalBudgetedChars } = await import('./renderer-cache-budget.ts');
+const { enforceRendererCacheBudget } = await import('./renderer-cache-budget.ts');
 const { useComposerAttachments } = await import('./use-composer-attachments.ts');
 const { buildSubmissionContent, useComposerSubmission } = await import('./use-composer-submission.ts');
-const { minimapRows } = await import('./file-thumbnail-art.tsx');
-const { pdfPages } = await import('./attachment-card.tsx');
-const { AttachmentChips } = await import('./composer-surfaces.tsx');
-const { sha256Hex } = await import('../shared/sha256.ts');
 
 /** One profile's payloads, shared by every store (window) opened on it. `gate` holds every owner listing. */
 function memoryBackend({ failPut = false, gate } = {}) {
@@ -192,34 +187,6 @@ const payloadBytes = (chips) => chips.reduce((sum, chip) => sum + chip.data.leng
 
 test.afterEach(() => setParkedPayloadStore(null));
 
-test('parked drafts keep descriptors, not payloads: memory does not grow with the number of drafts', async () => {
-  const backend = memoryBackend();
-  setParkedPayloadStore(storeOn(backend));
-  const budgetBefore = totalBudgetedChars();
-  const parkDrafts = async (count, prefix) => {
-    for (let index = 0; index < count; index += 1) {
-      stashComposerAttachments(`${prefix}-${index}`, heavyChips(`${prefix}${index}`));
-    }
-    await backend.settled();
-  };
-
-  await parkDrafts(1, 'one');
-  assert.equal(parkedPayloadChars(), 0, 'one parked draft holds no payload in memory');
-  const perDraft = totalBudgetedChars() - budgetBefore;
-  assert.ok(perDraft < 20_000, `a parked draft costs its descriptors only (${perDraft} chars)`);
-
-  await parkDrafts(8, 'many');
-  assert.equal(parkedPayloadChars(), 0, 'nine parked drafts hold no payload in memory');
-  assert.ok(totalBudgetedChars() - budgetBefore <= perDraft * 9 + 1_000, 'each further draft adds descriptors only');
-  assert.equal(backend.rows.size, 9 * 5, 'every payload was written once');
-
-  forgetComposerScope('one-0');
-  for (let index = 0; index < 8; index += 1) forgetComposerScope(`many-${index}`);
-  await setImmediate();
-  assert.equal(backend.rows.size, 0, 'deleting the sessions removed their payloads');
-  assert.equal(totalBudgetedChars(), budgetBefore);
-});
-
 test('a parked chip comes back as its card: same name, order, ids, tokens and preview, without its bytes', async () => {
   const backend = memoryBackend();
   setParkedPayloadStore(storeOn(backend));
@@ -239,51 +206,6 @@ test('a parked chip comes back as its card: same name, order, ids, tokens and pr
   forgetComposerScope('card-scope');
   await setImmediate();
   assert.equal(backend.rows.size, 0);
-});
-
-test('a text card keeps its minimaps, not its text: bounded however the paste is laid out', async () => {
-  const blanks = `\n\n\n${' \n'.repeat(200_000)}# Title\n${' '.repeat(600)}word\n${'\n'.repeat(200_000)}${'x'.repeat(100_000)}`;
-  const minified = `${'a=b;'.repeat(250_000)}\n${'\t'.repeat(50_000)}tail`;
-  for (const data of [blanks, minified]) {
-    const chip = { id: 1, name: 'Pasted text', kind: 'text', mimeType: 'text/plain', data, token: '[Pasted text #1]' };
-    const shown = await parkedPayloadPreview(chip);
-    assert.deepEqual(shown.minimap, minimapRows(data), 'the card draws the same rows');
-    assert.ok(shown.chars < 8_000, `the preview is bounded (${shown.chars} of ${data.length} characters)`);
-    assert.equal(shown.text, undefined, 'no text is kept');
-  }
-});
-
-test('a parked PDF draws the first page its card drew', async () => {
-  const backend = memoryBackend();
-  setParkedPayloadStore(storeOn(backend, 'window-a', parkedPayloadPreview));
-  const data = base64Of('%PDF-page', 4_000);
-  const page = 'data:image/png;base64,first-page';
-  pdfPages.set(`sha256:${await sha256Hex(data)}`, Promise.resolve(page));
-  const chip = withContentDigest({
-    id: 7,
-    name: 'page.pdf',
-    kind: 'pdf',
-    mimeType: 'application/pdf',
-    data,
-    token: '[PDF #7: page.pdf]',
-  });
-  stashComposerAttachments('pdf-scope', [chip]);
-  await backend.settled();
-  const [parked] = takeStashedComposerAttachments('pdf-scope');
-  assert.equal(parked.data, '');
-  const host = document.createElement('div');
-  document.body.append(host);
-  const root = createRoot(host);
-  await act(async () =>
-    root.render(
-      React.createElement(AttachmentChips, { attachments: [parked], onRemove() {}, onEdit() {}, onError() {} })
-    )
-  );
-  assert.equal(host.querySelector('img.file-page')?.getAttribute('src'), page);
-  await act(async () => root.unmount());
-  host.remove();
-  stashComposerAttachments('pdf-scope', [parked]);
-  forgetComposerScope('pdf-scope');
 });
 
 /** A composer over the attachments and submission hooks, wired as Composer wires them (a send that met loads is

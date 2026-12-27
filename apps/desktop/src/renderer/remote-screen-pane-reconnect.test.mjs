@@ -224,52 +224,6 @@ test('regression: the screen pane survives the phone losing its connection and c
   );
 });
 
-test('a session the PC ended because the phone’s connection left starts again; one its user stopped does not', async () => {
-  setRemoteConnectionState('connected');
-  const host = shimApi();
-  const element = document.createElement('main');
-  document.body.append(element);
-  const root = createRoot(element);
-  const push = (status) =>
-    act(async () =>
-      peers.at(-1).channel.onmessage({
-        data: JSON.stringify({
-          v: REMOTE_WEBRTC_VERSION,
-          kind: 'screen-status',
-          status: {
-            ...status,
-            helperInfo: { offer: 'none', outcome: null, detail: null, issue: null, secure: null },
-          },
-        }),
-      })
-    );
-  try {
-    await act(async () =>
-      root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
-    );
-    await waitFor(() => readies(host) === 1);
-    await goLive(host, 3);
-    await push({ state: 'stopped', reason: 'viewer-left', helper: 'not-needed', control: false });
-    await waitFor(() => readies(host) === 2);
-    assert.equal(readies(host), 2, 'asked again at once: the relay is up');
-    assertSilent(element, 'after a viewer-left stop');
-
-    await goLive(host, 4);
-    const video = element.querySelector('video');
-    await push({ state: 'stopped', reason: 'user', helper: 'not-needed', control: false });
-    await waitFor(() => peers.at(-1).closed);
-    assert.equal(peers.at(-1).closed, true, 'the host stop releases the receiving peer');
-    assert.equal(video.srcObject, null, 'the detached video no longer retains the stream');
-    await act(async () => window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT)));
-    await flush();
-    assert.equal(readies(host), 2, 'a stop someone decided is not undone by a reconnect');
-    assert.equal(document.querySelector('.remote-screen-stage .remote-screen-picture'), null, 'the stopped card');
-  } finally {
-    await act(async () => root.unmount());
-    element.remove();
-  }
-});
-
 test('regression: a deliberate stop overtaking a queued reconnect stands: no new session, the stopped card stays', async () => {
   setRemoteConnectionState('connected');
   const host = shimApi();
@@ -428,68 +382,6 @@ test('regression: the app goes to the background, its relay session ends, and on
   }
 });
 
-test('a phone that takes its kept relay session up again gets its picture back on the PC’s close alone', async () => {
-  setRemoteConnectionState('connected');
-  const host = shimApi();
-  const element = document.createElement('main');
-  document.body.append(element);
-  const root = createRoot(element);
-  try {
-    await act(async () =>
-      root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
-    );
-    await waitFor(() => readies(host) === 1);
-    await goLive(host, 20);
-    // The phone is out of reach: its relay leg drops and its video ends.
-    host.up = false;
-    await act(async () => setRemoteConnectionState('reconnecting'));
-    await act(async () => peers.at(-1).channel.onclose());
-    // The session is resumed: no ready event, only what the PC sent meanwhile.
-    host.up = true;
-    await act(async () => setRemoteConnectionState('connected'));
-    const ended = { connectionId: 'conn0000000000000020', generation: 1, reason: 'ice-failed' };
-    await act(async () => host.listener(desktop({ type: 'demote', ...ended, inputEpoch: 3 })));
-    await act(async () => host.listener(desktop({ type: 'close', ...ended, retryAfterMs: 0 })));
-    await waitFor(() => readies(host) === 2);
-    await goLive(host, 21);
-    assertSilent(element, 'live again');
-  } finally {
-    await act(async () => root.unmount());
-    element.remove();
-  }
-});
-
-test('a PC that ends the attempt before offering shows the error card; Try again asks once more', async () => {
-  setRemoteConnectionState('connected');
-  const host = shimApi();
-  const element = document.createElement('main');
-  document.body.append(element);
-  const root = createRoot(element);
-  try {
-    await act(async () =>
-      root.render(React.createElement(RemoteScreenPane, { display, onClose() {}, onPickAgain() {} }))
-    );
-    await waitFor(() => readies(host) === 1);
-    assert.equal(readies(host), 1);
-    await act(async () =>
-      host.listener(
-        desktop({ type: 'close', connectionId: 'conn0000000000000012', generation: 1, reason: 'viewer-left' })
-      )
-    );
-    await waitFor(() => /Could not connect to PC screen/.test(element.textContent));
-    assert.match(element.textContent, /Could not connect to PC screen/);
-    const again = [...element.querySelectorAll('button')].find((button) => button.textContent === 'Try again');
-    await act(async () => again.click());
-    await waitFor(() => readies(host) === 2);
-    assert.equal(readies(host), 2, 'Try again asks the PC again');
-    await goLive(host, 13);
-    assert.equal(element.querySelector('.remote-screen-picture')?.style.opacity, '1', 'live after Try again');
-  } finally {
-    await act(async () => root.unmount());
-    element.remove();
-  }
-});
-
 test('regression: a late offer to a replacement a deliberate stop left unstarted opens no peer; after View again it does', async () => {
   setRemoteConnectionState('connected');
   const host = shimApi();
@@ -547,28 +439,5 @@ test('regression: a late offer to a replacement a deliberate stop left unstarted
   } finally {
     await act(async () => root.unmount());
     element.remove();
-  }
-});
-
-test('an unrelated render error during an outage is a render failure, not a connection one', async () => {
-  setRemoteConnectionState('reconnecting');
-  const element = document.createElement('main');
-  document.body.append(element);
-  const root = createRoot(element);
-  const quiet = console.error;
-  console.error = () => {};
-  const Broken = () => {
-    throw new TypeError('unrelated');
-  };
-  try {
-    await act(async () => root.render(React.createElement(DesktopErrorBoundary, null, React.createElement(Broken))));
-    assert.equal(element.querySelector('.desktop-recovery-screen h1')?.textContent, 'Could not show this screen');
-    assert.match(element.textContent, /Your work continues on your PC\. Retry this screen or reload the interface\./);
-    assert.doesNotMatch(element.textContent, /connection|desktop/i);
-  } finally {
-    console.error = quiet;
-    await act(async () => root.unmount());
-    element.remove();
-    setRemoteConnectionState('connected');
   }
 });

@@ -227,9 +227,13 @@ pub struct Next {
 
 /// What is to be asked of the server next.
 enum Step {
-    Drop(Ticket),
-    Ticket(State),
-    Report { state: State, ticket: Ticket, report: Report },
+    /// For the consent of this epoch.
+    Ticket(String),
+    Report {
+        state: State,
+        ticket: Ticket,
+        report: Report,
+    },
 }
 
 enum Report {
@@ -309,11 +313,8 @@ fn known_plans(last: Option<&Told>, now: i64) -> Vec<PlanRow> {
 }
 
 fn next_step(control: &Control, now: i64) -> Option<Step> {
-    if let Some(ticket) = control.drops.first() {
-        return Some(Step::Drop(ticket.clone()));
-    }
     let state = control.state.clone()?;
-    let Some(ticket) = state.ticket.clone() else { return Some(Step::Ticket(state)) };
+    let Some(ticket) = state.ticket.clone() else { return Some(Step::Ticket(state.epoch)) };
     let (day, report) = control.reports.iter().find(|(_, report)| report.due <= now)?;
     Some(Step::Report { state, ticket, report: Report::Closed(*day, report.clone()) })
 }
@@ -377,7 +378,7 @@ impl House {
         Ok(Standing { offered: true, since: Some(state.since), awaits })
     }
 
-    /// Takes part from now on, or no more. What is asked of the server for it goes on behind the answer.
+    /// Takes part from now on, or no more. What is asked of the server for it goes on behind the answer; for leaving, nothing is.
     pub async fn set_sharing(self: &Arc<Self>, on: bool) -> Result<Standing, Failed> {
         let now = (self.now)();
         if !self.offered() {
@@ -392,11 +393,13 @@ impl House {
         mixdog_rt::uses::listen(on);
         self.rest.store(0, Ordering::Relaxed);
         self.open_rest.store(0, Ordering::Relaxed);
-        let house = self.clone();
-        drop(mixdog_rt::spawn("stats.talk", mixdog_rt::TaskClass::Work, async move {
-            // What failed is tried again later.
-            let _ = if on { house.tell().await } else { house.talk(None).await };
-        }));
+        if on {
+            let house = self.clone();
+            drop(mixdog_rt::spawn("stats.talk", mixdog_rt::TaskClass::Work, async move {
+                // What failed is tried again later.
+                let _ = house.tell().await;
+            }));
+        }
         self.standing().await
     }
 
@@ -529,6 +532,7 @@ impl House {
         }
         let next = match told {
             _ if control.retry.at > now => control.retry.at,
+            _ if control.state.as_ref().is_some_and(|state| state.earlier) => now,
             Some(told) if told.at + EVERY > now => told.at + EVERY,
             None if control.state.is_some() => now,
             // Joined through another core, it is noticed in time.
@@ -538,9 +542,10 @@ impl House {
         Ok(())
     }
 
-    /// Tells what was used before the consent, once: the reports of the seven days before are kept for sending, and what was used
-    /// of the day it was given is counted as if the person had taken part. Read in portions, and given up when the consent is
-    /// withdrawn meanwhile. Gives the plans of today.
+    /// Tells what was used before the consent, once: the reports of the seven days before that the ticket has none of are kept for
+    /// sending, and what was used of the day it was given is counted as if the person had taken part. After a ticket was lost, the
+    /// seven days before the open one are told so. Read in portions, and given up when the consent is withdrawn meanwhile. Gives
+    /// the plans of today.
     async fn earlier(&self) -> Result<Vec<PlanRow>, Failed> {
         let _one = self.talking.acquire().await.expect("semaphore is never closed");
         let plans = self.read_earlier().await;
@@ -552,7 +557,8 @@ impl House {
     async fn read_earlier(&self) -> Result<Vec<PlanRow>, Failed> {
         let Some(state) = self.awaiting(None).await? else { return Ok(Vec::new()) };
         self.learn(false).await?;
-        let first = state.day_of(state.since);
+        let (first, closed) = (state.day_of(state.since).max(state.sealed + 1), state.closed.clone().unwrap_or_default());
+        let until = state.since.max(state.end_of(first - 1) - 1);
         let begin = state.end_of(first - LATE_DAYS - 1);
         let mut days: BTreeMap<i64, Tally> = BTreeMap::new();
         let mut today = BTreeSet::new();
@@ -562,7 +568,6 @@ impl House {
         let mut made = self.made(since, made_until).await?;
         let mut from = Some(begin);
         while let Some(at) = from {
-            let until = state.since;
             let (rows, next) = self.read(false, move |conn| share::earlier(conn, at, until)).await?;
             let mut open = Vec::new();
             for earlier in rows {
@@ -576,7 +581,9 @@ impl House {
                 let Some(row) = placed(&mut sessions, earlier) else { continue };
                 let day = state.day_of(at);
                 if day < first {
-                    days.entry(day).or_default().add(row);
+                    if !closed.contains(&day) {
+                        days.entry(day).or_default().add(row);
+                    }
                 } else {
                     if row.request {
                         today.insert(catalogue::provider(&row.provider));
@@ -695,9 +702,9 @@ impl House {
                 due.push(state.end_of(state.day_of(now - SETTLED)) + SETTLED);
             }
             due.extend(control.reports.iter().map(|(_, report)| report.due.max(control.retry.at)));
-        }
-        if !control.drops.is_empty() || control.state.as_ref().is_some_and(|state| state.ticket.is_none()) {
-            due.push(control.retry.at);
+            if state.ticket.is_none() {
+                due.push(control.retry.at);
+            }
         }
         due.into_iter().filter(|at| *at > now).min().unwrap_or(now)
     }
@@ -902,10 +909,9 @@ impl House {
                 },
             };
             let goes_on = match step {
-                Step::Drop(ticket) => self.drop_ticket(ticket, control.retry).await?,
-                Step::Ticket(state) => {
+                Step::Ticket(epoch) => {
                     new_ticket = true;
-                    self.ask_ticket(state, control.retry).await?
+                    self.ask_ticket(epoch, control.retry).await?
                 }
                 Step::Report { state, ticket, report } => self.send(state, ticket, report, control.retry, new_ticket).await?,
             };
@@ -930,17 +936,7 @@ impl House {
         vec![("authorization".to_owned(), format!("Bearer {}.{}", ticket.id, ticket.secret))]
     }
 
-    async fn drop_ticket(&self, ticket: Ticket, retry: Retry) -> Result<bool, Failed> {
-        let answer = self.server.ask("DELETE", &format!("/v1/tickets/{}", ticket.id), Self::proof(&ticket), Vec::new()).await;
-        // 401: the server knows no such ticket.
-        if !answer.as_ref().is_some_and(|answer| matches!(answer.status, 204 | 401)) {
-            return self.wait(retry, answer.as_ref()).await;
-        }
-        self.write(move |conn| share::dropped(conn, &ticket.id)).await?;
-        self.answered(retry).await
-    }
-
-    async fn ask_ticket(&self, state: State, retry: Retry) -> Result<bool, Failed> {
+    async fn ask_ticket(&self, epoch: String, retry: Retry) -> Result<bool, Failed> {
         let answer = self.server.ask("POST", "/v1/tickets", Vec::new(), Vec::new()).await;
         #[derive(serde::Deserialize)]
         struct Issued {
@@ -954,12 +950,11 @@ impl House {
             .filter(|answer| answer.status == 201)
             .and_then(|answer| serde_json::from_slice::<Issued>(&answer.body).ok())
             .filter(|issued| word(&issued.ticket) && word(&issued.secret));
-        let Some(issued) = issued else { return self.wait(retry, answer.as_ref()).await };
-        let epoch = state.epoch.clone();
+        let Some(issued) = issued else { return self.wait(epoch, None, retry, answer.as_ref()).await };
         let ticket = Ticket { id: issued.ticket, secret: issued.secret };
-        self.write(move |conn| share::issued(conn, &epoch, &ticket)).await?;
-        self.follow(&state, answer.as_ref()).await?;
-        self.answered(retry).await
+        let (server_now, now) = (answer.as_ref().and_then(Answer::date), (self.now)());
+        self.write(move |conn| share::issued(conn, ticket, server_now, now)).await?;
+        self.answered(epoch, retry).await
     }
 
     async fn send(&self, state: State, ticket: Ticket, report: Report, retry: Retry, new_ticket: bool) -> Result<bool, Failed> {
@@ -971,6 +966,13 @@ impl House {
         if state.day_of((self.now)()) - day > LATE_DAYS {
             self.write(move |conn| share::settled(conn, &epoch, day, revision)).await?;
             return Ok(true);
+        }
+        let closed = matches!(report, Report::Closed(..)).then_some(day);
+        if closed.is_some() {
+            let epoch = epoch.clone();
+            if !self.write(move |conn| share::hand_over(conn, &epoch, day)).await? {
+                return Ok(true);
+            }
         }
         let mut headers = Self::proof(&ticket);
         headers.push(("content-type".to_owned(), "application/json".to_owned()));
@@ -985,16 +987,16 @@ impl House {
                 };
                 self.write(done).await?;
                 self.follow(&state, answer.as_ref()).await?;
-                self.answered(retry).await
+                self.answered(state.epoch, retry).await
             }
             // The next step asks for another ticket; a new one that is refused as well waits.
             Some(401) => {
                 self.write(move |conn| share::forgotten(conn, &epoch, &ticket.id)).await?;
-                if new_ticket { self.wait(retry, answer.as_ref()).await } else { Ok(true) }
+                if new_ticket { self.wait(state.epoch, None, retry, answer.as_ref()).await } else { Ok(true) }
             }
             _ => {
                 self.follow(&state, answer.as_ref()).await?;
-                self.wait(retry, answer.as_ref()).await
+                self.wait(epoch, closed, retry, answer.as_ref()).await
             }
         }
     }
@@ -1006,20 +1008,20 @@ impl House {
     }
 
     /// The failures before this answer are over.
-    async fn answered(&self, before: Retry) -> Result<bool, Failed> {
+    async fn answered(&self, epoch: String, before: Retry) -> Result<bool, Failed> {
         if before != Retry::default() {
-            self.write(|conn| share::retry(conn, Retry::default())).await?;
+            self.write(move |conn| share::retry(conn, &epoch, None, Retry::default())).await?;
         }
         Ok(true)
     }
 
-    /// Nothing is asked for a while, longer after each failure.
-    async fn wait(&self, before: Retry, answer: Option<&Answer>) -> Result<bool, Failed> {
+    /// Nothing is asked for a while, longer after each failure. `untaken` is the closed day whose report failed.
+    async fn wait(&self, epoch: String, untaken: Option<i64>, before: Retry, answer: Option<&Answer>) -> Result<bool, Failed> {
         let tries = before.tries.saturating_add(1);
         let own = RETRY << (tries - 1).min(5);
         let wait = (own / 2 + some_of(own)).max(answer.map_or(0, Answer::retry_after_ms));
         let retry = Retry { at: (self.now)() + wait, tries };
-        self.write(move |conn| share::retry(conn, retry)).await?;
+        self.write(move |conn| share::retry(conn, &epoch, untaken, retry)).await?;
         Ok(false)
     }
 

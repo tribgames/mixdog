@@ -41,7 +41,7 @@ function mentionMatchAt(draft: string, caretOffset: number): MentionMatch | null
  *  characters after it, so `$HOME` or `@x$y` never open the skill palette.
  *  A `$` inside Markdown code (judged on the whole draft, as the runtime
  *  will) is never a mention, so the palette stays shut there. */
-export function skillMentionMatchAt(draft: string, caretOffset: number): MentionMatch | null {
+function skillMentionMatchAt(draft: string, caretOffset: number): MentionMatch | null {
   const beforeCaret = draft.slice(0, Math.max(0, Math.min(caretOffset, draft.length)));
   const match = /(^|[\s([{"'`])\$([a-z0-9-]*)$/.exec(beforeCaret);
   if (!match) return null;

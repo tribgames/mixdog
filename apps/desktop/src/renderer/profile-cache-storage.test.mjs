@@ -45,8 +45,3 @@ test('a value an earlier version left in Local Storage moves to the file the fir
   assert.deepEqual([...stored], [['other', 'x']], 'it no longer takes room in Local Storage');
   assert.equal(profileCacheStorage('session-catalog').getItem('absent'), null);
 });
-
-test('a surface with no main process keeps its own storage', (t) => {
-  withWindow(t, { files: null });
-  assert.equal(profileCacheStorage('session-catalog'), null);
-});

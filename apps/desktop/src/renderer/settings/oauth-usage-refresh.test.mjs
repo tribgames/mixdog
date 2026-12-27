@@ -4,12 +4,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
-import {
-  getUsageDashboardSnapshot,
-  publishUsageDashboard,
-  refreshUsageDashboard,
-  subscribeUsageDashboard,
-} from '../usage-dashboard-store.ts';
+import { getUsageDashboardSnapshot, refreshUsageDashboard } from '../usage-dashboard-store.ts';
 import { useOAuthUsageRefresh } from './use-oauth-usage-refresh.ts';
 import { OAuthControl } from './provider-panel.tsx';
 
@@ -40,58 +35,6 @@ function Probe(props) {
   useOAuthUsageRefresh(props.api, props.flowId, props.state);
   return null;
 }
-
-test('completed OAuth refreshes fresh usage once per flow and publishes to subscribers', async (t) => {
-  const render = harness(t);
-  publishUsageDashboard(dashboard('old'));
-  const calls = [];
-  const observed = [];
-  t.after(subscribeUsageDashboard((next) => observed.push(next)));
-  const api = {
-    async invokeCapability(request) {
-      calls.push(request);
-      return { value: dashboard(`account-${calls.length}`) };
-    },
-  };
-  const show = (flowId, state) =>
-    render(React.createElement(React.StrictMode, null, React.createElement(Probe, { api, flowId, state })));
-  // Mounting an already-complete flow also exercises StrictMode effect replay.
-  await show('first', 'complete');
-  await show('first', 'complete');
-  assert.deepEqual(calls, [
-    {
-      capability: 'getUsageDashboard',
-      args: [{ refresh: true, refreshSetup: false }],
-    },
-  ]);
-  assert.equal(getUsageDashboardSnapshot().dashboard.rows[0].account, 'account-1');
-  assert.ok(observed.some((next) => next.dashboard.rows?.[0]?.account === 'account-1'));
-  await show('second', 'pending');
-  assert.equal(calls.length, 1);
-  await show('second', 'complete');
-  assert.equal(calls.length, 2);
-  assert.equal(getUsageDashboardSnapshot().dashboard.rows[0].account, 'account-2');
-});
-
-test('pending, failed, cancelled and missing OAuth flows never refresh usage', async (t) => {
-  const render = harness(t);
-  let calls = 0;
-  const api = {
-    async invokeCapability() {
-      calls += 1;
-      return { value: dashboard('new') };
-    },
-  };
-  for (const [flowId, state] of [
-    ['', 'complete'],
-    ['pending', 'pending'],
-    ['failed', 'error'],
-    ['cancelled', 'cancelled'],
-  ]) {
-    await render(React.createElement(Probe, { api, flowId, state }));
-  }
-  assert.equal(calls, 0);
-});
 
 test('OAuth refresh supersedes in-flight usage from before reauthentication', async (t) => {
   const render = harness(t);

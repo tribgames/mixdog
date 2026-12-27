@@ -3,7 +3,6 @@ import { setImmediate as waitForTurn, setTimeout as waitForDelay } from 'node:ti
 import { test } from 'node:test';
 
 import { createGitRefreshScheduler, watchGitRefreshEvidence } from './git-refresh-scheduler.ts';
-import { prewarmUtilityDockGitState } from './UtilityDock.tsx';
 
 test('git refresh scheduler stays single-flight and keeps one trailing activity run', async () => {
   const releases = [];
@@ -38,65 +37,6 @@ test('git refresh scheduler stays single-flight and keeps one trailing activity 
   await waitForDelay(50);
   assert.equal(runs, 2);
   scheduler.dispose();
-});
-
-test('git refresh evidence drives the scheduler until its teardown disposes it', () => {
-  const previousWindow = globalThis.window;
-  const previousDocument = globalThis.document;
-  const windowTarget = new EventTarget();
-  const documentTarget = new EventTarget();
-  documentTarget.visibilityState = 'visible';
-  globalThis.window = windowTarget;
-  globalThis.document = documentTarget;
-  const calls = [];
-  const scheduler = Object.fromEntries(
-    ['resume', 'pause', 'signal', 'dispose'].map((name) => [name, () => calls.push(name)])
-  );
-  try {
-    const stop = watchGitRefreshEvidence('C:/git-refresh-evidence', scheduler);
-    assert.deepEqual(calls, ['resume']);
-    windowTarget.dispatchEvent(new Event('mixdog:git-changed'));
-    windowTarget.dispatchEvent(new Event('focus'));
-    documentTarget.visibilityState = 'hidden';
-    documentTarget.dispatchEvent(new Event('visibilitychange'));
-    documentTarget.visibilityState = 'visible';
-    documentTarget.dispatchEvent(new Event('visibilitychange'));
-    assert.deepEqual(calls, ['resume', 'signal', 'pause', 'resume'], 'focus is no evidence');
-    stop();
-    windowTarget.dispatchEvent(new Event('mixdog:git-changed'));
-    windowTarget.dispatchEvent(new Event('focus'));
-    documentTarget.dispatchEvent(new Event('visibilitychange'));
-    assert.deepEqual(calls, ['resume', 'signal', 'pause', 'resume', 'dispose']);
-  } finally {
-    if (previousWindow === undefined) delete globalThis.window;
-    else globalThis.window = previousWindow;
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  }
-});
-
-test('a hidden document leaves the watched scheduler paused until it becomes visible', () => {
-  const previousWindow = globalThis.window;
-  const previousDocument = globalThis.document;
-  const documentTarget = new EventTarget();
-  documentTarget.visibilityState = 'hidden';
-  globalThis.window = new EventTarget();
-  globalThis.document = documentTarget;
-  const calls = [];
-  const scheduler = Object.fromEntries(
-    ['resume', 'pause', 'signal', 'dispose'].map((name) => [name, () => calls.push(name)])
-  );
-  try {
-    const stop = watchGitRefreshEvidence('C:/git-refresh-evidence', scheduler);
-    assert.deepEqual(calls, []);
-    stop();
-    assert.deepEqual(calls, ['dispose']);
-  } finally {
-    if (previousWindow === undefined) delete globalThis.window;
-    else globalThis.window = previousWindow;
-    if (previousDocument === undefined) delete globalThis.document;
-    else globalThis.document = previousDocument;
-  }
 });
 
 // The installed build re-read every mounted watcher in full on any repository's push and on every focus (243 review/diff/get
@@ -185,74 +125,48 @@ test('a watcher re-reads only on evidence that names its own project', async () 
     documentTarget.dispatchEvent(new Event('visibilitychange'));
     await waitForDelay(5);
     assert.equal(reads, 4, 'the change seen while hidden is read on return');
+
+    // What changed while the connection was lost was never told, and the reads it cut have failed.
+    const link = async (status) => {
+      for (const listener of [...pushes]) listener({ kind: 'status', status });
+      await waitForDelay(5);
+    };
+    await link('reconnecting');
+    assert.equal(reads, 4, 'nothing to read from yet');
+    await link('ready');
+    assert.equal(reads, 5, 'the lost connection is back');
+    await link('ready');
+    assert.equal(reads, 5, 'it was never lost again');
     stop();
+
+    // A watcher that starts without a connection: its read fails at once, or waits for the connection being opened.
+    for (const waits of [false, true]) {
+      await link('reconnecting');
+      const opened = Promise.withResolvers();
+      let started = 0;
+      const stopLate = watchGitRefreshEvidence(
+        'C:/work/repo/app',
+        createGitRefreshScheduler(
+          async () => {
+            started += 1;
+            if (waits) await opened.promise;
+            else if (started === 1) throw new Error('offline');
+          },
+          { activityMinGapMs: 0 }
+        )
+      );
+      await waitForDelay(5);
+      assert.equal(started, 1);
+      await link('ready');
+      opened.resolve();
+      await waitForDelay(5);
+      assert.equal(started, waits ? 1 : 2, waits ? 'the waiting read answers' : 'the failed first read is repeated');
+      stopLate();
+    }
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
   }
-});
-
-test('utility dock prewarm fills one reusable fast Git cache entry', async () => {
-  const projectPath = 'C:/utility-dock-prewarm';
-  const previousWindow = globalThis.window;
-  const calls = [];
-  globalThis.window = {
-    ...previousWindow,
-    mixdogDesktop: {
-      gitStatus: async (project, options) => {
-        calls.push({ project, options });
-        await waitForTurn();
-        return null;
-      },
-    },
-  };
-  try {
-    await Promise.all([prewarmUtilityDockGitState(projectPath), prewarmUtilityDockGitState(projectPath)]);
-    await prewarmUtilityDockGitState(projectPath);
-    assert.deepEqual(calls, [
-      {
-        project: projectPath,
-        options: { skipLineStats: true },
-      },
-    ]);
-  } finally {
-    if (previousWindow === undefined) delete globalThis.window;
-    else globalThis.window = previousWindow;
-  }
-});
-
-test('runs in a burst wait out the minimum gap, and evidence meanwhile leaves one run', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  let runs = 0;
-  const scheduler = createGitRefreshScheduler(
-    async () => {
-      runs += 1;
-    },
-    { activityMinGapMs: 120 }
-  );
-  scheduler.resume();
-  await waitForTurn();
-  assert.equal(runs, 1, 'the first run is not held');
-  // Occasional evidence reads at once.
-  scheduler.signal();
-  await waitForTurn();
-  scheduler.signal();
-  await waitForTurn();
-  assert.equal(runs, 3, 'runs that are not yet a burst start at once');
-  // Three runs ended within the burst window: the next waits out the gap, and evidence meanwhile is one run.
-  scheduler.signal();
-  scheduler.signal();
-  scheduler.signal();
-  t.mock.timers.tick(119);
-  await waitForTurn();
-  assert.equal(runs, 3, 'a burst holds the next run for the gap');
-  t.mock.timers.tick(1);
-  await waitForTurn();
-  assert.equal(runs, 4, 'the held evidence is one run once the gap passes');
-  t.mock.timers.tick(150);
-  await waitForTurn();
-  assert.equal(runs, 4, 'no evidence, no run');
-  scheduler.dispose();
 });

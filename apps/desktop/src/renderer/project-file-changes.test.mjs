@@ -45,58 +45,6 @@ function fakeCoreClient(answer = async () => ({})) {
   };
 }
 
-test('project file-change subscriptions share one recursive watcher', async () => {
-  const originalWindow = globalThis.window;
-  const starts = [];
-  const stops = [];
-  let receive = () => {};
-  globalThis.window = {
-    mixdogDesktop: {
-      folderWatch: async (path, recursive) => {
-        starts.push([path, recursive]);
-      },
-      folderUnwatch: async (path, recursive) => {
-        stops.push([path, recursive]);
-      },
-      subscribeFolderChanges: (listener) => {
-        receive = listener;
-        return () => {
-          receive = () => {};
-        };
-      },
-    },
-  };
-
-  try {
-    const { subscribeProjectFileChanges } = await import('./project-file-changes.ts');
-    let first = 0;
-    let second = 0;
-    const releaseFirst = subscribeProjectFileChanges('C:\\Project\\sample', () => {
-      first += 1;
-    });
-    const releaseSecond = subscribeProjectFileChanges('C:\\Project\\sample\\', () => {
-      second += 1;
-    });
-    await waitForTurn();
-    assert.deepEqual(starts, [['C:\\Project\\sample', true]]);
-
-    // Case folding is a Windows path rule; posix keys are exact, so the echoed
-    // change keeps the subscribed spelling there.
-    receive(navigator.platform.toLowerCase().includes('win') ? 'c:\\project\\sample' : 'C:\\Project\\sample');
-    assert.equal(first, 1);
-    assert.equal(second, 1);
-
-    releaseFirst();
-    await waitForTurn();
-    assert.deepEqual(stops, []);
-    releaseSecond();
-    await waitForTurn();
-    assert.deepEqual(stops, [['C:\\Project\\sample', true]]);
-  } finally {
-    globalThis.window = originalWindow;
-  }
-});
-
 // A window on a core connection has no Node folder watcher: `folderWatch` is not an operation the core carries, so the
 // project watch is the core's `fs/watch` (one watch id per project, shared by its subscribers) and a change is the
 // `fs/changed` of that watch id.

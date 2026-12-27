@@ -12,16 +12,6 @@
   .workspace {
     border-radius: 0;
   }
-  /* Phones only: their tab strip is hidden, so Studio's header row carries
-     the drawer reopen control. A PC window keeps the Activity Rail instead. */
-  html[data-mixdog-mobile-tabs] .studio-header {
-    display: flex;
-  }
-  .session-header-menu {
-    display: grid;
-    place-items: center;
-    margin: 0 2px 0 -6px;
-  }
   /* Narrow layouts retain the same desktop chrome and only fold panels. */
   .main-panel {
     flex-direction: column;

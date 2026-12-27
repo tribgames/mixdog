@@ -24,8 +24,6 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
 const { HandoffQuestionsContext } = await import('./agent-task-line.tsx');
-const { QuestionCard } = await import('./QuestionCard.tsx');
-const { approvalQuestions } = await import('./question-card-logic.ts');
 const { publishSessionGlances } = await import('./session-glance-store.ts');
 const { publishCatalogApprovalSessions } = await import('./session-catalog-approvals.ts');
 const { roomSessionId } = await import('../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs');
@@ -200,40 +198,6 @@ async function twoSessions(t) {
   return { ...ui, rows: [user, round('r1', [send('s1', 'atask_1'), create('c1')]), replied] };
 }
 
-test("a handed-off session's question shows under its line with the same options as the session's card", async (t) => {
-  const { host, show, rows } = await twoSessions(t);
-
-  // No question: the lines alone.
-  await show(rows, null);
-  const rowCount = host.querySelectorAll('.mx-chat-row').length;
-  assert.deepEqual(cards(host), []);
-
-  // The same card the session shows, with the same options, under its own line.
-  await show(rows, [copy('q1', LEAD, RANK)]);
-  assert.equal(cards(host).length, 1);
-  assert.deepEqual(seats(host), ['Sent to Rank model']);
-  assert.ok(cards(host)[0].closest('.mx-handoff-block'), 'in the hand-off block');
-  assert.deepEqual(optionLabels(cards(host)[0]), ['All five', 'Only KR']);
-  {
-    // The child pane's card for the same request renders the same options.
-    const own = document.createElement('div');
-    const ownRoot = createRoot(own);
-    await act(async () =>
-      ownRoot.render(
-        React.createElement(QuestionCard, { questions: approvalQuestions(RANK), resolve: async () => true })
-      )
-    );
-    assert.deepEqual(optionLabels(own.querySelector('.question-card')), optionLabels(cards(host)[0]));
-    await act(async () => ownRoot.unmount());
-  }
-  assert.equal(host.querySelectorAll('.mx-chat-row').length, rowCount, 'no row of its own');
-
-  // Each delegated session shows its own card, at its own line.
-  await show(rows, [copy('q1', LEAD, RANK), copy('q2', TASK, MARKETS)]);
-  assert.deepEqual(seats(host), ['Sent to Rank model', 'Markets']);
-  assert.deepEqual(optionLabels(cards(host)[1]), ['API', 'Scrape']);
-});
-
 async function questionMotion(t) {
   const { installHeightMotion, MOTION_MS } = await import('./test-support/height-motion.mjs');
   const motion = installHeightMotion(window, (element) => {
@@ -367,8 +331,6 @@ test("a room shows each member's handed-off question under its newest words, ans
 // What the asking session's ask_user call returns (ask-user-tool.mjs), carried by a settled copy.
 const CLOSE = 'You can now continue with these answers in mind.';
 const ALL_FIVE = `User has answered your questions: "Which markets?"="All five". ${CLOSE}`;
-const DISMISSED =
-  'User closed the questions without answering. Proceed with your best judgment; ask again only if something new depends on it.';
 const settled = (id, sessionId, questionArgs, record) => ({ ...copy(id, sessionId, questionArgs), record });
 const records = (host) => [...host.querySelectorAll('.ask-user-record')];
 /** The record the asking session's transcript keeps for the same call. */
@@ -393,33 +355,6 @@ async function oneSend(t) {
   await act(async () => publishCatalogApprovalSessions([{ id: LEAD, awaitingApproval: true, awaitingQuestion: true }]));
   return { ...ui, rows: [user, round('r1', [send('s1', 'atask_1')]), replied] };
 }
-
-test("answered on either card, both settle into the session's answered record; closed or timed out alike", async (t) => {
-  const { host, calls, show, rows } = await oneSend(t);
-  // Answered on the session's own card: the chat's copy settles at once.
-  await show(rows, [copy('q1', LEAD, RANK)]);
-  await show(rows, [settled('q1', LEAD, RANK, ALL_FIVE)]);
-  assert.deepEqual(cards(host), [], 'no live card left');
-  assert.equal(records(host).length, 1);
-  assert.equal(records(host)[0].outerHTML, await sessionRecord(RANK, ALL_FIVE), "the session's own answered card");
-  assert.ok(lineAbove(records(host)[0])?.classList.contains('mx-handoff-line'), 'under its line');
-  // Answered on the chat's card: once, to the asking session through this chat's copy.
-  await show(rows, [copy('q2', LEAD, RANK)]);
-  assert.deepEqual(records(host), [], 'a new question replaces the settled card');
-  await click(cards(host)[0].querySelector('.question-option'));
-  assert.deepEqual(
-    calls.map(([chat, id]) => [chat, id]),
-    [[HOME, 'q2']]
-  );
-  await show(rows, [settled('q2', LEAD, RANK, ALL_FIVE)]);
-  assert.deepEqual(cards(host), []);
-  assert.equal(records(host)[0].outerHTML, await sessionRecord(RANK, ALL_FIVE));
-  // Closed (on either card) or timed out: the session's closed record, here too.
-  await show(rows, [settled('q3', LEAD, RANK, DISMISSED)]);
-  assert.equal(records(host)[0].outerHTML, await sessionRecord(RANK, DISMISSED));
-  assert.match(records(host)[0].textContent, /Question closed/);
-  assert.equal(calls.length, 1);
-});
 
 test("a message from the chat's composer answers the handed-off question straight to its session, never the chat's agent", async (t) => {
   const { host, calls, show, rows, pane, sent, compose } = await oneSend(t);

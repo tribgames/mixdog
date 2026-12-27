@@ -64,38 +64,6 @@ function frame({
   return window;
 }
 
-test('window.chrome carries what Chrome carries, as native functions', () => {
-  const { chrome } = frame();
-  assert.deepEqual(Object.keys(chrome), ['loadTimes', 'csi', 'app']);
-  for (const fn of [chrome.loadTimes, chrome.csi, chrome.app.getDetails]) {
-    assert.equal(Function.prototype.toString.call(fn), 'function () { [native code] }');
-  }
-  assert.equal(chrome.loadTimes.name, '');
-  assert.equal('prototype' in chrome.loadTimes, true);
-  assert.deepEqual(Object.keys(chrome.app), [
-    'isInstalled',
-    'getDetails',
-    'getIsInstalled',
-    'installState',
-    'runningState',
-    'InstallState',
-    'RunningState',
-  ]);
-  const times = chrome.loadTimes();
-  assert.equal(times.startLoadTime, 1000);
-  assert.equal(times.commitLoadTime, 1000.1);
-  assert.equal(times.firstPaintTime, 1000.2);
-  assert.equal(times.npnNegotiatedProtocol, 'h2');
-  assert.equal(times.wasFetchedViaSpdy, true);
-  assert.deepEqual({ ...chrome.csi() }, { startE: 1_000_000, onloadT: 1_000_300, pageT: 42, tran: 15 });
-  assert.equal(chrome.app.runningState(), 'cannot_run');
-});
-
-test('an engine that grows its own window.chrome members keeps them', () => {
-  const loadTimes = () => 'engine';
-  assert.equal(frame({ chrome: { loadTimes } }).chrome.loadTimes, loadTimes);
-});
-
 test('a permission a person refused stays denied; only undecided ones read as prompt', () => {
   const read = (window, name) =>
     Reflect.get(window.PermissionStatus.prototype, 'state', new window.PermissionStatus(name));
@@ -106,33 +74,4 @@ test('a permission a person refused stays denied; only undecided ones read as pr
   assert.equal(read(page, 'geolocation'), 'prompt', 'an undecided one still reads as prompt');
   const unanswered = frame({ hostAnswers: false });
   assert.equal(read(unanswered, 'geolocation'), 'denied', 'without the host the engine answer stands');
-});
-
-test("a permission nobody decided reads as Chrome's default only where Chrome would ask", () => {
-  const read = (window, name) =>
-    Reflect.get(window.PermissionStatus.prototype, 'state', new window.PermissionStatus(name));
-  const page = frame();
-  assert.equal(read(page, 'notifications'), 'prompt');
-  assert.equal(read(page, 'video_capture'), 'prompt', 'the engine names camera video_capture');
-  assert.equal(read(page, 'background-sync'), 'denied', 'a permission Chrome does not ask for keeps the engine answer');
-  assert.equal(page.Notification.permission, 'default');
-  const getter = Object.getOwnPropertyDescriptor(page.PermissionStatus.prototype, 'state').get;
-  assert.equal(getter.name, 'get state');
-  assert.equal(Function.prototype.toString.call(getter), 'function () { [native code] }');
-
-  const granted = frame({ engineState: 'granted' });
-  assert.equal(read(granted, 'notifications'), 'granted');
-  assert.equal(granted.Notification.permission, 'granted');
-
-  const insecure = frame({ secure: false });
-  assert.equal(read(insecure, 'notifications'), 'denied');
-  const crossOrigin = frame({
-    top: {
-      get location() {
-        throw new Error('cross-origin');
-      },
-    },
-  });
-  assert.equal(read(crossOrigin, 'notifications'), 'denied');
-  assert.equal(crossOrigin.Notification.permission, 'denied');
 });

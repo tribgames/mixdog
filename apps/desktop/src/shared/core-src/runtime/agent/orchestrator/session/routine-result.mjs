@@ -24,9 +24,6 @@ export function routineHumanNeeded(summary) {
   }
   return null;
 }
-export function routineLoginRequiredText(site) {
-  return routineHumanNeededText('login_required', site);
-}
 /** The site of a sign-in-required failure summary, or null for any other. */
 export function routineLoginRequiredSite(summary) {
   const needed = routineHumanNeeded(summary);

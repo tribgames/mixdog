@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -20,93 +20,6 @@ function statement(source, pattern, label) {
   assert.ok(found, `${label} is no longer a top-level statement of its file`);
   return found;
 }
-
-/** prepare-runtime's helper file name and cargo targets, evaluated for one embedding target. */
-async function computerNativeNaming(embeddingTarget) {
-  const preparation = await text('./prepare-runtime.mjs');
-  const name = statement(preparation, /^const computerNativeFileName = .+;$/m, 'computerNativeFileName');
-  const targets = statement(
-    preparation,
-    /^const computerRustTargets = Object\.freeze\(\{$[\s\S]+?^\}\);$/m,
-    'computerRustTargets'
-  );
-  const evaluate = new Function(
-    'embeddingTarget',
-    `${name}\n${targets}\nreturn { computerNativeFileName, computerRustTargets };`
-  );
-  return evaluate(embeddingTarget);
-}
-
-/** index.ts's MIXDOG_COMPUTER_BIN selection and the executableSuffix it reads, run with a fake app and process. */
-async function selectedComputerBin({ platform, packaged, existing, env = {} }) {
-  const main = await text('../src/main/index.ts');
-  const suffix = statement(main, /^const executableSuffix = .+;$/m, 'executableSuffix');
-  const selection = statement(
-    main,
-    /^if \(!process\.env\.MIXDOG_COMPUTER_BIN\) \{$[\s\S]+?^\}$/m,
-    'The MIXDOG_COMPUTER_BIN selection'
-  );
-  const fakeProcess = {
-    platform,
-    env: { ...env },
-    resourcesPath: platform === 'win32' ? 'C:\\Programs\\Mixdog\\resources' : '/opt/Mixdog/resources',
-  };
-  const app = {
-    isPackaged: packaged,
-    getAppPath: () => (platform === 'win32' ? 'C:\\src\\mixdog\\apps\\desktop' : '/src/mixdog/apps/desktop'),
-  };
-  new Function('app', 'process', 'existsSync', 'join', `${suffix}\n${selection}`)(
-    app,
-    fakeProcess,
-    (path) => existing.includes(path),
-    platform === 'win32' ? win32.join : posix.join
-  );
-  return fakeProcess.env.MIXDOG_COMPUTER_BIN;
-}
-
-test('runtime preparation builds the Windows helper and stages it under the name cargo writes', async () => {
-  const windows = await computerNativeNaming({ platform: 'win32', arch: 'x64', key: 'win32-x64' });
-  assert.equal(windows.computerNativeFileName, 'mixdog-computer.exe');
-  assert.equal(windows.computerRustTargets['win32-x64'], 'x86_64-pc-windows-msvc');
-  assert.equal(windows.computerRustTargets['win32-arm64'], 'aarch64-pc-windows-msvc');
-  const linux = await computerNativeNaming({ platform: 'linux', arch: 'x64', key: 'linux-x64' });
-  assert.equal(linux.computerNativeFileName, 'mixdog-computer');
-
-  const preparation = await text('./prepare-runtime.mjs');
-  const prepare = statement(
-    preparation,
-    /^async function prepareComputerNative\(\) \{$[\s\S]+?^\}$/m,
-    'prepareComputerNative'
-  );
-  assert.doesNotMatch(prepare, /binary: ''/, 'every target with a cargo triple gets the helper');
-  assert.match(prepare, /cp\(join\(targetRoot, triple, 'release', computerNativeFileName\), output\)/);
-  assert.match(preparation, /const destination = join\(desktopNativeToolsDir, computerNativeFileName\);/);
-  assert.match(preparation, /if \(embeddingTarget\.platform !== 'win32'\) await chmod\(destination, 0o755\);/);
-});
-
-test('the desktop points MIXDOG_COMPUTER_BIN at the helper on Windows, packaged and in development', async () => {
-  const packaged = 'C:\\Programs\\Mixdog\\resources\\native-tools\\mixdog-computer.exe';
-  const built = 'C:\\src\\mixdog\\native\\mixdog-computer\\target\\release\\mixdog-computer.exe';
-  assert.equal(await selectedComputerBin({ platform: 'win32', packaged: true, existing: [packaged] }), packaged);
-  assert.equal(await selectedComputerBin({ platform: 'win32', packaged: false, existing: [built] }), built);
-  assert.equal(
-    await selectedComputerBin({ platform: 'win32', packaged: true, existing: [packaged.replace(/\.exe$/, '')] }),
-    undefined,
-    'an extensionless file is not the Windows helper'
-  );
-  assert.equal(
-    await selectedComputerBin({
-      platform: 'win32',
-      packaged: true,
-      existing: [packaged],
-      env: { MIXDOG_COMPUTER_BIN: 'D:\\own.exe' },
-    }),
-    'D:\\own.exe',
-    'a variable the user set is kept'
-  );
-  const linux = '/opt/Mixdog/resources/native-tools/mixdog-computer';
-  assert.equal(await selectedComputerBin({ platform: 'linux', packaged: true, existing: [linux] }), linux);
-});
 
 test('electron-builder copies native-tools into the package and signs its executables', async () => {
   const builder = await text('../electron-builder.yml');

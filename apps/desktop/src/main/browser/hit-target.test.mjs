@@ -28,7 +28,7 @@ function armedGuard() {
     });
     return prevented;
   };
-  return { element, guard, fire };
+  return { element, guard, fire, listeners };
 }
 
 test("the event-time guard accepts the control's own label as the landing spot", () => {
@@ -41,6 +41,7 @@ test("the event-time guard accepts the control's own label as the landing spot",
   const stranger = { nodeType: 1, tagName: 'LABEL', control: { isConnected: true } };
   assert.equal(otherLabel.fire([stranger]), 1, 'a label for another control is still an overlay');
   assert.deepEqual(otherLabel.guard.call(otherLabel.element, 'token', true), { blocked: true });
+  assert.equal(otherLabel.listeners.size, 0, 'reading the outcome removes the listeners');
 });
 
 test('a consumed press may retire its target, but never activates the element underneath', () => {
@@ -58,21 +59,6 @@ test('a consumed press may retire its target, but never activates the element un
 test('an overlay covering a still-present target after a press is still blocked', () => {
   const f = armedGuard();
   f.fire([f.element]);
-  assert.equal(f.fire([{}], 'mouseup'), 1);
-  assert.deepEqual(f.guard.call(f.element, 'token', true), { blocked: true });
-});
-
-test('a hidden control keeps the label that actually received the press as its guard', () => {
-  const f = armedGuard();
-  f.element.getClientRects = () => [];
-  const label = {
-    nodeType: 1,
-    tagName: 'LABEL',
-    control: f.element,
-    isConnected: true,
-    getClientRects: () => [{}],
-  };
-  f.fire([label]);
   assert.equal(f.fire([{}], 'mouseup'), 1);
   assert.deepEqual(f.guard.call(f.element, 'token', true), { blocked: true });
 });

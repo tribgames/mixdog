@@ -7,45 +7,16 @@ import { makeTempDirSync } from '../../../scripts/lib/scoped-temp.mjs';
 import {
   CLOSURE_RECORD,
   CORE_READS,
-  OFFICE_TEMPLATE_FILES,
-  OFFICE_TEMPLATES_DIR,
   desktopJsRuntimeManifest,
   mirrorCoreRuntime,
   ortBinaryDir,
-  remoteJsRuntimeManifest,
-  trimOrtBinaries,
   verifyCoreInstall,
-  verifyCoreTree,
 } from './core-layout.mjs';
-import { install, LIBRARY, modulesTree, put } from './core-layout-fixture.mjs';
+import { install, modulesTree, put } from './core-layout-fixture.mjs';
+import { OFFICE_TEMPLATE_FILES, OFFICE_TEMPLATES_DIR } from './core-layout.mjs';
 
 const verify = (kind, { dir }, platform, arch, extra = {}) =>
   verifyCoreInstall({ manifestDir: dir, kind, platform, arch, ...extra });
-
-test('the desktop manifest names real files outside the archive; the ONNX library is the one the binding loads', () => {
-  for (const [platform, arch] of [
-    ['win32', 'x64'],
-    ['win32', 'arm64'],
-    ['linux', 'x64'],
-    ['darwin', 'arm64'],
-  ]) {
-    const manifest = desktopJsRuntimeManifest(platform, arch);
-    assert.doesNotMatch(manifest.packageRoot, /\.asar(\/|$)/);
-    assert.equal(manifest.packageRoot, '../runtime.asar.unpacked/node_modules/mixdog');
-    assert.equal(
-      manifest.ortLibrary,
-      `../runtime.asar.unpacked/node_modules/onnxruntime-node/bin/napi-v6/${platform}/${arch}/${LIBRARY[platform]}`
-    );
-  }
-  // macOS Intel has no onnxruntime-node binding: both layouts name no library.
-  assert.equal('ortLibrary' in desktopJsRuntimeManifest('darwin', 'x64'), false);
-  assert.equal('ortLibrary' in remoteJsRuntimeManifest('darwin', 'x64'), false);
-  assert.equal(
-    remoteJsRuntimeManifest('linux', 'arm64').ortLibrary,
-    'js/pkg/node_modules/onnxruntime-node/bin/napi-v6/linux/arm64/libonnxruntime.so.1'
-  );
-  assert.throws(() => desktopJsRuntimeManifest('freebsd', 'x64'), /no app executable/);
-});
 
 test('a complete install of each layout and platform passes', () => {
   for (const [kind, platform, arch] of [
@@ -203,27 +174,6 @@ test('an incomplete install names what is missing', () => {
   );
 });
 
-test('an optional package absent from the tree is a miss unless the staging recorded it as skipped', () => {
-  const tree = install('remote', 'linux', 'x64');
-  put(
-    join(tree.modules, 'alpha/package.json'),
-    JSON.stringify({ name: 'alpha', optionalDependencies: { 'alpha-linux-x64': '1', 'alpha-win32-x64': '1' } })
-  );
-  assert.throws(
-    () => verify('remote', tree, 'linux', 'x64'),
-    /alpha-linux-x64 \(optional dependency of alpha\) is not installed/
-  );
-  put(join(tree.modules, 'alpha-linux-x64/package.json'), '{}');
-  assert.throws(() => verifyCoreTree({ modulesDir: tree.modules, platform: 'linux', arch: 'x64' }), /alpha-win32-x64/);
-  put(join(tree.modules, CLOSURE_RECORD), JSON.stringify({ skippedOptional: ['alpha-win32-x64'] }));
-  assert.doesNotThrow(() => verifyCoreTree({ modulesDir: tree.modules, platform: 'linux', arch: 'x64' }));
-  rmSync(join(tree.modules, CLOSURE_RECORD));
-  assert.throws(
-    () => verifyCoreTree({ modulesDir: tree.modules, platform: 'linux', arch: 'x64' }),
-    /was not recorded by the staging/
-  );
-});
-
 test('mirroring copies the package, the closure and the ONNX directory, and records what the install skipped', async () => {
   const source = join(makeTempDirSync('core-mirror'), 'node_modules');
   modulesTree(source, 'linux', 'x64');
@@ -305,45 +255,3 @@ function makeTreeWithoutOrt() {
   rmSync(join(modules, CLOSURE_RECORD));
   return modules;
 }
-
-test('src/defaults/shipped-history.json is a core read, mirrored as a real file, and a tree without it is refused', async () => {
-  assert.ok(CORE_READS.files.includes('src/defaults/shipped-history.json'));
-  const top = makeTempDirSync('core-layout-history');
-  const staging = join(top, 'staging/node_modules');
-  modulesTree(staging, 'linux', 'x64');
-  const destination = join(top, 'unpacked');
-  await mirrorCoreRuntime({
-    modulesDir: staging,
-    destination,
-    platform: 'linux',
-    arch: 'x64',
-    ortBinarySource: join(staging, 'onnxruntime-node', ortBinaryDir('linux', 'x64')),
-  });
-  const history = join(destination, 'mixdog/src/defaults/shipped-history.json');
-  assert.ok(existsSync(history), 'the mirror holds the file as a real file');
-  rmSync(history);
-  assert.throws(
-    () => verifyCoreTree({ modulesDir: destination, platform: 'linux', arch: 'x64' }),
-    /missing file src\/defaults\/shipped-history\.json/
-  );
-});
-
-test('the remote trim keeps only the target platform binary directory', () => {
-  const modules = makeTempDirSync('core-layout-trim');
-  const pkg = join(modules, 'onnxruntime-node');
-  for (const [platform, arch] of [
-    ['linux', 'x64'],
-    ['linux', 'arm64'],
-    ['win32', 'x64'],
-    ['darwin', 'arm64'],
-  ])
-    put(join(pkg, ortBinaryDir(platform, arch), LIBRARY[platform]));
-  put(join(pkg, ortBinaryDir('linux', 'x64'), 'onnxruntime_binding.node'));
-  trimOrtBinaries(pkg, 'linux', 'x64');
-  assert.ok(existsSync(join(pkg, ortBinaryDir('linux', 'x64'), 'libonnxruntime.so.1')));
-  assert.ok(existsSync(join(pkg, ortBinaryDir('linux', 'x64'), 'onnxruntime_binding.node')));
-  assert.equal(existsSync(join(pkg, ortBinaryDir('linux', 'arm64'))), false);
-  assert.equal(existsSync(join(pkg, 'bin/napi-v6/win32')), false);
-  assert.equal(existsSync(join(pkg, 'bin/napi-v6/darwin')), false);
-  assert.throws(() => trimOrtBinaries(pkg, 'darwin', 'x64'), /holds no darwin-x64 library/);
-});

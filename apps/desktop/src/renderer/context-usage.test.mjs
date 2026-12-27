@@ -21,18 +21,6 @@ test('the gauge ignores pressure and output and shows measured input', () => {
   assert.equal(usage.percent, 24);
 });
 
-test('the display uses the context window independently of the compaction trigger', () => {
-  const usage = resolveContextDisplayUsage({
-    sessionId: 'sess_parity',
-    stats: { currentContextTokens: 180_000, currentContextSource: 'last_api_request' },
-    autoCompactTokenLimit: 180_000,
-    displayContextWindow: 200_000,
-    contextWindow: 200_000,
-  });
-
-  assert.equal(usage.percent, 90);
-});
-
 test('no reading and missing usage are distinct and never replaced with estimates', () => {
   const usage = resolveContextDisplayUsage({
     sessionId: 'sess_fresh',

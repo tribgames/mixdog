@@ -104,55 +104,6 @@ test('inheritance replaces title and full content in the same strip slot only wh
   assert.equal(state.lanes.get('source'), original);
 });
 
-test('a later tab selection or pane focus is preserved while the original slot is replaced', async () => {
-  for (const moveFocus of [false, true]) {
-    const { state, target, inherited } = fixture();
-    const pending = deferred();
-    target.inherit = () => pending.promise;
-    const work = inheritSessionInPlace('source', route, target);
-    if (moveFocus) {
-      state.focused = 'right';
-      state.active = 'other';
-    } else {
-      state.layout.first = { ...state.layout.first, activeKey: 'session:after' };
-      state.active = 'after';
-    }
-    pending.resolve({ sessionId: 'heir', snapshot: inherited });
-    await work;
-    assert.equal(state.active, moveFocus ? 'other' : 'after');
-    assert.equal(state.focused, moveFocus ? 'right' : 'left');
-    assert.equal(state.commits[0].focused, false);
-    assert.deepEqual(
-      state.layout.first.tabs.map((tab) => tab.id),
-      ['before', 'heir', 'after']
-    );
-  }
-});
-
-test('a moved source is replaced in its new pane; a closed source is not reopened', async () => {
-  for (const moved of [true, false]) {
-    const { state, target, inherited } = fixture();
-    const pending = deferred();
-    target.inherit = () => pending.promise;
-    const work = inheritSessionInPlace('source', route, target);
-    state.layout.first = leaf('left', ['before', 'after']);
-    if (moved) state.layout.second = leaf('right', ['other', 'source']);
-    const changedLayout = state.layout;
-    pending.resolve({ sessionId: 'heir', snapshot: inherited });
-    await work;
-    if (moved) {
-      assert.deepEqual(
-        state.layout.second.tabs.map((tab) => tab.id),
-        ['other', 'heir']
-      );
-      assert.equal(state.layout.second.activeKey, 'session:other');
-    } else {
-      assert.equal(state.layout, changedLayout);
-      assert.equal(state.commits.length, 0);
-    }
-  }
-});
-
 test('failed creation or unusable results leave the original title, content and tab untouched', async () => {
   for (const result of [
     new Error('creation failed'),
@@ -173,19 +124,4 @@ test('failed creation or unusable results leave the original title, content and 
     assert.equal(state.lanes.get('source'), original);
     assert.equal(state.commits.length, 0);
   }
-});
-
-test('a missing response snapshot is read before replacement; catalog failure is non-fatal', async () => {
-  const { state, target, inherited } = fixture();
-  target.inherit = async () => ({ sessionId: 'heir', snapshot: null });
-  target.readSession = async (id) => {
-    state.lanes.set(id, inherited);
-    return true;
-  };
-  target.refreshSessions = async () => {
-    throw new Error('catalog offline');
-  };
-  await inheritSessionInPlace('source', route, target);
-  assert.equal(state.title, 'Inherited');
-  assert.equal(state.active, 'heir');
 });

@@ -34,8 +34,3 @@ export function observeSocketProgress(
     report();
   });
 }
-
-/** Test hook: forgets that the absence was already logged. */
-export function resetSocketProgressNotice(): void {
-  missingLogged = false;
-}

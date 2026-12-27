@@ -18,10 +18,10 @@ import { transcriptRowNamespace } from './transcript-virtual-cache';
 import { EntryOnScreenContext } from './use-session-entry-trace';
 
 /** Unpaced: least time between two paints of a growing part. */
-export const REVEAL_INTERVAL_MS = 33;
+const REVEAL_INTERVAL_MS = 33;
 /** Paced: text shows at most this long after it arrives, early in a part: what arrived longer ago shows by then
  *  (the floor), and each frame reveals at the slowest speed that keeps every arrival inside it. */
-export const REVEAL_LAG_MS = 300;
+const REVEAL_LAG_MS = 300;
 /** Paced: the lag grows by this share of the time the part has streamed, a reserve that rides out a stall. */
 const REVEAL_LAG_SHARE = 0.1;
 /** Paced: the lag spans this many average gaps between deliveries, and the ease, when that is longer (a relayed
@@ -57,7 +57,7 @@ export const streamingTextPaints = textPaints;
 
 /** Paced: how long after it arrives text may show, in a part that has streamed for `streamedMs` with deliveries
  *  `gapMs` apart on average (0: one so far). */
-export function revealLag(streamedMs: number, gapMs: number): number {
+function revealLag(streamedMs: number, gapMs: number): number {
   return Math.min(
     REVEAL_LAG_MAX_MS,
     Math.max(REVEAL_LAG_MS + REVEAL_LAG_SHARE * streamedMs, REVEAL_GAP_SHARE * gapMs + REVEAL_EASE_MS)
@@ -144,13 +144,6 @@ const marks = new Map<string, RevealMark>();
 const subscribers = new Map<string, Set<() => void>>();
 let versions = 0;
 let revisions = 0;
-
-/** The reveals held, and the characters of received text they hold. */
-export function transcriptRevealHeld(): { entries: number; characters: number } {
-  let characters = 0;
-  for (const entry of registry.values()) characters += entry.text.length;
-  return { entries: registry.size, characters };
-}
 
 function subscribed(key: string): boolean {
   return (subscribers.get(key)?.size ?? 0) > 0;

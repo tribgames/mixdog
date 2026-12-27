@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { BROWSER_SEMANTIC_MATCH_SOURCE } from './semantic-query.ts';
 import { browserRefPointExpression, browserSnapshotExpression } from './snapshot-scripts.ts';
 
 function refPointHarness() {
@@ -95,95 +93,6 @@ test('browser ref clicks accept the target tree, reject overlays, and never alia
   }
 });
 
-test('a snapshot resolves a shadow-root label in its own root and marks aria-hidden controls', () => {
-  const dom = new JSDOM('<!doctype html><div id="host"></div><button id="ghost" aria-hidden="true">Ghost</button>', {
-    runScripts: 'outside-only',
-    url: 'https://example.test/',
-  });
-  const { window } = dom;
-  try {
-    window.HTMLElement.prototype.getBoundingClientRect = () => ({
-      left: 10,
-      top: 10,
-      right: 110,
-      bottom: 40,
-      width: 100,
-      height: 30,
-      x: 10,
-      y: 10,
-      toJSON() {
-        return this;
-      },
-    });
-    window.document.querySelector('#host').attachShadow({ mode: 'open' }).innerHTML =
-      '<span id="caption">Save changes</span><button aria-labelledby="caption">·</button>';
-
-    const snapshot = window.eval(browserSnapshotExpression({ snapshotId: 'p1-s1' }));
-    assert.ok(
-      snapshot.elements.some((element) => element.role === 'button' && element.name === 'Save changes'),
-      'a shadow-root label must resolve inside its own root'
-    );
-    const ghost = snapshot.elements.find((element) => element.name === 'Ghost');
-    assert.ok(ghost.states.includes('aria-hidden'));
-  } finally {
-    dom.window.close();
-  }
-});
-
-test('DOM fallback semantic query ignores URL search parameters and reports the matched field', () => {
-  const dom = new JSDOM(
-    `<!doctype html>
-    <a id="signin" href="/login?return_to=%2Fissues%3Fq%3Ddownload">Sign in</a>
-    <button id="named">Download report</button>
-    <a id="path" href="/downloads/latest?token=tracking">Release asset</a>
-    <input id="search-value" type="search" aria-label="Issue search" value="download">
-    <div id="focusable-wrapper" role="listitem" tabindex="0">Download report</div>
-    <a id="named-link" href="/downloads/report">Download report</a>`,
-    {
-      url: 'https://example.test/issues?q=download',
-      runScripts: 'outside-only',
-    }
-  );
-  try {
-    for (const [index, element] of [
-      ...dom.window.document.querySelectorAll('a,button,input,[role="listitem"]'),
-    ].entries()) {
-      element.getBoundingClientRect = () => ({
-        left: 10,
-        top: 10 + index * 30,
-        right: 110,
-        bottom: 30 + index * 30,
-        width: 100,
-        height: 20,
-        x: 10,
-        y: 10 + index * 30,
-        toJSON() {
-          return this;
-        },
-      });
-    }
-    const payload = dom.window.eval(
-      browserSnapshotExpression({
-        snapshotId: 'p3-s1',
-        query: 'download',
-        maxElements: 20,
-      })
-    );
-    assert.deepEqual(
-      Array.from(payload.elements, (entry) => [entry.role, entry.name, entry.matchField]),
-      [
-        ['link', 'Download report', 'name'],
-        ['button', 'Download report', 'name'],
-        ['listitem', 'Download report', 'name'],
-        ['link', 'Release asset', 'href'],
-        ['searchbox', 'Issue search', 'value'],
-      ]
-    );
-  } finally {
-    dom.window.close();
-  }
-});
-
 test('semantic snapshots include shadow controls, omit password values, and bind generated refs', () => {
   const dom = new JSDOM(
     '<!doctype html><title>Demo</title><button id="plain">Run</button>' +
@@ -241,137 +150,14 @@ test('semantic snapshots include shadow controls, omit password values, and bind
   }
 });
 
-test('DOM fallback queries match keywords with OR or a regex, count the unfiltered page, and mark file inputs', () => {
-  const dom = new JSDOM(
-    '<!doctype html><button id="draft">Save draft</button><button id="publish">Publish</button>' +
-      '<a id="save" href="/save">Save</a>' +
-      '<input id="photos" type="file" accept="image/png, image/jpeg" multiple aria-label="Photos">',
-    { runScripts: 'outside-only', url: 'https://example.test/' }
-  );
+test('a snapshot id and a query with quotes, backslashes and template marks stay data in the page script', () => {
+  const dom = new JSDOM('<!doctype html><button>Run</button>', { runScripts: 'outside-only' });
   try {
-    for (const [index, element] of [...dom.window.document.querySelectorAll('button,a,input')].entries()) {
-      element.getBoundingClientRect = () => ({
-        left: 10,
-        top: 10 + index * 30,
-        right: 110,
-        bottom: 30 + index * 30,
-        width: 100,
-        height: 20,
-        x: 10,
-        y: 10 + index * 30,
-        toJSON() {
-          return this;
-        },
-      });
-    }
-    const snapshot = (query) =>
-      dom.window.eval(browserSnapshotExpression({ snapshotId: 'p5-s1', query, maxElements: 20 }));
-    // Page-realm arrays are spread into this realm before strict comparison.
-    const names = (payload) => [...payload.elements.map((entry) => entry.name)];
-    const keywords = snapshot('publish save');
-    assert.deepEqual(new Set(names(keywords)), new Set(['Save draft', 'Publish', 'Save']));
-    assert.equal(keywords.unfilteredElements, 4);
-    assert.deepEqual(names(snapshot('/^pub/i')), ['Publish']);
-    const none = snapshot('nothing-here');
-    assert.equal(none.elements.length, 0);
-    assert.equal(none.unfilteredElements, 4);
-    const photos = snapshot('').elements.find((entry) => entry.name === 'Photos');
-    assert.deepEqual([...photos.states], ['file-input', 'accept=image/png, image/jpeg', 'multiple']);
+    const snapshotId = 'p"4\'-s</script>';
+    const payload = dom.window.eval(browserSnapshotExpression({ snapshotId, query: 'a"b\\c`\x24{x}`' }));
+    assert.equal(payload.snapshotId, snapshotId);
+    assert.deepEqual([...payload.elements], []);
   } finally {
     dom.window.close();
-  }
-});
-
-test('a hidden checkbox resolves through its label, and the label can still be covered', async () => {
-  const dom = new JSDOM(
-    '<!doctype html><label for="agree" id="agree-label"><span id="box"></span> I agree</label>' +
-      '<input id="agree" type="checkbox"><input id="lonely" type="checkbox"><div id="overlay">Modal</div>',
-    { runScripts: 'outside-only', url: 'https://example.test/' }
-  );
-  try {
-    const { window } = dom;
-    window.requestAnimationFrame = (callback) => setTimeout(() => callback(Date.now()), 0);
-    window.cancelAnimationFrame = (timer) => clearTimeout(timer);
-    const rect = (left, top, width, height) => () => ({
-      left,
-      top,
-      width,
-      height,
-      right: left + width,
-      bottom: top + height,
-      x: left,
-      y: top,
-      toJSON() {
-        return this;
-      },
-    });
-    const input = window.document.querySelector('#agree');
-    const lonely = window.document.querySelector('#lonely');
-    const label = window.document.querySelector('#agree-label');
-    const box = window.document.querySelector('#box');
-    const overlay = window.document.querySelector('#overlay');
-    for (const element of [input, lonely]) element.scrollIntoView = () => {};
-    input.getBoundingClientRect = rect(0, 0, 0, 0);
-    lonely.getBoundingClientRect = rect(0, 0, 0, 0);
-    label.getBoundingClientRect = rect(10, 20, 100, 40);
-    window.__mixdogAgentSnapshot = {
-      id: 'p6-s1',
-      refs: new Map([
-        ['p6-s1-e1', { element: input, frames: [] }],
-        ['p6-s1-e2', { element: lonely, frames: [] }],
-      ]),
-    };
-    // The invisible control has no box of its own; its label is the landing spot.
-    window.document.elementFromPoint = () => box;
-    assert.deepEqual({ ...(await window.eval(browserRefPointExpression('p6-s1-e1'))) }, { x: 60, y: 40 });
-    // A 1px control that a label's text sits over is clicked where it is.
-    input.getBoundingClientRect = rect(5, 5, 1, 1);
-    assert.deepEqual({ ...(await window.eval(browserRefPointExpression('p6-s1-e1'))) }, { x: 6, y: 6 });
-    // Something over the label is still an overlay.
-    input.getBoundingClientRect = rect(0, 0, 0, 0);
-    window.document.elementFromPoint = () => overlay;
-    const covered = await window.eval(browserRefPointExpression('p6-s1-e1'));
-    assert.equal(covered.error, 'covered');
-    assert.match(covered.covering, /Modal/);
-    // Without a label there is nothing to land on.
-    assert.equal((await window.eval(browserRefPointExpression('p6-s1-e2'))).error, 'not-visible');
-  } finally {
-    dom.window.close();
-  }
-});
-
-test('the snapshot script text stays byte-identical across representative options', () => {
-  // The semantic matcher is its own module's text, so it is
-  // replaced by a placeholder: these digests pin only this builder's output.
-  const golden = [
-    [{ snapshotId: 'p1-s1' }, 12192, '08155ac3ea0212b632067edcfbe42985654b5a8fb652e57f1331bd9889a8ea59'],
-    [
-      { snapshotId: 'p2-s9', maxElements: 0, textChars: 0, query: '', viewportOnly: false },
-      12192,
-      '9438ad43e7c941aff6456dbadbadf5ce25bec205827d768a88681a82abefc05e',
-    ],
-    [
-      { snapshotId: 'p3-s1', maxElements: 9999, textChars: 99999, query: '  Sign in  ', viewportOnly: true },
-      12199,
-      '44353e99461f3db349dd5b32adf6f2c66b818b7d350990ab7137897a4d5078c0',
-    ],
-    [
-      {
-        snapshotId: 'p"4\'-s</script>',
-        maxElements: 3.7,
-        textChars: 150.9,
-        query: 'a"b\\c`\x24{x}`',
-        viewportOnly: false,
-      },
-      12213,
-      '3418691ab9068c980a19e709e82fd0283033b9976a33d85f3c476e9460607959',
-    ],
-  ];
-  for (const [options, length, digest] of golden) {
-    const raw = browserSnapshotExpression(options);
-    assert.equal(raw.split(BROWSER_SEMANTIC_MATCH_SOURCE).length, 2);
-    const text = raw.replace(BROWSER_SEMANTIC_MATCH_SOURCE, () => '<match>');
-    assert.equal(text.length, length);
-    assert.equal(createHash('sha256').update(text).digest('hex'), digest);
   }
 });

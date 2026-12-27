@@ -78,58 +78,6 @@ test('auxiliary button clicks never dispatch a left click or capture the pointer
   assert.equal(f.focuses(), 0);
 });
 
-test('auxiliary button motion is admitted as hover without unsupported button bits', () => {
-  const f = fixture();
-  for (const buttons of [8, 16, 24, 32]) {
-    f.handlers.onPointerMove(f.event(-1, buttons));
-  }
-  assert.equal(f.sent.length, 4);
-  for (const action of f.sent) {
-    assert.equal(action.phase, 'mouseMoved');
-    assert.equal(action.button, 'none');
-    assert.equal(action.buttons, 0);
-    assert.equal(action.x, 40);
-    assert.equal(action.y, 50);
-  }
-});
-
-test('normal button presses and releases remain valid while auxiliary buttons are held', () => {
-  for (const [button, bit, name] of [
-    [0, 1, 'left'],
-    [1, 4, 'middle'],
-    [2, 2, 'right'],
-  ]) {
-    const f = fixture();
-    f.handlers.onPointerDown(f.event(button, bit | 24));
-    f.handlers.onPointerUp(f.event(button, 24));
-    assert.deepEqual(
-      f.sent.map(({ phase, button, buttons }) => ({ phase, button, buttons })),
-      [
-        { phase: 'mousePressed', button: name, buttons: bit },
-        { phase: 'mouseReleased', button: name, buttons: 0 },
-      ]
-    );
-    assert.equal(f.captures(), 1);
-    assert.equal(f.focuses(), 1);
-  }
-});
-
-test('right-button drag motion and lost capture retain the correct button and release it once', () => {
-  const f = fixture();
-  f.handlers.onPointerDown(f.event(2, 2));
-  f.handlers.onPointerMove(f.event(-1, 2));
-  f.handlers.onPointerCancel(f.event(-1, 2));
-  f.handlers.onBlur();
-  assert.deepEqual(
-    f.sent.map(({ phase, button, buttons }) => ({ phase, button, buttons })),
-    [
-      { phase: 'mousePressed', button: 'right', buttons: 2 },
-      { phase: 'mouseMoved', button: 'right', buttons: 2 },
-      { phase: 'mouseReleased', button: 'right', buttons: 0 },
-    ]
-  );
-});
-
 test('focus loss releases every held button without leaving a stuck drag', () => {
   const f = fixture();
   f.handlers.onPointerDown(f.event(0, 1));

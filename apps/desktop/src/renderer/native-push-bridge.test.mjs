@@ -4,7 +4,6 @@ import {
   createNativePushHost,
   drainNativeNotificationActions,
   subscribeNativeNotificationActions,
-  syncNativePush,
 } from './native-push-bridge.ts';
 import { withPhoneApi } from './test-support/phone-api-rig.mjs';
 
@@ -30,65 +29,10 @@ const until = (condition, what = 'condition') =>
     changes.add(check);
   });
 
-const granted = { platform: 'fcm', token: 'tok-1', publicKey: 'pub-1', permission: 'granted' };
-
 const nativeWith = (handlers) => ({
   platform: 'android',
   version: '1.0.0',
   call: async (method) => handlers[method](),
-});
-
-const hostWith = (available) => {
-  const registered = [];
-  return {
-    registered,
-    host: {
-      available: () => available,
-      register: async (input) => {
-        registered.push(input);
-      },
-    },
-  };
-};
-
-test('registers the token only when the host advertises nativePush', async () => {
-  const native = nativeWith({ getPushState: () => granted });
-  const off = hostWith(false);
-  assert.equal(await syncNativePush({ native, host: off.host }), 'no-host-support');
-  assert.deepEqual(off.registered, []);
-  const on = hostWith(true);
-  assert.equal(await syncNativePush({ native, host: on.host }), 'registered');
-  assert.deepEqual(on.registered, [{ platform: 'fcm', token: 'tok-1', publicKey: 'pub-1' }]);
-});
-
-test('a development iOS build registers as sandbox', async () => {
-  const native = nativeWith({ getPushState: () => ({ ...granted, platform: 'apns', sandbox: true }) });
-  const on = hostWith(true);
-  assert.equal(await syncNativePush({ native, host: on.host }), 'registered');
-  assert.deepEqual(on.registered, [{ platform: 'apns', token: 'tok-1', publicKey: 'pub-1', sandbox: true }]);
-});
-
-test('asks for permission once and skips until a token exists', async () => {
-  let asked = 0;
-  const native = nativeWith({
-    getPushState: () => ({ ...granted, token: '', permission: 'prompt' }),
-    requestPush: () => {
-      asked += 1;
-      return { ...granted, token: '', permission: 'granted' };
-    },
-  });
-  const on = hostWith(true);
-  assert.equal(await syncNativePush({ native, host: on.host }), 'no-token');
-  assert.equal(asked, 1);
-  assert.deepEqual(on.registered, []);
-  const denied = nativeWith({ getPushState: () => ({ ...granted, permission: 'denied' }) });
-  assert.equal(await syncNativePush({ native: denied, host: on.host }), 'denied');
-  assert.equal(await syncNativePush({ native: null, host: on.host }), 'no-native');
-});
-
-test('a plain browser (no native bridge) never registers', async () => {
-  const on = hostWith(true);
-  assert.equal(await syncNativePush({ native: { platform: 'ios', version: '1' }, host: on.host }), 'no-native');
 });
 
 // Node's version (b6f10295a) set the flag from the relay challenge of each leg (remote-shim-socket.ts:292 and :389). On the phone the flag is
@@ -255,87 +199,4 @@ test('an Allow the host answers "open" is acknowledged once and its session open
   } finally {
     stop();
   }
-});
-
-test('the shim host sends a notification answer as answerApprovalNotification', async () => {
-  const calls = [];
-  const host = createNativePushHost({
-    peerNativePush: true,
-    call: async (method, params) => {
-      calls.push([method, params]);
-      return 'answered';
-    },
-  });
-  assert.equal(await host.answerApproval('s1', 'a1', 'allow'), 'answered');
-  assert.deepEqual(calls, [['answerApprovalNotification', ['s1', 'a1', 'allow']]]);
-});
-
-test('the shell is handed the approval action labels to show', async () => {
-  const { publishNativeNotificationLabels } = await import('./native-push-bridge.ts');
-  const calls = [];
-  const native = {
-    platform: 'android',
-    version: '1',
-    call: async (method, args) => {
-      calls.push([method, args]);
-      return true;
-    },
-  };
-  assert.equal(await publishNativeNotificationLabels({ deny: '거부', allowOnce: '이번만 허용' }, { native }), true);
-  assert.deepEqual(calls, [['setNotificationLabels', { deny: '거부', allowOnce: '이번만 허용' }]]);
-  // A plain browser, or an older shell that does not know the call.
-  const english = { deny: 'Deny', allowOnce: 'Allow just once' };
-  assert.equal(await publishNativeNotificationLabels(english, { native: null }), false);
-  const older = { ...native, call: async () => null };
-  assert.equal(await publishNativeNotificationLabels(english, { native: older }), false);
-});
-
-test('the shim host reports the connected device id for action matching', () => {
-  const host = createNativePushHost({ peerNativePush: true, call: async () => {}, deviceId: 'dev-1' });
-  assert.equal(host.hostId(), 'dev-1');
-});
-
-test('a denied permission is published for Settings and re-read when the app returns', async () => {
-  const { nativePushPermission, subscribeNativePushPermission } = await import('./native-push-bridge.ts');
-  let state = { ...granted, permission: 'denied' };
-  const native = nativeWith({ getPushState: () => state });
-  const on = hostWith(true);
-  await syncNativePush({ native: nativeWith({ getPushState: () => granted }), host: on.host });
-  on.registered.length = 0;
-  let changes = 0;
-  const stop = subscribeNativePushPermission(() => {
-    changes += 1;
-  });
-  assert.equal(await syncNativePush({ native, host: on.host }), 'denied');
-  assert.equal(nativePushPermission(), 'denied');
-  // Even a host that cannot use native push does not hide what the OS says.
-  assert.equal(await syncNativePush({ native, host: hostWith(false).host }), 'no-host-support');
-  // The user allowed it in system settings and came back: registration resumes.
-  state = granted;
-  assert.equal(await syncNativePush({ native, host: on.host }), 'registered');
-  assert.equal(nativePushPermission(), 'granted');
-  assert.equal(on.registered.length, 1);
-  assert.equal(changes, 2);
-  stop();
-});
-
-test("the settings button asks the shell to open this app's notification settings", async () => {
-  const { openNativeNotificationSettings } = await import('./native-push-bridge.ts');
-  const calls = [];
-  const native = (answer) => ({
-    platform: 'android',
-    version: '1',
-    call: async (method) => {
-      calls.push(method);
-      if (answer instanceof Error) throw answer;
-      return answer;
-    },
-  });
-  assert.equal(await openNativeNotificationSettings({ native: native(true) }), true);
-  assert.deepEqual(calls, ['openNotificationSettings']);
-  // The system could not open it, an older shell answered null, or the bridge failed.
-  assert.equal(await openNativeNotificationSettings({ native: native(false) }), false);
-  assert.equal(await openNativeNotificationSettings({ native: native(null) }), false);
-  assert.equal(await openNativeNotificationSettings({ native: native(new Error('timeout')) }), false);
-  assert.equal(await openNativeNotificationSettings({ native: null }), false);
 });

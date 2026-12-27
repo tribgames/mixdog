@@ -193,7 +193,7 @@ export function cacheHitReadoutItem(percent: string): ReadoutItem {
 
 /** The composer line's parts: the total and the share counted at the widest figure they draw, so one growing mid-turn
  *  never tips the line into another form. */
-export function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
+function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
   const parts = usageReadoutParts(usage, liveSpeed);
   const { total, hit } = parts;
   return {
@@ -320,7 +320,7 @@ export function readoutVariants(
 }
 
 /** Index of the fullest variant whose width fits `available`, or -1 when none does. */
-export function fittingVariant(widths: number[], available: number): number {
+function fittingVariant(widths: number[], available: number): number {
   return widths.findIndex((width) => width <= available);
 }
 

@@ -120,7 +120,7 @@ function firstChange(previous: ReactNode, next: ReactNode): ChildPlace | null {
  *  stretches that end before the first change are kept and only the rest is
  *  made again, from the last string before the change; `memo` then holds what
  *  this call made. */
-export function lineStretches(children: ReactNode, lines: number, memo?: StretchMemo): CodeStretch[] {
+function lineStretches(children: ReactNode, lines: number, memo?: StretchMemo): CodeStretch[] {
   let stretches: CodeStretch[] = [];
   let starts: ChildPlace[] = [];
   let marks: StretchMark[] = [];

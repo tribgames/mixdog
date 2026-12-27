@@ -95,6 +95,8 @@ struct Fake {
     file: Mutex<Option<String>>,
     /// It gives no file.
     away: AtomicBool,
+    /// Whose person leaves while a report is under way.
+    leaves: Mutex<Option<Arc<House>>>,
 }
 
 impl Fake {
@@ -144,7 +146,11 @@ impl HttpSend for Fake {
                 }
             }
         };
+        let leaves = if request.method == "PUT" { self.leaves.lock().unwrap().take() } else { None };
         self.seen.lock().unwrap().push(request);
+        if let Some(house) = leaves {
+            house.set_sharing(false).await.unwrap();
+        }
         // No answer is there at once: what starts beside the request finds it under way.
         tokio::task::yield_now().await;
         Ok(HttpResponse { status, headers, body: Box::new(OneChunk(Some(Bytes::from(body)))) })
@@ -274,6 +280,7 @@ impl Rig {
             seen: Mutex::default(),
             file: Mutex::default(),
             away: false.into(),
+            leaves: Mutex::default(),
         });
         let key = URL_SAFE_NO_PAD.encode(signer.public_key().as_ref());
         let (house, ledger) = core(&dir.path().join("ledger.sqlite"), server.clone(), address, &key, &clock);
@@ -673,6 +680,8 @@ async fn a_request_for_a_title_or_a_summary_in_the_leads_name_is_not_the_leads()
     // Whether one that broke off with a bill was the task's is not known: then what the task took is not told.
     rig.house.set_sharing(false).await.unwrap();
     rig.pass(10 * MINUTE).await;
+    // Under another ticket the day is told again.
+    Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap().execute("DELETE FROM metadata WHERE key='share:ctl:kept'", []).unwrap();
     rig.server.seen.lock().unwrap().clear();
     made("broke off", before + 2 * HOUR, |row| row.status = "cancelled".to_owned()).await;
     rig.join_telling().await;
@@ -707,24 +716,28 @@ async fn nothing_from_before_the_consent_is_counted_twice() {
     assert_eq!(told(&rig), days(3));
     assert_eq!(rig.server.seen("POST").len(), 1);
 
-    // Leaving takes it back, and joining again tells it once more under another ticket.
+    // Joining again tells the open day once more under the same ticket, with a higher revision: the server replaces what it has of it.
     rig.house.set_sharing(false).await.unwrap();
     rig.pass(10 * MINUTE).await;
-    assert_eq!(rig.server.seen("DELETE").len(), 1);
-    rig.server.seen.lock().unwrap().retain(|request| request.method != "PUT");
-    // The server takes the first report and fails at the next; another core goes on.
-    rig.server.refusals.lock().unwrap().extend([0, 0, 503]);
+    let before = rig.server.seen("PUT").len();
+    // The server fails at it; another core goes on.
+    rig.server.refusals.lock().unwrap().push_back(503);
     rig.house.set_sharing(true).await.unwrap();
     while rig.stored("share:ctl:retry").is_empty() {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
-    assert_eq!(told(&rig).len(), 2);
+    assert_eq!(rig.server.seen("PUT").len(), before + 1);
     let (second, _ledger) = core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", "", &rig.clock);
     for _ in 0..6 {
         rig.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
         second.tell().await.unwrap();
     }
     assert_eq!(told(&rig), days(3));
+    let reports = rig.reports();
+    assert!(reports.len() > before + 1, "each with a higher revision than the one before");
+    assert_eq!(reports.iter().filter(|(day, _)| day == "2026-03-09").count(), 1, "told whole");
+    assert!(rig.server.seen("PUT").iter().all(|request| Fake::header(request, "authorization").as_deref() == Some("Bearer ticket-1.secret")));
+    assert_eq!(rig.server.seen("POST").len(), 1);
     assert!(rig.stored("share:out:").is_empty());
 }
 
@@ -736,12 +749,12 @@ async fn leaving_while_the_days_before_are_read_stops_it() {
     rig.record(record("b", NOON - MINUTE)).await;
     *LEAVES.lock().unwrap() = Some(rig.house.clone());
     rig.house.set_sharing(true).await.unwrap();
-    while rig.server.seen("DELETE").is_empty() || !rig.stored("share:ctl:").is_empty() {
+    while rig.stored("share:ctl:kept").is_empty() || !rig.stored("share:ctl:lease").is_empty() {
         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
     }
     rig.pass(DAY).await;
-    assert!(rig.server.seen("PUT").is_empty());
-    assert!(rig.stored("share:row:").is_empty() && rig.stored("share:out:").is_empty() && rig.stored("share:ctl:").is_empty());
+    assert_eq!(rig.server.seen.lock().unwrap().len(), 1, "the ticket alone was asked for");
+    assert!(rig.stored("share:row:").is_empty() && rig.stored("share:out:").is_empty() && rig.stored("share:ctl:state").is_empty());
 }
 
 fn requests(body: &Value) -> i64 {
@@ -999,6 +1012,8 @@ async fn a_ledger_of_an_earlier_build_goes_on() {
     for (key, value) in [("share:ctl:state".to_owned(), state), (format!("share:out:{:07}", day - 1), waits)] {
         conn.execute("INSERT INTO metadata VALUES (?1,?2)", [key, value.to_string()]).unwrap();
     }
+    worked(&[NOON - 4 * DAY]);
+    rig.record(record("before", NOON - 3 * DAY)).await;
     rig.request("a").await;
     rig.minutes(1).await;
     let sent = rig.server.seen("PUT");
@@ -1007,6 +1022,49 @@ async fn a_ledger_of_an_earlier_build_goes_on() {
     assert!(sent[1].url.ends_with("/2026-03-10") && requests(&serde_json::from_slice(&sent[1].body).unwrap()) == 1);
     assert!(rig.stored("share:out:").is_empty());
     assert_eq!(rig.house.standing().await.unwrap().awaits, None);
+
+    // The server does not know its ticket any more: what was used before is told under the new one too.
+    rig.request("b").await;
+    rig.server.refusals.lock().unwrap().push_back(401);
+    rig.minutes(61).await;
+    let told = |request: &WireRequest| (request.url.rsplit('/').next().unwrap().to_owned(), requests(&serde_json::from_slice(&request.body).unwrap()));
+    let anew = Some("Bearer ticket-1.secret".to_owned());
+    let sent: Vec<_> = rig.server.seen("PUT").iter().filter(|request| Fake::header(request, "authorization") == anew).map(told).collect();
+    assert_eq!(sent, [("2026-03-07".to_owned(), 1), ("2026-03-10".to_owned(), 2)]);
+}
+
+#[tokio::test]
+async fn a_report_under_way_at_leaving_counts_as_told_and_its_failure_holds_nothing_up() {
+    for answer in [0, 503] {
+        let rig = Rig::new("http://stats");
+        worked(&[NOON - 2 * DAY]);
+        rig.record(record("before", NOON - DAY)).await;
+        *rig.server.leaves.lock().unwrap() = Some(rig.house.clone());
+        rig.server.refusals.lock().unwrap().extend([0, answer]);
+        rig.house.set_sharing(true).await.unwrap();
+        while rig.stored("share:ctl:kept").is_empty() || !rig.stored("share:ctl:lease").is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert!(rig.stored("share:ctl:retry").is_empty());
+        rig.join_telling().await;
+        assert_eq!(rig.reports().iter().map(|(day, _)| day.as_str()).collect::<Vec<_>>(), ["2026-03-09", "2026-03-10"], "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_report_that_failed_before_leaving_is_told_again() {
+    let rig = Rig::new("http://stats");
+    worked(&[NOON - 2 * DAY]);
+    rig.record(record("before", NOON - DAY)).await;
+    rig.server.refusals.lock().unwrap().extend([0, 503]);
+    rig.house.set_sharing(true).await.unwrap();
+    while rig.stored("share:ctl:retry").is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    rig.house.set_sharing(false).await.unwrap();
+    rig.pass(10 * MINUTE).await;
+    rig.join_telling().await;
+    assert_eq!(rig.reports().iter().map(|(day, _)| day.as_str()).collect::<Vec<_>>(), ["2026-03-09", "2026-03-09", "2026-03-10"]);
 }
 
 #[tokio::test]
@@ -1089,24 +1147,75 @@ async fn a_server_that_is_away_is_asked_ever_less() {
 }
 
 #[tokio::test]
-async fn leaving_forgets_at_once_and_asks_for_the_deletion_until_it_is_done() {
+async fn leaving_sends_nothing_more_and_joining_again_goes_on_with_the_ticket() {
     let rig = Rig::new("http://stats");
-    rig.join().await;
+    // Left by a build that had tickets deleted.
+    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
+    conn.execute("INSERT INTO metadata VALUES ('share:ctl:drop:ticket-0','secret')", []).unwrap();
+    drop(conn);
+    worked(&[NOON - 2 * DAY]);
+    rig.record(record("before", NOON - DAY)).await;
+    rig.join_telling().await;
+    assert_eq!(rig.reports().iter().map(|(day, _)| day.as_str()).collect::<Vec<_>>(), ["2026-03-09", "2026-03-10"]);
     rig.request("a").await;
-    rig.server.refusals.lock().unwrap().extend([503, 503]);
-    assert_eq!(rig.house.set_sharing(false).await.unwrap().since, None);
-    assert!(rig.stored("share:row:").is_empty() && rig.stored("share:out:").is_empty() && rig.stored("share:ctl:state").is_empty());
+    rig.clock.fetch_add(12 * HOUR + 10 * MINUTE, Ordering::Relaxed);
+    rig.house.tick().await.unwrap();
     rig.request("b").await;
-    assert!(rig.stored("share:row:").is_empty());
-    rig.pass(6 * HOUR).await;
-    let asked = rig.server.seen("DELETE");
-    assert_eq!(asked.len(), 3);
-    assert!(asked.iter().all(|request| request.url == "http://stats/v1/tickets/ticket-1"));
-    assert!(rig.stored("share:ctl:").is_empty(), "{:?}", rig.stored("share:ctl:"));
-    assert!(rig.server.seen("PUT").is_empty());
+    assert_eq!((rig.stored("share:out:").len(), rig.stored("share:row:").len()), (1, 1), "one waits, one is to come");
+    let asked = rig.server.seen.lock().unwrap().len();
+    assert_eq!(rig.house.set_sharing(false).await.unwrap().since, None);
+    rig.request("c").await;
+    assert!(rig.stored("share:row:").is_empty() && rig.stored("share:out:").is_empty() && rig.stored("share:ctl:state").is_empty());
+    rig.pass(DAY).await;
+    assert_eq!(rig.server.seen.lock().unwrap().len(), asked);
 
-    rig.join().await;
-    assert_eq!(rig.server.seen("POST").len(), 2, "taking part again is a new ticket");
+    // The day that was told whole is not told again; the one whose report waited, and the one of leaving, are.
+    let told_since = |from: usize| {
+        let told = rig.server.seen("PUT").split_off(from);
+        let proofs: BTreeSet<_> = told.iter().map(|request| Fake::header(request, "authorization").unwrap()).collect();
+        let days = rig.reports().split_off(from).into_iter().map(|(day, body)| (day, requests(&body))).collect::<Vec<_>>();
+        (proofs.into_iter().collect::<Vec<_>>(), days)
+    };
+    let days = |days: &[(&str, i64)]| days.iter().map(|(day, requests)| ((*day).to_owned(), *requests)).collect::<Vec<_>>();
+    rig.join_telling().await;
+    let expected = days(&[("2026-03-10", 1), ("2026-03-11", 2), ("2026-03-12", 0)]);
+    assert_eq!(told_since(2), (vec!["Bearer ticket-1.secret".to_owned()], expected));
+    assert_eq!(rig.server.seen("POST").len(), 1);
+
+    // The server does not know the kept ticket any more: under the new one all of it is told.
+    rig.house.set_sharing(false).await.unwrap();
+    rig.server.refusals.lock().unwrap().push_back(401);
+    rig.house.set_sharing(true).await.unwrap();
+    while rig.house.open_rest.load(Ordering::Relaxed) != rig.now() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    assert_eq!(told_since(5).1, days(&[("2026-03-12", 0)]), "refused");
+    rig.minutes(1).await;
+    let expected = days(&[("2026-03-09", 1), ("2026-03-10", 1), ("2026-03-11", 2), ("2026-03-12", 0)]);
+    assert_eq!(told_since(6), (vec!["Bearer ticket-2.secret".to_owned()], expected));
+    assert_eq!(rig.server.seen("POST").len(), 2);
+}
+
+#[tokio::test]
+async fn a_ticket_that_comes_after_leaving_is_kept_for_joining_again() {
+    let rig = Rig::new("http://stats");
+    let ticket = |id: &str| share::Ticket { id: id.to_owned(), secret: "secret".to_owned() };
+    let (late, another) = (ticket("late"), ticket("another"));
+    let seen = rig
+        .ledger
+        .writer
+        .share(move |conn| {
+            share::join(conn, "first", NOON)?;
+            share::leave(conn)?;
+            share::issued(conn, late, Some(NOON - 13 * HOUR), NOON)?;
+            let left = share::control(conn)?.state;
+            share::join(conn, "second", NOON)?;
+            share::issued(conn, another, Some(NOON), NOON)?;
+            Ok((left, share::control(conn)?.state.unwrap()))
+        })
+        .await
+        .unwrap();
+    assert_eq!((seen.0, seen.1.ticket, seen.1.skew), (None, Some(ticket("late")), -13 * HOUR));
 }
 
 #[tokio::test]
@@ -1543,7 +1652,7 @@ async fn the_real_server_takes_and_gives_all_of_it() {
     assert!(["rust", "worker", "gpt-5.5", "60000", "4000"].iter().all(|text| taken.contains(text)), "{taken}");
     house.set_sharing(false).await.unwrap();
     house.tick().await.unwrap();
-    assert_eq!(rows(&tables()), [0, 0]);
+    assert_eq!(rows(&tables()), [1, 1], "what was told stays");
     assert_eq!(house.standing().await.unwrap().since, None);
     drop(ask);
     assert!(node.wait().unwrap().success());

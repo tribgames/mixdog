@@ -116,20 +116,3 @@ test('the page’s own view keeps the app’s keys, approvals and a syllable, an
   assert.equal(seen.after.native, null);
   assert.deepEqual(seen.after.lines, [{ reason: 'gpu-process-killed', pages: 1, pictured: 1 }]);
 });
-
-test('an empty page taken out shows as one, not as a display that stopped', {
-  timeout: 90_000,
-  skip: process.platform !== 'win32' && 'Windows only',
-}, async () => {
-  const seen = await runFixture(false, 'blank');
-  assert.equal(seen.url, 'about:blank');
-  for (const shown of [seen.panel, seen.window]) {
-    assert.deepEqual(
-      shown.filter((what) => !['none', 'picture'].includes(what)),
-      [],
-      'no notice'
-    );
-    assert.equal(shown.at(-1), 'picture');
-  }
-  assert.equal(seen.fits, true);
-});

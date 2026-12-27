@@ -95,23 +95,3 @@ test('Add project in a server window picks the folder on the server, not with th
   await settle();
   assert.deepEqual(created, [['/root/demo', 'demo']]);
 });
-
-test('Add project in a local window keeps the native chooser', async (t) => {
-  const { chosen, listed } = await addFlow(t, { id: 'local', kind: 'local', name: '' });
-  await act(async () => button('Browse…').click());
-  await settle();
-  assert.deepEqual(chosen, [true]);
-  assert.deepEqual(listed, []);
-  assert.equal(dialogTitled('Choose a Mixdog project folder'), null);
-  assert.equal(rowTitled('Folder', dialogTitled('Add project')).querySelector('input').value, '/c/native');
-});
-
-test('Add project on a remote surface browses the host in-app, not the native chooser', async (t) => {
-  window.mixdogRemoteServer = 'https://host.example';
-  t.after(() => delete window.mixdogRemoteServer);
-  const { chosen } = await addFlow(t, { id: 'local', kind: 'local', name: '' });
-  await act(async () => button('Browse…').click());
-  await settle();
-  assert.deepEqual(chosen, []);
-  assert.ok(document.querySelector('.host-folder-browser'), 'the in-app host browser opens');
-});

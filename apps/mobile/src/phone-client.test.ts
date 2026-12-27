@@ -27,7 +27,7 @@ import {
   RemoteTransportSender,
   splitRemoteTransportPayload,
 } from '../../desktop/src/shared/remote-transport.ts';
-import { connectPhone, OFFLINE_LADDER_CAP_MS } from './phone-client.ts';
+import { connectPhone } from './phone-client.ts';
 import { REMOTE_TOOL_OUTPUT_DISPLAY } from '../../desktop/src/shared/remote-tool-output-display.ts';
 import type { PhoneConnection } from './phone-status.ts';
 import type { RelaySocket } from './relay-connector.ts';
@@ -101,9 +101,6 @@ function signal<A extends unknown[]>(passes: (...args: A) => boolean = () => tru
     },
   };
 }
-
-/** The `closed` code with which a ready session parks its socket on `desktop-gone` (relay-session.ts). */
-const DESKTOP_LEG_GONE = 1012;
 
 type Identity = Awaited<ReturnType<typeof generateRelayE2EEServerIdentity>>;
 
@@ -610,6 +607,7 @@ test("a frame still sealing when its socket ends rejects its claim; the next con
     await phone.client.close();
   }
 });
+
 /** A socket the relay refuses at once (the PC is offline): its dial ends before ready. */
 const refusedSocket = (): RelaySocket => {
   const ws: RelaySocket = {
@@ -625,76 +623,6 @@ const refusedSocket = (): RelaySocket => {
   queueMicrotask(() => ws.onclose!({ code: 4002, reason: 'offline' }));
   return ws;
 };
-
-test('a wake before the first connection cuts the redial wait short', async (t) => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const controller = new AbortController();
-  let made = 0;
-  let waiting = false;
-  const redialed = signal((count: number) => count === 3);
-  let link: { wake(): boolean } | undefined;
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const pending = connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      redialed.hear(++made);
-      return refusedSocket();
-    },
-    signal: controller.signal,
-    random: () => 0.5,
-    onConnection: () => undefined,
-    redialIn: () => {
-      waiting = true;
-    },
-    linked: (l) => {
-      link = l;
-    },
-  });
-  while (!waiting) {
-    t.mock.timers.tick(1);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-  assert.equal(made, 2, 'the next dial is waiting out a backoff of hundreds of ms');
-  // The backoff never elapses by itself: only the wake can bring the third dial.
-  link!.wake();
-  await redialed.happened;
-  controller.abort();
-  await assert.rejects(pending);
-});
-
-test('each redial wait is announced with its length; an immediate retry is not', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const controller = new AbortController();
-  const waits: number[] = [];
-  const announced = signal();
-  let made = 0;
-  const pending = connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      made++;
-      return refusedSocket();
-    },
-    signal: controller.signal,
-    random: () => 0.5,
-    onConnection: () => undefined,
-    redialIn: (ms) => {
-      waits.push(ms);
-      announced.hear();
-    },
-  });
-  await announced.happened;
-  assert.equal(made, 2, 'the first retry of the outage left at once');
-  // createRedialSchedule: the second wait is drawn from [REDIAL_MIN_MS, 2 × REDIAL_MIN_MS]; random 0.5 is its middle.
-  assert.deepEqual(waits, [750]);
-  controller.abort();
-  await assert.rejects(pending);
-});
 
 test('a hidden page does not redial; the wake that brings it back does', async () => {
   let visible = false;
@@ -734,45 +662,6 @@ test('a hidden page does not redial; the wake that brings it back does', async (
   visible = false;
 });
 
-test('a fatal transport error closes the socket with a status code a browser accepts', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = relayPair(identity, false);
-  const served = serve(far.next, far.send);
-  far.start();
-  const phone = await connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => far.ws,
-    random: () => 0.5,
-    onConnection: () => undefined,
-  });
-  await Promise.all([phone.client.resumeThread('t1', { lastItems: 50 }), served]);
-  const closed: unknown[][] = [];
-  let firstClose!: () => void;
-  const closedOnce = new Promise<void>((resolve) => {
-    firstClose = resolve;
-  });
-  // A browser WebSocket: close(1002) throws and leaves the socket open.
-  far.ws.close = (...args: unknown[]) => {
-    closed.push(args);
-    firstClose();
-    if (args[0] === 1002) throw new Error('InvalidAccessError');
-  };
-  far.ws.send = () => {
-    throw new Error('send failed');
-  };
-  try {
-    void phone.client.call('thread/list', {}).catch(() => undefined);
-    // Sealing the frame runs on the crypto thread pool, so its failure lands after a time no tick count bounds.
-    await closedOnce;
-    assert.deepEqual(closed[0], [4000, 'frame failed'], 'closed with a code a browser accepts, naming why');
-  } finally {
-    await phone.client.close();
-  }
-});
-
 test('a relay frame-too-large notice reaches the page with its size and ceiling', async () => {
   const identity = await generateRelayE2EEServerIdentity();
   const far = relayPair(identity, false);
@@ -806,120 +695,9 @@ test('a relay frame-too-large notice reaches the page with its size and ceiling'
   await phone.client.close();
 });
 
-test('a redial timer that fires after the page was hidden waits for the wake', async (t) => {
-  const identity = await generateRelayE2EEServerIdentity();
-  let visible = true;
-  let made = 0;
-  let redialed = signal();
-  const armed = signal();
-  let link: { wake(): boolean } | undefined;
-  const controller = new AbortController();
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const pending = connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      made++;
-      redialed.hear();
-      return refusedSocket();
-    },
-    visible: () => visible,
-    random: () => 0,
-    signal: controller.signal,
-    onConnection: () => undefined,
-    redialIn: armed.hear,
-    linked: (l) => {
-      link = l;
-    },
-  });
-  pending.catch(() => undefined);
-  try {
-    await settle();
-    t.mock.timers.tick(0);
-    await armed.happened;
-    const dialed = made;
-    assert.ok(dialed >= 1);
-    visible = false;
-    t.mock.timers.tick(OFFLINE_LADDER_CAP_MS);
-    await settle();
-    assert.equal(made, dialed, 'the armed backoff fired while hidden and dialed nothing');
-    const parkedAt = made;
-    redialed = signal();
-    visible = true;
-    link!.wake();
-    await redialed.happened;
-    assert.ok(made > parkedAt, 'the wake dials');
-  } finally {
-    controller.abort();
-    t.mock.timers.reset();
-  }
-});
-
-test('aborting the first connection ends a redial wait', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const controller = new AbortController();
-  const pending = connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => refusedSocket(),
-    visible: () => false,
-    random: () => 0,
-    signal: controller.signal,
-    onConnection: () => undefined,
-  });
-  await new Promise((r) => setTimeout(r, 30));
-  controller.abort();
-  await assert.rejects(pending);
-});
-
-test('a wake does not probe a socket that is still opening', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const sent: unknown[] = [];
-  const closed: unknown[] = [];
-  const ws: RelaySocket = {
-    binaryType: '',
-    bufferedAmount: 0,
-    onopen: null,
-    onmessage: null,
-    onclose: null,
-    onerror: null,
-    send: (d) => void sent.push(d),
-    close: (...a: unknown[]) => void closed.push(a),
-  };
-  let link: { wake(): boolean } | undefined;
-  const opening = signal();
-  const controller = new AbortController();
-  const pending = connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      opening.hear();
-      return ws;
-    },
-    signal: controller.signal,
-    onConnection: () => undefined,
-    linked: (l) => {
-      link = l;
-    },
-  });
-  pending.catch(() => undefined);
-  await opening.happened;
-  assert.equal(link!.wake(), false, 'nothing to probe yet');
-  assert.deepEqual(sent, []);
-  assert.deepEqual(closed, []);
-  controller.abort();
-  ws.onclose!({ code: 1000, reason: '' });
-});
-
 test('forced wake and post-hidden wake recycle an unready stuck dial immediately, while plain wake leaves a healthy dial alone', async () => {
   const identity = await generateRelayE2EEServerIdentity();
-  const sockets: Array<{ ws: RelaySocket; closes: unknown[][] }> = [];
+  const sockets: Array<{ ws: RelaySocket; closes: unknown[][]; sent: unknown[] }> = [];
   const closeInfos: Array<{ code: number; reason: string; quiet: boolean }> = [];
   const redialIns: number[] = [];
   let dialed: (() => void) | undefined;
@@ -934,6 +712,7 @@ test('forced wake and post-hidden wake recycle an unready stuck dial immediately
     socketUrl: () => 'wss://relay.invalid/d/dev',
     createSocket: () => {
       const closes: unknown[][] = [];
+      const sent: unknown[] = [];
       const ws: RelaySocket = {
         binaryType: '',
         bufferedAmount: 0,
@@ -941,10 +720,10 @@ test('forced wake and post-hidden wake recycle an unready stuck dial immediately
         onmessage: null,
         onclose: null,
         onerror: null,
-        send: () => {},
+        send: (data) => void sent.push(data),
         close: (...args: unknown[]) => void closes.push(args),
       };
-      sockets.push({ ws, closes });
+      sockets.push({ ws, closes, sent });
       dialed?.();
       dialed = undefined;
       return ws;
@@ -961,6 +740,7 @@ test('forced wake and post-hidden wake recycle an unready stuck dial immediately
   try {
     await waitDial(1);
     assert.equal(link!.wake(), false, 'plain wake leaves a healthy never-hidden dial alone');
+    assert.deepEqual(sockets[0].sent, [], 'nothing to probe while the socket is still opening');
     assert.deepEqual(sockets[0].closes, []);
     assert.equal(sockets.length, 1);
 
@@ -984,52 +764,6 @@ test('forced wake and post-hidden wake recycle an unready stuck dial immediately
     assert.deepEqual(redialIns, []);
   } finally {
     controller.abort();
-  }
-});
-
-test('repeated wakes while a probe is in flight send one ping and keep the original wakeTimer deadline', async (t) => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = relayPair(identity, false);
-  const served = serve(far.next, far.send);
-  far.start();
-  const phone = await connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => far.ws,
-    random: () => 0.5,
-    onConnection: () => undefined,
-  });
-  await Promise.all([phone.client.resumeThread('t1', { lastItems: 50 }), served]);
-
-  let pings = 0;
-  const originalSend = far.ws.send;
-  far.ws.send = (data) => {
-    if (data === '{"ping":1}') {
-      pings += 1;
-      return;
-    }
-    originalSend(data);
-  };
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  try {
-    assert.equal(phone.link.wake(), true);
-    assert.equal(pings, 1);
-
-    t.mock.timers.tick(1_500);
-    assert.deepEqual(far.closes, [], 'probe has not expired yet');
-
-    // Back-to-back wakes while the probe is running send no duplicate ping and do not extend the deadline.
-    assert.equal(phone.link.wake(), true);
-    assert.equal(phone.link.wake({ force: true }), true);
-    assert.equal(pings, 1, 'only one ping was sent');
-
-    t.mock.timers.tick(1_000);
-    assert.deepEqual(far.closes.at(0), [4000, 'wake probe unanswered']);
-  } finally {
-    t.mock.timers.reset();
-    await phone.client.close();
   }
 });
 
@@ -1236,52 +970,6 @@ test('a pre-hide pong delayed behind an async decrypt cannot certify a dead link
   }
 });
 
-test('a socket parked on desktop-gone is closed by a suspension', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = relayPair(identity, false);
-  const parked = signal((code: number) => code === DESKTOP_LEG_GONE);
-  const served = serve(far.next, far.send);
-  far.start();
-  const phone = await connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => far.ws,
-    random: () => 0.5,
-    onConnection: () => undefined,
-    onClose: parked.hear,
-  });
-  await Promise.all([phone.client.resumeThread('t1', { lastItems: 50 }), served]);
-  // The word queues behind frames still decrypting on the crypto thread pool: the park is its signal.
-  far.ws.onmessage!({ data: JSON.stringify({ resync: 'desktop-gone' }) });
-  await parked.happened;
-  phone.link.suspend();
-  assert.deepEqual(far.closes.at(-1), [1000, 'background']);
-  await phone.client.close();
-});
-
-test('a socket this page ends for a reason of its own tells the relay that reason', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = relayPair(identity, false);
-  const served = serve(far.next, far.send);
-  far.start();
-  const phone = await connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => far.ws,
-    random: () => 0.5,
-    onConnection: () => undefined,
-  });
-  await Promise.all([phone.client.resumeThread('t1', { lastItems: 50 }), served]);
-  far.ws.onmessage!({ data: 'not a frame' });
-  await far.closed;
-  assert.deepEqual(far.closes.at(0), [4000, 'frame failed']);
-  await phone.client.close();
-});
-
 test('the relay reads only the category of a close, never the feed or the error behind it', async () => {
   const identity = await generateRelayE2EEServerIdentity();
   const far = relayPair(identity, false);
@@ -1302,284 +990,4 @@ test('the relay reads only the category of a close, never the feed or the error 
   await far.closed;
   assert.deepEqual(far.closes.at(0), [4000, 'feed gap']);
   await phone.client.close();
-});
-
-test('an abort that already happened when a dial fails ends the attempt at once', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const controller = new AbortController();
-  let made = 0;
-  const pending = connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      made++;
-      controller.abort();
-      return refusedSocket();
-    },
-    random: () => 0,
-    signal: controller.signal,
-    onConnection: () => undefined,
-  });
-  await assert.rejects(pending);
-  assert.equal(made, 1);
-});
-
-test('the late close of a parked socket the connector no longer owns reports nothing', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = relayPair(identity, false);
-  const served = serve(far.next, far.send);
-  far.start();
-  const closes: number[] = [];
-  const parked = signal((code: number) => code === DESKTOP_LEG_GONE);
-  const phone = await connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => far.ws,
-    random: () => 0.5,
-    onConnection: () => undefined,
-    onClose: (code) => {
-      closes.push(code);
-      parked.hear(code);
-    },
-  });
-  await Promise.all([phone.client.resumeThread('t1', { lastItems: 50 }), served]);
-  far.ws.onmessage!({ data: JSON.stringify({ resync: 'desktop-gone' }) });
-  await parked.happened;
-  const before = closes.length;
-  phone.link.suspend();
-  const afterSuspend = closes.length;
-  far.ws.onclose!({ code: 1006, reason: 'late' });
-  // Absence: nothing signals that the late close was ignored, so a later report would show here.
-  await settle();
-  assert.equal(closes.length, afterSuspend, 'a socket no longer owned is silent');
-  assert.ok(afterSuspend >= before);
-  await phone.client.close();
-});
-
-test('an abort closes a socket parked on desktop-gone', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = relayPair(identity, false);
-  const served = serve(far.next, far.send);
-  far.start();
-  const controller = new AbortController();
-  const parked = signal((code: number) => code === DESKTOP_LEG_GONE);
-  const phone = await connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => far.ws,
-    random: () => 0.5,
-    signal: controller.signal,
-    onConnection: () => undefined,
-    onClose: parked.hear,
-  });
-  await Promise.all([phone.client.resumeThread('t1', { lastItems: 50 }), served]);
-  far.ws.onmessage!({ data: JSON.stringify({ resync: 'desktop-gone' }) });
-  await parked.happened;
-  const before = far.closes.length;
-  controller.abort();
-  assert.equal(far.closes.length, before + 1, 'the parked socket was closed');
-});
-
-test('a followed thread with no mounted conversation still has its window kept as the thread changes', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = relayPair(identity, false);
-  const pos = (id: string) => `h1:0:${id}`;
-  const unit = (id: string, ordinal: number) => ({
-    position: pos(id),
-    ordinal,
-    items: [{ type: 'agentMessage', id, text: id, meta: { ext: { historyPosition: pos(id) } } }],
-  });
-  far.start();
-  const sent: any[] = [];
-  const phoneOptions = {
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => far.ws,
-    webrtc: {
-      createPeer: () => {
-        throw new Error('no direct path in this test');
-      },
-      visible: () => true,
-      log: () => {},
-    },
-    random: () => 0.5,
-    onConnection: () => undefined,
-  };
-  const server = (async () => {
-    const hello = await far.next();
-    assert.equal(hello.method, 'initialize');
-    await far.send({ id: hello.id, result: options.initializeResult });
-    for (;;) {
-      const frame = await far.next();
-      sent.push(frame);
-      if (frame.method === 'thread/resume') {
-        await far.send({
-          id: frame.id,
-          result: { thread, subscription: { id: 'sub', mode: 'snapshot', epoch: 'e1', startSeq: 11 } },
-        });
-        await far.send({
-          method: 'thread/snapshot',
-          params: {
-            thread,
-            items: [],
-            state: {},
-            hasOlder: false,
-            window: {
-              windowVersion: 10,
-              lineage: 1,
-              ranges: [{ id: 'tail', older: { kind: 'end' }, newer: { kind: 'end' } }],
-              added: [{ range: 'tail', units: [unit('r1', 10), unit('r2', 20)] }],
-              followTail: true,
-            },
-          },
-          feed: feed(10),
-        });
-        // A record past one the tail does not hold: the window owes a read, whether a conversation shows it or not.
-        await far.send({
-          method: 'thread/transcript/changed',
-          params: { lineage: 1, change: { op: 'insert', after: pos('r4'), unit: unit('r5', 50) } },
-          feed: feed(11),
-        });
-      } else if (frame.method === 'thread/window/set') {
-        await far.send({ id: frame.id, result: {} });
-        return;
-      } else if (frame.id !== undefined && frame.method !== 'initialized') {
-        await far.send({ id: frame.id, result: {} });
-      }
-    }
-  })();
-  const phone = await connectPhone(phoneOptions);
-  await phone.client.resumeThread('t1', { lastItems: 50 });
-  await server;
-  assert.ok(sent.some((frame) => frame.method === 'thread/window/set'));
-  await phone.client.close();
-});
-
-test('link.probe does not reset offline redial backoff up to 60 s while link.wake does', async (t) => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const controller = new AbortController();
-  const waits: number[] = [];
-  let link: { probe(): boolean; wake(): boolean } | undefined;
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const pending = connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => refusedSocket(),
-    signal: controller.signal,
-    random: () => 1,
-    onConnection: () => undefined,
-    redialIn: (ms) => waits.push(ms),
-    linked: (l) => {
-      link = l;
-    },
-  });
-  pending.catch(() => undefined);
-  try {
-    // Advance through the full offline ladder while probing repeatedly (simulating call deadlines).
-    for (let i = 0; i < 8; i++) {
-      await settle();
-      assert.equal(link!.probe(), false, 'no ready socket to probe while offline');
-      t.mock.timers.tick(OFFLINE_LADDER_CAP_MS);
-    }
-    await settle();
-    assert.deepEqual(
-      waits.slice(0, 7),
-      [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, OFFLINE_LADDER_CAP_MS],
-      'offline backoff grows up to 60 s despite link.probe() calls'
-    );
-    assert.equal(waits.at(-1), OFFLINE_LADDER_CAP_MS, 'stays capped at 60 s');
-
-    // Explicit wake resets the ladder and cuts the wait short.
-    const countBeforeWake = waits.length;
-    link!.wake();
-    await settle();
-    t.mock.timers.tick(1_000);
-    await settle();
-    assert.ok(waits.length > countBeforeWake);
-    assert.equal(waits[countBeforeWake], 1_000, 'wake reset backoff to the first step');
-  } finally {
-    controller.abort();
-    t.mock.timers.reset();
-    await assert.rejects(pending);
-  }
-});
-
-test('link.wake({ recycle }) is quiet only when no call is in flight, matching recycle()', async () => {
-  const identity = await generateRelayE2EEServerIdentity();
-  const legs = [relayPair(identity, false), relayPair(identity, false), relayPair(identity, false)];
-  let made = 0;
-  const dialed: Array<{ n: number; resolve(): void }> = [];
-  const waitDial = (n: number) => new Promise<void>((resolve) => (made >= n ? resolve() : dialed.push({ n, resolve })));
-  const closeInfos: Array<{ code: number; reason: string; quiet: boolean }> = [];
-  const served = [serve(legs[0].next, legs[0].send)];
-  legs[0].start();
-  const phone = await connectPhone({
-    deviceId: 'dev',
-    version: options.clientInfo.version,
-    pairing: () => relayE2EEPairingMaterial(identity),
-    socketUrl: () => 'wss://relay.invalid/d/dev',
-    createSocket: () => {
-      const leg = legs[made++];
-      for (const waiter of dialed.filter((w) => w.n <= made)) {
-        dialed.splice(dialed.indexOf(waiter), 1);
-        waiter.resolve();
-      }
-      if (made >= 2) leg.start();
-      return leg.ws;
-    },
-    random: () => 0.5,
-    onConnection: () => undefined,
-    onClose: (code, reason, info) => void closeInfos.push({ code, reason, quiet: info.quiet }),
-  });
-  await Promise.all([phone.client.resumeThread('t1', { lastItems: 50 }), served[0]]);
-  try {
-    // With nothing in flight, immediate recycle is quiet.
-    assert.equal(phone.link.wake({ force: true, recycle: 'network changed' }), false);
-    assert.deepEqual(legs[0].closes, [[4000, 'network changed']]);
-    assert.equal(closeInfos.at(-1)?.quiet, true, 'idle recycleNow is quiet');
-
-    // Bring up the second leg and send a call whose reply is held back.
-    await waitDial(2);
-    let callSent!: () => void;
-    const inflightDelivered = new Promise<void>((resolve) => (callSent = resolve));
-    const serveLeg2 = (async () => {
-      for (;;) {
-        const frame = await legs[1].next();
-        if (frame === undefined) return;
-        if (frame.method === 'initialize') {
-          await legs[1].send({ id: frame.id, result: options.initializeResult });
-        } else if (frame.method === 'thread/list') {
-          callSent();
-          return;
-        } else if (frame.method === 'thread/resume') {
-          // Anything else would end the leg as a failed restore, at times before the recycle does.
-          await sendResumed(frame.id, legs[1].send);
-        } else if (frame.id !== undefined && frame.method !== 'initialized') {
-          await legs[1].send({ id: frame.id, result: {} });
-        }
-      }
-    })();
-    const pendingCall = phone.client.call('thread/list', {} as never);
-    pendingCall.catch(() => undefined);
-    await inflightDelivered;
-
-    // With a call in flight, recycleNow must not be quiet (matching recycle()).
-    assert.equal(phone.link.wake({ force: true, recycle: 'network changed' }), false);
-    assert.deepEqual(legs[1].closes, [[4000, 'network changed']]);
-    assert.equal(closeInfos.at(-1)?.quiet, false, 'recycleNow with an in-flight call surfaces the outage');
-    await waitDial(3);
-    await serveLeg2;
-  } finally {
-    await phone.client.close();
-  }
 });

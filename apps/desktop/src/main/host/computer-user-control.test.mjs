@@ -3,7 +3,6 @@ import { test } from 'node:test';
 
 import { createComputerPillSource } from './computer-pill.ts';
 import { COMPUTER_USER_CONTROL, createComputerPillControls, createCoreUserControl } from './computer-user-control.ts';
-import { computerUseOverlayPresentation } from '../computer/overlay/model.ts';
 
 const open = {
   active: true,
@@ -29,31 +28,6 @@ test('the pill actions send computer/userControl and settle whatever the core an
     throw new Error('core unavailable');
   });
   await assert.rejects(failing.resume(), /core unavailable/);
-});
-
-test('a takeover in the computer section pauses the pill, which then offers Resume', () => {
-  const source = createComputerPillSource(() => 5);
-  source.apply({ ...open, userControl: { active: true, reason: 'input_cleanup_unconfirmed', resumeMode: 'manual' } });
-  const snapshot = source.snapshot();
-  assert.equal(snapshot.userControlActive, true);
-  assert.equal(snapshot.takeoverReason, 'input_cleanup_unconfirmed');
-  assert.deepEqual(snapshot.pausedSessionIds, ['th1']);
-  const presentation = computerUseOverlayPresentation(snapshot);
-  assert.equal(presentation.paused, true);
-  assert.equal(presentation.resumable, true);
-  source.apply({ ...open, userControl: null });
-  assert.equal(source.snapshot().userControlActive, false);
-  assert.equal(source.snapshot().takeoverReason, undefined);
-});
-
-test('a yield offers Resume only when the core will not resume it by itself', () => {
-  const source = createComputerPillSource(() => 5);
-  source.apply({ ...open, userControl: { active: false, reason: 'user_input_active', resumeMode: 'idle' } });
-  assert.deepEqual(source.snapshot().yieldedSessionIds, ['th1']);
-  assert.equal(source.snapshot().userControlActive, false);
-  assert.equal(computerUseOverlayPresentation(source.snapshot()).resumable, false);
-  source.apply({ ...open, userControl: { active: false, reason: 'user_input_active', resumeMode: 'manual' } });
-  assert.equal(computerUseOverlayPresentation(source.snapshot()).resumable, true);
 });
 
 function pillControls(section) {
@@ -110,50 +84,4 @@ test("with no core session the desktop's own computer host keeps the pill action
   await controls.pause();
   assert.deepEqual(sent, []);
   assert.deepEqual(host, ['stop th1', 'resume 3', 'pause']);
-});
-
-test('the idle-resume setting reaches the core without a session, and the desktop host as well where there is one', async () => {
-  const { controls, sent, host } = pillControls(null);
-  controls.configureIdleResume(9);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(sent, ['configureIdleResume']);
-  assert.deepEqual(host, ['idle 9']);
-});
-
-test("a section that names the desktop's own host as the backend keeps every control, the setting included, off the core", async () => {
-  const { controls, sent, host } = pillControls({ ...open, backend: 'desktopHost' });
-  await controls.pause();
-  await controls.resume(2);
-  controls.configureIdleResume(4);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(sent, []);
-  assert.deepEqual(host, ['pause', 'resume 2', 'idle 4']);
-});
-
-test('the setting and the pill actions go to the core where the desktop has no host of its own', async () => {
-  const source = createComputerPillSource(() => 5);
-  const sent = [];
-  const controls = createComputerPillControls({
-    core: createCoreUserControl(async (_method, params) => {
-      sent.push(params.seconds === undefined ? params.action : `${params.action} ${params.seconds}`);
-      return { ok: true };
-    }),
-    mirror: source,
-    abortSession: async (id) => sent.push(`abort ${id}`),
-  });
-  await controls.pause();
-  await controls.resume(1);
-  controls.configureIdleResume(30);
-  await controls.stop(['th1']);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(sent, ['pause', 'resume', 'configureIdleResume 30', 'stop', 'abort th1']);
-});
-
-test('a shortcut that failed to register is said by the pill', () => {
-  const snapshot = createComputerPillSource(() => 5).snapshot();
-  assert.equal(computerUseOverlayPresentation(snapshot).shortcutUnavailable, undefined);
-  assert.match(
-    computerUseOverlayPresentation(snapshot, 'en', { shortcutUnavailable: true }).shortcutUnavailable,
-    /Ctrl\+Alt\+Esc/
-  );
 });

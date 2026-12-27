@@ -1,9 +1,9 @@
 /** The browser nav row is the only width-adaptive row of the dock. Narrowing
  *  hides Forward first, then Import; Back, Reload and the address field always
  *  stay. */
-export const BROWSER_NAV_SLOT_WIDTH = 30;
-export const BROWSER_NAV_PADDING = 12;
-export const BROWSER_NAV_ADDRESS_MIN_WIDTH = 120;
+const BROWSER_NAV_SLOT_WIDTH = 30;
+const BROWSER_NAV_PADDING = 12;
+const BROWSER_NAV_ADDRESS_MIN_WIDTH = 120;
 
 export function browserNavLayout(width: number, hasImport: boolean): { forward: boolean; import: boolean } {
   // Unmeasured row: show everything.

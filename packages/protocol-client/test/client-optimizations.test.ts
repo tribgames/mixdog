@@ -1,15 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import {
-  ClientFailure,
-  connect,
-  fromB64,
-  setClientFailureText as setFailureTextFromClient,
-  toB64,
-} from '../src/client.ts';
-import { setClientFailureText as setFailureTextFromLeaf } from '../src/failure-text.ts';
-import { setClientFailureText as setFailureTextFromIndex } from '../src/index.ts';
+import { connect, fromB64, toB64 } from '../src/client.ts';
 import { MockNetwork } from '../src/mock.ts';
 import { sessionReducer } from '../src/session-state.ts';
 import type { SessionFold } from '../src/session-state.ts';
@@ -276,23 +268,5 @@ test('inbox drains large bursts in exact order across budget yields and compacti
     assert.equal(observedTitles[BURST], 'after-reconnect');
   } finally {
     await client.close();
-  }
-});
-
-test('failure-text subpath export matches client.ts and index.ts exports and controls ClientFailure messages', async () => {
-  const subpath = await import('@mixdog/protocol-client/failure-text');
-  assert.equal(subpath.setClientFailureText, setFailureTextFromLeaf);
-  assert.equal(setFailureTextFromClient, setFailureTextFromLeaf);
-  assert.equal(setFailureTextFromIndex, setFailureTextFromLeaf);
-
-  try {
-    subpath.setClientFailureText((detail) => (detail.kind === 'connectionLost' ? 'Custom lost text' : undefined));
-    assert.equal(new ClientFailure({ kind: 'connectionLost' }).message, 'Custom lost text');
-    assert.equal(new ClientFailure({ kind: 'clientClosed' }).message, 'clientClosed');
-
-    setFailureTextFromIndex(() => undefined);
-    assert.equal(new ClientFailure({ kind: 'connectionLost' }).message, 'connectionLost');
-  } finally {
-    subpath.setClientFailureText(() => undefined);
   }
 });

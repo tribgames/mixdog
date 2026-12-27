@@ -157,10 +157,6 @@ export function toolCallOutcome(item: TranscriptItem): ToolCallOutcome {
   return { state: 'done', tone };
 }
 
-export function toolActivityItemTone(item: TranscriptItem): ToolCallTone {
-  return toolCallOutcome(item).tone;
-}
-
 function localizedToolActivityCategory(category: string): string {
   if (category === 'Read') return t('File reading');
   if (category === 'Search') return t('Search');
@@ -937,10 +933,6 @@ export function runningCallWords(
   if (!kind) return { text: verb, detail: headerSubject };
   const [text = '', after = ''] = runningOne(kind).split(TARGET);
   return { text: text.trim(), detail: headerSubject, after: after.trim() };
-}
-
-export function desktopToolActivitySummary(items: readonly TranscriptItem[]): string {
-  return toolActivitySummaryParts(items).label;
 }
 
 /** The work-unit name a call is counted under. */

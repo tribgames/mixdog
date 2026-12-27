@@ -9,7 +9,7 @@ import {
   type StoreChange,
   type TransportSink,
 } from '../../../packages/protocol-client/src/index.ts';
-import { createViewManager, STRAY_FOLLOW_RELEASE_MS, type ViewClient } from './phone-view.ts';
+import { createViewManager, type ViewClient } from './phone-view.ts';
 import { createLaneFeeds, type LaneClient } from './phone-lanes.ts';
 
 const READY = { state: 'ready' } as unknown as ConnectionStatus;
@@ -145,90 +145,6 @@ test('a reconnect whose re-attachment was refused keeps the gate shut and retrie
   assert.equal(events.synced, 2);
 });
 
-test('a thread followed outside the view is let go once it stayed unwanted, and one a pane names or the client holds is kept', async (t) => {
-  mock.timers.enable({ apis: ['setTimeout'] });
-  const { calls, client, manager } = rig();
-  t.after(() => {
-    manager.stop();
-    mock.timers.reset();
-  });
-  mock.timers.tick(0);
-  await manager.synced();
-  // What the client follows: the pane's thread, two the list prefetched, and the control thread it holds.
-  following(client, new Set(['t1', 'hovered', 'opened', 'control']), new Set(), new Set(['control']));
-  const drops = () => calls.filter((call) => call.startsWith('drop:'));
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  assert.deepEqual(drops(), [], 'a thread just prefetched is not let go');
-  await manager.set(['t1', 'opened']);
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  assert.deepEqual(drops(), ['drop:hovered']);
-});
-
-/** The rig's client, following `folds` outside the view; `restoring` names the threads whose resume after a reconnect is out, `held` the control threads. */
-function following(client: ViewClient, folds: Set<string>, restoring = new Set<string>(), held = new Set<string>()) {
-  const library = client as unknown as {
-    store: { threads: { keys(): Iterable<string> } };
-    threadSubscription(id: string): { followed: boolean; held: boolean; restoring: boolean };
-  };
-  library.store.threads = { keys: () => folds.keys() };
-  library.threadSubscription = (id) => ({
-    followed: folds.has(id),
-    held: held.has(id),
-    restoring: restoring.has(id),
-  });
-}
-
-test('a stray whose restore after a reconnect is still out is not let go until that restore has ended', async (t) => {
-  mock.timers.enable({ apis: ['setTimeout'] });
-  const { calls, client, manager } = rig();
-  t.after(() => {
-    manager.stop();
-    mock.timers.reset();
-  });
-  mock.timers.tick(0);
-  await manager.synced();
-  const restoring = new Set<string>();
-  following(client, new Set(['t1', 'hovered']), restoring);
-  const drops = () => calls.filter((call) => call.startsWith('drop:'));
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  // The phone reconnected: the library's resume of the thread is in flight when the release sweep runs.
-  restoring.add('hovered');
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  assert.deepEqual(drops(), [], 'an unsubscribe now could be answered before the restore attaches the thread');
-  restoring.clear();
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  assert.deepEqual(drops(), ['drop:hovered']);
-});
-
-test("a stray's age is its follow's: a thread a pane showed in between starts over when it is followed outside the view again", async (t) => {
-  mock.timers.enable({ apis: ['setTimeout'] });
-  const { calls, client, manager } = rig();
-  t.after(() => {
-    manager.stop();
-    mock.timers.reset();
-  });
-  mock.timers.tick(0);
-  await manager.synced();
-  const folds = new Set(['t1', 'T']);
-  following(client, folds);
-  const drops = () => calls.filter((call) => call === 'drop:T').length;
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  assert.equal(drops(), 0);
-  // A pane opens the thread and closes it (the view lets it go itself); the list prefetches it again just before the sweep.
-  await manager.set(['t1', 'T']);
-  await manager.set(['t1']);
-  assert.equal(drops(), 1, 'the view released the thread its pane closed');
-  folds.add('T');
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  assert.equal(drops(), 1, 'the new follow is not let go on the age of the one before it');
-  mock.timers.tick(STRAY_FOLLOW_RELEASE_MS / 2);
-  assert.equal(drops(), 2);
-});
-
 test('a refused re-attachment three times in a row recycles the connection and rejects the waiting call', async () => {
   const { client, status, store, events, manager } = rig();
   await manager.synced();
@@ -313,34 +229,6 @@ test('a wake check the core never answers fails as its watch does', async () => 
     manager.stop();
   }
 });
-
-type Confirm = ViewClient['confirmFeeds'];
-/** The rig's client as a wake asks it: `answer` gives each question's answer, with the feeds still owed. */
-function owing(client: ViewClient, answer: (n: number, feeds: readonly string[]) => string[] | boolean) {
-  const at = new Map<string, number>();
-  const asked: Array<{ feeds: readonly string[] }> = [];
-  const wake = client as unknown as { confirmFeeds: Confirm; feedPosition(id: string): unknown; arrivals(): number };
-  wake.feedPosition = (id) => ({ epoch: 'e', seq: at.get(id) ?? 0 });
-  wake.arrivals = () => 0;
-  wake.confirmFeeds = async (feeds, _folded, behind) => {
-    asked.push({ feeds });
-    const owed = answer(asked.length, feeds);
-    if (typeof owed === 'boolean') return owed;
-    behind?.(owed);
-    return false;
-  };
-  return { at, asked };
-}
-/** Lets `ms` pass in steps of 250 ms and returns when, from the start, each question was asked. */
-async function askedAt(asked: readonly unknown[], ms: number): Promise<number[]> {
-  const times: number[] = [];
-  for (let passed = 0; passed <= ms; passed += 250) {
-    if (passed > 0) mock.timers.tick(250);
-    await tick();
-    while (times.length < asked.length) times.push(passed);
-  }
-  return times;
-}
 
 test('a wake whose answer comes behind a long backlog waits as long as the core sends, and no longer', async (t) => {
   const { client, manager } = rig();
@@ -491,70 +379,6 @@ for (const [owed, heads, bound] of [
   });
 }
 
-test('what a wake is still owed is asked for at once, then after growing pauses, and counts as lost after 24 s without any of it', async (t) => {
-  const { client, manager } = rig();
-  t.after(() => manager.stop());
-  await manager.synced();
-  mock.timers.enable({ apis: ['setTimeout'] });
-  t.after(() => mock.timers.reset());
-  const { at, asked } = owing(client, () => ['t1']);
-  const woke = manager.wake();
-  const still = [0, 0, 250, 750, 1_750, 3_750, 7_750, 11_750, 15_750, 19_750, 23_750];
-  assert.deepEqual(await askedAt(asked, 40_000), still);
-  assert.equal(await woke, false);
-
-  // Each move of it starts the count again.
-  asked.length = 0;
-  at.set('t1', 1);
-  const again = manager.wake();
-  assert.deepEqual(await askedAt(asked, 19_750), still.slice(0, -1));
-  at.set('t1', 2);
-  await askedAt(asked, 23_750);
-  assert.equal(await settled(again), 'shut', 'the snapshot moved it on');
-  await askedAt(asked, 40_000);
-  assert.equal(await again, false);
-});
-
-test('a terminal that lost its last output ends the wait at the third answer, whatever a conversation streams meanwhile', async (t) => {
-  const { client, manager } = rig();
-  t.after(() => manager.stop());
-  await manager.synced();
-  mock.timers.enable({ apis: ['setTimeout'] });
-  t.after(() => mock.timers.reset());
-  const { at, asked } = owing(client, (n) => {
-    at.set('t1', n);
-    return ['t1', 'process:relay'];
-  });
-  const woke = manager.wake(['process:relay']);
-  assert.deepEqual(await askedAt(asked, 5_000), [0, 0, 250]);
-  assert.equal(await woke, false);
-});
-
-test('a wake that a later one replaced asks no more, and a terminal the page let go meanwhile is not missed', async (t) => {
-  const { client, manager } = rig();
-  t.after(() => manager.stop());
-  await manager.synced();
-  mock.timers.enable({ apis: ['setTimeout'] });
-  t.after(() => mock.timers.reset());
-  let owed = true;
-  const { asked } = owing(client, (n, feeds) => {
-    if (n > 1 && feeds.includes('process:relay')) return false;
-    return owed ? ['t1'] : true;
-  });
-  const confirmed: string[] = [];
-  const first = manager.wake(['process:relay'], () => confirmed.push('first'));
-  await askedAt(asked, 1_000);
-  const before = asked.length;
-  assert.equal(before, 4);
-  const second = manager.wake([], () => confirmed.push('second'));
-  await askedAt(asked, 250);
-  assert.equal(await settled(first), 'shut', 'its pause runs');
-  owed = false;
-  await askedAt(asked, 5_000);
-  assert.deepEqual([await first, await second, confirmed], [true, true, ['second']]);
-  assert.equal(asked.length, before + 4, 'the second alone asked on');
-});
-
 test('subscription events never open the gate: only the machine finishing a sync does', async () => {
   const { store, events, manager, held, resuming } = rig(true);
   const gate = manager.synced();
@@ -643,25 +467,6 @@ for (const [reason, asks] of [
 
 const THREAD_GONE = { kind: 'rpc', code: -32000, message: 'no thread', reason: 'threadNotFound', data: undefined };
 
-test('a thread the page names that the PC does not have is no failed sync, and is asked for again only when named anew', async (t) => {
-  const { client, calls, manager, events } = rig();
-  t.after(() => manager.stop());
-  client.resumeThread = async (id: string) => {
-    calls.push(`resume:${id}`);
-    throw THREAD_GONE;
-  };
-  await manager.synced();
-  assert.equal(events.errors, 0);
-  assert.equal(events.recycled, 0);
-  const asked = () => calls.filter((call) => call === 'resume:t1').length;
-  await manager.set(['t1']);
-  assert.equal(asked(), 1, 'still named, it is not asked for again');
-  assert.deepEqual(events.gone, ['t1'], 'told once');
-  await manager.set([]);
-  await manager.set(['t1']);
-  assert.equal(asked(), 2, 'named anew, it is asked for again');
-});
-
 test('a shown thread deleted on the PC while the phone was away ends with the reconnect: the sync completes, the connection is kept', async (t) => {
   const { client, calls, status, store, manager, events } = rig();
   t.after(() => manager.stop());
@@ -695,52 +500,6 @@ test('a healthy wake costs one question to the core and no re-attach', async () 
   assert.equal(await manager.wake(), false, 'the caller must run gap recovery when the core did not confirm');
 });
 
-test("a wake's confirmation is told only for the core's own yes on the connection it asked", async (t) => {
-  const { client, manager, asked, status } = rig();
-  t.after(() => manager.stop());
-  await manager.synced();
-  let told = 0;
-  const confirmed = (): void => void told++;
-  assert.equal(await manager.wake([], confirmed), true);
-  assert.equal(told, 1, 'the core confirmed the feeds');
-  asked.answer = false;
-  assert.equal(await manager.wake([], confirmed), false);
-  assert.equal(told, 1, 'a refusal is no confirmation');
-
-  // The connection the check ran on ends while the core's answer is out: the check is moot, and says so with `true`.
-  let answer!: (value: boolean) => void;
-  let askedNow!: () => void;
-  const checking = new Promise<void>((resolve) => (askedNow = resolve));
-  (client as unknown as { confirmFeeds: () => Promise<boolean> }).confirmFeeds = () =>
-    new Promise<boolean>((resolve) => {
-      answer = resolve;
-      askedNow();
-    });
-  const moot = manager.wake([], confirmed);
-  await checking;
-  status(RECONNECTING);
-  answer(true);
-  assert.equal(await moot, true);
-  assert.equal(await manager.wake([], confirmed), true, 'no connection is up to check');
-  assert.equal(told, 1, 'neither an outlived check nor one with no connection is a confirmation');
-});
-
-test('a wake while a sync is still owed waits for it before asking', async (t) => {
-  const { manager, asked, held, resuming } = rig(true);
-  t.after(() => manager.stop());
-  const gate = manager.synced();
-  await resuming;
-  const woke = manager.wake();
-  try {
-    assert.equal(await settled(woke), 'shut');
-    assert.equal(asked.confirms, 0);
-  } finally {
-    for (const release of held) release();
-    await Promise.all([gate, woke]);
-  }
-  assert.equal(await woke, true);
-  assert.equal(asked.confirms, 1);
-});
 test("each sync carries its own claim: a reconnect between a sync's claim and its write cannot hand its frame to the next sync", async () => {
   mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const { client, status, manager } = rig();

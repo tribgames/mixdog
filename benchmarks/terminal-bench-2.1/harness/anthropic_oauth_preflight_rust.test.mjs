@@ -3,22 +3,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { anthropicRow, fileLeaseOf, leaseOf, preflight, scrubTokens, snapshotOf } from './anthropic_oauth_preflight_rust.mjs';
+import { fileLeaseOf, preflight, scrubTokens, snapshotOf } from './anthropic_oauth_preflight_rust.mjs';
 
 const NOW = 1_800_000_000_000;
 let renewedPath = '';
 const row = (overrides = {}) => ({ id: 'anthropic-oauth', authenticated: true, usable: true, reauthRequired: false, status: 'Valid', expiresAt: NOW + 3_600_000, detail: renewedPath, ...overrides });
-
-test('the lease is read from the account status row', () => {
-  assert.deepEqual(leaseOf(row(), 600_000, NOW), { expiresAt: NOW + 3_600_000, remainingMs: 3_600_000 });
-  assert.throws(() => leaseOf(row({ expiresAt: NOW + 1000 }), 600_000, NOW), /cannot satisfy the 600s credential lease \(the credential has 1s\)/);
-  assert.throws(() => leaseOf(row({ expiresAt: null }), 1, NOW), /has 0s/);
-  assert.throws(() => leaseOf(row({ authenticated: false }), 0, NOW), /no credentials/);
-  assert.throws(() => leaseOf(row({ reauthRequired: true, status: 'Reauth Required' }), 0, NOW), /new sign-in \(Reauth Required\)/);
-  assert.throws(() => leaseOf(row({ usable: false, status: 'Missing Scope' }), 0, NOW), /not usable \(Missing Scope\)/);
-  assert.throws(() => leaseOf(undefined, 0, NOW), /no anthropic-oauth provider/);
-  assert.equal(anthropicRow({ oauth: [{ id: 'openai-oauth' }, row()] }).id, 'anthropic-oauth');
-});
 
 test('the uploaded credential is identified by its token, not by its expiry', () => {
   const at = NOW + 3_600_000;

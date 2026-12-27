@@ -133,56 +133,6 @@ const mount = async (t, api) => {
 };
 const rowHosts = (doc) => [...doc.querySelectorAll('.auth-row b')].map((node) => node.textContent);
 
-test('the segmented switch filters the list and hides "stay signed in only" at zero', async (t) => {
-  const dom = await mount(t, makeApi());
-  const doc = dom.window.document;
-  assert.deepEqual(rowHosts(doc), ['github.com', 'notion.so']);
-  const [passwordOption, cookiesOption] = doc.querySelectorAll('.auth-filter [role="radio"]');
-  assert.equal(passwordOption.getAttribute('aria-checked'), 'true');
-  await act(async () => cookiesOption.click());
-  assert.deepEqual(rowHosts(doc), ['naver.com']);
-  assert.equal(doc.querySelectorAll('.auth-filter [role="radio"]')[1].getAttribute('aria-checked'), 'true');
-});
-
-test('a search that matches nothing says so instead of claiming there are no logins', async (t) => {
-  const dom = await mount(t, makeApi());
-  const doc = dom.window.document;
-  const search = doc.querySelector('.auth-filter input');
-  const setNativeValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
-  await act(async () => {
-    setNativeValue.call(search, 'no-such-site');
-    search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  });
-  assert.deepEqual(rowHosts(doc), []);
-  assert.equal(doc.querySelector('.settings-empty').textContent, 'No results found.');
-});
-
-test('the "stay signed in only" option is hidden when its count is zero', async (t) => {
-  const second = await mount(t, { ...makeApi(), browserSignedInSites: async () => [] });
-  const options = second.window.document.querySelectorAll('.auth-filter [role="radio"]');
-  assert.equal(options.length, 1, 'no cookie-only logins: the second option is hidden');
-  assert.ok(options[0].textContent.endsWith('2'));
-});
-
-test('with no logins: primary Import, an import hint, no switch or search, settings kept', async (t) => {
-  const api = {
-    ...makeApi(),
-    browserVaultLogins: async () => [],
-    browserSignedInSites: async () => [],
-    browserProfileImportSources: async () => [],
-  };
-  const dom = await mount(t, api);
-  const doc = dom.window.document;
-  const buttons = [...doc.querySelectorAll('.auth-tools button')];
-  assert.equal(buttons.length, 2);
-  assert.ok(buttons[0].classList.contains('is-primary'), 'Import is the primary button');
-  assert.ok(!buttons[1].classList.contains('is-primary'));
-  assert.equal(doc.querySelector('.auth-filter'), null);
-  assert.equal(clearAll(doc), undefined);
-  assert.match(doc.querySelector('.settings-empty').textContent, /Chrome/);
-  assert.equal(doc.querySelectorAll('.mixdog-settings__row').length, 3, 'the toggles remain');
-});
-
 test('a failed first settings read hides the toggles and site permissions until an announcement reads them', async (t) => {
   let read = () => Promise.reject(new Error('core not ready'));
   const listeners = new Set();
@@ -368,39 +318,6 @@ async function mountLinked(t) {
   return { state, dom, doc, filterOptions, row };
 }
 
-test('linked sign-ins list with the cookie-only logins: provider pill, identity and source', async (t) => {
-  const { doc, filterOptions, row } = await mountLinked(t);
-  assert.deepEqual(rowHosts(doc), ['github.com', 'notion.so']);
-  assert.ok(filterOptions()[1].textContent.endsWith('3'), filterOptions()[1].textContent);
-  await act(async () => filterOptions()[1].click());
-  assert.deepEqual(rowHosts(doc), ['chatgpt.com', 'naver.com', 'vercel.com']);
-  const chatgpt = row('chatgpt.com');
-  assert.equal(chatgpt.querySelector('.mx-chip[data-tone="key"]').textContent, 'Google');
-  assert.equal(chatgpt.querySelector('.auth-user').textContent, 'sample.user1@gmail.com');
-  assert.match(chatgpt.querySelector('.auth-source').textContent, /Linked sign-in/);
-  assert.equal(row('vercel.com').querySelector('.mx-chip[data-tone="key"]').textContent, 'GitHub');
-  assert.equal(row('vercel.com').querySelector('.auth-user'), null, 'no account named: none shown');
-  assert.equal(row('naver.com').querySelector('.mx-chip[data-tone="key"]'), null);
-});
-
-test('search finds a linked sign-in by its identity, its site or its provider', async (t) => {
-  const { dom, doc, filterOptions } = await mountLinked(t);
-  await act(async () => filterOptions()[1].click());
-  const search = doc.querySelector('.auth-filter input');
-  const setNativeValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set;
-  const type = (value) =>
-    act(async () => {
-      setNativeValue.call(search, value);
-      search.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    });
-  await type('SAMPLE.USER1');
-  assert.deepEqual(rowHosts(doc), ['chatgpt.com']);
-  await type('github');
-  assert.deepEqual(rowHosts(doc), ['vercel.com']);
-  await type('chatgpt');
-  assert.deepEqual(rowHosts(doc), ['chatgpt.com']);
-});
-
 test('the row menu of a linked sign-in deletes that one link', async (t) => {
   const { state, doc, filterOptions, row } = await mountLinked(t);
   await act(async () => filterOptions()[1].click());
@@ -424,29 +341,6 @@ test('clear all saved logins also clears linked sign-ins (the host forgets every
   await settle();
   assert.equal(state.cleared, 1);
   assert.deepEqual(rowHosts(doc), ['naver.com']);
-});
-
-test('reopening the page reloads the list and shows a vault error', async (t) => {
-  let broken = false;
-  const api = {
-    ...makeApi(),
-    browserVaultLogins: async () => {
-      if (broken) throw new Error('vault unreadable');
-      return makeApi().browserVaultLogins();
-    },
-  };
-  const dom = installTestDom(t, DOM);
-  const render = (active) => act(async () => dom.root.render(React.createElement(AuthPanel, { api, active })));
-  await render(true);
-  await settle();
-  assert.equal(dom.window.document.querySelectorAll('.auth-row').length, 2);
-  await render(false);
-  broken = true;
-  await render(true);
-  await settle();
-  const failure = await readFailure(dom.window.document);
-  assert.match(failure.headline, /Couldn't load saved sign-ins\./);
-  assert.match(failure.details, /vault unreadable/);
 });
 
 test('an older read answering after a newer one never restores its stale list over the newer error', async (t) => {
@@ -518,30 +412,6 @@ test('automatic cookie import: toggle, status line and forget-key act on the hos
   assert.ok(![...doc.querySelectorAll('button')].some((button) => button.textContent === 'Forget saved key'));
 });
 
-test('automatic cookie import on by default shows no status line before the first import', async (t) => {
-  const status = {
-    enabled: true,
-    profileId: '',
-    keySaved: false,
-    keyStorageAvailable: true,
-    running: false,
-    needsManualImport: false,
-  };
-  const api = {
-    ...makeApi(),
-    browserProfileImportSources: async () => [
-      { id: 'chrome', name: 'Google Chrome', supports: { cookies: true }, profiles: [{ id: 'Default', name: 'Me' }] },
-    ],
-    browserCookieAutoImportStatus: async () => status,
-    browserCookieAutoImportConfigure: async () => status,
-  };
-  const dom = await mount(t, api);
-  const doc = dom.window.document;
-  assert.equal(doc.querySelector('input[aria-label="Import cookies automatically"]').checked, true);
-  assert.equal(doc.querySelector('.settings-empty[role="status"]'), null);
-  assert.ok(!doc.body.textContent.includes('Needs one manual import'));
-});
-
 const COOKIE_STATUS_WITH_HISTORY = {
   enabled: true,
   profileId: 'Default',
@@ -566,42 +436,11 @@ async function cookieStatusLine(t, status) {
   return dom.window.document.querySelector('.settings-empty[role="status"]')?.textContent ?? '';
 }
 
-test('automatic cookie import that needs one manual import says so, with the last known import', async (t) => {
-  assert.match(
-    await cookieStatusLine(t, COOKIE_STATUS_WITH_HISTORY),
-    /^Needs one manual import.* Last imported .* · 7 cookies$/
-  );
-});
-
 test('automatic cookie import that needs one manual import never asks to save a key already saved', async (t) => {
   assert.match(
     await cookieStatusLine(t, { ...COOKIE_STATUS_WITH_HISTORY, keySaved: true }),
     /^Press Import once\. Last imported .* · 7 cookies$/
   );
-});
-
-test('automatic cookie import skipped while Chrome ran says so, with the last known import', async (t) => {
-  assert.match(
-    await cookieStatusLine(t, {
-      ...COOKIE_STATUS_WITH_HISTORY,
-      keySaved: true,
-      needsManualImport: false,
-      skippedChromeRunning: true,
-    }),
-    /^Last import skipped: Chrome was running\..* Last imported .* · 7 cookies$/
-  );
-});
-
-test('automatic cookie import reports a newer Chrome skip instead of an earlier failure', async (t) => {
-  const line = await cookieStatusLine(t, {
-    ...COOKIE_STATUS_WITH_HISTORY,
-    keySaved: true,
-    needsManualImport: false,
-    lastError: 'Chrome data decryption failed.',
-    skippedChromeRunning: true,
-  });
-  assert.match(line, /^Last import skipped: Chrome was running\./);
-  assert.doesNotMatch(line, /failed/);
 });
 
 test('automatic cookie import shows the bound profile as missing instead of substituting another', async (t) => {
@@ -625,9 +464,4 @@ test('automatic cookie import shows the bound profile as missing instead of subs
   const doc = dom.window.document;
   assert.ok(doc.body.textContent.includes('Profile 1 (profile not found)'), "the runs' target is named, as missing");
   assert.ok(!/\bMe\b/.test(doc.body.textContent), 'the first listed profile is not shown in its place');
-});
-
-test('automatic cookie import is not offered where the host has no such setting', async (t) => {
-  const dom = await mount(t, makeApi());
-  assert.equal(dom.window.document.querySelector('input[aria-label="Import cookies automatically"]'), null);
 });

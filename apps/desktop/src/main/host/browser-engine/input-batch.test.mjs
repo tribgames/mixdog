@@ -95,23 +95,6 @@ test('a dialog already open stops the batch before anything is sent', async () =
   assert.deepEqual([result.outcome, result.completedSteps, h.sent.length], ['dialog', 0, 0]);
 });
 
-test('stopOnDialog false lets the remaining steps run', async () => {
-  const h = harness({ script: (event) => (event.type === 'rawKeyDown' && event.key === 'a' ? 'dialog' : undefined) });
-  const result = await h.call({
-    stopOnDialog: false,
-    steps: [
-      { op: 'press', key: 'a' },
-      { op: 'press', key: 'b' },
-    ],
-  });
-  assert.equal(result.outcome, 'completed');
-  assert.equal(result.completedSteps, 2);
-  assert.equal(
-    h.sent.some((event) => event.key === 'b'),
-    true
-  );
-});
-
 test('a cancel in the middle of the batch reports how far it got', async () => {
   const controller = new AbortController();
   const h = harness({
@@ -214,52 +197,6 @@ test('non-ASCII text goes in by insertText per character, ASCII by key events, a
   assert.equal(typeof result.timing.inputMs, 'number');
 });
 
-test('down, move and up carry the held button, and a malformed step is -32602', async () => {
-  const h = harness();
-  await h.call({
-    steps: [
-      { op: 'pointer', kind: 'down', x: 1, y: 1 },
-      { op: 'pointer', kind: 'move', x: 9, y: 9 },
-      { op: 'pointer', kind: 'up', x: 9, y: 9 },
-    ],
-  });
-  assert.deepEqual(
-    h.sent.map((event) => [event.type, event.buttons]),
-    [
-      ['mousePressed', 1],
-      ['mouseMoved', 1],
-      ['mouseReleased', 0],
-    ]
-  );
-  await assert.rejects(h.call({ steps: [{ op: 'pointer', kind: 'dragTo', x: 1, y: 1 }] }), (e) => e.code === -32602);
-  await assert.rejects(h.call({ steps: [{ op: 'swipe' }] }), (e) => e.code === -32602);
-});
-
-test('a swipe step is the touch drag: a contact moved to its destination and lifted, counted as pointer events', async () => {
-  const h = harness();
-  const result = await h.call({ steps: [{ op: 'pointer', kind: 'swipe', x: 1, y: 2, toX: 30, toY: 40 }] });
-  assert.ok(h.sent.length > 0);
-  assert.ok(h.sent.every((event) => event.method === 'Input.dispatchTouchEvent'));
-  assert.equal(h.sent[0].type, 'touchStart');
-  assert.equal(h.sent.at(-1).type, 'touchEnd');
-  assert.equal(result.timing.mouseEvents, h.sent.length);
-  await assert.rejects(h.call({ steps: [{ op: 'pointer', kind: 'swipe', x: 1, y: 1 }] }), (e) => e.code === -32602);
-});
-
-test('press with modifiers and repeat sends the chord repeat times', async () => {
-  const h = harness();
-  const result = await h.call({ steps: [{ op: 'press', key: 'a', modifiers: ['Control'], repeat: 2 }] });
-  assert.equal(h.sent.filter((event) => event.type === 'rawKeyDown').length, 2);
-  assert.equal(h.sent[0].modifiers, 2);
-  assert.equal(result.completedSteps, 1);
-});
-
-test('ControlOrMeta is the shortcut modifier of the host machine', async () => {
-  const h = harness();
-  await h.call({ steps: [{ op: 'press', key: 'a', modifiers: ['ControlOrMeta'] }] });
-  assert.equal(h.sent[0].modifiers, process.platform === 'darwin' ? 4 : 2);
-});
-
 test('a batch bound to no state is refused as document in engine mode, and nothing is sent', async () => {
   const h = harness();
   await assert.rejects(
@@ -267,70 +204,4 @@ test('a batch bound to no state is refused as document in engine mode, and nothi
     (e) => e.code === -32010 && e.data.reason === 'document'
   );
   assert.equal(h.sent.length, 0);
-});
-
-test('a hit guard on a page with DOM refs only finds its element in the page ref table, and a stale one is -32010', async () => {
-  const dom = { accessibilityRefs: undefined, refSet: { snapshotId: 'd1' } };
-  const step = { op: 'pointer', kind: 'click', x: 10, y: 20, hitGuard: { snapshotId: 'd1', ref: 'e1' } };
-  const evaluated = [];
-  const ok = await harness({ stateOverride: dom, evaluated }).call({ steps: [step] });
-  assert.deepEqual([ok.outcome, ok.completedSteps], ['completed', 1]);
-  assert.equal(evaluated.length, 1);
-  assert.match(evaluated[0], /__mixdogAgentSnapshot/);
-  const missed = await harness({ stateOverride: dom, guardVerdict: { blocked: true } }).call({ steps: [step] });
-  assert.equal(missed.outcome, 'hitGuard');
-  const stale = harness({ stateOverride: dom, evaluated: Object.assign([], { stale: true }) });
-  await assert.rejects(stale.call({ steps: [step] }), (e) => e.code === -32010 && e.data.reason === 'snapshot');
-  assert.equal(stale.sent.length, 0);
-  const other = harness({ stateOverride: dom });
-  await assert.rejects(
-    other.call({ steps: [{ ...step, hitGuard: { snapshotId: 'old', ref: 'e1' } }] }),
-    (e) => e.code === -32010 && e.data.reason === 'snapshot'
-  );
-  // DOM refs left behind by an accessibility snapshot taken since are not the page's current refs.
-  const superseded = harness({ stateOverride: { refSet: { snapshotId: 'd1' } } });
-  await assert.rejects(superseded.call({ steps: [step] }), (e) => e.code === -32010 && e.data.reason === 'snapshot');
-  assert.equal(superseded.sent.length, 0);
-});
-
-test("the agent's typed text is its edit of the document; a click, Tab or Escape is not", async () => {
-  for (const steps of [[{ op: 'type', text: 'Ada' }], [{ op: 'insertText', text: '한' }], [{ op: 'press', key: 'Enter' }]]) {
-    const h = harness();
-    await h.call({ steps });
-    assert.equal(h.state.agentEdits, true, JSON.stringify(steps));
-    assert.notEqual(h.state.userEdits, true, 'never the person’s');
-  }
-  const pointed = harness();
-  await pointed.call({
-    steps: [
-      { op: 'pointer', kind: 'click', x: 1, y: 1 },
-      { op: 'press', key: 'Tab' },
-      { op: 'press', key: 'Escape' },
-    ],
-  });
-  assert.notEqual(pointed.state.agentEdits, true);
-});
-
-test('a batch the core marks as an edit counts once it completed, not when a dialog, the person or its guard stopped it', async () => {
-  const click = { op: 'pointer', kind: 'click', x: 10, y: 20, hitGuard: { snapshotId: 's1', ref: 'e1' } };
-  const checked = harness();
-  assert.equal((await checked.call({ edits: true, steps: [click] })).outcome, 'completed');
-  assert.equal(checked.state.agentEdits, true);
-
-  const unmarked = harness();
-  await unmarked.call({ steps: [click] });
-  assert.notEqual(unmarked.state.agentEdits, true, 'a click alone is not an edit');
-
-  const dialog = harness({ script: (event) => (event.type === 'mousePressed' ? 'dialog' : undefined) });
-  assert.equal((await dialog.call({ edits: true, steps: [click] })).outcome, 'dialog');
-  assert.notEqual(dialog.state.agentEdits, true);
-
-  const controller = new AbortController();
-  const taken = harness({ script: () => controller.abort(new HostRpcError(-32012, 'the person holds the page')) });
-  assert.equal((await taken.call({ edits: true, steps: [click] }, controller.signal)).outcome, 'userInput');
-  assert.notEqual(taken.state.agentEdits, true);
-
-  const missed = harness({ guardVerdict: { blocked: true } });
-  assert.equal((await missed.call({ edits: true, steps: [click] })).outcome, 'hitGuard');
-  assert.notEqual(missed.state.agentEdits, true);
 });

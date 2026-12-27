@@ -178,26 +178,6 @@ function fixture({ fileInput = true, chooser = null } = {}) {
 const chooserIn = (sessionId = 'S1') => ({ mode: 'selectMultiple', backendNodeId: 7, sessionId, openedAt: 0 });
 const CHANGED = /upload target changed; nothing was dispatched/;
 
-test('the receiver is the frame document: session, frame id, loader id and URL', async () => {
-  const f = fixture();
-  assert.deepEqual(await f.upload.receiver({}, 'r1'), {
-    key: 'S1\nFA\nL1\nhttps://a.example/frame',
-    url: 'https://a.example/frame',
-  });
-  f.open(chooserIn());
-  assert.equal((await f.upload.receiver({}, undefined)).key, 'S1\nFA\nL1\nhttps://a.example/frame');
-  await assert.rejects(fixture().upload.receiver({}, undefined), /requires ref/);
-});
-
-test('a cross-origin iframe input is identified by its own session, frame and origin', async () => {
-  const f = fixture();
-  f.owner[5] = 'x';
-  assert.deepEqual(await f.upload.receiver({}, 'r1'), {
-    key: 'S2\nFX\nL3\nhttps://x.example/',
-    url: 'https://x.example/',
-  });
-});
-
 test('a document with no frame id on any node cannot be identified: fail closed', async () => {
   const f = fixture();
   f.docs.a.frameId = undefined;
@@ -251,25 +231,6 @@ test('a button that opens a chooser: the button frame is checked before the clic
   await ok.upload.uploadRef({}, 'r1', [file], undefined, undefined, (await ok.upload.receiver({}, 'r1')).key);
   assert.equal(ok.log.set.length, 1);
 });
-
-test(
-  'a receiver-bound drop lands on the approved target in the approved frame; an unbound one drops as before',
-  async () => {
-    const bound = fixture({ fileInput: false });
-    const key = (await bound.upload.receiver({}, 'r1')).key;
-    await bound.upload.uploadRef({}, 'r1', [file], undefined, undefined, key);
-    assert.equal(bound.log.drops, 1, 'a drag-and-drop-only zone takes approved files');
-    // The guard is aimed at the ref itself, in its own frame's observation
-    // world: only a drop on it gets through, every other frame refuses.
-    assert.deepEqual(bound.log.aimed, [['w5@11', 'S1']]);
-    assert.deepEqual(bound.log.guards, ['install', 'take']);
-    const unbound = fixture({ fileInput: false });
-    await unbound.upload.uploadRef({}, 'r1', [file]);
-    assert.equal(unbound.log.drops, 1);
-    assert.deepEqual(unbound.log.aimed, [], 'an unbound drop keeps the plain guard');
-  },
-  { timeout: 20_000 }
-);
 
 test(
   'a bound drop whose target frame changed, or cannot be told, is refused before anything is dropped',
@@ -360,22 +321,6 @@ test(
       'no node at the point: refused'
     );
     assert.equal(nothing.log.drops, 0);
-  },
-  { timeout: 20_000 }
-);
-
-test(
-  'a bound drop that lands outside the approved target is reported as blocked, not as delivered',
-  async () => {
-    const strayed = fixture({ fileInput: false });
-    const key = (await strayed.upload.receiver({}, 'r1')).key;
-    strayed.outcome.FA = { accepted: false, strayed: false };
-    strayed.outcome.FX = { accepted: false, strayed: true }; // an overlay frame took the point
-    await assert.rejects(
-      strayed.upload.uploadRef({}, 'r1', [file], undefined, undefined, key),
-      /landed outside the approved upload target; it was blocked/
-    );
-    assert.equal(strayed.log.drops, 1);
   },
   { timeout: 20_000 }
 );

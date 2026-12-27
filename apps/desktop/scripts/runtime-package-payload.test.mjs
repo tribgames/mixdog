@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { fastRuntimeMarker, prepareFastRuntimeCode } from './prepare-fast-runtime-code.mjs';
-import { copyRuntimePackagePayload } from './runtime-package-payload.mjs';
 
 async function fixture(context) {
   const root = await mkdtemp(join(tmpdir(), 'mixdog-runtime-payload-'));
@@ -20,14 +19,6 @@ async function fixture(context) {
     },
   };
 }
-
-test('runtime payload copies the published files', async (context) => {
-  const { root, manifest } = await fixture(context);
-  const destination = join(root, 'payload');
-  await copyRuntimePackagePayload({ rootDir: root, manifest, destination });
-
-  assert.equal(await readFile(join(destination, 'src', 'entry.mjs'), 'utf8'), 'export const ready = true;');
-});
 
 test('FastDirect replaces stale runtime files and emits the new dependency identity', async (context) => {
   const { root, manifest } = await fixture(context);

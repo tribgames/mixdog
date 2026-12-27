@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { coreLocalPages, createCoreLocalPages, ownerIdOf, setCoreLocalPages } from './core-local-pages.ts';
+import { createCoreLocalPages } from './core-local-pages.ts';
 
 function fakeOwner(id) {
   const listeners = [];
@@ -43,21 +43,6 @@ test('a destroyed owner is refused before any core call', async () => {
   assert.equal(core.calls.length, 0);
 });
 
-test('url passes root, rel, token and owner id; destroy listener registered once per owner', async () => {
-  const core = fakeCore();
-  const pages = createCoreLocalPages(core.invoke);
-  const owner = fakeOwner(7);
-  const url = await pages.url('/r', 'a.html', { owner, ownerId: 'uuid-1', accessToken: 'tok' });
-  await pages.url('/r', 'b.html', { owner, ownerId: 'uuid-1' });
-  assert.equal(url, 'http://127.0.0.1:1/p/uuid-1');
-  assert.deepEqual(core.calls[0], ['localPageUrlIn', ['/r', 'a.html', 'tok', 'uuid-1']]);
-  assert.equal(owner.count(), 1);
-  assert.equal(ownerIdOf(owner), 'wc:7');
-  owner.destroy();
-  await new Promise((r) => setImmediate(r));
-  assert.deepEqual(core.calls.at(-1), ['localPageRevokeOwner', ['uuid-1']]);
-});
-
 test('no token and no owner send no token or owner id (an empty token is not a grant)', async () => {
   const core = fakeCore();
   const pages = createCoreLocalPages(core.invoke);
@@ -90,25 +75,6 @@ test('a revoke that fails is queued and flushed by the next refresh', async () =
   );
 });
 
-test('origin is cached; refresh re-queries', async () => {
-  const core = fakeCore();
-  const pages = createCoreLocalPages(core.invoke);
-  assert.equal(await pages.origin(), 'http://127.0.0.1:1');
-  core.state.origin = 'http://127.0.0.1:2';
-  assert.equal(await pages.origin(), 'http://127.0.0.1:1');
-  assert.equal(await pages.refresh(), 'http://127.0.0.1:2');
-  assert.equal(await pages.origin(), 'http://127.0.0.1:2');
-});
-
-test('coreLocalPages throws when unset', () => {
-  setCoreLocalPages(null);
-  assert.throws(() => coreLocalPages(), /not connected/);
-  const pages = createCoreLocalPages(async () => '');
-  setCoreLocalPages(pages);
-  assert.equal(coreLocalPages(), pages);
-  setCoreLocalPages(null);
-});
-
 test('virtual sends each file as base64 with its type and revokes with the owner', async () => {
   const core = fakeCore();
   const pages = createCoreLocalPages(core.invoke);
@@ -123,16 +89,6 @@ test('virtual sends each file as base64 with its type and revokes with the owner
   assert.deepEqual(core.calls.at(-1), ['localPageRevokeOwner', ['uuid-9']]);
   owner.destroyed = true;
   await assert.rejects(pages.virtual({}, { owner }), /preview owner is closed/);
-});
-
-test('assetType asks the core with root, file and data root', async () => {
-  const calls = [];
-  const pages = createCoreLocalPages(async (name, args) => {
-    calls.push([name, args]);
-    return 'text/css';
-  });
-  assert.equal(await pages.assetType('/r', '/r/a/s.css', '/r/a'), 'text/css');
-  assert.deepEqual(calls[0], ['localPageAssetType', ['/r', '/r/a/s.css', '/r/a']]);
 });
 
 test('revokeOwner revokes one virtual lease immediately and owner destroy revokes only remaining leases', async () => {

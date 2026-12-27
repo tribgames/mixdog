@@ -71,7 +71,7 @@ const COLUMN_ROWS = ['AssistantPart', 'UserMessage']
 const GUTTER_ATTRIBUTES = ['data-mixdog-skin', 'data-mixdog-mobile-tabs', 'style'];
 
 /** Alt+Up / Alt+Down (Cmd+Option on macOS): the previous or next prompt. */
-export function promptStepOf(event: KeyboardEvent, isMac = IS_MAC): -1 | 0 | 1 {
+function promptStepOf(event: KeyboardEvent, isMac = IS_MAC): -1 | 0 | 1 {
   if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return 0;
   if (!event.altKey || event.shiftKey || event.ctrlKey || event.metaKey !== isMac) return 0;
   const target = event.target as Partial<Element> | null;

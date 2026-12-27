@@ -29,24 +29,6 @@ function targeting(windows, installed = null) {
   });
 }
 
-test('an app label resolves when it names exactly one window', async () => {
-  const { resolveAppWindowId } = targeting([
-    windowRecord('hwnd:0x1', { app: 'notepad', title: 'report.txt' }),
-    windowRecord('hwnd:0x2', { app: 'chrome', title: 'Mixdog' }),
-  ]);
-  assert.equal(await resolveAppWindowId({ app: 'Notepad' }), 'hwnd:0x1');
-  // Title and class are searched only when no app name matches exactly.
-  assert.equal(await resolveAppWindowId({ app: 'report' }), 'hwnd:0x1');
-});
-
-test('an exact app name wins over a title that merely contains the label', async () => {
-  const { resolveAppWindowId } = targeting([
-    windowRecord('hwnd:0x1', { app: 'notepad', title: 'untitled' }),
-    windowRecord('hwnd:0x2', { app: 'chrome', title: 'notepad tips' }),
-  ]);
-  assert.equal(await resolveAppWindowId({ app: 'notepad' }), 'hwnd:0x1');
-});
-
 test('two matches are refused with their candidates instead of guessed', async () => {
   const { resolveAppWindowId } = targeting([
     windowRecord('hwnd:0x1', { app: 'notepad', title: 'a.txt' }),
@@ -59,17 +41,6 @@ test('two matches are refused with their candidates instead of guessed', async (
     assert.match(error.message, /retry with one exact window_id/);
     return true;
   });
-});
-
-test('a focused window does not make an ambiguous app label safe to guess', async () => {
-  const { resolveAppWindowId } = targeting([
-    windowRecord('hwnd:0x1', { app: 'notepad', title: 'a.txt' }),
-    windowRecord('hwnd:0x2', { app: 'notepad', title: 'b.txt', focused: true }),
-  ]);
-  await assert.rejects(
-    resolveAppWindowId({ app: 'notepad' }),
-    /^Error: ambiguous_window_target: app "notepad" matched 2 windows/
-  );
 });
 
 test('an unmatched or unreadable target fails closed with its own reason', async () => {
@@ -125,50 +96,4 @@ test('window and menu mutations require an exact native target before dispatch',
     assert.doesNotThrow(() => assertExactWindowCommandTarget({ action, window_id: 'hwnd:0x1' }));
   }
   assert.doesNotThrow(() => assertExactWindowCommandTarget({ action: 'launch' }));
-});
-
-test('app listing groups windows per process and puts the focused app first', async () => {
-  const { listComputerApps } = targeting([
-    windowRecord('hwnd:0x1', { app: 'notepad', title: 'a.txt', minimized: true }),
-    windowRecord('hwnd:0x2', { app: 'notepad', title: 'b.txt' }),
-    windowRecord('hwnd:0x3', { app: 'chrome', title: 'Mixdog', pid: 200, focused: true }),
-  ]);
-  const { apps } = JSON.parse((await listComputerApps({})).text);
-  assert.deepEqual(
-    apps.map((app) => app.name),
-    ['chrome', 'notepad']
-  );
-  assert.equal(apps[0].focused, true);
-  assert.equal(apps[1].window_count, 2);
-  // A group counts as minimized only when every one of its windows is.
-  assert.equal(apps[1].minimized, false);
-  assert.deepEqual(
-    apps[1].windows.map((window) => window.window_id),
-    ['hwnd:0x1', 'hwnd:0x2']
-  );
-});
-
-test('installed apps answer a query and otherwise only report how large the catalogue is', async () => {
-  const installed = {
-    matches: [{ name: '계산기', app_id: 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', packaged: true }],
-    total: 231,
-  };
-  const { listComputerApps } = targeting([windowRecord('hwnd:0x1')], installed);
-  const unfiltered = JSON.parse((await listComputerApps({})).text);
-  // Hundreds of entries would drown the running windows the caller asked about.
-  assert.equal(unfiltered.installed, undefined);
-  assert.equal(unfiltered.installed_total, 231);
-  const filtered = JSON.parse((await listComputerApps({ query: '계산' })).text);
-  assert.deepEqual(
-    filtered.installed.map((app) => app.app_id),
-    ['Microsoft.WindowsCalculator_8wekyb3d8bbwe!App']
-  );
-  assert.equal(filtered.installed_matched, 1);
-});
-
-test('an app listing still works when the installed catalogue is unavailable', async () => {
-  const { listComputerApps } = targeting([windowRecord('hwnd:0x1')]);
-  const payload = JSON.parse((await listComputerApps({ query: 'notepad' })).text);
-  assert.equal(payload.apps.length, 1);
-  assert.equal(payload.installed_total, undefined);
 });

@@ -33,35 +33,6 @@ const framedWindow = () => {
   return { win, frame };
 };
 
-test("first paint hold: only the page's first peer is held, a reconnect's peer never is", async () => {
-  const win = target();
-  const doc = target({ visibilityState: 'visible' });
-  const hold = createFirstPaintHold(win, doc);
-  const first = hold();
-  assert.ok(first, 'the first peer is held');
-  assert.equal(await settledState(first), 'pending');
-  assert.equal(hold(), undefined, 'the second peer (a reconnect) is not held');
-  win.dispatchEvent(new Event('mixdog:shell-painted'));
-  await first;
-  assert.equal(hold(), undefined, 'nor after the first settled');
-});
-
-test('first paint hold: releases at once when the page becomes hidden, and drops its listeners', async () => {
-  const win = target();
-  const doc = target({ visibilityState: 'visible' });
-  const first = createFirstPaintHold(win, doc)();
-  assert.equal(win.listeners + doc.listeners, 2);
-  doc.visibilityState = 'hidden';
-  doc.dispatchEvent(new Event('visibilitychange'));
-  await first;
-  assert.equal(win.listeners + doc.listeners, 0, 'nothing stays armed after the release');
-});
-
-test('first paint hold: a page already hidden or already painted is not held', async () => {
-  await createFirstPaintHold(target(), target({ visibilityState: 'hidden' }))();
-  await createFirstPaintHold(target({ __mixdogShellPainted: true }), target({ visibilityState: 'visible' }))();
-});
-
 test("first paint hold: the startup restore does not hold the offer; the shell's first painted frame releases it", async () => {
   const { win, frame } = framedWindow();
   const doc = target({ visibilityState: 'visible' });

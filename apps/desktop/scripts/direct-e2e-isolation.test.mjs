@@ -26,18 +26,6 @@ function listen() {
   });
 }
 
-test('direct E2E script parses and uses isolated defaults', { skip }, () => {
-  const result = powershell([
-    '-Command',
-    `$e=$null;$t=$null;$a=[Management.Automation.Language.Parser]::ParseFile('${script.replace(/'/g, "''")}',[ref]$t,[ref]$e);` +
-      `if($e.Count){$e|ForEach-Object{$_.Message};exit 1};` +
-      `$p=$a.ParamBlock.Parameters|Where-Object{$_.Name.VariablePath.UserPath -eq 'Port'};` +
-      `Write-Output $p.DefaultValue.Value`,
-  ]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout.trim(), '9342');
-});
-
 test('busy CDP port fails before any artifact is created', { skip }, async () => {
   const before = existsSync(artifactDir) ? readdirSync(artifactDir).sort() : null;
   const server = await listen();

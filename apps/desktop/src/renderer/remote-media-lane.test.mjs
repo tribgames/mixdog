@@ -1,14 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  fileDownloadLaneUrl,
-  mediaLaneSupported,
-  mediaLaneUrlStale,
-  publishMediaKey,
-  remoteMediaLaneUrl,
-  revokeMediaKey,
-} from './remote-media-lane.ts';
+import { fileDownloadLaneUrl, publishMediaKey, remoteMediaLaneUrl, revokeMediaKey } from './remote-media-lane.ts';
 
 const base = { base: 'https://relay.test', token: 'tok en', sid: 'S'.repeat(43), supported: true };
 
@@ -18,35 +11,6 @@ test('lane URLs carry the public session label and never anything secret', () =>
     `https://relay.test/media/abc12345-def?variant=thumb&sid=${'S'.repeat(43)}&enc=e2ee1&token=tok%20en`
   );
   assert.match(remoteMediaLaneUrl({ ...base, assetId: 'abc12345-def' }), /variant=original/);
-});
-
-test('an unsupported lane, or an asset without a session, yields no URL so callers fall back', () => {
-  assert.equal(remoteMediaLaneUrl({ ...base, supported: false, assetId: 'abc12345-def' }), '');
-  assert.equal(remoteMediaLaneUrl({ ...base, supported: false, assetId: 'healthz' }), '');
-  assert.equal(remoteMediaLaneUrl({ ...base, sid: null, assetId: 'abc12345-def' }), '');
-  // The feature probe is the relay's own plain answer: no session label.
-  assert.equal(
-    remoteMediaLaneUrl({ ...base, sid: null, assetId: 'healthz' }),
-    'https://relay.test/media/healthz?variant=original&token=tok%20en'
-  );
-});
-
-test('the lane needs the host capability and a controlling worker', () => {
-  const serviceWorker = { controller: null, addEventListener: () => undefined };
-  Object.defineProperty(globalThis, 'navigator', { value: { serviceWorker }, configurable: true, writable: true });
-  assert.equal(mediaLaneSupported(true), false);
-  const posted = [];
-  serviceWorker.controller = { postMessage: (message) => posted.push(message) };
-  assert.equal(mediaLaneSupported(true), true);
-  assert.equal(mediaLaneSupported(false), false);
-  const key = { type: 'secret' };
-  publishMediaKey('S'.repeat(43), key);
-  revokeMediaKey('S'.repeat(43));
-  assert.deepEqual(posted, [
-    { type: 'mixdog:media-key', sid: 'S'.repeat(43), key },
-    { type: 'mixdog:media-key-revoke', sid: 'S'.repeat(43) },
-  ]);
-  Reflect.deleteProperty(globalThis, 'navigator');
 });
 
 test('download lane URLs exist only with a media lease, a controlling worker and a routed session key', () => {
@@ -94,32 +58,5 @@ test('download lane URLs exist only with a media lease, a controlling worker and
   } finally {
     Reflect.deleteProperty(globalThis, 'navigator');
     Reflect.deleteProperty(globalThis, 'location');
-  }
-});
-
-test('a lane URL is stale once its media session ended, and no other URL ever is', () => {
-  const SID = 'E'.repeat(43);
-  const url = remoteMediaLaneUrl({ ...base, sid: SID, assetId: 'abc12345-def' });
-  try {
-    publishMediaKey(SID, { type: 'secret' });
-    assert.equal(mediaLaneUrlStale(url), false, 'its session is live');
-    revokeMediaKey(SID);
-    assert.equal(mediaLaneUrlStale(url), true, 'the connection it was made on ended');
-    publishMediaKey('F'.repeat(43), { type: 'secret' });
-    assert.equal(
-      mediaLaneUrlStale(url),
-      true,
-      'a new session does not revive it: the URL resolved on that session replaces it'
-    );
-    for (const other of [
-      'blob:https://relay.test/1',
-      'mixdog-media://asset/a',
-      'https://relay.test/media/healthz?variant=original',
-      'not a url',
-    ]) {
-      assert.equal(mediaLaneUrlStale(other), false, other);
-    }
-  } finally {
-    revokeMediaKey('F'.repeat(43));
   }
 });

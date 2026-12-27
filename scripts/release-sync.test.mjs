@@ -5,15 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import {
-  RELEASE_BOT_EMAIL,
-  RELEASE_BOT_NAME,
-  evaluateReleaseSync,
-  parseBehindCommits,
-  parseNameOnlyZ,
-  parsePorcelainStatusZ,
-  runReleaseSync,
-} from './release-sync.mjs';
+import { RELEASE_BOT_EMAIL, RELEASE_BOT_NAME, evaluateReleaseSync, runReleaseSync } from './release-sync.mjs';
 
 const BOT_COMMIT = {
   sha: '382057333e23bb93bc6747289e452ec3cc04cbca',
@@ -28,22 +20,6 @@ const HUMAN_COMMIT = {
   authorEmail: 'dev@tribgames.com',
   subject: 'fix(agent): something',
 };
-
-test('parsers handle NUL-delimited status (including renames), diff names, and log records', () => {
-  assert.deepEqual(parsePorcelainStatusZ(' M src/app.mjs\0R  new/name.mjs\0old/name.mjs\0?? untracked.txt\0'), [
-    'new/name.mjs',
-    'old/name.mjs',
-    'src/app.mjs',
-    'untracked.txt',
-  ]);
-  assert.deepEqual(parseNameOnlyZ('package.json\0CHANGELOG.md\0'), ['CHANGELOG.md', 'package.json']);
-  assert.deepEqual(
-    parseBehindCommits(
-      `${BOT_COMMIT.sha}\x1f${BOT_COMMIT.authorName}\x1f${BOT_COMMIT.authorEmail}\x1f${BOT_COMMIT.subject}\x1e\n`
-    ),
-    [BOT_COMMIT]
-  );
-});
 
 test('evaluateReleaseSync fast-forwards only when strictly behind by release-bot commits with zero local file overlap', () => {
   const ok = evaluateReleaseSync({

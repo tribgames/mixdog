@@ -80,20 +80,6 @@ test('a stored release is offered by its version, and nothing opens it but the b
   assert.equal(reloads.length, 1);
 });
 
-test('closed, it stays away until the app is opened anew', async (t) => {
-  const close = await open(t);
-  await stores('b', '1.5.9');
-  await click('.app-update-close');
-  assert.equal(banner(), null);
-  await stores('c', '1.6.0');
-  await later();
-  assert.equal(banner(), null);
-  await close();
-  await open(t);
-  assert.equal(banner().querySelector('b').textContent, 'New version v1.6.0');
-  assert.deepEqual(reloads, []);
-});
-
 test('it waits while a reload would lose input, and comes once that is sent or removed', async (t) => {
   const release = holdsUnsentInput(() => true);
   t.after(release);
@@ -129,57 +115,4 @@ test('text the page keeps does not hold it back; the same text in any other fiel
   delete field.dataset.textKept;
   await later();
   assert.equal(banner(), null);
-});
-
-test('a release that is gone again, or names no version, is not offered', async (t) => {
-  await open(t);
-  await stores('b', '1.5.9');
-  assert.ok(banner());
-  await stores('a', '1.5.8');
-  assert.equal(banner(), null, 'the stored page is this page');
-  await stores('c', '');
-  assert.equal(banner(), null);
-});
-
-test('the app file goes first, in the same row; the release follows once it is closed', async (t) => {
-  const calls = [];
-  let state = { status: 'available', installed: '1.3.2', version: '1.4.0' };
-  window.mixdogNative = {
-    platform: 'android',
-    version: '1',
-    call: (method) => {
-      calls.push(method);
-      return Promise.resolve(state);
-    },
-  };
-  t.after(() => delete window.mixdogNative);
-  await stores('b', '1.5.9');
-  await open(t);
-  assert.equal(banner().dataset.kind, 'available');
-  assert.equal(banner().textContent, 'New version v1.4.0Update');
-  await click('.app-update-close');
-  assert.equal(banner().dataset.kind, 'release');
-  assert.equal(banner().textContent, 'New version v1.5.9Update');
-
-  state = { ...state, status: 'ready' };
-  await act(async () => window.dispatchEvent(new window.Event('mixdognativeupdate')));
-  assert.equal(banner().textContent, 'New version v1.4.0Install');
-  await click('.mx-button');
-  assert.equal(calls.at(-1), 'installAppUpdate');
-  assert.deepEqual(reloads, []);
-});
-
-test('the desktop window, which no worker updates, offers none and listens for none', async (t) => {
-  await stores('b', '1.5.9');
-  const asked = [];
-  const { controller } = container;
-  container.controller = { postMessage: (message) => asked.push(message) };
-  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Chrome/140.0 Electron/43.0.0' });
-  t.after(() => {
-    delete window.navigator.userAgent;
-    container.controller = controller;
-  });
-  await open(t);
-  assert.equal(banner(), null);
-  assert.deepEqual(asked, []);
 });

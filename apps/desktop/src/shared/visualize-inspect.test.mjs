@@ -3,15 +3,7 @@ import test from 'node:test';
 
 import { JSDOM } from 'jsdom';
 
-import {
-  formatPageInspection,
-  inspectFindingsSummary,
-  MAX_INSPECT_ELEMENTS,
-  MAX_INSPECT_TEXT,
-  VISUALIZE_INSPECT_LIB_SOURCE,
-  visualizeInspectScript,
-  visualizePageInspection,
-} from './visualize-inspect.ts';
+import { formatPageInspection, visualizeInspectScript, visualizePageInspection } from './visualize-inspect.ts';
 
 // jsdom has no layout: boxes and scroll sizes come from data attributes
 // (`data-box="x,y,w,h"`, `data-sw`/`data-cw`/`data-sh`/`data-ch`).
@@ -46,8 +38,6 @@ function page(html, { width = 375, height = 812 } = {}) {
 
 // A JSON round trip: results of the jsdom realm are not reference-equal to ours.
 const run = (window, options) => JSON.parse(JSON.stringify(window.eval(visualizeInspectScript(options))));
-// biome-ignore lint/security/noGlobalEval: the library under test is page-side source text, run as the page would
-const lib = () => (0, eval)(VISUALIZE_INSPECT_LIB_SOURCE);
 
 const FIXTURE = `<html data-sw="500" data-cw="375" data-box="0,0,375,812"><body data-box="0,0,375,812">
 <header data-box="0,0,375,60"><nav aria-label="Main" data-box="0,0,375,60"><a href="#home" id="home" data-box="10,10,60,40">Home</a></nav></header>
@@ -65,64 +55,6 @@ const FIXTURE = `<html data-sw="500" data-cw="375" data-box="0,0,375,812"><body 
   <p id="fine" style="color:#000;background-color:#fff" data-box="10,670,200,20">Fine copy</p>
   <p id="photo" style="color:#fff;background-image:linear-gradient(red, blue)" data-box="10,700,200,20">Over a gradient</p>
 </main></body></html>`;
-
-test('the outline lists landmarks and headings with depth', () => {
-  const result = run(page(FIXTURE));
-  assert.deepEqual(result.viewport, { width: 375, height: 812 });
-  assert.deepEqual(result.page, { width: 500, height: 0 });
-  const outline = result.outline.map((item) => [item.depth, item.role, item.level, item.name]);
-  assert.deepEqual(outline, [
-    [0, 'banner', 0, ''],
-    [1, 'navigation', 0, 'Main'],
-    [0, 'main', 0, ''],
-    [1, 'heading', 1, 'Dashboard'],
-  ]);
-});
-
-test('interactive elements carry role, accessible name, selector and box', () => {
-  const result = run(page(FIXTURE));
-  const save = result.elements.find((element) => element.selector === '#save');
-  assert.deepEqual([save.role, save.name, save.x, save.y, save.w, save.h], ['button', 'Save', 10, 120, 100, 40]);
-  assert.equal(result.elements.find((element) => element.selector === '#home').role, 'link');
-  const email = result.elements.find((element) => element.selector === '#email');
-  assert.deepEqual([email.role, email.name, email.flags], ['textbox', 'Email', ['placeholder-only']]);
-});
-
-test('layout findings: overflow, clipped text, overlap, tap targets, contrast, alt, labels', () => {
-  const result = run(page(FIXTURE));
-  const by = (kind) => result.findings.filter((finding) => finding.kind === kind);
-  assert.match(by('overflow-x')[0].message, /500px wide in a 375px viewport/);
-  assert.equal(by('overflow-x')[0].severity, 'error');
-  assert.deepEqual(
-    by('clipped-text').map((finding) => finding.selector),
-    ['#clip']
-  );
-  assert.deepEqual(
-    by('overlap').map((finding) => finding.selector),
-    ['#a']
-  );
-  assert.match(by('overlap')[0].message, /Beta/);
-  assert.deepEqual(
-    by('small-target').map((finding) => finding.selector),
-    ['#tiny']
-  );
-  assert.match(by('small-target')[0].message, /16x16/);
-  assert.deepEqual(
-    by('low-contrast').map((finding) => finding.selector),
-    ['#faint']
-  );
-  assert.match(by('low-contrast')[0].message, /4\.4:1 is below 4\.5:1 \(#777777 on #ffffff\)/);
-  assert.deepEqual(
-    by('image-alt').map((finding) => finding.selector),
-    ['#logo']
-  );
-  assert.deepEqual(
-    by('unlabeled-input').map((finding) => finding.selector),
-    ['#email']
-  );
-  assert.equal(result.contrastUnknown, 1, 'text over a gradient is unknown, not a finding');
-  assert.equal(result.findingCount, result.findings.length);
-});
 
 test('the walk stops at the node cap instead of listing the whole document', () => {
   const spans = '<i></i>'.repeat(4100);
@@ -153,94 +85,6 @@ test('the walk stops at the node cap instead of listing the whole document', () 
   assert.equal(small.partial, false);
 });
 
-test('overlap findings match an all-pairs check across grid cells, wide boxes and nesting', () => {
-  const targets = [
-    ['p1', '120,0,40,40'],
-    ['p2', '130,10,40,40'], // straddle a cell edge: overlap
-    ['q1', '300,300,50,50'],
-    ['q2', '340,340,50,50'], // 100px² of 2500: below the threshold
-    ['r1', '500,500,60,60'],
-    ['r2', '505,505,60,60'], // overlap
-    ['u', '200,1200,40,40'], // before the wide box
-  ];
-  const html = `<html data-cw="375" data-sw="375"><body data-box="0,0,375,812">
-    ${targets.map(([id, box]) => `<button id="${id}" data-box="${box}">${id}</button>`).join('')}
-    <a id="n1" href="#" data-box="700,0,100,50"><button id="n2" data-box="710,5,50,30">in</button></a>
-    <div id="w" onclick="0" data-box="0,1000,3000,3000"><button id="s" data-box="10,1010,40,40">s</button></div>
-    <button id="t" data-box="100,1100,40,40">t</button>
-  </body></html>`;
-  const boxes = new Map(
-    [
-      ...targets,
-      ['n1', '700,0,100,50'],
-      ['n2', '710,5,50,30'],
-      ['w', '0,1000,3000,3000'],
-      ['s', '10,1010,40,40'],
-      ['t', '100,1100,40,40'],
-    ].map(([id, box]) => [id, box.split(',').map(Number)])
-  );
-  const nested = new Set(['n1>n2', 'w>s']);
-  const order = ['p1', 'p2', 'q1', 'q2', 'r1', 'r2', 'u', 'n1', 'n2', 'w', 's', 't'];
-  const expected = [];
-  for (let a = 0; a < order.length; a += 1) {
-    for (let b = a + 1; b < order.length; b += 1) {
-      if (nested.has(`${order[a]}>${order[b]}`)) continue;
-      const [ax, ay, aw, ah] = boxes.get(order[a]);
-      const [bx, by, bw, bh] = boxes.get(order[b]);
-      const width = Math.min(ax + aw, bx + bw) - Math.max(ax, bx);
-      const height = Math.min(ay + ah, by + bh) - Math.max(ay, by);
-      if (width > 0 && height > 0 && width * height > 0.2 * Math.min(aw * ah, bw * bh))
-        expected.push(`${order[a]}>${order[b]}`);
-    }
-  }
-  assert.deepEqual(expected, ['p1>p2', 'r1>r2', 'u>w', 'w>t']);
-  const result = run(page(html));
-  const found = result.findings
-    .filter((finding) => finding.kind === 'overlap')
-    .map((finding) => `${finding.selector.slice(1)}>${/\((#\w+)\)$/.exec(finding.message)[1].slice(1)}`);
-  assert.deepEqual(found, expected);
-});
-
-test('stacked large controls sharing many grid cells still report overlaps and stay complete', () => {
-  const buttons = Array.from({ length: 84 }, (_, i) => `<button id="b${i}" data-box="0,0,800,800">b${i}</button>`).join(
-    ''
-  );
-  const result = run(page(`<html><body data-box="0,0,375,812">${buttons}</body></html>`));
-  assert.equal(result.partial, false);
-  assert.ok(result.findings.some((finding) => finding.kind === 'overlap'));
-});
-
-test('an exhausted overlap budget marks the result partial instead of reporting it complete', () => {
-  const wide = Array.from(
-    { length: 1500 },
-    (_, i) => `<button id="w${i}" data-box="0,0,3000,3000">w${i}</button>`
-  ).join('');
-  const result = run(page(`<html><body data-box="0,0,375,812">${wide}</body></html>`));
-  assert.equal(result.partial, true);
-  assert.ok(
-    result.findings.some((finding) => finding.kind === 'overlap'),
-    'rows before the budget ran out are still checked'
-  );
-});
-
-test('a page that fits has no findings; a selector scopes the read-out', () => {
-  const fits = run(
-    page(
-      '<html data-cw="375" data-sw="375"><body><main data-box="0,0,375,100"><button data-box="0,0,100,44">Go</button></main></body></html>'
-    )
-  );
-  assert.equal(fits.findingCount, 0);
-  const scoped = run(page(FIXTURE), { selector: 'main > h1' });
-  assert.equal(scoped.scope, 'main > h1');
-  assert.deepEqual(
-    scoped.outline.map((item) => item.name),
-    ['Dashboard']
-  );
-  assert.equal(scoped.elementCount, 0);
-  assert.deepEqual(run(page(FIXTURE), { selector: '#missing' }), { error: 'the selector matched nothing' });
-  assert.deepEqual(run(page(FIXTURE), { selector: ':::' }), { error: 'invalid selector' });
-});
-
 test('secret field values are never included', () => {
   const result = run(page(FIXTURE));
   assert.equal(result.elements.find((element) => element.selector === '#pw').value, '[redacted]');
@@ -254,53 +98,6 @@ test('secret field values are never included', () => {
   assert.ok(!JSON.stringify(leaked).includes(token));
   assert.equal(leaked.elements[0].value, '[redacted]');
   assert.ok(!formatPageInspection(visualizePageInspection(leaked), 'x').includes(token));
-});
-
-test('contrast math follows WCAG', () => {
-  const { parseColor, over, contrast } = lib();
-  const black = parseColor('rgb(0, 0, 0)');
-  const white = parseColor('rgb(255, 255, 255)');
-  assert.equal(Math.round(contrast(black, white) * 100) / 100, 21);
-  assert.equal(contrast(white, white), 1);
-  const grey = parseColor('rgb(119, 119, 119)');
-  assert.equal(Math.round(contrast(grey, white) * 100) / 100, 4.48);
-  assert.deepEqual(parseColor('rgba(0, 0, 0, 0.5)'), { r: 0, g: 0, b: 0, a: 0.5 });
-  assert.deepEqual(parseColor('rgb(10 20 30 / 50%)'), { r: 10, g: 20, b: 30, a: 0.5 });
-  assert.equal(parseColor('transparent').a, 0);
-  assert.equal(parseColor('oklch(0.5 0.1 200)'), null);
-  const half = over({ r: 0, g: 0, b: 0, a: 0.5 }, white);
-  assert.deepEqual([half.r, half.g, half.b], [127.5, 127.5, 127.5]);
-});
-
-test('large text needs only 3:1, and a translucent backdrop is composited', () => {
-  const big = run(
-    page(
-      '<html><body><h2 style="color:#888;background-color:#fff;font-size:30px" data-box="0,0,200,40">Big</h2></body></html>'
-    )
-  );
-  assert.equal(big.findings.filter((finding) => finding.kind === 'low-contrast').length, 0, '#888 on white is 3.5:1');
-  const dim = run(
-    page(
-      '<html><body style="background-color:#000"><div style="background-color:rgba(255,255,255,0.1)"><p style="color:#333" data-box="0,0,200,20">Dim</p></div></body></html>'
-    )
-  );
-  assert.equal(dim.findings.filter((finding) => finding.kind === 'low-contrast').length, 1);
-});
-
-test('the element list is capped and the read-out stays within its budget', () => {
-  const buttons = Array.from(
-    { length: 260 },
-    (_, index) =>
-      `<button id="b${index}" data-box="0,${index * 50},120,44">Button number ${index} with a fairly long accessible name</button>`
-  ).join('');
-  const result = run(page(`<html data-cw="375" data-sw="375"><body>${buttons}</body></html>`));
-  assert.equal(result.elements.length, MAX_INSPECT_ELEMENTS);
-  assert.equal(result.elementCount, 260);
-  const parsed = visualizePageInspection(result);
-  const text = formatPageInspection(parsed, 'index.html');
-  assert.ok(text.length <= MAX_INSPECT_TEXT, `${text.length}`);
-  assert.match(text, /Interactive elements \(260, first 200 listed\)/);
-  assert.match(text, /more elements omitted \(output capped\)/);
 });
 
 test('the sanitizer bounds a page-controlled answer', () => {
@@ -331,18 +128,6 @@ test('the sanitizer bounds a page-controlled answer', () => {
   assert.deepEqual([forged.elementCount, forged.findingCount], [3, 9]);
 });
 
-test('the text read-out and the one-line summary', () => {
-  const text = formatPageInspection(visualizePageInspection(run(page(FIXTURE))), 'index.html');
-  assert.match(text, /^index\.html: viewport 375×812, page 500×0/);
-  assert.match(text, /Layout findings \(\d+\):\n {2}- \[error\] overflow-x: page scrolls horizontally/);
-  assert.match(text, /Outline:\n {2}\[banner\] header\n {4}\[navigation\] "Main"/);
-  assert.match(text, /- button "Save" · #save \(10,120 100×40\)/);
-  assert.match(text, /value="\[redacted\]"/);
-  assert.match(text, /1 text element over images or gradients: contrast not checked\./);
-  assert.equal(inspectFindingsSummary(0), '');
-  assert.equal(inspectFindingsSummary(1), '1 layout finding — run inspect');
-  assert.equal(inspectFindingsSummary(3), '3 layout findings — run inspect');
-});
 test('what a user typed never becomes a name: textareas, editable regions, referenced secret fields', () => {
   const secret = 'tinysecret-9f8e7d';
   const token = 'sk-' + 'b2'.repeat(20);

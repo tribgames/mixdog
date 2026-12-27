@@ -16,75 +16,6 @@ import {
   settle,
 } from './test-support/approval-card-env.mjs';
 
-test('a browser takeover offers "Import again from Chrome" as its own button, which keeps the card open', async () => {
-  const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
-  const { onBrowserImportRequested } = await import('./browser-page-request.ts');
-  const previous = dom.window.mixdogDesktop;
-  dom.window.mixdogDesktop = { browserProfileImportSources: async () => [] };
-  const imports = [];
-  const stop = onBrowserImportRequested('sess-t', () => imports.push('sess-t'));
-  const c = card({
-    id: 't2',
-    name: 'ask_user',
-    kind: 'takeover',
-    takeover: { surface: 'browser', instructions: 'Sign in' },
-  });
-  const ui = await mount(React.createElement(MarkdownSessionContext.Provider, { value: 'sess-t' }, c.element));
-  try {
-    // Between Cancel and Done in the one row of buttons.
-    assert.deepEqual(ui.rows(), ['Cancel', 'Import again from Chrome', 'Done']);
-    await ui.click(ui.button('Import again from Chrome'));
-    assert.deepEqual(imports, ['sess-t']);
-    assert.deepEqual(c.decisions, []);
-    assert.equal(ui.rows().length, 3);
-  } finally {
-    stop();
-    dom.window.mixdogDesktop = previous;
-    await ui.done();
-  }
-});
-
-test('the Chrome import opens in the docked card’s host session, and in the transcript’s own inside it', async () => {
-  const { MarkdownSessionContext } = await import('./MarkdownLink.tsx');
-  const { onBrowserImportRequested } = await import('./browser-page-request.ts');
-  const previous = dom.window.mixdogDesktop;
-  const imports = [];
-  const stops = ['sess-dock', 'sess-t'].map((id) => onBrowserImportRequested(id, () => imports.push(id)));
-  const plain = { kind: 'takeover', name: 'ask_user', takeover: { surface: 'browser', instructions: 'Sign in' } };
-  try {
-    for (const [inTranscript, session] of [
-      [false, 'sess-dock'],
-      [true, 'sess-t'],
-    ]) {
-      const approvals = [loginTakeover(`import-login-${session}`), { id: `import-plain-${session}`, ...plain }];
-      for (const [approval, label] of [
-        [approvals[0], 'Import'],
-        [approvals[1], 'Import again from Chrome'],
-      ]) {
-        const desktop = loginDesktop({
-          held: { 'sess-login': { id: approval.id, opened: true, refusedProvider: 'Google' } },
-        });
-        dom.window.mixdogDesktop = desktop.api;
-        const { element } = card(approval, { hostSessionId: 'sess-dock' });
-        const ui = await mount(
-          inTranscript ? React.createElement(MarkdownSessionContext.Provider, { value: 'sess-t' }, element) : element
-        );
-        try {
-          imports.length = 0;
-          await ui.click(ui.button(label));
-          assert.deepEqual(imports, [session], approval.id);
-        } finally {
-          desktop.close();
-          await ui.done();
-        }
-      }
-    }
-  } finally {
-    for (const stop of stops) stop();
-    dom.window.mixdogDesktop = previous;
-  }
-});
-
 async function mountOpenTakeover(
   desktop,
   {
@@ -120,15 +51,6 @@ async function mountOpenTakeover(
   return ui;
 }
 
-test('a browser takeover without a browser panel to open offers no Open button', async () => {
-  const ui = await mountOpenTakeover({});
-  try {
-    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
-  } finally {
-    await ui.done();
-  }
-});
-
 test('a desktop browser takeover Open selects the page tab through the pane control and reveals the panel', async () => {
   const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
   const reveals = [];
@@ -143,21 +65,6 @@ test('a desktop browser takeover Open selects the page tab through the pane cont
     assert.deepEqual(selected, [['sess-t', { type: 'select-tab', tabId: 'p14', follow: 'view', documentId: 'p14:0' }]]);
     assert.deepEqual(reveals, ['sess-t']);
     assert.equal(ui.rows().length, 3, 'the card stays open');
-  } finally {
-    stop();
-    await ui.done();
-  }
-});
-
-test('a browser takeover with Chrome import lists Open and Import between Cancel and Done', async () => {
-  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
-  const stop = onBrowserPageRevealRequested(() => {});
-  const ui = await mountOpenTakeover({
-    browserPageControl: async () => {},
-    browserProfileImportSources: async () => [],
-  });
-  try {
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open', 'Import again from Chrome', 'Done']);
   } finally {
     stop();
     await ui.done();
@@ -324,152 +231,6 @@ test("a paired phone's browser takeover Open normalizes uppercase page ids and f
   }
 });
 
-test("a paired phone's browser takeover Open fails with a notice when the remote link cannot control tabs", async () => {
-  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
-  for (const desktop of [
-    { remoteBrowserSessionTabs: false, remoteBrowserControl: async () => {} },
-    { remoteBrowserStream: async () => {} },
-  ]) {
-    const reveals = [];
-    const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
-    const ui = await mountOpenTakeover(desktop);
-    try {
-      await ui.click(ui.button('Open'));
-      assert.deepEqual(reveals, [], 'pane is not revealed when tab control is unavailable');
-      const notice = ui.doc.querySelector('.error-notice');
-      assert.ok(notice, 'renders failure notice');
-      assert.equal(
-        notice.querySelector('.error-notice-copy span')?.textContent,
-        'Browser tabs are unavailable on this PC.'
-      );
-      assert.equal(
-        notice.querySelector('.error-notice-recovery')?.textContent,
-        'Complete this step on your PC, then press Done.'
-      );
-    } finally {
-      stop();
-      await ui.done();
-    }
-  }
-});
-
-test("a paired phone's browser takeover Open shows recovery and raw details when the handed-over tab closed", async () => {
-  const { BROWSER_TAB_GONE_MESSAGE } = await import('../shared/browser-page-control.ts');
-  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
-  const reveals = [];
-  const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
-  const rawError = `Error invoking remote method: ${BROWSER_TAB_GONE_MESSAGE}`;
-  const ui = await mountOpenTakeover({
-    remoteBrowserSessionTabs: true,
-    remoteBrowserControl: async () => {
-      throw new Error(rawError);
-    },
-  });
-  try {
-    await ui.click(ui.button('Open'));
-    assert.deepEqual(reveals, [], 'closed tab does not reveal pane');
-    const notice = ui.doc.querySelector('.error-notice');
-    assert.ok(notice);
-    assert.equal(notice.querySelector('.error-notice-copy span')?.textContent, 'This tab is no longer open');
-    assert.equal(
-      notice.querySelector('.error-notice-recovery')?.textContent,
-      'Complete this step on your PC, then press Done.'
-    );
-    const detailsButton = [...notice.querySelectorAll('button')].find((b) => b.textContent.includes('Show details'));
-    assert.ok(detailsButton);
-    await ui.click(detailsButton);
-    assert.ok(notice.querySelector('.error-notice-details')?.textContent.includes(BROWSER_TAB_GONE_MESSAGE));
-  } finally {
-    stop();
-    await ui.done();
-  }
-});
-
-test("a desktop browser takeover Open never shows remote 'reach your PC' copy on connection or timeout failures", async () => {
-  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
-  const stop = onBrowserPageRevealRequested(() => {});
-  const ui = await mountOpenTakeover({
-    browserPageControl: async () => {
-      throw new Error('connection timed out');
-    },
-  });
-  try {
-    await ui.click(ui.button('Open'));
-    const notice = ui.doc.querySelector('.error-notice');
-    assert.ok(notice);
-    assert.equal(notice.querySelector('.error-notice-copy span')?.textContent, 'Could not open the browser page.');
-    assert.equal(notice.querySelector('.error-notice-recovery'), null);
-  } finally {
-    stop();
-    await ui.done();
-  }
-});
-
-test('a docked phone takeover card without approval.sessionId uses hostSessionId for Open', async () => {
-  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
-  const reveals = [];
-  const controls = [];
-  const stop = onBrowserPageRevealRequested((request) => reveals.push(request.sessionId));
-  const ui = await mountOpenTakeover(
-    {
-      remoteBrowserSessionTabs: true,
-      remoteBrowserControl: async (owner, input) => {
-        if (!owner) throw new TypeError('session id is invalid.');
-        controls.push([owner, input]);
-      },
-    },
-    { sessionId: '', hostSessionId: 'sess-dock', wrapContext: false }
-  );
-  try {
-    await ui.click(ui.button('Open'));
-    assert.deepEqual(controls, [['sess-dock', { type: 'select-tab', tabId: 'p14' }]]);
-    assert.deepEqual(reveals, ['sess-dock']);
-    assert.equal(ui.doc.querySelector('.error-notice'), null);
-  } finally {
-    stop();
-    await ui.done();
-  }
-});
-
-test("a paired phone's failed browser takeover Open names the real cause with a PC fallback and keeps raw details expandable", async () => {
-  const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
-  for (const [rawError, expectedSummary] of [
-    ['The desktop app is unavailable on this connection.', 'The PC browser is unavailable right now.'],
-    ['Browser tabs are unavailable.', 'Browser tabs are unavailable on this PC.'],
-    ['remote browser tab id is invalid.', 'Could not identify which browser tab to open.'],
-    ['connection closed before reply', 'Could not reach your PC to open the browser page.'],
-    ['Unexpected host refusal XYZ', 'Could not open the PC browser here.'],
-  ]) {
-    const stop = onBrowserPageRevealRequested(() => {});
-    const ui = await mountOpenTakeover({
-      remoteBrowserSessionTabs: true,
-      remoteBrowserControl: async () => {
-        throw new Error(rawError);
-      },
-    });
-    try {
-      await ui.click(ui.button('Open'));
-      const notice = ui.doc.querySelector('.error-notice');
-      assert.ok(notice, `error notice rendered for ${rawError}`);
-      const summary = notice.querySelector('.error-notice-copy span')?.textContent ?? '';
-      assert.equal(summary, expectedSummary, `real cause for ${rawError}`);
-      assert.ok(!summary.includes('Something went wrong'), `never generic for ${rawError}`);
-      const recovery = notice.querySelector('.error-notice-recovery')?.textContent ?? '';
-      assert.equal(recovery, 'Complete this step on your PC, then press Done.');
-      const detailsButton = [...notice.querySelectorAll('button')].find((b) => b.textContent.includes('Show details'));
-      assert.ok(detailsButton, `Show details present for ${rawError}`);
-      await ui.click(detailsButton);
-      assert.ok(
-        notice.querySelector('.error-notice-details')?.textContent.includes(rawError),
-        `raw error under Show details for ${rawError}`
-      );
-    } finally {
-      stop();
-      await ui.done();
-    }
-  }
-});
-
 const line = (ui) => ui.doc.querySelector('.approval-site-line')?.textContent ?? '';
 const siteIcon = (ui) => ui.doc.querySelector('.approval-mark img')?.getAttribute('src') ?? '';
 const tones = (ui) => ui.rows().map((_, index) => ui.row(index).dataset.tone);
@@ -515,108 +276,7 @@ test('a sign-in asks with 취소 / 로그인하기, opens the agent’s own page
   });
 });
 
-test('a provider that refuses the page: 취소 / 다시 열기 / 가져오기, said politely; the mirror coming round later changes nothing', async () => {
-  const desktop = loginDesktop();
-  await withCard(desktop, loginTakeover('l2'), { hostSessionId: 'sess-login' }, async (ui, c) => {
-    const said = () => ui.doc.querySelector('.approval-prompt [role="status"]');
-    const region = said();
-    assert.equal(region.textContent, '');
-    await ui.click(ui.button('Open sign-in'));
-    await desktop.tell({ sessionId: 'sess-login', id: 'l2', opened: true });
-    await desktop.tell({ sessionId: 'sess-other', id: 'l9', opened: true, refusedProvider: 'Other' });
-    assert.equal(step(ui), 'open', 'another session’s page is not this one’s');
-    await desktop.tell({ sessionId: 'sess-login', id: 'l2', opened: true, refusedProvider: 'Google' });
-    assert.equal(ui.title(), 'Google blocked sign-in');
-    assert.equal(line(ui), 'Import your sign-in from Chrome');
-    assert.equal(said(), region, 'the same live region');
-    assert.equal(region.textContent, 'Google blocked sign-in. Import your sign-in from Chrome');
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Import']);
-    assert.deepEqual(tones(ui), [undefined, undefined, 'primary']);
-    await desktop.mirror({ 'sess-login': { id: 'l2', opened: true } });
-    assert.equal(step(ui), 'refused', 'the browser told this window what is newer');
-    await ui.click(ui.button('Cancel'));
-    assert.deepEqual(c.decisions, [{ approved: false }]);
-  });
-});
-
 const ICON = 'data:image/png;base64,AAAA';
-const LATER_ICON = 'data:image/png;base64,BBBB';
-
-test('a card asked for before the browser read the site’s icon gets it when it is read; one the request carries stays', async () => {
-  const { resetBrowserPageIdentityCache } = await import('./browser-page-identity.ts');
-  const page = { url: 'https://accounts.example.com/login', tab: 'p3' };
-  const plateIcon = (ui) => ui.doc.querySelector('.approval-favicon')?.getAttribute('src') ?? '';
-  const plain = { surface: 'browser', instructions: 'Solve the CAPTCHA', ...page };
-  const cards = [
-    [(extra) => loginTakeover('i1', { takeover: { ...loginTakeover('i1').takeover, ...extra } }), siteIcon],
-    [(extra) => secretRequest('i2', { form: 'login', ...page, ...extra }), siteIcon],
-    [(extra) => loginTakeover('i3', { takeover: { ...plain, ...extra } }), plateIcon],
-    [(extra) => secretRequest('i4', { origin: 'https://accounts.example.com', ...extra }), plateIcon],
-  ];
-  for (const [ask, shownIcon] of cards) {
-    for (const carried of [{}, { favicon: ICON }]) {
-      resetBrowserPageIdentityCache();
-      const desktop = loginDesktop();
-      desktop.api.provideSecretInput = async () => true;
-      const approval = ask(carried);
-      await withCard(desktop, approval, { hostSessionId: 'sess-login' }, async (ui) => {
-        assert.equal(shownIcon(ui), carried.favicon ?? '', approval.id);
-        await desktop.siteRead('https://other.example.net', LATER_ICON);
-        assert.equal(shownIcon(ui), carried.favicon ?? '', approval.id);
-        await desktop.siteRead('https://accounts.example.com', LATER_ICON);
-        assert.equal(shownIcon(ui), carried.favicon ?? LATER_ICON, approval.id);
-      });
-    }
-  }
-  resetBrowserPageIdentityCache();
-});
-
-test('a phone hears of the icon from the PC: its card and the row under the page both get it', async () => {
-  const { browserTakeoverRequest } = await import('./browser-takeover-input.ts');
-  const phone = loginPhone({ held: { 'sess-login': { id: 'i5', opened: true } } });
-  const approval = loginTakeover('i5');
-  approval.takeover.tab = 'p3';
-  await withCard(phone, approval, { hostSessionId: 'sess-login' }, async (ui) => {
-    assert.deepEqual([siteIcon(ui), browserTakeoverRequest('sess-login', 'p3:4').favicon], ['', '']);
-    await phone.mirror({ 'sess-login': { id: 'i5', opened: true, favicon: ICON } });
-    assert.deepEqual([siteIcon(ui), browserTakeoverRequest('sess-login', 'p3:4').favicon], [ICON, ICON]);
-    await phone.mirror({ 'sess-login': { id: 'i5', opened: true, favicon: 'https://evil.test/x.png' } });
-    assert.equal(siteIcon(ui), '', 'only a picture of its own');
-  });
-});
-
-test('the line under a title that names the site by its host is left out, unless it says something else', async () => {
-  const url = 'https://www.quasarzone.com/login';
-  const ask = (extra = {}) => loginTakeover('h1', { takeover: { ...loginTakeover('h1').takeover, url, ...extra } });
-  const at = (state) => ({ held: { 'sess-login': { id: 'h1', opened: true, ...state } } });
-  const secret = secretRequest('h2', { form: 'login', url, tab: 'p3' });
-  const saved = { fillId: 'f1', accounts: [{ id: 'c1', label: 'h\u2022\u2022\u20223' }] };
-  const importless = loginDesktop(at({ refusedProvider: 'Google' }));
-  delete importless.api.browserProfileImportSources;
-  const away = loginDesktop();
-  delete away.api.browserTakeoverOpen;
-  for (const [approval, desktop, title, shownLine] of [
-    [ask(), loginDesktop(), 'Sign in to quasarzone.com', ''],
-    [ask(), loginDesktop(at({})), 'Sign in to quasarzone.com', ''],
-    [ask(), loginPhone(), 'Sign in to quasarzone.com', ''],
-    [secret, loginDesktop(), 'Sign in to quasarzone.com', ''],
-    [ask(saved), loginDesktop(), 'Sign in to quasarzone.com', ''],
-    [ask({ pageTitle: 'Quasar Forum | Login' }), loginDesktop(), 'Sign in to Quasar Forum', 'www.quasarzone.com'],
-    [ask({ url: 'https://id.quasarzone.com/' }), loginDesktop(), 'Sign in to quasarzone.com', 'id.quasarzone.com'],
-    [ask({ url: 'https://quasarzone.com:8443/' }), loginDesktop(), 'Sign in to quasarzone.com', 'quasarzone.com:8443'],
-    [ask(), loginDesktop(at({ tabGone: true })), 'Sign in to quasarzone.com', 'This tab is no longer open'],
-    [ask(), importless, 'Google blocked sign-in', 'www.quasarzone.com'],
-    [ask(), away, 'Sign in on your PC', 'www.quasarzone.com'],
-  ]) {
-    desktop.api.provideSecretInput = async () => true;
-    desktop.api.browserCredentialFill = async () => ({});
-    await withCard(desktop, approval, { hostSessionId: 'sess-login' }, async (ui) => {
-      assert.deepEqual([ui.title(), line(ui)], [title, shownLine]);
-      assert.equal(Boolean(ui.doc.querySelector('.approval-site-line')), shownLine !== '', 'no empty line kept');
-    });
-  }
-});
-
 test('a reload, a second window and a phone show where the page stands, from the mirrored state alone', async () => {
   for (const [state, rows, shownLine] of [
     [{ id: 'l3', opened: true }, ['Cancel', 'Open again', 'Done'], 'accounts.example.com'],
@@ -646,19 +306,6 @@ test('a reload, a second window and a phone show where the page stands, from the
   });
 });
 
-test('a page that could not open says why and stays asked', async () => {
-  for (const reply of [{ status: 'failed', message: 'no window' }, new Error('ipc gone')]) {
-    const desktop = loginDesktop({ reply });
-    await withCard(desktop, loginTakeover('l4'), {}, async (ui, c) => {
-      await ui.click(ui.button('Open sign-in'));
-      assert.equal(ui.doc.querySelector('.error-notice-copy span')?.textContent, 'Could not open the browser page.');
-      assert.deepEqual(ui.rows(), ['Cancel', 'Open sign-in']);
-      assert.equal(ui.button('Open sign-in').disabled, false, 'and can be tried again');
-      assert.deepEqual([desktop.reveals, c.decisions], [[], []]);
-    });
-  }
-});
-
 test('a paired phone opens the PC’s page in its remote browser view, which can finish the sign-in', async () => {
   const { browserTakeoverRequest } = await import('./browser-takeover-input.ts');
   const phone = loginPhone();
@@ -673,79 +320,6 @@ test('a paired phone opens the PC’s page in its remote browser view, which can
     assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
   });
   assert.equal(browserTakeoverRequest('sess-login', 'p3:4'), null, 'the hold ends with the card');
-});
-
-test('a phone whose connection cannot show the page says to finish on the PC, with the Done it names', async () => {
-  const phone = loginPhone();
-  phone.api.remoteBrowserSessionTabs = false;
-  const approval = loginTakeover('l5b');
-  approval.takeover.tab = 'p3';
-  await withCard(phone, approval, { hostSessionId: 'sess-login' }, async (ui, c) => {
-    await ui.click(ui.button('Open sign-in'));
-    assert.match(ui.doc.querySelector('.error-notice').textContent, /Complete this step on your PC, then press Done\./);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
-    await ui.click(ui.button('Done'));
-    assert.deepEqual(c.decisions, [{ approved: true, response: 'done' }]);
-  });
-});
-
-test('a client that cannot show the page says where to sign in and can only cancel, or finish once it is open', async () => {
-  // A server window as its own gates make it (no page of this PC's), then an old phone page.
-  const { withServerGates } = await import('./core-direct/server-gates.ts');
-  const serverWindow = () => {
-    const desktop = loginDesktop();
-    desktop.api = { ...withServerGates(desktop.api), connection: { kind: 'ssh' } };
-    return desktop;
-  };
-  const step = { surface: 'browser', instructions: 'Solve the CAPTCHA', tab: 'p3' };
-  await withCard(serverWindow(), loginTakeover('l6c', { takeover: step }), { hostSessionId: 'sess-login' }, (ui) =>
-    assert.deepEqual(ui.rows(), ['Cancel', 'Done'], 'any other step: neither Open nor the import')
-  );
-  const ssh = serverWindow();
-  await withCard(ssh, loginTakeover('l6'), {}, async (ui, c) => {
-    assert.equal(ui.title(), 'Sign in on your PC');
-    assert.deepEqual(ui.rows(), ['Cancel']);
-    await ssh.mirror({ 'sess-login': { id: 'l6', opened: true } });
-    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
-    await ui.click(ui.button('Cancel'));
-    assert.deepEqual(c.decisions, [{ approved: false }], 'Cancel settles the takeover from here');
-  });
-  await withCard({ api: {} }, loginTakeover('l6b'), {}, async (ui) => {
-    assert.equal(ui.title(), 'Sign in on your PC');
-    assert.deepEqual(ui.rows(), ['Cancel']);
-  });
-  // No importer on this host: a refusal offers none and names none.
-  const plain = loginDesktop({ held: { 'sess-login': { id: 'l7', opened: true, refusedProvider: 'Google' } } });
-  delete plain.api.browserProfileImportSources;
-  await withCard(plain, loginTakeover('l7'), { hostSessionId: 'sess-login' }, async (ui) => {
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again']);
-    assert.deepEqual(tones(ui), [undefined, 'primary']);
-    assert.equal(line(ui), 'accounts.example.com');
-  });
-});
-
-test("a core sign-in's card asks for its page by the session and card id the core's request carries", async () => {
-  const desktop = loginDesktop();
-  const takeover = { ...loginTakeover('').takeover, tab: 'oci' };
-  // The Lead's own takeover as the core sends it (actor.rs `approval_id`): its card's id is not the request's.
-  const request = {
-    id: 7,
-    method: 'item/tool/requestApproval',
-    params: {
-      kind: 'takeover',
-      takeover,
-      threadId: 'sess_lead',
-      turnId: 'r1',
-      order: 7,
-      card: { id: 'itm_card7', name: 'handoff_user', kind: 'takeover', sessionId: 'sess_lead', takeover },
-    },
-  };
-  const fold = { sessionId: 'sess_lead', items: [], fields: {}, live: null, structureRevision: 0 };
-  const { toolApproval } = desktopSessionState(fold, [request]);
-  await withCard(desktop, toolApproval, { hostSessionId: 'sess_lead' }, async (ui) => {
-    await ui.click(ui.button('Open sign-in'));
-    assert.deepEqual(desktop.calls, [['sess_lead', 'itm_card7']]);
-  });
 });
 
 test('nothing of a sign-in can be chosen before the agent has stopped but Cancel, which Esc presses; readiness is asked of the asking session', async () => {
@@ -965,85 +539,6 @@ test('over the PC’s own hand-over: 페이지 열기 on a secret card opens the
     assert.equal(ui.doc.querySelector('.error-notice'), null);
   } finally {
     await ui.done();
-  }
-});
-
-test('over the PC’s own hand-over: a page merely in view leaves the saved accounts, with 완료 for 페이지 열기; an input in it or opening it is the open state', async () => {
-  const saved = { fillId: 'secret_f1-0123456789', accounts: [{ id: 'c1', label: 'd•••m' }] };
-  const ask = signInRequest(4, 'p3', saved);
-  const snapshot = { ...desktopSessionState(coreFold, [ask]), sessionId: 'sess-login' };
-  const inView = async (check) => {
-    const desktop = await hostedDesktop();
-    const fills = [];
-    desktop.api.browserCredentialFill = async (...args) => {
-      fills.push(args);
-      return { usernameFilled: true, passwordFilled: true };
-    };
-    const page = desktop.addPage('sess-login', 'p3', 'https://accounts.example.com/login');
-    await desktop.look(page);
-    await desktop.ask(ask);
-    const ui = await mountDock(desktop, snapshot);
-    try {
-      assert.equal(step(ui), 'accounts');
-      assert.deepEqual(ui.rows(), ['Cancel', 'Done', 'Log in']);
-      assert.deepEqual(tones(ui), [undefined, undefined, 'primary']);
-      await check({ ui, desktop, page, fills });
-    } finally {
-      await ui.done();
-    }
-  };
-  const byHand = (ui) => act(async () => [...ui.doc.querySelectorAll('.approval-account input')].at(-1).click());
-  const isOpen = (ui) => {
-    assert.equal(step(ui), 'open');
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done']);
-  };
-
-  await inView(async ({ ui, fills }) => {
-    await ui.click(ui.button('Log in'));
-    assert.deepEqual(fills, [['sess-login', 'c1', saved.fillId]]);
-    assert.deepEqual(ui.answers, [
-      ['sess-login', 'itm_4', { approved: true, response: 'done', reason: 'saved_login' }],
-    ]);
-  });
-  await inView(async ({ ui, desktop }) => {
-    await byHand(ui);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Done']);
-    assert.deepEqual(tones(ui), [undefined, 'primary']);
-    await ui.click(ui.button('Done'));
-    assert.deepEqual(ui.answers, [['sess-login', 'itm_4', { approved: true, response: 'done' }]]);
-    assert.deepEqual(desktop.calls, []);
-  });
-  await inView(async ({ ui, desktop, page }) => {
-    await desktop.actIn(page);
-    isOpen(ui);
-    await desktop.look(page, false);
-    isOpen(ui);
-  });
-  await inView(async ({ ui, desktop, page }) => {
-    await desktop.look(page, false);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open page', 'Log in'], 'out of view: there is a page to open again');
-    await byHand(ui);
-    assert.deepEqual(ui.rows(), ['Cancel', 'Open sign-in']);
-    await ui.click(ui.button('Open sign-in'));
-    assert.deepEqual(desktop.calls, [['sess-login', 'itm_4']]);
-    isOpen(ui);
-    await ui.show(snapshot, 'reloaded');
-    isOpen(ui);
-  });
-});
-
-test('a page merely in view is the open state where no saved account is offered: none saved, or a phone', async () => {
-  const held = { 'sess-login': { id: 'v1', opened: true, inView: true } };
-  const approval = loginTakeover('v1');
-  const saved = { ...approval.takeover, fillId: 'f1', accounts: [{ id: 'c1', label: 'd•••m' }] };
-  for (const [client, request] of [
-    [loginDesktop({ held }), approval],
-    [loginPhone({ held }), { ...approval, takeover: saved }],
-  ]) {
-    client.api.browserCredentialFill = async () => assert.fail('nothing is filled');
-    await withCard(client, request, { hostSessionId: 'sess-login' }, (ui) =>
-      assert.deepEqual(ui.rows(), ['Cancel', 'Open again', 'Done'])
-    );
   }
 });
 

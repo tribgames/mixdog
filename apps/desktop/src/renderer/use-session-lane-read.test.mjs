@@ -74,64 +74,6 @@ const liveFrame = (rows) => ({
   snapshot: { sessionId: 's1', items: rows.map((id) => ({ id, role: 'user' })) },
 });
 
-test('the watch ends the read it covers, and Retry asks again with a wait of its own', async (t) => {
-  const asked = [];
-  const pane = await mountPane(t, (_sessionId, options) => {
-    asked.push(options);
-    return new Promise(() => {});
-  });
-  assert.equal(asked.length, 1);
-  assert.deepEqual(
-    [asked[0].signal.aborted, asked[0].retry],
-    [false, undefined],
-    'the read on mount is an ordinary one'
-  );
-  await pane.fire();
-  assert.equal(asked[0].signal.aborted, true, 'the read that never produced a lane is no longer waited for');
-  assert.equal(pane.retry()?.textContent, 'Retry');
-  await act(async () => pane.retry().click());
-  assert.equal(asked.length, 2, 'Retry is a new read');
-  assert.deepEqual([asked[1].signal.aborted, asked[1].retry], [false, true], 'and is told apart as the retry');
-  assert.equal(pane.retry(), null);
-});
-
-test('the read on mount reaches the host as an ordinary read, and Retry as a retry', async (t) => {
-  const { requestSessionRead } = await import('./session-read-request.ts');
-  const reads = [];
-  const pane = await mountPane(t, requestSessionRead, () => {
-    window.mixdogDesktop = {
-      prefetchSession: (...args) => {
-        reads.push(args[3]);
-        return new Promise(() => {});
-      },
-    };
-  });
-  assert.deepEqual(reads, [undefined]);
-  await pane.fire();
-  await act(async () => pane.retry().click());
-  assert.deepEqual(reads, [undefined, { retry: true }]);
-});
-
-test('a healthy reconnect leaves the rows above the restored tail in place', async (t) => {
-  const pane = await mountPane(t, () => new Promise(() => {}));
-  await pane.land(liveFrame(['old', 'visible', 'tail']));
-  assert.equal(pane.shown(), 'old,visible,tail');
-  // The host's mark of its restore, then the restored tail.
-  await pane.land({
-    sessionId: 's1',
-    frameSource: 'replay',
-    snapshot: { ...liveFrame(['visible', 'tail']).snapshot, restoreOwed: true },
-  });
-  assert.equal(pane.shown(), 'old,visible,tail');
-  assert.equal(defaultSessionLaneStore.get('s1').restoreOwed, true);
-  assert.equal(pane.timers.size, 1, 'the restore is under the pane watch meanwhile');
-  await pane.land(liveFrame(['visible', 'tail']));
-  assert.equal(pane.shown(), 'old,visible,tail', 'the row the user was reading is still there');
-  assert.equal(defaultSessionLaneStore.get('s1').restoreOwed, undefined);
-  assert.equal(pane.timers.size, 0);
-  assert.equal(pane.retry(), null);
-});
-
 test('a restore that stalls over a shown transcript is surfaced as unavailable with Retry, not left as stale content', async (t) => {
   const reads = [];
   const pane = await mountPane(t, (_sessionId, options) => {

@@ -105,7 +105,7 @@ export const PANE_SIDE_DOCK_BORDERS_WIDTH = 2;
  *  --mx-sheet-gap in pane-layout.css. */
 export const PANE_SIDE_DOCK_SHEET_FRAME_WIDTH = 2 + PANE_SIDE_DOCK_BORDERS_WIDTH;
 /** A sheet floating over the conversation leaves it this much on its left. */
-export const PANE_SIDE_OVERLAY_INSET = 48;
+const PANE_SIDE_OVERLAY_INSET = 48;
 /** Where a sheet at a pane's right edge stands: beside the conversation,
  *  over it, or over the whole pane. */
 export type PaneSidePresentation = 'beside' | 'overlay' | 'full';
@@ -625,7 +625,7 @@ function withoutPaneLocal(entry: PaneSideDockEntry): PaneSideDockEntry {
 /** The pane now holding `owner`'s tab ('' for none), unless it already has
  *  `owner`'s own dock: the only pane `owner`'s dock parts can move to. What
  *  stands beside no conversation belongs to its pane and moves to none. */
-export function paneDockHandoverTarget(
+function paneDockHandoverTarget(
   docks: Readonly<Record<string, PaneSideDockEntry>>,
   paneSessions: Readonly<Record<string, readonly string[]>>,
   owner: string,

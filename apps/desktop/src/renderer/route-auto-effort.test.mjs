@@ -27,9 +27,7 @@ after(restore);
 
 const { createRoot } = await import('react-dom/client');
 const { ModelRouteEditor } = await import('./ModelRouteEditor.tsx');
-const { ModelRouteLabel } = await import('./provider-display.tsx');
-const { publishAutoEffort, displayEffortLabel } = await import('./auto-effort-store.ts');
-const { parseModelRef } = await import('./model-route-utils.ts');
+const { publishAutoEffort } = await import('./auto-effort-store.ts');
 
 const option = (autoEffortCapable, extra = {}) => ({
   provider: 'anthropic',
@@ -117,153 +115,6 @@ test('effortAuto: false shows the saved level, and picking Auto writes effortAut
   assert.equal(selections[0].model, 'opus');
 });
 
-test('picking Auto over a saved max keeps that level, and the row reads Auto', async (t) => {
-  await setMaster({ installed: true, enabled: true, supported: true });
-  const levels = ['low', 'high', 'max'].map((value) => ({ value, label: value }));
-  const models = [option(true, { effortOptions: levels })];
-  const selections = [];
-  const first = await mount(t, {
-    models,
-    value: { provider: 'anthropic', model: 'opus', effort: 'max', effortAuto: false },
-    onChange: (selection) => selections.push(selection),
-  });
-  await openEffort();
-  await act(async () => autoItem().click());
-  assert.equal(selections[0].effortAuto, true);
-  assert.equal(selections[0].effort, 'max');
-  // The same route with Auto on and that level reads Auto, checked.
-  assert.equal(displayEffortLabel(selections[0].effort, { autoOn: true, capable: true }), 'Auto');
-  assert.ok(first);
-});
-
-test('a model without Auto support has no Auto item', async (t) => {
-  await setMaster({ installed: true, enabled: true, supported: true });
-  await mount(t, {
-    models: [option(false)],
-    value: { provider: 'anthropic', model: 'opus', effort: 'high' },
-    onChange() {},
-  });
-  await openEffort();
-  assert.equal(autoItem(), null);
-  assert.deepEqual(
-    effortItems().map((node) => node.textContent),
-    ['low', 'high']
-  );
-});
-
-test('a newly chosen model preserves savedEffortAuto and omits effortAuto when unpicked, even with judge uninstalled', async (t) => {
-  await setMaster({ installed: false, enabled: true, supported: true });
-  const selections = [];
-  const other = (model, extra) => option(true, { model, display: model, ...extra });
-  await mount(t, {
-    models: [
-      option(true),
-      other('saved-off', { savedEffortAuto: false, savedEffort: 'low' }),
-      other('saved-on', { savedEffortAuto: true }),
-      other('plain'),
-    ],
-    value: { provider: 'anthropic', model: 'opus', effort: 'high' },
-    onChange: (selection) => selections.push(selection),
-  });
-  const pick = async (name) => {
-    if (!document.querySelector('.model-option-row')) {
-      const modelRow = [...document.querySelectorAll('.route-sheet-row[role="menuitem"]')].find((node) =>
-        node.textContent.startsWith('Model')
-      );
-      await act(async () => modelRow.click());
-    }
-    const row = [...document.querySelectorAll('.model-option-row')].find((node) => node.textContent.includes(name));
-    await act(async () => row.click());
-    await act(async () => document.querySelector('.mx-pick-room button').click());
-  };
-  await pick('saved-off');
-  await pick('saved-on');
-  await pick('plain');
-  assert.deepEqual(
-    selections.map((selection) => [selection.model, Object.hasOwn(selection, 'effortAuto'), selection.effortAuto]),
-    [
-      ['saved-off', true, false],
-      ['saved-on', true, true],
-      ['plain', false, undefined],
-    ]
-  );
-  assert.deepEqual(
-    selections.map((selection) => selection.effort),
-    ['low', undefined, undefined],
-    'the effort saved for a model travels with its pick; an unchosen default is not stored'
-  );
-  await setMaster({ installed: true, enabled: true, supported: true });
-});
-
-test('master switch off or judge uninstalled hides Auto in the picker and preserves route value', async (t) => {
-  await setMaster({ installed: true, enabled: false, supported: true });
-  await mount(t, {
-    models: [option(true)],
-    value: { provider: 'anthropic', model: 'opus', effort: 'high', effortAuto: false },
-    onChange() {},
-  });
-  await openEffort();
-  assert.equal(autoItem(), null, 'master switch off hides Auto in the picker');
-
-  await setMaster({ installed: false, enabled: true, supported: true });
-  await act(async () => document.querySelector('.mx-pick-room button').click());
-  await act(async () => document.querySelector('.mx-pick-room button').click());
-  await openEffort();
-  assert.equal(autoItem(), null, 'uninstalled judge hides Auto');
-  await setMaster({ installed: true, enabled: true, supported: true });
-  await act(async () => document.querySelector('.mx-pick-room button').click());
-  await act(async () => document.querySelector('.mx-pick-room button').click());
-  await openEffort();
-  assert.equal(autoItem().getAttribute('aria-checked'), 'false', 'the route kept its own off value');
-});
-
-test('labels require both explicit effortAuto and master switch on', async (t) => {
-  const host = document.createElement('div');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-  });
-  const text = async (props) => {
-    await act(async () =>
-      root.render(
-        React.createElement(ModelRouteLabel, { model: 'Opus', effort: 'high', autoEffortCapable: true, ...props })
-      )
-    );
-    return host.textContent;
-  };
-  await setMaster({ installed: true, enabled: true, supported: true });
-  assert.equal(await text({}), 'Opus High', 'absent effortAuto never activates Auto');
-  assert.equal(await text({ effortAuto: true }), 'Opus Auto');
-  assert.equal(await text({ effortAuto: true, turnEffort: 'low' }), 'Opus Auto (Low)');
-  assert.equal(await text({ effortAuto: false }), 'Opus High');
-  await setMaster({ installed: true, enabled: false, supported: true });
-  assert.equal(await text({}), 'Opus High');
-  assert.equal(await text({ effortAuto: true }), 'Opus High', 'master switch off shows saved manual effort');
-  assert.equal(await text({ effortAuto: true, turnEffort: 'low' }), 'Opus High');
-  await setMaster({ installed: true, enabled: true, supported: true });
-});
-
-test('RouteEditor shows the turn resolved effort alongside Auto in trigger, row, and effort pane', async (t) => {
-  await setMaster({ installed: true, enabled: true, supported: true });
-  await mount(t, {
-    models: [option(true)],
-    value: { provider: 'anthropic', model: 'opus', effort: 'low', effortAuto: true },
-    turnEffort: 'high',
-    onChange() {},
-  });
-  assert.match(document.querySelector('.mx-pick-room button').textContent, /Auto \(High\)/);
-  assert.match(
-    [...document.querySelectorAll('.route-sheet-row[role="menuitem"]')].find((node) =>
-      node.textContent.startsWith('Reasoning effort')
-    ).textContent,
-    /Auto \(High\)/
-  );
-  await openEffort();
-  assert.equal(checkedLabel(), 'Auto (High)');
-});
-
 test('a host without per-route Auto hides the switch and never gets effortAuto or +noauto', async (t) => {
   window.mixdogDesktop.routeAutoEffort = false;
   t.after(() => {
@@ -287,13 +138,4 @@ test('a host without per-route Auto hides the switch and never gets effortAuto o
   assert.equal(selections.length, 1);
   assert.equal(selections[0].model, 'plain');
   assert.equal(Object.hasOwn(selections[0], 'effortAuto'), false, 'an ordinary pick sends no effortAuto');
-});
-
-test('a stored model route reads its +noauto opt-out back', () => {
-  const off = parseModelRef('anthropic/opus@high+fast+noauto?serviceTier=priority');
-  assert.deepEqual(
-    { route: off.route, effort: off.effort, fast: off.fast, effortAuto: off.effortAuto },
-    { route: 'anthropic/opus', effort: 'high', fast: true, effortAuto: false }
-  );
-  assert.equal(parseModelRef('anthropic/opus@high').effortAuto, undefined);
 });

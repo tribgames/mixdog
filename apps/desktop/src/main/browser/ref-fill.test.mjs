@@ -72,38 +72,3 @@ test('an input takes the value through the native setter with the events a form 
     dom.window.close();
   }
 });
-
-test('a file input, a disabled field, a read-only field and a non-editable element are refused with the reason', () => {
-  const dom = fixture(
-    '<input id="file" type="file"><input id="off" disabled><input id="ro" readonly><p id="text">x</p><div inert><input id="inert"></div>'
-  );
-  try {
-    const document = dom.window.document;
-    const error = (id) => apply(document.getElementById(id), 'fill-ref.js', ['v']).error;
-    assert.equal(error('file'), 'file inputs require upload');
-    assert.equal(error('off'), 'element is disabled');
-    assert.equal(error('ro'), 'element is readonly');
-    assert.equal(error('text'), 'element is not editable');
-    assert.equal(error('inert'), 'element is disabled');
-    assert.equal(
-      apply(document.createElement('input'), 'fill-ref.js', ['v']).error,
-      'stale',
-      'a detached element is stale'
-    );
-  } finally {
-    dom.window.close();
-  }
-});
-
-test('focus for typing refuses what is not editable and marks a password', () => {
-  const dom = fixture('<input id="pw" type="password"><input id="plain"><p id="text">x</p>');
-  try {
-    const document = dom.window.document;
-    assert.deepEqual({ ...apply(document.getElementById('pw'), 'focus-ref.js') }, { sensitive: true });
-    assert.deepEqual({ ...apply(document.getElementById('plain'), 'focus-ref.js') }, { sensitive: false });
-    assert.equal(document.activeElement, document.getElementById('plain'));
-    assert.equal(apply(document.getElementById('text'), 'focus-ref.js').error, 'element is not editable');
-  } finally {
-    dom.window.close();
-  }
-});

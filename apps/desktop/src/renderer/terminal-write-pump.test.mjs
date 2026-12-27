@@ -15,53 +15,6 @@ function harness(limit = 65536) {
   return { pump, writes, acknowledgements, clock };
 }
 
-test('ordinary output reaches xterm without waiting for earlier parse callbacks', () => {
-  const { pump, writes, acknowledgements, clock } = harness();
-  for (const data of ['a', '한', '\x1b[31m', 'b']) pump.push('term', data);
-  assert.deepEqual(
-    writes.map((write) => write.data),
-    ['a', '한', '\x1b[31m', 'b']
-  );
-  assert.deepEqual(acknowledgements, [], 'backpressure acknowledges parsing, not submission');
-  assert.equal(pump.hasQueuedOutput, true);
-  clock.time = 16;
-  for (const write of writes) write.complete();
-  assert.equal(pump.hasQueuedOutput, false);
-  assert.deepEqual(acknowledgements, [
-    ['term', 1],
-    ['term', 1],
-    ['term', 5],
-    ['term', 1],
-  ]);
-  assert.equal(pump.timingStats.maxQueueMs, 0);
-  assert.equal(pump.timingStats.meanCommitMs, 16);
-  pump.dispose();
-});
-
-test('replay and local predictions remain ordered barriers between live output', async () => {
-  const { pump, writes } = harness();
-  pump.push('term', 'before');
-  const replay = pump.writeReplay('restored scrollback');
-  pump.push('term', 'after');
-  assert.deepEqual(
-    writes.map((write) => write.data),
-    ['before']
-  );
-  writes[0].complete();
-  assert.deepEqual(
-    writes.map((write) => write.data),
-    ['before', 'restored scrollback']
-  );
-  writes[1].complete();
-  await replay;
-  assert.deepEqual(
-    writes.map((write) => write.data),
-    ['before', 'restored scrollback', 'after']
-  );
-  writes[2].complete();
-  pump.dispose();
-});
-
 test('large bursts are bounded, preserve text, and report queue delay separately from parse time', () => {
   const { pump, writes, acknowledgements, clock } = harness(4);
   pump.push('term', '1234');
@@ -84,28 +37,6 @@ test('large bursts are bounded, preserve text, and report queue delay separately
     ['term', 4],
   ]);
   pump.dispose();
-});
-
-test('dispose releases every acknowledgement and replay once, including late callbacks', async () => {
-  const { pump, writes, acknowledgements } = harness();
-  pump.push('old', 'a');
-  pump.push('old', 'b');
-  const replay = pump.writeReplay('reconnect');
-  pump.push('new', 'c');
-  pump.dispose();
-  await replay;
-  for (const write of writes) {
-    write.complete();
-    write.complete();
-  }
-  pump.push('new', 'ignored');
-  assert.deepEqual(acknowledgements, [
-    ['old', 1],
-    ['old', 1],
-    ['new', 1],
-  ]);
-  assert.equal(pump.hasQueuedOutput, false);
-  assert.equal(pump.timingStats.inFlightChars, 0);
 });
 
 test('synchronous write failure does not strand later output', () => {

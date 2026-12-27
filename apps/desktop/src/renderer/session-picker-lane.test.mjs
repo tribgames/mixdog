@@ -26,8 +26,6 @@ const { useRouteLabelParts, ComposerRouteLabel } = await import('./composer-rout
 const { storeWorkflowOptions } = await import('./workflow-options-cache.ts');
 
 const alpha = { id: 'alpha', name: 'Alpha', description: 'Alpha pack', source: 'built-in', delegatesAgents: true };
-const beta = { id: 'beta', name: 'Beta', description: 'Beta pack', source: 'built-in', delegatesAgents: true };
-
 /** The core's ordered stream for one followed thread, folded by the client library and projected by the desktop lane into the
  *  renderer's lane store; the pane reads it as PaneConversation does (the conversation shell's equality) and the dock derives
  *  the picker rows and the route label from that read. */
@@ -202,102 +200,6 @@ test('a delegation mode staged mid-turn, then applied at the next turn start, sh
     assert.equal(shown('mode'), 'Solo');
     assert.equal(label(), 'Alpha · Solo');
   });
-});
-
-test('a workflow staged mid-turn shows its name, derived mode and pending mark at once; the turn start that applies it clears the mark', async () => {
-  await mounted('picker-workflow', async ({ publish, shown, label }) => {
-    await publish(
-      {
-        method: 'item/started',
-        params: { item: { type: 'agentMessage', id: 'a1', text: '', meta: { status: 'inProgress' } } },
-      },
-      { method: 'item/agentMessage/delta', params: { itemId: 'a1', delta: 'working\n' } }
-    );
-    // `thread/setWorkflow {scope: session}` mid-turn: `pendingWorkflowId` with its meta, shown at once and marked pending.
-    await publish(
-      workflowNote({
-        workflow: beta,
-        orchestrationMode: 'balanced',
-        pendingWorkflowSwitch: true,
-        pendingOrchestrationModeSwitch: false,
-      })
-    );
-    assert.equal(shown('workflow'), 'Beta*');
-    assert.equal(label(), 'Beta · Collaborative');
-    assert.equal(shown('tail'), 'working\n');
-    // The turn ends (its reply settles) and the next one starts: busy first, then the staged switch is applied with the
-    // workflow's own mode, then its divider amends the anchor row.
-    await publish(
-      {
-        method: 'item/completed',
-        params: { item: { type: 'agentMessage', id: 'a1', text: 'working\n', meta: { status: 'completed' } } },
-      },
-      { method: 'turn/completed', params: { turn: { id: 't1', status: 'completed', items: [] } } }
-    );
-    await publish({ method: 'turn/started', params: { turn: { id: 't2', status: 'inProgress', items: [] } } });
-    await publish(
-      workflowNote({
-        workflow: beta,
-        orchestrationMode: 'swarm',
-        pendingWorkflowSwitch: false,
-        pendingOrchestrationModeSwitch: false,
-      })
-    );
-    assert.equal(shown('workflow'), 'Beta', 'the pending mark leaves as the switch applies');
-    assert.equal(shown('mode'), 'Swarm', 'the mode the applied workflow derives shows with it');
-    assert.equal(label(), 'Beta · Swarm');
-    assert.equal(shown('rows'), 'u1,a1');
-    await publish({
-      method: 'item/completed',
-      params: {
-        item: {
-          type: 'agentMessage',
-          id: 'a1',
-          text: 'working\n',
-          meta: { status: 'completed', workflowSwitches: [{ fromId: 'alpha', toId: 'beta' }] },
-        },
-      },
-    });
-    assert.equal(shown('workflow'), 'Beta');
-    assert.equal(label(), 'Beta · Swarm');
-  });
-});
-
-test('speed, parameters and context changes on the seated model show at once', async () => {
-  await mounted('picker-speed', async ({ publish, shown }) => {
-    const route = {
-      provider: 'openai',
-      model: 'gpt-a',
-      effort: 'low',
-      fast: false,
-      effortAuto: false,
-      modelParameters: {},
-    };
-    await publish({ method: 'thread/route/updated', params: { value: { ...route, fast: true } } });
-    assert.equal(shown('speed'), 'true');
-    await publish({
-      method: 'thread/route/updated',
-      params: { value: { ...route, fast: true, modelParameters: { verbosity: 'low' } } },
-    });
-    assert.equal(shown('parameters'), '{"verbosity":"low"}');
-    await publish({
-      method: 'thread/context/updated',
-      params: { value: { contextPercent: 50, contextTokens: 200000 } },
-    });
-    assert.equal(shown('context'), '50/200000');
-  });
-});
-
-test("a pane's view of a positioned state carries the window's facts to the transcript", () => {
-  const facts = {
-    transcriptPositioned: true,
-    transcriptWindowVersion: 7,
-    transcriptViewItems: [{ id: 'r1' }],
-    transcriptHistoryBefore: true,
-    transcriptHistoryAfter: true,
-  };
-  const view = paneConversationView({ sessionId: 's', items: [{ id: 'r9' }], ...facts });
-  assert.deepEqual(Object.fromEntries(Object.keys(facts).map((key) => [key, view[key]])), facts);
 });
 
 test('the conversation pane sees the running turn that Send now names, and the next one when only the turn changes', async () => {

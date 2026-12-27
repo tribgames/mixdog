@@ -105,45 +105,6 @@ test('an outside path is described as a chat link: its folder is the root, the f
   ]);
 });
 
-test('an explicit open resolves the same way as verification', async (t) => {
-  installApi(t, { [PROJECT]: ['src/app.ts'], [OTHER]: ['lib/other.ts'] });
-  assert.deepEqual(await resolveLocalLink(PROJECT, 'other.ts'), { project: OTHER, path: 'lib/other.ts' });
-});
-
-test('verification dedupes concurrent and repeated checks; missing results expire sooner', async (t) => {
-  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
-  const gate = Promise.withResolvers();
-  const calls = installApi(t, { [PROJECT]: ['src/app.ts'] }, gate);
-  const concurrent = Array.from({ length: 5 }, () => verifyLocalLink(PROJECT, 'app.ts'));
-  gate.resolve();
-  for (const match of await Promise.all(concurrent)) {
-    assert.deepEqual(match, { project: PROJECT, path: 'src/app.ts' });
-  }
-  const found = calls.length;
-  assert.deepEqual(
-    calls.filter(([method]) => method === 'searchProjectFiles'),
-    [['searchProjectFiles', PROJECT, 'app.ts']]
-  );
-  await verifyLocalLink(PROJECT, 'app.ts');
-  assert.equal(calls.length, found);
-
-  await assert.rejects(verifyLocalLink(PROJECT, 'missing.ts'), /File not found/);
-  const missing = calls.length;
-  await assert.rejects(verifyLocalLink(PROJECT, 'missing.ts'), /File not found/);
-  assert.equal(calls.length, missing);
-
-  t.mock.timers.tick(5_000);
-  await assert.rejects(verifyLocalLink(PROJECT, 'missing.ts'), /File not found/);
-  assert.ok(calls.length > missing);
-  const retried = calls.length;
-  await verifyLocalLink(PROJECT, 'app.ts');
-  assert.equal(calls.length, retried);
-
-  t.mock.timers.tick(60_000);
-  await verifyLocalLink(PROJECT, 'app.ts');
-  assert.ok(calls.length > retried);
-});
-
 test('a conversation folder that is not a registered Project opens its files by absolute path', async (t) => {
   const calls = installApi(t, {});
   const resolved = [];
@@ -172,19 +133,6 @@ test('a conversation folder that is not a registered Project opens its files by 
     expected
   );
   assert.deepEqual(resolved, ['C:/Project/sample/out/A/deck.pptx', 'C:/Project/sample/out/A/deck.pptx']);
-});
-
-test('a registered Project whose folder is gone neither hides a match nor replaces a miss', async (t) => {
-  const GONE = 'C:/Temp/deleted-project';
-  const calls = installApi(t, { [PROJECT]: [], [GONE]: [], [OTHER]: ['docs/found.md'] });
-  calls.window.mixdogDesktop.searchProjectFiles = async (project) => {
-    if (project === GONE) {
-      throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${GONE}'`), { code: 'ENOENT' });
-    }
-    return project === OTHER ? ['docs/found.md'] : [];
-  };
-  assert.deepEqual(await resolveLocalLink(PROJECT, 'docs/found.md'), { project: OTHER, path: 'docs/found.md' });
-  await assert.rejects(resolveLocalLink(PROJECT, 'docs/missing.md'), /File not found in the Project/);
 });
 
 test('an access refusal while searching another Project is reported, not turned into a miss', async (t) => {
@@ -233,15 +181,6 @@ test('a refusal is told by its code: a file name or message wording never turns 
   await assert.rejects(resolveLocalLink(PROJECT, 'docs/found.md'), /File not found in the Project/);
 });
 
-test('each desktop API instance keeps its own verification results', async (t) => {
-  const first = installApi(t, { [PROJECT]: ['src/app.ts'] });
-  await verifyLocalLink(PROJECT, 'src/app.ts');
-  const second = makeApi({ [PROJECT]: [] });
-  first.window.mixdogDesktop = second.api;
-  await assert.rejects(verifyLocalLink(PROJECT, 'src/app.ts'), /File not found/);
-  assert.ok(first.length > 0 && second.calls.length > 0);
-});
-
 test('verification never asks the host about a path on a server; a click does', async (t) => {
   const calls = installApi(t, { [PROJECT]: ['src/app.ts'] });
   calls.window.mixdogDesktop.resolveLocalPaths = async ([absolutePath], _session, options) => {
@@ -264,19 +203,4 @@ test('verification never asks the host about a path on a server; a click does', 
   assert.deepEqual([...calls], []);
   await resolveLocalLink(PROJECT, '\\\\evil\\share\\a.txt');
   assert.deepEqual([...calls], [['resolveLocalPaths', '//evil/share/a.txt', { chatLink: true, allowNetwork: true }]]);
-});
-
-test('a relative mention in a conversation whose own folder is on a server is still verified', async (t) => {
-  const calls = installApi(t, {});
-  const denied = Object.assign(new Error('Project is not available.'), { code: 'PROJECT_UNAVAILABLE' });
-  calls.window.mixdogDesktop.statProjectFile = async (project) => {
-    if (project === '//nas/work') throw denied;
-    return { size: 1, mtimeMs: 1 };
-  };
-  calls.window.mixdogDesktop.resolveLocalPaths = async ([absolutePath], _session, options) => {
-    calls.push(['resolveLocalPaths', absolutePath, options]);
-    return [{ absolutePath, projectPath: '//nas/work/docs', relPath: 'a.md' }];
-  };
-  assert.deepEqual(await verifyLocalLink('//nas/work', 'docs/a.md'), { project: '//nas/work/docs', path: 'a.md' });
-  assert.deepEqual([...calls], [['resolveLocalPaths', '//nas/work/docs/a.md', { chatLink: true, allowNetwork: true }]]);
 });

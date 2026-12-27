@@ -4,7 +4,7 @@
  *
  * - Access: pairing is the approval, so a paired, connected E2EE client may
  *   view and control. The service owns the relay and the pairing, so it pushes
- *   each client's `RemoteScreenAccess` (screen-access-publisher.ts): a grant
+ *   each client's `RemoteScreenAccess` (mixdog-remote registry.rs): a grant
  *   before forwarding that client's screen `ready`, a deny when its connection
  *   leaves or is unpaired. Each carries the service's epoch, a revision and
  *   the relay connection it was decided for. Only a revision newer than the

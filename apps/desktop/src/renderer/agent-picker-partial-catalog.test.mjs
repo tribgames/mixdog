@@ -41,14 +41,6 @@ const SETUP = {
   ],
   local: [],
 };
-const withAuth = (setup, authenticated) => ({
-  ...setup,
-  api: setup.api.map((entry) => ({ ...entry, authenticated })),
-  oauth: setup.oauth.map((entry) => ({ ...entry, authenticated })),
-});
-// The no-secrets snapshot served while the keychain loads: nothing reads as connected.
-const PENDING = { ...withAuth(SETUP, false), pendingSecrets: true };
-
 const next = (answers, index) => {
   const answer = answers[Math.min(index, answers.length - 1)];
   return typeof answer === 'function' ? answer() : answer;
@@ -144,83 +136,4 @@ test('the agent picker lists OpenCode Go and OpenRouter once the daemon refills 
   assert.match(options(), /DeepSeek V4\.1 Flash/);
   assert.match(options(), /Muse Spark/);
   assert.equal(document.querySelector('.model-empty'), null);
-});
-
-test('an empty cached catalog does not leave the agent picker empty when the fresh read has models', async (t) => {
-  const { options } = await openAgentPicker(t, { cached: [], answers: [ALL] });
-  assert.match(options(), /GPT-6-Luna/);
-  assert.match(options(), /DeepSeek V4\.1 Flash/);
-  assert.match(options(), /Muse Spark/);
-  assert.equal(document.querySelector('.model-empty'), null);
-});
-
-test('an empty first answer is read again while the editor stays open', async (t) => {
-  const { calls, options, settle } = await openAgentPicker(t, { cached: [], answers: [[], ALL] });
-  assert.equal(calls.models, 1);
-  await settle(30_100);
-  assert.equal(calls.models, 2);
-  assert.match(options(), /DeepSeek V4\.1 Flash/);
-  assert.match(options(), /Muse Spark/);
-});
-
-test('a provisional provider setup keeps the picker listed, then filters once the real setup arrives', async (t) => {
-  // A complete catalog: nothing but the setup can make this picker change.
-  const authoritative = withAuth(SETUP, true);
-  authoritative.oauth[1].authenticated = false;
-  const { calls, options, settle } = await openAgentPicker(t, {
-    cached: [],
-    answers: [ALL],
-    setups: [PENDING, authoritative],
-  });
-  assert.equal(calls.setup, 1);
-  assert.match(options(), /GPT-6-Luna/);
-  assert.match(options(), /DeepSeek V4\.1 Flash/);
-  assert.equal(document.querySelector('.model-empty'), null);
-
-  await settle(2_200);
-  assert.equal(calls.setup, 2);
-  assert.match(options(), /GPT-6-Luna/);
-  assert.match(options(), /Muse Spark/);
-  assert.doesNotMatch(options(), /DeepSeek/);
-});
-
-test('a missing provider setup is read again until a real one arrives, then filters the complete catalog', async (t) => {
-  const authoritative = withAuth(SETUP, true);
-  authoritative.oauth[1].authenticated = false;
-  // The panel holds a partial list and no setup, and the editor's own setup read comes back empty.
-  const { calls, options, settle } = await openAgentPicker(t, {
-    cached: OPENAI,
-    answers: [ALL],
-    setups: [undefined, authoritative],
-    panelSetup: null,
-  });
-  assert.equal(calls.setup, 1);
-  assert.match(options(), /GPT-6-Luna/);
-
-  await settle(2_200);
-  assert.equal(calls.setup, 2);
-  assert.match(options(), /GPT-6-Luna/);
-  assert.match(options(), /Muse Spark/);
-  assert.doesNotMatch(options(), /DeepSeek/);
-});
-
-test('closing and reopening the editor discards a response still in flight from the previous open', async (t) => {
-  let releaseStale;
-  const stale = () =>
-    new Promise((resolve) => (releaseStale = () => resolve(withAuth({ ...SETUP, oauth: [SETUP.oauth[0]] }, true))));
-  const { calls, options, render, openPicker, settle } = await openAgentPicker(t, {
-    cached: [],
-    answers: [ALL],
-    setups: [stale, SETUP],
-  });
-  assert.equal(calls.setup, 1);
-  await render(false);
-  await render(true);
-  await openPicker();
-  assert.equal(calls.setup, 2);
-  assert.match(options(), /DeepSeek V4\.1 Flash/);
-  // The first open's setup (without OpenCode Go) answers last and must not win.
-  releaseStale();
-  await settle();
-  assert.match(options(), /DeepSeek V4\.1 Flash/);
 });

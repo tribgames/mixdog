@@ -4,12 +4,10 @@
 //   credential = base64(HMAC-SHA1(shared secret, username))
 // The secret lives only on the VPS; coturn rejects a credential after its expiry, so nothing is stored or revoked.
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 
 /** coturn's `listening-port` default (turnserver.conf): UDP and TCP. */
 export const TURN_DEFAULT_PORT = 3478;
-/** coturn's `tls-listening-port` default (turnserver.conf). */
-export const TURN_DEFAULT_TLS_PORT = 5349;
 /** draft-uberti-behave-turn-rest-00 §2.2: one day (86400 s) is recommended. Expiry does not touch existing allocations, only new ones (an ICE restart). */
 export const TURN_CREDENTIAL_TTL_SECONDS = 86_400;
 /** RFC 2104 §3: keys shorter than the hash output length (20 bytes for SHA-1)
@@ -39,17 +37,6 @@ export function issueTurnCredential({ secret, userId, nowMs, ttlSeconds = TURN_C
     ttlSeconds,
     remainingMs: expiresAt * 1000 - nowMs,
   };
-}
-
-/** What coturn decides for a long-term credential under `use-auth-secret`:
- *  the expiry is still ahead, and the password is the HMAC of the username. */
-export function verifyTurnCredential({ secret, username, credential, nowMs }) {
-  if (typeof username !== 'string' || typeof credential !== 'string') return false;
-  const match = /^(\d+):.+$/u.exec(username);
-  if (!match || Number(match[1]) <= Math.floor(nowMs / 1000)) return false;
-  const expected = Buffer.from(turnPassword(secret, username));
-  const given = Buffer.from(credential);
-  return given.length === expected.length && timingSafeEqual(given, expected);
 }
 
 /** A port is 16 bits (RFC 9293 §3.1): 1-65535 are usable. */

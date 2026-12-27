@@ -2,7 +2,7 @@
 import { useLayoutEffect } from 'react';
 
 /** The longest loading cover of a pane itself (TERMINAL_COVER_MAX_MS). */
-export const COVER_MAX_MS = 2_000;
+const COVER_MAX_MS = 2_000;
 
 let holds = 0;
 let look: (() => void) | null = null;

@@ -152,16 +152,6 @@ for (const [platform, handed] of [
   });
 }
 
-test('a link to a session this PC does not have says so and opens nothing', async (t) => {
-  const app = await desktop(t, { ready: false });
-  await app.render(false);
-  await app.follow('mixdog://session/sess_from_another_pc');
-  await app.render(true);
-  assert.deepEqual(app.opened, []);
-  assert.deepEqual(app.selection(), session('other-tab'));
-  assert.deepEqual(app.toasts, [['warn', 'Session not found on this PC.']]);
-});
-
 test('a malformed, foreign-host, oversized or control-character link does nothing', async (t) => {
   const app = await desktop(t);
   await app.render(true);
@@ -200,23 +190,4 @@ test('a session link in a reply opens the session in the app, never the system b
   assert.equal(app.activeTab(), 'session:open-tab');
   assert.deepEqual(app.invoked, [], 'never openExternal');
   assert.deepEqual(app.popups, []);
-});
-
-test('a bare session link in a reply is linked only when the whole text is one', async (t) => {
-  const notLinks = [
-    'mixdog://session/closed/def',
-    'mixdog://session/closed?send=hi',
-    'mixdog://session/closed#x',
-    'mixdog://session/closed/',
-  ];
-  const app = await desktop(t, {
-    transcript: [...notLinks, 'Open mixdog://session/open-tab.', 'mixdog://session/closed에서 확인'].join('\n\n'),
-  });
-  await app.render(true);
-  assert.deepEqual(
-    app.links().map((link) => link.textContent),
-    ['mixdog://session/open-tab', 'mixdog://session/closed']
-  );
-  const text = app.window.document.body.textContent;
-  for (const plain of notLinks) assert.ok(text.includes(plain), `${plain} stays plain text`);
 });

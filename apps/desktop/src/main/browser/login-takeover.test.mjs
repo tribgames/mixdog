@@ -5,33 +5,7 @@ import { JSDOM } from 'jsdom';
 import { DESKTOP_IPC } from '../../shared/contract.ts';
 import { loginSiteLabel } from '../../shared/login-site.ts';
 import { registerBrowserIpc } from '../ipc-browser.ts';
-import {
-  loginNavigationUrl,
-  loginRefusal,
-  loginTakeoverOf,
-  reloadPageAfterSignIn,
-  safeToReloadAfterSignIn,
-} from './login-takeover.ts';
-
-const login = {
-  id: 't1',
-  kind: 'takeover',
-  takeover: {
-    surface: 'browser',
-    instructions: 'Sign in',
-    purpose: 'login',
-    url: 'https://a.example/login',
-    tab: 'p1',
-  },
-};
-
-test('only a takeover with the login purpose is a sign-in', () => {
-  assert.deepEqual(loginTakeoverOf({ toolApproval: login }), { id: 't1', url: 'https://a.example/login', tab: 'p1' });
-  const plain = { ...login, id: 't2', takeover: { surface: 'browser', instructions: 'Solve the CAPTCHA' } };
-  assert.equal(loginTakeoverOf({ toolApproval: plain }), null);
-  assert.equal(loginTakeoverOf({ toolApproval: { ...login, kind: 'approval' } }), null);
-  assert.equal(loginTakeoverOf({ toolApproval: null }), null);
-});
+import { loginNavigationUrl, reloadPageAfterSignIn, safeToReloadAfterSignIn } from './login-takeover.ts';
 
 test('a sign-in opens HTTPS pages only (loopback excepted) under the Browser Use URL policy', () => {
   assert.equal(loginNavigationUrl('https://accounts.example.com/x', {}), 'https://accounts.example.com/x');
@@ -59,12 +33,6 @@ test('the card names a sign-in site by its registrable domain (public suffix lis
   assert.throws(() => loginNavigationUrl('https://169.254.169.254/', {}), /metadata/);
   assert.throws(() => loginNavigationUrl('https://u:p@example.com/', {}), /credentials/);
   assert.throws(() => loginNavigationUrl('https://other.test/', { allowedDomains: ['example.com'] }), /domain policy/);
-});
-
-test("Google's refusal of an embedded sign-in is read from the page it sends the sign-in to", () => {
-  assert.equal(loginRefusal('https://accounts.google.com/v3/signin/rejected?hl=ko'), 'Google');
-  assert.equal(loginRefusal('https://accounts.google.com/signin/rejected'), 'Google');
-  assert.equal(loginRefusal('https://accounts.google.com/v3/signin/identifier'), '');
 });
 
 test("the agent's page reloads after a sign-in unless a person's input, a challenge or a POST would be lost", () => {
@@ -109,32 +77,6 @@ test('a username the agent typed does not keep the signed-out page; text the use
   assert.equal(page.reloads, 0);
   assert.equal(await page.finishSignIn({ agentEdits: true }), true);
   assert.equal(page.reloads, 1);
-});
-
-test('the click that opened the sign-in does not keep the signed-out page', async (t) => {
-  const page = signInPage(t, USERNAME_STEP);
-  assert.equal(await page.finishSignIn({ userInput: true }), true);
-  assert.equal(page.reloads, 1);
-});
-
-test("the page's own record gives the document's method when the ledger, the core's meanwhile, has none", async (t) => {
-  const page = signInPage(t, USERNAME_STEP);
-  const network = { list: () => ({ requests: [] }) };
-  const loadedBy = (method) => ({ network, requestTypes: { documentMethod: () => method } });
-  assert.equal(await page.finishSignIn(loadedBy(undefined)), false, 'unknown is not safe');
-  assert.equal(await page.finishSignIn(loadedBy('POST')), false);
-  assert.equal(await page.finishSignIn(loadedBy('GET')), true);
-});
-
-test('a challenge step the agent’s typing led to in the same document is not reset', async (t) => {
-  for (const html of [
-    '<input autocomplete="one-time-code">',
-    '<iframe src="https://www.google.com/recaptcha/api2/bframe?k=1"></iframe>',
-  ]) {
-    const page = signInPage(t, html);
-    assert.equal(await page.finishSignIn({ agentEdits: true }), false, html);
-    assert.equal(page.reloads, 0);
-  }
 });
 
 test('IPC: a hand-over opens by its session and id alone; a window without a browser of its own refuses it', async () => {

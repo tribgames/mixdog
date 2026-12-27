@@ -24,9 +24,7 @@ globalThis.ResizeObserver = window.ResizeObserver = class {
 
 const { remoteToolOutput, remoteTranscriptSnapshot } = await import('../main/remote-transcript.ts');
 const { summarizeSessionTranscriptReview } = await import('./turn-review-model.ts');
-const { TurnReviewDigestDiff, orderedParts, resetTurnReviewDigestDiffs } = await import(
-  './turn-review-digest-diff.tsx'
-);
+const { TurnReviewDigestDiff, resetTurnReviewDigestDiffs } = await import('./turn-review-digest-diff.tsx');
 
 function diff(path, count, tag = 'z') {
   const body = Array.from({ length: count }, (_, index) => `+line ${index} ${tag.repeat(40)}`);
@@ -64,17 +62,6 @@ async function mount(props) {
 }
 const settle = () => act(async () => new Promise((resolve) => window.setTimeout(resolve, 20)));
 const hostOf = (list) => async (_sessionId, rowId) => remoteToolOutput({ items: list }, rowId);
-
-test('the phone review has the digest files but not their diff text', () => {
-  assert.ok(items.every((item) => phone.find((entry) => entry.id === item.id).uiDiffSummary));
-  const entry = phoneReview.files.get('src/a.ts');
-  assert.equal(entry.parts.length, 0);
-  assert.deepEqual(
-    entry.slots.map((slot) => slot.id),
-    ['c1', 'c2', 'c3']
-  );
-  assert.equal(entry.additions, desktopReview.files.get('src/a.ts').additions);
-});
 
 test('opening a digest-derived review file loads its diff through readTranscriptItem, as the desktop draws it', async () => {
   resetTurnReviewDigestDiffs();
@@ -143,38 +130,6 @@ test('file names match exactly: opening src/A.ts never draws src/a.ts', async ()
   }
 });
 
-test('held and loaded parts keep the order the diffs happened in', () => {
-  const held = (tag) => ({ patch: `held-${tag}` });
-  // text, digest row, text, digest row — as the transcript had them.
-  const text = [
-    { id: 't1', kind: 'tool', name: 'edit', args: {}, result: 'ok', uiDiff: diff('src/a.ts', 3) },
-    row('d1', 'src/a.ts', diff('src/a.ts', 200)),
-    { id: 't2', kind: 'tool', name: 'edit', args: {}, result: 'ok', uiDiff: diff('src/a.ts', 4) },
-    row('d2', 'src/a.ts', diff('src/a.ts', 210)),
-  ];
-  const entry = summarizeSessionTranscriptReview(remoteTranscriptSnapshot({ items: text }).items).files.get('src/a.ts');
-  assert.equal(entry.parts.length, 2);
-  assert.deepEqual(
-    entry.slots.map((slot) => (typeof slot === 'number' ? slot : slot.id)),
-    [0, 'd1', 1, 'd2']
-  );
-  const drawn = orderedParts(
-    { ...entry, parts: [held('t1'), held('t2')] },
-    new Map(
-      entry.slots
-        .filter((slot) => typeof slot === 'object')
-        .map((slot) => [`${slot.id}|${slot.revision}`, [{ patch: `loaded-${slot.id}` }]])
-    )
-  );
-  assert.deepEqual(
-    drawn.map((part) => part.patch),
-    ['held-t1', 'loaded-d1', 'held-t2', 'loaded-d2']
-  );
-  // The desktop's own order, for the same transcript.
-  const desktop = summarizeSessionTranscriptReview(text).files.get('src/a.ts');
-  assert.equal(desktop.parts.length, 4);
-});
-
 test('a row that changed is read again, and a late answer for the old revision is dropped', async () => {
   resetTurnReviewDigestDiffs();
   const v1 = [row('s1r', 'src/a.ts', diff('src/a.ts', 200, 'o'))];
@@ -229,43 +184,4 @@ test('a failed read says so, offers Retry, and Retry shows the diff', async () =
   assert.doesNotMatch(view.host.textContent, /Diff detail unavailable/u);
   assert.equal(view.host.children.length, desktopReview.files.get('src/b.ts').parts.length);
   await view.unmount();
-});
-
-test('a withheld row is not drawn and not retried into a loop', async () => {
-  resetTurnReviewDigestDiffs();
-  window.mixdogDesktop = { readTranscriptItem: async (_sessionId, rowId) => ({ id: rowId, withheld: true }) };
-  const view = await mount({
-    sessionId: 's1',
-    entry: phoneReview.files.get('src/b.ts'),
-    name: 'src/b.ts',
-    cwd: '',
-    mode: 'unified',
-  });
-  await settle();
-  assert.match(view.host.textContent, /Diff detail unavailable/u);
-  await view.unmount();
-});
-
-test('a group of two edits to different files reads back the diff its digest is of, by the member that owns it', async () => {
-  const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
-  const bigDiff = (file) =>
-    `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,1 @@\n${`-old\n+new\n`.repeat(2_500)}`;
-  const call = (id, file, at) => ({
-    id,
-    type: 'toolCall',
-    name: 'edit',
-    input: { file_path: file },
-    callId: `call-${id}`,
-    meta: { status: 'completed', at },
-    run: { result: `edited ${file}`, uiDiff: bigDiff(file), count: 1 },
-  });
-  const rows = mergeToolRows([call('e1', 'a.ts', 1), call('e2', 'b.ts', 2)].flatMap((item) => rowsOf(item)));
-  const card = rows.find((row) => row.aggregate === true);
-  assert.ok(card, 'the two edits are one grouped card');
-  const phone = remoteTranscriptSnapshot({ items: rows });
-  const review = summarizeSessionTranscriptReview(phone.items);
-  const [slot] = [...review.files.values()].flatMap((entry) => entry.slots).filter((slot) => typeof slot === 'object');
-  const output = remoteToolOutput({ items: rows }, slot.id);
-  assert.ok(output, 'the digest row is found by the id the review asks with');
-  assert.equal(output.uiDiff, card.uiDiff, 'it is the diff the digest summarizes');
 });

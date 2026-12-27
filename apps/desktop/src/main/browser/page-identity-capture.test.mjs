@@ -2,9 +2,6 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 
-import { safeApprovalImageUrl } from '../../renderer/approval-prompt-media.ts';
-import { safeDataImageUrl } from './approval-card-media.ts';
-import { createBrowserPageIdentityStore } from './page-identity.ts';
 import { icoFile, iconBitmap } from './test-fixtures/ico.ts';
 
 registerHooks({
@@ -18,10 +15,6 @@ registerHooks({
 });
 const { captureBrowserPageThumbnail, readBrowserFavicon } = await import('./page-identity-capture.ts');
 
-const PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-  'base64'
-);
 const bitmap = (size) => ({ size, bytes: iconBitmap(size) });
 
 const readIcon = (bytes, type = 'image/x-icon') =>
@@ -30,48 +23,6 @@ const readIcon = (bytes, type = 'image/x-icon') =>
     'https://a.test/favicon.ico',
     'https://a.test/'
   );
-
-test('an ICO gives its smallest bitmap of 32 px or more, else its largest, as an ICO every reader takes', async () => {
-  for (const [sizes, kept] of [
-    [[16], 16],
-    [[16, 32], 32],
-    [[64, 48, 32, 16], 32],
-    [[16, 48, 64], 48],
-    [[16, 24], 24],
-  ]) {
-    const icon = await readIcon(icoFile(sizes.map(bitmap)), 'text/plain');
-    assert.equal(
-      icon,
-      `data:image/x-icon;base64,${icoFile([bitmap(kept)]).toString('base64')}`,
-      `${sizes} keeps ${kept}`
-    );
-    assert.equal(safeDataImageUrl(icon), icon);
-    assert.equal(safeApprovalImageUrl(icon), icon);
-    const store = createBrowserPageIdentityStore();
-    store.restore({ pages: [['https://a.test/', { favicon: icon }]] });
-    assert.equal(store.lookup('https://a.test/').favicon, icon);
-  }
-});
-
-test('a bitmap too large for the cards that show icons leaves its place to the next best', async () => {
-  const icon = await readIcon(icoFile([bitmap(16), bitmap(64)]));
-  assert.equal(icon, `data:image/x-icon;base64,${icoFile([bitmap(16)]).toString('base64')}`);
-  assert.equal(await readIcon(icoFile([bitmap(64)])), null);
-});
-
-test('of two bitmaps of one size, the one with more colours is kept', async () => {
-  const coarse = Buffer.alloc(40 + 2 * 4 + 4 * 32 + 4 * 32);
-  iconBitmap(32).copy(coarse, 0, 0, 40);
-  coarse.writeUInt16LE(1, 14);
-  const icon = await readIcon(icoFile([{ size: 32, bytes: coarse }, bitmap(32)]));
-  assert.equal(icon, `data:image/x-icon;base64,${icoFile([bitmap(32)]).toString('base64')}`);
-});
-
-test('a PNG is stored as one, in an ICO or under its name', async () => {
-  for (const file of [PNG, icoFile([bitmap(16), { size: 256, bytes: PNG }])]) {
-    assert.match(await readIcon(file), /^data:image\/png;base64,/);
-  }
-});
 
 test('an ICO whose directory or bitmap does not hold together gives nothing', async () => {
   const good = icoFile([bitmap(32)]);

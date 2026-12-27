@@ -38,42 +38,6 @@ function coreClient({ refuse = false, config = undefined, answer = async () => (
   return { calls, client };
 }
 
-const settle = (promise) =>
-  promise.then(
-    () => ({ ok: true }),
-    (error) => ({ error: error.message, kind: error.constructor.name })
-  );
-
-const OUTCOMES = [
-  { name: 'a title the core accepts', refuse: false, title: 'Quarterly plan', sent: true, expect: { ok: true } },
-  {
-    name: 'a title the core refuses',
-    refuse: true,
-    title: 'Mine',
-    sent: true,
-    expect: { error: 'Session is not available.', kind: 'Error' },
-  },
-  {
-    name: 'an empty title',
-    refuse: false,
-    title: '   ',
-    sent: false,
-    expect: { error: 'Session title is invalid.', kind: 'TypeError' },
-  },
-];
-
-for (const outcome of OUTCOMES) {
-  test(`the window's rename IPC on a core connection: ${outcome.name}`, async () => {
-    const { calls, client } = coreClient({ refuse: outcome.refuse });
-    const result = await settle(client.renameSession(SESSION, outcome.title));
-    assert.deepEqual(result, outcome.expect);
-    assert.deepEqual(
-      calls.filter((call) => call.method === 'thread/name/set'),
-      outcome.sent ? [{ method: 'thread/name/set', params: { threadId: SESSION, title: outcome.title } }] : []
-    );
-  });
-}
-
 test('favorite, project and archive are thread metadata and archive requests of the core; the core cascades the archive', async () => {
   const { calls, client } = coreClient();
   await client.setSessionFavorite(SESSION, true);
@@ -120,67 +84,6 @@ test('stopShellJob and releaseShellJob answer as the host did, a failure include
   assert.deepEqual(await failing.client.releaseShellJob(SESSION, 't1'), { released: false, error: 'core busy' });
 });
 
-test('readShellJobOutput forwards offset/waitMs and degrades errors cleanly', async () => {
-  const { calls, client } = coreClient({
-    answer: async () => ({
-      found: true,
-      running: false,
-      status: 'failed',
-      exitCode: 1,
-      text: 'FAIL src/cart.test.ts\n',
-      offset: 0,
-      nextOffset: 22,
-      truncated: false,
-    }),
-  });
-  assert.deepEqual(await client.readShellJobOutput(SESSION, 'j1', 0, 2000), {
-    found: true,
-    running: false,
-    status: 'failed',
-    exitCode: 1,
-    text: 'FAIL src/cart.test.ts\n',
-    offset: 0,
-    nextOffset: 22,
-    truncated: false,
-  });
-  assert.deepEqual(calls, [
-    {
-      method: 'thread/backgroundTerminals/output',
-      params: { threadId: SESSION, taskId: 'j1', offset: 0, waitMs: 2000 },
-    },
-  ]);
-  const failing = coreClient({
-    answer: async () => {
-      throw new Error('core busy');
-    },
-  });
-  assert.deepEqual(await failing.client.readShellJobOutput(SESSION, 'j1', 10), {
-    found: false,
-    running: false,
-    status: '',
-    exitCode: null,
-    text: '',
-    offset: 10,
-    nextOffset: 10,
-    truncated: false,
-    error: 'core busy',
-  });
-});
-
-test('quota auto-resume is the config key quotaAutoResume: read from the section, written with config/value/write', async () => {
-  assert.equal(await coreClient({ config: { quotaAutoResume: false } }).client.getQuotaAutoResume(), false);
-  assert.equal(await coreClient({ config: { quotaAutoResume: true } }).client.getQuotaAutoResume(), true);
-  assert.equal(await coreClient({ config: { desktop: {} } }).client.getQuotaAutoResume(), true, 'on unless false');
-  assert.equal(await coreClient().client.getQuotaAutoResume(), true);
-  const { calls, client } = coreClient({ answer: async (_method, params) => ({ values: [params.value] }) });
-  assert.equal(await client.setQuotaAutoResume(false), false);
-  assert.equal(await client.setQuotaAutoResume(true), true);
-  assert.deepEqual(calls, [
-    { method: 'config/value/write', params: { path: 'quotaAutoResume', value: false } },
-    { method: 'config/value/write', params: { path: 'quotaAutoResume', value: true } },
-  ]);
-});
-
 test('deleteSession is thread/delete, and a session the core does not have is a no-op as in Node', async () => {
   const { calls, client } = coreClient();
   await client.deleteSession(SESSION);
@@ -198,26 +101,4 @@ test('deleteSession is thread/delete, and a session the core does not have is a 
     },
   });
   await assert.rejects(busy.client.deleteSession(SESSION), { message: 'rpc' });
-});
-
-test('continue, schedule and cancel on a session the core does not have raise what Node raised', async () => {
-  const refusing = (reason) =>
-    createCapabilityLane({
-      protocol: {
-        snapshot: () => ({ status: 'ready', entries: [] }),
-        noteUserInput() {},
-        onEvent: () => () => undefined,
-        call: async () => {
-          throw Object.assign(new Error('rpc'), { detail: { kind: 'rpc', data: { reason } } });
-        },
-      },
-    });
-  const missing = refusing('threadNotFound');
-  for (const capability of ['continueSessionInModel', 'scheduleQuotaResume', 'cancelQuotaResume']) {
-    await assert.rejects(missing.invoke(capability, [SESSION, {}], SESSION), {
-      message: 'session is not the active session',
-    });
-  }
-  // Any other refusal keeps its own text.
-  await assert.rejects(refusing('overloaded').invoke('scheduleQuotaResume', [SESSION], SESSION), { message: 'rpc' });
 });

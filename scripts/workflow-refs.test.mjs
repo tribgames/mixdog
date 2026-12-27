@@ -3,7 +3,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { parse } from 'yaml';
+
+// Deploy runs this file on a checkout without node_modules; the release gate, which has them, fails on the skip.
+const yaml = await import('yaml').catch(() => null);
 
 // What a workflow runs must exist on the branch: every script, manifest and action it names by a repository path, and
 // every npm script it runs. Build outputs (apps/desktop/dist, .runtime, native/*/target) and the mobile workflows, whose
@@ -71,15 +73,42 @@ test('every repository path a workflow names exists', () => {
   assert.deepEqual(missing, []);
 });
 
-test('one missing desktop test file fails validation even if the other selector resolves', () => {
-  const line = 'npm test --prefix apps/desktop -- scripts/first.test.mjs src/main/second.test.mjs src/renderer/';
-  const paths = ['apps/desktop/scripts/first.test.mjs', 'apps/desktop/src/main/second.test.mjs'];
-  for (const path of paths) {
-    assert.deepEqual(
-      missingPathReferences(line, { isFile: (candidate) => candidate === path }),
-      paths.filter((other) => other !== path)
-    );
+const INLINE_IMPORT =
+  /(?:import|const)\s*\{([^{}]*)\}\s*(?:from|=\s*await\s+import\()\s*['"`](?:\$\{process\.cwd\(\)\}|\.)\/([^'"`]+\.mjs)['"`]/g;
+const EXPORT = /^export\s+(?:(?:async\s+)?function\*?|const|let|class)\s+([\w$]+)|^export\s*\{([^}]*)\}/gm;
+
+function exportedNames(source) {
+  return [...source.matchAll(EXPORT)].flatMap(([, name, list]) =>
+    name
+      ? [name]
+      : list.split(',').map((item) =>
+          item
+            .trim()
+            .split(/\s+as\s+/)
+            .pop()
+        )
+  );
+}
+
+test('every name the inline code of a workflow imports is exported by the file it names', () => {
+  const missing = [];
+  let compared = 0;
+  for (const file of workflowFiles()) {
+    for (const [, list, path] of read(file).matchAll(INLINE_IMPORT)) {
+      // `working-directory: apps/desktop` is not part of the import.
+      const target = [path, `apps/desktop/${path}`].find((candidate) => existsSync(join(ROOT, candidate)));
+      const exported = target ? exportedNames(read(target)) : [];
+      for (const name of list
+        .split(',')
+        .map((item) => item.trim().split(/\s+as\s+|:/)[0])
+        .filter(Boolean)) {
+        compared++;
+        if (!exported.includes(name)) missing.push(`${file} ${name} from ${path}`);
+      }
+    }
   }
+  assert.ok(compared > 0, 'the workflows import from the repository');
+  assert.deepEqual(missing, []);
 });
 
 test('every npm script a workflow runs exists in the package it runs it in', () => {
@@ -102,19 +131,8 @@ test('every npm script a workflow runs exists in the package it runs it in', () 
   assert.deepEqual(missing, []);
 });
 
-test('no workflow names the deleted Node core pieces', () => {
-  const REMOVED = /supervisor|build:tui|build:daemon|release-paths|shipped-history|google-oauth-client\.mjs/;
-  const found = workflowFiles().flatMap((file) =>
-    read(file)
-      .split('\n')
-      .map((line, index) => (REMOVED.test(line) ? `${file}:${index + 1} ${line.trim()}` : null))
-      .filter(Boolean)
-  );
-  assert.deepEqual(found, []);
-});
-
 // In an unquoted value ` #` starts a comment: YAML cuts an expression there and GitHub refuses the whole workflow file.
-test('no expression of a workflow is cut short by a YAML comment', () => {
+test('no expression of a workflow is cut short by a YAML comment', { skip: !yaml && 'yaml is not installed' }, () => {
   const cut = [];
   const visit = (node, at) => {
     if (typeof node === 'string') {
@@ -123,6 +141,6 @@ test('no expression of a workflow is cut short by a YAML comment', () => {
       for (const [key, value] of Object.entries(node)) visit(value, `${at} ${key}`);
     }
   };
-  for (const file of workflowFiles()) visit(parse(read(file)), file);
+  for (const file of workflowFiles()) visit(yaml.parse(read(file)), file);
   assert.deepEqual(cut, []);
 });

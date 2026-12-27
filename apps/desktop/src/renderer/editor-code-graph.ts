@@ -19,32 +19,8 @@ interface EditorGraphSymbol {
   level: number;
 }
 
-export const UNIFIED_SYMBOL_KINDS = [
-  'module',
-  'namespace',
-  'package',
-  'class',
-  'struct',
-  'interface',
-  'trait',
-  'enum',
-  'enumMember',
-  'type',
-  'function',
-  'method',
-  'constructor',
-  'field',
-  'property',
-  'variable',
-  'constant',
-  'macro',
-  'event',
-  'protocol',
-  'impl',
-] as const;
-
 /** Map unified symbol kinds to Monaco SymbolKind numeric enum values. */
-export function codeGraphSymbolKindValue(kind: string): number {
+function codeGraphSymbolKindValue(kind: string): number {
   switch (kind.toLowerCase()) {
     case 'module':
       return 1; // SymbolKind.Module

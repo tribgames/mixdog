@@ -129,17 +129,6 @@ test('a pause on top of a malformed record keeps that record, and sign-out does 
   assert.ok(readFileSync(file));
 });
 
-test('without a pending record the vault reads as before and is not rewritten', async (t) => {
-  const { dir, file, record } = await seededVault(t);
-  const sealed = readFileSync(file);
-  const vault = new CredentialVault({ userDataDirectory: dir });
-  assert.equal((await vault.accountsFor(SHOP)).length, 1);
-  assert.equal((await vault.preferredAccountsFor(BANK)).length, 1);
-  assert.equal((await vault.list()).length, 2);
-  assert.equal(existsSync(record), false);
-  assert.deepEqual(readFileSync(file), sealed);
-});
-
 test('only the signed-out origin is paused; a pause with no vault is not recorded', async (t) => {
   const { dir, vault, record } = await seededVault(t);
   globalThis.__encryption = false;

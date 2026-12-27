@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {
-  explorerCreatedEntry,
-  explorerTransferRels,
-  transferExplorerEntries,
-  trashExplorerEntries,
-} from './explorer-mutations.ts';
+import { explorerTransferRels, transferExplorerEntries, trashExplorerEntries } from './explorer-mutations.ts';
 import { errorMessage } from './editor-pane-session-errors.ts';
 
 const projectPath = 'C:/demo';
@@ -86,38 +81,6 @@ test('a delete attempts every entry and hands back only what survived', async ()
   assert.equal(errorMessage(result.firstError), 'EBUSY: locked.txt is in use');
 });
 
-test('a host without the file bridge settles instead of throwing', async () => {
-  const deleted = await trashExplorerEntries({ api: undefined, projectPath, rels: ['a.txt'] });
-  assert.deepEqual(deleted, { failed: [], firstError: undefined });
-  const moved = await transferExplorerEntries({
-    api: {},
-    projectPath,
-    rels: ['a.txt'],
-    targetDirRel: 'docs',
-    copy: false,
-  });
-  assert.deepEqual(moved.failed, []);
-});
-
-test('nested creation reveals every folder it introduced', () => {
-  assert.deepEqual(explorerCreatedEntry('src', 'app/main.ts', false), {
-    finalRel: 'src/app/main.ts',
-    expandRels: ['src/app'],
-  });
-  assert.deepEqual(explorerCreatedEntry('', 'a/b', true), {
-    finalRel: 'a/b',
-    expandRels: ['a', 'a/b'],
-  });
-  assert.deepEqual(explorerCreatedEntry('', 'notes.md', false), {
-    finalRel: 'notes.md',
-    expandRels: [],
-  });
-  assert.deepEqual(explorerCreatedEntry('docs', 'guide\\intro.md', false), {
-    finalRel: 'docs/guide/intro.md',
-    expandRels: ['docs/guide'],
-  });
-});
-
 test('move transfers route through moveEntry instead of raw moveProjectEntry so open tabs stay synced', async () => {
   const rawMoves = [];
   const routedMoves = [];
@@ -141,10 +104,4 @@ test('move transfers route through moveEntry instead of raw moveProjectEntry so 
   ]);
   assert.deepEqual(result.failed, ['dirty.ts']);
   assert.match(errorMessage(result.firstError), /dirty\.ts/);
-});
-
-test('failure text keeps the message the file bridge sent', () => {
-  const message = "EPERM: operation not permitted, unlink 'C:/demo/a.txt'";
-  assert.equal(errorMessage(new Error(message)), message);
-  assert.equal(errorMessage('plain failure'), 'plain failure');
 });

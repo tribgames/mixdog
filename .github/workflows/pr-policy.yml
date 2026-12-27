@@ -70,7 +70,7 @@ jobs:
             if (!linked) {
               problems.push({
                 marker: '<!-- pr-policy:issue -->',
-                text: 'A bug fix or feature must link a confirmed issue in this repository: open or find the issue, then add `Fixes #123` to the description. A small change needs no issue: a maintainer will label it `small-change`.',
+                text: 'A bug fix or feature needs a linked issue: open or find it, then add `Fixes #123` to the description. Leave this pull request open; the check runs again when you edit the description. A small change needs no issue: a maintainer will label it `small-change`.\n\n버그 수정이나 기능 추가에는 연결된 이슈가 필요합니다. 이슈를 열거나 찾아 설명에 `Fixes #123`을 적어 주세요. PR은 닫지 않으셔도 되고, 설명을 고치면 검사가 다시 실행됩니다. 작은 변경은 이슈가 없어도 되며, 메인테이너가 `small-change` 라벨을 붙입니다.',
                 error: 'The description does not link an issue of this repository (e.g. "Fixes #123").',
               });
             }
@@ -86,7 +86,7 @@ jobs:
                 owner,
                 repo,
                 issue_number: pr.number,
-                body: `${problem.marker}\nThanks for the pull request. ${problem.text} ${guide}`,
+                body: `${problem.marker}\nThanks for the pull request. ${problem.text}\n\n${guide}`,
               });
             }
             core.setFailed(problems.map((problem) => problem.error).join(' '));

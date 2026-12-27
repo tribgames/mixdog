@@ -1,7 +1,6 @@
 // The reduction summary of an agent trace, as run-report.mjs reports it. A port of the Node core's
 // src/runtime/agent/orchestrator/session/reduction-metrics.mjs (the trace rows are the same ones the Rust
-// core writes: mixdog-trace builders), so the report no longer loads the Node core. reduction-metrics.test.mjs
-// holds the Node function's recorded outputs.
+// core writes: mixdog-trace builders), so the report no longer loads the Node core.
 function finite(value) {
   const number = Number(value);
   return Number.isFinite(number) ? number : 0;
