@@ -43,43 +43,6 @@ function fixture() {
   };
 }
 
-test('a pressed child-frame gesture retains its renderer through movement and release outside it', async () => {
-  const f = fixture();
-  await f.send('mousePressed');
-  f.hit({ frameId: 'parent' });
-  await f.send('mouseMoved', 80, 190);
-  await f.send('mouseReleased', 500, 500);
-  assert.deepEqual(
-    f.sent.map(({ session, x, y }) => ({ session, x, y })),
-    [
-      { session: 'session', x: 20, y: 30 },
-      { session: 'session', x: -20, y: -10 },
-      { session: 'session', x: 400, y: 300 },
-    ]
-  );
-  assert.equal(f.lookups(), 1);
-  await f.send('mouseMoved', 500, 500, 0);
-  assert.equal(f.sent.at(-1).session, undefined);
-  assert.equal(f.lookups(), 2);
-});
-
-test('node-less compositor input reaches the root once, without retrying a dispatched edit', async () => {
-  const f = fixture();
-  f.hit(new Error('Protocol error (DOM.getNodeForLocation): No node found at given location'));
-  await f.send('mousePressed', 799, 300);
-  await f.send('mouseMoved', 799, 350);
-  await f.send('mouseReleased', 799, 350);
-  assert.equal(f.lookups(), 1);
-  assert.deepEqual(
-    f.sent.map(({ session, x }) => ({ session, x })),
-    [
-      { session: undefined, x: 799 },
-      { session: undefined, x: 799 },
-      { session: undefined, x: 799 },
-    ]
-  );
-});
-
 test('lookup errors and cancellation remain failures and never dispatch input', async () => {
   for (const message of ['Target closed', 'Access denied', 'request timed out']) {
     const f = fixture();

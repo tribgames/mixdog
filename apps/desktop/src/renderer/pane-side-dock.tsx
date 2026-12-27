@@ -735,10 +735,7 @@ function expandedHostStyle(
  *  falls back to the first group when the stored view (Profile remembered
  *  from a home thread) is not among this session's groups, so the header and
  *  showing flags must read that same view, not the stale one. */
-export function paneDockEntryInGroups(
-  entry: PaneSideDockEntry,
-  groups: readonly WorkbenchSideViewGroup[]
-): PaneSideDockEntry {
+function paneDockEntryInGroups(entry: PaneSideDockEntry, groups: readonly WorkbenchSideViewGroup[]): PaneSideDockEntry {
   if (entry.view === null || groups.length === 0) return entry;
   const view = entry.view;
   if (groups.some((group) => group.includes(view))) return entry;

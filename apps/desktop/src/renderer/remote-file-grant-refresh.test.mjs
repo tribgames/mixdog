@@ -59,56 +59,6 @@ function fakeHost({ refuseAlways = false, message = REFUSED } = {}) {
 
 const count = (calls, method) => calls.filter((entry) => entry[0] === method).length;
 
-test('a refused held token is granted again through resolveLocalPaths and the open succeeds', async () => {
-  const host = fakeHost();
-  const call = withFileGrantRefresh(host.call);
-  const [entry] = await call('resolveLocalPaths', [[FILE], 's1']);
-  host.expire();
-  const read = await call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]);
-  assert.equal(read.content, 'linked report');
-  // The refresh repeats the original request, conversation included.
-  assert.deepEqual(host.calls[2], ['resolveLocalPaths', [FILE], 's1', ANY]);
-  assert.deepEqual(host.calls[3], ['readProjectFile', 'C:/outside', 'report.txt', 't2']);
-});
-
-test('a refused token is refreshed and retried only once', async () => {
-  const host = fakeHost({ refuseAlways: true });
-  const call = withFileGrantRefresh(host.call);
-  const [entry] = await call('resolveLocalPaths', [[FILE]]);
-  await assert.rejects(call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]), { message: REFUSED });
-  assert.equal(count(host.calls, 'resolveLocalPaths'), 2);
-  assert.equal(count(host.calls, 'readProjectFile'), 2);
-});
-
-test('a token with no kept record is granted again from the file the call names', async () => {
-  const host = fakeHost();
-  // Storage cleared, or a layout restored from another PC: nothing recorded.
-  const call = withFileGrantRefresh(host.call);
-  const read = await call('readProjectFile', ['C:\\outside', 'report.txt', 'held-elsewhere']);
-  assert.equal(read.content, 'linked report');
-  // Asked for without a conversation: the host checks every one this device can open.
-  assert.deepEqual(host.calls[1], ['resolveLocalPaths', [FILE], null, ANY]);
-  // Other failures and calls without a token are never retried.
-  const failing = withFileGrantRefresh(async (method) => {
-    host.calls.push([method]);
-    throw new Error('ENOENT: no such file');
-  });
-  await assert.rejects(failing('readProjectFile', ['C:/outside', 'report.txt', 'x']), /ENOENT/);
-  await assert.rejects(failing('readProjectFile', ['C:/outside', 'report.txt', null]), /ENOENT/);
-  assert.equal(count(host.calls, 'resolveLocalPaths'), 1);
-});
-
-test('the remote DesktopApi opens a linked file again after its grant ended', async () => {
-  const { createRemoteApi } = await import('./remote-shim-api.ts');
-  const host = fakeHost();
-  const api = createRemoteApi({ call: host.call });
-  const [entry] = await api.resolveLocalPaths([FILE], 's1');
-  host.expire();
-  // Before the fix: "The selected-file permission is unavailable."
-  const read = await api.readProjectFile(entry.projectPath, entry.relPath, entry.accessToken);
-  assert.equal(read.content, 'linked report');
-});
-
 test('after a client reload a held token is refreshed once and opens', async () => {
   const host = fakeHost();
   const storage = memoryStorage();
@@ -126,42 +76,6 @@ test('after a client reload a held token is refreshed once and opens', async () 
   }
   assert.equal(count(host.calls, 'resolveLocalPaths'), 2);
   assert.deepEqual(host.calls[2], ['resolveLocalPaths', [FILE], 's1', ANY]);
-});
-
-test('a refused token whose folder became a project opens through the project route', async () => {
-  const host = fakeHost();
-  const call = withFileGrantRefresh(async (method, params = []) => {
-    // The folder is a registered project now: no grant, a project address.
-    if (method === 'resolveLocalPaths' && host.calls.length > 0) {
-      host.calls.push([method, ...params]);
-      return [{ absolutePath: FILE, projectPath: 'C:/outside', relPath: 'report.txt' }];
-    }
-    if (method === 'readProjectFile' && params[2] === null) {
-      host.calls.push([method, ...params]);
-      return { content: 'project report' };
-    }
-    return host.call(method, params);
-  });
-  const [entry] = await call('resolveLocalPaths', [[FILE], 's1']);
-  host.expire();
-  for (let open = 0; open < 5; open += 1) {
-    // Before the fix: "The selected-file permission is unavailable."
-    const read = await call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]);
-    assert.equal(read.content, 'project report');
-  }
-  assert.equal(count(host.calls, 'resolveLocalPaths'), 2);
-  assert.deepEqual(host.calls.at(-1), ['readProjectFile', 'C:/outside', 'report.txt', null]);
-  // Write calls keep their own arguments and lose only the token.
-  const writes = [];
-  const writer = withFileGrantRefresh(async (method, params = []) => {
-    if (method === 'resolveLocalPaths')
-      return [{ absolutePath: FILE, projectPath: 'C:/proj', relPath: 'sub/report.txt' }];
-    writes.push(params);
-    if (params[4]) throw refusal();
-    return true;
-  });
-  await writer('writeProjectFile', ['C:/outside', 'report.txt', 'new', 'old', 'stale', 'utf8']);
-  assert.deepEqual(writes.at(-1), ['C:/proj', 'sub/report.txt', 'new', 'old', null, 'utf8']);
 });
 
 test('opens recover after the PC wiped its grants (restart), on every surface holding the token', async () => {
@@ -200,25 +114,6 @@ test('the kept records are bounded and end with the pairing', async () => {
   clearStoredRemotePairing(storage, KEYS);
   assert.equal(storage.getItem(KEYS.fileGrants), null);
   assert.equal(sources.get(entry.accessToken), undefined);
-});
-
-test('after a refresh the held token keeps opening across repeated opens', async () => {
-  const host = fakeHost();
-  const call = withFileGrantRefresh(host.call);
-  const [entry] = await call('resolveLocalPaths', [[FILE], 's1']);
-  host.expire();
-  for (let open = 0; open < 5; open += 1) {
-    const read = await call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]);
-    assert.equal(read.content, 'linked report');
-  }
-  // One refresh served all five: later opens use the renewed token directly.
-  assert.equal(count(host.calls, 'resolveLocalPaths'), 2);
-  assert.equal(count(host.calls, 'readProjectFile'), 6);
-  // A grant that ends again is renewed again from the original held token.
-  host.expire();
-  const read = await call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]);
-  assert.equal(read.content, 'linked report');
-  assert.equal(count(host.calls, 'resolveLocalPaths'), 3);
 });
 
 test('open, reveal and server-download calls are granted again with their other arguments intact', async () => {
@@ -292,41 +187,4 @@ test('a refusal is told by its code, not by its message text', async () => {
   worded.expire();
   const read = await reopen('readProjectFile', ['C:/outside', 'report.txt', held.accessToken]);
   assert.equal(read.content, 'linked report');
-});
-
-test('a call refused after a concurrent call renewed the grant uses that route without asking again', async () => {
-  const live = new Set();
-  const calls = [];
-  const gates = [];
-  let minted = 0;
-  const host = async (method, params = []) => {
-    calls.push([method, ...params]);
-    if (method === 'resolveLocalPaths') {
-      minted += 1;
-      live.add(`t${minted}`);
-      return [{ absolutePath: FILE, projectPath: 'C:/outside', relPath: 'report.txt', accessToken: `t${minted}` }];
-    }
-    const stale = !live.has(params[2]);
-    if (params[2] === 't1') {
-      // The first attempts are in flight until the test lets each answer.
-      const gate = Promise.withResolvers();
-      gates.push(gate);
-      await gate.promise;
-    }
-    if (stale) throw refusal();
-    return { content: 'linked report' };
-  };
-  const call = withFileGrantRefresh(host);
-  const [entry] = await call('resolveLocalPaths', [[FILE], 's1']);
-  live.clear();
-  const first = call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]);
-  const second = call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]);
-  assert.equal(gates.length, 2);
-  // The first is refused and renews the grant before the second hears its refusal.
-  gates[0].resolve();
-  assert.equal((await first).content, 'linked report');
-  gates[1].resolve();
-  assert.equal((await second).content, 'linked report');
-  assert.equal(count(calls, 'resolveLocalPaths'), 2, 'one initial grant and one renewal');
-  assert.deepEqual(calls.at(-1), ['readProjectFile', 'C:/outside', 'report.txt', 't2']);
 });

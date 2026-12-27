@@ -4,13 +4,9 @@ import test from 'node:test';
 import {
   LEGACY_EXPANDED_PROJECTS_KEY,
   PROJECT_OPEN_KEY,
-  SECTION_OPEN_DEFAULTS,
-  isOpen,
   normalizeOpenMap,
   readOpenMap,
   readProjectOpenMap,
-  toggleOpen,
-  withOpen,
   writeOpenMap,
 } from './sidebar-open-state.ts';
 
@@ -23,29 +19,6 @@ function memoryStorage(initial = {}) {
     removeItem: (key) => void data.delete(key),
   };
 }
-
-test('absent entries use the default: open, except Archived', () => {
-  assert.equal(isOpen({}, 'c:/work/alpha'), true);
-  assert.equal(isOpen({}, 'archived', SECTION_OPEN_DEFAULTS.archived), false);
-  for (const id of ['projects', 'favorites', 'recent']) {
-    assert.equal(isOpen({}, id, SECTION_OPEN_DEFAULTS[id]), true);
-  }
-  assert.equal(isOpen({ toString: false }, 'constructor'), true);
-});
-
-test('toggle stores the resolved value of the explicit choice', () => {
-  const closed = toggleOpen({}, 'a');
-  assert.deepEqual(closed, { a: false });
-  assert.deepEqual(toggleOpen(closed, 'a'), { a: true });
-  assert.deepEqual(toggleOpen({}, 'archived', false), { archived: true });
-});
-
-test('withOpen keeps the same map when already resolved to the value', () => {
-  const map = { a: false };
-  assert.equal(withOpen(map, 'b', true), map);
-  assert.equal(withOpen(map, 'a', false), map);
-  assert.deepEqual(withOpen(map, 'a', true), { a: true });
-});
 
 test('maps round-trip through storage and drop junk', () => {
   const storage = memoryStorage();

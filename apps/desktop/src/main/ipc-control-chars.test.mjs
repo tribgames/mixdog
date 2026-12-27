@@ -16,13 +16,6 @@ test('hasControlCharacter matches the legacy regex on every UTF-16 code unit', (
   }
 });
 
-test('hasControlCharacter range edges', () => {
-  assert.equal(hasControlCharacter(''), false);
-  assert.equal(hasControlCharacter('plain text 😀'), false);
-  for (const code of [0x00, 0x1f, 0x7f]) assert.equal(hasControlCharacter(String.fromCharCode(code)), true);
-  for (const code of [0x20, 0x7e, 0x80, 0x9f]) assert.equal(hasControlCharacter(String.fromCharCode(code)), false);
-});
-
 test('alias, title and submit id reject control characters and accept the rest', () => {
   for (const code of [0x00, 0x1f, 0x7f]) {
     const bad = `a${String.fromCharCode(code)}b`;

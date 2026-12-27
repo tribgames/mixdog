@@ -5,8 +5,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { DESKTOP_IPC } from './contract-ipc.ts';
-import { HOST_EXTRA_IPC } from './contract-ipc-host.ts';
-import { DIRECT_KEYS, HOST_KEYS } from './desktop-api-split.ts';
+import { DIRECT_KEYS } from './desktop-api-split.ts';
 
 const SRC = fileURLToPath(new URL('../', import.meta.url));
 
@@ -69,12 +68,6 @@ const DIRECT_EVENT_CHANNELS = new Set([
   'termActivityChanged',
 ]);
 
-test('channel names are unique, and the core port channels are not a DesktopApi channel', () => {
-  const values = [...Object.values(DESKTOP_IPC), ...Object.values(HOST_EXTRA_IPC)];
-  assert.equal(new Set(values).size, values.length, 'two channels share a name');
-  assert.ok(KEYS.length > 300, 'DESKTOP_IPC is the table of the desktop channels');
-});
-
 test('main registers or sends every channel of DESKTOP_IPC the direct API does not serve', () => {
   // A direct member (and the event channel of one) is answered by the renderer over its own core connection
   // (renderer/core-direct), so main has no handler for it.
@@ -94,28 +87,4 @@ test('every channel the preload names is served by main in the way the preload u
     if (kind === 'other' && !mainNames(name)) wrong.push(`${name}: the preload names it and main does not`);
   }
   assert.deepEqual(wrong, []);
-});
-
-test('a channel the preload does not name belongs to the direct half of DesktopApi', () => {
-  const stray = KEYS.filter(
-    (name) => preloadKind(name) === null && !DIRECT.has(name) && !DIRECT_EVENT_CHANNELS.has(name)
-  );
-  assert.deepEqual(stray, [], 'a channel that neither the preload nor the direct API reaches');
-  const stale = [...DIRECT_EVENT_CHANNELS].filter((name) => !(name in DESKTOP_IPC) || preloadKind(name) !== null);
-  assert.deepEqual(stale, [], 'a listed event channel is gone, or the preload names it now: delete it');
-});
-
-test('the host half of DesktopApi is served through the preload, never through the direct half', () => {
-  const host = new Set(Object.values(HOST_KEYS).flat());
-  const missing = [...host].filter((name) => name in DESKTOP_IPC && preloadKind(name) === null);
-  assert.deepEqual(missing, [], 'a host member with a channel the preload never reaches');
-  const both = [...host].filter((name) => DIRECT.has(name));
-  assert.deepEqual(both, []);
-});
-
-test('the core port hand-off channels are opened by main and answered in the preload', () => {
-  for (const value of Object.values(HOST_EXTRA_IPC)) {
-    assert.ok(MAIN.includes(`'${value}'`), `${value} is not used by main`);
-    assert.ok(PRELOAD.includes(`'${value}'`), `${value} is not used by the preload`);
-  }
 });

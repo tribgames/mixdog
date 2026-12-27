@@ -107,11 +107,6 @@ export function nativeBinaryArches(buffer) {
   return single ? [single] : null;
 }
 
-/** Convenience for the single-slice case; a fat binary reports its first slice. */
-export function nativeBinaryArch(buffer) {
-  return nativeBinaryArches(buffer)?.[0] ?? null;
-}
-
 /**
  * True when the artifact can run on `arch`. Unknown, truncated, or unsupported
  * headers answer false so a wrong-arch or unreadable object cannot publish.

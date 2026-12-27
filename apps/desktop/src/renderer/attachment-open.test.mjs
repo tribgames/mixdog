@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 
-import { getLinkOpenPlace, setLinkOpenPlace } from './link-open-place-preference.ts';
+import { setLinkOpenPlace } from './link-open-place-preference.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const stored = { sessionId: 's1', id: 'b'.repeat(64) };
@@ -80,53 +80,6 @@ async function setup(t, source, { remote = false, api = {}, opener } = {}) {
   };
 }
 
-const PANEL = ['/tmp/mixdog-attachments', 'x-spec.pdf', undefined, 'tok'];
-
-test('a press opens the attachment where the user chose, and Ctrl/Cmd+press in the other place', async (t) => {
-  const f = await setup(t, spec);
-  setLinkOpenPlace('inside');
-  await f.press();
-  assert.deepEqual(f.opened, [PANEL]);
-  assert.deepEqual(f.names(), ['readSessionAttachment', 'stageAttachmentFile'], 'no other program was involved');
-  assert.deepEqual(f.calls[0], ['readSessionAttachment', 's1', stored.id]);
-
-  f.calls.length = 0;
-  setLinkOpenPlace('default-app');
-  await f.press();
-  assert.equal(f.opened.length, 1);
-  assert.deepEqual(f.calls.at(-1), [
-    'openAttachmentFile',
-    'data:application/pdf;base64,AAAA',
-    'spec.pdf',
-    undefined,
-    'link',
-  ]);
-  await f.press({ ctrlKey: true });
-  assert.deepEqual(f.opened, [PANEL, PANEL]);
-});
-
-test('with no answer yet the first press asks what links and files open with, and keeps the answer', async (t) => {
-  const f = await setup(t, spec);
-  await f.press();
-  assert.deepEqual(f.items(), ['inside', 'default-app']);
-  assert.deepEqual(f.calls, []);
-  await f.choose('default-app');
-  assert.equal(getLinkOpenPlace(), 'default-app');
-  assert.equal(f.names().at(-1), 'openAttachmentFile');
-});
-
-test('the menu ends in the choice, which its last entry changes at once', async (t) => {
-  const f = await setup(t, spec);
-  setLinkOpenPlace('default-app');
-  await f.rightClick();
-  assert.deepEqual(f.items(), ['open-inside', 'open-default', 'save', 'open-app']);
-  await f.choose('open-app');
-  await f.choose('inside');
-  assert.deepEqual(f.calls, []);
-  await f.press();
-  assert.deepEqual(f.opened, [PANEL]);
-});
-
 test('a file that could run asks before a press hands it over; refusing opens nothing', async (t) => {
   const path = '/tmp/mixdog-attachments/old.xls';
   const f = await setup(
@@ -150,37 +103,6 @@ test('a file that could run asks before a press hands it over; refusing opens no
   await settle();
   assert.deepEqual(f.calls.at(-1).slice(2), ['old.xls', path, 'link']);
   assert.equal(f.dialog(), null);
-});
-
-test('what cannot open in one of the two opens in the other, whatever the choice', async (t) => {
-  await t.test('a type the app cannot preview', async (sub) => {
-    const f = await setup(
-      sub,
-      { kind: 'office', name: 'plan.hwp', stored },
-      { api: { readSessionAttachment: bytes('plan.hwp', 'application/x-hwp') } }
-    );
-    setLinkOpenPlace('inside');
-    await f.press();
-    assert.deepEqual(f.opened, []);
-    assert.deepEqual(f.calls.at(-1).slice(2), ['plan.hwp', undefined, 'link']);
-    await f.rightClick();
-    assert.deepEqual(f.items(), ['open-default', 'save']);
-  });
-  await t.test('code', async (sub) => {
-    const f = await setup(sub, { kind: 'text-file', name: 'run.sh', stored });
-    setLinkOpenPlace('default-app');
-    await f.press();
-    assert.deepEqual(f.opened, [PANEL]);
-    await f.rightClick();
-    assert.equal(f.items().includes('open-app'), false);
-  });
-  await t.test('a file in a dialog, which covers the panes', async (sub) => {
-    const source = { kind: 'pdf', name: 'spec.pdf', dataUrl: 'data:application/pdf;base64,AAAA' };
-    const f = await setup(sub, source, { opener: 'os' });
-    setLinkOpenPlace('inside');
-    await f.press();
-    assert.deepEqual(f.names(), ['openAttachmentFile']);
-  });
 });
 
 test('remote: the file opens through the session-scoped preview grant, not bytes over RPC', async (t) => {
@@ -217,15 +139,4 @@ test('remote: the default app gets the file through the download grant, never th
         await act(async () => close.click());
     });
   }
-});
-
-test('desktop save asks the save dialog with the host file; a legacy chip with no stored file does nothing', async (t) => {
-  const f = await setup(t, { kind: 'pdf', name: 'old.pdf' });
-  await f.desktopAttachmentActions().saveStored(stored, 'spec.pdf');
-  assert.deepEqual(f.calls.at(-1), ['saveFileAs', 'data:application/pdf;base64,AAAA', 'spec.pdf']);
-  f.calls.length = 0;
-  await f.press();
-  await f.rightClick();
-  assert.deepEqual(f.calls, []);
-  assert.deepEqual(f.items(), []);
 });

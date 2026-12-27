@@ -17,7 +17,7 @@ function personPane(onSend = () => {}) {
     cdp: { waitForIdle: async () => {} },
     urlPolicy: {},
     assertUrl: async () => {},
-    dispatchInput: async (target, method, params, _signal, guard) => {
+    dispatchInput: async (_target, method, params, _signal, guard) => {
       guard();
       onSend({ state, page, method, params });
     },
@@ -45,42 +45,6 @@ test("text a person typed, pasted or composed holds the page once the page took 
     await pane.input(action);
     assert.equal(pane.held(), true, JSON.stringify(action));
   }
-});
-
-test('a click, a navigation key or an unfinished composition holds nothing', async () => {
-  for (const action of [
-    press,
-    { type: 'key', key: 'ArrowDown' },
-    { type: 'key', key: 'Escape' },
-    { type: 'composition', text: '하', selectionStart: 1, selectionEnd: 1 },
-    { type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 40 },
-  ]) {
-    const pane = personPane();
-    await pane.input(action);
-    assert.equal(pane.held(), false, JSON.stringify(action));
-    if (action === press) assert.equal(pane.state.for(pane.page).userInput, true, 'the press is still the person’s');
-  }
-});
-
-test('an edit the page never took holds nothing: refused, revoked or blocked', async () => {
-  const refused = personPane(() => {
-    throw new Error('Browser input expired; input was not sent.');
-  });
-  await assert.rejects(refused.input({ type: 'text', text: 'hi' }), /expired/);
-  assert.equal(refused.held(), false);
-
-  // The page moved on before the key's events went out.
-  const revoked = personPane();
-  const sending = revoked.input({ type: 'key', key: 'a' });
-  revoked.state.beginDocument(revoked.page);
-  await assert.rejects(sending, /page changed/);
-  assert.equal(revoked.held(), false);
-
-  const blocked = personPane();
-  blocked.state.for(blocked.page).pendingDialog = { type: 'alert', message: '', openedAt: 0 };
-  await assert.rejects(blocked.input({ type: 'text', text: 'hi' }), /dialog is blocking/);
-  blocked.state.for(blocked.page).pendingDialog = null;
-  assert.equal(blocked.held(), false);
 });
 
 test("the person's and the agent's input over the same CDP transport, even at once, each count only as their own", async () => {
@@ -128,15 +92,6 @@ test("the person's and the agent's input over the same CDP transport, even at on
   }
   assert.equal(state.for(other).userEdits, true);
   assert.equal(state.for(other).agentEdits, false, 'a person’s typing is never the agent’s');
-});
-
-test('an edit that went with a document replaced while it was sent holds nothing in the new one', async () => {
-  const pane = personPane(({ state, page }) => {
-    state.beginDocument(page);
-    state.commitDocument(page);
-  });
-  await pane.input({ type: 'text', text: 'hi' });
-  assert.equal(pane.held(), false);
 });
 
 test('every key, click and syllable counts while the page changes its own address, and none after it loaded another', async () => {

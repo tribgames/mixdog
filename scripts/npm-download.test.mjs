@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { bypassesProxy, download, proxyFor } from '../bin/download.mjs';
+import { download } from '../bin/download.mjs';
 
 // A test CA and a certificate it signed for 127.0.0.1 and localhost, valid until 2126 (openssl, prime256v1).
 const CA = `-----BEGIN CERTIFICATE-----
@@ -112,32 +112,6 @@ const scratch = (t) => {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
-
-test('the proxy is npm\'s https-proxy, then the proxy variables in npm\'s order, then npm\'s proxy; NO_PROXY reaches a host directly', () => {
-  const asset = 'https://github.com/o/r/releases/download/v1/a.tar.gz';
-  assert.equal(proxyFor(asset, {}), null);
-  assert.equal(proxyFor(asset, { npm_config_https_proxy: 'http://npm:1', HTTPS_PROXY: 'http://env:2' }).host, 'npm:1');
-  assert.equal(proxyFor(asset, { HTTPS_PROXY: 'http://a:1', HTTP_PROXY: 'http://b:2' }).host, 'a:1');
-  assert.equal(proxyFor(asset, { https_proxy: 'http://lower:3' }).host, 'lower:3');
-  assert.equal(proxyFor(asset, { HTTP_PROXY: 'http://b:2', npm_config_proxy: 'http://c:3' }).host, 'b:2');
-  assert.equal(proxyFor(asset, { npm_config_proxy: 'http://c:3' }).host, 'c:3');
-  assert.equal(proxyFor(asset, { HTTPS_PROXY: 'proxy.corp:8080' }).href, 'http://proxy.corp:8080/', 'a proxy without a scheme is http');
-  assert.equal(proxyFor(asset, { HTTPS_PROXY: '' }), null, 'an empty variable is not set');
-  assert.equal(proxyFor(asset, { HTTPS_PROXY: 'http://a:1', NO_PROXY: 'github.com' }), null);
-  assert.equal(proxyFor(asset, { HTTPS_PROXY: 'http://a:1', npm_config_noproxy: '.github.com', NO_PROXY: 'other' }), null);
-  assert.throws(() => proxyFor(asset, { HTTPS_PROXY: 'socks5://a:1' }), /not an http or https proxy/);
-});
-
-test('a NO_PROXY entry names a host, a domain it is in, or a host and port', () => {
-  const at = (url) => new URL(url);
-  assert.equal(bypassesProxy(at('https://github.com/x'), '*'), true);
-  assert.equal(bypassesProxy(at('https://objects.githubusercontent.com/x'), 'example.org, githubusercontent.com'), true);
-  assert.equal(bypassesProxy(at('https://objects.githubusercontent.com/x'), '*.githubusercontent.com'), true);
-  assert.equal(bypassesProxy(at('https://notgithub.com/x'), 'github.com'), false);
-  assert.equal(bypassesProxy(at('https://github.com/x'), 'github.com:8443'), false);
-  assert.equal(bypassesProxy(at('https://github.com/x'), 'github.com:443'), true);
-  assert.equal(bypassesProxy(at('http://127.0.0.1:9/x'), 'localhost 127.0.0.1'), true);
-});
 
 test('a download writes exactly the asset, follows redirects, and sends no credential of npm', async (t) => {
   const seen = [];

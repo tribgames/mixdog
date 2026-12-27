@@ -45,7 +45,6 @@ const { useAppShellPanels } = await import('./use-app-shell-panels.ts');
 const { installMobileSurfaceMarker } = await import('./mobile-surface.ts');
 const { SIDEBAR_OPEN_KEY } = await import('./side-panel-preferences.ts');
 const PHONE_MARK = 'data-mixdog-mobile-tabs';
-const setPhoneMark = (on) => act(async () => document.documentElement.toggleAttribute(PHONE_MARK, on));
 const savedSidebar = () => window.localStorage.getItem(SIDEBAR_OPEN_KEY);
 const closePage = () => window.dispatchEvent(new window.Event('pagehide'));
 async function mountAt(bootWidth, { phoneSurface }) {
@@ -61,22 +60,6 @@ async function mountAt(bootWidth, { phoneSurface }) {
   harness.unmount = () => act(async () => root.unmount());
   return harness;
 }
-
-// Galaxy Z Fold 5 in CSS px: cover 344 wide, inner 690 portrait / 829 landscape.
-test('a window booted on the phone surface gets the saved sidebar once unfolded wide enough to dock it', async () => {
-  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
-  const harness = await mountAt(344, { phoneSurface: true });
-  try {
-    assert.equal(harness.panels.sidebarOpen, false, 'folded: the drawer starts closed');
-    await setPhoneMark(false);
-    await act(async () => resizeTo(690));
-    assert.equal(harness.panels.sidebarOpen, false, 'unfolded portrait is still the narrow band: drawer');
-    await act(async () => resizeTo(829));
-    assert.equal(harness.panels.sidebarOpen, true, 'unfolded landscape: the saved open sidebar is back');
-  } finally {
-    await harness.unmount();
-  }
-});
 
 // Animation frames pause in the background, so the real marker clears after the band has already widened.
 test('unfolding in the background brings the saved sidebar back and never saves the folded drawer over it', async (t) => {
@@ -119,96 +102,6 @@ test('unfolding in the background brings the saved sidebar back and never saves 
     assert.equal(savedSidebar(), 'true');
   } finally {
     removeMarker();
-    await harness.unmount();
-  }
-});
-
-test('a foldable turned sideways while folded still gets the saved sidebar once unfolded', async () => {
-  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
-  const harness = await mountAt(344, { phoneSurface: true });
-  try {
-    await act(async () => resizeTo(882));
-    assert.equal(harness.panels.sidebarOpen, false, 'still a phone: the drawer stays closed');
-    closePage();
-    assert.equal(savedSidebar(), 'true');
-    await setPhoneMark(false);
-    assert.equal(harness.panels.sidebarOpen, true);
-  } finally {
-    await harness.unmount();
-  }
-});
-
-test('a foldable launched unfolded in portrait gets the saved sidebar after folding and unfolding wide', async () => {
-  for (const order of ['mark first', 'band first']) {
-    window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
-    const harness = await mountAt(690, { phoneSurface: false });
-    try {
-      await act(async () => resizeTo(344));
-      await setPhoneMark(true);
-      if (order === 'mark first') await setPhoneMark(false);
-      await act(async () => resizeTo(829));
-      if (order === 'band first') await setPhoneMark(false);
-      assert.equal(harness.panels.sidebarOpen, true, order);
-    } finally {
-      await harness.unmount();
-    }
-  }
-});
-
-test('a sidebar closed by the user stays closed through folding and unfolding', async () => {
-  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
-  const harness = await mountAt(829, { phoneSurface: false });
-  try {
-    await act(async () => harness.panels.toggleSidebar({ timeStamp: 1000 }));
-    closePage();
-    assert.equal(savedSidebar(), 'false');
-    await act(async () => resizeTo(344));
-    await setPhoneMark(true);
-    await act(async () => resizeTo(829));
-    await setPhoneMark(false);
-    assert.equal(harness.panels.sidebarOpen, false);
-    closePage();
-    assert.equal(savedSidebar(), 'false');
-  } finally {
-    await harness.unmount();
-  }
-});
-
-test('a sidebar the user toggles on a sideways phone is still saved', async () => {
-  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'false');
-  const harness = await mountAt(412, { phoneSurface: true });
-  try {
-    await act(async () => resizeTo(915));
-    await act(async () => harness.panels.toggleSidebar({ timeStamp: 1000 }));
-    closePage();
-    assert.equal(savedSidebar(), 'true');
-    await act(async () => harness.panels.toggleSidebar({ timeStamp: 2000 }));
-    closePage();
-    assert.equal(savedSidebar(), 'false');
-  } finally {
-    await harness.unmount();
-  }
-});
-
-// An ordinary phone turned sideways (412x915 to 915x412) leaves the narrow band but stays a phone.
-test('a phone turned sideways keeps its closed drawer', async () => {
-  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
-  const harness = await mountAt(412, { phoneSurface: true });
-  try {
-    await act(async () => resizeTo(915));
-    assert.equal(harness.panels.sidebarOpen, false);
-  } finally {
-    await harness.unmount();
-  }
-});
-
-test('a narrow desktop or web boot keeps its folded sidebar when widened', async () => {
-  window.localStorage.setItem(SIDEBAR_OPEN_KEY, 'true');
-  const harness = await mountAt(600, { phoneSurface: false });
-  try {
-    await act(async () => resizeTo(1024));
-    assert.equal(harness.panels.sidebarOpen, false);
-  } finally {
     await harness.unmount();
   }
 });

@@ -29,7 +29,7 @@ export function delimiterForPath(path: string): ',' | '\t' | null {
 /** Columns kept per row, and the ceiling on rendered cells (rows × widest row,
  *  since the table pads every row to the widest). */
 export const DELIMITED_COLUMN_CAP = 100;
-export const DELIMITED_CELL_CAP = 20000;
+const DELIMITED_CELL_CAP = 20000;
 
 /** An RFC 4180 violation; `line` is the 1-based file line, `row`/`column` the
  *  1-based position of the field. An unterminated quote is reported where the

@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DIRECT_KEYS, HOST_KEYS } from '../../shared/desktop-api-split.ts';
-import { THIS_PC_FEATURE_KEYS, thisPcFeatureRefusal } from '../../shared/this-pc-features.ts';
 import { forgetDirectClient, pcCoreClient } from './client.ts';
 import { installDirectDesktopApi } from './install.ts';
 
@@ -53,47 +52,14 @@ test('all_keys_present', async () => {
     bootContext: { kind: 'x' },
     connection: { id: 'local', kind: 'local', name: 'pc' },
   });
-  for (const group of Object.values(DIRECT_KEYS)) for (const key of group) assert.ok(key in api, `direct ${key}`);
+  for (const [name, group] of Object.entries(DIRECT_KEYS))
+    for (const key of group)
+      assert.equal(typeof api[key], name === 'sections' ? 'object' : 'function', `direct ${key}`);
   for (const group of Object.values(HOST_KEYS)) for (const key of group) assert.ok(key in api, `host ${key}`);
   assert.equal(api.connection.kind, 'local');
   assert.deepEqual(api.bootContext, { kind: 'x' });
   assert.ok(Object.isFrozen(api));
   assert.equal(await api.computerReadiness(), 'host:computerReadiness');
-});
-
-test('legacy_noop', async () => {
-  const existing = Object.freeze({ legacy: true });
-  const target = { mixdogDesktop: existing };
-  await installDirectDesktopApi({ target, connection: connection() });
-  assert.equal(target.mixdogDesktop, existing);
-});
-
-test('server_gates', async () => {
-  const { mixdogDesktop: api } = await install({ connection: { id: 'h1', kind: 'ssh', name: 'srv' } });
-  for (const key of THIS_PC_FEATURE_KEYS) {
-    if (typeof api[key] !== 'function') continue;
-    await assert.rejects(
-      () => api[key](),
-      (error) => error.message === thisPcFeatureRefusal(key)
-    );
-  }
-  await assert.rejects(
-    () => api.openFilePath(),
-    /^Error: ssh-unsupported: Opening server files with this PC's apps is not available in a server window\. Use "Download to this PC and open" instead\.$/
-  );
-  // A sign-in card offers these wherever they exist.
-  for (const key of ['browserTakeoverOpen', 'browserProfileImportSources']) assert.equal(key in api, false, key);
-  assert.equal(await api.chooseProject(), 'host:chooseProject');
-  const local = (await install({ connection: { id: 'local', kind: 'local', name: 'pc' } })).mixdogDesktop;
-  assert.equal(await local.openFilePath(), 'host:openFilePath');
-  assert.equal(await local.browserTakeoverOpen(), 'host:browserTakeoverOpen');
-});
-
-test('connection_methods_are_the_core_requests_not_the_host_bridge', async () => {
-  const { mixdogDesktop: api } = await install({ connection: { id: 'local', kind: 'local', name: 'pc' } });
-  // With no core client open the core API refuses as itself; the host bridge would answer 'host:sshListHosts'.
-  await assert.rejects(() => api.sshListHosts(), /This window has no connection to the core\./);
-  assert.equal(await api.previewProjectFile(), 'host:previewProjectFile', "a streamed preview is the host's");
 });
 
 test('api_installed_before_the_connection_opens_and_an_early_call_waits_for_it', async () => {

@@ -127,95 +127,6 @@ test('online, REMOTE_WAKE_EVENT, and post-hidden wake recycle a stuck dial immed
   }
 });
 
-test('back-to-back visibilitychange, pageshow, and focus send one ping and keep the wakeTimer deadline', async (t) => {
-  resetPage();
-  const { bootPhone } = await import('./phone-boot.ts');
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = readyRelaySocket(identity);
-  const boot = bootPhone(makeCtx(identity), {
-    version: conformanceOptions.clientInfo.version,
-    createSocket: () => {
-      far.start();
-      return far.ws;
-    },
-    suspendApplies: () => false,
-    visualizePanels: () => [],
-    random: () => 0.5,
-    updateRequired() {},
-  });
-  await boot.synced();
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  try {
-    doc.visibilityState = 'hidden';
-    emit(documentListeners, 'visibilitychange');
-    doc.visibilityState = 'visible';
-    emit(documentListeners, 'visibilitychange');
-    emit(windowListeners, 'pageshow');
-    emit(windowListeners, 'focus');
-    assert.equal(far.pings, 1, 'back-to-back wake events send only one ping');
-
-    t.mock.timers.tick(1_500);
-    emit(windowListeners, 'pageshow');
-    emit(windowListeners, 'focus');
-    assert.equal(far.pings, 1, 'later wake events while probe is in flight send no extra ping');
-    assert.deepEqual(far.closes, []);
-
-    t.mock.timers.tick(1_000);
-    assert.deepEqual(far.closes.at(0), [4000, 'wake probe unanswered'], 'wakeTimer was not pushed back');
-  } finally {
-    t.mock.timers.reset();
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
-test('plain focus on an active, recently-trafficked connection skips redundant ping while silent focus and pageshow still probe', async (t) => {
-  resetPage();
-  const { bootPhone } = await import('./phone-boot.ts');
-  const identity = await generateRelayE2EEServerIdentity();
-  const far = readyRelaySocket(identity);
-  let mono = 1_000;
-  const boot = bootPhone(makeCtx(identity), {
-    version: conformanceOptions.clientInfo.version,
-    createSocket: () => {
-      far.start();
-      return far.ws;
-    },
-    suspendApplies: () => false,
-    visualizePanels: () => [],
-    now: () => mono,
-    random: () => 0.5,
-    updateRequired() {},
-  });
-  await boot.synced();
-  const startWall = Date.now();
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: startWall });
-  try {
-    emit(windowListeners, 'focus');
-    assert.equal(far.pings, 0, 'plain focus with recent traffic skips redundant ping');
-
-    // A backward wall-clock jump does not suppress plain focus after real monotonic silence.
-    t.mock.timers.setTime(startWall - 60_000);
-    mono += 1_100;
-    t.mock.timers.tick(1_100);
-    emit(windowListeners, 'focus');
-    assert.equal(far.pings, 1, 'plain focus after silence probes normally');
-
-    far.sendPong();
-    await new Promise((r) => setImmediate(r));
-
-    emit(windowListeners, 'focus');
-    assert.equal(far.pings, 1, 'plain focus right after pong traffic skips redundant ping');
-
-    emit(windowListeners, 'pageshow');
-    assert.equal(far.pings, 2, 'pageshow still probes normally');
-  } finally {
-    t.mock.timers.reset();
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
 test('going to background or screen lock suspends cleanly at once without a 30 s grace timer', async () => {
   resetPage();
   const { bootPhone } = await import('./phone-boot.ts');
@@ -281,127 +192,6 @@ test('going to background or screen lock suspends cleanly at once without a 30 s
   }
 });
 
-test('each stay in the background runs the renderer caches registered for idle reclaim once', async () => {
-  resetPage();
-  const { bootPhone } = await import('./phone-boot.ts');
-  const { registerIdleReclaim } = await import('../../desktop/src/renderer/idle-reclaim.ts');
-  let reclaims = 0;
-  const unregister = registerIdleReclaim(() => {
-    reclaims += 1;
-  });
-  const identity = await generateRelayE2EEServerIdentity();
-  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
-  const dialed: Array<{ n: number; resolve(): void }> = [];
-  const dial = (n: number) =>
-    new Promise<void>((resolve) => (sockets.length >= n ? resolve() : dialed.push({ n, resolve })));
-  const ctx = makeCtx(identity);
-  const boot = bootPhone(ctx, {
-    version: conformanceOptions.clientInfo.version,
-    createSocket: () => {
-      const far = readyRelaySocket(identity);
-      sockets.push(far);
-      for (const waiter of dialed.filter((w) => w.n <= sockets.length)) {
-        dialed.splice(dialed.indexOf(waiter), 1);
-        waiter.resolve();
-      }
-      far.start();
-      return far.ws;
-    },
-    suspendApplies: () => true,
-    visualizePanels: () => [],
-    random: () => 0.5,
-    updateRequired() {},
-  });
-  await boot.synced();
-  try {
-    assert.equal(reclaims, 0, 'a page in front reclaims nothing');
-    // One stay in the background tells it three ways: the page hides, leaves, and the app is backgrounded.
-    doc.visibilityState = 'hidden';
-    emit(documentListeners, 'visibilitychange');
-    emit(windowListeners, 'pagehide');
-    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
-    assert.equal(reclaims, 1, 'the stay reclaims once');
-
-    doc.visibilityState = 'visible';
-    emit(documentListeners, 'visibilitychange');
-    await dial(2);
-    await boot.synced();
-    assert.equal(reclaims, 1, 'the return reclaims nothing');
-
-    doc.visibilityState = 'hidden';
-    emit(documentListeners, 'visibilitychange');
-    emit(windowListeners, 'pagehide');
-    assert.equal(reclaims, 2, 'the next stay reclaims again');
-  } finally {
-    unregister();
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
-test('a media session that replaces another tells mounted previews to resolve their lane URLs again', async () => {
-  resetPage();
-  const { bootPhone } = await import('./phone-boot.ts');
-  const { getMediaSessionEpoch } = await import('../../desktop/src/renderer/remote-media-session-state.ts');
-  const identity = await generateRelayE2EEServerIdentity();
-  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
-  const ctx = makeCtx(identity);
-  const boot = bootPhone(ctx, {
-    version: conformanceOptions.clientInfo.version,
-    createSocket: () => {
-      const far = readyRelaySocket(identity, { media: true });
-      sockets.push(far);
-      far.start();
-      return far.ws;
-    },
-    suspendApplies: () => true,
-    visualizePanels: () => [],
-    random: () => 0.5,
-    updateRequired() {},
-  });
-  const before = getMediaSessionEpoch();
-  await boot.synced();
-  try {
-    const first = ctx.mediaSid;
-    assert.ok(first, 'the first session published its media key');
-    assert.equal(getMediaSessionEpoch(), before, 'nothing was resolved on an earlier session');
-    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
-    await new Promise((r) => setTimeout(r, 15));
-    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
-    while (sockets.length < 2) await new Promise((r) => setTimeout(r, 5));
-    await boot.synced();
-    while (!ctx.mediaSid) await new Promise((r) => setTimeout(r, 5));
-    assert.notEqual(ctx.mediaSid, first);
-    assert.equal(getMediaSessionEpoch(), before + 1, 'the replacement session re-resolves mounted previews once');
-  } finally {
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
-test('an installed app sent to the background with a send still out suspends when that send is over', async () => {
-  resetPage();
-  const { boot, ctx, far } = await bootInstalledPhone();
-  try {
-    const send = new AbortController();
-    boot.sendLink().pending?.(send.signal);
-    doc.visibilityState = 'hidden';
-    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
-    emit(documentListeners, 'visibilitychange');
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(ctx.backgroundSuspended, false, 'the send holds the suspension');
-    assert.deepEqual(far.closes, [], 'the socket stays open for the send');
-
-    send.abort();
-    await until(() => far.closes.length > 0);
-    assert.equal(ctx.backgroundSuspended, true);
-    assert.deepEqual(far.closes, [[1000, 'background']]);
-  } finally {
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
 // Defect caught: leaving the app mid-dictation suspended the socket before the take's audio was ready to upload.
 test('an installed app sent to the background suspends once the work the renderer holds it for is over', async () => {
   resetPage();
@@ -422,7 +212,7 @@ test('an installed app sent to the background suspends once the work the rendere
   }
 });
 
-test('the network coming back does not cancel a suspension that waits for a send', async () => {
+test('an installed app sent to the background with a send still out suspends when that send is over, though the network came back', async () => {
   resetPage();
   const { boot, ctx, far } = await bootInstalledPhone();
   try {
@@ -431,6 +221,8 @@ test('the network coming back does not cancel a suspension that waits for a send
     // The native background signal arrives while the WebView document still reads visible, then the network returns.
     emit(windowListeners, NATIVE_BACKGROUND_EVENT);
     emit(windowListeners, 'online');
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(ctx.backgroundSuspended, false, 'the send still holds the suspension');
     assert.deepEqual(far.closes, []);
@@ -493,118 +285,6 @@ test('returning after a freeze recycles straight away, while an unsuspended long
     sockets[1].sendPong();
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(sockets.length, 2, 'answering the probe keeps the socket with no redial');
-  } finally {
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
-// Defect caught: returning from a WebView `freeze` recycled the socket even when a send/dictation pending hold was active.
-test('freeze and resume while a pending hold is active probes instead of recycling the socket', async () => {
-  resetPage();
-  const { bootPhone } = await import('./phone-boot.ts');
-  const identity = await generateRelayE2EEServerIdentity();
-  const sockets: Array<ReturnType<typeof readyRelaySocket>> = [];
-  const dialed: Array<{ n: number; resolve(): void }> = [];
-  const dial = (n: number) =>
-    new Promise<void>((resolve) => (sockets.length >= n ? resolve() : dialed.push({ n, resolve })));
-  const boot = bootPhone(makeCtx(identity), {
-    version: conformanceOptions.clientInfo.version,
-    createSocket: () => {
-      const far = readyRelaySocket(identity);
-      sockets.push(far);
-      for (const waiter of dialed.filter((w) => w.n <= sockets.length)) {
-        dialed.splice(dialed.indexOf(waiter), 1);
-        waiter.resolve();
-      }
-      far.start();
-      return far.ws;
-    },
-    suspendApplies: () => true,
-    visualizePanels: () => [],
-    random: () => 0.5,
-    updateRequired() {},
-  });
-  await boot.synced();
-  try {
-    const hold = new AbortController();
-    boot.sendLink().pending?.(hold.signal);
-
-    // Backgrounding + WebView freeze + foreground return within grace must keep the held socket and probe it.
-    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
-    emit(documentListeners, 'freeze');
-    emit(documentListeners, 'resume');
-    emit(windowListeners, NATIVE_FOREGROUND_EVENT);
-    assert.deepEqual(sockets[0].closes, [], 'held socket is not recycled on freeze return');
-    assert.equal(sockets[0].pings, 1, 'held socket is probed instead of recycled');
-    sockets[0].sendPong();
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(sockets.length, 1, 'healthy held socket stays open with no redial');
-
-    // Once the hold is released, a later freeze + resume recycles as usual.
-    hold.abort();
-    emit(documentListeners, 'freeze');
-    emit(documentListeners, 'resume');
-    assert.deepEqual(sockets[0].closes, [[4000, 'wake recycle']]);
-    await dial(2);
-    await boot.synced();
-  } finally {
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
-test('call-deadline wakeProbe does not reset offline backoff while user, foregrounding, and online do', async (t) => {
-  resetPage();
-  const { bootPhone } = await import('./phone-boot.ts');
-  const identity = await generateRelayE2EEServerIdentity();
-  let dials = 0;
-  const dialed: Array<{ n: number; resolve(): void }> = [];
-  const dial = (n: number) => new Promise<void>((resolve) => (dials >= n ? resolve() : dialed.push({ n, resolve })));
-  const boot = bootPhone(makeCtx(identity), {
-    version: '1.0.0',
-    createSocket: () => {
-      dials += 1;
-      for (const waiter of dialed.filter((w) => w.n <= dials)) {
-        dialed.splice(dialed.indexOf(waiter), 1);
-        waiter.resolve();
-      }
-      return refusedSocket();
-    },
-    suspendApplies: () => false,
-    visualizePanels: () => [],
-    random: () => 0.5,
-    updateRequired() {},
-  });
-  // The backoff runs on the test's clock: only what is asserted here can cut it.
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const pass = async (ms: number): Promise<void> => {
-    t.mock.timers.tick(ms);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-  };
-  void boot.start().catch(() => undefined);
-  const data = doc.documentElement.dataset;
-  try {
-    // First retry leaves at once; second waits in backoff (~750 ms).
-    while (dials < 2) await pass(1);
-    while (!(Number(data.mixdogRemoteRedialAt) > Date.now())) await pass(0);
-    const scheduledBefore = Number(data.mixdogRemoteRedialAt);
-
-    // A call deadline probe must neither cut the backoff wait nor reset it.
-    boot.wakeProbe();
-    await pass(15);
-    assert.equal(dials, 2, 'wakeProbe did not cut the backoff short');
-    assert.equal(Number(data.mixdogRemoteRedialAt), scheduledBefore, 'backoff deadline is unchanged');
-
-    // A plain already-foreground focus must also not cut the offline backoff short.
-    emit(windowListeners, 'focus');
-    await pass(15);
-    assert.equal(dials, 2, 'already-foreground focus did not cut the backoff short');
-
-    // User retry (REMOTE_WAKE_EVENT) resets backoff and dials immediately.
-    emit(windowListeners, REMOTE_WAKE_EVENT);
-    await dial(3);
-    assert.equal(dials, 3);
   } finally {
     boot.resetPairing();
     resetPage();

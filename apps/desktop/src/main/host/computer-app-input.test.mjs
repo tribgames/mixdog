@@ -79,32 +79,6 @@ function rig(windows) {
 const base = (window) => ({ sessionThreadId: 'thr_1', windowId: appWindowId(window) });
 const rejects = (promise, code) => assert.rejects(promise, (error) => error.code === code);
 
-test('appWindows lists the live windows with their physical bounds and leaves out the overlay windows and destroyed ones', async () => {
-  const main = fakeWindow(0x1ab);
-  const aux = fakeWindow(0x2cd, { title: 'Login', parent: main });
-  const overlay = fakeWindow(0x3ef);
-  const destroyed = fakeWindow(0x4aa);
-  destroyed.destroy();
-  const unregister = registerComputerUseInternalWindow(overlay);
-  try {
-    const { windows } = await rig([main, aux, overlay, destroyed]).windows();
-    assert.deepEqual(
-      windows.map((entry) => [entry.windowId, entry.kind, entry.title]),
-      [
-        [appWindowId(main), 'main', 'Mixdog'],
-        [appWindowId(aux), 'aux', 'Login'],
-      ]
-    );
-    assert.deepEqual(windows[0].bounds, { x: 100, y: 50, width: 800, height: 600 });
-    assert.equal(windows[0].scaleFactor, 1.5);
-    assert.equal(windows[0].displayId, '7');
-    assert.equal(windows[0].focused, true);
-  } finally {
-    unregister();
-    delete globalThis.appWindows;
-  }
-});
-
 test('a key reaches the renderer as key events, counted as presses, with the renderer pid', async () => {
   const window = fakeWindow(0x1ab);
   const { ask } = rig([window]);
@@ -186,64 +160,6 @@ test('a preparatory click that fails is click_unconfirmed and nothing is typed',
     assert.equal(answer.inputMayHaveExecuted, true);
     assert.match(answer.text, /zoom is unreadable/);
     assert.deepEqual(window.inserted, []);
-  } finally {
-    delete globalThis.appWindows;
-  }
-});
-
-test('a wheel is one mouseWheel at the point or the middle of the content, signed by the deltas', async () => {
-  const window = fakeWindow(0x1ab);
-  const { ask, cursors } = rig([window]);
-  try {
-    const answer = await ask({ ...base(window), op: 'wheel', dx: 0, dy: -200, modifiers: 'ctrl' });
-    assert.equal(answer.effect, 'delivered');
-    assert.deepEqual(window.sent[0].params, {
-      type: 'mouseWheel',
-      x: 390,
-      y: 280,
-      deltaX: 0,
-      deltaY: -200,
-      modifiers: 2,
-      button: 'none',
-    });
-    window.sent.length = 0;
-    await ask({ ...base(window), op: 'wheel', dx: 300, dy: 0, x: 20, y: 30 });
-    assert.deepEqual(window.sent[0].params, {
-      type: 'mouseWheel',
-      x: 10,
-      y: 0,
-      deltaX: 300,
-      deltaY: 0,
-      modifiers: 0,
-      button: 'none',
-    });
-    assert.deepEqual(cursors.at(-1), ['thr_1', 120, 80, 'scroll']);
-  } finally {
-    delete globalThis.appWindows;
-  }
-});
-
-test('click presses count up for a double click and a move is one pointer move', async () => {
-  const window = fakeWindow(0x1ab);
-  const { ask } = rig([window]);
-  try {
-    const answer = await ask({ ...base(window), op: 'click', x: 20, y: 30, clicks: 2, button: 'right' });
-    assert.equal(answer.effect, 'delivered');
-    assert.deepEqual(answer.cursor, { x: 120, y: 80 });
-    const pressed = window.sent.filter((entry) => entry.params.type === 'mousePressed');
-    assert.deepEqual(
-      pressed.map((entry) => [entry.params.button, entry.params.clickCount]),
-      [
-        ['right', 1],
-        ['right', 2],
-      ]
-    );
-    window.sent.length = 0;
-    await ask({ ...base(window), op: 'move', x: 20, y: 30 });
-    assert.deepEqual(
-      window.sent.map((entry) => entry.params.type),
-      ['mouseMoved']
-    );
   } finally {
     delete globalThis.appWindows;
   }

@@ -2,7 +2,7 @@
  * The browser engine lane of the desktop host: every `host/browser/*` engine method the core calls, served over
  * the live in-app browser.
  *
- * The connection's method table is fixed for its life and the browser is built after it, so `serveBrowserEngine`
+ * The connection's method table is fixed for its life and the browser is built after it, so `serveLazyBrowserEngine`
  * registers every method by name at once and builds the lane (the page facts and events, the page leases, the
  * engine context, the handlers: `createBrowserEngine`) when the core first calls one. A new link to the core
  * starts a new lane; the old one is closed with the link. `registerBrowserEngine` is the list of registrations
@@ -368,43 +368,4 @@ export function createBrowserEngine(
       for (const close of closers) close();
     },
   };
-}
-
-/**
- * Serves every engine method on `connection` over the browser `ports()` resolves (when the core first calls one).
- * Returns what the host's command path asks: whether the core drives the browser through the lane now.
- */
-export function serveBrowserEngine(
-  connection: HostConnection,
-  ports: () => BrowserEnginePorts,
-  options: BrowserEngineOptions = {}
-): { engineMode(): boolean } {
-  let engine: { lane: BrowserEngine; base: BrowserEnginePorts['base'] } | null = null;
-  const current = (): BrowserEngine => {
-    const next = ports();
-    // The browser was built again (its window closed and another opened): the lane follows the live one.
-    if (engine && engine.base !== next.base) {
-      engine.lane.stop();
-      engine = null;
-    }
-    engine ??= { lane: createBrowserEngine(connection, next, options), base: next.base };
-    engine.lane.engage();
-    return engine.lane;
-  };
-  for (const method of ENGINE_REQUEST_METHODS) {
-    connection.handleRequest(method, async (params, signal) => {
-      const handler = current().requests.get(method);
-      if (!handler) throw new Error(`${method} is not served.`);
-      return handler(params, signal);
-    });
-  }
-  for (const method of ENGINE_NOTIFICATION_METHODS) {
-    connection.handleNotification(method, (params) => current().notifications.get(method)?.(params));
-  }
-  // The link to the core ended: its lane ends with it, and a new link starts a new one.
-  connection.onClose(() => {
-    engine?.lane.stop();
-    engine = null;
-  });
-  return { engineMode: () => engine?.lane.engaged() ?? false };
 }

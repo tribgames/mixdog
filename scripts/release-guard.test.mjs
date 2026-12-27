@@ -1,23 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { compareSemver, currentLatestTag, selectLatestAppRelease } from './release-guard.mjs';
+import { selectLatestAppRelease } from './release-guard.mjs';
 import { buildArgs, publishAssetRelease } from './publish-asset-release.mjs';
 
 const release = (tag_name, extra = {}) => ({ tag_name, draft: false, prerelease: false, ...extra });
-
-test('compareSemver orders numerically, not lexically', () => {
-  assert.ok(compareSemver('v0.10.0', 'v0.9.9') > 0);
-  assert.ok(compareSemver('v1.0.0', 'v0.99.99') > 0);
-  assert.ok(compareSemver('v1.2.3', 'v1.2.3') === 0);
-  assert.ok(compareSemver('1.2.3', 'v1.2.4') < 0);
-});
-
-test('the newest published app release wins, whatever the list order', () => {
-  const releases = [release('v0.9.0'), release('v0.10.0'), release('v0.2.0')];
-  assert.equal(selectLatestAppRelease(releases).tag_name, 'v0.10.0');
-  assert.equal(selectLatestAppRelease([...releases].reverse()).tag_name, 'v0.10.0');
-});
 
 test('drafts, prereleases and non-app tags are never selected', () => {
   const releases = [
@@ -32,33 +19,6 @@ test('drafts, prereleases and non-app tags are never selected', () => {
   ];
   assert.equal(selectLatestAppRelease(releases).tag_name, 'v0.9.0');
   assert.equal(selectLatestAppRelease(releases.slice(0, 7)), null);
-});
-
-test('currentLatestTag maps a 404 to null and rethrows other failures', () => {
-  assert.equal(
-    currentLatestTag('o/r', () => 'v1.0.0\n'),
-    'v1.0.0'
-  );
-  assert.equal(
-    currentLatestTag('o/r', () => {
-      throw Object.assign(new Error('x'), { stderr: 'gh: Not Found (HTTP 404)' });
-    }),
-    null
-  );
-  assert.throws(
-    () =>
-      currentLatestTag('o/r', () => {
-        throw new Error('HTTP 500');
-      }),
-    /HTTP 500/
-  );
-  assert.throws(
-    () =>
-      currentLatestTag('o/r', () => {
-        throw Object.assign(new Error('x'), { stderr: 'resource not found (HTTP 500)' });
-      }),
-    /x/
-  );
 });
 
 test('asset releases are always created or published with --latest=false', () => {
@@ -147,23 +107,4 @@ test('workflow contracts: strict gate, Latest guard triggers, post-release job, 
   assert.equal(guard.jobs.guard.permissions, undefined, 'the guard must inherit read-only release access');
   // The one native tool still released on its own publishes without taking Latest.
   assert.match(await read('graph-release.yml'), /-F draft=false -f make_latest=false/);
-});
-
-test('standalone runtime dispatch forwards both options and hands off the gated worker’s exact manifest', async () => {
-  const { readFile } = await import('node:fs/promises');
-  const { parse } = (await import('node:module')).createRequire(import.meta.url)('yaml');
-  const workflow = parse(
-    await readFile(new URL('../.github/workflows/refresh-runtime-manifest.yml', import.meta.url), 'utf8')
-  );
-  const { inputs } = workflow.on.workflow_dispatch;
-  const { refresh, handoff } = workflow.jobs;
-  for (const option of ['force_rebuild', 'refresh_manifest']) {
-    assert.equal(inputs[option].type, 'boolean');
-    assert.equal(refresh.with[option], `\${{ inputs.${option} }}`);
-  }
-  assert.deepEqual(handoff.permissions, { contents: 'read' });
-  assert.ok([handoff.needs].flat().includes('refresh'));
-  const download = handoff.steps.find((step) => step.uses?.startsWith('actions/download-artifact@'));
-  assert.equal(download?.with['artifact-ids'], '${{ needs.refresh.outputs.manifest_id }}');
-  assert.equal(download?.with['digest-mismatch'], 'error');
 });

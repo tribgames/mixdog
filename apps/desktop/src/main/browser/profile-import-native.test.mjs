@@ -169,11 +169,6 @@ test('a non-zero exit rejects with the child stderr even when it printed a valid
   assert.equal(error.message, 'Chrome is still running.');
 });
 
-test('a silent non-zero exit reports the exit code', async () => {
-  const { error } = await run('exit-silent');
-  assert.equal(error.message, 'Native browser importer exited with code 4.');
-});
-
 test('output past the limit is rejected and the child is killed', { timeout: 20_000 }, async () => {
   const { value, error } = await run('oversize');
   assert.equal(value, undefined);

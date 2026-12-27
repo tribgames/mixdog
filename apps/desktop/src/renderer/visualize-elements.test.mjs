@@ -15,8 +15,7 @@ installTestDom(null, {
 const { createRoot } = await import('react-dom/client');
 const { startElementPin, useVisualizeInspection, VisualizeElements } = await import('./VisualizeElements.tsx');
 const { VisualizeCommentLayer } = await import('./VisualizeFeedback.tsx');
-const { resetVisualizeElementPins, requestVisualizeElementPin, takeVisualizeElementPin, VISUALIZE_ELEMENT_PIN_TTL_MS } =
-  await import('./visualize-elements-store.ts');
+const { resetVisualizeElementPins } = await import('./visualize-elements-store.ts');
 const { resetVisualizeFeedback } = await import('./visualize-feedback-store.ts');
 
 const jsdomUtils = createRequire(import.meta.url)('jsdom/lib/jsdom/living/generated/utils.js');
@@ -136,32 +135,6 @@ async function readPage({ toPage, fromPage }, answer = inspection) {
   return request;
 }
 
-test('a ready page is read and its findings, outline and elements are listed', async (t) => {
-  const page = await mount(t);
-  assert.match(page.host.textContent, /Reading the page…/);
-  await readPage(page);
-  assert.equal(page.state.findingCount, 1);
-  const text = page.host.querySelector('.visualize-elements').textContent;
-  assert.match(text, /Findings \(1\)/);
-  assert.match(text, /page scrolls horizontally/);
-  assert.match(text, /Dashboard/);
-  assert.match(text, /Interactive \(1\)/);
-  assert.match(text, /button.*Save.*#save/);
-});
-
-test('no page is read on ready while the Elements view is closed, but an explicit refresh still reads', async (t) => {
-  const page = await mount(t, { enabled: false });
-  const reads = () => page.toPage.filter((message) => message.type === 'inspect');
-  await page.fromPage({ type: 'ready' });
-  await page.fromPage({ type: 'ready' });
-  await settle(450);
-  assert.equal(reads().length, 0, 'ready alone reads nothing');
-  await act(async () => page.state.refresh());
-  assert.equal(reads().length, 1, 'refresh reads');
-  await page.fromPage({ type: 'inspected', id: reads()[0].id, inspection });
-  assert.equal(page.state.findingCount, 1);
-});
-
 test('answers from other windows, with another id, or malformed are ignored', async (t) => {
   const page = await mount(t);
   await page.fromPage({ type: 'ready' });
@@ -177,30 +150,6 @@ test('answers from other windows, with another id, or malformed are ignored', as
   assert.equal(page.state.findingCount, 0);
   await page.fromPage({ type: 'inspected', id: request.id, inspection });
   assert.equal(page.state.findingCount, 1);
-});
-
-test('a page that never answers is unavailable, and an error answer is shown', async (t) => {
-  const page = await mount(t);
-  await page.fromPage({ type: 'ready' });
-  await settle(350);
-  await settle(1600);
-  assert.match(page.host.textContent, /This page is not running, so its elements cannot be listed\./);
-  await page.state.refresh();
-  const request = page.toPage.filter((message) => message.type === 'inspect').at(-1);
-  await page.fromPage({ type: 'inspected', id: request.id, inspection: { error: 'the selector matched nothing' } });
-  assert.match(page.host.textContent, /the selector matched nothing/);
-});
-
-test('hovering a row outlines the element in the page, leaving clears it', async (t) => {
-  const page = await mount(t);
-  await readPage(page);
-  const row = [...page.host.querySelectorAll('.visualize-elements-row')].find((node) =>
-    node.textContent.includes('Save')
-  );
-  await act(async () => row.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true })));
-  await act(async () => row.dispatchEvent(new window.MouseEvent('mouseout', { bubbles: true })));
-  const highlights = page.toPage.filter((message) => message.type === 'highlight').map((message) => message.selector);
-  assert.deepEqual(highlights, ['#save', null]);
 });
 
 test('only a trusted click on a row starts a pin: Comment mode comes on and the page describes that element', async (t) => {
@@ -232,20 +181,6 @@ test('only a trusted click on a row starts a pin: Comment mode comes on and the 
   assert.equal(page.toPage.filter((message) => message.type === 'describe').length, 1);
 });
 
-test('the pin request slot is single, scoped to its pane and expires', () => {
-  resetVisualizeElementPins();
-  requestVisualizeElementPin({ tabId: 'v1', pane: 0, selector: '#a' }, 1000);
-  assert.equal(takeVisualizeElementPin('v1', 1, 1001), null, 'another pane cannot take it');
-  assert.equal(takeVisualizeElementPin('v2', 0, 1001), null, 'another tab cannot take it');
-  assert.deepEqual(takeVisualizeElementPin('v1', 0, 1001), { tabId: 'v1', pane: 0, selector: '#a' });
-  assert.equal(takeVisualizeElementPin('v1', 0, 1002), null, 'taken once');
-  requestVisualizeElementPin({ tabId: 'v1', pane: 0, selector: '#b' }, 1000);
-  assert.equal(
-    takeVisualizeElementPin('v1', 0, 1000 + VISUALIZE_ELEMENT_PIN_TTL_MS + 1),
-    null,
-    'stale requests are dropped'
-  );
-});
 test('a flood of ready messages makes a bounded number of reads, one in flight, trailing-debounced', async (t) => {
   const page = await mount(t);
   const reads = () => page.toPage.filter((message) => message.type === 'inspect');

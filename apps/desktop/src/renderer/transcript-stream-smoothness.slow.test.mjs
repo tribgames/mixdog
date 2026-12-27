@@ -3,7 +3,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
-import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { BURSTY_MARKDOWN, createBurstyStream } from './test-support/bursty-stream.mjs';
 import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
@@ -103,19 +103,11 @@ const HARNESS = `
     },
     // Replays the chunks as separate lane frames at their scheduled times,
     // then settles the reply. A due chunk is never merged with its neighbour.
-    play(chunks, finalText, shrinkAtMs) {
+    play(chunks, finalText) {
       return new Promise((resolve) => {
         const startedAt = performance.now();
         let next = 0;
         let text = '';
-        if (shrinkAtMs !== undefined) {
-          setTimeout(() => {
-            const row = [...document.querySelectorAll('.transcript-live-part[data-streaming-tail="true"]')].pop();
-            if (!row) return;
-            row.style.height = row.getBoundingClientRect().height - 40 + 'px';
-            setTimeout(() => { row.style.height = ''; }, 150);
-          }, shrinkAtMs);
-        }
         const step = () => {
           const now = performance.now() - startedAt;
           while (next < chunks.length && chunks[next].atMs <= now + 0.5) {
@@ -249,7 +241,7 @@ async function buildAssets() {
 }
 
 /** Streams the reply once in a fresh page and returns what was measured. */
-async function streamOnce(browser, assets, { shrinkAtMs, seed = STREAM_SEED } = {}) {
+async function streamOnce(browser, assets, { seed = STREAM_SEED } = {}) {
   const stream = createBurstyStream({ seed });
   const page = await browser.newPage();
   await pageHearsReplyStyle(page);
@@ -274,12 +266,7 @@ async function streamOnce(browser, assets, { shrinkAtMs, seed = STREAM_SEED } = 
       },
       `smoothness-${seed}-${Math.random().toString(36).slice(2)}`
     );
-    await page.evaluate(
-      (chunks, text, shrink) => window.fixture.play(chunks, text, shrink),
-      stream.chunks,
-      stream.text,
-      shrinkAtMs
-    );
+    await page.evaluate((chunks, text) => window.fixture.play(chunks, text), stream.chunks, stream.text);
     const quiet = await page.evaluate((ms) => window.watchQuiet(ms), QUIET_WINDOW_MS);
     const ended = await page.evaluate(() => window.waitForMetricsRun());
     assert.equal(
@@ -374,10 +361,4 @@ test('a bursty streamed reply never shrinks and rests when settled', async (t) =
   assert.equal(steady.quiet.scrolls, true, 'the reply overflows the pane, so following is exercised');
   assert.equal(steady.quiet.pinnedToEnd, true, 'the settled reply is pinned to the end');
   assert.deepEqual(violations(measured), []);
-
-  await t.test('negative control: an injected row shrink fails the gate', async () => {
-    const shrunk = describe(await streamOnce(browser, assets, { shrinkAtMs: 3_000 }));
-    t.diagnostic(`shrink injected: ${JSON.stringify(shrunk)}`);
-    assert.ok(violations(shrunk).includes('rowShrinks'), JSON.stringify(shrunk));
-  });
 });

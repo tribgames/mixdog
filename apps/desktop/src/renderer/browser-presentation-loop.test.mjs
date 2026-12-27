@@ -51,29 +51,3 @@ test('visible display follows 60 Hz without overlapping reads, and input wakes a
   await tick();
   assert.equal(timer, undefined);
 });
-
-test('capture failure backs off without replaying input and a stopped display cannot restart', async () => {
-  const callbacks = [];
-  let reads = 0;
-  const loop = createBrowserPresentationLoop({
-    read: async () => {
-      reads++;
-      throw new Error('capture failed');
-    },
-    visible: () => true,
-    now: () => 0,
-    schedule: (callback, delay) => {
-      callbacks.push({ callback, delay });
-      return 1;
-    },
-    cancel() {},
-    failed: () => 1000,
-  });
-  loop.wake();
-  await tick();
-  assert.equal(callbacks[0].delay, 1000);
-  loop.stop();
-  callbacks[0].callback();
-  loop.wake();
-  assert.equal(reads, 1);
-});

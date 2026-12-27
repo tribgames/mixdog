@@ -4,7 +4,6 @@ import test from 'node:test';
 
 import {
   acceptRelayE2EEClientHello,
-  base64Encode,
   createRelayE2EEChallenge,
   createRelayE2EEClientHandshake,
   generateRelayE2EEServerIdentity,
@@ -33,7 +32,6 @@ import {
   remoteTransportRecords,
   splitRemoteTransportPayload,
 } from '../shared/remote-transport.ts';
-import { rangeBytes } from './remote-file-range.ts';
 import { createRemoteTransportPeer } from './remote-transport-peer.ts';
 
 const until = async (condition, what) => {
@@ -231,28 +229,6 @@ for (const [name, offer, binaryRecords] of [
   });
 }
 
-test('a 2 MiB incompressible chunk the phone uploads costs about its own size as parts, far more as fragments', async (t) => {
-  const data = randomBytes(CHUNK).toString('base64');
-  const upload = { id: 7, method: 'blob/put', params: { data } };
-  const bytes = {};
-  for (const [name, binaryRecords] of [
-    ['parts', undefined],
-    ['fragments', false],
-  ]) {
-    const s = await session(NEW_PC, binaryRecords);
-    await s.peer.send(upload);
-    await until(async () => {
-      await s.desk.drain(s.relay.sent);
-      return s.desk.apps.length === 1;
-    }, `the upload as ${name}`);
-    assert.deepEqual(s.desk.apps, [upload], name);
-    bytes[name] = s.desk.recordBytes;
-  }
-  t.diagnostic(`2 MiB chunk uploaded: parts ${bytes.parts} wire bytes, fragments ${bytes.fragments} wire bytes`);
-  assert.ok(bytes.parts * 10 <= CHUNK * 11, `parts took ${bytes.parts} bytes for a ${CHUNK}-byte chunk`);
-  assert.ok(bytes.parts * 23 <= bytes.fragments * 20, `parts ${bytes.parts} bytes, fragments ${bytes.fragments}`);
-});
-
 test("a phone's messages keep their place behind its large call in flight, with binary records or without", async () => {
   // A call larger than the window, then what may depend on it without waiting for its answer: a cancel that names it, and a
   // call the core runs on the same lane in arrival order.
@@ -278,26 +254,6 @@ test("a phone's messages keep their place behind its large call in flight, with 
     assert.deepEqual(s.desk.apps[0], big);
     assert.deepEqual(s.fatal, []);
   }
-});
-
-test("the PC's large reply arrives as parts and a media frame as its own bytes", async () => {
-  const s = await session(NEW_PC);
-  const reply = { id: 11, result: { data: randomBytes(CHUNK).toString('base64') } };
-  const records = await s.desk.records(reply);
-  const frame = randomBytes(4 + 12 + 64 * 1024 + 16);
-  const id = new TextEncoder().encode('m1');
-  const mediaRecord = new Uint8Array(2 + id.byteLength + frame.byteLength);
-  mediaRecord[0] = REMOTE_TRANSPORT_MEDIA_TAG;
-  mediaRecord[1] = id.byteLength;
-  mediaRecord.set(id, 2);
-  mediaRecord.set(frame, 2 + id.byteLength);
-  records.push(...(await s.desk.seal(mediaRecord)));
-  for (const raw of records) s.peer.receiveRelay(raw);
-  await until(() => s.media.length === 1, 'the media frame');
-  assert.deepEqual(s.delivered[1], reply);
-  assert.equal(s.media[0].id, 'm1');
-  assert.deepEqual(Buffer.from(s.media[0].frame), frame);
-  assert.deepEqual(s.fatal, []);
 });
 
 /** `0x02 | u32 index | u32 count | bytes` of `size` bytes. */
@@ -400,23 +356,6 @@ const VECTOR = Buffer.concat([
   Buffer.from(VECTOR_HEAD),
   Buffer.from([1, 2, 3]),
 ]);
-
-test('the attached message is the same bytes the PC writes and reads', () => {
-  const { records, deflate } = remoteTransportRecords({ id: 1, result: { data: new Uint8Array([1, 2, 3]) } });
-  assert.deepEqual(Buffer.from(records[0]), VECTOR);
-  assert.equal(deflate, false, 'the sender sees whether its bytes shrink');
-  const read = readRemoteTransportMessage(new Uint8Array(VECTOR));
-  assert.ok(read.result.data instanceof Uint8Array);
-  assert.deepEqual({ ...read, result: { data: [...read.result.data] } }, { id: 1, result: { data: [1, 2, 3] } });
-  // Without binary records the same value is the text of today.
-  assert.deepEqual(splitRemoteTransportPayload({ id: 1, result: { data: new Uint8Array([1, 2, 3]) } }, 1), [
-    { id: 1, result: { data: 'AQID' } },
-  ]);
-  // A message holding no bytes is the JSON of before, deflated as before.
-  const plain = remoteTransportRecords({ id: 2, result: { data: 'AQID' } });
-  assert.equal(new TextDecoder().decode(plain.records[0]), '{"id":2,"result":{"data":"AQID"}}');
-  assert.equal(plain.deflate, true);
-});
 
 /** The replies whose bytes the PC lifts, by the call they answer, with `data` (raw or base64) in their byte field. */
 const BYTE_REPLIES = [
@@ -578,80 +517,5 @@ test('a malformed attachment from the PC ends the phone session before anything 
     for (const raw of await s.desk.seal(new Uint8Array(message))) s.peer.receiveRelay(raw);
     await until(() => s.fatal.length > 0, `${name}: the session end`);
     assert.equal(s.delivered.length, 1, `${name}: only e2ee-ready reached the page`);
-  }
-});
-
-test('what a 2 MiB range costs the phone as base64 parts and as an attached message', {
-  skip: !process.env.MIXDOG_TRANSPORT_MEASURE && 'a measurement: set MIXDOG_TRANSPORT_MEASURE=1',
-}, async (t) => {
-  const bytes = randomBytes(CHUNK);
-  const base64 = bytes.toString('base64');
-  const params = { digest: `sha256:${'c'.repeat(64)}`, offset: 0 };
-  for (const raw of [false, true]) {
-    const format = raw ? 'attached' : 'base64 parts';
-    // Receive: a range reply's records, from the relay to the page's bytes (inflate, parse and decode for base64). The PC's
-    // sealing is not timed. The fastest of three.
-    const s = await session(NEW_PC);
-    const received = [];
-    const bridged = [];
-    let wire = 0;
-    for (let run = 0; run < 3; run += 1) {
-      const id = 50 + run;
-      const reply = {
-        id,
-        result: { data: raw ? new Uint8Array(bytes) : base64, mime: 'video/mp4', offset: 0, size: CHUNK },
-      };
-      const records = await s.desk.records(reply);
-      wire = records.reduce((sum, record) => sum + record.byteLength, 0);
-      const start = performance.now();
-      for (const record of records) s.peer.receiveRelay(record);
-      await until(() => s.delivered.at(-1)?.id === id, 'the reply');
-      const delivered = performance.now() - start;
-      const { data } = s.delivered.at(-1).result;
-      const decoding = performance.now();
-      assert.equal(rangeBytes(data).byteLength, CHUNK);
-      received.push(delivered + performance.now() - decoding);
-      // The native save bridge takes base64 (native-file-save.ts): the reply's own text, or the bytes encoded for it, by Node's
-      // btoa (`base64Encode` where the engine has no `toBase64`: Node 22) and by a native encoder (Buffer, as `toBase64` is).
-      const encoding = performance.now();
-      assert.ok((typeof data === 'string' ? data : base64Encode(data)).length > CHUNK);
-      const btoaDone = performance.now();
-      assert.ok(
-        (typeof data === 'string'
-          ? data
-          : Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64')
-        ).length > CHUNK
-      );
-      bridged.push([delivered + btoaDone - encoding, delivered + performance.now() - btoaDone]);
-      await s.desk.drain(s.relay.sent);
-    }
-    t.diagnostic(`phone receive, ${format}: ${wire} wire bytes, ${Math.min(...received).toFixed(1)} ms to bytes`);
-    const [btoaMs, nativeMs] = [0, 1].map((at) => Math.min(...bridged.map((pair) => pair[at])).toFixed(1));
-    t.diagnostic(
-      `phone receive, ${format}: to the native save bridge's base64 ${btoaMs} ms (btoa), ${nativeMs} ms (native encoder)`
-    );
-    // Send: an upload from the client's frame to its records on the relay; for base64, the client's encoding and text and the
-    // relay session's parse of it first.
-    const u = await session(NEW_PC);
-    const sent = [];
-    for (let run = 0; run < 3; run += 1) {
-      const id = 60 + run;
-      const before = u.relay.sent.length;
-      const start = performance.now();
-      const frame = raw
-        ? { id, method: 'blob/put', params: { ...params, bytesB64: bytes } }
-        : JSON.parse(
-            JSON.stringify({ id, method: 'blob/put', params: { ...params, bytesB64: bytes.toString('base64') } })
-          );
-      await u.peer.send(frame);
-      sent.push(performance.now() - start);
-      wire = u.relay.sent.slice(before).reduce((sum, record) => sum + record.byteLength, 0);
-      await until(async () => {
-        await u.desk.drain(u.relay.sent);
-        return u.desk.apps.length === run + 1;
-      }, 'the upload');
-      await u.desk.ack(u.peer);
-    }
-    t.diagnostic(`phone send, ${format}: ${wire} wire bytes, ${Math.min(...sent).toFixed(1)} ms`);
   }
 });

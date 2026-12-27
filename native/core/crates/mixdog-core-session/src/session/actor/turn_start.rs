@@ -556,6 +556,67 @@ impl SessionActor {
         }
     }
 
+    /// The rows owed to the thread land before the turn takes its prompt ([`TurnStarts::before_turn`](super::super::TurnStarts)).
+    pub(super) fn post_owed(&mut self, start: Box<InputStart>) {
+        // A person's send that waits for this start is not held back: what is owed then follows its turn.
+        let sending = start.reply.is_some() && mixdog_protocol::message_class::is_typed(&start.body);
+        let owed = if sending { None } else { self.deps.turn_starts.before_turn(&self.id) };
+        let Some(owed) = owed else { return self.read_reminder_goal(start) };
+        let token = CancellationToken::new();
+        self.owed_post = Some(token.clone());
+        let jobs = self.jobs_tx.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = token.cancelled() => {}
+                () = owed => {}
+            }
+            let _ = jobs.send(JobDone::OwedPosted(start));
+        });
+    }
+
+    /// Ends the wait of [`Self::post_owed`]: the start goes on to where it is refused.
+    pub(super) fn end_owed_post(&mut self) {
+        if let Some(token) = self.owed_post.take() {
+            token.cancel();
+        }
+    }
+
+    /// The start under way never runs, as [`Self::start_run_read`] and the start gate decide it, or a close waits for its end.
+    pub(super) fn start_ended(&self) -> bool {
+        self.deleting
+            || self.cell.closed.load(SeqCst)
+            || !self.closed_acks.is_empty()
+            || self.core_stops()
+            || self.pending_undo_blocking()
+            || self.undo_abort_starting
+            || self.pending_work.as_ref().is_some_and(|work| self.start_stopped(work) || self.left_queue(work))
+    }
+
+    fn start_stopped(&self, work: &WorkRef) -> bool {
+        work.identities().iter().any(|identity| self.stopped_identity(identity))
+    }
+
+    pub(super) fn owed_posted(&mut self, start: Box<InputStart>) {
+        if self.owed_post.take().is_some() {
+            return self.read_reminder_goal(start);
+        }
+        if !self.deleting && !self.start_stopped(&start.work) && (self.tombstoned || self.cell.closed.load(SeqCst)) {
+            self.starting = false;
+            return self.refuse_at_core_stop(start.reply);
+        }
+        self.pending_work = None;
+        self.start_run_read(*start, None);
+    }
+
+    /// `snapshotPendingGoalReminder` reads the Goal at request preparation, after the earlier Goal calls of this thread.
+    fn read_reminder_goal(&mut self, start: Box<InputStart>) {
+        let (goals, thread) = (self.deps.goals.clone(), self.id.clone());
+        self.goal_call(Box::pin(async move {
+            let goal = goals.stored_goal(&thread).await.ok().flatten();
+            JobDone::ReminderGoal(start, goal)
+        }));
+    }
+
     /// [`Self::start_run_with`] once the input row's facts are read.
     pub(super) fn start_run_read(&mut self, start: InputStart, shown: Option<Goal>) {
         self.starting = false;

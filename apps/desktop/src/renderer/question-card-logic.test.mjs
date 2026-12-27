@@ -3,15 +3,10 @@ import test from 'node:test';
 import {
   approvalQuestions,
   buildAnswers,
-  emptyDraft,
   initQuestionState,
-  pickOption,
-  primaryAction,
-  queuedPlainAnswer,
   questionAwareSubmit,
   steerQueuedAsAnswer,
   questionReducer,
-  typeText,
 } from './question-card-logic.ts';
 
 const questions = [
@@ -114,14 +109,6 @@ test('send path: a failed or throwing answer never enqueues the text', async () 
   }
 });
 
-test('queue path: only plain queued follow-ups answer', () => {
-  assert.equal(queuedPlainAnswer({ id: 'a', text: ' yes ' }), 'yes');
-  assert.equal(queuedPlainAnswer({ id: 'a', text: '/model' }), null);
-  assert.equal(queuedPlainAnswer({ id: 'a', text: 'look', images: [{ id: 1 }] }), null);
-  assert.equal(queuedPlainAnswer({ id: 'a', text: 'look', pastedTexts: { 1: { id: 1 } } }), null);
-  assert.equal(queuedPlainAnswer({ id: 'a', text: 'x', images: [], pastedImages: {} }), 'x');
-});
-
 test('steer path: Steer now answers the question instead of interrupting', async () => {
   const answers = [];
   const ok = await steerQueuedAsAnswer(
@@ -160,29 +147,6 @@ test('steer path: Steer now answers the question instead of interrupting', async
   );
 });
 
-test('adaptive primary button', () => {
-  let drafts = questions.map(emptyDraft);
-  assert.equal(primaryAction(drafts, 0), 'skip');
-  assert.equal(primaryAction(drafts, 1), 'close');
-  drafts = [pickOption(drafts[0], 1, false), drafts[1]];
-  assert.equal(primaryAction(drafts, 0), 'next');
-  assert.equal(primaryAction(drafts, 1), 'send');
-  assert.equal(primaryAction([emptyDraft()], 0), 'close');
-});
-
-test('picking clears text, typing clears picks, answers align by index', () => {
-  let d = typeText(pickOption(emptyDraft(), 0, true), 'free');
-  assert.deepEqual(d, { selected: [], text: 'free' });
-  d = pickOption(d, 1, true);
-  d = pickOption(d, 0, true);
-  assert.deepEqual(d, { selected: [0, 1], text: '' });
-  assert.deepEqual(buildAnswers(questions, [emptyDraft(), d]), [null, { selected: ['p', 'q'] }]);
-  assert.deepEqual(buildAnswers(questions, [typeText(emptyDraft(), ' hi '), emptyDraft()]), [
-    { selected: [], text: 'hi' },
-    null,
-  ]);
-});
-
 test('rapid multi-select picks all land (no lost updates)', () => {
   let state = initQuestionState(questions);
   state = questionReducer(state, { type: 'step', delta: 1 });
@@ -200,16 +164,4 @@ test('rapid multi-select picks all land (no lost updates)', () => {
 test('approvalQuestions rejects missing questions', () => {
   assert.equal(approvalQuestions({}), null);
   assert.equal(approvalQuestions({ questions: questions }).length, 2);
-});
-
-test('approvalQuestions keeps each option tradeoff for the card', () => {
-  const [q] = approvalQuestions({
-    questions: [
-      { question: 'Q?', header: 'h', options: [{ label: 'A', description: 'Fast, local only.' }, { label: 'B' }] },
-    ],
-  });
-  assert.deepEqual(q.options, [
-    { label: 'A', description: 'Fast, local only.' },
-    { label: 'B', description: '' },
-  ]);
 });

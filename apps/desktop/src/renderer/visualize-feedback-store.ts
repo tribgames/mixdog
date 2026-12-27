@@ -380,7 +380,7 @@ export function visualizeFeedbackPending(value: VisualizeFeedback): boolean {
 /** Most pins one session holds for its next message. */
 export const MAX_VISUALIZE_PINS = 20;
 /** Most choice groups (tab, pane, group) one session holds. */
-export const MAX_VISUALIZE_CHOICE_GROUPS = 20;
+const MAX_VISUALIZE_CHOICE_GROUPS = 20;
 
 export function visualizePinsFull(sessionId: string): boolean {
   return visualizeFeedbackFor(sessionId).pins.length >= MAX_VISUALIZE_PINS;
@@ -610,11 +610,11 @@ export function visualizePaneChoices(
     .map(({ group, choice }) => ({ group, choice }));
 }
 
-export function visualizePinChip(pin: VisualizePin, n: number): string {
+function visualizePinChip(pin: VisualizePin, n: number): string {
   return `${n} · ${pin.label}`;
 }
 
-export function visualizeChoicesChip(choices: readonly VisualizeChoice[]): string {
+function visualizeChoicesChip(choices: readonly VisualizeChoice[]): string {
   return `☑ ${choices.map((choice) => choice.label || choice.choice).join(', ')}`;
 }
 
@@ -629,7 +629,7 @@ function visualizeTweaksLabel(tweaks: readonly VisualizeTweakSet[]): string {
   return tweaks.map(visualizeTweakChangesText).join('; ');
 }
 
-export function visualizeTweaksChip(tweaks: readonly VisualizeTweakSet[]): string {
+function visualizeTweaksChip(tweaks: readonly VisualizeTweakSet[]): string {
   return `${VISUALIZE_TWEAKS_MARK} ${visualizeTweaksLabel(tweaks)}`;
 }
 

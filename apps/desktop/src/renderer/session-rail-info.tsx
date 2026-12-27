@@ -585,8 +585,6 @@ type PrefetchOutcome = {
   value: unknown;
 };
 
-type PrefetchSettleReason = 'settled' | 'cancelled';
-
 type SettledPrefetchPayload = {
   value: unknown;
   reading: number | null;
@@ -620,7 +618,6 @@ type PrefetchEntry = {
   adopted: boolean;
   eligible: boolean;
   cancelled: boolean;
-  waiters: Set<(reason: PrefetchSettleReason) => void>;
 };
 
 export const ContextPrefetchOwnerContext = createContext<object | undefined>(undefined);
@@ -1096,19 +1093,11 @@ function cachedMatchesExact(cached: CachedContextStatus, target: ContextMeasurem
   );
 }
 
-function drainPrefetchWaiters(entry: PrefetchEntry, reason: PrefetchSettleReason): void {
-  if (entry.waiters.size === 0) return;
-  const waiters = [...entry.waiters];
-  entry.waiters.clear();
-  for (const notify of waiters) notify(reason);
-}
-
 function cancelPrefetchEntry(entry: PrefetchEntry): void {
   removePrefetchEntry(contextStatusInFlight, entry);
   removePrefetchEntry(contextStatusPrefetched, entry);
   if (entry.cancelled) return;
   entry.cancelled = true;
-  drainPrefetchWaiters(entry, 'cancelled');
 }
 
 onSessionCompactEpochAdvance((sessionId, epoch, source) => {
@@ -1329,31 +1318,6 @@ export function hasDrawableContextStatus(
     return true;
   }
   return statusCompatibleAsFallback(sessionId, cached.value, cached, target);
-}
-
-/** True once no active entry prefetch matching the target is still in flight for `sessionId`. */
-export function isContextStatusPrefetchSettled(
-  sessionId: string,
-  reading?: number | null,
-  options?: ContextStatusOptions
-): boolean {
-  if (!sessionId) return true;
-  return !findMatchingInFlight(sessionId, reading, options);
-}
-
-/** Invokes `onSettled` once the active entry prefetch matching the target settles or is cancelled. */
-export function onContextStatusPrefetchSettled(
-  sessionId: string,
-  onSettled: (reason: PrefetchSettleReason) => void,
-  reading?: number | null,
-  options?: ContextStatusOptions
-): () => void {
-  const entry = sessionId ? findMatchingInFlight(sessionId, reading, options) : undefined;
-  if (!entry || entry.cancelled) return () => {};
-  entry.waiters.add(onSettled);
-  return () => {
-    entry.waiters.delete(onSettled);
-  };
 }
 
 function nextContextStatusGen(sessionId: string): number {
@@ -1644,7 +1608,6 @@ export function prefetchContextStatus(
     adopted: false,
     eligible: false,
     cancelled: false,
-    waiters: new Set(),
   };
   entry.request = readContextStatus(sessionId)
     .then(
@@ -1740,7 +1703,6 @@ export function prefetchContextStatus(
     })
     .finally(() => {
       removePrefetchEntry(contextStatusInFlight, entry);
-      drainPrefetchWaiters(entry, !entry.cancelled && entry.eligible ? 'settled' : 'cancelled');
     });
   addPrefetchEntry(contextStatusInFlight, entry);
   return options?.unleased

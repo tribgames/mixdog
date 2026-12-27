@@ -8,13 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import {
-  APP_BOUND_KEY_FILE,
-  AppBoundKeyStore,
-  appBoundBlobSha256,
-  base64Bytes,
-  readAppBoundBlobSha256,
-} from './profile-import-key.ts';
+import { APP_BOUND_KEY_FILE, AppBoundKeyStore } from './profile-import-key.ts';
 
 const BLOB_A = 'QVBQQgEAAADQjJ3fARXREYx6AMBPwpfr';
 const BLOB_B = 'QVBQQgEAAAAAAAAAAAAAAAAAAAAAAAAA';
@@ -36,30 +30,6 @@ function fixture(t, encryption = fakeEncryption()) {
   const file = join(dir, APP_BOUND_KEY_FILE);
   return { dir, file, store: new AppBoundKeyStore(file, encryption) };
 }
-
-test('the binding is the SHA-256 of the exact app_bound_encrypted_key text from Local State', async (t) => {
-  const { dir } = fixture(t);
-  assert.equal(appBoundBlobSha256(BLOB_A), sha256(BLOB_A));
-  const localState = join(dir, 'Local State');
-  writeFileSync(
-    localState,
-    JSON.stringify({ os_crypt: { encrypted_key: 'REBBUEkAAQID', app_bound_encrypted_key: BLOB_A } })
-  );
-  assert.equal(await readAppBoundBlobSha256(localState), sha256(BLOB_A));
-  // No App-Bound key (older Chrome), unreadable or malformed Local State: no binding, never a throw.
-  writeFileSync(localState, JSON.stringify({ os_crypt: { encrypted_key: 'REBBUEkAAQID' } }));
-  assert.equal(await readAppBoundBlobSha256(localState), undefined);
-  writeFileSync(localState, 'not json');
-  assert.equal(await readAppBoundBlobSha256(localState), undefined);
-  assert.equal(await readAppBoundBlobSha256(join(dir, 'missing')), undefined);
-});
-
-test('base64Bytes matches standard base64 for every tail length without making a string', () => {
-  for (const length of [0, 1, 2, 3, 31, 32, 33]) {
-    const bytes = randomBytes(length);
-    assert.equal(base64Bytes(bytes).toString('latin1'), bytes.toString('base64'), `length ${length}`);
-  }
-});
 
 test('a saved key is encrypted at rest and returned only for the blob it was bound to', async (t) => {
   const { file, store } = fixture(t);

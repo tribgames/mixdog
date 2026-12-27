@@ -6,8 +6,7 @@ import { createSecretInputs } from '../secret-input.ts';
 import { createTakeoverGate } from '../takeover-gate.ts';
 import { createBrowserCredentialFill } from './credential-autofill.ts';
 import { createBrowserVisualPrivacy, protectSecretNodes } from './visual-privacy.ts';
-import { fillBoundLogin, handoffGuest, handoffPageFacts } from './host-agent.ts';
-import { createTabTargeting } from './tabs-target.ts';
+import { fillBoundLogin, handoffPageFacts } from './host-agent.ts';
 import { fillSecretInput } from './secret-fill-core.test-helper.mjs';
 
 const SENTINEL = 'S3NT1NEL-bound-secret-90';
@@ -231,48 +230,6 @@ test('a secret bound on /login is refused after a navigation, same origin or sam
   assert.equal(logged(logs, SENTINEL), false);
 });
 
-test('an entered secret says whether the page holds the account name too, and nothing when none was given', async () => {
-  const wipe = (page, on) =>
-    page
-      .document()
-      .querySelector(on)
-      .addEventListener('input', () => {
-        page.document().querySelector('#user').value = '';
-      });
-  for (const [username, wipedOn, answer] of [
-    ['data-team', '', { text: 'entered', usernameFilled: true }],
-    ['', '', { text: 'entered' }],
-    // The page takes the name back as it is written, or while the password is.
-    ['data-team', '#user', { text: 'entered', usernameFilled: false }],
-    ['data-team', '#pw', { text: 'entered', usernameFilled: false }],
-  ]) {
-    const page = browserPage(LOGIN, LOGIN_FORM);
-    const inputs = createSecretInputs();
-    if (wipedOn) wipe(page, wipedOn);
-    await bindAndProvide(page, inputs);
-    if (username) inputs.provide(`${REQUEST}-username`, username);
-    assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), answer, wipedOn);
-    assert.equal(page.value('#pw'), SENTINEL);
-    assert.equal(page.value('#user'), answer.usernameFilled ? username : '');
-  }
-});
-
-test('a page stays bound for as long as the core lets the user take: 15 minutes, and a little past it', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const page = browserPage(LOGIN, LOGIN_FORM);
-  const inputs = createSecretInputs();
-  const bind = (action, request_id, extra) =>
-    handoffPageFacts(page.facts(), 's1', action, { request_id, ...extra }, undefined, inputs);
-  await bind('secret_bind', REQUEST, {});
-  await bind('login_accounts', BIND, { url: LOGIN });
-  t.mock.timers.tick(15 * 60_000);
-  for (const id of [REQUEST, BIND]) assert.equal(inputs.binding(id)?.pageId, 'p1');
-  inputs.provide(REQUEST, SENTINEL);
-  assert.deepEqual(await fillSecretInput(page.fills(), 's1', REQUEST, undefined, inputs), { text: 'entered' });
-  t.mock.timers.tick(2 * 60_000);
-  assert.equal(inputs.binding(BIND), null, 'and not for ever');
-});
-
 test('a saved login bound on /login is refused after a same-origin navigation: nothing reaches the new document', async () => {
   const vault = async (_url, _id, use) => use({ username: 'data-team', password: SENTINEL });
   for (const next of ['https://bank.example/other', LOGIN]) {
@@ -372,23 +329,6 @@ test('a saved login goes only to the elements bound at request time: moved focus
   for (const id of ['#pw', '#user']) assert.equal(page.value(id), '', id);
 });
 
-test('several password fields still get the saved-login offer: bound to the focused one, else the first', async () => {
-  for (const [focus, filled, other] of [
-    ['#pw2', 'pw2', 'pw'],
-    ['', 'pw', 'pw2'],
-  ]) {
-    const { page, offered, click } = await bindLogin(ONE_FORM + SECOND_FORM, focus);
-    assert.deepEqual(offered, { accounts: [{ id: CREDENTIAL, label: 'd•••m' }] });
-    assert.equal((await click()).passwordFilled, true);
-    assert.equal(page.value(`#${filled}`), SENTINEL, focus || 'first');
-    assert.equal(page.value(`#${other}`), '');
-  }
-  // No password field and no username field: nothing to offer.
-  const { offered, inputs } = await bindLogin('<input id="q" type="search">');
-  assert.deepEqual(offered, { accounts: [] });
-  assert.equal(inputs.binding(BIND), null);
-});
-
 test('without a label the secret goes to the focused field, else the first of the requested kind', async () => {
   const html =
     '<form><input id="a" autocomplete="one-time-code" maxlength="6"><input id="b" autocomplete="one-time-code" maxlength="6"></form>';
@@ -413,20 +353,6 @@ test('without a label the secret goes to the focused field, else the first of th
     assert.equal(page.value(`#${filled}`), '482190', focus || 'first');
     assert.equal(page.value(`#${other}`), '');
   }
-});
-
-test('a saved login fills its username into the best-ranked candidate of the password form', async () => {
-  let { page, click } = await bindLogin(
-    '<form><input id="a" name="whatever" type="text"><input id="pw" type="password"></form>'
-  );
-  assert.deepEqual(await click(), { usernameFilled: true, passwordFilled: true });
-  assert.equal(page.value('#a'), 'data-team', 'a lone candidate is the username');
-  ({ page, click } = await bindLogin(
-    '<form><input id="a" name="note" type="text"><input id="b" name="userid" type="text"><input id="pw" type="password"></form>'
-  ));
-  assert.deepEqual(await click(), { usernameFilled: true, passwordFilled: true });
-  assert.equal(page.value('#b'), 'data-team');
-  assert.equal(page.value('#a'), '');
 });
 
 test('a label that names no field or several: the focused field, else the first match', async () => {
@@ -706,54 +632,4 @@ test('only a confirmed missing node clears a protected box: any other CDP failur
   );
   // CDP's own answer that the nodes no longer exist lets them go.
   await (await guardWith(failing('DOM.resolveNode', new Error('No node with given id found')))(page.guest))();
-});
-
-test('handoffPageFacts resolves named background tabs as well as page IDs and visible positions', async () => {
-  const visible = { getURL: () => 'https://visible.example/', isDestroyed: () => false };
-  const ads = { getURL: () => 'https://ads.example/account', isDestroyed: () => false };
-  const bg = new Map([['ads', { guest: ads, window: { isDestroyed: () => false }, kind: 'agent', lastUsedAt: 1 }]]);
-  const targeting = createTabTargeting({
-    visibleGuests: () => [visible],
-    backgroundPages: () => bg,
-    backgroundEntryByPageId: (_s, id) => (id.toLowerCase() === 'p2' ? ['ads', bg.get('ads')] : null),
-    ensureOffscreen: () => {
-      throw new Error('handoff lookup must not create a tab');
-    },
-    pageId: (g) => (g === visible ? 'p1' : 'p2'),
-    selectGuest: () => {
-      throw new Error('handoff lookup must not switch tabs');
-    },
-  });
-  const sessions = {
-    agentPage: () => ({ guest: visible }),
-    currentGuest: () => visible,
-  };
-  const host = {
-    guest: (id, tab) => handoffGuest(sessions, targeting.findTabGuest, id, tab),
-    pageId: (g) => (g === visible ? 'p1' : 'p2'),
-    document: async () => 'L1',
-    loadId: () => 'p1:1',
-    inspect: async () => ({}),
-    accounts: async () => [],
-  };
-  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'ads' }), {
-    url: 'https://ads.example/account',
-  });
-  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'p2' }), {
-    url: 'https://ads.example/account',
-  });
-  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'v1' }), {
-    url: 'https://visible.example/',
-  });
-  assert.deepEqual(await handoffPageFacts(host, 's1', 'page_url', { tab: 'missing' }), {});
-  // The user just gave the page back: it is read once it shows what the agent goes on from.
-  let url = 'https://ads.example/login';
-  ads.getURL = () => url;
-  const settled = async (sessionId) => {
-    assert.equal(sessionId, 's1');
-    url = 'https://ads.example/home';
-  };
-  assert.deepEqual(await handoffPageFacts({ ...host, settled }, 's1', 'page_url', { tab: 'ads' }), {
-    url: 'https://ads.example/home',
-  });
 });

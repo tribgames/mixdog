@@ -15,7 +15,7 @@ window.matchMedia = () => ({ matches: false, addListener() {}, removeListener() 
 window.HTMLCanvasElement.prototype.getContext = () => null;
 
 const { Terminal } = await import('@xterm/xterm');
-const { attachTerminalClipboardKeys, terminalClipboardChord } = await import('./terminal-clipboard-keys.ts');
+const { attachTerminalClipboardKeys } = await import('./terminal-clipboard-keys.ts');
 
 const KEY_CODES = { a: 65, c: 67, v: 86 };
 
@@ -59,26 +59,6 @@ async function openTerminal(isMac = false) {
   return { term, sent, copied, press, write };
 }
 
-test('clipboard chords: Ctrl(+Shift)+C/V off macOS, Cmd+C/V on it; Ctrl+C without a selection stays an interrupt', () => {
-  const chord = (letter, modifiers, isMac = false, hasSelection = false) =>
-    terminalClipboardChord(
-      { keyCode: KEY_CODES[letter], ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, ...modifiers },
-      isMac,
-      hasSelection
-    );
-  assert.equal(chord('v', { ctrlKey: true }), 'paste');
-  assert.equal(chord('v', { ctrlKey: true, shiftKey: true }), 'paste');
-  assert.equal(chord('c', { ctrlKey: true, shiftKey: true }), 'copy');
-  assert.equal(chord('c', { ctrlKey: true }, false, true), 'copy');
-  assert.equal(chord('c', { ctrlKey: true }), null);
-  assert.equal(chord('v', { ctrlKey: true, altKey: true }), null);
-  assert.equal(chord('a', { ctrlKey: true }), null);
-  assert.equal(chord('v', { metaKey: true }, true), 'paste');
-  assert.equal(chord('c', { metaKey: true }, true), 'copy');
-  assert.equal(chord('c', { ctrlKey: true }, true, true), null, 'Ctrl+C on macOS is always the interrupt');
-  assert.equal(chord('v', { ctrlKey: true }, true), null);
-});
-
 test('Ctrl+V reaches the browser paste instead of sending ^V, and the paste goes through xterm (bracketed)', async () => {
   const { sent, press, write, term } = await openTerminal();
   for (const modifiers of [{ ctrlKey: true }, { ctrlKey: true, shiftKey: true }]) {
@@ -108,31 +88,5 @@ test('Ctrl+C copies a selection and is otherwise the interrupt; Ctrl+Shift+C cop
   press('c', { ctrlKey: true, shiftKey: true });
   assert.deepEqual(copied, ['hello', 'world']);
   assert.deepEqual(sent, ['\x03', '\x01'], 'a copy sends nothing to the program');
-  term.dispose();
-});
-
-test('a Ctrl+C copy clears the selection, so the next Ctrl+C interrupts the program', async () => {
-  const { sent, copied, press, write, term } = await openTerminal();
-  await write('building...');
-  term.select(0, 0, 8);
-  press('c', { ctrlKey: true });
-  assert.deepEqual(copied, ['building']);
-  assert.deepEqual(sent, []);
-  assert.equal(term.hasSelection(), false);
-  press('c', { ctrlKey: true });
-  assert.deepEqual(copied, ['building']);
-  assert.deepEqual(sent, ['\x03']);
-  term.dispose();
-});
-
-test('macOS: Cmd+C copies the selection and Cmd+V is left to the native paste', async () => {
-  const { sent, copied, press, write, term } = await openTerminal(true);
-  await write('hello');
-  term.select(0, 0, 5);
-  press('c', { metaKey: true });
-  const paste = press('v', { metaKey: true });
-  assert.equal(paste.defaultPrevented, false);
-  assert.deepEqual(copied, ['hello']);
-  assert.deepEqual(sent, []);
   term.dispose();
 });

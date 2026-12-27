@@ -52,7 +52,7 @@ export function isFileGone(reason: unknown): boolean {
 }
 
 /** A save refused because the disk text differs from the text it was based on
- *  (project-files.ts words every such refusal "changed on disk"). */
+ *  (mixdog-workspace fsops.rs words every such refusal "changed on disk"). */
 export function isFileChangedOnDisk(reason: unknown): boolean {
   return /changed on disk/i.test(errorMessage(reason));
 }

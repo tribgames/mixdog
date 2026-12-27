@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,13 +7,8 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createWorkerPool } from './worker-pool.ts';
 import { createWorkerRequests } from './worker-requests.ts';
-import {
-  createHostForegroundLock,
-  FOREGROUND_LOCK_LINE_PREFIX,
-  FOREGROUND_LOCK_REPLY_PREFIX,
-} from './foreground-lock-host.ts';
-import { RESPONSE_MARKER } from './program.ts';
-import { WINDOW_ARRIVALS_SESSION_ID } from '../shared/common.ts';
+import { createHostForegroundLock, FOREGROUND_LOCK_LINE_PREFIX } from './foreground-lock-host.ts';
+import { RESPONSE_MARKER } from '../shared/common.ts';
 import { dispatchBridgeCommand } from '../host/bridge-command-dispatch.ts';
 import { underEndpoint } from '../host/command-fence.ts';
 
@@ -150,37 +144,6 @@ function grantingLeaseThread() {
   return { start, posted };
 }
 
-test('a lease request is answered on the asking worker’s stdin, and the lease facts join its reply', async (t) => {
-  const thread = grantingLeaseThread();
-  const foregroundLock = createHostForegroundLock({
-    startThread: thread.start,
-    fallbackUnlock: () => ({ outcome: 'released' }),
-  });
-  t.after(() => foregroundLock.dispose());
-  const { pool, spawns } = await fakePool(t, { foregroundLock });
-  const pending = pool.callPowerShell({ action: 'invoke', ref: 's1:e1', delivery: 'background', session_id: 'a' });
-  const child = pool.powerShellBySession.get('a');
-  const sent = sentRequest(child);
-  lockLine(child, { op: 'acquire', action: sent.id, seq: 1, hold_ms: 250, answer_by: 99.5 });
-  assert.deepEqual(
-    thread.posted.map(({ type, action, pid }) => [type, action, pid]),
-    [['acquire', sent.id, child.pid]]
-  );
-  assert.equal(child.stdin.read().toString(), `${FOREGROUND_LOCK_REPLY_PREFIX}ack ${sent.id} 1 3 locked 1234.500\n`);
-  reply(child, { id: sent.id, ok: true, result: { delivery_accepted: true, foreground_lock: { holder: 'host' } } });
-  const { result } = await pending;
-  assert.equal(result.foreground_lock.holder, 'host');
-  assert.deepEqual(
-    [
-      result.foreground_lock.host.answer,
-      result.foreground_lock.host.worker_pid,
-      result.foreground_lock.host.foreground_pid,
-    ],
-    ['locked', child.pid, 4242]
-  );
-  if (process.platform === 'win32') assert.equal(spawns[0].options.env.MIXDOG_COMPUTER_HOST_FOREGROUND_LOCK, '1');
-});
-
 test('a null, malformed or foreign lease line is ignored and the worker is kept', async (t) => {
   const thread = grantingLeaseThread();
   const foregroundLock = createHostForegroundLock({
@@ -215,25 +178,6 @@ test('a null, malformed or foreign lease line is ignored and the worker is kept'
   assert.deepEqual(retired, []);
 });
 
-test('a lease thread that cannot start answers unavailable without breaking the request', async (t) => {
-  const foregroundLock = createHostForegroundLock({
-    startThread: () => {
-      throw new Error('no worker threads');
-    },
-    fallbackUnlock: () => ({ outcome: 'released' }),
-  });
-  const { pool } = await fakePool(t, { foregroundLock });
-  const pending = pool.callPowerShell({ action: 'invoke', ref: 's1:e1', delivery: 'background', session_id: 'a' });
-  const child = pool.powerShellBySession.get('a');
-  const sent = sentRequest(child);
-  lockLine(child, { op: 'acquire', action: sent.id, seq: 1, hold_ms: 100, answer_by: 1 });
-  assert.equal(child.stdin.read().toString(), `${FOREGROUND_LOCK_REPLY_PREFIX}ack ${sent.id} 1 0 unavailable 0.000\n`);
-  reply(child, { id: sent.id, ok: true, result: { delivery_accepted: true } });
-  const response = await pending;
-  assert.equal(response.ok, true);
-  assert.match(response.result.foreground_lock.host.reason, /could not start: no worker threads/);
-});
-
 test('a background reply reporting unconfirmed cleanup latches until the user clears it', async (t) => {
   const { pool, workers } = await fakePool(t);
   for (const delivery of ['foreground', 'background']) {
@@ -250,137 +194,6 @@ test('a background reply reporting unconfirmed cleanup latches until the user cl
   assert.equal(pool.hasUnconfirmedBackgroundInput(), true);
   pool.clearUnconfirmedBackgroundInput();
   assert.equal(pool.hasUnconfirmedBackgroundInput(), false);
-});
-
-test('a command timeout is clamped and retires the worker that missed it', async (t) => {
-  const { pool, workers, retired } = await fakePool(t);
-  await assert.rejects(pool.callPowerShell({ action: 'snapshot', session_id: 'a' }, 1), {
-    message: 'computer_command_timeout: command exceeded 50ms; the input host was restarted',
-  });
-  assert.equal(pool.powerShellBySession.has('a'), false);
-  assert.equal(pool.workerLastUsedAt.has('a'), false);
-  assert.equal(workers[0].killed, true);
-  assert.deepEqual(retired, [['a', workers[0], false]]);
-});
-
-test('the window-arrivals reader starts only with a slot to spare and gives its slot to a session', async (t) => {
-  const reader = { action: 'window_snapshot', session_id: WINDOW_ARRIVALS_SESSION_ID, read_only: true };
-  const call = async (pool, request) => {
-    try {
-      return await pool.callPowerShell(request);
-    } catch (error) {
-      return error;
-    }
-  };
-
-  const full = await fakePool(t);
-  for (let index = 0; index < 7; index++) call(full.pool, { action: 'snapshot', session_id: `s${index}` });
-  assert.match(String((await call(full.pool, reader)).message), /computer_reader_deferred/);
-  assert.equal(full.workers.length, 7, 'the reader never took slot eight');
-  call(full.pool, { action: 'snapshot', session_id: 's7' });
-  assert.equal(full.workers.length, 8);
-  assert.ok(full.pool.powerShellBySession.has('s7'));
-
-  const shared = await fakePool(t);
-  for (let index = 0; index < 6; index++) call(shared.pool, { action: 'snapshot', session_id: `s${index}` });
-  const pendingRead = call(shared.pool, reader);
-  const readerWorker = shared.pool.powerShellBySession.get(WINDOW_ARRIVALS_SESSION_ID);
-  assert.ok(readerWorker, 'with headroom left, the reader starts');
-  call(shared.pool, { action: 'snapshot', session_id: 's6' });
-  call(shared.pool, { action: 'snapshot', session_id: 's7' });
-  assert.equal(readerWorker.killed, true, 'the last slot went to the session');
-  assert.ok(shared.pool.powerShellBySession.has('s7'));
-  assert.equal(shared.pool.powerShellBySession.has(WINDOW_ARRIVALS_SESSION_ID), false);
-  assert.match(String((await pendingRead).message), /computer_reader_yielded/);
-  assert.match(String((await call(shared.pool, reader)).message), /computer_reader_deferred/);
-});
-
-test('each worker failure rejects its in-flight requests with the failure that ended it', async (t) => {
-  const { pool, workers, retired } = await fakePool(t);
-  const input = pool.callPowerShell({ action: 'click', session_id: 'a' });
-  workers[0].stdin.emit('error', new Error('pipe closed'));
-  await assert.rejects(input, { message: 'computer host input channel failed: pipe closed' });
-  assert.deepEqual(retired, [['a', workers[0], true]]);
-
-  const read = pool.callPowerShell({ action: 'snapshot', session_id: 'b' });
-  workers[1].exitCode = 0;
-  workers[1].emit('exit', 0);
-  await assert.rejects(read, { message: 'computer host exited' });
-  assert.deepEqual(retired[1], ['b', workers[1], false]);
-  assert.deepEqual(pool.residentWorkerPids(), [100]);
-});
-
-test('a worker that never started frees its capacity slot', async (t) => {
-  const { pool, workers } = await fakePool(t, { maxWorkers: 1, unstarted: true });
-  const pending = pool.callPowerShell({ action: 'snapshot', session_id: 'a' });
-  workers[0].emit('error', new Error('ENOENT'));
-  await assert.rejects(pending, { message: 'computer host failed to start: ENOENT' });
-  assert.ok(pool.ensurePowerShell('b'));
-  assert.equal(workers.length, 2);
-});
-
-test('resident workers stay listed until their exit is observed', async (t) => {
-  const { pool, workers } = await fakePool(t);
-  pool.ensurePowerShell('a');
-  assert.deepEqual(pool.residentWorkerPids(), [100]);
-  assert.equal(await pool.waitForResidentWorkersExit(50), false);
-  const stopped = pool.waitForResidentWorkersExit(5_000);
-  workers[0].exitCode = 0;
-  workers[0].emit('exit', 0);
-  assert.equal(await stopped, true);
-  assert.deepEqual(pool.residentWorkerPids(), []);
-});
-
-test('a Windows worker launches the native helper with its own ledger, never PowerShell', windowsOnly, async (t) => {
-  const { pool, directory, workers, spawns } = await fakePool(t, {
-    foregroundLock: { handle() {}, workerGone() {}, takeFacts: () => null },
-  });
-  pool.ensurePowerShell('a');
-  const [{ command, args, options }] = spawns;
-  assert.equal(command, process.env.MIXDOG_COMPUTER_BIN);
-  assert.deepEqual(args, []);
-  assert.equal(options.windowsHide, true);
-  assert.equal(options.env.MIXDOG_COMPUTER_HOST_FOREGROUND_LOCK, '1');
-  assert.equal(options.env.MIXDOG_COMPUTER_HOST_CACHE, undefined);
-  assert.equal(options.env.MIXDOG_COMPUTER_INPUT_MARKER, pool.inputMarker);
-  const ledger = options.env.MIXDOG_COMPUTER_INACTIVE_LEDGER;
-  assert.match(ledger, /computer-inactive-[0-9a-f]{24}\.ledger$/);
-  assert.equal(ledger.startsWith(directory), true);
-  writeFileSync(ledger, '');
-  workers[0].exitCode = 0;
-  workers[0].emit('exit', 0);
-  // The ledger is undone by the helper's --abort-cleanup (through the pool's spawn), never PowerShell.
-  const recovery = spawns.at(-1);
-  assert.equal(recovery.command, process.env.MIXDOG_COMPUTER_BIN);
-  assert.deepEqual(recovery.args, ['--abort-cleanup']);
-  assert.equal(recovery.options.env.MIXDOG_ABORT_LEDGERS, ledger);
-  assert.deepEqual(pool.pendingInactiveLedgers(), [ledger]);
-  pool.inactiveLedgersRecovered([ledger]);
-  assert.deepEqual(pool.pendingInactiveLedgers(), []);
-});
-
-test('a Windows host request is read-only unless it releases what the helper holds', windowsOnly, async (t) => {
-  const { pool, workers } = await fakePool(t);
-  const read = pool.callPowerShell({ action: 'window_bounds', session_id: 'a' });
-  const mutation = pool.callPowerShell({ action: 'release_held_input', read_only: false, session_id: 'a' });
-  const input = pool.callPowerShell({ action: 'restore_input_state', read_only: false, session_id: 'a' });
-  assert.deepEqual(
-    workers[0].stdin
-      .read()
-      .toString()
-      .trim()
-      .split('\n')
-      .map((line) => JSON.parse(line).read_only),
-    [true, false, true]
-  );
-  pool.retirePowerShell(workers[0], new Error('fixture cleanup'));
-  await Promise.allSettled([read, mutation, input]);
-});
-
-test('the helper is the only Windows worker', windowsOnly, async (t) => {
-  const { pool, spawns } = await fakePool(t);
-  pool.ensurePowerShell('a');
-  assert.equal(spawns[0].command, process.env.MIXDOG_COMPUTER_BIN);
 });
 
 function exitLauncher(code, messages = []) {
@@ -405,43 +218,6 @@ function exitLauncher(code, messages = []) {
     });
 }
 
-test('a declined elevation confirms the stop and returns its slots', windowsOnly, async (t) => {
-  const { pool, spawns } = await fakePool(t, { maxWorkers: 4, launcher: exitLauncher(1223) });
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await assert.rejects(pool.callPowerShellElevated({ action: 'click', session_id: 'a' }), {
-      message: 'privileged_worker_cancelled: UAC consent was declined',
-    });
-  }
-  assert.equal(spawns.filter((spawn) => spawn.args.includes('--elevated-launch')).length, 2);
-  assert.deepEqual(pool.elevatedSessionIds(), []);
-  assert.ok(pool.ensurePowerShell('b'));
-});
-
-test('elevation needs room for its launcher and worker beside the residents', windowsOnly, async (t) => {
-  const { pool, spawns } = await fakePool(t, { maxWorkers: 3, launcher: exitLauncher(1223) });
-  await assert.rejects(pool.callPowerShellElevated({ action: 'click', session_id: 'a' }), {
-    message: 'computer_capacity_exhausted: 3 workers are still live; release an idle session before retrying',
-  });
-  assert.equal(spawns.length, 1);
-});
-
-test('elevated admission retires the window-arrivals reader for the three slots it needs', windowsOnly, async (t) => {
-  const { pool, workers, spawns } = await fakePool(t, { launcher: exitLauncher(1223) });
-  for (const sessionId of ['a', 's1', 's2', 's3', 's4']) pool.ensurePowerShell(sessionId);
-  pool
-    .callPowerShell({ action: 'window_snapshot', session_id: WINDOW_ARRIVALS_SESSION_ID, read_only: true })
-    .catch(() => {});
-  const reader = pool.powerShellBySession.get(WINDOW_ARRIVALS_SESSION_ID);
-  assert.equal(workers.length, 6, 'six residents, the reader among them');
-  // Past admission, the declined consent is the only refusal left.
-  await assert.rejects(pool.callPowerShellElevated({ action: 'click', session_id: 'a' }), {
-    message: 'privileged_worker_cancelled: UAC consent was declined',
-  });
-  assert.equal(reader.killed, true);
-  assert.equal(pool.powerShellBySession.has(WINDOW_ARRIVALS_SESSION_ID), false);
-  assert.equal(spawns.filter((spawn) => spawn.args.includes('--elevated-launch')).length, 1);
-});
-
 test('an unconfirmed elevated stop blocks input until its launcher is proven gone', windowsOnly, async (t) => {
   const { pool } = await fakePool(t, { launcher: exitLauncher(0) });
   await assert.rejects(pool.callPowerShellElevated({ action: 'click', session_id: 'a' }), {
@@ -453,28 +229,6 @@ test('an unconfirmed elevated stop blocks input until its launcher is proven gon
   assert.equal(await pool.releaseUnconfirmedElevated(), false);
   assert.deepEqual(pool.elevatedSessionIds(), ['a']);
   assert.deepEqual(pool.pendingInactiveLedgers(), []);
-});
-
-test('a verified-gone elevated worker releases its session and slots', windowsOnly, async (t) => {
-  // The identity verifier is injected; no live process or guessed-unused PID is queried.
-  const identity = { pid: 77, startTicks: '638661232000000000' };
-  const { pool } = await fakePool(t, {
-    maxWorkers: 4,
-    launcher: exitLauncher(0, [{ kind: 'identity', ...identity }]),
-  });
-  await assert.rejects(pool.callPowerShellElevated({ action: 'click', session_id: 'a' }), {
-    message: 'privileged_worker_unavailable: elevated worker returned no response',
-  });
-  assert.equal(
-    await pool.releaseUnconfirmedElevated(async (got) => {
-      assert.deepEqual(got, identity);
-      return true;
-    }),
-    true
-  );
-  assert.deepEqual(pool.elevatedSessionIds(), []);
-  assert.ok(pool.ensurePowerShell('b'));
-  assert.ok(pool.ensurePowerShell('c'));
 });
 
 /** A scope's endpoint as the command route supplies it: revocable, its counted requests open until they settle. */

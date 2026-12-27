@@ -13,7 +13,7 @@ export interface OutlineHeading {
 }
 
 /** GitHub-style anchor slug of a heading's text. */
-export function slugifyHeading(text: string): string {
+function slugifyHeading(text: string): string {
   return text
     .trim()
     .toLowerCase()

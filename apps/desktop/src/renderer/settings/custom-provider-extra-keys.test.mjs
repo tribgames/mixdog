@@ -15,7 +15,6 @@ const { restore } = installTestDom(null, {
 test.after(restore);
 const { createRoot } = await import('react-dom/client');
 const { ProvidersPanel } = await import('./provider-panel.tsx');
-const { CustomModelEditor } = await import('./custom-model-editor.tsx');
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -144,52 +143,4 @@ test('an existing provider shows its saved keys blank, keeps them, and saves rem
   await click(button('Remove additional key 1'));
   await submit();
   assert.deepEqual(lastSave(calls).extraApiKeys, []);
-});
-
-test('a single-key provider saves no additional key list', async (t) => {
-  const calls = [];
-  await mount(t, { calls, api: [CUSTOM] })();
-  await click(button('Edit'));
-  assert.deepEqual(keyRows(), []);
-  await submit();
-  assert.equal('extraApiKeys' in lastSave(calls), false);
-});
-
-const switchRowParts = (row) =>
-  [row.firstChild, ...row.querySelector('.mx-row-control').children].map((part) => {
-    if (part.querySelector('input[role="switch"]')) return 'switch';
-    return part.tagName === 'BUTTON' ? 'reset' : part.textContent;
-  });
-
-test('the no-authentication switch stands right of its label', async (t) => {
-  await mount(t, { calls: [], api: [CUSTOM] })();
-  await click(button('Edit'));
-  assert.deepEqual(switchRowParts(rowTitled('No authentication (local server)', form())), [
-    'No authentication (local server)',
-    'switch',
-  ]);
-});
-
-test('a model’s switches stand right of their label, after its reset', async (t) => {
-  const root = createRoot(document.querySelector('main'));
-  t.after(() => act(async () => root.unmount()));
-  await act(async () =>
-    root.render(
-      React.createElement(CustomModelEditor, {
-        providerId: 'custom:acme',
-        protocol: 'openai-chat',
-        row: { id: 'acme-1' },
-        override: { reasoning: { replay: true } },
-        run: async () => undefined,
-        onClose() {},
-      })
-    )
-  );
-  assert.deepEqual(
-    ['Hide this model', 'Replay reasoning content'].map((title) => switchRowParts(rowTitled(title))),
-    [
-      ['Hide this model', 'switch'],
-      ['Replay reasoning content', 'reset', 'switch'],
-    ]
-  );
 });

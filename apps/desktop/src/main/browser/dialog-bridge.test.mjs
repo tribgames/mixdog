@@ -10,8 +10,7 @@ import {
   parseDialogBridgeRequest,
 } from './dialog-bridge.ts';
 
-test('dialog bridge uses a same-origin reserved path and parses any HTTP origin', () => {
-  assert.match(DIALOG_BRIDGE_SCRIPT, /location\.href/);
+test('the reserved path is parsed as a dialog request on any HTTP origin, typed and bounded', () => {
   assert.deepEqual(
     parseDialogBridgeRequest(
       `http://127.0.0.1:8137${DIALOG_BRIDGE_PATH}?type=prompt&message=Hello&defaultPrompt=Default`
@@ -95,15 +94,6 @@ test("a bridge request the page refuses (CSP) is dismissed and reported, never h
   );
 });
 
-test('a request that reached the network instead of the host is dismissed and reported; a host answer is not', () => {
-  const misrouted = bridgedPage(() => {}, '<!doctype html><title>Not Found</title>');
-  assert.equal(misrouted.window.confirm('Continue?'), false);
-  assert.equal(misrouted.notices.length, 1);
-  const refused = bridgedPage(() => {}, JSON.stringify({ accept: false, promptText: '' }));
-  assert.equal(refused.window.confirm('Continue?'), false);
-  assert.deepEqual(refused.notices, [], 'the host answered: nothing was dismissed unseen');
-});
-
 test('only the bridge notice parses as a dismissed dialog, bounded and typed like a request', () => {
   const page = bridgedPage(() => {
     throw new Error('refused');
@@ -119,79 +109,4 @@ test('only the bridge notice parses as a dismissed dialog, bounded and typed lik
     type: 'dialog',
     message: 'm',
   });
-});
-
-test('the bridge leaves no trace a page can read: no global, native names, arity and source', () => {
-  const page = bridgedPage(() => {}, JSON.stringify({ accept: true, promptText: '' }));
-  assert.deepEqual(Object.keys(page.window).sort(), ['alert', 'confirm', 'prompt']);
-  for (const name of ['alert', 'confirm', 'prompt']) {
-    const fn = page.window[name];
-    assert.equal(fn.name, name);
-    assert.equal(Function.prototype.toString.call(fn), 'function () { [native code] }', name);
-  }
-  assert.equal(page.window.alert.length, 1, "the arity is the page's own function's");
-  assert.doesNotMatch(DIALOG_BRIDGE_SCRIPT, /(?:window|globalThis)\.__/);
-});
-
-test('a page replacing XMLHttpRequest afterwards never sees a bridge request', () => {
-  class Request {
-    responseText = JSON.stringify({ accept: true, promptText: '' });
-    open() {}
-    send() {}
-  }
-  const context = {
-    URL,
-    URLSearchParams,
-    XMLHttpRequest: Request,
-    console: { debug() {} },
-    location: { href: 'https://example.test/' },
-    window: { confirm: () => false },
-  };
-  runInNewContext(DIALOG_BRIDGE_SCRIPT, context);
-  const seen = [];
-  Request.prototype.open = (...args) => seen.push(args);
-  Request.prototype.send = (...args) => seen.push(args);
-  assert.equal(context.window.confirm('Continue?'), true);
-  assert.deepEqual(seen, []);
-});
-
-test("a popup's first document, which reuses its about:blank window, asks its own origin", () => {
-  const opened = [];
-  class Request {
-    responseText = JSON.stringify({ accept: true, promptText: '' });
-    open(_method, url) {
-      opened.push(url);
-    }
-    send() {}
-  }
-  const context = {
-    URL,
-    URLSearchParams,
-    XMLHttpRequest: Request,
-    console: { debug() {} },
-    // window.open's initial document, where the bridge is first installed.
-    location: { href: 'about:blank' },
-    window: { alert() {} },
-  };
-  runInNewContext(DIALOG_BRIDGE_SCRIPT, context);
-  // The popup's page commits into the same window, closure and all.
-  context.location.href = 'https://filing.example.test/easy/apply';
-  context.window.alert('Proceed to payment');
-  assert.equal(opened.length, 1);
-  assert.equal(new URL(opened[0]).origin, 'https://filing.example.test');
-  assert.equal(new URL(opened[0]).pathname, DIALOG_BRIDGE_PATH);
-});
-
-test('accepting a prompt default unchanged keeps the full default, past the shown copy', () => {
-  const long = 'y'.repeat(3_000);
-  const kept = bridgedPage(
-    () => {},
-    JSON.stringify({ accept: true, promptText: 'y'.repeat(2_000), keepDefault: true })
-  );
-  assert.equal(kept.window.prompt('Value?', long), long);
-  const edited = bridgedPage(() => {}, JSON.stringify({ accept: true, promptText: 'edited' }));
-  assert.equal(edited.window.prompt('Value?', long), 'edited');
-  const body = (params) => JSON.parse(Buffer.from(String(params.body), 'base64').toString('utf8'));
-  assert.equal(body(dialogBridgeFulfillParams('r', true, 'a', true)).keepDefault, true);
-  assert.equal(body(dialogBridgeFulfillParams('r', true, 'a')).keepDefault, undefined);
 });

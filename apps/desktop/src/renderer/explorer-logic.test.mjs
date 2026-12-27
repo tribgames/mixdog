@@ -4,21 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import {
-  compareExplorerNames,
-  explorerTypeAheadIndex,
-  isValidExplorerBasename,
-  sortExplorerEntries,
-  validateExplorerName,
-  wellFormedExplorerName,
-} from './explorer-logic.ts';
-
-test('well-formed names drop wrapping tabs and trailing separators', () => {
-  assert.equal(wellFormedExplorerName('\treport.txt\t'), 'report.txt');
-  assert.equal(wellFormedExplorerName('notes/'), 'notes');
-  assert.equal(wellFormedExplorerName('notes\\'), 'notes');
-  assert.equal(wellFormedExplorerName(''), '');
-});
+import { isValidExplorerBasename, validateExplorerName } from './explorer-logic.ts';
 
 test('basename validity follows the platform rule set', () => {
   assert.equal(isValidExplorerBasename('report.txt', true), true);
@@ -48,13 +34,6 @@ test('name validation reports one Explorer failure per rule', () => {
   assert.match(validateExplorerName({ name: 'what?.txt', siblings, windows: true })?.content ?? '', /is not valid/);
 });
 
-test('nested creation is allowed only where the caller opts in', () => {
-  const siblings = ['notes'];
-  assert.equal(validateExplorerName({ name: 'a/b', siblings, allowSegments: true, windows: true }), null);
-  // A slashed name matches no child, so the duplicate guard stays out of it.
-  assert.equal(validateExplorerName({ name: 'notes/inner', siblings, allowSegments: true, windows: true }), null);
-});
-
 test('duplicate names are refused case-insensitively unless renaming itself', () => {
   const siblings = ['report.txt', 'notes'];
   assert.match(validateExplorerName({ name: 'REPORT.TXT', siblings, windows: true })?.content ?? '', /already exists/);
@@ -67,41 +46,4 @@ test('duplicate names are refused case-insensitively unless renaming itself', ()
     }),
     null
   );
-});
-
-test('surrounding whitespace warns instead of blocking where it is legal', () => {
-  assert.deepEqual(validateExplorerName({ name: ' spaced.txt', siblings: [], windows: false }), {
-    content: 'Leading or trailing whitespace detected in file or folder name.',
-    severity: 'warning',
-  });
-});
-
-test('name order is numeric-aware and puts folders first', () => {
-  assert.ok(compareExplorerNames('file2', 'file10') < 0);
-  assert.ok(compareExplorerNames('Alpha', 'alpha') < 0);
-  assert.equal(compareExplorerNames('same', 'same'), 0);
-
-  const entries = [
-    { name: 'b.txt', dir: false },
-    { name: 'A', dir: true },
-    { name: 'a.txt', dir: false },
-    { name: 'B', dir: true },
-  ];
-  assert.deepEqual(
-    sortExplorerEntries(entries).map((entry) => entry.name),
-    ['A', 'B', 'a.txt', 'b.txt']
-  );
-  assert.equal(entries[0].name, 'b.txt');
-});
-
-test('type-ahead advances past the focused row and wraps', () => {
-  const names = ['alpha', 'beta', 'bravo', 'charlie'];
-  assert.equal(explorerTypeAheadIndex(names, 0, 'b'), 1);
-  assert.equal(explorerTypeAheadIndex(names, 1, 'b'), 2);
-  assert.equal(explorerTypeAheadIndex(names, 3, 'b'), 1);
-  // A multi-character buffer may keep the row it is already sitting on.
-  assert.equal(explorerTypeAheadIndex(names, 1, 'be'), 1);
-  assert.equal(explorerTypeAheadIndex(names, 0, 'zz'), -1);
-  assert.equal(explorerTypeAheadIndex(names, 0, ''), -1);
-  assert.equal(explorerTypeAheadIndex([], 0, 'a'), -1);
 });

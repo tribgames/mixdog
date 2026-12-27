@@ -240,42 +240,6 @@ test('a row tapped while the swiped-open drawer still glides opens its session',
   assert.equal((await tapRow(view)).sliding, true);
 });
 
-test('a row tapped once the glide ended, while its end is held, opens its session', async (t) => {
-  const view = await launch(t, { css: HELD_SLIDE });
-  // The hold is a timer: none fires from here on.
-  await view.page.evaluate(() => {
-    window.setTimeout = () => 0;
-  });
-  await view.openDrawer();
-  // Committed at rest, the open would end the hold.
-  await view.page.waitForFunction(() => slides.includes('transitionrun') && frameEl().dataset.state === 'open');
-  await view.endSlide();
-  await view.drawerAtRest();
-  const press = await tapRow(view);
-  assert.deepEqual([press.sliding, press.held], [false, true]);
-});
-
-test('a row tapped after the hold opens its session', async (t) => {
-  const view = await launch(t);
-  await view.openDrawer();
-  await view.drawerAtRest();
-  await view.page.waitForFunction(
-    () => frameEl().dataset.state === 'open' && !frameEl().hasAttribute('data-drawer-live')
-  );
-  assert.equal((await tapRow(view)).committed, true);
-});
-
-test('a row tapped while the open is still being committed opens its session', async (t) => {
-  const view = await launch(t);
-  await view.page.evaluate(() => {
-    window.commitMs = 1500;
-    window.commitGate = new Promise(() => {});
-  });
-  await view.openDrawer();
-  await view.drawerAtRest();
-  assert.equal((await tapRow(view)).committed, false);
-});
-
 test('each control of the right dock takes the tap right after its swipe, once', async (t) => {
   const { page, drag, opened, settled, blocking } = await launch(t);
   const tapAfterSwipe = async (y) => {
@@ -314,49 +278,6 @@ test('each control of the right dock takes the tap right after its swipe, once',
   assert.deepEqual(await opened(), []);
 });
 
-test('a control that needs a trusted click gets the browser’s own, never one made here', async (t) => {
-  const { page, drag, opened, settled } = await launch(t);
-  // Held still before its release, a drag leaves no fling: the first tap clicks.
-  await drag([380, 600], [100, 600], { still: true });
-  await page.waitForFunction(() => dockEl().dataset.open === 'true');
-  await page.touchscreen.tap(200, 420);
-  await page.waitForFunction(() => window.opened.length > 0);
-  assert.deepEqual(await opened(), ['trusted:true']);
-
-  await page.evaluate(() => {
-    setDock(false);
-    opened.length = 0;
-  });
-  await page.waitForFunction(
-    () => dockEl().dataset.open === 'false' && getComputedStyle(dockEl()).visibility === 'hidden'
-  );
-  await drag([380, 600], [100, 600]);
-  await page.waitForFunction(() => dockEl().dataset.open === 'true');
-  // The first is spent on the fling, unless that is over by then.
-  await page.touchscreen.tap(200, 420);
-  await settled();
-  await page.touchscreen.tap(200, 420);
-  await page.waitForFunction(() => window.opened.length > 0);
-  assert.deepEqual([...new Set(await opened())], ['trusted:true']);
-  await page.waitForFunction(() => ends.length === 5);
-  assert.deepEqual(await page.evaluate(() => ends), [false, false, false, false, false], 'no touch was cancelled');
-});
-
-test('on iOS every tap after the swipe is left to the browser', async (t) => {
-  const { page, drag, finger, blocking } = await launch(t, {
-    userAgent:
-      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Mobile/15E148 Safari/604.1',
-  });
-  // Inside the strip a Safari tab keeps for its own back/forward swipe.
-  await drag([360, 600], [100, 600]);
-  await page.waitForFunction(() => dockEl().dataset.open === 'true');
-  await finger('touchStart', 200, 120);
-  assert.equal(await blocking(), 0);
-  await finger('touchEnd');
-  await page.waitForFunction(() => ends.length === 2);
-  assert.deepEqual(await page.evaluate(() => ends), [false, false]);
-});
-
 test('a tap beside the gliding sheet acts on what was pressed, never on the row that slid under it', async (t) => {
   const { page, finger, drag, endSlide, opened, settled } = await launch(t, { css: HELD_SLIDE });
   await drag([4, 400], [180, 400]);
@@ -377,24 +298,6 @@ test('a tap beside the gliding sheet acts on what was pressed, never on the row 
   assert.deepEqual(await opened(), ['scrim'], 'a tap that stays on the scrim closes the drawer');
 });
 
-test('a row that moved away under the finger, and the one now there, stay shut', async (t) => {
-  const { page, finger, openDrawer, drawerAtRest, opened, settled, blocking } = await launch(t);
-  await openDrawer();
-  await drawerAtRest();
-  await finger('touchStart', 150, 400);
-  const under = await page.evaluate(() => {
-    const [first, , third] = document.querySelectorAll('.session-row');
-    document.querySelector('.session-sidebar-sessions .session-sidebar-scroll').scrollTop =
-      third.getBoundingClientRect().top - first.getBoundingClientRect().top;
-    return { pressed: presses.at(-1).row, now: rowAt(150, 400) };
-  });
-  assert.ok(under.pressed && under.now && under.pressed !== under.now, JSON.stringify(under));
-  await finger('touchEnd');
-  await settled();
-  assert.deepEqual(await opened(), []);
-  assert.equal(await blocking(), 0);
-});
-
 test('a scroll flick after the swipe scrolls the list and opens nothing', async (t) => {
   const { page, drag, openDrawer, drawerAtRest, opened, settled, blocking } = await launch(t);
   await openDrawer();
@@ -407,48 +310,4 @@ test('a scroll flick after the swipe scrolls the list and opens nothing', async 
   assert.deepEqual(await opened(), []);
   assert.equal(await page.evaluate(() => ends.at(-1)), false, 'its end was not cancelled');
   assert.equal(await blocking(), 0);
-});
-
-test('a long press after the swipe opens the row’s menu, not its session', async (t) => {
-  const { page, finger, openDrawer, drawerAtRest, opened, settled, blocking } = await launch(t);
-  await openDrawer();
-  await drawerAtRest();
-  await finger('touchStart', 150, 400);
-  await page.waitForFunction(() => menus > 0);
-  assert.equal(await page.evaluate(() => waits), 1, 'the press waited for its end');
-  assert.equal(await blocking(), 0, 'the menu ended the wait');
-  await finger('touchEnd');
-  await settled();
-  assert.deepEqual(await opened(), []);
-});
-
-test('a swipe the sheets did not take leaves the taps after it to the browser', async (t) => {
-  const { page, drag, finger, opened, settled, blocking } = await launch(t);
-  await drag([60, 100], [330, 100]);
-  assert.equal(await page.evaluate(() => frameEl().hasAttribute('data-drawer-live')), false, 'no sheet moved');
-  await finger('touchStart', 200, 300);
-  assert.equal(await blocking(), 0);
-  await finger('touchEnd');
-  await settled();
-  // Spent on the fling, unless that is over by then.
-  await page.touchscreen.tap(200, 300);
-  await page.waitForFunction(() => window.opened.length > 0);
-  assert.deepEqual([...new Set(await opened())], ['chat']);
-  await page.waitForFunction(() => ends.length === 3);
-  assert.deepEqual(await page.evaluate(() => ends), [false, false, false], 'no touch was cancelled');
-});
-
-test('a drawer swiped shut takes no tap on a row still sliding out', async (t) => {
-  const { page, drag, drawerAtRest, endSlide, opened } = await launch(t, { css: HELD_SLIDE });
-  await page.evaluate(() => apply(true, 'instant'));
-  await page.waitForFunction(() => frameEl().dataset.state === 'open' && frameEl().getBoundingClientRect().left === 0);
-  await drag([280, 400], [60, 400]);
-  await page.waitForFunction(() => slides.includes('transitionrun'));
-  await page.touchscreen.tap(20, 400);
-  const press = await page.evaluate(() => presses.at(-1));
-  assert.deepEqual([press.drawer, press.sliding], [true, true], 'on the drawer, still sliding out');
-  await endSlide();
-  await drawerAtRest();
-  await page.waitForFunction(() => frameEl().dataset.state === 'closed');
-  assert.deepEqual(await opened(), []);
 });

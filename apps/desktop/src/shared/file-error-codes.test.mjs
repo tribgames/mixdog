@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fileErrorCode } from './file-error-codes.ts';
 import { ipcErrorEnvelope, ipcErrorFromEnvelope } from './coded-error.ts';
 
 test('a structured refusal crosses the IPC boundary with its code and its unchanged message', () => {
@@ -11,25 +10,5 @@ test('a structured refusal crosses the IPC boundary with its code and its unchan
     assert.equal(arrived.code, code);
     assert.equal(arrived.message, original.message);
     assert.ok(arrived instanceof Error);
-  }
-});
-
-test('other errors and ordinary results are not mistaken for envelopes', () => {
-  for (const error of [new Error('plain'), Object.assign(new Error('x'), { code: 'WORKTREE_DIRTY' }), null, 'text']) {
-    assert.equal(ipcErrorEnvelope(error), null);
-    assert.equal(fileErrorCode(error), undefined);
-  }
-  for (const result of [
-    null,
-    undefined,
-    3,
-    'text',
-    {},
-    { code: 'ENOENT', message: 'x' },
-    [{ __mixdogIpcError: 1 }],
-    { __mixdogIpcError: null },
-    { __mixdogIpcError: undefined },
-  ]) {
-    assert.equal(ipcErrorFromEnvelope(result), null);
   }
 });

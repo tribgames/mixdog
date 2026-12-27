@@ -111,17 +111,6 @@ function registeredMap(font: string): Record<number, MetricsTuple> {
   return map;
 }
 
-/** Replaces the measurer (undefined restores the canvas one) and drops every
- *  measured value, handing KaTeX back its built-in data. */
-export function setGlyphMeasurer(next: GlyphMeasurer | null | undefined): void {
-  measurer = next;
-  examined.clear();
-  for (const font of registeredMaps.keys()) {
-    katexInternals.__setFontMetrics(font, builtInFontMetrics[font]);
-  }
-  registeredMaps.clear();
-}
-
 /** Every `text` string of KaTeX's parse tree: macros, `\char` and the like are
  *  already expanded there, unlike in the source. */
 function collectParsedText(node: unknown, seen: Set<object>, out: string[]): void {

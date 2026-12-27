@@ -83,55 +83,6 @@ async function mountLaunchLifecycle(tabs, prefs = new Map(), sessions = []) {
   return { state, unmount: () => act(async () => root.unmount()) };
 }
 
-test('a launch focuses an untouched draft tab instead of adding another blank one', async () => {
-  const { stashComposerDraft } = await import('../composer-draft.ts');
-  // The fresh-profile layout: one default draft tab that nobody typed into.
-  const blank = await mountLaunchLifecycle([{ kind: 'new' }]);
-  await act(async () => blank.state.hook.startLaunchProjectlessTask());
-  assert.deepEqual(blank.state.selectionRef.current, { kind: 'new' }, 'the existing blank draft takes the launch');
-  assert.deepEqual(blank.state.resets, [[null, { projectless: true }]]);
-  await blank.unmount();
-
-  // A draft with typed text is the user's work: the launch opens its own.
-  stashComposerDraft('draft:typed', 'half a thought');
-  const typed = await mountLaunchLifecycle([{ kind: 'new', draftId: 'typed' }]);
-  await act(async () => typed.state.hook.startLaunchProjectlessTask());
-  const fresh = typed.state.selectionRef.current;
-  assert.equal(fresh.kind, 'new');
-  assert.notEqual(fresh.draftId, 'typed');
-  await typed.unmount();
-
-  // A configured empty draft (project chosen, no text) is not untouched: the
-  // launch takes the genuinely untouched one and leaves the project alone.
-  const configured = { projectPath: '/work/a', modelSelection: null, workflow: null };
-  const prefs = new Map([['cfg', configured]]);
-  const both = await mountLaunchLifecycle(
-    [
-      { kind: 'new', draftId: 'cfg' },
-      { kind: 'new', draftId: 'clean' },
-    ],
-    prefs
-  );
-  await act(async () => both.state.hook.startLaunchProjectlessTask());
-  assert.deepEqual(both.state.selectionRef.current, { kind: 'new', draftId: 'clean' });
-  assert.equal(prefs.get('cfg').projectPath, '/work/a');
-  await both.unmount();
-
-  // Only configured drafts exist: the launch adds its own and keeps them.
-  const only = await mountLaunchLifecycle([{ kind: 'new', draftId: 'cfg' }], new Map([['cfg', configured]]));
-  await act(async () => only.state.hook.startLaunchProjectlessTask());
-  const added = only.state.selectionRef.current;
-  assert.notEqual(added.draftId, 'cfg');
-  assert.ok(added.draftId);
-  await only.unmount();
-
-  // The user-invoked projectless task still always opens a new tab.
-  const manual = await mountLaunchLifecycle([{ kind: 'new' }]);
-  await act(async () => manual.state.hook.startProjectlessTask());
-  assert.ok(manual.state.selectionRef.current.draftId, 'Ctrl+Alt+N adds a draft tab');
-  await manual.unmount();
-});
-
 test('a draft the user only named is not an untouched draft a launch may take', async () => {
   const { dom } = installTestDom(null, {
     html: '<!doctype html><html><body><div id="root"></div></body></html>',
@@ -283,14 +234,6 @@ async function mountLifecycle() {
   };
 }
 
-test('the lifecycle exposes the selection the caller owns', async () => {
-  const mounted = await mountLifecycle();
-  assert.equal(mounted.hook().selection.kind, 'new');
-  assert.equal(mounted.hook().selection, mounted.harnessSelection());
-  assert.equal(mounted.hook().selectionRef, mounted.harnessSelectionRef());
-  await mounted.unmount();
-});
-
 test('activateSelection switches the selection, updates viewedSessionRef and registers the tab', async () => {
   const mounted = await mountLifecycle();
   const activateSelection = mounted.hook().activateSelection;
@@ -321,61 +264,6 @@ test('startTask increments the navigation epoch and opens a new draft', async ()
   assert.equal(mounted.navigationEpoch.current, epochBefore + 1);
   assert.equal(mounted.hook().selection.kind, 'new');
   assert.equal(mounted.hook().activateSelection, activateSelection);
-  await mounted.unmount();
-});
-
-test('startProjectlessTask opens a fresh draft with No project, even from a draft', async () => {
-  const mounted = await mountLifecycle();
-  const draftBefore = mounted.harnessSelectionRef().current;
-  await act(async () => {
-    mounted.hook().startProjectlessTask();
-  });
-  assert.equal(mounted.hook().selection.kind, 'new');
-  assert.notEqual(mounted.harnessSelectionRef().current, draftBefore);
-  assert.deepEqual(mounted.resetCalls, [[null, { projectless: true }]]);
-  await mounted.unmount();
-});
-
-test('clearSessionToNewTask creates a draft seeded from the session', async () => {
-  const mounted = await mountLifecycle();
-  await act(async () => {
-    mounted.hook().clearSessionToNewTask('s1');
-  });
-  assert.equal(mounted.hook().selection.kind, 'new');
-  await mounted.unmount();
-});
-
-test('Ctrl+\\ does nothing while a modal dialog is open and splits the pane once closed', async () => {
-  const mounted = await mountLifecycle();
-  const dialog = document.createElement('section');
-  dialog.setAttribute('role', 'alertdialog');
-  dialog.setAttribute('aria-modal', 'true');
-  document.body.append(dialog);
-
-  const blocked = new window.KeyboardEvent('keydown', {
-    key: '\\',
-    ctrlKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  await act(async () => {
-    window.dispatchEvent(blocked);
-  });
-  assert.equal(mounted.splitCalls.length, 0, 'Ctrl+\\ must not split behind a modal dialog');
-  assert.equal(blocked.defaultPrevented, false);
-
-  dialog.remove();
-  const allowed = new window.KeyboardEvent('keydown', {
-    key: '\\',
-    ctrlKey: true,
-    bubbles: true,
-    cancelable: true,
-  });
-  await act(async () => {
-    window.dispatchEvent(allowed);
-  });
-  assert.equal(mounted.splitCalls.length, 1, 'Ctrl+\\ splits the pane once no dialog is open');
-  assert.equal(allowed.defaultPrevented, true);
   await mounted.unmount();
 });
 

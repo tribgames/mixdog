@@ -80,8 +80,6 @@ const { createRoot } = await import('react-dom/client');
 const { ModelRouteEditor } = await import('./ModelRouteEditor.tsx');
 const { t: translate } = await import('./i18n.ts');
 const { usageResetText } = await import('./usage-window-text.ts');
-const { modelDisplayName } = await import('./provider-display.tsx');
-const { AgentRouteRow } = await import('./workflows-agent-rows.tsx');
 
 const models = [{ provider: 'openai-oauth', model: 'gpt-5.5', effortOptions: [] }];
 
@@ -190,91 +188,4 @@ test('a pin reads only the limits over its own model, and serves again once ever
     options.slice(1).map((option) => option.querySelector('small')?.textContent),
     ['5H 20%', `${translate('Limit reached')} · ${usageResetText(LATER)}`]
   );
-});
-
-test("a pin held by a limit on its model alone is marked with that limit's reason", async (t) => {
-  serve(t, {
-    selectedId: 'a',
-    accounts: [
-      { id: 'a', label: 'Work', holds: [], usage: { windows: [] } },
-      {
-        id: 'b',
-        label: 'Personal',
-        limit: { scope: 'model', families: ['GPT'] },
-        holds: [{ scope: { kind: 'model', models: ['gpt'] }, cap: false, resetAt: RESET }],
-        usage: { windows: [] },
-      },
-    ],
-  });
-  const before = reads;
-  await openMenu(t, { accountPin: true, value: { provider: 'openai-oauth', model: 'gpt-5.5', account: 'b' } });
-  await rosterRead(before);
-  assert.equal(
-    accountRow().querySelector('.route-account-dot')?.getAttribute('aria-label'),
-    translate('The pinned account reached its limit')
-  );
-});
-
-test('the account row leaves once the provider has a single account', async (t) => {
-  serve(t, { selectedId: 'a', accounts: [{ id: 'a', label: 'Work', holds: [], usage: { windows: [] } }] });
-  const before = reads;
-  await openMenu(t, { accountPin: true, value: { provider: 'openai-oauth', model: 'gpt-5.5', account: 'a' } });
-  await rosterRead(before);
-  assert.deepEqual(
-    rows().map((row) => row.textContent),
-    [`${translate('Model')}${modelDisplayName('gpt-5.5', 'openai-oauth')}`]
-  );
-});
-
-test('a fallback row offers no account row', async (t) => {
-  await openMenu(t, { value: { provider: 'openai-oauth', model: 'gpt-5.5' } });
-  assert.deepEqual(
-    rows().map((row) => row.textContent),
-    [`${translate('Model')}${modelDisplayName('gpt-5.5', 'openai-oauth')}`]
-  );
-});
-
-test('a pinned Workflows agent row adds its account to the model line; an unpinned row reads as before', async (t) => {
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-  });
-  const row = (account) =>
-    React.createElement(AgentRouteRow, {
-      agent: { id: 'worker', label: 'Worker', description: '', custom: false, userOverride: false, contact: false },
-      route: { provider: 'openai-oauth', model: 'gpt-5.5', ...(account ? { account } : {}) },
-      disabled: false,
-      models,
-      busy: false,
-      reorderProps: {},
-      onOpen() {},
-      onOpenMenu() {},
-    });
-  await act(async () => root.render(row('')));
-  const button = () => host.querySelector('.workflows-agent-summary-row');
-  const line = () => host.querySelector('.agent-route-summary').textContent;
-  const plain = line();
-  const model = modelDisplayName('gpt-5.5', 'openai-oauth');
-  assert.equal(plain, model, 'an unpinned row shows the model alone');
-  assert.equal(button().dataset.tooltip, translate('Agent settings'));
-
-  await act(async () => root.render(row('a')));
-  await waitFor(() => line() === `${plain} · Work`);
-  assert.equal(button().dataset.tooltip, `${model} · Work`);
-  assert.equal(host.querySelector('.route-account-dot'), null, 'a usable pin shows no dot');
-
-  await act(async () => root.render(row('b')));
-  await waitFor(() => host.querySelector('.route-account-dot'));
-  assert.equal(line(), `${plain} · Personal`);
-  assert.equal(
-    button().dataset.tooltip,
-    `${model} · Personal\n${translate('The pinned account reached its usage cap')}`
-  );
-
-  await act(async () => root.render(row('')));
-  assert.equal(line(), plain, 'leaving the pin restores the line');
-  assert.equal(button().dataset.tooltip, translate('Agent settings'));
 });

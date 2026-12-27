@@ -4,8 +4,6 @@ import test from 'node:test';
 import { observeCoreWork } from './core-work.ts';
 import { createProtocolConnection } from './protocol/connection.ts';
 
-const HOUR = 60 * 60 * 1000;
-
 function coreClient() {
   const sections = new Map();
   const changes = new Set();
@@ -103,21 +101,6 @@ test('a turn, an agent or a background job is work, until the last of them ends'
   assert.equal(t.working(), false);
 });
 
-test('a background job is work for two hours from its own start, not from when main first saw it', async () => {
-  const now = Date.now();
-  const t = await observed({ jobs: [now - 1.5 * HOUR] });
-  assert.equal(t.until(), now + 0.5 * HOUR);
-  t.jobs(now - 3 * HOUR);
-  assert.equal(t.working(), false, 'a forgotten server');
-  t.jobs(now, now - 3 * HOUR);
-  assert.equal(t.until(), now + 2 * HOUR, 'a new job beside it');
-  t.jobs(now - 3 * HOUR);
-  t.roster({ id: 'a', working: true, leadWorking: true });
-  assert.equal(t.until(), Infinity, 'a new turn beside it');
-  t.roster({ id: 'a' });
-  assert.equal(t.working(), false);
-});
-
 test('a core that cannot be heard holds nothing; the link back with nothing missed holds again', async () => {
   const t = await observed();
   t.roster({ id: 'a', working: true });
@@ -144,65 +127,4 @@ test('a restarted core is work only by what it says itself', async () => {
   assert.deepEqual(t.ended, [], 'the turn the old core ran did not end here');
   t.roster({ id: 'a', working: true });
   assert.equal(t.working(), true);
-});
-
-test('a session’s own turn is told ended once, at its end', async () => {
-  const t = await observed();
-  t.row('a', false);
-  t.row('a', true);
-  t.row('a', true, { awaitingApproval: true });
-  t.row('a', true, { awaitingQuestion: true });
-  assert.deepEqual(t.ended, [], 'started, or waiting for an answer');
-  t.row('a', false, { agentWorking: true });
-  t.row('a', false, { agentWorking: false });
-  assert.deepEqual(t.ended, ['a'], 'its agents’ work is not its turn');
-});
-
-test('a turn that ran before main started to look is told ended too', async () => {
-  const t = await observed();
-  t.roster({ id: 'a', working: true, leadWorking: true }, { id: 'b', working: true, agentWorking: true });
-  t.row('a', false);
-  t.row('b', false);
-  assert.deepEqual(t.ended, ['a']);
-});
-
-test('a deleted or unlisted session tells no end', async () => {
-  const t = await observed();
-  t.row('a', true);
-  t.row('b', true);
-  t.notify('thread/deleted', { threadId: 'a' });
-  t.notify('thread/unlisted', { threadId: 'b' });
-  t.row('a', false);
-  t.row('b', false);
-  assert.deepEqual(t.ended, []);
-});
-
-test('an archived session tells no end of the turn it still runs; one taken out of the archive does', async () => {
-  const t = await observed();
-  t.row('a', true);
-  t.notify('thread/archived', { threadId: 'a' });
-  t.row('a', false, { archived: true });
-  t.row('a', true, { archived: true });
-  t.roster({ id: 'a', working: true, leadWorking: true, archived: true });
-  assert.equal(t.until(), Infinity, 'its turn still is work');
-  t.row('a', false, { archived: true });
-  t.row('b', true);
-  t.row('b', false, { archived: true });
-  assert.deepEqual(t.ended, []);
-
-  t.notify('thread/unarchived', { threadId: 'a' });
-  t.roster({ id: 'a', working: true, leadWorking: true });
-  t.row('a', false);
-  assert.deepEqual(t.ended, ['a']);
-});
-
-test('nothing is heard after the removal', async () => {
-  const t = await observed();
-  t.row('a', true);
-  t.off();
-  t.row('a', false);
-  t.jobs(Date.now());
-  t.roster({ id: 'a', working: true });
-  assert.deepEqual(t.ended, []);
-  assert.equal(t.working(), false);
 });

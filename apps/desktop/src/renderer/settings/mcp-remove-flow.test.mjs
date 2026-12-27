@@ -3,7 +3,6 @@ import test from 'node:test';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { dialogTitled } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 
 installTestDom(null, {
@@ -18,7 +17,6 @@ window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventL
 window.mixdogDesktop = { setTitleBarDimmed() {}, rendererDiagnostic() {} };
 
 const { CategoryPanel } = await import('./capability-panels.tsx');
-const { SettingsConfirmDialog } = await import('./capability-controls.tsx');
 
 const servers = [
   { name: 'rea', enabled: true, status: 'connected', connected: true, transport: 'stdio', source: 'config' },
@@ -79,37 +77,6 @@ async function removeFromMenu(name) {
     await new Promise((resolve) => setTimeout(resolve, 5));
   });
 }
-
-test('a sidebar confirmation renders outside its host so the sidebar cannot clip it', async () => {
-  const sidebar = document.body.appendChild(document.createElement('aside'));
-  let closed = 0;
-  const view = await mount(
-    React.createElement(SettingsConfirmDialog, {
-      options: {
-        title: 'Remove MCP server?',
-        description: 'rea',
-        confirmLabel: 'Remove',
-        danger: true,
-        onConfirm() {},
-      },
-      onClose: () => {
-        closed += 1;
-      },
-    }),
-    sidebar
-  );
-  try {
-    assert.equal(dialogTitled('Remove MCP server?').parentElement.parentElement, document.body);
-    assert.equal(sidebar.childElementCount, 0);
-    await act(async () => {
-      document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    });
-    assert.equal(closed, 1, 'Escape dismisses a confirmation that no settings dialog owns');
-  } finally {
-    await view.cleanup();
-    sidebar.remove();
-  }
-});
 
 test('removing an MCP server from the row menu hides its row at once and calls removeMcpServer', async () => {
   const calls = [];
@@ -193,41 +160,6 @@ for (const refreshBeforeReturn of [false, true]) {
     }
   });
 }
-
-test('a failed refresh after a successful removal does not hide a later authoritative server', async () => {
-  const removal = Promise.withResolvers();
-  let confirmation = null;
-  const view = await mount(
-    skillsPanel({
-      run: async (capability) => (capability === 'removeMcpServer' ? removal.promise : undefined),
-      confirm: (options) => {
-        confirmation = options;
-      },
-    })
-  );
-  try {
-    await removeFromMenu('rea');
-    let settled;
-    await act(async () => {
-      settled = confirmation.onConfirm();
-    });
-    // A stale sweep that predates the write still lists it: the in-flight
-    // removal keeps the row hidden.
-    await act(async () => view.root.render(noopPanel(servers)));
-    assert.deepEqual(rowNames(), ['webdocs']);
-    // The removal succeeds but its refresh fails: no new snapshot arrives.
-    await act(async () => {
-      removal.resolve({});
-      await settled;
-    });
-    assert.deepEqual(rowNames(), ['webdocs']);
-    // The next authoritative snapshot lists the server, so it shows.
-    await act(async () => view.root.render(noopPanel(servers)));
-    assert.deepEqual(rowNames(), ['rea', 'webdocs']);
-  } finally {
-    await view.cleanup();
-  }
-});
 
 test('a failed MCP removal brings the row back', async () => {
   let confirmation = null;

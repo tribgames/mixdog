@@ -30,33 +30,6 @@ async function mount(t, readCapabilities, invokeCapability, { sections } = fakeC
   return host;
 }
 
-test('there is no switch where the core has no server for the statistics, or does not know them', async (t) => {
-  const answers = {
-    'no server': async () => [{ ok: true, value: { sharing: { offered: false, joined: false } } }],
-    'an older core': async () => [{ ok: false, error: 'unknown capability' }],
-    'no answer': () => Promise.reject(new Error('gone')),
-  };
-  for (const [name, answer] of Object.entries(answers)) assert.equal((await mount(t, answer)).innerHTML, '', name);
-});
-
-test('a switch that could not be read comes with the next connection', async (t) => {
-  const core = fakeCoreConfig({});
-  let down = true;
-  const read = async () => {
-    if (down) throw new Error('gone');
-    return [{ ok: true, value: { sharing: { offered: true, joined: true } } }];
-  };
-  const host = await mount(t, read, undefined, core);
-  assert.equal(host.innerHTML, '');
-  down = false;
-  await act(async () => {
-    core.lose();
-    core.connect();
-  });
-  await settle();
-  assert.equal(host.querySelector('[role="switch"]').getAttribute('aria-checked'), 'true');
-});
-
 test('the switch joins and leaves, and stays where it was when that fails', async (t) => {
   const sent = [];
   let down = false;

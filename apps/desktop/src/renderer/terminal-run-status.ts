@@ -83,7 +83,7 @@ export function releaseSessionTerminalRuns(sessionId: string): void {
 }
 
 /** A transcript shows `sessionId`'s rows until the returned release. */
-export function holdSessionTerminalRuns(sessionId: string): () => void {
+function holdSessionTerminalRuns(sessionId: string): () => void {
   runHolders.set(sessionId, (runHolders.get(sessionId) ?? 0) + 1);
   return () => {
     const left = (runHolders.get(sessionId) ?? 1) - 1;

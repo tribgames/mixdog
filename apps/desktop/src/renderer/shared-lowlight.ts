@@ -12,10 +12,6 @@ export function getSharedLowlight(): SharedLowlight {
   return sharedLowlight;
 }
 
-export function isSharedLowlightInitialized(): boolean {
-  return sharedLowlight !== null;
-}
-
 interface HighlightHastNode {
   type?: string;
   tagName?: string;

@@ -21,13 +21,6 @@ async function readStillAsset(
   return mime.startsWith('video/') || mime.startsWith('audio/') ? null : { base64: result.base64, mime };
 }
 
-/** A still: the display rendition of an image, the thumbnail of a clip.
- *  '' when the host returned none or a clip instead of a still. */
-export async function readMediaStill(read: ReadMediaAsset, assetId: string, kind: MediaKind): Promise<string> {
-  const still = await readStillAsset(read, assetId, kind);
-  return still ? `data:${still.mime};base64,${still.base64}` : '';
-}
-
 /** The same still as an object URL ('' when none; the caller revokes it). */
 async function readMediaStillObjectUrl(read: ReadMediaAsset, assetId: string, kind: MediaKind): Promise<string> {
   const still = await readStillAsset(read, assetId, kind);

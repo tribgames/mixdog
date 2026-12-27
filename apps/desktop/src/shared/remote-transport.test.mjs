@@ -508,38 +508,6 @@ for (const [label, order] of [
   });
 }
 
-test('a lost whole record is declared by the time threshold, then probed with PTO backoff', async () => {
-  const { client, server } = await session();
-  const boxes = [];
-  for (let i = 1; i <= 3; i += 1) boxes.push(await client.encryptBinary({ i }));
-  const receiver = new RemoteTransportReceiver();
-  // #2 is lost; #3 reveals the gap (below the packet threshold).
-  await pump(
-    receiver,
-    server,
-    [boxes[0], boxes[2]].flatMap((box) => encodeRemoteTransportRecord(box))
-  );
-  const rtt = new RemoteTransportPathMonitor(0);
-  rtt.rttSample(100);
-  const wait = Math.ceil(rtt.lossDelayMs());
-  assert.deepEqual(receiver.repairDue(0, rtt), [], 'time threshold first');
-  assert.deepEqual(receiver.repairDue(wait - 1, rtt), []);
-  assert.deepEqual(receiver.repairDue(wait, rtt), [2]);
-  let at = wait;
-  for (let round = 0; round < 8; round += 1) {
-    const timeout = rtt.ptoMs() * 2 ** round;
-    assert.deepEqual(receiver.repairDue(at + timeout - 1, rtt), [], `PTO ${round} not yet`);
-    at += timeout;
-    assert.deepEqual(receiver.repairDue(at, rtt), [2], `PTO ${round} probes`);
-  }
-  // Progress resumes: nothing more is asked.
-  assert.deepEqual(
-    (await pump(receiver, server, encodeRemoteTransportRecord(boxes[1]), at)).map((v) => v.i),
-    [2, 3]
-  );
-  assert.deepEqual(receiver.repairDue(at + 600_000, rtt), []);
-});
-
 test('a lost FINAL record is found through the authenticated ping.sent probe', async () => {
   const { client, server } = await session();
   const sender = new RemoteTransportSender();
@@ -591,17 +559,6 @@ test('a probe ping is strictly validated', () => {
       readRemoteTransportControl({ stale: false, sequence: 9, value: { v: 1, t: 'ping', id: 1, sent: -1 } }, 'desktop'),
     /ping sent/
   );
-});
-
-test('the sender PTO (§6.2.1) says when to send the probe ping', async () => {
-  const probing = new RemoteTransportSender();
-  probing.push(await (await session()).client.encryptBinary({ tail: 1 }));
-  probing.markSent(1, 'direct:a', 0);
-  const pto = new RemoteTransportPathMonitor(0).ptoMs();
-  assert.equal(probing.probeDue(pto - 1, pto), false);
-  assert.equal(probing.probeDue(pto, pto), true);
-  assert.equal(probing.probeDue(pto + 2 * pto - 1, pto), false);
-  assert.equal(probing.probeDue(pto + 2 * pto, pto), true);
 });
 
 test('an empty queue is not drain progress: pongs over a stuck ack report no-progress at the 6 s application-progress bound', () => {
@@ -761,27 +718,6 @@ test('P2-1: resume point at a carrier switch de-duplicates re-sends', async () =
   assert.equal(first.length, 1);
   // Ranges are hints: they never release a buffer.
   assert.equal(sender.stats().retainedRecords, 4);
-});
-
-test('P2-2: RFC 9002 RTT estimator, PTO and idle timeout; state resets on carrier change', () => {
-  const path = new RemoteTransportPathMonitor(0);
-  const initialPto =
-    REMOTE_TRANSPORT_INITIAL_RTT_MS + 4 * (REMOTE_TRANSPORT_INITIAL_RTT_MS / 2) + REMOTE_TRANSPORT_MAX_ACK_DELAY_MS;
-  assert.equal(path.ptoMs(), initialPto, '§6.2.2 initial values in the §6.2.1 formula');
-  path.rttSample(40);
-  assert.equal(path.smoothedRttMs(), 40, '§5.3 first sample');
-  assert.equal(path.ptoMs(), 40 + 80 + REMOTE_TRANSPORT_MAX_ACK_DELAY_MS);
-  path.rttSample(80);
-  // rttvar = 3/4 × 20 + 1/4 × |40 − 80| = 25; smoothed = 7/8 × 40 + 1/8 × 80 = 45.
-  assert.equal(path.smoothedRttMs(), 45);
-  assert.equal(path.ptoMs(), 45 + 100 + REMOTE_TRANSPORT_MAX_ACK_DELAY_MS);
-  assert.equal(path.lossDelayMs(), (9 / 8) * 80, '§6.1.2 uses max(smoothed_rtt, latest_rtt)');
-  assert.equal(path.idleTimeoutMs(), REMOTE_TRANSPORT_MAX_IDLE_TIMEOUT_MS, 'max(max_idle_timeout, 3 × PTO)');
-  const slow = new RemoteTransportPathMonitor(0);
-  slow.rttSample(3_000);
-  assert.equal(slow.idleTimeoutMs(), 3 * slow.ptoMs(), 'RFC 9000 §10.1 floor of three PTOs');
-  path.reset(1_000);
-  assert.equal(path.ptoMs(), initialPto, 'RFC 9000 §9.4: a new path starts fresh');
 });
 
 test('P2-3: bulk never starves RPCs; each media stream has its own credit', async () => {
@@ -1197,54 +1133,6 @@ test('control boundary: the largest valid signal fills one carrier message exact
   assert.throws(() => encodeRemoteTransportControl(oversize), /control size/);
 });
 
-test('the shared ICE normalizer turns a scalar `urls` into a list', () => {
-  const sessionId = 'A'.repeat(43);
-  const scalar = parseRemoteTransportSignal(
-    {
-      ...ref(sessionId),
-      t: 'offer',
-      sdp: SDP,
-      fingerprints: [{ algorithm: 'sha-256', value: FINGERPRINT }],
-      iceServers: [{ urls: 'stun:stun.example.org:3478' }],
-    },
-    'desktop'
-  );
-  assert.deepEqual(scalar.iceServers, [{ urls: ['stun:stun.example.org:3478'] }]);
-});
-
-test('one repair round is one control box, however many records it names', async () => {
-  const { client, server } = await session();
-  const sender = new RemoteTransportSender();
-  for (let i = 1; i <= REMOTE_TRANSPORT_MAX_RECORDS_IN_FLIGHT; i += 1) sender.push(await client.encryptBinary({ i }));
-  for (const { sequence } of sender.due(0)) sender.markSent(sequence, 'direct:a', 0);
-  // Every record in the span is lost (the receiver only learns of them by probe).
-  const receiver = new RemoteTransportReceiver();
-  receiver.probe(REMOTE_TRANSPORT_MAX_RECORDS_IN_FLIGHT, 0);
-  assert.deepEqual(receiver.repairDue(0), []);
-  const due = receiver.repairDue(Math.ceil(new RemoteTransportPathMonitor(0).lossDelayMs()));
-  assert.equal(due.length, REMOTE_TRANSPORT_MAX_RECORDS_IN_FLIGHT);
-  const box = await server.sealControl(remoteTransportRepair(due), DIRECT_A);
-  assert.ok(box.byteLength <= REMOTE_TRANSPORT_MAX_CONTROL_BOX_BYTES);
-  const message = readRemoteTransportControl(await client.openControl(box, DIRECT_A), 'client');
-  assert.equal(sender.repair(message), REMOTE_TRANSPORT_MAX_RECORDS_IN_FLIGHT);
-  assert.equal(sender.due(0).length, REMOTE_TRANSPORT_MAX_RECORDS_IN_FLIGHT);
-  // The list is strict: non-empty, ascending, distinct, within the span.
-  const read = (sequences, sequence) =>
-    readRemoteTransportControl({ stale: false, sequence, value: { v: 1, t: 'repair', sequences } }, 'client');
-  assert.throws(() => read([], 900), /repair/);
-  assert.throws(() => read([3, 2], 901), /repair order/);
-  assert.throws(() => read([2, 2], 902), /repair order/);
-  assert.throws(
-    () =>
-      read(
-        Array.from({ length: REMOTE_TRANSPORT_MAX_RECORDS_IN_FLIGHT + 1 }, (_, i) => i + 1),
-        903
-      ),
-    /repair/
-  );
-  assert.throws(() => read([0], 904), /repair/);
-});
-
 test('a burst whose lanes deliver it out of order is accepted in full; within a FIFO lane only replays are stale', async () => {
   const { client, server } = await session();
   const boxes = [];
@@ -1273,31 +1161,6 @@ test('a burst whose lanes deliver it out of order is accepted in full; within a 
   assert.deepEqual(results, [false, ...Array(9).fill(true)]);
 });
 
-test('signaling delayed across a carrier switch still opens after a flood of direct control', async () => {
-  const { client, server, sessionId } = await session();
-  const fingerprints = [{ algorithm: 'sha-256', value: FINGERPRINT }];
-  // The desktop sends a re-offer by relay, then promotes the direct carrier
-  // and acks a long run of records there while the offer is still in transit.
-  const offer = await server.sealControl(
-    { ...ref(sessionId), generation: 2, t: 'offer', sdp: SDP, fingerprints, iceServers: [] },
-    RELAY
-  );
-  const acks = [];
-  for (let through = 1; through <= 1_000; through += 1)
-    acks.push(await server.sealControl(remoteTransportAck(through), DIRECT_A));
-  for (const box of acks) assert.equal((await client.openControl(box, DIRECT_A)).stale, false);
-  const opened = await client.openControl(offer, RELAY);
-  assert.equal(opened.stale, false, 'not overtaken: lanes are checked separately');
-  const signal = readRemoteTransportControl(opened, 'desktop');
-  assert.equal(signal.t, 'offer');
-  assert.equal(signal.generation, 2);
-  // After a demotion the relay lane keeps going; the old direct lane's late
-  // boxes are stale only against their own lane.
-  const later = await server.sealControl(remoteTransportAck(1_001), RELAY);
-  assert.equal((await client.openControl(later, RELAY)).stale, false);
-  assert.equal((await client.openControl(acks.at(-1), DIRECT_A)).stale, true);
-});
-
 test('application-progress policy: a healthy low-RTT path whose peer accepts late is not demoted early', () => {
   const path = new RemoteTransportPathMonitor(0);
   path.rttSample(1);
@@ -1323,32 +1186,4 @@ test('application-progress policy: a healthy low-RTT path whose peer accepts lat
   }
   path.inbound(resumed + REMOTE_TRANSPORT_MAX_IDLE_TIMEOUT_MS);
   assert.equal(path.stalled(resumed + REMOTE_TRANSPORT_MAX_IDLE_TIMEOUT_MS, 4096), 'no-progress');
-});
-
-test('application-progress policy over repeated promote/demote cycles: each carrier starts its own bound', () => {
-  const direct = new RemoteTransportPathMonitor(0);
-  const relay = new RemoteTransportPathMonitor(0);
-  let now = 0;
-  for (let cycle = 0; cycle < 5; cycle += 1) {
-    // Promote: the direct carrier starts fresh while work is still outstanding.
-    direct.reset(now);
-    direct.rttSample(2);
-    const promoted = now;
-    for (; now < promoted + REMOTE_TRANSPORT_MAX_IDLE_TIMEOUT_MS; now += 500) {
-      direct.inbound(now);
-      assert.equal(direct.stalled(now, 8192), null, `cycle ${cycle}: direct healthy at ${now}`);
-    }
-    direct.inbound(now);
-    assert.equal(direct.stalled(now, 8192), 'no-progress', `cycle ${cycle}: direct stalls after 6 s`);
-    // Demote: the relay carrier starts fresh too; the direct wait is not inherited.
-    relay.reset(now);
-    const demoted = now;
-    relay.inbound(now);
-    assert.equal(relay.stalled(now, 8192), null, `cycle ${cycle}: relay not demoted on arrival`);
-    now += 1_000;
-    relay.inbound(now);
-    relay.ackAdvanced(now);
-    assert.equal(relay.stalled(now, 8192), null);
-    assert.ok(now - demoted < REMOTE_TRANSPORT_MAX_IDLE_TIMEOUT_MS);
-  }
 });

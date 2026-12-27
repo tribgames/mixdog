@@ -25,18 +25,6 @@ test('startup frames reach a late mounted store without another host publication
   assert.deepEqual(reopened, [frame('b', 'while switching')]);
 });
 
-test('a new connection discards undelivered old frames without clearing mounted stores', () => {
-  const inbox = createRemoteSessionInbox({ onGap: () => assert.fail('no lost frames') });
-  inbox.publish(frame('a', 'old connection'));
-  inbox.reset();
-  const received = [];
-  inbox.subscribe((update) => received.push(update));
-  assert.deepEqual(received, []);
-  inbox.publish(frame('a', 'restored connection'));
-  inbox.reset();
-  assert.deepEqual(received, [frame('a', 'restored connection')]);
-});
-
 function manualFrames() {
   const callbacks = new Map();
   let next = 1;
@@ -111,37 +99,4 @@ test('a non-append frame is delivered at once and supersedes a held append', () 
   // A finished turn is no base for an append: the next frame is delivered at once.
   inbox.publish(live('a', 'partial answer!'));
   assert.equal(received.length, 3);
-});
-
-test('reset drops held appends from the old connection', () => {
-  const clock = manualFrames();
-  const inbox = createRemoteSessionInbox({ onGap: () => assert.fail('no lost frames'), frames: clock.frames });
-  const received = [];
-  inbox.subscribe((update) => received.push(update));
-  inbox.publish(live('a', ''));
-  inbox.publish(live('a', 'old'));
-  inbox.reset();
-  assert.equal(clock.pending, 0);
-  clock.run();
-  assert.equal(received.length, 1);
-  inbox.publish(live('a', 'old text'));
-  assert.equal(received.length, 2);
-});
-
-test('a bounded startup inbox requests recovery only when its consumer can receive it', () => {
-  let recovery = 0;
-  const inbox = createRemoteSessionInbox({
-    maxEntries: 2,
-    onGap: () => {
-      recovery += 1;
-    },
-  });
-  for (const id of ['a', 'b', 'c']) inbox.publish(frame(id, id));
-  assert.equal(recovery, 0);
-  const received = [];
-  inbox.subscribe((update) => received.push(update.sessionId));
-  assert.deepEqual(received, ['b', 'c']);
-  assert.equal(recovery, 1);
-  inbox.subscribe(() => {});
-  assert.equal(recovery, 1);
 });

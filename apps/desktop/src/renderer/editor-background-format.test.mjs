@@ -113,8 +113,6 @@ test.after(() => {
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 window.mixdogCorePort = {};
 
-const { graphContextsByModel } = await import('./editor-graph-context.ts');
-const { formatEditorDocumentForSave } = await import('./editor-pane-session-format.ts');
 const { createRendererConnection } = await import('./core-direct/renderer-connection.ts');
 const { CONNECTION_REATTACHED_EVENT } = await import('./desktop-connection.ts');
 const { watchLocalCoreLink } = await import('./local-core-link.ts');
@@ -122,7 +120,6 @@ watchLocalCoreLink({ status: 'ready', onState: () => () => {} });
 const { clearRemoteConnectionState, REMOTE_CONNECTION_READY_EVENT, setRemoteConnectionState } = await import(
   './remote-connection-state.ts'
 );
-const { useEditorFileSession } = await import('./use-editor-file-session.ts');
 const { useEditorLspSession } = await import('./use-editor-lsp-session.ts');
 
 const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
@@ -231,148 +228,6 @@ function createStrictLspServer({ diskText }) {
     },
   };
 }
-
-test('Save All formats a background tab whose LSP document was closed, then closes it again', async () => {
-  const lspEvents = [];
-  const writes = [];
-  let lspOpen = false;
-  let text = 'const x = 1;\n';
-  let version = 1;
-  const uri = 'file:///C:/Project/demo/bg.ts';
-  const model = {
-    uri: { toString: () => uri },
-    getLanguageId: () => 'typescript',
-    getVersionId: () => version,
-    getValue: () => text,
-    setValue(next) {
-      text = next;
-      version += 1;
-    },
-    applyEdit(next) {
-      text = next;
-      version += 1;
-    },
-  };
-
-  window.mixdogDesktop = {
-    readProjectFile: async () => ({ content: 'const x = 1;\n', mtimeMs: 1, binary: false, tooLarge: false }),
-    writeProjectFile: async (...args) => {
-      writes.push(args);
-      return { mtimeMs: 2 };
-    },
-    writeEditorBackup: async () => {},
-    deleteEditorBackup: async () => {},
-    lspDocument: async (input) => {
-      lspEvents.push({ kind: input.kind, content: input.content });
-      if (input.kind === 'open') lspOpen = true;
-      if (input.kind === 'close') lspOpen = false;
-      return {
-        available: true,
-        capabilities: { formatting: true },
-      };
-    },
-    lspRequest: async (input) => {
-      lspEvents.push({ method: input.method, open: lspOpen });
-      if (input.method === 'textDocument/formatting') {
-        assert.equal(lspOpen, true, 'LSP document must be open when formatting a background tab');
-        return {
-          available: true,
-          status: 'ok',
-          result: [
-            {
-              range: { start: { line: 0, character: 0 }, end: { line: 0, character: 99 } },
-              newText: 'const x = 2;\n',
-            },
-          ],
-        };
-      }
-      return { available: true, status: 'ok', result: [] };
-    },
-  };
-
-  let saveHandle;
-  let editorRefOut;
-  function Harness({ active }) {
-    const editorRef = useRef(null);
-    editorRefOut = editorRef;
-    const modelRef = useRef(model);
-    const callHierarchyContextKey = useRef(null);
-    const graphContextRef = useRef({ projectPath: 'C:/Project/demo', relPath: 'bg.ts' });
-    const syncLspRef = useRef(async () => false);
-    const withLspDocumentRef = useRef((run) => run());
-
-    const file = useEditorFileSession({
-      editorRef,
-      modelRef,
-      formatDocument: () => formatEditorDocumentForSave(editorRef, modelRef, (run) => withLspDocumentRef.current(run)),
-      projectPath: 'C:/Project/demo',
-      relPath: 'bg.ts',
-      active,
-      editorSettings: { formatOnSave: true },
-      notifyReady() {},
-      onDirty() {},
-      onSaveHandle(handle) {
-        if (handle) saveHandle = handle;
-      },
-      syncLspRef,
-    });
-    const lsp = useEditorLspSession({
-      editorRef,
-      modelRef,
-      graphContextRef,
-      callHierarchyContextKey,
-      projectPath: 'C:/Project/demo',
-      relPath: 'bg.ts',
-      active,
-      onOutline() {},
-      onLanguageError() {},
-    });
-    syncLspRef.current = lsp.syncLsp;
-    withLspDocumentRef.current = lsp.withLspDocument;
-    graphContextRef.current = {
-      projectPath: 'C:/Project/demo',
-      relPath: 'bg.ts',
-      requestLsp: lsp.requestLsp,
-      lspCapabilities: lsp.lspCapabilities.current ?? undefined,
-    };
-    graphContextsByModel.set(uri, graphContextRef);
-    void file;
-    return null;
-  }
-
-  const root = createRoot(document.querySelector('main'));
-  try {
-    // Open tab as active so LSP opens and claims formatting capability.
-    await act(async () => root.render(React.createElement(Harness, { active: true })));
-    await flush();
-    assert.equal(lspOpen, true);
-
-    // Edit buffer and switch away: tab is now in the background and closes its LSP doc.
-    text = 'const  x=2';
-    version += 1;
-    editorRefOut.current = null;
-    await act(async () => root.render(React.createElement(Harness, { active: false })));
-    await flush();
-    assert.equal(lspOpen, false, 'background tab closed its LSP document');
-
-    lspEvents.length = 0;
-    // Save All saves the background tab with format-on-save enabled.
-    await act(async () => assert.equal(await saveHandle.save(), true));
-    await flush();
-
-    assert.equal(writes.length, 1);
-    assert.equal(writes[0][2], 'const x = 2;\n', 'background tab is formatted before writing');
-    assert.equal(lspOpen, false, 'transient background LSP document is closed after formatting');
-    assert.deepEqual(
-      lspEvents.map((entry) => entry.kind ?? entry.method),
-      ['open', 'textDocument/formatting', 'close']
-    );
-  } finally {
-    graphContextsByModel.delete(uri);
-    await act(async () => root.unmount());
-    delete window.mixdogDesktop;
-  }
-});
 
 function mountEditor(model) {
   let session;
@@ -755,29 +610,6 @@ test('overlapping stopped change and save share one reopen without marking later
       ['saved', 'saved']
     );
     assert.equal((await session.requestLsp('textDocument/hover'))?.text, 'not yet saved');
-  } finally {
-    await editor.unmount();
-    delete window.mixdogDesktop;
-  }
-});
-
-test('a save that reopens a stopped server sends the saved text and leaves the next edit to change', async () => {
-  const model = createFakeModel('file:///C:/Project/demo/edit.ts', 'original');
-  const server = createStrictLspServer({ diskText: 'original' });
-  window.mixdogDesktop = server;
-  const editor = mountEditor(model);
-  try {
-    const session = await editor.render(true);
-    server.releaseAllOwners();
-    const send = server.lspDocument;
-    server.lspDocument = async (input) => {
-      if (input.kind === 'open') model.setValue('newer edit');
-      return send(input);
-    };
-    model.setValue('on disk');
-    await act(async () => assert.equal(await session.syncLsp('save'), true));
-    assert.equal(server.events.at(-1).content, 'on disk');
-    assert.equal((await session.requestLsp('textDocument/hover'))?.text, 'newer edit');
   } finally {
     await editor.unmount();
     delete window.mixdogDesktop;

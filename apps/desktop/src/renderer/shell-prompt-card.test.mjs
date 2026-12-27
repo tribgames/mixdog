@@ -6,8 +6,6 @@ import test from 'node:test';
 import { act, dom, mount, React, settle } from './test-support/approval-card-env.mjs';
 
 const { useConversationApprovals } = await import('./use-conversation-approvals.tsx');
-const { sessionAttentionIndex, sessionAttentionOf } = await import('./session-attention-index.ts');
-const { shellPromptSessionIds, subscribeShellPrompts } = await import('./shell-prompts.ts');
 const { TooltipLayer } = await import('./TooltipLayer.tsx');
 
 const HOME = 'sess_home';
@@ -403,24 +401,5 @@ test('an answer that did not go out can be sent again; one that came too late is
   } finally {
     dom.window.removeEventListener('mixdog:desktop-toast', onToast);
     await ui.done();
-  }
-});
-
-test('the conversation and the sub-agent whose command asks are marked as waiting for an answer', async () => {
-  const core = host();
-  const stop = subscribeShellPrompts(() => {});
-  try {
-    await core.publish([prompt({ originThreadId: 'sess_worker' })]);
-    const index = sessionAttentionIndex([], new Set(), new Set(), new Set(), shellPromptSessionIds());
-    assert.deepEqual([...index.needsUser], [HOME, 'sess_worker']);
-    assert.deepEqual([...index.asking], [HOME, 'sess_worker']);
-    assert.equal(sessionAttentionOf(index, HOME), 'asking');
-    // An approval in the same conversation is the louder of the two.
-    const both = sessionAttentionIndex([], new Set([HOME]), new Set(), new Set(), shellPromptSessionIds());
-    assert.equal(sessionAttentionOf(both, HOME), 'needs-you');
-    await core.publish([]);
-    assert.equal(shellPromptSessionIds().size, 0);
-  } finally {
-    stop();
   }
 });

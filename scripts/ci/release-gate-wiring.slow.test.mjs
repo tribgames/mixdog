@@ -2081,8 +2081,8 @@ test('release-gate.yml: nextest inputs and the computer helper select their PR c
     selects(['apps/desktop/src/renderer/transcript-follow-hold.slow.test.mjs'], linuxOnly),
     ...[
       'apps/desktop/src/main/computer/x.test.mjs',
-      'apps/desktop/src/main/page-zoom.electron.test.mjs',
-      'apps/desktop/src/renderer/live-activity-layout.slow.test.mjs',
+      'apps/desktop/src/main/browser/part-windows.electron.test.mjs',
+      'apps/desktop/src/main/browser/profile-import-saved-key.slow.test.mjs',
       'apps/desktop/scripts/direct-e2e-isolation.test.mjs',
     ].map((path) => selects([path], [...linuxOnly, 'desktop_windows'].sort())),
     ...['apps/desktop/src/renderer/use-composer-focus.ts', 'apps/desktop/src/renderer/test-helpers.mjs'].map((path) =>

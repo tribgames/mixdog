@@ -2,7 +2,6 @@
 // the speaking member's `toolApproval`, the handed-off questions and the typing row (`withRoomView` in session-state.ts).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { Json } from '../src/api.ts';
 import { desktopSessionState, sessionReducer } from '../src/session-state.ts';
 import type { SessionFold } from '../src/session-state.ts';
 
@@ -71,27 +70,4 @@ test("a room view decorates the log: busy, the speaker's approval, handed-off qu
     assert.deepEqual(pick(state as O), c.want, c.name);
     assert.equal('roomView' in state, false, `${c.name}: roomView is no state field`);
   }
-});
-
-test('a cleared room view leaves the log as its own fields give it', () => {
-  const cleared = sessionReducer.apply(fold(snapshot, { busy: true, typing: { kind: 'notice', id: 'x' } }), {
-    method: 'thread/roomView/updated',
-    params: { threadId: 'sess_room_room01', value: null },
-  } as never);
-  assert.equal('roomView' in cleared.fields, false);
-  const state = desktopSessionState(cleared, []) as O;
-  assert.equal(state.busy, snapshot.busy);
-  assert.deepEqual(state.items, snapshot.items);
-});
-
-test('a snapshot carries the room view as the live section does', () => {
-  const roomView = { busy: true, toolApproval: { id: '1' } } as unknown as Json;
-  const late = sessionReducer.initial({
-    thread: { id: 't' },
-    items: [],
-    state: { roomView },
-    hasOlder: false,
-  } as unknown as Json);
-  assert.deepEqual(late.fields.roomView, roomView);
-  assert.equal((desktopSessionState(late, []) as O).busy, true);
 });

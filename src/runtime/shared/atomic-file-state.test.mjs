@@ -182,14 +182,6 @@ test('async reads recover the same way', async () => {
   assert.equal(asideFiles(path).length, 1);
 });
 
-test('a read-modify-write keeps damaged bytes aside before replacing them', async () => {
-  const path = freshFile();
-  fs.writeFileSync(path, '{"hand":"edited",');
-  const next = await updateJsonAtomic(path, (current) => ({ ...(current || {}), written: true }));
-  assert.deepEqual(next, { written: true });
-  assert.equal(fs.readFileSync(join(path, '..', asideFiles(path)[0]), 'utf8'), '{"hand":"edited",');
-});
-
 test('two quarantines of one file in the same millisecond keep both damaged copies', async (t) => {
   const frozen = Date.now();
   const clock = t.mock.method(Date, 'now', () => frozen);

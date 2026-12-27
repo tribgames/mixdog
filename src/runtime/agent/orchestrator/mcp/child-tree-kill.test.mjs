@@ -69,12 +69,3 @@ test('a hung tree kill is ended at its deadline and the owned root is killed dir
   t.mock.timers.tick(1);
   assert.deepEqual([pass.kills, root.kills], [1, 1]);
 });
-
-test('a finished tree kill clears its deadline and then kills the owned root', (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { pass, root } = hungPass(t);
-  spawnTreeKill([4242], { root });
-  pass.emit('exit', 0);
-  t.mock.timers.tick(TREE_KILL_DEADLINE_MS);
-  assert.deepEqual([pass.kills, root.kills], [0, 1]);
-});

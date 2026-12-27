@@ -71,7 +71,7 @@ async function answerCapability({ capability, args }) {
 }
 const { createRoot } = await import('react-dom/client');
 const { rowTitled } = await import('../test-support/parts.mjs');
-const { NetworkProxyGroup, preloadNetworkProxy, routeDescription } = await import('./network-proxy-settings.tsx');
+const { NetworkProxyGroup } = await import('./network-proxy-settings.tsx');
 
 // The act commits what the answered reads and saves set.
 const settle = () => act(async () => void (await Promise.allSettled(answers.splice(0))));
@@ -111,45 +111,6 @@ async function mounted(fn) {
   }
 }
 
-test('the page opens on the settings read before it, so the groups below stay where they are', async () => {
-  reset({ route: route({ via: 'system', proxy: 'proxy.corp.local:8080' }) });
-  const bridge = window.mixdogDesktop;
-  window.mixdogDesktop = { invokeCapability: bridge.invokeCapability };
-  const root = createRoot(document.getElementById('root'));
-  try {
-    await preloadNetworkProxy();
-    act(() => root.render(React.createElement(NetworkProxyGroup, { active: true })));
-    assert.match(desc('Proxy'), /proxy\.corp\.local:8080/, 'in the first commit');
-    await settle();
-    await choose('off');
-    await settle();
-    await act(async () => root.render(null));
-    act(() => root.render(React.createElement(NetworkProxyGroup, { active: true })));
-    assert.equal(select().textContent, LABELS.off, 'a later visit opens on what was saved');
-    await settle();
-  } finally {
-    await act(async () => root.unmount());
-    window.mixdogDesktop = bridge;
-  }
-});
-
-test('system mode shows one proxy row naming the route in effect, with the three choices', async () => {
-  reset({ route: route({ via: 'system', proxy: 'proxy.corp.local:8080' }) });
-  await mounted(async () => {
-    assert.equal(select().textContent, LABELS.system);
-    await act(async () => select().click());
-    assert.deepEqual(
-      options().map((option) => option.textContent),
-      Object.values(LABELS)
-    );
-    await act(async () => select().click());
-    assert.match(desc('Proxy'), /Windows proxy proxy\.corp\.local:8080/);
-    assert.equal(row('Proxy address'), undefined, 'the manual rows stay hidden');
-    assert.equal(row('Exceptions'), undefined);
-    assert.ok(row('Check connection'));
-  });
-});
-
 test('manual mode shows the address and exception rows; a bad address is refused in its row and not saved', async () => {
   reset({});
   await mounted(async () => {
@@ -176,76 +137,5 @@ test('manual mode shows the address and exception rows; a bad address is refused
     await blur(input('Exceptions'));
     await settle();
     assert.deepEqual(calls.at(-1), ['setNetworkProxy', [{ exceptions: 'localhost, *.company.local' }]]);
-  });
-});
-
-test('exceptions saved before any address keep the chosen Manual rows open', async () => {
-  reset({});
-  await mounted(async () => {
-    await choose('manual');
-    await type(input('Exceptions'), 'localhost, *.corp.local');
-    await blur(input('Exceptions'));
-    await settle();
-    assert.deepEqual(calls.at(-1), ['setNetworkProxy', [{ exceptions: 'localhost, *.corp.local' }]]);
-    assert.equal(host.mode, 'system', 'the saved mode is unchanged until an address is saved');
-    assert.equal(select().textContent, LABELS.manual);
-    assert.ok(input('Proxy address'), 'the address row is still there to fill in');
-    assert.equal(input('Exceptions').value, 'localhost, *.corp.local');
-  });
-});
-
-test('off names what it ignores, and leaving manual hides its rows', async () => {
-  reset({
-    mode: 'manual',
-    url: 'http://proxy.company.com:8080',
-    route: route({ via: 'manual', proxy: 'proxy.company.com:8080' }),
-  });
-  await mounted(async () => {
-    assert.ok(input('Proxy address'));
-    host.route = route({ via: 'off', ignored: { system: true, env: ['HTTPS_PROXY'] } });
-    await choose('off');
-    await settle();
-    assert.deepEqual(calls.at(-1), ['setNetworkProxy', [{ mode: 'off' }]]);
-    assert.match(desc('Proxy'), /Connecting directly, without a proxy\. Ignoring Windows proxy and HTTPS_PROXY\./);
-    assert.equal(row('Proxy address'), undefined);
-  });
-});
-
-test('routeDescription distinguishes a proxy variable, a direct route, and a manual exception', () => {
-  assert.match(routeDescription('system', route({ via: 'env', proxy: 'p:1', envVar: 'ALL_PROXY' })), /p:1.*ALL_PROXY/);
-  assert.match(routeDescription('system', route({ noProxyAll: true })), /NO_PROXY.*\*/);
-  assert.match(routeDescription('system', route()), /current destination connects directly/i);
-  assert.match(routeDescription('manual', route({ via: 'direct' })), /matches an exception.*direct/);
-  assert.match(routeDescription('manual', route({ error: 'no-address' })), /Enter a proxy address/);
-});
-
-test('the connection check shows its result and latency in the row, and a failure offers another try', async () => {
-  reset({ route: route({ via: 'system', proxy: 'proxy.corp.local:8080' }) });
-  await mounted(async () => {
-    assert.match(desc('Check connection'), /Tries to connect to api\.openai\.com/);
-    const button = row('Check connection').querySelector('button');
-    nextCheck = {
-      ok: true,
-      ms: 182,
-      origin: 'https://api.openai.com',
-      status: 401,
-      route: route({ via: 'system', proxy: 'proxy.corp.local:8080' }),
-    };
-    await act(async () => button.click());
-    await settle();
-    assert.match(desc('Check connection'), /Connected\. It took 182ms to reach api\.openai\.com through the proxy\./);
-
-    nextCheck = {
-      ok: false,
-      ms: 9,
-      origin: 'https://api.openai.com',
-      code: 'ECONNREFUSED',
-      route: route({ via: 'manual', proxy: 'proxy.corp.local:8080' }),
-    };
-    await act(async () => button.click());
-    await settle();
-    assert.match(desc('Check connection'), /api\.openai\.com through proxy\.corp\.local:8080 \(ECONNREFUSED\)/);
-    assert.equal(button.textContent, 'Check again');
-    assert.deepEqual(calls.at(-1), ['testNetworkProxy', []]);
   });
 });

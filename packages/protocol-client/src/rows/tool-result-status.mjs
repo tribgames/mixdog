@@ -97,13 +97,8 @@ export function withCancelledResultMarker(text, item) {
   return `${CANCELLED_RESULT_STATUS_LINE}\n${body}`;
 }
 
-/** Built by `+`, never `join`: a V8 rope points at the member strings already held, while a joined string
- *  gave every aggregate a flat copy (~1 MB per idle session in a 30-session measurement). */
-export function aggregateRawResult(calls) {
-  return runSync(aggregateRawResultSteps(calls));
-}
-
-/** `aggregateRawResult`, yielding every `STEP` calls. */
+/** Yields every `STEP` calls. Built by `+`, never `join`: a V8 rope points at the member strings already held, while a
+ *  joined string gave every aggregate a flat copy (~1 MB per idle session in a 30-session measurement). */
 export function* aggregateRawResultSteps(calls) {
   let joined = '';
   let index = 0;
@@ -120,11 +115,7 @@ export function* aggregateRawResultSteps(calls) {
   return joined;
 }
 
-export function aggregateToolMembers(calls) {
-  return runSync(aggregateToolMembersSteps(calls));
-}
-
-/** `aggregateToolMembers`, yielding every `STEP` calls. */
+/** Yields every `STEP` calls. */
 export function* aggregateToolMembersSteps(calls) {
   const source = calls?.values?.() || calls || [];
   const members = [];
@@ -192,24 +183,6 @@ function* aggregateSummariesSteps(aggregate) {
   // Out of order (only a live card's calls are): one sort, not divisible.
   withSummary.sort((a, b) => Number(a.summarySeq ?? 0) - Number(b.summarySeq ?? 0));
   return withSummary.map((r) => r.summary);
-}
-
-/** Live tool messages: a present uiDiff is always a string (empty if malformed). */
-export function uiDiffFromMessage(source) {
-  if (!source || typeof source !== 'object' || !Object.hasOwn(source, 'uiDiff')) return undefined;
-  return typeof source.uiDiff === 'string' ? source.uiDiff : '';
-}
-
-export function uiDiffPatchFromMessage(source) {
-  const value = uiDiffFromMessage(source);
-  return value === undefined ? {} : { uiDiff: value };
-}
-
-export function assignUiDiffFromMessage(target, source) {
-  const value = uiDiffFromMessage(source);
-  if (value === undefined || !target) return target;
-  target.uiDiff = value;
-  return target;
 }
 
 /** Stored/member records only copy a string uiDiff; other types stay omitted. */
