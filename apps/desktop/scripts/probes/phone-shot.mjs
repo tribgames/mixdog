@@ -7,13 +7,14 @@
 // <out>/phone-<step>-<width>.png, from one load of the page.
 // The browser is the instance's own, kept by its supervisor: the first run starts and pairs it, later runs attach.
 import { existsSync } from 'node:fs';
-import { mkdir, readFile } from 'node:fs/promises';
-import { basename, join, resolve } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import puppeteer from 'puppeteer-core';
 
 import { ensureInstance, findLeaseByPort, isolatedRoot, phoneBrowserEndpoint } from '../dev-isolated.mjs';
-import { PHONE_USER_AGENT, pageSettled } from './page-settled.mjs';
+import { isMainWindow } from '../dom-eval-target.mjs';
+import { PHONE_USER_AGENT, pageSettled, readStep } from './page-settled.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -67,9 +68,7 @@ let browser;
 
 try {
   // The app page itself: a paired instance also hosts remote-transport-peer.html on the same origin.
-  const home = (await desktop.pages()).find((page) =>
-    /^(?:http:\/\/127\.0\.0\.1:\d+\/|file:\/\/.*\/renderer\/index\.html)(?:[?#].*)?$/.test(page.url())
-  );
+  const home = (await desktop.pages()).find((page) => isMainWindow(page.url()));
   if (!home) throw new Error(`No renderer page on CDP ${cdpPort}.`);
   // Purely event-driven wait on the core's `remote` section push (no polling, no arbitrary timers):
   // wait until the core pushes the `remote` section, call getRemoteAccessInfo() to activate remote access,
@@ -221,8 +220,7 @@ try {
   };
   await shoot('home');
   for (const script of values.eval) {
-    const name = basename(script).replace(/\.[^.]+$/, '');
-    const body = `(async () => { ${await readFile(script, 'utf8')} \n})()`;
+    const { name, body } = await readStep(script);
     results[name] = await onPage(() => page.evaluate(body));
     await shoot(name);
   }

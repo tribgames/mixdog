@@ -1,4 +1,4 @@
-// node scripts/dom-eval.mjs --port=9342 --url=http://127.0.0.1:5173/ scripts/probes/<name>.js
+// node scripts/dom-eval.mjs --port=9342 [--url=separate.html] scripts/probes/<name>.js
 // Evaluates the file's expression over CDP and prints the returned value as JSON.
 import { readFile } from 'node:fs/promises';
 
@@ -9,7 +9,7 @@ const argumentsList = process.argv.slice(2);
 const port = Number(optionValue('port', argumentsList) || 9342);
 const url = optionValue('url', argumentsList);
 const file = argumentsList.find((argument) => !argument.startsWith('--'));
-if (!file) throw new Error('Usage: dom-eval.mjs [--port=9342] [--url=<page-url>] <expression-file>');
+if (!file) throw new Error('Usage: dom-eval.mjs [--port=9342] [--url=<end of the address>] <expression-file>');
 const expression = await readFile(file, 'utf8');
 
 const targets = await fetch(`http://127.0.0.1:${port}/json/list`).then((response) => response.json());

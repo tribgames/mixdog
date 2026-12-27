@@ -8,107 +8,15 @@ import { pageAssets } from './page-assets.mjs';
 import { warmPage } from './shared-chrome.mjs';
 
 const HARNESS = `
-  import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
   import { createRoot } from 'react-dom/client';
   import { flushSync } from 'react-dom';
   import { setHistoryPositions } from '../../../../packages/protocol-client/src/rows.ts';
-  import { PaneKeyContext } from './pane-key-context';
-  import { SurfaceActiveContext } from './surface-activity';
   import { wantsMarkdownParse } from './markdown-worker-client';
-  import { SteerContext } from './steer-actions';
-  import { TranscriptList } from './TranscriptList';
-  import { getReplyStyle, saveReplyStyle } from './reply-style-store';
+  import { saveReplyStyle } from './reply-style-store';
+  import { Conversation, conversationState, pane, session, setConversation as set } from './test-support/conversation';
   import { settledReplyText } from './transcript-list-markdown-prefetch';
   import { openReaderPlace } from './transcript-list-reader-place';
   import { wholeRows } from './turn-fold';
-  import { TurnChangesContext } from './TurnChangesCard';
-  import { useConversationLinkSurfaces } from './use-conversation-link-surfaces';
-  import { useConversationRowRenderer } from './use-conversation-row-renderer';
-  import { useTranscriptRows } from './use-conversation-rows';
-  import { useTranscriptFollow } from './use-transcript-follow';
-  import { useTranscriptReveal } from './use-transcript-reveal';
-
-  window.mixdogDesktop = {
-    invokeCapability: async () => ({ value: null }), perfLog() {},
-    readReplyStyle: async () => getReplyStyle(), writeReplyStyle: async style => style,
-  };
-  const steer = { actions: { sendNow() {}, cancel() {}, retry() {} }, draft: { current: null }, canSendNow: true };
-  const noop = () => {};
-  const session = 'work';
-  // nudges: by row key, a box put at the end of what the row draws. provisional: the rows are a stored preview.
-  // bandRest: the rows reach the conversation's live end. spinner: what the core says of the running turn.
-  let state = {
-    items: [], busy: true, liveItem: null, liveThought: null, nudges: {}, active: true, visit: 0, dock: 0,
-    provisional: false, bandRest: false, spinner: null,
-  };
-  const listeners = new Set();
-  const store = {
-    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
-    get: () => state,
-  };
-  const pane = {};
-
-  function Shell() {
-    const { items, busy, liveItem, liveThought, nudges, active, visit, dock, provisional, bandRest, spinner } =
-      useSyncExternalStore(store.subscribe, store.get);
-    const viewport = useRef(null);
-    const content = useRef(null);
-    const scrollToEndRef = useRef(noop);
-    const setAnchorBottomRef = useRef(noop);
-    const follow = useTranscriptFollow({ viewport, content, sessionKey: session, scrollToEndRef, setAnchorBottomRef });
-    pane.follow = follow;
-    const { transcriptRows, settledTurnKeys } = useTranscriptRows({
-      identity: session, sessionKey: session, settledItems: items, settledRowItems: items, failedTurnKeys: [],
-      precomputedTurnKeys: null, pendingItems: [], steerItems: [], liveItem, liveThought, busy, commandBusy: false,
-      commandActivityVisible: false, commandActivityStartedAt: 0, optimisticActivityStartedAt: 0,
-      following: follow.following, bandRest,
-    });
-    pane.rows = transcriptRows;
-    const links = useConversationLinkSurfaces({}, {
-      turnChangesSessionId: session, turnChangesBusy: busy, turnChangesRunning: false, runningTurnKey: '',
-    });
-    const { renderTranscriptRow } = useConversationRowRenderer({
-      snapshot: { sessionId: session, busy, spinner: busy ? spinner : null }, disclosureScope: session, readOnly: false, transitioning: false,
-      onOpenSettings: noop, settledItems: items, settledTurnKeys, optimisticActivityStartedAt: 0,
-      submit: async () => true, questionCard: null, agentMode: false,
-    });
-    const renderRow = useCallback((row, index, rows) => {
-      const node = renderTranscriptRow(row, index, rows);
-      const nudge = nudges[row.key];
-      if (!nudge) return node;
-      const height = 'calc(' + nudge.px + 'px + var(--late-' + nudge.name + ', 0px))';
-      return <>{node}<i className="nudge" style={{ display: 'block', height }}>
-        {nudge.pending && <span hidden data-transcript-pending="" />}
-      </i></>;
-    }, [nudges, renderTranscriptRow]);
-    const revealed = useTranscriptReveal({
-      identity: session, visit, enabled: active, draft: false, viewport, content,
-      hasScrollGesture: follow.hasScrollGesture, pinned: follow.following, provisional,
-    });
-    useLayoutEffect(() => { if (revealed) pane.onReveal?.(); }, [revealed, visit]);
-    return <SurfaceActiveContext.Provider value={active}><SteerContext.Provider value={steer}>
-      <TurnChangesContext.Provider value={links.turnChangesSurface}>
-        <section className="conversation">
-          <div className="transcript-shell">
-            <div className="transcript" ref={viewport} role="log" tabIndex={0} onScroll={follow.handleScroll}
-              onWheel={follow.handleWheel} onPointerDown={follow.handlePointerDown} onPointerUp={follow.handlePointerUp}
-              style={revealed ? undefined : { visibility: 'hidden' }}>
-              <div className="thread">
-                <TranscriptList sessionKey={session} rows={transcriptRows} viewport={viewport} content={content}
-                  shouldAnchorBottom={follow.following} scrollToEndRef={scrollToEndRef}
-                  setAnchorBottomRef={setAnchorBottomRef} markProgrammaticScroll={follow.markProgrammaticScroll}
-                  hasScrollGesture={follow.hasScrollGesture} hasTouchScroll={follow.holdsScrollCorrections}
-                  touchHoldsCorrections={follow.touchHoldsCorrections}
-                  onSelectionAutoScroll={follow.handleSelectionAutoScroll}
-                  onSelectionHold={follow.handleSelectionHold} onFollowYield={follow.pause} renderRow={renderRow} />
-              </div>
-            </div>
-          </div>
-          {dock > 0 && <div className="composer-region" style={{ height: dock }} />}
-        </section>
-      </TurnChangesContext.Provider>
-    </SteerContext.Provider></SurfaceActiveContext.Provider>;
-  }
 
   const view = () => document.querySelector('.transcript');
   const frame = () => new Promise(requestAnimationFrame);
@@ -123,10 +31,6 @@ const HARNESS = `
       still = next === last ? still + 1 : 0;
       last = next;
     }
-  };
-  const set = next => {
-    state = { ...state, ...next };
-    flushSync(() => listeners.forEach(listener => listener()));
   };
   const rowsShown = () => document.querySelectorAll('.transcript-virtual-row').length;
   const rowOf = key => document.querySelector('.transcript-virtual-row[data-timeline-key="' + CSS.escape(key) + '"]');
@@ -195,10 +99,8 @@ const HARNESS = `
         count += 11;
       }
       items.push({ kind: 'user', id: 'live-prompt', text: 'Write the reply', at: 9_000_000 });
-      state = { ...state, items, liveItem: { kind: 'assistant', id: 'live', text: 'The reply streams in with a first paragraph.', at: 9_000_100, streaming: true } };
-      flushSync(() =>
-        createRoot(document.getElementById('root')).render(<PaneKeyContext.Provider value="pane"><Shell /></PaneKeyContext.Provider>)
-      );
+      set({ items, liveItem: { kind: 'assistant', id: 'live', text: 'The reply streams in with a first paragraph.', at: 9_000_100, streaming: true } });
+      flushSync(() => createRoot(document.getElementById('root')).render(<Conversation />));
       await document.fonts.ready;
       await settle();
       return wholeRows(pane.rows).length;
@@ -223,13 +125,14 @@ const HARNESS = `
       text.appendData(' more');
     },
     piece() {
-      set({ liveItem: { ...state.liveItem, text: state.liveItem.text + ' More words come in for the reply.' } });
+      const { liveItem } = conversationState();
+      set({ liveItem: { ...liveItem, text: liveItem.text + ' More words come in for the reply.' } });
     },
     /** A tool call is recorded: the text so far settles and the next one begins under it. */
     tool() {
-      const { id, text, at } = state.liveItem;
+      const { items, liveItem: { id, text, at } } = conversationState();
       set({
-        items: [...state.items,
+        items: [...items,
           { kind: 'assistant', id, text, at },
           { kind: 'tool', id: 'call-' + at, name: 'read', args: { path: 'src/x.ts' }, result: 'ok', completedAt: at + 1 }],
         liveItem: { kind: 'assistant', id: 'live-' + at, text: 'And on with the next part.', at: at + 2, streaming: true },
@@ -324,7 +227,7 @@ const HARNESS = `
       return { frames, says: rowsInView().map(row => row.textContent).join(' ') };
     },
     set, settle, frame, view, rowOf, pane,
-    state: () => state,
+    state: conversationState,
     mounted: () => [...document.querySelectorAll('.transcript-virtual-row')].map(row => row.dataset.timelineKey),
   };
 `;
@@ -447,7 +350,7 @@ export async function openedList(t, rows, { launch, ratio = 1, items = [], style
   t.after(() => assert.deepEqual(errors, []));
   await page.setViewport({ width: 1100, height: 900, deviceScaleFactor: ratio });
   await page.setContent(
-    '<!doctype html><html><head><style>html,body,#root{height:100%;margin:0}.conversation{height:100vh}</style></head><body><div id="root"></div></body></html>'
+    '<!doctype html><html><head><style>html,body,#root{height:100%;margin:0}</style></head><body><div id="root"></div></body></html>'
   );
   await page.evaluate(PROBE);
   await (await bundle())(page);

@@ -1,14 +1,14 @@
-// Never silently evaluate a probe in a blank helper window or an ambiguous page.
+/** Whether `url` is the app's main window, served or from a build; its other windows and hidden helpers load other pages. */
+export const isMainWindow = (url) =>
+  /^(?:http:\/\/127\.0\.0\.1:\d+\/|file:\/\/.*\/renderer\/index\.html)(?:[?#].*)?$/.test(url);
+
+/** The page to work on: the main window, or the one page whose address is or ends in `url` (`separate.html`: a window of
+ *  its own, as Settings opens in). Never a guess between several. */
 export function selectDomTarget(targets, url = '') {
-  const candidates = targets.filter(
-    (target) =>
-      target.type === 'page' &&
-      target.webSocketDebuggerUrl &&
-      (url ? target.url === url : target.url && target.url !== 'about:blank')
+  const pages = targets.filter((target) => target.type === 'page' && target.webSocketDebuggerUrl);
+  const matching = pages.filter((target) => (url ? target.url.endsWith(url) : isMainWindow(target.url)));
+  if (matching.length === 1) return matching[0];
+  throw new Error(
+    `${matching.length} pages match ${url ? `--url=${url}` : 'the main window'}; open: ${pages.map((target) => target.url).join(', ') || 'none'}`
   );
-  if (candidates.length === 0) throw new Error('No matching debuggable page target found.');
-  if (candidates.length !== 1) {
-    throw new Error('Multiple debuggable pages match; specify a unique --url=<page-url>.');
-  }
-  return candidates[0];
 }
