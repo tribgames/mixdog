@@ -208,6 +208,7 @@ impl WarmDeps for ProcessWarmDeps {
                 cache_write_1h_tokens: usage.cache_write_1h.unwrap_or(0.0),
                 cost_usd: None,
                 raw_service_tier: None,
+                reported: crate::catalog::Reported::NONE,
             },
             input_tokens_inclusive: false,
             media: None,

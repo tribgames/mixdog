@@ -28,6 +28,7 @@ use super::accounted::AccountOf;
 use crate::accounts::ACCOUNT_PROVIDERS;
 use crate::catalog::PricedUsage;
 use crate::catalog::PricingCatalog;
+use crate::catalog::Reported;
 use crate::catalog::UsageArgs;
 use crate::service::admin_route::jnum;
 
@@ -151,6 +152,7 @@ pub struct Facts {
     pub cache_write_1h_tokens: f64,
     pub cost_usd: Option<f64>,
     pub raw_service_tier: Option<String>,
+    pub reported: Reported,
 }
 
 impl Facts {
@@ -165,6 +167,7 @@ impl Facts {
         cache_write_1h_tokens: 0.0,
         cost_usd: None,
         raw_service_tier: None,
+        reported: Reported::NONE,
     };
     /// A failure that reported nothing: zero tokens, zero cost.
     pub const FAILED: Facts = Facts {
@@ -177,6 +180,7 @@ impl Facts {
         cache_write_1h_tokens: 0.0,
         cost_usd: Some(0.0),
         raw_service_tier: None,
+        reported: Reported::NONE,
     };
     /// A completed send that only parked work on an open upstream prompt: zero placeholders, no cost.
     pub const DEFERRED: Facts = Facts {
@@ -189,6 +193,7 @@ impl Facts {
         cache_write_1h_tokens: 0.0,
         cost_usd: None,
         raw_service_tier: None,
+        reported: Reported::NONE,
     };
     /// Tokens, or a provider-reported cost (a cost-only report is still a billed request).
     pub fn recordable(&self) -> bool {
@@ -214,6 +219,7 @@ impl From<&Usage> for Facts {
                 .and_then(|raw| raw.get("service_tier"))
                 .filter(|tier| crate::service::admin_route::truthy(Some(tier)))
                 .map(mixdog_js::value_to_string),
+            reported: usage.raw.as_ref().map_or(Reported::NONE, Reported::of),
         }
     }
 }
@@ -439,6 +445,7 @@ fn make_usage_record_inner(
         kind: Some(kind.to_owned()),
         ts: Some(args.ts as f64),
         media: args.media.clone(),
+        reported: facts.reported.clone(),
         ..UsageArgs::default()
     });
     let supplied = facts.cost_usd.filter(|cost| cost.is_finite() && *cost >= 0.0);

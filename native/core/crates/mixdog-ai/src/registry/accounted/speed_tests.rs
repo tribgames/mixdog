@@ -44,6 +44,8 @@ use crate::transport::Exchange;
 use crate::transport::HttpResponse;
 use crate::transport::HttpSend;
 
+mod prices;
+
 /// Prices by tokens alone and keeps the pricing tier each call was priced under.
 #[derive(Default)]
 struct Pricing(Mutex<Vec<Option<String>>>);
