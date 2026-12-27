@@ -8,7 +8,7 @@ import { t } from './i18n';
 import { useSurfaceNavigationReset } from './surface-activity';
 
 /** Display cap; fetches one extra (200, protocol max) to tell an exact match from truncation. */
-export const NAME_SEARCH_LIMIT = 199;
+const NAME_SEARCH_LIMIT = 199;
 const NAME_SEARCH_FETCH_LIMIT = NAME_SEARCH_LIMIT + 1;
 
 export type SearchNameResults = Array<{ project: string; paths: string[]; limitHit: boolean }>;

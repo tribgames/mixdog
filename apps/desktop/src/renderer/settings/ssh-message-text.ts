@@ -1,5 +1,3 @@
-import { sshMessages } from '@mixdog/protocol';
-
 import type { SshMessage } from '../../shared/contract-ssh';
 import { t } from '../i18n';
 
@@ -176,9 +174,6 @@ export const SSH_MESSAGE_TEXT: Record<string, (params: Params) => string> = {
     ),
   'ensure-arguments': (p) => t('The server program was not given usable arguments: {{detail}}', pick(p, ['detail'])),
 };
-
-/** The set of codes the core says, `client` and `server` together. */
-export const SSH_MESSAGE_CODES: string[] = [...sshMessages.client, ...sshMessages.server].map((text) => text.code);
 
 /** What a message says in the interface language; a code this window does not know shows the English the sender attached. */
 export function sshMessageText(message: SshMessage | undefined, fallback: string): string {

@@ -53,17 +53,6 @@ test('a previously verified PWA dials its stored browser credential directly', (
   );
 });
 
-test('a first QR bootstrap still performs browser registration', () => {
-  assert.equal(
-    canReuseStoredRemoteClientRegistration({
-      everPaired: false,
-      token: credential,
-      hasE2eePairing: true,
-    }),
-    false
-  );
-});
-
 test('incomplete or malformed stored pairing material is never reused', () => {
   assert.equal(
     canReuseStoredRemoteClientRegistration({

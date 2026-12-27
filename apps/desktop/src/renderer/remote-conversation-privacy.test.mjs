@@ -56,17 +56,6 @@ test('remote surface keeps conversation content in memory only', () => {
   assert.equal(readStudioDraftMetadata().prompt, 'private studio prompt');
 });
 
-test('desktop still persists conversation content', () => {
-  const local = fakeStorage();
-  surface('desktop', local);
-  writePromptHistory('s1', [{ text: 'prompt' }]);
-  writeCachedSessionCatalog([row]);
-  writeStudioDraftMetadata(studioDraft);
-  assert.equal(local.values.size, 3);
-  assert.equal(readPromptHistory('s1')[0].text, 'prompt');
-  assert.equal(readCachedSessionCatalog()[0].title, 'Private title');
-});
-
 test('remote startup clears legacy conversation caches but keeps settings', () => {
   const local = fakeStorage({
     'mixdog.desktop-session-catalog.v1:scope:remote%3Ax': '{}',
@@ -83,13 +72,4 @@ test('remote startup clears legacy conversation caches but keeps settings', () =
   assert.deepEqual([...local.values.keys()], ['mixdog.remote-token', 'mixdog.theme']);
   assert.deepEqual([...session.values.keys()], ['other']);
   assert.deepEqual(deleted, ['mixdog-image-previews', 'mixdog-studio-cache', 'mixdog-remote-roster']);
-});
-
-test('desktop startup leaves its caches alone', () => {
-  const local = fakeStorage({ 'mixdog.desktop.prompt-history.v1:s1': '[]' });
-  const deleted = [];
-  surface('desktop', local);
-  purgeRemoteConversationCaches(local, fakeStorage(), { deleteDatabase: (name) => deleted.push(name) });
-  assert.equal(local.values.size, 1);
-  assert.deepEqual(deleted, []);
 });

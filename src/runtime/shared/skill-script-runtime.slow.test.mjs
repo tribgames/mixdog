@@ -7,84 +7,9 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { archiveRootOf, canonicalSkillScriptPath, decodeSkillArgv } from './skill-script-runtime.mjs';
+import { decodeSkillArgv } from './skill-script-runtime.mjs';
 
 const ENTRY = fileURLToPath(new URL('../../skill-script-entry.mjs', import.meta.url));
-const identity = (value) => value;
-const SCRIPT = 'src/defaults/skills/pptx/scripts/qc-pages.mjs';
-
-test('a built-in script under the sidecar maps back into the archive that holds the package (Windows)', () => {
-  const packageRoot = 'C:\\Program Files\\Mixdog\\resources\\runtime.asar\\node_modules\\mixdog';
-  const options = { packageRoot, platform: 'win32', cwd: 'C:\\Work', realpath: identity };
-  const expected = `C:\\Program Files\\Mixdog\\resources\\runtime.asar\\node_modules\\mixdog\\${SCRIPT.replaceAll('/', '\\')}`;
-  assert.equal(
-    canonicalSkillScriptPath(
-      `C:/Program Files/Mixdog/resources/runtime.asar.unpacked/node_modules/mixdog/${SCRIPT}`,
-      options
-    ),
-    expected
-  );
-  // Drive and folder case differ between what the model typed and the package.
-  assert.equal(
-    canonicalSkillScriptPath(
-      `c:\\program files\\mixdog\\resources\\runtime.asar.unpacked\\node_modules\\mixdog\\${SCRIPT}`,
-      options
-    ),
-    expected
-  );
-  // Already canonical, or not under this archive's sidecar: unchanged.
-  assert.equal(canonicalSkillScriptPath(expected, options), expected);
-  assert.equal(
-    canonicalSkillScriptPath('D:\\Other\\runtime.asar.unpacked\\x.mjs', options),
-    'D:\\Other\\runtime.asar.unpacked\\x.mjs'
-  );
-  assert.equal(canonicalSkillScriptPath('scripts\\x.mjs', options), 'C:\\Work\\scripts\\x.mjs');
-});
-
-test('a built-in script under the sidecar maps back into the archive (POSIX)', () => {
-  const packageRoot = '/Applications/Mixdog.app/Contents/Resources/runtime.asar/node_modules/mixdog';
-  const options = { packageRoot, platform: 'darwin', cwd: '/work', realpath: identity };
-  assert.equal(
-    canonicalSkillScriptPath(
-      `/Applications/Mixdog.app/Contents/Resources/runtime.asar.unpacked/node_modules/mixdog/${SCRIPT}`,
-      options
-    ),
-    `${packageRoot}/${SCRIPT}`
-  );
-  // POSIX paths are case-sensitive: a different case is a different file.
-  const other = `/applications/Mixdog.app/Contents/Resources/runtime.asar.unpacked/node_modules/mixdog/${SCRIPT}`;
-  assert.equal(canonicalSkillScriptPath(other, options), other);
-});
-
-test('source trees and npm installs keep the real script path', () => {
-  assert.equal(
-    canonicalSkillScriptPath(SCRIPT, {
-      packageRoot: 'C:\\Project\\sample',
-      platform: 'win32',
-      cwd: 'C:\\Project\\sample',
-      realpath: identity,
-    }),
-    `C:\\Project\\sample\\${SCRIPT.replaceAll('/', '\\')}`
-  );
-  const npmRoot = '/usr/lib/node_modules/mixdog';
-  // Even a path that looks like some other app's sidecar is left alone.
-  const lookalike = `/opt/Other/resources/runtime.asar.unpacked/node_modules/mixdog/${SCRIPT}`;
-  assert.equal(
-    canonicalSkillScriptPath(lookalike, { packageRoot: npmRoot, platform: 'linux', cwd: '/', realpath: identity }),
-    lookalike
-  );
-  // Symlinks resolve, as the ESM loader resolves them for import.meta.url.
-  const linked = canonicalSkillScriptPath('/usr/bin/mixdog-link/x.mjs', {
-    packageRoot: npmRoot,
-    platform: 'linux',
-    cwd: '/',
-    realpath: (value) => value.replace('/usr/bin/mixdog-link', npmRoot),
-  });
-  assert.equal(linked, `${npmRoot}/x.mjs`);
-  assert.equal(archiveRootOf(npmRoot, 'linux'), null);
-  assert.equal(archiveRootOf('/srv/my-runtime.asar/x', 'linux'), null);
-  assert.equal(archiveRootOf('C:/R/runtime.asar/node_modules', 'win32'), 'C:\\R\\runtime.asar');
-});
 
 function run(file, args, options = {}) {
   return new Promise((resolve) => {

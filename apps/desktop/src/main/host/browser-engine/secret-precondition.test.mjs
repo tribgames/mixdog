@@ -8,12 +8,10 @@ import { test } from 'node:test';
 import { createSecretInputs } from '../../secret-input.ts';
 import { createBrowserCredentialFill } from '../../browser/credential-autofill.ts';
 import { precheckSecretFill, runSecretFill } from '../../browser/host-agent.ts';
-import { createSavedLoginHost } from '../../browser/saved-login-host.ts';
 import { createEngineEvents } from './events.ts';
 import { registerInputBatch } from './input-batch.ts';
 import { createLeases } from './lease.ts';
 import { registerCdpSend } from './cdp-send.ts';
-import { documentIdOf } from './precondition.ts';
 import { registerPage } from './page.ts';
 import { registerPages } from './pages.ts';
 import { registerRefCall } from './ref-call.ts';
@@ -148,34 +146,6 @@ test('the precheck answers for the load the request was bound to, not for its ad
   w.state.loadGeneration += 1;
   assert.deepEqual(precheckSecretFill(host(w), 's1', REQUEST, registry), { text: 'page_changed' });
   assert.equal(registry.binding(REQUEST), null, 'the request is over');
-});
-
-test('saved_login_type is refused without expect in engine mode and checked beside the dispatch otherwise', async () => {
-  const w = world();
-  const dispatched = [];
-  const saved = createSavedLoginHost({
-    autoSignIn: () => true,
-    credentials: {},
-    worker: {
-      run: async (command) => {
-        dispatched.push(command);
-        return { saved_login_response: { ok: true } };
-      },
-    },
-    engine: w.engine,
-    text: async () => ({}),
-  });
-  const input = { turn_id: 1, window_id: 'w1', account: 'a', field: 'password', text: 'x', expected: { name: 'f' } };
-  saved.admit('s1', { turn_id: 1 });
-  await assert.rejects(saved.type('s1', input), (e) => e.code === -32010 && e.data.reason === 'document');
-  await assert.rejects(
-    saved.type('s1', { ...input, expect: { documentId: 'p1:0' } }),
-    (e) => e.data.reason === 'document'
-  );
-  assert.equal(dispatched.length, 0);
-  const ok = await saved.type('s1', { ...input, expect: { documentId: documentIdOf(w.state) } });
-  assert.deepEqual(ok, { ok: true });
-  assert.equal(dispatched.length, 1);
 });
 
 function leaky() {

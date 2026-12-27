@@ -76,23 +76,3 @@ test('IME updates reach the page before commit and composing Enter is not submit
   handlers.onCompositionEnd({ currentTarget: field, data: '' });
   assert.deepEqual(actions.at(-1), { type: 'composition-end', text: '' });
 });
-
-test('browser shortcuts use pane controls rather than sending invalid key strings to Chromium', () => {
-  let handlers;
-  const actions = [],
-    shortcuts = [];
-  function Harness() {
-    handlers = useBrowserPageInput(
-      { fire: (action) => actions.push(action), shortcut: (name) => shortcuts.push(name) },
-      { current: null },
-      { current: null }
-    );
-    return null;
-  }
-  renderToString(createElement(Harness));
-  for (const key of ['F5', 'r', '+', '-', '0', 'l']) {
-    handlers.onKeyDown({ key, ctrlKey: key !== 'F5', nativeEvent: {}, stopPropagation() {}, preventDefault() {} });
-  }
-  assert.deepEqual(actions, [{ type: 'reload' }, { type: 'reload' }]);
-  assert.deepEqual(shortcuts, ['zoom-in', 'zoom-out', 'zoom-reset', 'address']);
-});

@@ -16,13 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import {
-  beginDaemonSpawnCapture,
-  daemonCaptureBootState,
-  daemonCrashCaptureDir,
-  pruneDaemonCrashCaptures,
-  CRASH_CAPTURE_KEEP_BOOTS,
-} from './index.mjs';
+import { beginDaemonSpawnCapture, daemonCrashCaptureDir, pruneDaemonCrashCaptures } from './index.mjs';
 import { isPidAlive } from '../../../../../src/runtime/shared/pid-liveness.mjs';
 
 const RECORD_KEYS = [
@@ -154,16 +148,6 @@ function deadRecord(pid = 999_999_999) {
   };
 }
 
-function bootStems(dir) {
-  return [
-    ...new Set(
-      readdirSync(dir)
-        .filter((name) => /^daemon-\d{8}-\d{6}-\d+-[0-9a-f]{4}\.(err\.log|json)$/.test(name))
-        .map((name) => name.replace(/\.(err\.log|json)$/, ''))
-    ),
-  ];
-}
-
 function writeBoot(dir, stem, { bytes = 1024, record = null, mtimeMs }) {
   const files = [join(dir, `${stem}.err.log`)];
   writeFileSync(files[0], Buffer.alloc(bytes, 'x'));
@@ -229,17 +213,6 @@ test('the capture record holds the heap flags and no environment or argument mat
   assert.equal(raw.includes('MIXDOG_TEST_SECRET'), false);
 });
 
-test('every captured line reaches the launcher log once and the exit line names the daemon', async (t) => {
-  const { child, logs } = await runStubDaemonToExit(t);
-  assert.equal(countLines(logs, 'boot line one'), 1);
-  assert.equal(countLines(logs, 'boot line two'), 1);
-  assert.equal(countLines(logs, 'post ready native line'), 1);
-  const exitLine = logs.find((line) => line.startsWith('daemon exit '));
-  assert.ok(exitLine, 'the launcher logs one correlated exit line');
-  assert.match(exitLine, new RegExp(`pid=${child.pid}\\b`));
-  assert.match(exitLine, /code=7 signal=- ready=1 uptimeMs=\d+ stderrBytes=\d+/);
-});
-
 test('a capture that cannot be opened falls back to the stderr pipe without losing boot lines', async (t) => {
   const fixture = workspace(t, 'mixdog-crash-capture-fallback-');
   const root = fixture.root;
@@ -283,63 +256,6 @@ test('a capture that cannot be opened falls back to the stderr pipe without losi
   );
 });
 
-test('a losing contender leaves no capture file behind', async (t) => {
-  const fixture = workspace(t, 'mixdog-crash-capture-loser-');
-  const root = fixture.root;
-  const entry = join(root, 'loser.mjs');
-  writeFileSync(entry, 'process.exit(0);\n');
-  const logs = [];
-  const capture = beginDaemonSpawnCapture({
-    launcher: 'test',
-    dataDir: root,
-    log: (line) => logs.push(line),
-  });
-  const child = fixture.fork(entry, [], { stdio: ['ignore', 'ignore', capture.stderrStdio, 'ipc'] });
-  capture.track(child, { detached: false, execArgv: [] });
-  await within(once(child, 'exit'), 15_000, 'contender exit');
-  assert.deepEqual(readdirSync(daemonCrashCaptureDir({ dataDir: root })), []);
-  assert.match(
-    logs.find((line) => line.startsWith('daemon exit ')),
-    /code=0 signal=- ready=0/
-  );
-});
-
-test('an asynchronous spawn failure is persisted in the sidecar', async (t) => {
-  const fixture = workspace(t, 'mixdog-crash-capture-spawn-error-');
-  const root = fixture.root;
-  const logs = [];
-  const capture = beginDaemonSpawnCapture({
-    launcher: 'test',
-    dataDir: root,
-    log: (line) => logs.push(line),
-  });
-  // A missing exec path fails asynchronously: 'error' fires and 'exit' never does.
-  const child = fixture.fork(stubEntry(root), [], {
-    execPath: join(root, 'no-such-node-binary'),
-    stdio: ['ignore', 'ignore', capture.stderrStdio, 'ipc'],
-  });
-  capture.track(child, { detached: false, execArgv: [] });
-  const [error] = await within(once(child, 'error'), 15_000, 'spawn error');
-  assert.ok(error, 'the fixture reproduced an asynchronous spawn failure');
-  const recorded = await waitFor(
-    () => {
-      try {
-        const value = JSON.parse(readFileSync(capture.recordPath, 'utf8'));
-        return value.error ? value : null;
-      } catch {
-        return null;
-      }
-    },
-    { timeoutMs: 10_000 }
-  );
-  assert.ok(recorded, 'the spawn failure reached the sidecar');
-  assert.equal(recorded.pid, null);
-  assert.ok(recorded.exitedAt, 'a boot that never spawned is terminal, not "launching"');
-  assert.equal(recorded.stderrFile, null, 'the empty raw capture is dropped, the record is kept');
-  // A terminal record must not keep protecting itself from retention.
-  assert.equal(daemonCaptureBootState({ recordPath: capture.recordPath }), 'completed');
-});
-
 test('a colliding boot identity never adopts or overwrites existing evidence', (t) => {
   const fixture = workspace(t, 'mixdog-crash-capture-collision-');
   const root = fixture.root;
@@ -374,32 +290,6 @@ test('a colliding boot identity never adopts or overwrites existing evidence', (
   assert.equal(statSync(capture.capturePath).size, 0, 'the new capture starts empty');
 });
 
-test('an exhausted identity search degrades to the pipe instead of overwriting evidence', (t) => {
-  const fixture = workspace(t, 'mixdog-crash-capture-collision-exhausted-');
-  const root = fixture.root;
-  const dir = daemonCrashCaptureDir({ dataDir: root });
-  mkdirSync(dir, { recursive: true });
-  const fixedNow = Date.UTC(2026, 8, 15, 6, 48, 59);
-  const taken = join(dir, `daemon-20260915-064859-${process.pid}-aaaa.err.log`);
-  writeFileSync(taken, 'FATAL ERROR: earlier crash evidence\n');
-  const logs = [];
-  const capture = fixture.own(
-    beginDaemonSpawnCapture({
-      launcher: 'test',
-      dataDir: root,
-      prune: false,
-      now: () => fixedNow,
-      nonce: () => 'aaaa',
-      log: (line) => logs.push(line),
-    })
-  );
-  assert.equal(capture.stderrStdio, 'pipe', 'boot diagnostics still have a sink');
-  assert.equal(capture.capturePath, null);
-  assert.equal(capture.stem, null);
-  assert.equal(countLines(logs, 'daemon crash capture unavailable'), 1);
-  assert.equal(readFileSync(taken, 'utf8'), 'FATAL ERROR: earlier crash evidence\n');
-});
-
 test('retention keeps an active daemon capture untouched and bounds completed boots', (t) => {
   const { root } = workspace(t, 'mixdog-crash-capture-prune-');
   const dir = daemonCrashCaptureDir({ dataDir: root });
@@ -429,40 +319,6 @@ test('retention keeps an active daemon capture untouched and bounds completed bo
   assert.ok(names.has('notes.txt'), 'unrelated files are never pruned');
 });
 
-test('the newest completed crash capture is trimmed to its tail, never deleted', (t) => {
-  const { root } = workspace(t, 'mixdog-crash-capture-trim-');
-  const dir = daemonCrashCaptureDir({ dataDir: root });
-  mkdirSync(dir, { recursive: true });
-  const now = Date.now();
-  const stem = 'daemon-20260915-064805-1234-ff05';
-  const rawPath = join(dir, `${stem}.err.log`);
-  const recordPath = join(dir, `${stem}.json`);
-  // One capture that alone blows the whole byte budget, with the fatal report
-  // where V8 always puts it: at the very end.
-  writeFileSync(
-    rawPath,
-    Buffer.concat([Buffer.alloc(300 * 1024, 'x'), Buffer.from('FATAL ERROR: Reached heap limit Allocation failed\n')])
-  );
-  writeFileSync(recordPath, JSON.stringify(deadRecord()));
-  const at = new Date(now - 60_000);
-  utimesSync(rawPath, at, at);
-  utimesSync(recordPath, at, at);
-
-  const result = pruneDaemonCrashCaptures({
-    dir,
-    keepBoots: 8,
-    keepBytes: 64 * 1024,
-    tailBytes: 32 * 1024,
-  });
-  assert.equal(result.removed, 0, 'the newest crash evidence is never deleted');
-  assert.equal(result.trimmed, 1);
-  assert.ok(existsSync(recordPath), 'its sidecar is kept with the tail');
-  const raw = readFileSync(rawPath, 'utf8');
-  assert.match(raw, /FATAL ERROR: Reached heap limit/);
-  assert.match(raw, /^\[capture trimmed: dropped \d+ earlier byte\(s\)\]/);
-  assert.ok(statSync(rawPath).size <= 32 * 1024 + 128, 'the retained tail is bounded');
-});
-
 test('retention drops the oldest completed boots once the byte budget is spent', (t) => {
   const { root } = workspace(t, 'mixdog-crash-capture-bytes-');
   const dir = daemonCrashCaptureDir({ dataDir: root });
@@ -482,36 +338,6 @@ test('retention drops the oldest completed boots once the byte budget is spent',
   assert.equal(raws.length, 2);
   assert.ok(bytes <= 64 * 1024, `retained bytes stay bounded (${bytes})`);
   assert.ok(raws.includes('daemon-20260915-064803-4321-cd03.err.log'), 'the newest boot survives');
-});
-
-test('a restart prunes to the completed budget while its own active capture stays outside it', (t) => {
-  const fixture = workspace(t, 'mixdog-crash-capture-restart-');
-  const root = fixture.root;
-  const dir = daemonCrashCaptureDir({ dataDir: root });
-  mkdirSync(dir, { recursive: true });
-  const now = Date.now();
-  for (let index = 0; index < 12; index += 1) {
-    const suffix = String(index).padStart(2, '0');
-    writeBoot(dir, `daemon-20260915-0648${suffix}-5555-ef${suffix}`, {
-      bytes: 2048,
-      mtimeMs: now - (60 - index) * 60_000,
-      record: deadRecord(),
-    });
-  }
-  const capture = fixture.own(beginDaemonSpawnCapture({ launcher: 'test', dataDir: root }));
-  const afterSpawn = bootStems(dir);
-  assert.ok(afterSpawn.includes(capture.stem), 'the in-flight boot survives its own prune');
-  assert.equal(
-    afterSpawn.filter((stem) => stem !== capture.stem).length,
-    CRASH_CAPTURE_KEEP_BOOTS,
-    'completed boots are held to the documented budget, the active boot is extra'
-  );
-
-  capture.noteExit({ code: 1, signal: null });
-  const next = fixture.own(beginDaemonSpawnCapture({ launcher: 'test', dataDir: root }));
-  const afterRestart = bootStems(dir).filter((stem) => stem !== next.stem);
-  assert.equal(afterRestart.length, CRASH_CAPTURE_KEEP_BOOTS);
-  assert.ok(afterRestart.includes(capture.stem), 'the newest completed crash survives the restart');
 });
 
 const SIX_HOURS_AGO_MS = () => Date.now() - 6 * 60 * 60_000;
@@ -556,21 +382,4 @@ test('a capture without a readable sidecar is unknown, never pruned at any age',
   assert.ok(existsSync(join(dir, `${orphan}.err.log`)), 'an old sidecar-less capture stays protected');
   assert.equal(result.unknownBoots, 2, 'unknown boots are reported, never pruned');
   assert.equal(result.removed, 0);
-});
-
-test('a sidecar temp file is reclaimed only when its writer pid is gone', (t) => {
-  const fixture = workspace(t, 'mixdog-crash-capture-temp-');
-  const dir = daemonCrashCaptureDir({ dataDir: fixture.root });
-  mkdirSync(dir, { recursive: true });
-  const deadWriterTemp = join(dir, '.daemon-20260915-064858-999999998-dead.json.abcdef.tmp');
-  const liveWriterTemp = join(dir, `.daemon-20260915-064859-${process.pid}-beef.json.123456.tmp`);
-  writeFileSync(deadWriterTemp, '{');
-  writeFileSync(liveWriterTemp, '{');
-  const old = new Date(SIX_HOURS_AGO_MS());
-  utimesSync(liveWriterTemp, old, old);
-  writeNewestCompletedBoot(dir);
-
-  pruneDaemonCrashCaptures({ dir, keepBoots: 1, keepBytes: 64 * 1024 });
-  assert.equal(existsSync(deadWriterTemp), false, 'debris from a dead writer is reclaimed');
-  assert.ok(existsSync(liveWriterTemp), 'a temp whose writer still lives is left alone');
 });

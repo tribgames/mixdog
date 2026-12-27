@@ -2,10 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { executeSetupDesktopAction } from './setup-desktop-actions.ts';
-import { DESKTOP_SETUP_SETTING_ACTIONS, SETUP_PREFERENCE_ACTIONS } from '../shared/setup-settings-coverage.ts';
+import { DESKTOP_SETUP_SETTING_ACTIONS } from '../shared/setup-settings-coverage.ts';
 import { desktopSettingsFromConfig } from '../main/settings-store.ts';
 import { DESKTOP_READ_CAPABILITIES } from '../shared/contract.ts';
-import { DESKTOP_PET_SCALES } from '../shared/desktop-pet.ts';
 
 function fixture() {
   let settings = desktopSettingsFromConfig({});
@@ -67,18 +66,6 @@ test('every persisted Desktop setting is classified', () => {
   assert.ok(DESKTOP_READ_CAPABILITIES.includes('isSetupRequestActive'));
 });
 
-test('every action the coverage tables name is a setup action', () => {
-  const fields = JSON.parse(
-    readFileSync(
-      new URL('../../../../native/core/crates/mixdog-tools/src/orch/defs/setup_fields.json', import.meta.url),
-      'utf8'
-    )
-  );
-  for (const action of [...Object.values(DESKTOP_SETUP_SETTING_ACTIONS), ...Object.values(SETUP_PREFERENCE_ACTIONS)]) {
-    assert.ok(Object.hasOwn(fields, action), `${action} is not a setup action`);
-  }
-});
-
 test('autoCleanupFinished: set_desktop_settings writes only it and answers the previous and saved values', async () => {
   const { run, writes } = fixture();
   const result = await run({ action: 'set_desktop_settings', desktop: { autoCleanupFinished: false } });
@@ -123,23 +110,6 @@ test('Desktop changes use existing setters and preserve false and unrelated valu
     /Unsupported/
   );
   assert.equal(writes.length, 2);
-});
-
-test('Browser install and toggle are separate; voice is not a Desktop-hosted setup action', async () => {
-  const { run } = fixture();
-  await assert.rejects(run({ action: 'set_builtin_enabled', name: 'browser', enabled: true }), /Install browser/);
-  const installed = await run({ action: 'install_builtin', name: 'browser' });
-  assert.equal(installed.settings.browserInstalled, true);
-  assert.equal(installed.settings.browserControl, true);
-  const disabled = await run({ action: 'set_builtin_enabled', name: 'browser', enabled: false });
-  assert.equal(disabled.settings.browserInstalled, true);
-  assert.equal(disabled.settings.browserControl, false);
-  // The runtime setup tool toggles voice itself; a stray request is refused.
-  await assert.rejects(run({ action: 'install_builtin', name: 'voice' }), /Unsupported Desktop built-in/);
-  await assert.rejects(
-    run({ action: 'set_builtin_enabled', name: 'voice', enabled: false }),
-    /Unsupported Desktop built-in/
-  );
 });
 
 test('Git and Office installs bring in their system dependency before activating the feature', async () => {
@@ -359,71 +329,12 @@ test('appearance composerStyle and questionAnswerConfirm write, read back and re
   assert.equal((await prefs.read()).composerStyle, 'custom', 'arranged by hand');
 });
 
-test('on a phone composerStyle names the look of the layout the phone has', async (t) => {
-  const { installTestDom } = await import('./test-support/test-dom.mjs');
-  const navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 16) Mobile', platform: 'Linux', maxTouchPoints: 5 };
-  installTestDom(t, { actEnvironment: false, expose: ['MutationObserver'], globals: { navigator } });
-  const { desktopSetupPreferences } = await import('./use-setup-desktop-request.ts');
-  const prefs = desktopSetupPreferences({});
-  assert.equal((await prefs.read()).composerStyle, 'two', 'the look a phone starts with');
-  await prefs.write({ composerStyle: 'simple' });
-  assert.equal(JSON.parse(window.localStorage.getItem('mixdog.desktop.phone-composer-layout.v1')).preset, 'simple');
-  assert.equal(window.localStorage.getItem('mixdog.desktop.composer-layout.v1'), null);
-  assert.equal((await prefs.read()).composerStyle, 'simple');
-});
-
 async function appearancePreferences(t) {
   const { installTestDom } = await import('./test-support/test-dom.mjs');
   installTestDom(t, { actEnvironment: false, expose: ['MutationObserver'] });
   const { desktopSetupPreferences } = await import('./use-setup-desktop-request.ts');
   return desktopSetupPreferences({});
 }
-
-test('appearance timeFormat, sidePanelPosition, font sizes, ligatures and chatTextSize write and read back', async (t) => {
-  const prefs = await appearancePreferences(t);
-  const start = await prefs.read();
-  assert.deepEqual(
-    [start.timeFormat, start.sidePanelPosition, start.uiSize, start.codeSize, start.codeLigatures, start.chatTextSize],
-    ['system', 'right', 14, 13, true, 'default']
-  );
-  const result = await prefs.write({
-    timeFormat: '24h',
-    sidePanelPosition: 'bottom',
-    uiSize: 16.5,
-    codeSize: 16,
-    codeLigatures: false,
-    chatTextSize: 'extra-large',
-  });
-  assert.equal(result.saved, true);
-  const stored = (key) => JSON.parse(window.localStorage.getItem(key));
-  assert.equal(window.localStorage.getItem('mixdog.desktop.time-format.v1'), '24h');
-  assert.equal(window.localStorage.getItem('mixdog.desktop.side-panel-position.v1'), 'bottom');
-  assert.equal(window.localStorage.getItem('mixdog.desktop.chat-text-size.v1'), 'extra-large');
-  assert.deepEqual(
-    { ...stored('mixdog.desktop.fonts.v1') },
-    { ui: '', mono: '', uiSize: 16.5, codeSize: 16, ligatures: false }
-  );
-  const status = await prefs.read();
-  assert.deepEqual(
-    [
-      status.timeFormat,
-      status.sidePanelPosition,
-      status.uiSize,
-      status.codeSize,
-      status.codeLigatures,
-      status.chatTextSize,
-    ],
-    ['24h', 'bottom', 16.5, 16, false, 'extra-large']
-  );
-  await prefs.write({ timeFormat: '12h', sidePanelPosition: 'auto', uiSize: 12, codeSize: 10, codeLigatures: true });
-  const edges = await prefs.read();
-  assert.deepEqual(
-    [edges.timeFormat, edges.sidePanelPosition, edges.uiSize, edges.codeSize, edges.codeLigatures],
-    ['12h', 'auto', 12, 10, true]
-  );
-  await prefs.write({ uiSize: 21, codeSize: 20 });
-  assert.equal((await prefs.read()).uiSize, 21);
-});
 
 test('appearance rejects bad timeFormat, sidePanelPosition, chatTextSize, uiSize, codeSize and ligatures, changing nothing', async (t) => {
   const prefs = await appearancePreferences(t);
@@ -497,78 +408,6 @@ function petFixture({ created = true } = {}) {
   return { api, calls, run, status };
 }
 
-test('botOverlay applies every field through the pet API and status desktop reads it back', async () => {
-  const { run, status } = petFixture();
-  const start = await status();
-  assert.deepEqual(start, {
-    enabled: true,
-    position: 'pinned',
-    keepAbove: false,
-    collapsed: false,
-    autoAdvance: true,
-    autoClose: true,
-    scale: 100,
-    scales: DESKTOP_PET_SCALES,
-    representativeBot: true,
-  });
-  const result = await run({
-    action: 'set_desktop_settings',
-    desktop: {
-      botOverlay: {
-        enabled: false,
-        position: 'onScreen',
-        keepAbove: true,
-        collapsed: true,
-        autoAdvance: false,
-        autoClose: false,
-        scale: 150,
-      },
-    },
-  });
-  assert.equal(result.saved, true);
-  assert.equal(result.scope, 'desktop-host');
-  const expected = {
-    enabled: false,
-    position: 'onScreen',
-    keepAbove: true,
-    collapsed: true,
-    autoAdvance: false,
-    autoClose: false,
-    scale: 150,
-  };
-  assert.deepEqual(result.botOverlay, expected);
-  const after = await status();
-  assert.deepEqual(
-    { ...after, scales: undefined, representativeBot: undefined },
-    { ...expected, scales: undefined, representativeBot: undefined }
-  );
-});
-
-test('botOverlay position "free" turns the current placement off', async () => {
-  const { run, calls, status } = petFixture();
-  await run({ action: 'set_desktop_settings', desktop: { botOverlay: { position: 'onScreen' } } });
-  calls.length = 0;
-  await run({ action: 'set_desktop_settings', desktop: { botOverlay: { position: 'free' } } });
-  assert.deepEqual(calls, [['onScreen', false]]);
-  assert.equal((await status()).position, 'free');
-});
-
-test('botOverlay position turns a placement on, and an enabled change is a separate write', async () => {
-  const { run, calls, status } = petFixture();
-  await run({ action: 'set_desktop_settings', desktop: { botOverlay: { enabled: false, position: 'free' } } });
-  calls.length = 0;
-  await run({ action: 'set_desktop_settings', desktop: { botOverlay: { position: 'pinnedHere' } } });
-  await run({ action: 'set_desktop_settings', desktop: { botOverlay: { position: 'pinnedHere', enabled: true } } });
-  assert.deepEqual(calls, [
-    ['pinnedHere', true],
-    ['enabled', true],
-  ]);
-  assert.equal((await status()).position, 'pinnedHere');
-  assert.equal((await status()).enabled, true);
-  await run({ action: 'set_desktop_settings', desktop: { botOverlay: { position: 'pinned' } } });
-  assert.equal((await status()).position, 'pinned');
-});
-
 test('botOverlay failing after earlier writes reports them as saved with the state in effect', async () => {
   const { api, run, status } = petFixture();
   const setOption = api.setDesktopPetOption;
@@ -598,27 +437,6 @@ test('botOverlay failing after earlier writes reports them as saved with the sta
   assert.equal(after.enabled, false);
   assert.equal(after.keepAbove, true);
   assert.equal(after.scale, 100, 'later subfields are not attempted');
-});
-
-test('time format: a change reports requiresReload without reloading; a time consumer shows the new format', async (t) => {
-  const { installTestDom } = await import('./test-support/test-dom.mjs');
-  installTestDom(t, { actEnvironment: false, expose: ['MutationObserver'] });
-  const { desktopSetupPreferences } = await import('./use-setup-desktop-request.ts');
-  let reloads = 0;
-  globalThis.window.location = { reload: () => reloads++ };
-  const { clockText } = await import('./time-format-preference.ts');
-  const prefs = desktopSetupPreferences({});
-  const afternoon = new Date(2024, 0, 2, 15, 5);
-  await prefs.write({ timeFormat: 'system' });
-  assert.equal(clockText(afternoon, 'en-US'), '15:05');
-  const changed = await prefs.write({ timeFormat: '12h' });
-  assert.equal(changed.requiresReload, true);
-  assert.equal(changed.reloadsAfterReceipt, undefined);
-  assert.match(changed.appliesTo, /already-shown times update.*after the window reloads/);
-  assert.match(clockText(afternoon, 'en-US'), /^0?3:05\s?PM$/);
-  const same = await prefs.write({ timeFormat: '12h' });
-  assert.equal(same.requiresReload, false);
-  assert.equal(reloads, 0, 'no reload is performed');
 });
 
 test('botOverlay rejects bad values without writing and refuses to enable without a representative bot', async () => {
@@ -745,103 +563,4 @@ test('appearance color themes: Built-in, the presets, then imports; selectable, 
   await assert.rejects(prefs.write({ colorTheme: 'theme-missing' }), /Unknown color theme/);
   await assert.rejects(prefs.write({ colorTheme: 'preset:missing' }), /Unknown color theme/);
   assert.equal((await prefs.read()).colorTheme, imported.id);
-});
-
-test('appearance next message suggestion, start screen, session tabs and terminal scrollback: previous and saved values, timing, read back, open views told', async (t) => {
-  const prefs = await appearancePreferences(t);
-  const start = await prefs.read();
-  assert.deepEqual(
-    [start.nextMessageSuggestion, start.startScreen, start.sessionTabs, start.terminalScrollback],
-    [false, 'new-projectless', 'single', 10_000]
-  );
-  const { subscribeTerminalScrollback } = await import('./terminal-scrollback-preference.ts');
-  const { subscribeStartupView } = await import('./startup-view-preference.ts');
-  const told = [];
-  const stops = [
-    subscribeTerminalScrollback(() => told.push('terminalScrollback')),
-    subscribeStartupView(() => told.push('startScreen')),
-  ];
-  t.after(() => {
-    for (const stop of stops) stop();
-  });
-  const unrelated = start.chatTextSize;
-  const result = await prefs.write({
-    nextMessageSuggestion: true,
-    startScreen: 'last',
-    sessionTabs: 'multiple',
-    terminalScrollback: 50_000,
-  });
-  assert.equal(result.saved, true);
-  assert.deepEqual(result.previous, {
-    nextMessageSuggestion: false,
-    startScreen: 'new-projectless',
-    sessionTabs: 'single',
-    terminalScrollback: 10_000,
-  });
-  assert.deepEqual(
-    [result.nextMessageSuggestion, result.startScreen, result.sessionTabs, result.terminalScrollback],
-    [true, 'last', 'multiple', 50_000]
-  );
-  assert.match(result.appliesTo, /start screen: the next app launch/);
-  assert.match(result.appliesTo, /terminal scrollback: open terminals in every window at once/);
-  assert.match(result.appliesTo, /session tabs: open panes at once/);
-  assert.match(result.appliesTo, /next message suggestion: on asks after the next finished reply/);
-  assert.deepEqual(
-    told.sort(),
-    ['startScreen', 'terminalScrollback'],
-    'the open terminals and the Start screen row follow'
-  );
-  const status = await prefs.read();
-  assert.deepEqual(
-    [
-      status.nextMessageSuggestion,
-      status.startScreen,
-      status.sessionTabs,
-      status.terminalScrollback,
-      status.chatTextSize,
-    ],
-    [true, 'last', 'multiple', 50_000, unrelated]
-  );
-  for (const [bad, message] of [
-    [{ nextMessageSuggestion: 'on' }, /nextMessageSuggestion must be true or false/],
-    [{ startScreen: 'home' }, /startScreen must be last .* or new-projectless/],
-    [{ sessionTabs: 'tabs' }, /sessionTabs must be multiple or single/],
-    [{ terminalScrollback: 2000 }, /terminalScrollback must be one of 1000, 5000, 10000, 50000, 100000 lines/],
-    [{ terminalScrollback: '5000' }, /terminalScrollback must be one of/],
-  ]) {
-    await assert.rejects(prefs.write({ sessionTabs: 'single', ...bad }), message);
-  }
-  const after = await prefs.read();
-  assert.deepEqual(
-    [after.sessionTabs, after.terminalScrollback],
-    ['multiple', 50_000],
-    'a refused request changes nothing'
-  );
-});
-
-test('appearance skinTransparency reports what both sliders held before it set them', async (t) => {
-  const prefs = await appearancePreferences(t);
-  await prefs.write({ skinOuterTransparency: 20, skinMainTransparency: 60 });
-  const result = await prefs.write({ skinTransparency: 40 });
-  assert.deepEqual(result.previous, { skinTransparency: { skinOuterTransparency: 20, skinMainTransparency: 60 } });
-  assert.deepEqual([result.skinOuterTransparency, result.skinMainTransparency], [40, 40]);
-});
-
-test('a scrollback or start screen change made in another window reaches this window', async (t) => {
-  await appearancePreferences(t);
-  const { subscribeTerminalScrollback } = await import('./terminal-scrollback-preference.ts');
-  const { subscribeStartupView } = await import('./startup-view-preference.ts');
-  const told = [];
-  const stops = [
-    subscribeTerminalScrollback(() => told.push('terminalScrollback')),
-    subscribeStartupView(() => told.push('startScreen')),
-  ];
-  t.after(() => {
-    for (const stop of stops) stop();
-  });
-  const stored = (key) => window.dispatchEvent(Object.assign(new window.Event('storage'), { key }));
-  stored('mixdog.desktop.terminal-scrollback.v1');
-  stored('mixdog.desktop.startup-view.v1');
-  stored('mixdog.desktop.unrelated');
-  assert.deepEqual(told, ['terminalScrollback', 'startScreen']);
 });

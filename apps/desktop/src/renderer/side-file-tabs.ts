@@ -28,7 +28,7 @@ export type SideFileLink = SideFileRef & Pick<PaneSideDockFile, 'line' | 'column
 /** Most file tabs a dock keeps before the oldest idle one is evicted. */
 export const SIDE_FILE_TAB_LIMIT = 8;
 /** A link followed from the preview tab this soon after it opened keeps that tab. */
-export const SIDE_FILE_PIN_ORIGIN_MS = 10_000;
+const SIDE_FILE_PIN_ORIGIN_MS = 10_000;
 
 export function sideFileKey(target: SideFileRef): string {
   return navigationKey({ kind: 'file', project: target.project, rel: target.rel, accessToken: target.accessToken });

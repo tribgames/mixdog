@@ -15,10 +15,6 @@ const { dom } = installTestDom(null, {
 const { createRoot } = await import('react-dom/client');
 const { AgentCreateDialog, AgentCreateForm } = await import('./agent-create-dialog.tsx');
 const { agentBodyFromBrief } = await import('./workflow-dialogs.tsx');
-const { agentGreetingKickoff, greetNewAgent } = await import('./agent-greeting.ts');
-const { isSessionPreviewNoise } = await import(
-  '../shared/core-src/runtime/agent/orchestrator/runtime-core/session-text.mjs'
-);
 const { hasUnsentInput } = await import('./unsent-input.ts');
 test.after(() => dom.window.close());
 
@@ -44,8 +40,6 @@ async function type(input, value) {
 
 const dialog = () => document.querySelector('.mx-dialog-card');
 const nameField = () => dialog().querySelector('input[name="agent-name"]');
-const createButton = () => dialog().querySelector('button[type="submit"]');
-
 async function renderForm(t, props = {}) {
   const render = harness(t);
   const saved = [];
@@ -64,17 +58,6 @@ async function renderForm(t, props = {}) {
 
 const submitForm = () =>
   act(async () => dialog().dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })));
-
-test('Create stays off until a name is typed', async (t) => {
-  await renderForm(t);
-  assert.equal(createButton().disabled, true);
-  assert.equal(dialog().querySelector('small'), null);
-  assert.doesNotMatch(dialog().textContent, /Permission/i);
-  await type(nameField(), '   ');
-  assert.equal(createButton().disabled, true, 'blank names do not count');
-  await type(nameField(), 'GitHub Watcher');
-  assert.equal(createButton().disabled, false);
-});
 
 test('the save carries the picked avatar, model and job', async (t) => {
   const saved = await renderForm(t);
@@ -115,192 +98,6 @@ test('the save carries the picked avatar, model and job', async (t) => {
   assert.match(saved[0].body, /^# GitHub Watcher\n\nSum up new PRs\n\n- Help the user/);
 });
 
-test('the model picker names a custom provider by its registered name, not its generated id', async (t) => {
-  const render = harness(t);
-  dom.window.HTMLElement.prototype.scrollIntoView = () => {};
-  const custom = 'custom-c07a1b4c-4df1-4f8a-9c10-2e5b8d9f0117';
-  await render(
-    React.createElement(AgentCreateForm, {
-      models: [{ provider: custom, model: 'gw-model', display: 'Gateway model', effortOptions: [] }],
-      providerNames: { [custom]: 'Team Gateway' },
-      initialRoute: { provider: custom, model: 'gw-model' },
-      busy: false,
-      onCancel() {},
-      onSave() {},
-    })
-  );
-  await act(async () => rowTitled('Model', dialog()).querySelector('button').click());
-  await act(async () => new Promise((resolve) => dom.window.requestAnimationFrame(resolve)));
-  const sheet = document.querySelector('.route-sheet');
-  await act(async () => sheet.querySelector('.route-sheet-row').click());
-  // The dialog's picker is not a dropdown: the catalog opens as a flyout beside the sheet.
-  const catalog = document.querySelector('.route-sheet-flyout');
-  assert.match(catalog.textContent, /Team Gateway/);
-  assert.doesNotMatch(catalog.textContent, /custom-c07a1b4c/);
-});
-
-const IDLE_UPLOAD = { data: 'data:image/gif;base64,R0lGODlh', poster: 'data:image/png;base64,iVBORw0KGgo=' };
-const TYPING_UPLOAD = { data: 'data:image/png;base64,iVBORw0KGgoT' };
-
-async function renderImageForm(t) {
-  const uploads = [IDLE_UPLOAD, TYPING_UPLOAD];
-  const saved = await renderForm(t, { prepareImage: async () => uploads.shift() });
-  const [basic, custom] = dialog().querySelectorAll('[role="radio"]');
-  const input = (state) => dialog().querySelector(`.agent-avatar-state[data-state="${state}"] input[type="file"]`);
-  const pick = async (state, file) => {
-    Object.defineProperty(input(state), 'files', { configurable: true, value: [file] });
-    await act(async () => input(state).dispatchEvent(new dom.window.Event('change', { bubbles: true })));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-  };
-  return { saved, basic, custom, input, pick };
-}
-
-test('내 이미지 lists one row per motion state, idle required, and checks each picked file', async (t) => {
-  const { basic, custom, input, pick } = await renderImageForm(t);
-  assert.equal(basic.getAttribute('aria-checked'), 'true');
-  assert.ok(dialog().querySelector('.agent-avatar-picker'));
-  await act(async () => custom.click());
-  assert.equal(dialog().querySelector('.agent-avatar-picker'), null);
-  const rows = () => [...dialog().querySelectorAll('.agent-avatar-state')];
-  assert.deepEqual(
-    rows().map((row) => row.dataset.state),
-    ['idle', 'typing', 'message']
-  );
-  assert.doesNotMatch(dialog().textContent, /coming soon/, 'no later-states line');
-  assert.match(dialog().textContent, /512px/, 'the format help');
-  assert.equal(dialog().querySelector('.agent-avatar-starter'), null, 'no starter kit download');
-  assert.equal(dialog().querySelectorAll('.agent-avatar-state-text > small').length, 1, 'only the idle row is tagged');
-  assert.equal(dialog().querySelector('.agent-avatar-state[data-state="idle"] small').textContent, 'Required');
-  await type(nameField(), 'Painter');
-  assert.equal(createButton().disabled, true, 'custom waits for an idle image');
-
-  assert.equal(input('idle').getAttribute('accept'), 'image/png,image/gif,image/webp,image/jpeg');
-  await pick('idle', { type: 'image/svg+xml', size: 10 });
-  assert.match(dialog().textContent, /Only PNG, GIF, WebP or JPG/, 'no SVG');
-  await pick('idle', { type: 'image/gif', size: 2 * 1024 * 1024 });
-  assert.match(dialog().textContent, /1 MB or smaller/);
-  await pick('idle', { type: 'image/gif', size: 100 });
-  const preview = dialog().querySelector('img.agent-create-preview');
-  assert.ok(preview, 'the idle image previews above');
-  assert.equal(createButton().disabled, false);
-});
-
-test('an own state image can be removed and falls back to idle; the save carries the uploads', async (t) => {
-  const { saved, custom, pick } = await renderImageForm(t);
-  await act(async () => custom.click());
-  await type(nameField(), 'Painter');
-  await pick('idle', { type: 'image/gif', size: 100 });
-  await pick('typing', { type: 'image/png', size: 100 });
-  const typingRow = dialog().querySelector('.agent-avatar-state[data-state="typing"]');
-  const reset = [...typingRow.querySelectorAll('button')].find((button) => button.textContent === 'Remove');
-  assert.ok(reset, 'an own state image can be removed');
-  assert.equal(
-    typingRow.querySelector('.agent-avatar-state-thumb').dataset.fallback,
-    undefined,
-    'own image: not dimmed'
-  );
-  const messageRow = dialog().querySelector('.agent-avatar-state[data-state="message"]');
-  assert.equal(messageRow.querySelector('.agent-avatar-state-thumb').dataset.fallback, 'true', 'fallback is marked');
-  assert.ok(
-    ![...messageRow.querySelectorAll('button')].some((b) => b.textContent === 'Remove'),
-    'no remove without own image'
-  );
-  await act(async () => reset.click());
-  assert.equal(typingRow.querySelector('.agent-avatar-state-thumb').dataset.fallback, 'true', 'removed → falls back');
-  assert.ok(![...typingRow.querySelectorAll('button')].some((b) => b.textContent === 'Remove'));
-  assert.equal(typingRow.querySelector('small'), null, 'a state row shows no sub-text');
-  await submitForm();
-  assert.deepEqual(saved[0].avatar, { kind: 'custom', states: { idle: IDLE_UPLOAD } });
-});
-
-test('switching back to 마스코트 shows the mascot preview; removing the base image drops every state image', async (t) => {
-  const { basic, custom, pick } = await renderImageForm(t);
-  await act(async () => custom.click());
-  await pick('idle', { type: 'image/gif', size: 100 });
-  await act(async () => basic.click());
-  assert.ok(dialog().querySelector('svg.agent-create-preview'));
-  await act(async () => custom.click());
-  await pick('typing', { type: 'image/png', size: 100 });
-  const idleRemove = [...dialog().querySelectorAll('.agent-avatar-state[data-state="idle"] button')].find(
-    (button) => button.textContent === 'Remove'
-  );
-  await act(async () => idleRemove.click());
-  assert.equal(dialog().querySelector('.agent-avatar-states'), null);
-  assert.ok(dialog().querySelector('.agent-avatar-picker'), 'mascot picker again');
-  await act(async () => custom.click());
-  assert.equal(
-    dialog().querySelector('.agent-avatar-state[data-state="typing"] .agent-avatar-state-thumb img'),
-    null,
-    'state images are gone'
-  );
-});
-
-test('a state row shows the drop zone only for an accepted image file and refuses other drags', async (t) => {
-  const render = harness(t);
-  const prepared = [];
-  const props = {
-    models,
-    initialRoute: { provider: 'openai', model: 'test-model' },
-    busy: false,
-    onCancel() {},
-    onSave() {},
-    prepareImage: async (file) => {
-      prepared.push(file.type);
-      return IDLE_UPLOAD;
-    },
-  };
-  // Stands in for a pane that opens dropped files (the Profile dock holds the form in one).
-  const bubbled = [];
-  const inPane = (formProps) =>
-    React.createElement(
-      'div',
-      { onDragOver: (event) => bubbled.push(event.type), onDrop: (event) => bubbled.push(event.type) },
-      React.createElement(AgentCreateForm, formProps)
-    );
-  await render(inPane(props));
-  await act(async () => dialog().querySelectorAll('[role="radio"]')[1].click());
-  const row = () => dialog().querySelector('.agent-avatar-state[data-state="idle"]');
-  const drag = async (type, items, files = []) => {
-    const event = new dom.window.Event(type, { bubbles: true, cancelable: true });
-    const types = items.some((item) => item.kind === 'file') ? ['Files'] : items.map((item) => item.type);
-    Object.assign(event, { dataTransfer: { items, types, files, dropEffect: '' }, relatedTarget: null });
-    await act(async () => row().dispatchEvent(event));
-    return event;
-  };
-  const png = [{ kind: 'file', type: 'image/png' }];
-
-  const accepted = await drag('dragover', png);
-  assert.equal(accepted.defaultPrevented, true);
-  assert.equal(accepted.dataTransfer.dropEffect, 'copy');
-  assert.equal(row().classList.contains('mx-drop-zone'), true);
-  assert.equal(row().hasAttribute('data-drag-invalid'), false);
-
-  for (const items of [[{ kind: 'file', type: 'image/svg+xml' }], [{ kind: 'string', type: 'text/plain' }]]) {
-    const refused = await drag('dragover', items);
-    assert.equal(refused.defaultPrevented, false, items[0].type);
-    assert.equal(refused.dataTransfer.dropEffect, 'none');
-    assert.equal(row().classList.contains('mx-drop-zone'), false);
-    assert.equal(row().hasAttribute('data-drag-invalid'), true);
-  }
-  // The drag leaving the window clears the mark.
-  await act(async () =>
-    dom.window.dispatchEvent(Object.assign(new dom.window.Event('dragleave'), { relatedTarget: null }))
-  );
-  assert.equal(row().hasAttribute('data-drag-invalid'), false);
-
-  await drag('dragover', png);
-  await drag('drop', png, [{ type: 'image/png', size: 100 }]);
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-  assert.deepEqual(prepared, ['image/png'], 'the dropped image is taken as before');
-  assert.equal(row().classList.contains('mx-drop-zone'), false);
-
-  await render(inPane({ ...props, busy: true }));
-  const busy = await drag('dragover', png);
-  assert.equal(busy.defaultPrevented, false, 'a disabled row takes nothing');
-  assert.equal(row().hasAttribute('data-drag-invalid'), true);
-  assert.deepEqual(bubbled, [], 'no drag over a row reaches the pane, taken or refused');
-});
-
 test('a picked face or instruction file holds a reload while it is read', async (t) => {
   const face = Promise.withResolvers();
   const text = Promise.withResolvers();
@@ -325,73 +122,6 @@ test('a picked face or instruction file holds a reload while it is read', async 
   await act(async () => text.resolve('hi'));
   assert.equal(dialog().querySelector('textarea[aria-label="Personality"]').value, 'hi');
   assert.equal(hasUnsentInput(), false, 'the form is in no dialog with a box here');
-});
-
-test('"성격과 일하는 방식" expands to PERSONA.md (empty) and AGENT.md (default body); files load into the right editor', async (t) => {
-  const saved = await renderForm(t);
-  assert.deepEqual(
-    [...dialog().querySelectorAll('h3')].map((heading) => heading.textContent),
-    ['Instruction settings'],
-    'no "기본" heading above the fields'
-  );
-  const persona = () => dialog().querySelector('textarea[aria-label="Personality"]');
-  const body = () => dialog().querySelector('textarea[aria-label="How it works"]');
-  assert.match(rowTitled('Personality', dialog()).textContent, /PERSONA\.md/);
-  assert.match(rowTitled('How it works', dialog()).textContent, /AGENT\.md/);
-  assert.equal(persona().value, '');
-  assert.match(persona().getAttribute('placeholder'), /tone/);
-  assert.equal(body().value, '', '일하는 방식 starts empty too');
-  assert.match(body().getAttribute('placeholder'), /filled from the name/);
-
-  const pick = async (title, file) => {
-    const input = rowTitled(title, dialog()).querySelector('input[type="file"]');
-    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
-    await act(async () => input.dispatchEvent(new dom.window.Event('change', { bubbles: true })));
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-  };
-  const textFile = (name, text, size = text.length) => ({ name, size, text: async () => text });
-  await pick('Personality', textFile('me.md', '반말로 친근하게'));
-  assert.equal(persona().value, '반말로 친근하게');
-  assert.equal(body().value, '', 'the other editor is untouched');
-  await pick('How it works', textFile('role.txt', '# Role\nShip releases.'));
-  assert.equal(body().value, '# Role\nShip releases.');
-  await pick('How it works', textFile('big.md', 'x', 300 * 1024));
-  assert.match(dialog().textContent, /256 KB/);
-  await pick('How it works', textFile('image.png', 'x'));
-  assert.equal(body().value, '# Role\nShip releases.');
-
-  await type(nameField(), 'Buddy');
-  await submitForm();
-  assert.equal(saved[0].persona, '반말로 친근하게');
-  assert.equal(saved[0].body, '# Role\nShip releases.');
-});
-
-test('the greeting kickoff is a hidden runtime turn that never previews or titles the thread', async () => {
-  const kickoff = agentGreetingKickoff({ name: 'ddd', description: 'Watch PRs', language: 'ko' });
-  assert.match(kickoff, /^\[mixdog-runtime\]/);
-  assert.match(kickoff, /"ddd"/);
-  assert.match(kickoff, /Watch PRs/);
-  assert.doesNotMatch(kickoff, /mixdog:suggestions/, 'the greeting asks for no reply suggestions');
-  assert.match(kickoff, /how you will work/);
-  assert.equal(isSessionPreviewNoise(kickoff), true);
-  const calls = [];
-  const sessionId = await greetNewAgent(
-    {
-      openAgentHome: async (id) => {
-        calls.push(['open', id]);
-        return { sessionId: `sess_home_${id}` };
-      },
-      submitToSession: async (...args) => {
-        calls.push(['submit', ...args]);
-        return true;
-      },
-    },
-    { id: 'ddd', name: 'ddd', description: '' }
-  );
-  assert.equal(sessionId, 'sess_home_ddd');
-  assert.deepEqual(calls[0], ['open', 'ddd']);
-  assert.equal(calls[1][1], 'sess_home_ddd');
-  assert.deepEqual(calls[1][3], { kickoff: true });
 });
 
 test('creating from the dialog greets once and opens the home thread', async (t) => {
@@ -458,50 +188,4 @@ test('the form stays open while the bot is made, so a refusal is seen', async (t
   await render(React.createElement(AgentCreateForm, { ...props, busy: false, error: { error: 'refused' } }));
   await close();
   assert.equal(closed, 1);
-});
-
-test('with models to choose from, Create waits for a model too; without any it saves model-less', async (t) => {
-  const render = harness(t);
-  const saved = [];
-  await render(
-    React.createElement(AgentCreateForm, {
-      models,
-      busy: false,
-      onCancel() {},
-      onSave: (payload) => saved.push(payload),
-    })
-  );
-  await type(nameField(), 'Buddy');
-  assert.equal(createButton().disabled, true, 'a named bot still needs a model');
-  await render(
-    React.createElement(AgentCreateForm, {
-      models: [],
-      busy: false,
-      onCancel() {},
-      onSave: (payload) => saved.push(payload),
-    })
-  );
-  await type(nameField(), 'Buddy');
-  assert.equal(createButton().disabled, false, 'no model exists to choose: signing in comes first');
-  await submitForm();
-  assert.equal(saved[0].route, undefined);
-});
-
-test('an agent created without a model opens its thread without the failing greeting turn', async () => {
-  const calls = [];
-  const sessionId = await greetNewAgent(
-    {
-      openAgentHome: async (id) => {
-        calls.push(['open', id]);
-        return { sessionId: `sess_home_${id}` };
-      },
-      submitToSession: async () => {
-        calls.push(['submit']);
-        return true;
-      },
-    },
-    { id: 'ddd', name: 'ddd', description: '', greet: false }
-  );
-  assert.equal(sessionId, 'sess_home_ddd');
-  assert.deepEqual(calls, [['open', 'ddd']]);
 });

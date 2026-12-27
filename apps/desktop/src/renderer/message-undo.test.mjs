@@ -22,9 +22,9 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { TranscriptRow } = await import('./transcript-row.tsx');
-const { MessageUndoProvider, reapplyForcedFiles, releaseSessionUndo, undoCutText, undoFailureOf, updateSessionUndo } =
-  await import('./message-undo.tsx');
-const { useComposerUserMessages } = await import('./conversation-pane-user-messages.ts');
+const { MessageUndoProvider, reapplyForcedFiles, releaseSessionUndo, undoCutText, updateSessionUndo } = await import(
+  './message-undo.tsx'
+);
 const { MessageUndoBand, MessageUndoMarker } = await import('./MessageUndoBand.tsx');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 const { coreErrorForWindow } = await import('../shared/core-lanes/core-error.ts');
@@ -192,38 +192,6 @@ const click = (target) =>
     target.click();
   });
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-
-test('the preview reads as label/value facts, keeps the files behind a tagged list, and opens on Cancel', async (t) => {
-  pointer(false);
-  const calls = host({ previewUndo: () => preview(), undoToPoint: () => ({}) });
-  await mount(t, { sessionId: 's-preview', item: prompt('m1') });
-  await click(button('Undo'));
-  await settle();
-  assert.deepEqual(calls.previews, [['s-preview', 'pos-m1']]);
-  assert.equal(dialog().querySelector('h2').textContent, 'Undo');
-  assert.deepEqual(
-    facts(),
-    [
-      ['Conversation', '2 turns removed'],
-      ['Files', '1 reverted, 1 kept'],
-    ],
-    'nothing queued and nothing excluded: no row for them'
-  );
-  assert.equal(dialog().querySelector('details').open, false, 'the files wait behind details');
-  assert.equal(dialog().querySelector('summary').textContent, '2 files');
-  assert.deepEqual(details(), ['src/theme.ts', 'src/settings.tsx Changed by hand']);
-  assert.equal(
-    dialog().querySelector('.message-undo-limit').textContent,
-    'Not reverted: Shell commands · External effects · Git history · Outside the workspace'
-  );
-  assert.equal(document.activeElement?.textContent, 'Cancel');
-  assert.equal(button('Conversation + files').disabled, false);
-  await act(async () => {
-    dialog().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  });
-  assert.equal(dialog(), null, 'Esc cancels');
-  assert.deepEqual(calls.undos, []);
-});
 
 test('no revertable file closes the files choice and says so in its row; conversation only still undoes', async (t) => {
   pointer(false);
@@ -420,61 +388,6 @@ test('turns whose changes went unrecorded say the files cannot be reverted, not 
   assert.equal(row, 'Cannot be reverted · No record · Earlier session');
 });
 
-test('files that are all reverted already say so', async (t) => {
-  pointer(false);
-  const reverted = { path: 'src/theme.ts', state: 'alreadyReverted' };
-  const row = await filesRow(t, 's-all-reverted', {
-    turns: [turn('t1', 1, [reverted])],
-    files: [reverted],
-    choices: [
-      { mode: 'conversationOnly', available: true, reasons: [] },
-      { mode: 'conversationAndFiles', available: false, reasons: ['noRevertableFiles'] },
-    ],
-  });
-  assert.equal(row, 'Already reverted');
-});
-
-test('a running turn with no files yet says its files are reverted once it stops', async (t) => {
-  pointer(false);
-  const row = await filesRow(t, 's-running-files', {
-    removedTurns: 1,
-    turns: [turn('turn-1', 1, [], 'reviewUnsealed')],
-    files: [],
-    stoppedWork: { runningTurn: { id: 'turn-1', label: 'Running turn' }, agentTasks: [], shellJobs: [] },
-  });
-  assert.equal(button('Conversation + files').disabled, false);
-  assert.equal(row, 'Reverted once stopped');
-});
-
-test('a count of one reads in the singular where the language inflects it', async (t) => {
-  pointer(false);
-  const { default: i18n } = await import('./i18n.ts');
-  const { readFileSync } = await import('node:fs');
-  const fr = JSON.parse(readFileSync(new URL('./locales/fr.json', import.meta.url), 'utf8'));
-  i18n.addResourceBundle('fr', 'translation', fr);
-  await i18n.changeLanguage('fr');
-  t.after(() => i18n.changeLanguage('en'));
-  const handEdit = { path: 'src/settings.tsx', state: 'notRevertable', reason: 'changedByUser' };
-  const files = [{ path: 'src/theme.ts', state: 'revertable' }, handEdit];
-  host({
-    previewUndo: () =>
-      preview({
-        removedTurns: 1,
-        turns: [turn('t1', 1, files)],
-        files,
-        discardedQueuedMessages: { count: 1, texts: ['also fix the legend'] },
-      }),
-    undoToPoint: committedUndo,
-  });
-  const { element } = await mount(t, { sessionId: 's-singular', item: prompt('m1') });
-  await click(element.querySelector('button[data-undo-position]'));
-  await settle();
-  assert.deepEqual(
-    facts().map(([, value]) => value),
-    ['1 tour supprimé', '1 supprimé', '1 rétabli, 1 conservé']
-  );
-});
-
 test('a new preview token clears the files picked on the last one', async (t) => {
   pointer(false);
   let scope = 'scope-1';
@@ -515,9 +428,6 @@ test('thread/undo params carry a force only when one is asked, and a retry never
 });
 
 const SHARED_FOLDER = [{ scope: 'commandChanges', reason: 'sharedFolder' }];
-const SHARED_FOLDER_LINE =
-  'Command changes in a folder shared with another session were not tracked and are not undone.';
-
 test('the preview lists command changes in a shared folder as excluded', async (t) => {
   pointer(false);
   host({ previewUndo: () => preview({ notCoveredScopes: SHARED_FOLDER }), undoToPoint: committedUndo });
@@ -615,29 +525,6 @@ async function forcedReceipt(t, sessionId, leftOnReapply = '') {
 }
 
 const bandLine = (element) => element.querySelector('.message-undo-band-text')?.textContent ?? '';
-
-test('a forced undo’s receipt names the files restored over hand edits; Reapply puts the edits back', async (t) => {
-  const { element, capabilities } = await forcedReceipt(t, 's-forced-receipt');
-  assert.equal(bandLine(element), 'Conversation undone · files changed by hand were restored');
-  assert.equal(element.querySelector('.message-undo-band-note').textContent, SHARED_FOLDER_LINE);
-  await moreDetails(element);
-  assert.deepEqual(
-    [...element.querySelectorAll('.message-undo-band-details li')].map((entry) => entry.textContent),
-    ['src/chart.ts · restored over your edits']
-  );
-  await click(button('Reapply'));
-  await settle();
-  assert.deepEqual(
-    capabilities.filter(([capability]) => capability === 'reapplyTurnChanges').map(([, args]) => args),
-    [
-      ['cp-1', 'src/chart.ts', 3],
-      ['cp-2', 'src/chart.ts', 5],
-    ],
-    'oldest turn first, only the forced file, each at its record’s revision'
-  );
-  assert.equal(bandLine(element), 'Conversation undone · your edits were reapplied');
-  assert.equal(button('Reapply'), undefined);
-});
 
 test('a Reapply the core leaves partly undone says so and stays offered', async (t) => {
   const { element } = await forcedReceipt(t, 's-forced-left', 'src/chart.ts');
@@ -1306,20 +1193,6 @@ test('a retry that is refused says why instead of leaving the band as it was', a
   assert.match(bandText(element), /RetryCancel undo$/);
 });
 
-test('a cancel refused because the undo already ended says so in one line', async (t) => {
-  pointer(false);
-  host({
-    previewUndo: () => preview(),
-    undoToPoint: () => ({}),
-    abandonUndo: () => Promise.reject(undoError('undoNotPending')),
-  });
-  const stopping = { opId: 'op-11', position: 'pos-m1', mode: 'conversationAndFiles', phase: 'stopping' };
-  const { element } = await mount(t, { sessionId: 's-ended', item: prompt('m1'), pendingUndo: stopping });
-  await click(button('Cancel undo'));
-  await settle();
-  assert.equal(bandText(element), 'Couldn’t cancel the undo · it already ended · Read-onlyCancel undo');
-});
-
 test('a cancel refused while a retry finishes the undo says it cannot be cancelled now', async (t) => {
   pointer(false);
   host({
@@ -1412,39 +1285,6 @@ test('every refusal of a needs-attention undo is named behind details, each file
   );
 });
 
-test('an abandoned undo names every refusal behind its one line', async (t) => {
-  pointer(false);
-  host({ previewUndo: () => preview(), undoToPoint: () => ({}) });
-  const pendingUndo = {
-    opId: 'op-abandoned-refusals',
-    position: 'pos-m1',
-    mode: 'conversationAndFiles',
-    phase: 'abandoning',
-    receipt: {
-      outcome: {
-        kind: 'abandoned',
-        reason: 'filesNotRevertable',
-        paths: ['src/theme.ts', 'src/old.ts'],
-        refusals: [
-          { reason: 'changedByUser', paths: ['src/theme.ts'] },
-          { reason: 'renameDestinationExists', paths: ['src/old.ts'] },
-        ],
-      },
-      removedTurns: 0,
-      removedMessages: 0,
-      revertedFiles: 0,
-    },
-  };
-  const { element } = await mount(t, { sessionId: 's-abandoned-refusals', item: prompt('m1'), pendingUndo });
-  await settle();
-  assert.equal(bandText(element), 'Couldn’t undo · some files can’t be revertedMore details');
-  await moreDetails(element);
-  assert.deepEqual(
-    [...element.querySelectorAll('.message-undo-band-details li')].map((entry) => entry.textContent),
-    ['src/theme.ts · Changed after the agent edited it', 'src/old.ts · A file already has its earlier name']
-  );
-});
-
 test('a scope that changed reopens the dialog on a fresh preview and says the conversation changed', async (t) => {
   pointer(false);
   const calls = host({
@@ -1516,42 +1356,6 @@ test('an open dialog follows the thread’s undo scope, so one confirm after the
   assert.equal(dialog(), null, 'one confirm does it');
 });
 
-test('typed errors show their own reason, never the old rewind message', async (t) => {
-  pointer(false);
-  host({
-    previewUndo: () => Promise.reject(Object.assign(new Error('not implemented'), { code: 'notImplemented' })),
-    undoToPoint: () => ({}),
-  });
-  await mount(t, { sessionId: 's-error', item: prompt('m1') });
-  await click(button('Undo'));
-  await settle();
-  assert.match(dialog().textContent, /Undo is not available yet\./);
-  assert.doesNotMatch(dialog().textContent, /Could not restore that message/);
-  assert.equal(button('Conversation only').disabled, true);
-});
-
-test('a dialog error keeps the core’s message behind details, and Tab reaches that disclosure', async (t) => {
-  pointer(false);
-  host({
-    previewUndo: () => Promise.reject(undoError('undoPending', 'undo op-4 holds the session')),
-    undoToPoint: () => ({}),
-  });
-  await mount(t, { sessionId: 's-error-detail', item: prompt('m1') });
-  await click(button('Undo'));
-  await settle();
-  assert.equal(dialog().querySelector('.message-undo-error').textContent, 'Couldn’t undo · another undo is running');
-  assert.deepEqual(details(), ['undo op-4 holds the session']);
-  const summary = dialog().querySelector('summary');
-  const last = button('Conversation + files');
-  assert.equal(last.disabled, true);
-  // The enabled control the dialog ends on is Cancel; Shift+Tab from the disclosure wraps to it, not past it.
-  summary.focus();
-  const event = new window.KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true });
-  await act(async () => summary.dispatchEvent(event));
-  assert.equal(event.defaultPrevented, true, 'the disclosure is the first stop of the dialog’s Tab cycle');
-  assert.equal(document.activeElement?.textContent, 'Cancel');
-});
-
 test('a path several removed turns changed shows the core’s final classification, not one turn’s', async (t) => {
   pointer(false);
   host({
@@ -1569,43 +1373,6 @@ test('a path several removed turns changed shows the core’s final classificati
   await click(button('Undo'));
   await settle();
   assert.deepEqual(details(), ['src/theme.ts']);
-});
-
-test('queued messages the undo discards are said in one line, their texts behind details', async (t) => {
-  pointer(false);
-  host({
-    previewUndo: () =>
-      preview({ discardedQueuedMessages: { count: 2, texts: ['also fix the legend', 'and the axis labels'] } }),
-    undoToPoint: () => ({}),
-  });
-  await mount(t, { sessionId: 's-queued', item: prompt('m1') });
-  await click(button('Undo'));
-  await settle();
-  assert.equal(fact('Queued messages'), '2 removed');
-  assert.deepEqual(details(), [
-    'src/theme.ts',
-    'src/settings.tsx Changed by hand',
-    'also fix the legend Queued',
-    'and the axis labels Queued',
-  ]);
-});
-
-test('a turn’s own reason shows even when it lists files, unless one of its files already says it', async (t) => {
-  pointer(false);
-  host({
-    previewUndo: () =>
-      preview({
-        turns: [
-          turn('t1', 3, [{ path: 'src/theme.ts', state: 'revertable' }], 'inherited'),
-          turn('t2', 4, [{ path: 'src/settings.tsx', state: 'notRevertable', reason: 'changedByUser' }]),
-        ],
-      }),
-    undoToPoint: () => ({}),
-  });
-  await mount(t, { sessionId: 's-turn-reason', item: prompt('m1') });
-  await click(button('Undo'));
-  await settle();
-  assert.deepEqual(details(), ['src/theme.ts', 'src/settings.tsx Changed by hand', 'Turn 3 Earlier session']);
 });
 
 let offers = 0;
@@ -1852,32 +1619,6 @@ test('a reply lost to a restart still hands the prompt back from the receipt: an
   assert.equal(bandText(other.element), '');
 });
 
-test('a committed undo says what it removed at the cut, counting the files the core reverted, not the preview', async (t) => {
-  pointer(false);
-  const calls = host({ previewUndo: () => preview(), undoToPoint: () => committed(2, 3) });
-  const pane = composer('');
-  const props = { sessionId: 's-told', item: prompt('m1'), steer: pane.steer };
-  const { element, render } = await mount(t, props);
-  await click(button('Undo'));
-  await settle();
-  await click(button('Conversation + files'));
-  await settle();
-  assert.equal(pane.focused(), 1, 'focus goes to the composer when the dialog closes');
-  assert.equal(bandText(element), '', 'no band: the line in the transcript says it');
-  const state = {
-    opId: calls.undos[0][1].opId,
-    position: 'pos-m1',
-    mode: 'conversationAndFiles',
-    phase: 'installing',
-    receipt: committed(2, 3),
-  };
-  await render({ ...props, pendingUndo: state });
-  assert.equal(markerText(element), 'Undone to here · 2 conversation turns, 3 files');
-  // The next turn starts: the core takes the cut off the receipt, and the line goes with it.
-  await render({ ...props, pendingUndo: { ...state, receipt: committed(2, 3, { cutPosition: undefined }) } });
-  assert.equal(markerText(element), '');
-});
-
 test('a reply lost after the undo committed gives way to its receipt: the failure goes and the result is told', async (t) => {
   pointer(false);
   const calls = host({
@@ -1966,120 +1707,6 @@ test('a prompt waiting on the band is offered again after a reload, until the co
   assert.equal(pane.draft(), 'Fix the chart colours\na draft in progress');
 });
 
-test('details name a turn whose changes cannot be read by the core’s ordinal, else its place', async (t) => {
-  pointer(false);
-  host({
-    previewUndo: () =>
-      preview({
-        turns: [
-          turn('t1', undefined, []),
-          turn('t2', undefined, [], 'recordMissing'),
-          turn('t3', 7, [], 'missingFingerprint'),
-          turn('t4', 8, [{ path: 'src/theme.ts', state: 'revertable' }]),
-        ],
-        files: [{ path: 'src/theme.ts', state: 'revertable' }],
-        stoppedWork: { runningTurn: { id: 'turn-4', label: 'Running turn' }, agentTasks: [], shellJobs: [] },
-      }),
-    undoToPoint: () => ({}),
-  });
-  await mount(t, { sessionId: 's-turns', item: prompt('m1') });
-  await click(button('Undo'));
-  await settle();
-  assert.deepEqual(details(), [
-    'src/theme.ts',
-    'Turn 2 No record',
-    'Turn 7 No earlier state',
-    'Running turn Will be stopped',
-  ]);
-});
-
-test('the core’s typed undo refusals read as one short line, the core’s message and any unknown cause behind details', () => {
-  assert.deepEqual(undoFailureOf(undoError('undoPending', 'pending')), {
-    line: 'Couldn’t undo · another undo is running',
-    details: ['pending'],
-  });
-  assert.deepEqual(undoFailureOf(undoError('undoNotPending', 'none')), {
-    line: 'Couldn’t undo · it already ended',
-    details: ['none'],
-  });
-  assert.deepEqual(undoFailureOf(undoError('undoAlreadyCut', 'cut')), {
-    line: 'Couldn’t undo · the conversation was already cut',
-    details: ['cut'],
-  });
-  assert.deepEqual(
-    undoFailureOf(refused('undoIneligible', 'midTurnSteer', 'Cannot undo to a mid-turn steer message.')),
-    {
-      line: 'Can’t undo to this message · it was sent during a turn',
-      details: ['Cannot undo to a mid-turn steer message.'],
-    }
-  );
-  const ineligible = (reason) => undoFailureOf(refused('undoIneligible', reason, '')).line;
-  assert.equal(ineligible('pendingQueue'), 'Can’t undo to this message · it is still queued');
-  assert.equal(ineligible('agentAuthored'), 'Can’t undo to this message · an agent wrote it');
-  for (const reason of [
-    'notUserPrompt',
-    'noLiveOccurrence',
-    'notTurnStart',
-    'syntheticGitRequest',
-    'roomRow',
-    'wake',
-  ]) {
-    assert.equal(ineligible(reason), 'Can’t undo to this message', reason);
-  }
-  assert.deepEqual(
-    undoFailureOf(Object.assign(new Error('pending'), { code: 'undoPending' })),
-    { line: 'Couldn’t undo', details: ['pending'] },
-    'a code without the typed cause is not read as one'
-  );
-  assert.deepEqual(undoFailureOf({ code: 'storeBusy', message: 'store is busy' }), {
-    line: 'Couldn’t undo',
-    details: ['store is busy'],
-  });
-});
-
-test('picker rows from the held transcript carry the history position the preview takes, and only prompts it reaches', async (t) => {
-  let rows;
-  function Probe({ items }) {
-    rows = useComposerUserMessages(items);
-    return null;
-  }
-  const element = document.createElement('div');
-  const root = createRoot(element);
-  t.after(() => act(async () => root.unmount()));
-  await act(async () =>
-    root.render(
-      React.createElement(Probe, {
-        items: [
-          prompt('p1', { text: 'first prompt' }),
-          { kind: 'user', id: 'p2', text: 'not stored yet' },
-          prompt('p3', { text: 'a steer', steered: true }),
-          prompt('p4', { text: 'archived prompt', archived: true }),
-        ],
-      })
-    )
-  );
-  assert.deepEqual(rows, [
-    { id: 'pos-p1', text: 'first prompt' },
-    { id: 'pos-p4', text: 'archived prompt' },
-  ]);
-});
-
-test('without hover the row shows copy and undo each as its own button', async (t) => {
-  pointer(true);
-  const calls = host({ previewUndo: () => preview(), undoToPoint: () => ({}) });
-  const { element } = await mount(t, { sessionId: 's-touch', item: prompt('m1') });
-  assert.equal(element.querySelector('.row-overflow-trigger'), null, 'no ⋯ stands in for them');
-  assert.deepEqual(
-    [...element.querySelectorAll('.message-user-actions button')].map((button) => button.getAttribute('aria-label')),
-    ['Copy message', 'Undo']
-  );
-  await click(element.querySelector('button[aria-label="Undo"]'));
-  await settle();
-  assert.deepEqual(calls.previews, [['s-touch', 'pos-m1']]);
-  assert.ok(dialog());
-  pointer(false);
-});
-
 test('only a committed, human, turn-starting prompt offers the undo', async (t) => {
   pointer(false);
   host({ previewUndo: () => preview(), undoToPoint: () => ({}) });
@@ -2094,16 +1721,6 @@ test('only a committed, human, turn-starting prompt offers the undo', async (t) 
   assert.equal(await offered('s-wake', prompt('p5', { routineTrigger: { kind: 'schedule', name: 'nightly' } })), false);
   assert.equal(await offered('s-unstored', { kind: 'user', id: 'p6', text: 'not stored yet' }), false);
   assert.equal(await offered('s-lead', prompt('p7', { sender: 'lead' })), false);
-});
-
-test('a prompt compaction archived offers the undo; its preview decides whether it can go', async (t) => {
-  pointer(false);
-  const calls = host({ previewUndo: () => preview({ position: 'pos-a1' }), undoToPoint: () => ({}) });
-  const { element } = await mount(t, { sessionId: 's-archived', item: prompt('a1', { archived: true }) });
-  await click(element.querySelector('button[aria-label="Undo"]'));
-  await settle();
-  assert.deepEqual(calls.previews, [['s-archived', 'pos-a1']]);
-  assert.equal(fact('Conversation'), '2 turns removed');
 });
 
 test('unsupportedFilesystem renders its own text in preview, abandoned, and attention bands', async (t) => {

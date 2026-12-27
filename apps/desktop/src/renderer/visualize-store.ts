@@ -51,7 +51,7 @@ interface EvictedSessionEntry {
 }
 
 const RECENT_READER_LRU_MAX = 4;
-export const GONE_ONLY_STATE_LRU_MAX = 32;
+const GONE_ONLY_STATE_LRU_MAX = 32;
 const REHYDRATE_RETRY_DELAY_MS = 1_500;
 const REHYDRATE_MAX_RETRIES = 2;
 
@@ -914,7 +914,7 @@ export function applyVisualizeEvent(event: DesktopVisualizeEvent): void {
 /** Whether an open or update of `tabId` brings the panel up on it (the open
  *  policy): no, only while the panel is on screen on another tab the user
  *  picked that still exists. */
-export function visualizeUpdateShows(
+function visualizeUpdateShows(
   state: Pick<VisualizeSessionState, 'tabs'>,
   tabId: string,
   panelOnScreen: boolean,
@@ -1082,7 +1082,7 @@ function showUpdatedTab(sessionId: string, tabId: string, incoming?: VisualizeSe
 }
 
 /** Tabs with a change the user has not had on screen (the strip and Outputs mark them). */
-export function visualizeUpdatedTabs(sessionId: string): ReadonlySet<string> {
+function visualizeUpdatedTabs(sessionId: string): ReadonlySet<string> {
   return updatedTabs.get(sessionId) ?? NO_UPDATES;
 }
 
@@ -1129,7 +1129,7 @@ export function setVisualizePanelOnScreen(sessionId: string, shown: boolean): vo
 }
 
 /** Whether the session's visualize panel is on screen right now. */
-export function visualizePanelOnScreen(sessionId: string): boolean {
+function visualizePanelOnScreen(sessionId: string): boolean {
   return onScreen.has(sessionId);
 }
 
@@ -1867,23 +1867,6 @@ export function reopenVisualizeContent(
   );
 }
 
-/** "All visuals": select history entry `entry`'s open tab, or open it again
- *  when closed (no agent turn). The user's own request, so it lifts the
- *  user-closed rule like a chat card press. */
-export function openVisualizeHistory(sessionId: string, entry: string): Promise<void> {
-  const send = () => window.mixdogDesktop?.visualizeCommand?.({ sessionId, tabId: '', action: 'history', entry });
-  const item = states.get(sessionId)?.history?.find((candidate) => candidate.id === entry);
-  if (item?.open) {
-    // Open already: main only selects it and reveals nothing, so the panel
-    // is shown now (its selection follows main's state) and nothing waits.
-    allowVisualizeReveal(sessionId);
-    requestReveal(sessionId);
-    return send()?.then(() => undefined) ?? Promise.resolve();
-  }
-  // Closed: main opens it as a new tab under the entry's label.
-  return awaitUserOpen(sessionId, (tab) => tab.label === item?.label, send);
-}
-
 /** Export displayed pane `pane` of a tab (see `DesktopVisualizeTabCommand`);
  *  resolves with where it went, or nothing. */
 export async function exportVisualizeTab(
@@ -1938,7 +1921,7 @@ export function visualizeVersionPosition(tab: Pick<VisualizeTabState, 'versions'
 /** The version one step older (-1) or newer (+1) than the shown one: a kept
  *  version number, null for live (stepping onto the newest when kept, or past
  *  the newest when live is unkept), or undefined when there is none that way. */
-export function visualizeVersionStep(
+function visualizeVersionStep(
   tab: Pick<VisualizeTabState, 'versions' | 'version' | 'liveUnkept'>,
   direction: -1 | 1
 ): number | null | undefined {

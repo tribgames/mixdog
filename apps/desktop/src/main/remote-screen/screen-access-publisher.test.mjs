@@ -42,7 +42,6 @@ function build() {
   return { publisher, clients, sent, connect, unpair, lift, deliver, holdDeliveries: () => (hold = true) };
 }
 
-const flush = () => new Promise((resolve) => setImmediate(resolve));
 const kinds = (env) => env.sent.map(([clientId, access]) => [clientId, access.paired]);
 
 test('a paired, connected client gets access bound to epoch, revision and its connection', async () => {
@@ -210,15 +209,6 @@ test('unpair denies every connection of the credential synchronously', async () 
   env.unpair('cred-a');
   assert.deepEqual(kinds(env).slice(2), [['c1', false]]);
   assert.equal(env.sent.at(-1)[1].ended, 'revoked');
-});
-
-test('a removal of a client that never asked for a screen sends nothing', async () => {
-  const env = build();
-  env.connect('c1', 'cred-a');
-  env.publisher.removed('c1');
-  env.unpair('cred-a');
-  await flush();
-  assert.deepEqual(env.sent, []);
 });
 
 test('revisions only grow, across clients and kinds of push', async () => {

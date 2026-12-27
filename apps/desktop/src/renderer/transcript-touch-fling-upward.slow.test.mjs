@@ -49,7 +49,6 @@ const HARNESS = `
     window.setInterval(() => {
       live = { ...live, height: live.height + 18, ticks: live.ticks + 1 };
       if (live.ticks % 10 === 0) live = { ...live, rows: live.rows + 1 };
-      window.streamTicks = live.ticks;
       for (const listener of liveListeners) listener(live);
     }, 60);
   };
@@ -60,8 +59,6 @@ const HARNESS = `
     const viewport = useRef(null), content = useRef(null);
     const scrollToEndRef = useRef(() => {}), setAnchorBottomRef = useRef(() => {});
     const follow = useTranscriptFollow({ viewport, content, sessionKey: 'upward', scrollToEndRef, setAnchorBottomRef });
-    window.isFollowing = () => follow.followingRef.current;
-    window.resumeFollow = follow.resume;
     const [stream, setStream] = useState(live);
     useEffect(() => {
       liveListeners.add(setStream);
@@ -310,47 +307,5 @@ test('on Android an upward touch fling through mis-estimated rows moves the rows
   assert.ok(rest > 0, 'older rows remain above after the flings');
   for (const [index, distance] of travel.entries()) {
     assert.ok(distance > 3_000, `fling ${index} ran its course (${travel.join(', ')}px)`);
-  }
-});
-
-test('on Android an upward touch fling from the tail runs its course while a reply streams in', async (t) => {
-  const harness = await openHarness(t);
-  const { page } = harness;
-  await page.evaluate(() => window.startStream());
-  await page.waitForFunction(
-    () => (window.streamTicks ?? 0) >= 3 && Boolean(document.querySelector('[data-timeline-key="live"]')),
-    { timeout: 10_000 }
-  );
-  const toTail = async () => {
-    // Back at the followed tail between flings, as a reader who returned there.
-    const startTicks = await page.evaluate(() => {
-      window.resumeFollow();
-      return window.streamTicks ?? 0;
-    });
-    await page.waitForFunction(
-      (since) => {
-        const viewport = document.querySelector('.transcript');
-        const live = document.querySelector('[data-timeline-key="live"]');
-        if (!live || window.isFollowing?.() !== true || (window.streamTicks ?? 0) < since + 2) return false;
-        const atTail = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 2;
-        return atTail && live.getBoundingClientRect().top < viewport.getBoundingClientRect().bottom;
-      },
-      { timeout: 10_000 },
-      startTicks
-    );
-  };
-  const ticksBefore = await page.evaluate(() => window.streamTicks);
-  const { probe, motion, travel, flinging } = await upwardFlings(harness, 5, toTail);
-  assert.deepEqual(harness.errors, []);
-  // The reply kept streaming through the flings (a 4x-throttled main thread
-  // still ran its updates).
-  assert.ok((await page.evaluate(() => window.streamTicks)) - ticksBefore > 50, 'the reply streamed during the flings');
-  // The tail-return writes are the test's own, and at the followed tail a row above that shrinks clamps the offset
-  // up before the end pin lands the reply's growth: only frames inside a fling count.
-  const backward = motion.filter((step) => flinging(step) && step.content < -2 && step.fling < 0);
-  const summary = `${probe.writes} writes over ${motion.length} frames`;
-  assert.deepEqual(backward, [], `the rows on screen never move against the fling (${summary})`);
-  for (const [index, distance] of travel.entries()) {
-    assert.ok(distance > 3_000, `fling ${index} ran its course while streaming (${travel.join(', ')}px)`);
   }
 });

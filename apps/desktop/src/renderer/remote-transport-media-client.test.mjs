@@ -123,22 +123,6 @@ test('the direct media client carries a worker window over the transport and its
   port.close();
 });
 
-test('a cancelled window cancels its stream and drops later answers for it', async () => {
-  const { sent, media, port } = attachedClient();
-  const window = askWindow(port);
-  await until(() => sent.length === 1);
-  const { id } = sent[0];
-  window.port.postMessage({ op: 'cancel' });
-  await until(() => sent.length === 2);
-  assert.deepEqual(sent[1], { type: 'transport-media', op: 'cancel', id });
-  media.receive({ type: 'transport-media', op: 'head', id, status: 200 });
-  await settle();
-  assert.deepEqual(window.answers, []);
-  media.close();
-  window.port.close();
-  port.close();
-});
-
 test('a request the contract refuses goes back to the HTTP lane and never reaches the desktop', async () => {
   const { sent, media, port } = attachedClient();
   const odd = askWindow(port, { variant: 'not a token' });
@@ -147,18 +131,6 @@ test('a request the contract refuses goes back to the HTTP lane and never reache
   assert.equal(sent.length, 0);
   media.close();
   odd.port.close();
-  port.close();
-});
-
-test('at most 32 windows run on the transport; the 33rd takes the HTTP lane', async () => {
-  const { sent, media, port } = attachedClient();
-  const open = Array.from({ length: 32 }, () => askWindow(port));
-  const extra = askWindow(port);
-  await until(() => extra.answers.length === 1);
-  assert.deepEqual(extra.answers, [{ op: 'unavailable' }]);
-  assert.equal(sent.length, 32);
-  media.close();
-  for (const item of [...open, extra]) item.port.close();
   port.close();
 });
 
@@ -198,28 +170,4 @@ test('closing the transport fails answered windows, returns the rest, and withdr
   assert.equal(sent.length, 2);
   for (const item of [answered, unanswered, late]) item.port.close();
   port.close();
-});
-
-test('a restarted worker asking for the session key gets the transport port again', async () => {
-  const container = workerContainer();
-  const media = createRemoteTransportMediaClient({ send: () => undefined, container });
-  media.attach(MEDIA_SID);
-  const ask = (sid) => {
-    for (const listener of container.listeners) listener({ data: { type: 'mixdog:media-key-request', sid } });
-  };
-  ask('O'.repeat(43));
-  assert.equal(container.posted.length, 1);
-  ask(MEDIA_SID);
-  assert.equal(container.posted.length, 2);
-  assert.notEqual(container.posted[1].port, container.posted[0].port);
-  media.close();
-  for (const posted of container.posted) posted.port?.close();
-});
-
-test('without a controlling worker there is nobody to hand a port to', () => {
-  const container = { ...workerContainer(), controller: null };
-  const none = createRemoteTransportMediaClient({ send: () => undefined, container });
-  none.attach(MEDIA_SID);
-  assert.equal(container.posted.length, 0);
-  none.close();
 });

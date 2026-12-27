@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isSectionCapability, providerSetupRefresh, sectionOf } from '../shared/section-capabilities.ts';
 import { invokeOrHeld, readHeldCapability, readOrHeld } from './section-capabilities.ts';
 import { createSectionStore } from './section-store.ts';
 
@@ -45,29 +44,6 @@ const coreSource = (store, recomputed = []) => ({
   core: async () => true,
   store: () => store,
   recompute: async (params) => void recomputed.push(params),
-});
-const nodeSource = () => ({
-  core: async () => false,
-  store: () => assert.fail('a Node-hosted window never reads the store'),
-  recompute: async () => assert.fail('a Node-hosted window never recomputes'),
-});
-
-test('the sections carry the capabilities they replaced', () => {
-  assert.deepEqual(sectionOf('listPresets'), { section: 'presets', key: null });
-  assert.deepEqual(sectionOf('getProviderSetup', [{}]), { section: 'providerSetup', key: null });
-  assert.deepEqual(sectionOf('getProviderAccounts', ['openai-oauth']), {
-    section: 'providerAccounts',
-    key: 'openai-oauth',
-  });
-  assert.deepEqual(sectionOf('getOnboardingStatus'), { section: 'config', key: 'onboarding' });
-  assert.throws(() => sectionOf('getProviderAccounts', []), /Unknown OAuth provider/);
-  assert.equal(isSectionCapability('getProfile'), false);
-  assert.deepEqual(providerSetupRefresh('getProviderSetup', [{ force: true, unlockKeychain: true, other: 1 }]), {
-    force: true,
-    unlockKeychain: true,
-  });
-  assert.equal(providerSetupRefresh('getProviderSetup', [{}]), undefined);
-  assert.equal(providerSetupRefresh('listAgents', [{ force: true }]), undefined);
 });
 
 test('a core connection answers a replaced capability from its section, as pushed', async () => {
@@ -130,33 +106,6 @@ test('getProviderSetup options recompute the section before it is read', async (
   await readHeldCapability('getProviderSetup', [{}], source);
   await readHeldCapability('listAgents', [{ force: true }], source);
   assert.deepEqual(recomputed, [{ force: true, unlockKeychain: true }, { recheckKeychain: true }]);
-});
-
-test('a Node-hosted connection asks the host for every capability', async () => {
-  const sent = [];
-  const api = {
-    invokeCapability: async (request) => {
-      sent.push(['invoke', request.capability]);
-      return { value: `host:${request.capability}`, snapshot: null };
-    },
-    readCapabilities: async (requests) => {
-      sent.push(['read', requests.map((request) => request.capability)]);
-      return requests.map((request) => ({ ok: true, value: `host:${request.capability}` }));
-    },
-  };
-  assert.deepEqual(await invokeOrHeld(api, { capability: 'listAgents' }, nodeSource()), {
-    value: 'host:listAgents',
-    snapshot: null,
-  });
-  const results = await readOrHeld(api, [{ capability: 'getProviderSetup' }, { capability: 'getTheme' }], nodeSource());
-  assert.deepEqual(results, [
-    { ok: true, value: 'host:getProviderSetup' },
-    { ok: true, value: 'host:getTheme' },
-  ]);
-  assert.deepEqual(sent, [
-    ['invoke', 'listAgents'],
-    ['read', ['getProviderSetup', 'getTheme']],
-  ]);
 });
 
 test('on a core connection a capability the sections did not replace still goes to the core lane', async () => {

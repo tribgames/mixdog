@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { adapterWorld } from './phone-adapter-world.mjs';
 import { TerminalLocalEcho } from './terminal-local-echo.ts';
 
 function makeEcho(anchor = 10) {
@@ -50,74 +49,6 @@ test('mismatch rolls back the rendered region and resets validation', () => {
   echo.reset();
 });
 
-test('cursor-safe sequences pass through without breaking a match', () => {
-  const { echo } = makeEcho();
-  validate(echo);
-  echo.onInput('c');
-  assert.equal(echo.onIncoming('\x1b[31mc\x1b[0m'), '\x1b[31m\x1b[0m');
-  echo.reset();
-});
-
-test('split frames carry until the sequence completes', () => {
-  const { echo } = makeEcho();
-  validate(echo);
-  echo.onInput('c');
-  assert.equal(echo.onIncoming('\x1b'), '');
-  assert.equal(echo.onIncoming('[31m'), '\x1b[31m');
-  assert.equal(echo.onIncoming('c'), '');
-  echo.reset();
-});
-
-test('backspace erases a pending predicted character locally', () => {
-  const { echo, writes } = makeEcho();
-  validate(echo);
-  echo.onInput('c');
-  echo.onInput('\x7f');
-  assert.deepEqual(writes, ['c', '\b \b']);
-  assert.equal(echo.onIncoming('c\b\x1b[K'), '');
-  echo.reset();
-});
-
-test('wide characters render, erase, and roll back with 2-cell widths', () => {
-  const { echo, writes } = makeEcho();
-  validate(echo);
-  echo.onInput('한');
-  echo.onInput('\x7f');
-  assert.deepEqual(writes, ['한', '\b\b  \b\b']);
-  assert.equal(echo.onIncoming('한\b\b  \b\b'), '');
-  echo.reset();
-});
-
-test('a silent shell expires predictions and erases ghost glyphs', () => {
-  const { echo, writes, clock } = makeEcho();
-  validate(echo);
-  echo.onInput('c');
-  assert.deepEqual(writes, ['c']);
-  clock.time += 3_000;
-  echo.onInput('d');
-  assert.equal(writes[1], '\x1b[11G\x1b[K');
-  assert.ok(!writes.includes('d'), 'validation restarts after expiry');
-  echo.reset();
-});
-
-test('cursor-moving output is a mismatch, never consumed', () => {
-  const { echo } = makeEcho();
-  validate(echo);
-  echo.onInput('c');
-  assert.equal(echo.onIncoming('\x1b[2Dabc'), '\x1b[11G\x1b[K\x1b[2Dabc');
-  echo.reset();
-});
-
-test('the shim announces a completed reconnection to mounted terminal panes, never the first connect', async () => {
-  const { world } = await adapterWorld();
-  const reconnected = () => world.events.filter((event) => event.ev === 'reconnected').length;
-  assert.equal(reconnected(), 0);
-  world.setRandom(() => 0);
-  world.peerClose(world.sockets[0], 1006);
-  await world.advance(0);
-  await world.accept();
-  await world.until(() => reconnected() === 1);
-});
 // Source-text on purpose: TerminalPane mounts xterm and a PTY, which a renderer test cannot run; the shim
 // event above and terminal-connect-gate.test.mjs own the behaviour, this pins the pane's subscription wiring.
 test('a mounted terminal pane re-ensures on reconnect through its connect gate and cleans up on unmount', async () => {

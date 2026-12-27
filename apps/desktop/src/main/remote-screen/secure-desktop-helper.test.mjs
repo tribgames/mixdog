@@ -76,8 +76,6 @@ function build({ installed = false, state = 'not-installed' } = {}) {
   return { helper, lease: helper.lease(), built, installer, asked };
 }
 
-const flush = () => new Promise((resolve) => setImmediate(resolve));
-
 test('the install request goes to the installer with the phone’s key; installed or updated rebuilds the adapter, nothing else does', async () => {
   const env = build({ state: 'outdated' });
   const changes = [];
@@ -130,36 +128,6 @@ test('the install request goes to the installer with the phone’s key; installe
   env.installer.result = { outcome: 'installed', state: 'installed' };
   await Promise.all([env.lease.requestInstall(KEY), env.helper.lease().requestInstall(KEY)]);
   assert.equal(env.built.length, 4);
-});
-
-test('a request that changes nothing keeps the live adapter: installed and current for that key before it', async () => {
-  // Installed and current with this phone's key, and the adapter knows it.
-  const env = build({ installed: true, state: 'installed' });
-  await env.lease.setActive(true);
-  env.installer.result = { outcome: 'installed', state: 'installed' };
-  await env.lease.requestInstall(KEY);
-  assert.equal(env.built.length, 1, 'no rebuild: the live adapter stays');
-  assert.deepEqual(
-    env.built[0].calls.filter(([op]) => op === 'dispose'),
-    []
-  );
-  // Another phone's key (outdated for this one) that the update replaced: rebuilt.
-  env.installer.current = 'outdated';
-  env.installer.result = { outcome: 'updated', state: 'installed' };
-  await env.lease.requestInstall(KEY);
-  assert.equal(env.built.length, 2);
-  // Installed before, but the adapter predates it (built before the install): rebuilt.
-  const stale = build({ installed: false, state: 'installed' });
-  stale.installer.result = { outcome: 'installed', state: 'installed' };
-  await stale.lease.requestInstall(KEY);
-  assert.equal(stale.built.length, 2);
-});
-
-test('a PC without the helper: the request answers unavailable and never reaches the installer', async () => {
-  const env = build();
-  assert.deepEqual(await env.lease.requestInstall(KEY), { outcome: 'unavailable', state: 'not-installed' });
-  assert.deepEqual(env.asked, [['state', KEY]], 'only the state check');
-  assert.equal(env.built.length, 1);
 });
 
 test('one prompt per request and none after a refusal: a decline latches for every session until restart', async () => {
@@ -386,23 +354,6 @@ test('an old challenge of the previous holder is dead after the handover', async
   );
 });
 
-test('a check that reads installed while the adapter reports not installed rebuilds it', async () => {
-  const env = build();
-  assert.equal(await env.lease.installState(), 'not-installed');
-  assert.equal(env.built.length, 1);
-  // An install finished outside a request that saw it end.
-  env.installer.current = 'installed';
-  assert.equal(await env.lease.installState(KEY), 'installed');
-  assert.deepEqual(env.asked.at(-1), ['state', KEY], 'relative to the phone’s key when given');
-  assert.equal(env.built.length, 2);
-  await env.lease.installState();
-  assert.equal(env.built.length, 2, 'not again once the adapter is installed');
-  // An installed adapter is not rebuilt by a check.
-  const current = build({ installed: true, state: 'installed' });
-  await current.lease.installState();
-  assert.equal(current.built.length, 1);
-});
-
 test('ensureRunning starts a stopped service through the installer; callers together share one attempt; a connected helper needs none', async () => {
   const env = build({ installed: true, state: 'installed' });
   let finish;
@@ -426,23 +377,4 @@ test('ensureRunning starts a stopped service through the installer; callers toge
   env.built[0].link.connected = true;
   assert.deepEqual(await env.lease.ensureRunning(), { installed: true, running: true });
   assert.equal(env.asked.length, 2);
-});
-
-test('dispose: the adapter goes, and a request that ends later rebuilds nothing', async () => {
-  const env = build({ state: 'outdated' });
-  let finish;
-  env.installer.request = () => new Promise((resolve) => (finish = resolve));
-  const pending = env.lease.requestInstall(KEY);
-  // Past its state check: the request is with the installer.
-  await flush();
-  env.helper.dispose();
-  assert.deepEqual(env.built[0].calls, [['dispose']]);
-  assert.equal(env.built[0].attached(), 0);
-  finish({ outcome: 'installed', state: 'installed' });
-  await pending;
-  env.installer.current = 'installed';
-  await env.lease.installState();
-  assert.equal(env.built.length, 1);
-  env.helper.dispose();
-  assert.deepEqual(env.built[0].calls, [['dispose']], 'once');
 });

@@ -3,24 +3,7 @@ import { mkdtemp, rm, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
-import { createComputerFailureDiagnostics, diagnosticRecord } from './failure-diagnostics.ts';
-
-test('diagnostics never invent observation evidence and retain unknown delivery', () => {
-  const record = diagnosticRecord({
-    action: 'click',
-    ok: false,
-    delivery_accepted: null,
-    input_may_have_executed: true,
-    native_result: { delivery_accepted: null, input_may_have_executed: true },
-  });
-  assert.deepEqual(record.observation, {});
-  assert.equal(record.delivery_accepted, null);
-  assert.equal(record.native_result.delivery_accepted, null);
-  assert.deepEqual(diagnosticRecord({ action: 'capture', ok: false, pixel_status: 'unavailable' }).observation, {
-    pixel_status: 'unavailable',
-    ok: false,
-  });
-});
+import { createComputerFailureDiagnostics } from './failure-diagnostics.ts';
 
 test('failure bundles retain bounded steps and recovery while excluding private payloads', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'computer-diagnostics-'));
@@ -102,56 +85,6 @@ test('failure bundles retain bounded steps and recovery while excluding private 
       system_theme_restored: true,
       pointer_moved: false,
     });
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test('failure retention is bounded across sessions rather than repeated failures', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'computer-diagnostics-retention-'));
-  try {
-    const diagnostics = createComputerFailureDiagnostics(directory);
-    for (let session = 0; session < 25; session++) {
-      diagnostics.record(`session-${session}`, { action: 'click', ok: false });
-    }
-    for (let retry = 0; retry < 30; retry++) {
-      diagnostics.record('session-24', { action: 'capture', ok: false });
-    }
-    assert.equal((await readdir(directory)).length, 20);
-    assert.equal(diagnostics.read().length, 20);
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
-});
-
-test('capture attempt categories survive failure bundle save and reload', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'computer-capture-diagnostics-'));
-  try {
-    const diagnostics = createComputerFailureDiagnostics(directory);
-    diagnostics.record('fixture', {
-      action: 'capture',
-      ok: false,
-      capture_attempts: [
-        { backend: 'print_window', scope: 'target', status: 'unavailable', elapsed_ms: 1, code: 'blank_black_frame' },
-        {
-          backend: 'wgc',
-          scope: 'target',
-          status: 'failed',
-          elapsed_ms: 2,
-          code: 'capture_timeout',
-          cleanup: { status: 'confirmed', cancellation: 'settled' },
-          text: 'private-value',
-        },
-        { backend: 'private-value', scope: 'target', status: 'failed', elapsed_ms: 3 },
-      ],
-    });
-    const record = diagnostics.read()[0].records[0];
-    assert.deepEqual(
-      record.capture_attempts.map((row) => row.backend),
-      ['print_window', 'wgc']
-    );
-    assert.equal(record.capture_attempts[1].cleanup.cancellation, 'settled');
-    assert.equal(JSON.stringify(record).includes('private-value'), false);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

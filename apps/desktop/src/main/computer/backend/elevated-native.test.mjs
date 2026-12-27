@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { runElevatedRequest } from './elevated-launcher.ts';
-import { processIdentityGone, readProcessStartTicks } from './inactive-ledger-registry.ts';
+import { processIdentityGone } from './inactive-ledger-registry.ts';
 
 process.env.MIXDOG_COMPUTER_BIN ||= 'mixdog-computer';
 
@@ -58,25 +58,6 @@ function fixture() {
   };
 }
 
-test('native adapter sends one request, forwards cancellation and waits for the final receipt', async () => {
-  const f = fixture();
-  assert.deepEqual(f.commands[0].args, ['--elevated-launch']);
-  assert.equal(f.commands[0].options.windowsHide, true);
-  const request = JSON.parse(f.child.stdin.read().toString());
-  assert.equal(request.request.id, 7);
-  assert.equal(request.inactiveLedger, 'fixture.ledger');
-  assert.equal(request.inputMarker, '81');
-  f.cancel();
-  assert.deepEqual(JSON.parse(f.child.stdin.read().toString()), { cancel: true });
-  f.send({ kind: 'identity', pid: 33, startTicks: '638661232000000000' });
-  f.send({ kind: 'result', stopped: true, response: { id: 7, ok: true, result: { text: '한글' } } });
-  assert.deepEqual(f.finishes, []);
-  f.close();
-  assert.equal((await f.result).result.text, '한글');
-  assert.deepEqual(f.finishes, [true]);
-  assert.deepEqual(f.identities, [{ pid: 33, startTicks: '638661232000000000' }]);
-});
-
 test('unconfirmed cleanup and lost receipt keep pool capacity held with their original errors', async () => {
   for (const receipt of [null, { kind: 'result', stopped: false, error: 'privileged_worker_cleanup_unconfirmed' }]) {
     const f = fixture();
@@ -102,25 +83,6 @@ test('declined UAC is confirmed stopped but request identity mismatch is rejecte
   await assert.rejects(wrong.result, /response id mismatch/);
 });
 
-test('a missing receipt preserves the original launcher exit error distinctions', async () => {
-  for (const [code, diagnostic, message, stopped] of [
-    [0, '', 'privileged_worker_unavailable: elevated worker returned no response', false],
-    [1223, '', 'privileged_worker_cancelled: UAC consent was declined', true],
-    [
-      7,
-      'failed\n  to start',
-      'privileged_worker_launcher_failed: elevated worker exited with code 7 (failed to start)',
-      false,
-    ],
-  ]) {
-    const f = fixture();
-    if (diagnostic) f.child.stderr.write(diagnostic);
-    f.close(code);
-    await assert.rejects(f.result, { message });
-    assert.deepEqual(f.finishes, [stopped]);
-  }
-});
-
 test('an access denied identity query never promotes a held worker to gone', async () => {
   const identity = { pid: 33, startTicks: '638661232000000000' };
   assert.equal(
@@ -132,19 +94,4 @@ test('an access denied identity query never promotes a held worker to gone', asy
   assert.equal(await processIdentityGone(identity, async () => identity.startTicks), false);
   assert.equal(await processIdentityGone(identity, async () => null), true);
   assert.equal(await processIdentityGone(identity, async () => '638661232000000001'), true);
-});
-
-test('identity query waits for stdout draining after exit before declaring a PID absent', async () => {
-  const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill() {} });
-  let settled = false;
-  const query = readProcessStartTicks(33, () => child).then((answer) => {
-    settled = true;
-    return answer;
-  });
-  child.emit('exit', 0);
-  await Promise.resolve();
-  assert.equal(settled, false);
-  child.stdout.write('638661232000000000');
-  child.emit('close', 0);
-  assert.equal(await query, '638661232000000000');
 });

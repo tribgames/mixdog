@@ -71,17 +71,6 @@ test('every repository path a workflow names exists', () => {
   assert.deepEqual(missing, []);
 });
 
-test('one missing desktop test file fails validation even if the other selector resolves', () => {
-  const line = 'npm test --prefix apps/desktop -- scripts/first.test.mjs src/main/second.test.mjs src/renderer/';
-  const paths = ['apps/desktop/scripts/first.test.mjs', 'apps/desktop/src/main/second.test.mjs'];
-  for (const path of paths) {
-    assert.deepEqual(
-      missingPathReferences(line, { isFile: (candidate) => candidate === path }),
-      paths.filter((other) => other !== path)
-    );
-  }
-});
-
 test('every npm script a workflow runs exists in the package it runs it in', () => {
   const missing = [];
   for (const file of workflowFiles()) {

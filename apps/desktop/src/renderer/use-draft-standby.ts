@@ -15,7 +15,7 @@ const draftKeyOf = (selection: WorkspaceSelection | null | undefined): string =>
   selection?.kind === 'new' ? selection.draftId || 'default' : '';
 
 /** Sorted unique ACP provider ids demanded by currently visible New Task drafts. */
-export function activeDraftAcpProviders({
+function activeDraftAcpProviders({
   leaves,
   selection,
   resolvedDraftPrefsFor,

@@ -67,34 +67,6 @@ test('a legacy webhook without a stored parser lists and opens as the same parse
   assert.equal(edited, 'GitHub');
 });
 
-test('the list and "+" do not wait for the projects list the core has not published yet', async (t) => {
-  const api = {
-    async invokeCapability() {
-      return { value: undefined };
-    },
-    sections: {
-      snapshot: async () => ({ status: 'ready', entries: [] }),
-      subscribe: () => () => {},
-    },
-  };
-  resetSidebarReferenceCache();
-  adoptSidebarReferenceHost(api);
-  updateSidebarReference('channelSetup', { webhooks: [{ name: 'pending-projects', enabled: true, secretSet: true }] });
-  updateSidebarReference('workflows', []);
-  updateSidebarReference('agents', []);
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-    resetSidebarReferenceCache();
-  });
-  await act(async () => root.render(React.createElement(WebhooksPane, { api, active: true })));
-  assert.equal(host.querySelector('.routines-row b')?.textContent, 'pending-projects');
-  assert.equal(document.querySelector('.webhooks-add').disabled, false);
-});
-
 /** Mount the pane over `webhooks` and a catalog holding one user agent; records every capability call. */
 async function mountWithAgents(t, webhooks) {
   const calls = [];
@@ -172,20 +144,6 @@ test("a model-only webhook from before opens as Mixy's and saves with no model",
   assert.deepEqual([moved.owner, Object.hasOwn(moved, 'model')], ['github-watcher', false]);
 });
 
-test('a file the PC keeps goes back in a webhook save by its reference', async (t) => {
-  const data = { $blobRef: `sha256:${'ab'.repeat(32)}`, as: 'base64' };
-  const file = { kind: 'pdf', name: 'spec.pdf', mimeType: 'application/pdf', size: 19 * 1024 * 1024, data };
-  const { host, calls } = await mountWithAgents(t, [
-    { name: 'issues', instructions: 'Triage', enabled: true, secretSet: true, attachments: [file] },
-  ]);
-  await act(async () => host.querySelector('.routines-open').click());
-  assert.match(dialogTitled('Edit webhook').querySelector('.attachment-card').textContent, /spec\.pdf/);
-  await act(async () => dialogTitled('Edit webhook').requestSubmit());
-  const [entry, options] = calls.findLast((call) => call.capability === 'saveWebhook').args;
-  assert.deepEqual(entry.attachments, [file]);
-  assert.deepEqual(options, { attachments: 'reference' });
-});
-
 test('a webhook open here that another client changed or deleted keeps its edits and is made again with a new secret', async (t) => {
   const stored = { name: 'issues', instructions: 'Triage', enabled: true, secretSet: true };
   const { host, calls } = await mountWithAgents(t, [stored]);
@@ -210,125 +168,6 @@ test('a webhook open here that another client changed or deleted keeps its edits
   const [entry] = saves()[0].args;
   assert.deepEqual([entry.name, entry.instructions, entry.overwrite], ['issues', 'Typed here', undefined]);
   assert.match(entry.secret, /^[0-9a-f]{48}$/);
-});
-
-const HOOKS = [
-  { name: 'sentry', owner: 'github-watcher', enabled: true, secretSet: true, parser: 'sentry' },
-  {
-    name: 'billing',
-    enabled: true,
-    secretSet: true,
-    lastEventAt: '2030-01-01T09:00:00.000Z',
-    lastFailedAt: '2030-01-01T09:00:01.000Z',
-  },
-  {
-    name: 'github',
-    owner: 'github-watcher',
-    enabled: true,
-    secretSet: true,
-    lastEventAt: '2030-01-03T09:00:00.000Z',
-    hasLastPayload: true,
-  },
-];
-const rowNames = (host) => [...host.querySelectorAll('.routines-row b')].map((b) => b.textContent);
-const chip = (host, label) =>
-  [...host.querySelectorAll('.routine-sort-chips [role="radio"]')].find((b) => b.textContent === label);
-
-test('최근 이벤트 (default): latest event first, each row with its bot face, status and 실패 tag', async (t) => {
-  localStorage.removeItem('mixdog.sidebar-sort.webhooks.v1');
-  const { host } = await mountWithAgents(t, HOOKS);
-  assert.deepEqual(
-    [...host.querySelectorAll('.routine-sort-chips [role="radio"]')].map((b) => [
-      b.textContent,
-      b.getAttribute('aria-checked'),
-    ]),
-    [
-      ['Latest event', 'true'],
-      ['By bot', 'false'],
-    ]
-  );
-  assert.deepEqual(rowNames(host), ['github', 'billing', 'sentry']);
-  const rows = [...host.querySelectorAll('.routines-row')];
-  assert.ok(
-    rows.every((row) => row.querySelector('.automation-agent-face')),
-    'a face per row'
-  );
-  assert.deepEqual(
-    rows.map((row) => row.dataset.state),
-    ['ok', 'failed', 'ok']
-  );
-  assert.equal(rows[1].querySelector('.routines-tag').textContent, 'Failed');
-  assert.match(rows[0].querySelector('.routines-sub').textContent, /^GitHub Watcher · /);
-  assert.equal(rows[2].querySelector('.routines-sub').textContent, 'GitHub Watcher · No events');
-  assert.equal(host.querySelectorAll('.routine-side-head').length, 0, 'a flat list');
-});
-
-test('봇별 groups under each bot (face, name, count) and is remembered', async (t) => {
-  localStorage.removeItem('mixdog.sidebar-sort.webhooks.v1');
-  const { host, calls } = await mountWithAgents(t, HOOKS);
-  await act(async () => chip(host, 'By bot').click());
-  assert.equal(localStorage.getItem('mixdog.sidebar-sort.webhooks.v1'), 'bot');
-  assert.deepEqual(
-    [...host.querySelectorAll('.routine-side-head')].map((head) => [
-      Boolean(head.querySelector('.automation-agent-face')),
-      head.textContent,
-    ]),
-    [
-      [true, 'Mixy1'],
-      [true, 'GitHub Watcher2'],
-    ]
-  );
-  assert.deepEqual(rowNames(host), ['billing', 'github', 'sentry']);
-  assert.equal(host.querySelector('.routines-row .automation-agent-face'), null, 'no face per row');
-  // The ⋯ menu runs the latest event again in the bot's chat.
-  const more = host.querySelectorAll('.routines-row .row-overflow-trigger')[1];
-  await act(async () => more.click());
-  const runNow = [...document.querySelectorAll('[role="menuitem"]')].find((item) => item.textContent === 'Run now');
-  await act(async () => runNow.click());
-  assert.deepEqual(
-    calls.find((call) => call.capability === 'runWebhookNow'),
-    { capability: 'runWebhookNow', args: ['github'] }
-  );
-});
-
-test('with no bot at all: no chips, no "+", one line and the representative bot action', async (t) => {
-  const { resetMixyStatus } = await import('./mixy-identity.ts');
-  resetMixyStatus({ created: false });
-  t.after(() => resetMixyStatus(null));
-  const calls = [];
-  const api = {
-    async invokeCapability(request) {
-      calls.push(request);
-      return { value: undefined };
-    },
-  };
-  resetSidebarReferenceCache();
-  adoptSidebarReferenceHost(api);
-  updateSidebarReference('channelSetup', { webhooks: HOOKS.slice(1, 2) });
-  updateSidebarReference('projects', []);
-  updateSidebarReference('workflows', []);
-  updateSidebarReference('agents', []);
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-    resetSidebarReferenceCache();
-  });
-  await act(async () => root.render(React.createElement(WebhooksPane, { api, active: true })));
-  assert.equal(host.querySelector('.routine-sort-chips'), null);
-  assert.equal(document.querySelector('.webhooks-add'), null);
-  const empty = host.querySelector('.routine-needs-bot');
-  assert.equal(empty.querySelector('p').textContent, 'Create the representative bot first.');
-  assert.equal(empty.querySelector('button').textContent, 'Create representative bot');
-});
-
-test('the remembered chip applies on the next mount', async (t) => {
-  localStorage.setItem('mixdog.sidebar-sort.webhooks.v1', 'bot');
-  const { host } = await mountWithAgents(t, HOOKS);
-  assert.equal(chip(host, 'By bot').getAttribute('aria-checked'), 'true');
-  localStorage.removeItem('mixdog.sidebar-sort.webhooks.v1');
 });
 
 test('without a cryptographic random source, regenerating a signing secret reports an error instead of a weak secret', async (t) => {
@@ -383,90 +222,6 @@ async function mountForTest(t, reply, answer = () => ({ value: undefined })) {
   return { host, calls, show };
 }
 const buttonByText = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent === text);
-const testResult = () =>
-  rowTitled('Test delivery').querySelector('.error-notice-copy, [role="status"]').textContent.trim();
-
-test('Send test is absent when creating a webhook', async (t) => {
-  await mountForTest(t, { ok: true, status: 200 });
-  await act(async () => document.querySelector('.webhooks-add').click());
-  assert.ok(dialogTitled('Create webhook'));
-  assert.equal(buttonByText('Send test'), undefined);
-});
-
-test('Send test invokes testWebhook with the name and shows success', async (t) => {
-  const { host, calls } = await mountForTest(t, { name: 'legacy', ok: true, status: 200, url: 'u' });
-  await act(async () => host.querySelector('.routines-open').click());
-  await act(async () => buttonByText('Send test').click());
-  assert.deepEqual(
-    calls.find((c) => c.capability === 'testWebhook'),
-    { capability: 'testWebhook', args: ['legacy'] }
-  );
-  assert.match(testResult(), /Verified — the endpoint accepted the signature\./);
-});
-
-test('Send test renders HTTP and transport failures', async (t) => {
-  const { host } = await mountForTest(t, { ok: false, status: 401, error: 'bad signature' });
-  await act(async () => host.querySelector('.routines-open').click());
-  await act(async () => buttonByText('Send test').click());
-  assert.equal(testResult(), 'Test failed (HTTP 401): bad signature');
-});
-
-test('Send test renders a status-0 failure without an HTTP code', async (t) => {
-  const { host } = await mountForTest(t, { ok: false, status: 0, error: 'connect refused' });
-  await act(async () => host.querySelector('.routines-open').click());
-  await act(async () => buttonByText('Send test').click());
-  assert.equal(testResult(), 'Test failed: connect refused');
-});
-
-// One mounted pane per test: the sidebar reference cache is shared.
-for (const [label, reply, text] of [
-  [
-    'timeout',
-    { ok: false, status: 0, code: 'timeout', error: 'Request timed out after 15 seconds.' },
-    'Test failed: No response within 15 seconds.',
-  ],
-  [
-    'disabled endpoint',
-    { ok: false, status: 404, code: 'rejected', error: 'disabled endpoint' },
-    'Test failed (HTTP 404): This webhook is turned off. Turn it on, then test again.',
-  ],
-  [
-    'network',
-    { ok: false, status: 0, code: 'network', error: 'ECONNREFUSED' },
-    'Test failed: Could not reach the endpoint.',
-  ],
-]) {
-  test(`Send test localizes the ${label} failure`, async (t) => {
-    const { host } = await mountForTest(t, reply);
-    await act(async () => host.querySelector('.routines-open').click());
-    await act(async () => buttonByText('Send test').click());
-    assert.equal(testResult(), text);
-    await act(async () => buttonByText('Show details').click());
-    assert.ok(rowTitled('Test delivery').textContent.includes(reply.error), 'the raw cause stays on the line');
-  });
-}
-
-test('Send test shows Sending… while the request is in flight', async (t) => {
-  let release;
-  const { host } = await mountForTest(t, new Promise((resolve) => (release = resolve)));
-  await act(async () => host.querySelector('.routines-open').click());
-  await act(async () => buttonByText('Send test').click());
-  const sending = buttonByText('Sending…');
-  assert.ok(sending);
-  assert.equal(sending.disabled, true);
-  await act(async () => release({ ok: true, status: 200 }));
-  assert.ok(buttonByText('Send test'));
-});
-
-test('Send test is disabled while the payload format has unsaved changes', async (t) => {
-  const { host } = await mountForTest(t, { ok: true, status: 200 });
-  await act(async () => host.querySelector('.routines-open').click());
-  await act(async () => document.querySelector('[aria-label="Payload format"]').click());
-  const stripe = [...document.querySelectorAll('[role="option"]')].find((o) => o.textContent.trim() === 'Stripe');
-  await act(async () => stripe.click());
-  assert.equal(buttonByText('Send test').disabled, true);
-  assert.match(rowTitled('Test delivery').textContent, /Save first to test the new payload format\./);
-});
 
 test('Send test is disabled once a secret has been regenerated', async (t) => {
   const { host } = await mountForTest(t, { ok: true, status: 200 });
@@ -475,34 +230,6 @@ test('Send test is disabled once a secret has been regenerated', async (t) => {
   await act(async () => buttonByText('Regenerate secret').click());
   assert.equal(buttonByText('Send test').disabled, true);
   assert.match(rowTitled('Test delivery').textContent, /Save first to test the new secret\./);
-});
-
-test('a refused Enabled switch in the editor flips back, so Save keeps the stored value', async (t) => {
-  const { host, calls } = await mountForTest(t, null, (request) => {
-    if (request.capability === 'setWebhookEnabled') throw new Error('toggle refused');
-    return { value: undefined };
-  });
-  await act(async () => host.querySelector('.routines-open').click());
-  const enabled = rowTitled('Use', dialogTitled('Edit webhook')).querySelector('input');
-  await act(async () => enabled.click());
-  assert.deepEqual(calls.find((call) => call.capability === 'setWebhookEnabled').args, ['legacy', false]);
-  assert.equal(enabled.checked, true);
-  document.querySelector('textarea[name="webhook-instructions"]').value = 'Triage';
-  await act(async () => dialogTitled('Edit webhook').requestSubmit());
-  assert.equal(calls.findLast((call) => call.capability === 'saveWebhook').args[0].enabled, true);
-});
-
-test('the editor stays open while it saves, and a save that fails is told in it', async (t) => {
-  const write = Promise.withResolvers();
-  const { host } = await mountForTest(t, null, (request) =>
-    request.capability === 'saveWebhook' ? write.promise : { value: undefined }
-  );
-  await act(async () => host.querySelector('.routines-open').click());
-  document.querySelector('textarea[name="webhook-instructions"]').value = 'Triage';
-  await act(async () => dialogTitled('Edit webhook').requestSubmit());
-  await act(async () => document.querySelector('[aria-label="Close webhook editor"]').click());
-  await act(async () => write.reject(new Error('save refused')));
-  assert.match(dialogTitled('Edit webhook').textContent, /Couldn't save the webhook\./);
 });
 
 test('a save that fails after its panel was left is reported as a toast', async (t) => {

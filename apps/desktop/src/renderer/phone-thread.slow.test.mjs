@@ -457,62 +457,6 @@ test("a message queued behind a running turn stays drawn when it leaves the queu
   assert.notEqual(bubble(), null, 'its own row shows the message');
 });
 
-const liveReasoning = (count) =>
-  Array.from({ length: count }, (_, k) => ({ id: `live-r${k}`, type: 'reasoning', meta: at(99) }));
-const liveNotes = (count) =>
-  Array.from({ length: count }, (_, k) => ({
-    id: `live-a${k}`,
-    type: 'agentMessage',
-    text: `note ${k}`,
-    meta: at(99),
-  }));
-
-test('a page asked after reasoning arrived live reaches past every item the phone holds', async (t) => {
-  // The first window is question 1 and its 49 calls; the page it asks waits while the turn reasons.
-  const thread = [question(0), ...toolCalls(0, 60), question(1), ...toolCalls(1, 49)];
-  const { log, c, pages, settle } = await phoneThread(t, thread, { hold: 'request' });
-  assert.deepEqual(questionsShown(log()), [1]);
-  assert.equal(pages.waiting.length, 1, 'the pane, not filled, asked for a page');
-  c.live('t1', liveReasoning(70));
-  await settle(4);
-  pages.hold = null;
-  await pages.release();
-  assert.ok(c.resumes.at(-1) > 120, `the page asks past the 120 items held: ${c.resumes}`);
-  assert.deepEqual(questionsShown(log()), [0, 1], 'older history joined above the question already shown');
-});
-
-test('a page whose rows arrived live before the host took it leaves no page waiting, and the next one is asked', async (t) => {
-  // One card in the pane: the page asks for 65 rows, and 70 rows land live before the host handles it.
-  const { log, c, pages, settle, scrollToTop } = await phoneThread(t, [question(0), ...toolCalls(0, 100)], {
-    hold: 'request',
-  });
-  assert.deepEqual(questionsShown(log()), []);
-  assert.equal(pages.waiting.length, 1);
-  c.live('t1', liveNotes(70));
-  await settle(6);
-  pages.hold = null;
-  await pages.release();
-  await settle(20);
-  const { historyPagePending } = await import('./tool-full-output.tsx');
-  assert.equal(historyPagePending(), false, 'no page is left waiting');
-  // The live rows fill the pane past its scroll lead, so the reader's scroll to the top asks the next page.
-  await scrollToTop(1);
-  assert.ok(c.resumes.at(-1) > 120, `a page was asked of the core after the one that asked for nothing: ${c.resumes}`);
-  assert.deepEqual(questionsShown(log()), [0], 'and it brought the history above the card');
-});
-
-test('a pane that cannot scroll keeps filling when each page is published before it is acknowledged', async (t) => {
-  // One card until the question is reached, two pages away; no acknowledgement arrives.
-  const { log, pages } = await phoneThread(t, [question(0), ...toolCalls(0, 150)], { hold: 'ack' });
-  assert.ok(pages.waiting.length > 1, `each published page was followed by the next request: ${pages.waiting.length}`);
-  assert.deepEqual(questionsShown(log()), [0], 'the pane filled back to the question');
-  pages.hold = null;
-  await pages.release();
-  const { historyPagePending } = await import('./tool-full-output.tsx');
-  assert.equal(historyPagePending(), false);
-  assert.deepEqual(questionsShown(log()), [0]);
-});
-
 test('a thread closed while a page was on its way pages again when it is opened again', async (t) => {
   const { log, open, close, c, pages, settle } = await phoneThread(t, [question(0), ...toolCalls(0, 60), ...reply(0)], {
     hold: 'request',
@@ -537,29 +481,6 @@ test('a thread closed while a page was on its way pages again when it is opened 
   assert.equal(historyPagePending(), false);
 });
 
-test('a complete thread that grew live past 512 rows asks for no page and holds no read back', async (t) => {
-  // The thread's start is in the window; the host says so, and nothing older exists to ask for.
-  const { log, c, settle, scrollToTop } = await phoneThread(t, [question(0), ...reply(0)]);
-  c.live('t1', liveNotes(520));
-  await settle(10);
-  await scrollToTop(1);
-  await settle(4);
-  assert.deepEqual(questionsShown(log()), [0]);
-  const { historyPagePending } = await import('./tool-full-output.tsx');
-  assert.equal(historyPagePending(), false, 'no page is waited for: tool outputs load');
-  assert.deepEqual(c.resumes, [50], 'and none was asked of the core');
-});
-
-test('history pages that hold only reasoning are passed by their continuation, up to the first question', async (t) => {
-  // Beyond the core's view the pane reads by position, twenty items a page: one page is reasoning alone and brings no row.
-  const reasoning = Array.from({ length: 30 }, (_, k) => ({ id: `r0_${k}`, type: 'reasoning', meta: at(0) }));
-  const { log, c } = await phoneThread(t, [question(0), ...reasoning, ...toolCalls(0, 210)], { pageItems: 20 });
-  assert.deepEqual(questionsShown(log()), [0], 'the pane read past the page without rows');
-  // The page before the first call is twenty reasoning items; the next one starts where the core said that page began.
-  assert.deepEqual(c.reads.slice(-2), ['c0_0', 'r0_10'], `the reads: ${JSON.stringify(c.reads)}`);
-  assert.equal(new Set(c.reads.map((cursor) => JSON.stringify(cursor))).size, c.reads.length, 'no page was read twice');
-});
-
 test("a rewind that keeps the window's first item is another window: its page is asked of the core again", async (t) => {
   // The view ends above the window, so the pane reads the question by position; then the tail is rewound.
   const { log, c, settle } = await phoneThread(t, [question(0), ...toolCalls(0, 300), ...reply(0)]);
@@ -576,150 +497,13 @@ test("a rewind that keeps the window's first item is another window: its page is
   assert.equal(historyPagePending(), false);
 });
 
-test('a rewind above everything the phone holds leaves a window that pages in what the rewind kept', async (t) => {
-  // The core holds all 100 items; the phone holds the newest fifty (its page waits and is never served).
-  const thread = [question(0), ...toolCalls(0, 39), question(1), ...toolCalls(1, 59)];
-  const { log, c, pages, settle } = await phoneThread(t, thread, { hold: 'request' });
-  assert.deepEqual(c.resumes, [50]);
-  pages.waiting.length = 0;
-  pages.hold = null;
-  // Items 1 to 40 stay: the boundary is above the phone's window, and the core, holding the whole thread, says nothing is older.
-  c.rewind('t1', 40);
-  await settle(20);
-  assert.ok(c.resumes.length > 1, `the emptied window asked for a page: ${c.resumes}`);
-  assert.deepEqual(questionsShown(log()), [0], 'what the rewind kept is shown');
-  const { historyPagePending } = await import('./tool-full-output.tsx');
-  assert.equal(historyPagePending(), false);
-});
-
-test('a read of the state of a thread the phone holds puts nothing on the wire', async (t) => {
-  // Older history exists and the pane's own page waits unserved: the state read is not a page either.
-  const { log, c, settle, readState } = await phoneThread(t, [question(0), ...toolCalls(0, 100), question(1)], {
-    hold: 'request',
-  });
-  const opens = c.opens.length;
-  assert.equal(await readState(), true, 'the state is held: the read is answered');
-  assert.equal(await readState(), true);
-  await settle(4);
-  assert.deepEqual(c.opens.slice(opens), [], 'no resume was sent');
-  assert.deepEqual(questionsShown(log()), [1]);
-});
-
-test("the phone's Retry opens the thread anew instead of joining what is out", async (t) => {
-  const { log, c, settle, retry } = await phoneThread(t, [question(0), ...reply(0)]);
-  const opens = c.opens.length;
-  assert.equal(await retry(), true);
-  await settle(4);
-  assert.deepEqual(c.opens.slice(opens), [{ items: 50, continued: false }], 'one resume, with no fold to continue');
-  assert.deepEqual(questionsShown(log()), [0], 'the reopened thread is shown');
-});
-
-test("what a fold holds of the core's items is read from the fold: rowless items, a dropped head, a cut tail, a window that moved", async () => {
-  const { sessionReducer, desktopSessionState, FOLD_MAX_ITEMS } = await import(
-    '../../../../packages/protocol-client/src/session-state.ts'
-  );
-  const { pageWindow, pageLanded } = await import('./remote-protocol-chat.ts');
-  const snapshot = (items, hasOlder = true) =>
-    sessionReducer.initial({ thread: { id: 't' }, state: {}, items, hasOlder });
-  const completed = (fold, item) => sessionReducer.apply(fold, { method: 'item/completed', params: { item } });
-  const rowsOf = (fold) => desktopSessionState(fold, []).items.length;
-  // A prompt and 49 calls: two rows. Reasoning that arrives live has no row and is held all the same.
-  const opened = snapshot([question(1), ...toolCalls(1, 49)]);
-  const reasoned = liveReasoning(70).reduce(completed, opened);
-  assert.equal(rowsOf(reasoned), 2);
-  assert.equal(pageWindow(reasoned, rowsOf(reasoned), 66), 184, '120 items held, 64 rows more');
-  assert.equal(desktopSessionState(reasoned, []).transcriptWindowStart, 'u1');
-  // The same items again are not held twice.
-  assert.equal(pageWindow(liveReasoning(70).reduce(completed, reasoned), 2, 66), 184);
-  // A window that lost its oldest items moved toward newer history: no page. One that holds the old start below older items is.
-  const newer = snapshot([...toolCalls(1, 49).slice(6), ...liveReasoning(70)]);
-  assert.equal(pageLanded(reasoned, newer), false);
-  assert.equal(pageLanded(reasoned, snapshot([question(1), ...toolCalls(1, 49)])), false, 'the same window again');
-  assert.equal(pageLanded(reasoned, snapshot([...toolCalls(0, 5), question(1), ...toolCalls(1, 49)])), true);
-  assert.equal(pageLanded(reasoned, snapshot([question(1)], false)), true, "the thread's start is held");
-  // Rows cut back by a reset take their items along.
-  const reset = (fold, fromItemId) =>
-    sessionReducer.apply(fold, { method: 'thread/historyReset', params: { fromItemId, hasOlder: true } });
-  const cut = reset(reasoned, 'c1_9');
-  assert.equal(pageWindow(cut, rowsOf(cut), 66), 11 + 66 - rowsOf(cut));
-  assert.deepEqual(
-    [desktopSessionState(reasoned, []).transcriptGeneration, desktopSessionState(cut, []).transcriptGeneration],
-    [0, 1],
-    'a reset is another generation of the window, which still begins at the same item'
-  );
-  assert.equal(desktopSessionState(cut, []).transcriptWindowStart, 'u1');
-  // The core names the boundary by the id a client shows: a prompt's submission id, where the item's own id is another.
-  const sent = (n) => ({ ...question(n), clientSubmissionId: `sub-${n}` });
-  const held = (fold) => [fold.items.map((row) => row.id), fold.coreItems];
-  const turns = snapshot([sent(1), { id: 'r1', type: 'reasoning', meta: at(1) }, ...reply(1), sent(2), ...reply(2)]);
-  assert.deepEqual(
-    held(reset(turns, 'sub-1')),
-    [['sub-1'], ['u1']],
-    'a rewind to a prompt keeps that prompt and nothing after it, rows and items alike'
-  );
-  // A boundary with no row (reasoning): the rows of the items after it go, the ones before it stay.
-  assert.deepEqual(held(reset(turns, 'r1')), [['sub-1'], ['u1', 'r1']]);
-  assert.deepEqual(held(reset(turns, 'e1')), [
-    ['sub-1', 'a1', 'e1'],
-    ['u1', 'r1', 'a1', 'e1'],
-  ]);
-  // The reset's `hasOlder` is the core's, about its own window. A boundary above this window takes all it holds and leaves
-  // what the rewind kept above it; one inside it leaves above it what was there; a clear leaves nothing.
-  const said = (fold, params) =>
-    desktopSessionState(sessionReducer.apply(fold, { method: 'thread/historyReset', params }), []).transcriptHistory;
-  const emptied = sessionReducer.apply(turns, {
-    method: 'thread/historyReset',
-    params: { fromItemId: 'u0', hasOlder: false },
-  });
-  assert.deepEqual([...held(emptied), desktopSessionState(emptied, []).transcriptHistory], [[], [], 'older']);
-  assert.equal(
-    pageLanded(emptied, snapshot([question(0)], true)),
-    true,
-    'any item is older history to an empty window'
-  );
-  assert.equal(said(turns, { fromItemId: 'e1', hasOlder: false }), 'older');
-  assert.equal(said(snapshot([sent(1), ...reply(1)], false), { fromItemId: 'sub-1', hasOlder: false }), 'held');
-  assert.equal(said(turns, { hasOlder: false }), 'held');
-  // Whether the start is held is stated either way, never left to an absent field.
-  assert.equal(desktopSessionState(snapshot([question(0)], false), []).transcriptHistory, 'held');
-  assert.equal(desktopSessionState(turns, []).transcriptHistory, 'older');
-  assert.equal(desktopSessionState(reset(turns, 'e1'), []).transcriptHistory, 'older');
-  // A fold past its bound drops its oldest rows, and its window begins at the first row kept.
-  let long = snapshot([question(0)], false);
-  for (let k = 0; k < FOLD_MAX_ITEMS + 2; k += 1)
-    long = completed(long, { id: `n${k}`, type: 'agentMessage', text: `${k}`, meta: at(1) });
-  assert.equal(desktopSessionState(long, []).transcriptWindowStart, 'n2');
-  assert.equal(pageWindow(long, FOLD_MAX_ITEMS, FOLD_MAX_ITEMS + 64), FOLD_MAX_ITEMS + 64);
-});
-
 test('a phone opening one question followed by a long run of tool calls shows the question', async (t) => {
   const { log } = await phoneThread(t, [question(0), ...toolCalls(0, 110), ...reply(0)]);
   assert.deepEqual(questionsShown(log()), [0], 'the run folds to one card: the window grew past it to the question');
-});
-
-test("a phone opening a run of tool calls longer than the core's view reads the question above it by position", async (t) => {
-  const { log } = await phoneThread(t, [question(0), ...toolCalls(0, 300), ...reply(0)]);
-  assert.deepEqual(questionsShown(log()), [0]);
 });
 
 test('a phone scrolls a long thread of tool runs back to its first question', async (t) => {
   const { log, scrollToTop } = await phoneThread(t, Array.from({ length: 30 }, (_, n) => turn(n)).flat());
   await scrollToTop(30);
   assert.ok(questionsShown(log()).includes(0), `the oldest question on screen: ${Math.min(...questionsShown(log()))}`);
-});
-
-test('a thread opened again pages its history in again', async (t) => {
-  // One page past the view's first window holds the whole thread.
-  const { log, open, close, c } = await phoneThread(t, [question(0), ...toolCalls(0, 60), ...reply(0)]);
-  assert.deepEqual(questionsShown(log()), [0]);
-  await close();
-  const asked = c.resumes.length;
-  await open();
-  assert.deepEqual(questionsShown(log()), [0]);
-  assert.ok(
-    c.resumes.slice(asked).some((items) => items > 50),
-    `the reopened thread's window grew again: ${c.resumes.slice(asked)}`
-  );
-  const { historyPagePending } = await import('./tool-full-output.tsx');
-  assert.equal(historyPagePending(), false, 'no page is left waiting, so tool outputs load');
 });

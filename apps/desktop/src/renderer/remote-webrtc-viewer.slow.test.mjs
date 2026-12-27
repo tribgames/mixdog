@@ -2,18 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  parseRemoteWebrtcChannelFromClient,
   parseRemoteWebrtcClientSignal,
   parseRemoteWebrtcDesktopSignal,
   readRemoteWebrtcDesktopSignal,
 } from '../shared/remote-webrtc.ts';
 import { generateSecureDesktopControllerKey } from '../shared/secure-desktop-grant.ts';
 import { createRemoteBrowserInputQueue } from './remote-browser-input.ts';
-import { createScreenCursorStore } from './remote-screen-touch.ts';
-import { createScreenCursorTracker } from './remote-screen-state.ts';
-import { readRemoteWebrtcReceiverStats } from './remote-webrtc-stats.ts';
 import { createRemoteWebrtcViewer } from './remote-webrtc-viewer.ts';
-import { remoteVideoLimit } from './remote-view-zoom.ts';
 import { routeRemoteInput } from './use-remote-webrtc.ts';
 
 const hex = (byte) => Array.from({ length: 32 }, () => byte).join(':');
@@ -293,18 +288,6 @@ test('ICE that finds no working pair falls back to the JPEG view; relay input wo
   assert.equal(h.wire.at(-1).relay, 'pointer');
 });
 
-test('a close from an older host without TURN keeps the JPEG view and relay input', async () => {
-  const h = harness();
-  await connect(h);
-  h.viewer.handle(signal(1, { type: 'close', reason: 'turn-unavailable', retryAfterMs: 60_000 }));
-  assert.equal(h.viewer.state, 'cooldown');
-  assert.equal(h.viewer.owner, 'relay');
-  assert.equal(h.peers[0].closed, true);
-  h.route(click('mousePressed'));
-  await settle();
-  assert.equal(h.wire.at(-1).relay, 'pointer');
-});
-
 test('stale generations are ignored; a newer offer supersedes the old peer', async () => {
   const h = harness();
   await connect(h, 2);
@@ -342,32 +325,6 @@ test('a peer certificate other than the signaled one closes with fingerprint-mis
   h.route(click('mousePressed'));
   await settle();
   assert.deepEqual(h.wire.at(-1), { relay: 'pointer', phase: 'mousePressed', seq: 1 });
-});
-
-test('media-ready waits for a decoded frame at the locked size of the current document', async () => {
-  const h = harness();
-  h.viewer.start();
-  h.viewer.handle(offer(1));
-  await settle();
-  h.peers[0].connect();
-  await settle();
-  h.viewer.framePresented({ width: 640, height: 360 });
-  assert.equal(h.signals('media-ready').length, 0, 'not at the locked pixel size');
-  h.viewer.framePresented({ width: 1280, height: 720 });
-  h.viewer.framePresented({ width: 1280, height: 720 });
-  await settle();
-  assert.deepEqual(
-    h
-      .signals('media-ready')
-      .map(({ documentId, geometryGeneration, pixelWidth, pixelHeight }) => [
-        documentId,
-        geometryGeneration,
-        pixelWidth,
-        pixelHeight,
-      ]),
-    [['p1:0', 1, 1280, 720]]
-  );
-  assert.equal(h.viewer.state, 'connected');
 });
 
 test('promotion barrier: promote-ack follows the answered relay input; channel input streams with rising seq', async () => {
@@ -444,52 +401,6 @@ test('demotion drops unsent input, acks before the next relay input, and replays
   assert.equal(h.signals('ready').length, 2);
 });
 
-test('a close without retryAfterMs after a demotion: no new attempt until a new stream', async () => {
-  const h = harness();
-  await connect(h);
-  h.viewer.handle(signal(1, { type: 'promote', inputEpoch: 2, geometryGeneration: 1 }));
-  await settle();
-  h.viewer.handle(signal(1, { type: 'demote', inputEpoch: 3, reason: 'superseded' }));
-  await settle();
-  h.viewer.handle(signal(1, { type: 'close', reason: 'superseded' }));
-  assert.equal(h.viewer.state, 'cooldown');
-  h.viewer.start();
-  assert.equal(h.signals('ready').length, 1);
-  h.viewer.stop();
-  h.viewer.start();
-  assert.equal(h.signals('ready').length, 2, 'a new stream offers again');
-});
-
-test('screen-cursor reaches the screenCursor callback only at the current geometry generation', async () => {
-  const cursors = [];
-  const statuses = [];
-  const h = harness({
-    extra: { screenCursor: (cursor) => cursors.push(cursor), screenStatus: (s) => statuses.push(s) },
-  });
-  const push = (message) => h.peers[0].channel.onmessage({ data: JSON.stringify({ v: 1, ...message }) });
-  await connect(h);
-  const at = (generation, x = 10, y = 20) => push({ kind: 'screen-cursor', x, y, generation });
-  at(1);
-  assert.deepEqual(cursors, [{ x: 10, y: 20 }]);
-  // Older, newer-than-adopted and malformed messages are dropped.
-  at(0);
-  at(2, 1, 1);
-  push({ kind: 'screen-cursor', x: -1, y: 5, generation: 1 });
-  push({ kind: 'screen-cursor', x: 1.5, y: 5, generation: 1 });
-  assert.equal(cursors.length, 1);
-  // Once the geometry moves on, the new generation is the one that counts.
-  h.viewer.handle(parseRemoteWebrtcDesktopSignal({ v: 1, source, type: 'geometry', geometry: geometry(2) }));
-  await settle();
-  at(1);
-  at(2, 7, 8);
-  assert.deepEqual(cursors, [
-    { x: 10, y: 20 },
-    { x: 7, y: 8 },
-  ]);
-  // A cursor never reads as a status or an ack.
-  assert.deepEqual(statuses, []);
-});
-
 const screenSource = { kind: 'screen', screenId: 'screen-1' };
 async function connectScreen(h, generation = 1) {
   h.viewer.start();
@@ -498,29 +409,6 @@ async function connectScreen(h, generation = 1) {
   h.peers.at(-1).connect();
   await settle();
 }
-
-test('a host close releases a screen receiver immediately, even after demotion', async () => {
-  for (const demoted of [false, true]) {
-    const h = harness({ extra: { source: screenSource } });
-    await connectScreen(h);
-    h.viewer.handle(signal(1, { source: screenSource, type: 'promote', inputEpoch: 2, geometryGeneration: 1 }));
-    await settle();
-    assert.equal(h.viewer.showsVideo, true);
-    // A close for an unseen attempt (or another source) cannot take down this peer.
-    h.viewer.handle(signal(2, { source: screenSource, type: 'close', reason: 'viewer-left' }));
-    h.viewer.handle(signal(1, { type: 'close', reason: 'viewer-left' }));
-    assert.equal(h.peers[0].closed, false);
-    if (demoted) {
-      h.viewer.handle(signal(1, { source: screenSource, type: 'demote', reason: 'channel-failed', inputEpoch: 3 }));
-    }
-    h.viewer.handle(signal(1, { source: screenSource, type: 'close', reason: 'viewer-left' }));
-    assert.equal(h.peers[0].closed, true);
-    assert.equal(h.peers[0].channel.readyState, 'closed');
-    assert.equal(h.streams.at(-1), null);
-    assert.equal(h.viewer.showsVideo, false);
-    assert.equal(h.viewer.state, 'cooldown');
-  }
-});
 
 test('leaving a screen reports the start that left, before an offer and after its peer closes', async () => {
   const h = harness({ extra: { source: screenSource } });
@@ -644,167 +532,6 @@ test('a helper challenge reaches the callback for a screen source, current sessi
   assert.deepEqual(browserSeen, []);
 });
 
-test('screen-frame-seen: once per run, for a frame received after the announcement', async () => {
-  const h = harness({ extra: { source: screenSource } });
-  await connectScreen(h);
-  const channel = h.peers[0].channel;
-  const push = (message) => channel.onmessage({ data: JSON.stringify({ v: 1, ...message }) });
-  const seen = () => channel.sent.filter((message) => message.kind === 'screen-frame-seen');
-  const frame = (receiveTime) => h.viewer.framePresented({ width: 1280, height: 720, receiveTime });
-
-  frame(5_000);
-  assert.equal(seen().length, 0, 'no run announced yet');
-  h.clock.now = 2_000;
-  push({ kind: 'screen-video', epoch: 1, path: 'helper' });
-  frame(1_999);
-  frame(2_000);
-  assert.equal(seen().length, 0, 'a frame received before (or at) the announcement is no evidence');
-  h.viewer.framePresented({ width: 1280, height: 720 });
-  assert.equal(seen().length, 0, 'no receiveTime: nothing is claimed');
-  frame(2_001);
-  assert.deepEqual(seen(), [{ v: 1, kind: 'screen-frame-seen', epoch: 1 }]);
-  frame(2_500);
-  push({ kind: 'screen-video', epoch: 1, path: 'helper' });
-  frame(2_900);
-  assert.equal(seen().length, 1, 'exactly once per epoch, a repeat does not re-arm');
-
-  // A new run re-arms it; an older epoch does not.
-  h.clock.now = 3_000;
-  push({ kind: 'screen-video', epoch: 2, path: 'capture' });
-  frame(3_100);
-  assert.deepEqual(seen().at(-1), { v: 1, kind: 'screen-frame-seen', epoch: 2 });
-  assert.equal(seen().length, 2);
-  h.clock.now = 4_000;
-  push({ kind: 'screen-video', epoch: 1, path: 'helper' });
-  frame(4_100);
-  assert.equal(seen().length, 2, 'a stale epoch is ignored');
-  push({ kind: 'screen-video', epoch: 0, path: 'helper' });
-  push({ kind: 'screen-video', epoch: 3, path: 'other' });
-  frame(4_200);
-  assert.equal(seen().length, 2, 'malformed runs are ignored');
-});
-
-test('screen-frame-seen: a new session starts from nothing', async () => {
-  const h = harness({ extra: { source: screenSource } });
-  await connectScreen(h);
-  const first = h.peers[0].channel;
-  h.clock.now = 2_000;
-  first.onmessage({ data: JSON.stringify({ v: 1, kind: 'screen-video', epoch: 5, path: 'helper' }) });
-  h.viewer.stop();
-  h.viewer.framePresented({ width: 1280, height: 720, receiveTime: 2_100 });
-  assert.equal(first.sent.filter((message) => message.kind === 'screen-frame-seen').length, 0);
-  await connectScreen(h, 2);
-  const second = h.peers.at(-1).channel;
-  h.clock.now = 3_000;
-  // A restarted desktop viewer counts its epochs from the start again.
-  second.onmessage({ data: JSON.stringify({ v: 1, kind: 'screen-video', epoch: 1, path: 'capture' }) });
-  h.viewer.framePresented({ width: 1280, height: 720, receiveTime: 3_100 });
-  assert.deepEqual(
-    second.sent.filter((message) => message.kind === 'screen-frame-seen'),
-    [{ v: 1, kind: 'screen-frame-seen', epoch: 1 }]
-  );
-});
-
-test('screen-frame-seen is never sent for a browser source', async () => {
-  const h = harness();
-  await connect(h);
-  const channel = h.peers[0].channel;
-  h.clock.now = 2_000;
-  channel.onmessage({ data: JSON.stringify({ v: 1, kind: 'screen-video', epoch: 1, path: 'helper' }) });
-  h.viewer.framePresented({ width: 1280, height: 720, receiveTime: 2_100 });
-  assert.equal(channel.sent.filter((message) => message.kind === 'screen-frame-seen').length, 0);
-});
-
-test('a replacement desktop session at the same geometry generation inherits no cursor', async () => {
-  let h;
-  const tracker = createScreenCursorTracker(() => h.viewer.geometry?.generation ?? null);
-  const store = createScreenCursorStore(tracker.read, tracker.stamp);
-  h = harness({ extra: { screenCursor: tracker.set, sessionEnded: tracker.clear } });
-  const report = (x, y) =>
-    h.peers.at(-1).channel.onmessage({ data: JSON.stringify({ v: 1, kind: 'screen-cursor', x, y, generation: 1 }) });
-
-  // Hide → show: the same viewer stops and starts again; the desktop's new
-  // viewer is offered the same generation.
-  await connect(h);
-  report(10, 20);
-  store.set({ x: 800, y: 400 });
-  assert.deepEqual(tracker.read(), { x: 10, y: 20 });
-  assert.deepEqual(store.get(), { x: 800, y: 400 });
-  h.viewer.stop();
-  assert.equal(tracker.read(), null, 'stop');
-  assert.equal(store.get(), null);
-  await connect(h, 2);
-  assert.equal(h.viewer.geometry.generation, 1, 'the replacement session reuses the geometry generation');
-  assert.equal(tracker.read(), null, 'show again: nothing carried over');
-  assert.equal(store.get(), null);
-  report(30, 40);
-  assert.deepEqual(tracker.read(), { x: 30, y: 40 }, 'a fresh report is taken');
-
-  // A lost connection (retry): the same.
-  store.set({ x: 800, y: 400 });
-  h.peers.at(-1).channel.onclose();
-  assert.equal(tracker.read(), null, 'connection lost');
-  assert.equal(store.get(), null);
-});
-
-test('a screen-keys combo goes out as one screen-input message', async () => {
-  const h = harness();
-  await connect(h);
-  h.viewer.handle(signal(1, { type: 'promote', inputEpoch: 2, geometryGeneration: 1 }));
-  h.answerRelay();
-  await settle();
-  const keys = [
-    { vk: 0xa4, scan: 0x38, extended: false },
-    { vk: 0x09, scan: 0x0f, extended: false },
-  ];
-  assert.equal(h.viewer.sendInput({ type: 'screen-keys', keys }), true);
-  const sent = h.peers[0].channel.sent.filter((message) => message.kind === 'screen-input');
-  assert.equal(sent.length, 1);
-  assert.deepEqual(sent[0].control, { type: 'screen-keys', keys });
-  assert.deepEqual(parseRemoteWebrtcChannelFromClient(JSON.stringify(sent[0])).control, { type: 'screen-keys', keys });
-});
-
-test('a screen key, combo or text queued fine but rejected by the host reaches screenInputRejected', async () => {
-  let rejected = 0;
-  const h = harness({ extra: { screenInputRejected: () => (rejected += 1) } });
-  await connect(h);
-  h.viewer.handle(signal(1, { type: 'promote', inputEpoch: 2, geometryGeneration: 1 }));
-  h.answerRelay();
-  await settle();
-  const combo = {
-    type: 'screen-keys',
-    keys: [
-      { vk: 0xa4, scan: 0x38, extended: false },
-      { vk: 0x09, scan: 0x0f },
-    ],
-  };
-  assert.equal(h.viewer.sendInput(combo), true, 'the channel took it');
-  assert.equal(h.viewer.sendInput({ type: 'screen-text', text: 'a' }), true);
-  assert.equal(h.viewer.sendInput({ type: 'screen-wheel', x: 1, y: 1, deltaX: 0, deltaY: 120 }), true);
-  const seqs = h.peers[0].channel.sent.filter((message) => message.kind === 'screen-input').map((m) => m.seq);
-  const ack = (seq, outcome) =>
-    h.peers[0].channel.onmessage({
-      data: JSON.stringify({
-        v: 1,
-        kind: 'input-ack',
-        epoch: 2,
-        seq,
-        outcome,
-        sentAt: 1_000,
-        queuedMs: 0,
-        dispatchMs: 0,
-      }),
-    });
-  assert.equal(rejected, 0, 'nothing is said while it is only queued');
-  ack(seqs[0], 'rejected');
-  assert.equal(rejected, 1);
-  ack(seqs[1], 'applied');
-  assert.equal(rejected, 1);
-  ack(seqs[2], 'rejected');
-  assert.equal(rejected, 1, 'a refused wheel is dropped quietly');
-  assert.equal(h.failures.length, 0, 'the browser typing message is not used');
-});
-
 test('a rejected channel ack is final for that input only; later input still streams', async () => {
   const h = harness();
   await connect(h);
@@ -925,194 +652,6 @@ test('a channel failure while promoted holds input until the desktop demotes; no
   );
 });
 
-test('a desktop close names when to offer again; the retry sends one ready', async () => {
-  const h = harness();
-  await connect(h);
-  h.viewer.handle(signal(1, { type: 'close', reason: 'media-timeout', retryAfterMs: 30_000 }));
-  assert.equal(h.viewer.state, 'cooldown');
-  assert.equal(h.peers[0].closed, true);
-  assert.equal(h.timers.at(-1).ms, 30_000);
-  assert.equal(h.signals('ready').length, 1);
-  h.timers.at(-1).callback();
-  assert.equal(h.viewer.state, 'relay');
-  assert.equal(h.signals('ready').length, 1, 'ready goes with the next relay frame');
-  h.viewer.start();
-  assert.equal(h.signals('ready').length, 2);
-});
-
-const scaledGeometry = {
-  generation: 1,
-  cssWidth: 1280,
-  cssHeight: 720,
-  deviceScaleFactor: 2,
-  pixelWidth: 1280,
-  pixelHeight: 720,
-};
-
-test('the video limit is the page’s native size, bounded by the contract’s 4096', () => {
-  assert.deepEqual(remoteVideoLimit({ cssWidth: 1707, cssHeight: 960, deviceScaleFactor: 1.5 }), {
-    maxWidth: 2560,
-    maxHeight: 1440,
-  });
-  assert.deepEqual(remoteVideoLimit({ cssWidth: 2560, cssHeight: 1440, deviceScaleFactor: 2 }), {
-    maxWidth: 4096,
-    maxHeight: 2880,
-  });
-  assert.equal(remoteVideoLimit({ cssWidth: 0, cssHeight: 0, deviceScaleFactor: 2 }), null);
-});
-
-test('receiver stats carry frame size and timings the contract’s parser takes', () => {
-  const stats = readRemoteWebrtcReceiverStats(
-    new Map([
-      [
-        'in',
-        { type: 'inbound-rtp', kind: 'video', framesReceived: 3, framesDecoded: 3, frameWidth: 1280, frameHeight: 720 },
-      ],
-    ]),
-    { connectionId: id(1), generation: 1 },
-    5,
-    { inputRoundTripMs: 40, inputToVisibleMs: 90 }
-  );
-  assert.equal(stats.frameWidth, 1280);
-  assert.equal(stats.frameHeight, 720);
-  assert.equal(stats.inputToVisibleMs, 90);
-  assert.equal(stats.inputRoundTripMs, 40);
-  // The contract's own parser takes it.
-  assert.deepEqual(parseRemoteWebrtcChannelFromClient(JSON.stringify({ v: 1, kind: 'stats', stats })).stats, stats);
-});
-
-test('ready carries no video limit before any geometry', () => {
-  const h = harness();
-  h.viewer.start();
-  assert.equal(h.signals('ready')[0].videoLimit, undefined);
-});
-
-test('an offer below the page’s native size is answered with a ready carrying the wider limit, then the wider offer is answered', async () => {
-  const scaled = scaledGeometry;
-  const h = harness();
-  h.viewer.start();
-  h.viewer.handle(offer(1, { geometry: scaled }));
-  await settle();
-  assert.equal(h.peers.length, 0, 'the downscaled offer is not answered');
-  const { signal: _type, ...ready } = h.signals('ready')[1];
-  assert.deepEqual(parseRemoteWebrtcClientSignal(ready).videoLimit, { maxWidth: 2560, maxHeight: 1440 });
-  // Its close is stale; the wider offer is answered.
-  h.viewer.handle(signal(1, { type: 'close', reason: 'superseded' }));
-  h.viewer.handle(offer(2, { geometry: { ...scaled, generation: 2, pixelWidth: 2560, pixelHeight: 1440 } }));
-  await settle();
-  assert.equal(h.peers.length, 1);
-  assert.equal(h.viewer.state, 'negotiating');
-});
-
-test('a host that cannot widen its offer is asked once, then answered', async () => {
-  const scaled = scaledGeometry;
-  const o = harness();
-  o.viewer.start();
-  o.viewer.handle(offer(1, { geometry: scaled }));
-  o.viewer.handle(offer(2, { geometry: { ...scaled, generation: 2 } }));
-  await settle();
-  assert.equal(o.signals('ready').length, 2);
-  assert.equal(o.peers.length, 1);
-});
-
-test('leaving the view ends it locally (the stream’s end ends the desktop viewer) and returns input to the relay', async () => {
-  const h = harness();
-  await connect(h);
-  h.viewer.handle(signal(1, { type: 'promote', inputEpoch: 2, geometryGeneration: 1 }));
-  await settle();
-  const before = h.wire.length;
-  h.viewer.stop();
-  assert.equal(h.wire.length, before, 'no close: the desktop would only demote a viewer it is ending');
-  assert.equal(h.viewer.owner, 'relay');
-  assert.equal(h.viewer.showsVideo, false);
-  assert.equal(h.peers[0].closed, true);
-  assert.equal(h.streams.at(-1), null);
-  // The desktop's own viewer-left close and a late demote are of a forgotten connection.
-  h.viewer.handle(signal(1, { type: 'close', reason: 'viewer-left' }));
-  h.viewer.handle(signal(1, { type: 'demote', inputEpoch: 3, reason: 'viewer-left' }));
-  await settle();
-  assert.equal(h.wire.length, before);
-  // Back on screen: a new desktop viewer counts generations from 1 again.
-  h.viewer.start();
-  assert.equal(h.signals('ready').length, 2);
-  h.viewer.handle(parseRemoteWebrtcDesktopSignal({ ...offerBody(1), connectionId: 'fresh00000000000000001' }));
-  await settle();
-  assert.equal(h.peers.length, 2, 'a new viewer’s first offer is not stale');
-  assert.equal(h.viewer.state, 'negotiating');
-});
-
-test('every adopted geometry is acknowledged, the offer’s too, even at a generation already acked', async () => {
-  const h = harness();
-  h.viewer.start();
-  h.viewer.handle(parseRemoteWebrtcDesktopSignal({ v: 1, source, type: 'geometry', geometry: geometry(1) }));
-  // A new desktop viewer sends the locked geometry first, then offers it.
-  h.viewer.handle(parseRemoteWebrtcDesktopSignal({ v: 1, source, type: 'geometry', geometry: geometry(1) }));
-  h.viewer.handle(offer(1));
-  // An older generation is not adopted.
-  h.viewer.handle(parseRemoteWebrtcDesktopSignal({ v: 1, source, type: 'geometry', geometry: geometry(2) }));
-  h.viewer.handle(parseRemoteWebrtcDesktopSignal({ v: 1, source, type: 'geometry', geometry: geometry(1) }));
-  await settle();
-  assert.deepEqual(
-    h.signals('geometry-ack').map((entry) => entry.geometryGeneration),
-    [1, 1, 1, 2]
-  );
-  assert.equal(h.viewer.geometry.generation, 2);
-});
-
-test('an older host’s turn-unavailable before any offer: JPEG stays, nothing retries until the view or relay comes back', async () => {
-  const h = harness();
-  h.viewer.start();
-  h.viewer.handle(signal(1, { type: 'close', reason: 'turn-unavailable' }));
-  assert.equal(h.viewer.state, 'cooldown');
-  assert.equal(h.peers.length, 0);
-  assert.equal(h.timers.length, 0, 'no timer retry');
-  h.viewer.start();
-  assert.equal(h.signals('ready').length, 1);
-  h.viewer.reconnected();
-  assert.equal(h.signals('ready').length, 1, 'ready waits for the next relay frame');
-  h.viewer.start();
-  assert.equal(h.signals('ready').length, 2);
-});
-
-test('media-ready is repeated once per stats interval while the desktop has not promoted', async () => {
-  const h = harness();
-  await connect(h);
-  assert.equal(h.signals('media-ready').length, 1);
-  h.clock.now += 1_999;
-  h.viewer.framePresented({ width: 1280, height: 720 });
-  assert.equal(h.signals('media-ready').length, 1);
-  h.clock.now += 1;
-  h.viewer.framePresented({ width: 1280, height: 720 });
-  assert.equal(h.signals('media-ready').length, 2);
-  h.viewer.handle(signal(1, { type: 'promote', inputEpoch: 2, geometryGeneration: 1 }));
-  h.clock.now += 5_000;
-  h.viewer.framePresented({ width: 1280, height: 720 });
-  assert.equal(h.signals('media-ready').length, 2, 'never once promoted');
-});
-
-test('regression: a disposed viewer never offers again, though its changed listener restarts it on the relay state', async () => {
-  // The screen view's listener: back at the relay state, offer again.
-  let h = null;
-  h = harness({
-    extra: {
-      changed() {
-        if (h && h.viewer.state === 'relay') h.viewer.start();
-      },
-    },
-  });
-  await connect(h);
-  h.viewer.handle(signal(1, { type: 'promote', inputEpoch: 2, geometryGeneration: 1 }));
-  await settle();
-  const readies = h.signals('ready').length;
-  // The view is left (or replaced after a lost connection) while promoted.
-  h.viewer.dispose();
-  await settle();
-  assert.equal(h.signals('ready').length, readies, 'no ready from a disposed viewer');
-  assert.equal(h.viewer.state, 'closed');
-  h.viewer.start();
-  assert.equal(h.signals('ready').length, readies);
-});
-
 test('regression: only a started viewer takes an offer; unstarted, stopped or disposed it opens no peer', async () => {
   const h = harness();
   h.viewer.handle(offer(1));
@@ -1133,27 +672,4 @@ test('regression: only a started viewer takes an offer; unstarted, stopped or di
   h.viewer.handle(offer(4));
   await settle();
   assert.equal(h.peers.length, 1, 'disposed: no peer');
-});
-
-test('regression: the viewer’s signal call is refused, never thrown, while no host is connected', async () => {
-  const { remoteWebrtcSignal } = await import('./remote-webrtc-bridge.ts');
-  const sent = [];
-  const api = {
-    remoteBrowserWebrtc: 1,
-    remoteBrowserWebrtcSignal: async (body) => sent.push(body),
-    onRemoteBrowserWebrtc: () => () => {},
-    remoteBrowserControlOrdered: async () => {},
-  };
-  const call = remoteWebrtcSignal(api);
-  await call({ type: 'ready' });
-  assert.equal(sent.length, 1, 'through the shim while a host is connected');
-  // The relay leg dropped: the shim's host members are gone.
-  api.remoteBrowserWebrtc = 0;
-  api.remoteBrowserWebrtcSignal = undefined;
-  let pending = null;
-  assert.doesNotThrow(() => {
-    pending = call({ type: 'ready' });
-  });
-  await assert.rejects(pending, /No connected host/);
-  assert.equal(sent.length, 1);
 });

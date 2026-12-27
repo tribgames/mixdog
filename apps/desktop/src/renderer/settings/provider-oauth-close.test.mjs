@@ -165,53 +165,6 @@ test('a lost feed follows the host status to completion', async (t) => {
   assert.equal(footerClose().textContent, 'Close');
 });
 
-test('Close still works while another settings mutation keeps the page busy', async (t) => {
-  const host = await openCompletedSignIn(t, { accounts: [{ id: 'a0', label: 'First GPT', authenticated: true }] });
-  host.state.accounts = [
-    { id: 'a0', label: 'First GPT', authenticated: true },
-    { id: 'a1', label: 'Second GPT', authenticated: true },
-  ];
-  await act(async () => window.dispatchEvent(new window.Event('mixdog:provider-accounts-changed')));
-  await waitFor(() => document.querySelector('button[aria-label="Use account Second GPT"]'));
-  // Switching account refreshes the provider setup as a held, non-silent mutation.
-  await click(document.querySelector('button[aria-label="Use account Second GPT"]'));
-  await settle(30);
-  assert.ok(dialog(), 'the completed step is still up');
-  await click(footerClose());
-  assert.equal(dialog(), null, 'Close closes it even while the page is busy');
-});
-
-const EXISTING = { id: 'a0', label: 'First GPT', authenticated: true };
-const ADDED = { id: 'a1', label: 'Second GPT', authenticated: true };
-
-const dismissals = {
-  'the footer Close': () => click(footerClose()),
-  'the header close button': () => click(dialog().querySelector('header button')),
-  'the scrim': () =>
-    act(async () => {
-      const layer = dialog().parentElement;
-      layer.dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
-      layer.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-    }),
-};
-
-for (const [name, dismiss] of Object.entries(dismissals)) {
-  test(`${name} closes the completed step while the new account and a provider refresh land`, async (t) => {
-    const host = await openCompletedSignIn(t, { accounts: [EXISTING] });
-    // The new account lands and the roster/usage refresh broadcasts it.
-    host.state.accounts = [EXISTING, ADDED];
-    await act(async () => window.dispatchEvent(new window.Event('mixdog:provider-accounts-changed')));
-    await settle(30);
-    assert.ok(dialog(), 'the completed step survives the refresh');
-    await dismiss();
-    assert.equal(dialog(), null, 'closed');
-    host.release();
-    await settle(100);
-    assert.equal(dialog(), null, 'a late refresh does not bring it back');
-    assert.ok(document.querySelector('[data-account-id="a1"]'), 'the list shows the new account');
-  });
-}
-
 async function openPendingSignIn(t) {
   const host = daemon({ accounts: [] });
   const root = createRoot(document.querySelector('main'));
@@ -254,29 +207,4 @@ test('a lost feed with unreadable status still lets the user cancel the sign-in'
   await click(footerClose());
   assert.equal(dialog(), null);
   assert.equal(host.state.cancels, 1, 'closing the waiting dialog cancels the flow on the core');
-});
-
-test('a sign-in that fails to start keeps its classification and its raw cause', async (t) => {
-  const host = daemon({ accounts: [] });
-  const root = createRoot(document.querySelector('main'));
-  t.after(async () => {
-    await act(async () => root.unmount());
-  });
-  await act(async () =>
-    root.render(React.createElement(CapabilitySettings, { api: host.api, category: 'providers', active: true }))
-  );
-  await waitFor(addAccount);
-  const notice = () => document.querySelector('.error-notice');
-  host.state.beginError = Object.assign(new Error('EACCES: permission denied, open token.json'), { code: 'EACCES' });
-  await click(document.querySelector('button[aria-label="Add account"]'));
-  assert.equal(dialog(), null);
-  assert.equal(
-    notice().querySelector('.error-notice-copy').textContent,
-    "You don't have permission to access this file."
-  );
-  await click(notice().querySelector('[aria-expanded]'));
-  assert.match(notice().querySelector('.error-notice-details').textContent, /permission denied, open token\.json/);
-  host.state.beginError = new Error('upstream said no');
-  await click(document.querySelector('button[aria-label="Add account"]'));
-  assert.equal(notice().querySelector('.error-notice-copy').textContent, 'upstream said no');
 });

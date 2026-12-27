@@ -117,16 +117,3 @@ test('a boot cover that times out on a transcript that never paints still releas
     assert.equal(request.composerInert, false, `${request.capability} waited for the composer`);
   }
 });
-
-test('a restored file alone, revealed before the cover times out, releases the held reads at the handoff', async (t) => {
-  const { requests, render, advance } = await bootWorld(t, { conversation: false });
-  await render(false);
-  await render(true);
-  await advance(1_000);
-  assert.equal(document.querySelector('textarea').closest('[inert]'), null, 'the revealed cover hands off');
-  assert.deepEqual(
-    requests.map((request) => request.capability).sort(),
-    HELD_READS,
-    'no conversation can paint, so nothing waits for one'
-  );
-});

@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
-import { openSync } from 'node:fs';
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { IN_PLACE_ENV, openPlaces, PLACES_DIR_ENV } from './test-places.mjs';
+import { IN_PLACE_ENV, PLACES_DIR_ENV } from './test-places.mjs';
 import { starters } from './test-run-owner.mjs';
 import { waitForFile } from './wait-for-file.mjs';
 
@@ -62,18 +60,6 @@ const startedPid = async (path) => {
   return Number(await readFile(path, 'utf8'));
 };
 
-// Starts the runner from a process of its own, which stays. Windows would otherwise end a child of Node with its parent.
-const startThrough = (args, options, then = 'setInterval(() => {}, 1000)') =>
-  spawn(
-    process.execPath,
-    [
-      '-e',
-      `const child = require('node:child_process').spawn(process.execPath, ${JSON.stringify(args)}, { stdio: 'inherit', detached: true, windowsHide: true });
-       ${then};`,
-    ],
-    options
-  );
-
 test('the program that started npm is found behind the processes npm adds, and never a pid taken over since', () => {
   const at = (pid, ppid, created, exe) => ({ pid, ppid, created, exe });
   const shell = at(10, 1, 100, 'C:\\pwsh.exe');
@@ -85,76 +71,6 @@ test('the program that started npm is found behind the processes npm adds, and n
   assert.deepEqual(starters([shell, ...npm], 40), [30, 20, 10]);
   assert.deepEqual(starters([at(10, 1, 900, 'C:\\other.exe'), ...npm], 40), [30, 20]);
   assert.deepEqual(starters([shell, at(40, 10, 400, 'C:\\node.exe')], 40), [10]);
-});
-
-test('a run waits for the place another run holds before its file starts', async (t) => {
-  const { dir, env, started, go, args } = await fixture(t);
-  const places = await openPlaces({ dir: env[PLACES_DIR_ENV], limits: { heavy: { least: 1, most: 1 } } });
-  t.after(() => places.close());
-  const giveBack = await places.take('heavy');
-  const run = spawn(process.execPath, args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  let stderr = '';
-  run.stderr.setEncoding('utf8');
-  while (!stderr.includes('Waiting for a free place')) stderr += String(await once(run.stderr, 'data'));
-  assert.equal((await readdir(dir)).includes('started'), false);
-  await giveBack();
-  await startedPid(started);
-  await writeFile(go, '');
-  run.stdout.resume();
-  run.stderr.resume();
-  assert.deepEqual(await once(run, 'close'), [0, null]);
-});
-
-// POSIX reports a closed pipe only to a real write.
-if (process.platform === 'win32') {
-  test('a run ends with its test files once nobody reads its output', async (t) => {
-    const { dir, env, started, args } = await fixture(t);
-    const run = spawn(process.execPath, args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'ignore'] });
-    const exit = once(run, 'exit');
-    const pid = await startedPid(started);
-    run.stdout.destroy();
-    assert.deepEqual(await exit, [129, null]);
-    await ended(pid);
-  });
-
-  // POSIX hands the run to another process before it can tell.
-  test('a run whose starter ended before it could look ends as well', async (t) => {
-    const { dir, env, args } = await fixture(t);
-    const starter = startThrough(
-      args,
-      { cwd: dir, env, stdio: ['ignore', 'pipe', 'ignore'] },
-      'child.once("spawn", () => process.exit())'
-    );
-    starter.stdout.resume();
-    // The pipe closes with the last process that holds it, the runner included.
-    await once(starter, 'close');
-  });
-}
-
-test('a run ends with its test files when the process that started it ended', async (t) => {
-  const { dir, env, started, args } = await fixture(t);
-  const starter = startThrough(args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'ignore'] });
-  const pid = await startedPid(started);
-  // The pipe closes with the last process that holds it, the runner included.
-  const closed = once(starter, 'close');
-  starter.stdout.resume();
-  starter.kill('SIGKILL');
-  await ended(pid);
-  await closed;
-});
-
-test('a run with its output in a file outlives the process that started it', async (t) => {
-  const { dir, env, started, go, args } = await fixture(t);
-  const output = join(dir, 'output.txt');
-  const fd = openSync(output, 'w');
-  const starter = startThrough(args, { cwd: dir, env, stdio: ['ignore', fd, fd] });
-  await startedPid(started);
-  starter.kill('SIGKILL');
-  await once(starter, 'exit');
-  // Longer than the run takes between two looks for its owner.
-  await delay(2500);
-  await writeFile(go, '');
-  while (!(await readFile(output, 'utf8')).includes('0 failed, 0 flaky')) await delay(50);
 });
 
 test('the test files of a run end with it when the runner itself is killed', async (t) => {

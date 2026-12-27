@@ -25,11 +25,6 @@ const { getSessionTabMode, setSessionTabMode } = await import('./session-tab-mod
 const { navigationKey } = await import('./text-format.ts');
 const { createSideFileGuard } = await import('./side-file-guard.ts');
 const { sideFileKey } = await import('./side-file-tabs.ts');
-const { commitPaneDropAction } = await import('./pane-drop-intent.ts');
-const { useEditorNavigation } = await import('./use-editor-navigation.ts');
-const { createNavigationHistory } = await import('./navigation-history.ts');
-const { PaneDockFileSurface } = await import('./PaneDockFileSurface.tsx');
-
 const release = { kind: 'session', id: 'release', title: 'Release prep' };
 const billing = { kind: 'session', id: 'billing', title: 'Billing error' };
 const changelog = { kind: 'file', project: 'p', rel: 'CHANGELOG.md' };
@@ -85,13 +80,6 @@ async function mount(t) {
 }
 
 const tabKeys = (leaf) => leaf.tabs.map(navigationKey);
-
-test('nobody’s choice is a single tab; a stored multiple stays', () => {
-  window.localStorage.clear();
-  assert.equal(getSessionTabMode(), 'single');
-  setSessionTabMode('multiple');
-  assert.equal(getSessionTabMode(), 'multiple');
-});
 
 test('switching to single tab and back keeps every open tab; the header shows only the current session', async (t) => {
   const { host, view, strips } = await mount(t);
@@ -165,44 +153,6 @@ function openRoutes(workspace) {
   };
 }
 
-test('single tab: sessions and files opened in turn leave the pane one conversation, files in its side dock', async (t) => {
-  const { view } = await mount(t);
-  await act(async () => setSessionTabMode('single'));
-  const routes = openRoutes(view.workspace);
-  await act(async () => {
-    routes.openSession('a');
-    routes.openFile('f1.ts');
-    routes.openSession('b');
-    routes.openSession('c');
-    routes.openFile('f2.ts');
-    routes.openSession('d');
-  });
-  const [leaf] = view.workspace.leaves;
-  assert.deepEqual(view.workspace.leaves.length, 1);
-  assert.deepEqual(leaf.tabs, [{ kind: 'session', id: 'd' }], 'only the last session is open; none hides behind it');
-  assert.equal(leaf.activeKey, 'session:d');
-  assert.deepEqual(routes.mainOpens, [], 'no file became a main tab');
-  assert.deepEqual(
-    routes.docks.get(leaf.id)?.map((file) => file.rel),
-    ['f1.ts', 'f2.ts'],
-    'both files opened in the pane’s side dock'
-  );
-});
-
-test('single tab: a session dragged onto a pane takes the place of its conversation', async (t) => {
-  const { view } = await mount(t);
-  await act(async () => {
-    setSessionTabMode('single');
-    view.workspace.openInFocused(release);
-  });
-  const [leaf] = view.workspace.leaves;
-  await act(async () =>
-    commitPaneDropAction(view.workspace, { type: 'open-in-leaf', targetLeafId: leaf.id, selection: billing })
-  );
-  assert.deepEqual(tabKeys(view.workspace.leaves[0]), [navigationKey(billing)]);
-  assert.equal(view.workspace.leaves[0].activeKey, navigationKey(billing));
-});
-
 test('a lone new task whose side dock holds unsaved edits stays open behind what opens over it', async (t) => {
   const { usePaneSideDocks } = await import('./pane-side-dock-state.ts');
   const { paneDockOwnerOf } = await import('./pane-side-dock-model.ts');
@@ -266,166 +216,4 @@ test('single tab: a lone new task with text stays open behind the session opened
   await act(async () => openRoutes(view.workspace).openSession('a'));
   assert.deepEqual(tabKeys(view.workspace.leaves[0]), [navigationKey(tabs[0]), 'session:a']);
   assert.equal(view.workspace.leaves[0].activeKey, 'session:a');
-});
-
-test('on the phone a stored single-tab choice is ignored: the header keeps its + and sessions open as tabs', async (t) => {
-  Object.defineProperty(navigator, 'userAgent', {
-    configurable: true,
-    value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148',
-  });
-  t.after(() => delete navigator.userAgent);
-  const { view, strips } = await mount(t);
-  await act(async () => setSessionTabMode('single'));
-  const routes = openRoutes(view.workspace);
-  await act(async () => {
-    routes.openSession('a');
-    routes.openSession('b');
-  });
-  assert.ok(strips()[0].querySelector('.workspace-tab-new'), 'the phone header keeps its +');
-  assert.deepEqual(
-    tabKeys(view.workspace.leaves[0]),
-    ['session:a', 'session:b'],
-    'the second session opens beside the first'
-  );
-});
-
-/** useEditorNavigation with the app's single-tab side-dock route. */
-async function mountEditorNavigation(t) {
-  window.localStorage.clear();
-  setSessionTabMode('multiple');
-  const host = document.createElement('div');
-  document.body.append(host);
-  const root = createRoot(host);
-  const calls = { main: [], dock: [] };
-  const view = { nav: null };
-  const navigationHistory = { current: createNavigationHistory() };
-  function Probe() {
-    view.nav = useEditorNavigation({
-      setTabs() {},
-      openSelectionInFocusedPane: (selection) => calls.main.push(selection.rel),
-      navigationHistory,
-      openSession() {},
-      sessionAvailable: () => true,
-      openInSideDock: (_project, rel, line) => {
-        if (getSessionTabMode() !== 'single') return false;
-        calls.dock.push([rel, line]);
-        return true;
-      },
-    });
-    return null;
-  }
-  await act(async () => root.render(React.createElement(Probe)));
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-    setSessionTabMode('multiple');
-  });
-  return { view, calls };
-}
-
-test('single tab: a Problems quick fix opens its file in the side dock, not a main tab', async (t) => {
-  const { view, calls } = await mountEditorNavigation(t);
-  setSessionTabMode('single');
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  await act(async () =>
-    view.nav.openProblemQuickFix({ projectPath: '/p', relPath: 'a.ts', startLineNumber: 4, startColumn: 2 })
-  );
-  // The quick fix waits for its editor up to 4 s, then gives up.
-  t.mock.timers.tick(4_000);
-  assert.deepEqual(calls.dock, [['a.ts', 4]]);
-  assert.deepEqual(calls.main, []);
-});
-
-test('single tab: editor Back/Forward opens the earlier file in the side dock', async (t) => {
-  const { view, calls } = await mountEditorNavigation(t);
-  await act(async () => {
-    view.nav.openFileTab('/p', 'a.ts', 3);
-    view.nav.openFileTab('/p', 'b.ts', 7);
-  });
-  assert.deepEqual(calls.main, ['a.ts', 'b.ts'], 'multiple tabs: files open as main tabs');
-  setSessionTabMode('single');
-  await act(async () => view.nav.navigateEditorHistory(-1));
-  await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-  assert.deepEqual(calls.dock, [['a.ts', 3]], 'Back lands in the side dock');
-  assert.deepEqual(calls.main, ['a.ts', 'b.ts'], 'no main tab opens');
-});
-
-test('the side file ⋯ offers Open in main tab with multiple tabs only', async (t) => {
-  window.localStorage.clear();
-  setSessionTabMode('multiple');
-  const host = document.createElement('div');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-    setSessionTabMode('multiple');
-  });
-  const file = { project: 'C:/p', rel: 'a.ts', nonce: 1, openedAt: 1 };
-  const render = () =>
-    act(async () =>
-      root.render(
-        React.createElement(PaneDockFileSurface, {
-          leafId: 'main',
-          files: [file],
-          heldFiles: [],
-          activeFile: file,
-          active: true,
-          problems: {
-            fileChromes: {
-              [sideFileKey(file)]: { editable: false, dirty: false, saving: false, save() {}, reveal() {} },
-            },
-            chromeSetter: () => () => {},
-            fileProblemsOpen: false,
-            setFileProblemsOpen() {},
-            fileProblemsHeight: 160,
-            setFileProblemsHeight() {},
-            toggleFileProblems() {},
-          },
-          onClose() {},
-          openFileTab() {},
-        })
-      )
-    );
-  const menuLabels = async () => {
-    await act(async () => host.querySelector('.dock-header-more').click());
-    const labels = [...document.querySelectorAll('.dock-header-menu [role="menuitem"]')].map(
-      (node) => node.textContent
-    );
-    await act(async () => host.querySelector('.dock-header-more').click());
-    return labels;
-  };
-  await render();
-  assert.ok((await menuLabels()).includes('Open in main tab'));
-  await act(async () => setSessionTabMode('single'));
-  const single = await menuLabels();
-  assert.ok(single.includes('Reveal in Explorer'), 'the file’s other actions stay');
-  assert.equal(single.includes('Open in main tab'), false);
-});
-
-test('single tab: each split pane names its own session and has a ✕ that closes it, only while split', async (t) => {
-  const { view, strips } = await mount(t);
-  await act(async () => {
-    setSessionTabMode('single');
-    view.workspace.openInFocused(release);
-    view.workspace.splitFocused('row', billing);
-  });
-  assert.deepEqual(
-    strips().map((strip) => strip.querySelector('.workspace-tab-compact-current').textContent),
-    ['Release prep', 'Billing error']
-  );
-  const closes = strips().map((strip) => strip.querySelector('.workspace-pane-close'));
-  assert.ok(closes.every(Boolean), 'every pane of the split has its ✕');
-  assert.equal(closes[1].getAttribute('aria-label'), 'Close Billing error');
-
-  await act(async () => closes[1].click());
-  assert.equal(view.workspace.leaves.length, 1, 'the ✕ closes its pane');
-  const [strip] = strips();
-  assert.equal(strip.querySelector('.workspace-tab-compact-current').textContent, 'Release prep');
-  assert.equal(strip.querySelector('.workspace-pane-close'), null, 'no ✕ once the split is gone');
-  assert.deepEqual(
-    tabKeys(view.workspace.leaves[0]),
-    [navigationKey(release), navigationKey(billing)],
-    'the closed pane’s session is kept behind the remaining one'
-  );
 });

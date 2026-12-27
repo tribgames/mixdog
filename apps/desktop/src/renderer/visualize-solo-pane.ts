@@ -18,7 +18,7 @@ function subscribe(listener: () => void): () => void {
 
 /** The pane shown alone in a tab of `count` panes, or null for the split
  *  (also when the tab has one pane, or fewer panes than the remembered one). */
-export function visualizeSoloPane(sessionId: string, tabId: string, count: number): number | null {
+function visualizeSoloPane(sessionId: string, tabId: string, count: number): number | null {
   const index = shown.get(keyOf(sessionId, tabId));
   return count > 1 && index !== undefined && index < count ? index : null;
 }

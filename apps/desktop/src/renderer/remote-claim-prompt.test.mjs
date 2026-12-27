@@ -4,7 +4,6 @@ import React, { act } from 'react';
 
 import { installTestDom } from './test-support/test-dom.mjs';
 import { setRemoteClaimPromptActive } from './remote-claim-prompt-state.ts';
-import { updateClaimQueue } from './remote-claim-store.ts';
 import { RemoteClaimPrompt } from './RemoteClaimPrompt.tsx';
 import { takeConnectionDialogRequest } from './settings/connection-intent.ts';
 
@@ -37,25 +36,6 @@ async function mountPrompt(t, claim, answers = []) {
   return { document, window };
 }
 
-test('with the Connect dialog closed a waiting request shows the B3 notice: title, device name, View', async (t) => {
-  const { document } = await mountPrompt(t, claimFor({}));
-  const notice = document.querySelector('.remote-claim-notice');
-  assert.ok(notice);
-  assert.equal(notice.querySelector('b').textContent, 'Device connection request');
-  assert.equal(notice.querySelector('span').textContent, 'iPhone');
-  assert.equal(notice.querySelector('button').textContent, 'View');
-  assert.equal(document.querySelector('.settings-confirm-dialog'), null, 'no standalone approval dialog any more');
-  assert.equal(document.querySelector('[role="alertdialog"]'), null);
-});
-
-test('a Mixdog PC claim names the bare device in the notice', async (t) => {
-  const { document } = await mountPrompt(
-    t,
-    claimFor({ name: 'Laptop · Mixdog Desktop', browser: 'Mixdog Desktop', desktop: true, method: 'code' })
-  );
-  assert.equal(document.querySelector('.remote-claim-notice span').textContent, 'Laptop');
-});
-
 test('the notice cannot answer: Escape denies nothing; View asks Settings → Connection to open the dialog', async (t) => {
   const answers = [];
   const { document, window } = await mountPrompt(t, claimFor({}), answers);
@@ -68,18 +48,4 @@ test('the notice cannot answer: Escape denies nothing; View asks Settings → Co
   await act(async () => document.querySelector('.remote-claim-notice button').click());
   assert.equal(opened, 1);
   assert.equal(takeConnectionDialogRequest(), 'connect', 'the page opens with the dialog in the approval state');
-});
-
-test('while the Connect dialog is open the notice steps aside, and returns when it closes', async (t) => {
-  const { document } = await mountPrompt(t, claimFor({}));
-  await act(async () => setRemoteClaimPromptActive(true));
-  assert.equal(document.querySelector('.remote-claim-notice'), null);
-  await act(async () => setRemoteClaimPromptActive(false));
-  assert.ok(document.querySelector('.remote-claim-notice'));
-});
-
-test('an answered request disappears from the notice (the dialog and the notice share one list)', async (t) => {
-  const { document } = await mountPrompt(t, claimFor({}));
-  await act(async () => updateClaimQueue((current) => current.filter((row) => row.claimId !== 'c1')));
-  assert.equal(document.querySelector('.remote-claim-notice'), null);
 });

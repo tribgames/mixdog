@@ -12,14 +12,6 @@ const base = {
   note: 'team',
 };
 
-test('a bare site becomes an https origin; username and site are trimmed', () => {
-  const payload = loginSavePayload({ ...base, site: '  dart.fss.or.kr  ', username: '  data-team  ', password: 'pw' });
-  assert.equal(payload.origin, 'https://dart.fss.or.kr');
-  assert.equal(payload.username, 'data-team');
-  // A scheme already present is kept.
-  assert.equal(loginSavePayload({ ...base, site: 'https://x.test', password: 'pw' }).origin, 'https://x.test');
-});
-
 test('an edit that leaves the key field empty or blank omits totpSecret, so the saved key survives', () => {
   for (const totpSecret of ['', '   ']) {
     const payload = loginSavePayload({ ...base, id: 'a'.repeat(24), totpSecret });

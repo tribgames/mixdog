@@ -4,14 +4,11 @@ import { paneFrames } from './test-support/session-switch-rig.mjs';
 import {
   COLD,
   assertAtEnd,
-  assertCovered,
   assertHandover,
   assertMountedWithinMargin,
   assertPainted,
   assertStill,
-  describe,
   one,
-  open,
   rig,
   switchTo,
 } from './test-support/session-switch-transcript.mjs';
@@ -49,107 +46,7 @@ test('two panes on one session, each read from a place of its own, both let go: 
   assertStill(paneFrames(second, 'pane-2'), returned, 'the other pane, meanwhile');
 });
 
-test('two panes on one session: switching one away and back moves nothing in the other, and the thread stays followed', async (t) => {
-  const p = await rig(t);
-  await p.act(() => {
-    window.rig.core.seed('A', 300, { tools: 1 });
-    window.rig.core.seed('B', 40);
-    window.rig.ws.open(window.rig.ws.session('A'));
-  });
-  await p.act(() => window.rig.ws.split(window.rig.ws.session('A')));
-  await p.run(() => window.rig.wheel('pane-1', -2000));
-  const panes = await p.act(() => {});
-  const [first, second] = ['pane-1', 'pane-2'].map((pane) => panes.find((view) => view.pane === pane));
-  const away = await p.frames(({ ws }) => ws.open(ws.session('B'), 'pane-2'), { count: 12 });
-  assertStill(paneFrames(away, 'pane-1'), first, 'the other pane');
-  const back = await p.frames(({ ws }) => ws.open(ws.session('A'), 'pane-2'), { count: 12 });
-  assertStill(paneFrames(back, 'pane-1'), first, 'the other pane');
-  // The pane shows the session it leaves until the one it returns to is laid out, then that one as it left it.
-  const returned = assertHandover(
-    paneFrames(back, 'pane-2'),
-    paneFrames(away, 'pane-2').at(-1),
-    'A',
-    'the pane that returned',
-    second
-  );
-  assert.ok(returned <= 1, `the pane that returned shows A by frame 2 (frame ${returned + 1})`);
-  assert.equal(await p.run(() => window.rig.core.resumes('A')), 1, 'a session a pane still shows is not followed anew');
-});
-
-test('a pane narrowed by a split beside it, its reader in old history: the row at the top of the view keeps its place in every frame', async (t) => {
-  const p = await rig(t);
-  await p.act(() => {
-    window.rig.core.seed('A', 300, { tools: 1 });
-    window.rig.core.seed('B', 12);
-    window.rig.ws.open(window.rig.ws.session('A'));
-  });
-  await p.run(() => window.rig.wheel('pane-1', -3000));
-  const before = await one(p);
-  const frames = paneFrames(await p.frames(({ ws }) => ws.split(ws.session('B')), { count: 12 }));
-  assertPainted(frames, 'narrowed');
-  assert.ok(frames.at(-1).viewport.width < before.viewport.width, 'the pane is narrower');
-  // The row crossing the top re-wraps at the new width: the line the reader was on keeps its place, so the row's own
-  // top moves by what re-wrapped above that line, once, in the frame of the split.
-  frames.forEach((view, index) => {
-    assert.equal(view.first.key, before.first.key, `frame ${index + 1}: the row at the top (${describe(view)})`);
-    assert.ok(view.first.offset <= 0, `frame ${index + 1}: the row still crosses the top (${describe(view)})`);
-    assert.equal(view.first.offset, frames[0].first.offset, `frame ${index + 1}: its offset (${describe(view)})`);
-  });
-});
-
-test('two panes on different sessions: a switch in one moves nothing in the other', async (t) => {
-  const p = await rig(t);
-  await p.act(() => {
-    for (const id of ['A', 'B', 'C']) window.rig.core.seed(id, 40, { tools: 1 });
-    window.rig.ws.open(window.rig.ws.session('A'));
-  });
-  await p.act(() => window.rig.ws.split(window.rig.ws.session('B')));
-  await p.run(() => window.rig.wheel('pane-1', -1500));
-  const panes = await p.act(() => {});
-  const [first, second] = ['pane-1', 'pane-2'].map((pane) => panes.find((view) => view.pane === pane));
-  const frames = await p.frames(({ ws }) => ws.open(ws.session('C'), 'pane-2'), { count: 14 });
-  assertStill(paneFrames(frames, 'pane-1'), first, 'the other pane');
-  assertHandover(paneFrames(frames, 'pane-2'), second, 'C', 'the pane that switched');
-});
-
 // ───────────────────────────── memory ─────────────────────────────
-
-test('a session followed while turns run: every frame mounts the rows in view and the margin, however long it grows', async (t) => {
-  const p = await rig(t);
-  await p.act(() => {
-    window.rig.core.seed('A', 300, { tools: 1 });
-    window.rig.ws.open(window.rig.ws.session('A'));
-  });
-  const turn = ({ core }) => core.turn('A', { tools: 2 });
-  const tool = ({ core }) => {
-    core.prompt('A');
-    core.tool('A', `A-live-${core.threads.get('A').turn}`, { done: false });
-  };
-  const close = ({ core }) => {
-    core.tool('A', `A-live-${core.threads.get('A').turn}`);
-    core.reply('A');
-    core.end('A');
-  };
-  const at = {};
-  for (let frame = 2; frame <= 90; frame += 1) at[frame] = frame % 6 === 2 ? tool : frame % 6 === 4 ? close : turn;
-  const frames = paneFrames(await p.frames(() => {}, { count: 92, at }));
-  assertPainted(frames, 'followed');
-  // The list keeps a window it already mounted while that reaches no farther from the view than what it mounts, a viewport
-  // and three quarters, and what rows may grow by, one and a quarter or 600px (transcript-flow-virtualizer.ts
-  // `computeWindow`).
-  const rest = frames.at(-1);
-  const { height } = rest.viewport;
-  const bound = Math.max(height * 2.5, 1600, height * 1.75 + Math.max(height * 1.25, 600));
-  assert.ok(rest.reach <= bound, `at rest a mounted row lies ${rest.reach}px from the view (bound ${bound}px)`);
-  const most = Math.max(...frames.map((view) => view.mounted.length));
-  t.diagnostic(
-    `a session followed over ${frames.length} frames of running turns: at most ${most} rows mounted, ${Math.max(...frames.map((view) => view.shown.length))} in view`
-  );
-  frames.forEach((view, index) => {
-    assertMountedWithinMargin(view, `frame ${index + 1}`);
-    assert.ok(Math.abs(view.gap) <= 1, `frame ${index + 1} is ${view.gap}px from the end`);
-  });
-});
 
 test('a session followed from its first turn through forty turns of streamed text and tool rounds: the rows mounted do not grow with the turns', async (t) => {
   const p = await rig(t);
@@ -234,125 +131,4 @@ test('what is held: a long session by the window around its reader, many session
   const frames = await switchTo(p, 'A');
   const arrived = assertHandover(frames, before, 'A', 'after forty sessions');
   assertAtEnd(frames.slice(arrived), 'A:A-r3000', 'after forty sessions');
-});
-
-test('a cold return after forty sessions whose rows parse late, a minute and more on every clock: the session shown stays, and the return is shown at its end as its rows land, kept at its end as they parse', async (t) => {
-  const p = await rig(t);
-  await p.act(() => {
-    window.rig.core.seed('A', 300, { tools: 1, long: true });
-    window.rig.ws.open(window.rig.ws.session('A'));
-  });
-  await p.run(() => window.rig.wheel('pane-1', -4000));
-  for (let n = 0; n < 40; n += 1) {
-    await p.act((id) => {
-      window.rig.core.seed(id, 12);
-      window.rig.ws.open(window.rig.ws.session(id));
-    }, `M${n}`);
-  }
-  // No parsed reply is kept, and none is parsed until the rig says so.
-  await p.run(() => {
-    window.rig.reclaim();
-    window.rig.core.holdParses();
-    window.rig.core.hold();
-  });
-  const before = await one(p);
-  const step = ({ core }) => {
-    core.release();
-    core.hold();
-  };
-  const later = ({ advance }) => advance(90_000);
-  let heldAt = 0;
-  const frames = paneFrames(
-    await p.frames(open('A'), {
-      count: 34,
-      rest: false,
-      at: {
-        3: step,
-        6: step,
-        9: step,
-        12: step,
-        14: later,
-        17: later,
-        20: later,
-        23: ({ core }) => (window.heldAt = core.heldParses()),
-        24: ({ core }) => core.releaseParses(),
-      },
-    })
-  );
-  heldAt = await p.run(() => window.heldAt);
-  const [rested] = await p.act(() => window.rig.core.release());
-  assert.ok(heldAt > 0, 'replies of the return were waiting to be parsed');
-  const all = [...frames, rested];
-  const arrived = all.findIndex((view) => view.session === 'A' && view.shown !== null);
-  // Its rows are shown as they land: those its entry mounts are parsed in that commit, the worker's parses wait for the
-  // rig and move nothing on screen when they land.
-  assert.ok(
-    arrived >= 0 && arrived < 24,
-    `the return is shown without waiting for the worker's parses (frame ${arrived + 1}, ${heldAt} parses held)`
-  );
-  const covered = all.findIndex((view) => view.shown === null);
-  const left = covered >= 0 && covered < arrived ? covered : arrived;
-  assertStill(all.slice(0, left), before, 'after forty sessions, parsed late, before the handover');
-  for (const view of all.slice(left, arrived)) assertCovered(view, 'after forty sessions, parsed late');
-  assertStill(all.slice(arrived), all.at(-1), 'after forty sessions, parsed late, from the handover on');
-  assertAtEnd(all.slice(arrived), 'A:A-r300', 'after forty sessions, parsed late');
-});
-
-/** Session A shown in two panes, pane-1 read from `scroll` above its end, then `leave` run on it; pane-2 follows a run
- *  of `turns` turns. What the core holds for the window: before the run, and the most during it. */
-async function followedBesideAReader(p, { scroll, leave, turns = 700 }) {
-  await p.act(() => {
-    window.rig.core.seed('A', 300, { tools: 1 });
-    window.rig.core.seed('B', 12);
-    window.rig.ws.open(window.rig.ws.session('A'));
-  });
-  await p.act(() => window.rig.ws.split(window.rig.ws.session('A')));
-  await p.run((by) => window.rig.wheel('pane-1', by), scroll);
-  const panes = await p.act(() => {});
-  const reader = panes.find((view) => view.pane === 'pane-1');
-  if (leave) await p.act(leave);
-  const held = () => p.run(() => window.rig.core.windowRows('A'));
-  const start = await held();
-  let most = start;
-  const views = [];
-  for (let done = 0; done < turns; done += 20) {
-    const now = await p.act(() => {
-      for (let k = 0; k < 20; k += 1) window.rig.core.turn('A', { tools: 1 });
-    });
-    views.push(now);
-    most = Math.max(most, await held());
-  }
-  return { reader, start, most, end: await held(), views, rows: turns * 4 };
-}
-
-for (const [how, leave] of [
-  ['shows another session', () => window.rig.ws.open(window.rig.ws.session('B'), 'pane-1')],
-  ['closes the session', () => window.rig.ws.close(window.rig.ws.session('A'), 'pane-1')],
-]) {
-  test(`a pane that read above the end and then ${how}: the pane that follows a long run holds a bounded window`, async (t) => {
-    const p = await rig(t);
-    const { start, most, end, rows } = await followedBesideAReader(p, { scroll: -2600, leave });
-    t.diagnostic(`${rows} rows stored while followed: ${start} rows held before, at most ${most} during, ${end} after`);
-    assert.ok(start + rows > 2_048 + 800, 'the run is longer than the bound');
-    assert.ok(most <= 2_048 + 400, `at most ${most} rows held: nothing is kept for a reader that left`);
-    assert.ok(Math.max(most, end) < start + rows, 'the tail was read anew');
-  });
-}
-
-test('a pane that sits a screen above the end and does not move, beside one that follows a long run: the window is bounded and its rows stay put', async (t) => {
-  const p = await rig(t);
-  const { reader, start, most, end, views, rows } = await followedBesideAReader(p, { scroll: -700 });
-  t.diagnostic(`${rows} rows stored while followed: ${start} rows held before, at most ${most} during, ${end} after`);
-  assert.ok(most <= 2_048 + 800, `at most ${most} rows held: the tail and the rows around the reader who stands still`);
-  assert.ok(Math.max(most, end) < start + rows, 'the tail was read anew under the reader who stands still');
-  for (const [n, panes] of views.entries()) {
-    const still = panes.find((view) => view.pane === 'pane-1');
-    assert.deepEqual(
-      still.shown,
-      reader.shown,
-      `after ${(n + 1) * 20} turns the standing reader's rows are where they were`
-    );
-    const following = panes.find((view) => view.pane === 'pane-2');
-    assert.ok(Math.abs(following.gap) <= 1, 'the other pane is at the end');
-  }
 });

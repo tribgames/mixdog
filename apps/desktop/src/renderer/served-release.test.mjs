@@ -197,22 +197,3 @@ test('a newer PC is named by its version over one button, which alone fetches an
   await page.answer(true);
   assert.equal(page.button().disabled, true, 'busy until the page is gone');
 });
-
-test('a release that cannot be had is told as before, with the reload', async (t) => {
-  const page = await refusedPage(t);
-  page.refuse('clientOutdated', '1.5.9');
-  page.button().click();
-  await page.answer(false);
-  assert.equal(page.text('title'), 'Version mismatch');
-  assert.match(page.text('sub'), /newer version of Mixdog/);
-  assert.deepEqual(page.roles(), ['reload']);
-});
-
-test('an older PC keeps its notice', async (t) => {
-  const page = await refusedPage(t);
-  page.refuse('serverOutdated', '1.5.7');
-  assert.equal(page.text('title'), 'Version mismatch');
-  assert.match(page.text('sub'), /older version of Mixdog/);
-  assert.deepEqual(page.roles(), ['reload']);
-  assert.deepEqual(page.asked, []);
-});

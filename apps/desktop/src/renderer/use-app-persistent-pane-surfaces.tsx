@@ -118,13 +118,7 @@ export function resolveOutgoingUtilityHandoffKey(
 /** Keeps a child mounted for one committed pass with `active=false` before
  *  unmounting so active-dependent effect cleanups (such as phone PTY
  *  size-owner release in TerminalPane) run while the view map still holds it. */
-export function DeferredDeactivationGate({
-  active,
-  children,
-}: {
-  active: boolean;
-  children: (active: boolean) => ReactNode;
-}) {
+function DeferredDeactivationGate({ active, children }: { active: boolean; children: (active: boolean) => ReactNode }) {
   const [rendered, setRendered] = useState(active);
   if (active && !rendered) setRendered(true);
   useEffect(() => {

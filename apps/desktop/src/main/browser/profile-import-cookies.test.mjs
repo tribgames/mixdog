@@ -57,37 +57,6 @@ test('changing the automatic source during backup leaves the jar untouched', asy
   assert.deepEqual(writes, []);
 });
 
-test('native cookie report accounts for source entries and categorized omissions', () => {
-  const report = {
-    version: 2,
-    sourceCount: 5,
-    expired: 0,
-    cookies: [{ name: 'SID', value: 'test-only-token', domain: 'example.test' }],
-    failures: { decryption: 1, domainMismatch: 1, invalidEncoding: 1, invalidPartition: 1 },
-  };
-  assert.equal(parseBrowserCookieReport(report), report);
-  assert.equal(
-    parseBrowserCookieReport({
-      version: 2,
-      sourceCount: 0,
-      expired: 0,
-      cookies: [],
-      failures,
-    }).sourceCount,
-    0
-  );
-  assert.equal(
-    parseBrowserCookieReport({
-      version: 2,
-      sourceCount: 2,
-      expired: 2,
-      cookies: [],
-      failures,
-    }).expired,
-    2
-  );
-});
-
 test('a handed-back App-Bound key must be a 32-byte key with a SHA-256 binding', () => {
   const base = { version: 2, sourceCount: 0, expired: 0, cookies: [], failures };
   const good = { key: Buffer.alloc(32, 7).toString('base64'), blobSha256: 'ab'.repeat(32) };

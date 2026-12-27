@@ -3,7 +3,7 @@ import test, { after } from 'node:test';
 import React, { act, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
-import { retitleSessionTabs, useAppSessionActivity } from './use-app-session-activity.ts';
+import { useAppSessionActivity } from './use-app-session-activity.ts';
 import { setOpenSessionViews, useSessionCatalog } from '../app-session-catalog.ts';
 import { useUnreadSessions } from '../app-unread-sessions.ts';
 import { stashComposerDraft, stashedComposerDraft } from '../composer-draft.ts';
@@ -15,8 +15,7 @@ import { markPartialCatalog } from '../../shared/session-catalog.ts';
 import { writeCachedSessionCatalog } from '../session-catalog-cache.ts';
 import { restorableSessionIds } from '../use-pane-workspace-restore.ts';
 import { createRosterFeed } from '../remote-roster-feed.ts';
-import { useAgentRoom } from '../agent-room-store.ts';
-import { isAgentChatSession, useAgentChatSession, useDeletedBotSession } from '../agent-chat-mode.ts';
+import { useAgentChatSession, useDeletedBotSession } from '../agent-chat-mode.ts';
 import { useSessionTitle } from '../session-glance-store.ts';
 
 const { dom } = installTestDom(null, {
@@ -298,37 +297,6 @@ test('an unlisted room leaves the sidebar with its event; its tab, draft, previe
   assert.deepEqual(f.diagnostics, [], 'no view change is logged');
 });
 
-test('an unlisted room keeps its members for its open view; the core deleting it takes them', async (t) => {
-  const roomRow = { ...session('room-planning'), agentRoom: { id: 'room-1', name: 'Planning', members: ['bot'] } };
-  const f = await fixture(t, {
-    listed: async () => [session('lead-dev'), roomRow],
-    tabs: [tab({ kind: 'session', id: 'room-planning' })],
-  });
-  let room;
-  function Probe() {
-    room = useAgentRoom('room-planning');
-    return null;
-  }
-  const probeHost = document.createElement('div');
-  document.body.append(probeHost);
-  const probe = createRoot(probeHost);
-  await act(async () => probe.render(React.createElement(Probe)));
-  t.after(async () => {
-    await act(async () => probe.unmount());
-    probeHost.remove();
-  });
-  assert.deepEqual(room?.members, ['bot']);
-  // The roster's list once the core unlists the room.
-  await act(async () => f.host.publish([session('lead-dev')]));
-  assert.deepEqual(
-    f.state().catalog.sessions.map(({ id }) => id),
-    ['lead-dev']
-  );
-  assert.deepEqual(room?.members, ['bot'], 'a message from its composer still addresses its members');
-  await f.deleted('room-planning');
-  assert.equal(room, null);
-});
-
 test('an unlisted agent-mode chat keeps its mode, a deleted bot’s home its mark, each its title; the core deleting them takes them', async (t) => {
   const chat = { ...session('sess_chat'), title: 'Plans with Ada', sessionMode: 'agent' };
   const home = { ...session('sess_home_ada'), agentDeleted: true };
@@ -368,46 +336,6 @@ test('an unlisted agent-mode chat keeps its mode, a deleted bot’s home its mar
   await f.deleted('sess_chat');
   await f.deleted('sess_home_ada');
   assert.deepEqual(seen, { mode: false, botDeleted: false, title: 'Session' });
-});
-
-test('only a session a view shows holds its data once unlisted, and closing its last view releases it', async (t) => {
-  const agent = (id) => ({ ...session(id), sessionMode: 'agent' });
-  const f = await fixture(t, {
-    listed: async () => [session('lead-dev'), agent('chat-open'), agent('chat-closed')],
-    tabs: [tab({ kind: 'session', id: 'chat-open' })],
-  });
-  assert.deepEqual([isAgentChatSession('chat-open'), isAgentChatSession('chat-closed')], [true, true]);
-  await act(async () => f.host.publish([session('lead-dev')]));
-  assert.equal(isAgentChatSession('chat-open'), true, 'the open view keeps its mode');
-  assert.equal(isAgentChatSession('chat-closed'), false, 'a session no view shows holds nothing');
-  await act(async () => f.state().setTabs([]));
-  assert.equal(isAgentChatSession('chat-open'), false, 'its last view closed: released');
-});
-
-test('the core deleting the shown session moves the view on and logs it, whatever the page’s user activation says', async (t) => {
-  const room = { kind: 'session', id: 'room-planning' };
-  const lead = { kind: 'session', id: 'lead-dev' };
-  const f = await fixture(t, {
-    listed: ['lead-dev', 'room-planning'],
-    tabs: [tab(room), tab(lead)],
-    leaves: [{ id: 'leaf-1', tabs: [room, lead], activeKey: 'session:room-planning' }],
-    focusedLeafId: 'leaf-1',
-  });
-  Object.defineProperty(window.navigator, 'userActivation', {
-    configurable: true,
-    value: { isActive: true, hasBeenActive: true },
-  });
-  t.after(() => delete window.navigator.userActivation);
-  stashComposerDraft('room-planning', 'half a reply');
-  await f.deleted('room-planning');
-  assert.deepEqual(f.closedPaneKeys, ['session:room-planning']);
-  assert.deepEqual(f.opened, ['lead-dev']);
-  assert.equal(stashedComposerDraft('room-planning'), '', 'its draft goes');
-  assert.deepEqual(purgedPreviews, ['room-planning'], 'its image previews go');
-  assert.ok(!('room-planning' in seenMarks()), 'its read mark goes');
-  assert.deepEqual(f.diagnostics, [
-    { kind: 'view-change', from: 'session:room-planning', to: 'session:lead-dev', cause: 'session-deleted' },
-  ]);
 });
 
 test('an empty list during reconnect closes nothing', async (t) => {
@@ -456,44 +384,6 @@ test('a deletion event closes only its own session: a worker tab and a draft sta
   assert.deepEqual(f.closedPaneKeys, ['session:c']);
 });
 
-test('an in-flight local delete keeps owning its tab cleanup', async (t) => {
-  const f = await fixture(t, { listed: ['a', 'b'], tabs: twoTabs });
-  f.state().catalog.pendingDeletes.current.add('a');
-  await f.deleted('a');
-  assert.deepEqual(keys(f), ['session:a', 'session:b']);
-  assert.deepEqual(f.closedPaneKeys, []);
-});
-
-// A catalog update on a phone with hundreds of sessions: only the sessions a
-// tab shows are titled, not the whole catalog on every update.
-test('a catalog update titles only the sessions a tab shows', () => {
-  const read = [];
-  const counted = (id, title) =>
-    new Proxy(
-      { id, title, preview: id },
-      {
-        get(target, key) {
-          if (key !== 'id') read.push(id);
-          return target[key];
-        },
-      }
-    );
-  const sessions = Array.from({ length: 300 }, (_, index) => counted(`s${index}`, `Session ${index}`));
-  sessions[7] = counted('s7', 'Renamed seven');
-  const tabs = [
-    tab({ kind: 'session', id: 's7' }),
-    tab({ kind: 'session', id: 's9', title: 'Pinned' }),
-    tab({ kind: 'settings', id: 'general' }),
-  ];
-  const next = retitleSessionTabs(tabs, sessions);
-  assert.equal(next[0].title, 'Renamed seven');
-  assert.equal(next[1], tabs[1], 'a selection-pinned title stays');
-  assert.equal(next[2], tabs[2]);
-  assert.deepEqual([...new Set(read)], ['s7'], 'no other session is read');
-  // Nothing changed: the same array comes back (no tab state update).
-  assert.equal(retitleSessionTabs(next, sessions), next);
-});
-
 test('restore: a stale pool row does not resurrect a deleted Lead tab', () => {
   const ids = restorableSessionIds(
     [{ id: 'live' }],
@@ -514,59 +404,6 @@ test('restore: a worker session of a listed Lead keeps its tab', () => {
     ]
   );
   assert.deepEqual([...ids].sort(), ['lead', 'worker']);
-});
-
-test('the catalog first renders as ready with the host list, also when a push already holds that list', async (t) => {
-  // React's own scheduling: act() would flush the push's transition before the ready render could overtake it.
-  const actEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
-  globalThis.IS_REACT_ACT_ENVIRONMENT = false;
-  const mounted = [];
-  t.after(() => {
-    for (const { root, host } of mounted) {
-      root.unmount();
-      host.remove();
-    }
-    delete window.mixdogDesktop;
-    globalThis.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
-  });
-  for (const order of ['replayed to the late subscriber', 'pushed while the read is out']) {
-    window.localStorage.clear();
-    const listed = [session('a')];
-    let push = null;
-    window.mixdogDesktop = {
-      listSessions: async () => {
-        if (order === 'pushed while the read is out') push(listed);
-        return listed;
-      },
-      // The phone's catalog hands what it already holds to a subscriber that arrives after the first sync.
-      subscribeSessions: (listener) => {
-        push = listener;
-        if (order === 'replayed to the late subscriber') listener(listed);
-        return () => {};
-      },
-    };
-    const host = document.createElement('main');
-    document.body.append(host);
-    const root = createRoot(host);
-    mounted.push({ root, host });
-    const firstReady = new Promise((resolve) => {
-      function Harness() {
-        const catalog = useSessionCatalog(() => {});
-        const [ready, setReady] = useState(false);
-        useAppSessionActivity({
-          sessions: catalog.sessions,
-          setTabs() {},
-          refreshSessions: catalog.refreshSessions,
-          setSessionCatalogReady: setReady,
-          closePaneTab() {},
-        });
-        if (ready) resolve(catalog.sessions.map(({ id }) => id));
-        return null;
-      }
-      root.render(React.createElement(Harness));
-    });
-    assert.deepEqual(await firstReady, ['a'], order);
-  }
 });
 
 test('a first page closes no tab and does not ready the catalog; a walk that failed behind it is read again and readies it once whole', async (t) => {

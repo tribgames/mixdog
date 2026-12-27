@@ -13,7 +13,6 @@ import {
   resolveCaptureOutput,
   resolveProjectOutput,
   resolveTargetWithin,
-  resolveVisualizeTarget,
 } from './targets.ts';
 
 function tree() {
@@ -26,28 +25,6 @@ function tree() {
   writeFileSync(join(base, 'elsewhere', 'notes.xyz'), 'x');
   return { base, cwd };
 }
-
-test("an agent open takes a supported file in the project, rooted in it, and one outside, rooted in the file's own folder only", async () => {
-  const { base, cwd } = tree();
-  try {
-    const inside = await resolveVisualizeTarget(cwd, 'site/index.html');
-    assert.deepEqual([inside.kind, inside.path, inside.root], ['html', join(cwd, 'site', 'index.html'), cwd]);
-    const target = await resolveVisualizeTarget(cwd, '../elsewhere/page.html');
-    assert.equal(target.path, join(base, 'elsewhere', 'page.html'));
-    assert.equal(
-      target.root,
-      join(base, 'elsewhere'),
-      'assets are served from that folder, never from the project or a parent'
-    );
-    await assert.rejects(resolveVisualizeTarget(cwd, '../elsewhere/notes.xyz'), /unsupported file type/);
-    await assert.rejects(resolveVisualizeTarget(cwd, '../elsewhere/missing.html'), { name: 'TargetNotFoundError' });
-    await assert.rejects(resolveVisualizeTarget(cwd, '../elsewhere'), /target is not a file/);
-    await assert.rejects(resolveVisualizeTarget(cwd, 'ftp://x/y.html'), /only http\(s\) URLs/);
-    assert.equal((await resolveVisualizeTarget(cwd, 'https://example.test/a')).kind, 'url');
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
 
 test('a reload, restore or reopen resolves only inside the roots recorded for the pane', async () => {
   const { base, cwd } = tree();

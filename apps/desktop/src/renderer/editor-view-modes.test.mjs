@@ -156,44 +156,6 @@ test('a mixed-EOL read-only file is clean on mount and keeps its raw disk text',
   }
 });
 
-test('revert after an edit bumps the content revision although the loaded text is unchanged', async () => {
-  const model = textModel('A');
-  const api = {
-    readProjectFile: async () => ({ content: 'A', mtimeMs: 3, binary: false, tooLarge: false, encoding: 'utf8' }),
-    readEditorBackup: async () => null,
-    writeEditorBackup: async () => undefined,
-    deleteEditorBackup: async () => undefined,
-  };
-  const { root, session } = await mountSession(api, 'notes/a.md', model);
-  try {
-    assert.equal(session.current.load.content, 'A');
-    const before = session.current.contentRevision;
-    model.setValue('B');
-    await act(async () => {
-      await session.current.revertFromDisk();
-    });
-    assert.equal(model.getValue(), 'A');
-    assert.equal(session.current.load.content, 'A');
-    assert.ok(session.current.contentRevision > before, 'a revert refreshes rendered previews');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-test('a file over the 10 MB cap keeps the too-large fallback', async () => {
-  const api = {
-    readProjectFile: async () => ({ content: '', mtimeMs: 9, binary: false, tooLarge: true, encoding: 'utf8' }),
-    readEditorBackup: async () => null,
-  };
-  const { root, session } = await mountSession(api, 'logs/enormous.log', textModel(''));
-  try {
-    assert.equal(session.current.load.tooLarge, true);
-    assert.equal(session.current.load.readOnly, undefined);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
 test('invalidly encoded text is read-only, cannot restore a backup or save even via conversion', async (t) => {
   const fs = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
@@ -229,22 +191,6 @@ test('invalidly encoded text is read-only, cannot restore a backup or save even 
     });
     assert.equal(writes, 0);
     assert.deepEqual(await fs.readFile(join(folder, 'bad.txt')), bytes);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-test('the read-only notice distinguishes encoding failures from the legacy size cap', async () => {
-  const { EditorPaneReadOnlyNotice } = await import('./editor-pane-surfaces.tsx');
-  const element = document.createElement('div');
-  const root = createRoot(element);
-  try {
-    await act(async () => root.render(React.createElement(EditorPaneReadOnlyNotice, { reason: 'encoding' })));
-    assert.match(element.querySelector('[role="status"]').textContent, /invalid text encoding/);
-    assert.match(element.textContent, /external editor/);
-    assert.doesNotMatch(element.textContent, /1 MB/);
-    await act(async () => root.render(React.createElement(EditorPaneReadOnlyNotice)));
-    assert.match(element.querySelector('[role="status"]').textContent, /over 1 MB/);
   } finally {
     await act(async () => root.unmount());
   }

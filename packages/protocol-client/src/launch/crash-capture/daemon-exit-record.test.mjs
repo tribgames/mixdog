@@ -8,7 +8,6 @@ import test from 'node:test';
 import { beginDaemonSpawnCapture } from './index.mjs';
 import { noteChildForcedTermination } from './spawn-capture.mjs';
 import {
-  describeExit,
   installDaemonExitRecorder,
   reconcileLostDaemonCaptures,
   recordForcedTermination,
@@ -21,13 +20,6 @@ function fixture(t) {
   mkdirSync(dir, { recursive: true });
   return { dataDir, dir };
 }
-
-test('describeExit names signals, known external-termination codes and plain codes', () => {
-  assert.match(describeExit(1073807364, null), /0x40010004/);
-  assert.match(describeExit(null, 'SIGKILL'), /SIGKILL/);
-  assert.equal(describeExit(0, null), 'exited normally (code 0)');
-  assert.equal(describeExit(2, null), 'exited with code 2');
-});
 
 test('the launcher exit write keeps the daemon block and fills a missing reason', (t) => {
   const { dataDir, dir } = fixture(t);

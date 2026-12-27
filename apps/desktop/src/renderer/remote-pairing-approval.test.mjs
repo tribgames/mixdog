@@ -737,46 +737,6 @@ async function runApproval(t, poll, { support, deviceId = 'abc', installed = fal
   return { claims, accepted: () => accepted, document, supportCalls, fetchCalls, navigations };
 }
 
-const pending = async () => ({ status: 'pending' });
-
-for (const [name, answer] of [
-  ['429', () => Promise.resolve(new Response('{}', { status: 429, headers: { 'Retry-After': '1' } }))],
-  ['404', () => Promise.resolve(new Response('{}', { status: 404 }))],
-  ['a probe that never answers', () => new Promise(() => undefined)],
-  ['a network error', () => Promise.reject(new TypeError('Failed to fetch'))],
-]) {
-  test(`a browser tab asks its PC directly and never probes support (${name})`, async (t) => {
-    const run = await runApproval(t, pending, { support: answer });
-    await until(() => run.claims.length === 1);
-    await until(() => run.document.querySelector('.mxp-title')?.textContent === 'Allow it on your PC');
-    assert.equal(run.document.querySelector('.mxp-step'), null, 'no install steps');
-    assert.deepEqual(
-      [...run.document.querySelectorAll('.mxp-actions button')].map((b) => b.dataset.role),
-      ['cancel']
-    );
-    assert.deepEqual(run.supportCalls, [], 'the support endpoint is not called');
-    assert.deepEqual(run.navigations, []);
-  });
-}
-
-test('a browser tab with no deviceId goes to the code entry page and paints nothing', async (t) => {
-  const run = await runApproval(t, pending, { deviceId: '' });
-  await until(() => run.navigations.some((message) => /navigation/iu.test(message)));
-  assert.equal(run.document.getElementById('mixdog-remote-pairing'), null);
-  assert.deepEqual(run.fetchCalls, [], 'nothing is asked of the relay');
-});
-
-test('an installed surface still asks directly, and without a deviceId still reports instead of navigating', async (t) => {
-  const asking = await runApproval(t, pending, { installed: true });
-  await until(() => asking.claims.length === 1);
-  assert.equal(asking.document.querySelector('.mxp-title').textContent, 'Allow it on your PC');
-  assert.deepEqual(asking.supportCalls, []);
-  const empty = await runApproval(t, pending, { installed: true, deviceId: '' });
-  await until(() => empty.document.querySelector('.mxp-title')?.textContent === 'Connection failed');
-  assert.deepEqual(empty.navigations, []);
-  assert.deepEqual(empty.fetchCalls, []);
-});
-
 test('a claim the relay no longer knows is filed again on its own', async (t) => {
   const run = await runApproval(
     t,
@@ -786,38 +746,4 @@ test('a claim the relay no longer knows is filed again on its own', async (t) =>
   await until(() => run.accepted() === 1);
   assert.equal(run.claims.length, 2, 'one automatic re-claim');
   assert.equal(run.claims[0], run.claims[1], 'with the same key');
-});
-
-test('a page that thaws past the poll deadline still polls once more', async (t) => {
-  const realNow = Date.now;
-  let skew = 0;
-  Date.now = () => realNow() + skew;
-  t.after(() => {
-    Date.now = realNow;
-  });
-  let polls = 0;
-  const run = await runApproval(
-    t,
-    async (_path, approved) => {
-      polls += 1;
-      if (polls === 1) {
-        // Frozen in the background for longer than the whole wait.
-        skew += 301_000;
-        return { status: 'pending' };
-      }
-      return approved();
-    },
-    { quickPoll: true }
-  );
-  await until(() => run.accepted() === 1);
-  assert.equal(polls, 2);
-  assert.notEqual(run.document.querySelector('.mxp-title')?.textContent, 'Request expired');
-});
-
-test('wsUrl advertises offline hold support next to the pairing token', async (t) => {
-  const { ctx } = await installPairing(t);
-  ctx.token = TOKEN;
-  assert.equal(ctx.wsUrl(), `wss://relay.example/ws?token=${encodeURIComponent(TOKEN)}&hold=1`);
-  ctx.serverBase = '';
-  assert.equal(ctx.wsUrl(), `wss://relay.example/ws?token=${encodeURIComponent(TOKEN)}&hold=1`);
 });

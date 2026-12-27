@@ -449,10 +449,3 @@ export function backgroundTaskFailureStatusParts(status, error, options = {}) {
   const label = reason ? `${head} · ${reason}` : head;
   return { kind, head, reasonKind, duration, reason, label };
 }
-
-/**
- * Compact `Failed · reason` label for background task/agent failure cards.
- */
-export function backgroundTaskFailureStatusLabel(status, error, options = {}) {
-  return backgroundTaskFailureStatusParts(status, error, options)?.label ?? '';
-}

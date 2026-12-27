@@ -294,14 +294,6 @@ export function markRemoteDesktopOffline(): void {
   window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
 }
 
-/** A manual retry: the PC's last reported absence stands only once the relay
- *  says so again. */
-export function forgetRemoteDesktopOffline(): void {
-  if (!isRemoteDesktopOffline()) return;
-  delete document.documentElement.dataset.mixdogRemoteDesktop;
-  window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
-}
-
 export function subscribeRemoteConnectionState(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
   // Released from the window it was added to, even after a rebind.

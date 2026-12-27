@@ -78,7 +78,7 @@ export type RendererWindow = Pick<ProtocolWindow, 'notification' | 'loginFeedLos
 
 /** A file call of the window asks for `nodeErrors`: a path beyond the project is refused with Node's plain `Error` text ("Path is outside
  *  the project."), as the window's IPC path showed it, not as the bare permission refusal the core's other callers get. */
-export function asNodeErrors(method: string, params: unknown): unknown {
+function asNodeErrors(method: string, params: unknown): unknown {
   if (!method.startsWith('projectFs/') || params === null || typeof params !== 'object' || Array.isArray(params))
     return params;
   return { ...(params as Record<string, unknown>), nodeErrors: true };

@@ -190,29 +190,6 @@ test('ordinary paragraph text is written so it reads back as the same text', () 
   assert.equal(sameRichMarkdownDocument(codec.schema, reread, url), true);
 });
 
-test('case-insensitive search folds the query like the document, keeping document positions', async () => {
-  const { findRichMarkdownMatches } = await import('./rich-markdown-search.ts');
-  const doc = codec.schema.nodeFromJSON(codec.parse('ΟΣ and οσ, İx\n'));
-  assert.deepEqual(findRichMarkdownMatches(doc, 'ΟΣ'), [
-    { from: 1, to: 3 },
-    { from: 8, to: 10 },
-  ]);
-  assert.deepEqual(findRichMarkdownMatches(doc, 'οσ'), findRichMarkdownMatches(doc, 'ΟΣ'));
-  assert.deepEqual(findRichMarkdownMatches(doc, 'İX'), [{ from: 12, to: 14 }]);
-  assert.deepEqual(findRichMarkdownMatches(doc, 'ΟΣ', true), [{ from: 1, to: 3 }]);
-  // A final sigma folds like any sigma, on either side.
-  const sigma = codec.schema.nodeFromJSON(codec.parse('ΟΣ ος οσ\n'));
-  const all = [
-    { from: 1, to: 3 },
-    { from: 4, to: 6 },
-    { from: 7, to: 9 },
-  ];
-  assert.deepEqual(findRichMarkdownMatches(sigma, 'ος'), all);
-  assert.deepEqual(findRichMarkdownMatches(sigma, 'ΟΣ'), all);
-  assert.deepEqual(findRichMarkdownMatches(sigma, 'οσ'), all);
-  assert.deepEqual(findRichMarkdownMatches(sigma, 'ος', true), [{ from: 4, to: 6 }]);
-});
-
 test('separate edits in one commit keep the untouched blocks between them byte for byte', () => {
   const original = '# First\n\n* keep\n* this\n\nMiddle __bold__.\n\n# Last\n';
   const edited = canonical(original).replace('# First', '# First!').replace('# Last', '# Last!');

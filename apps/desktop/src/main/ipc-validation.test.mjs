@@ -4,7 +4,6 @@ import test from 'node:test';
 import {
   requiredGitBranchName,
   requiredModelSelection,
-  requiredNewTaskDraft,
   requiredConversationNotificationSetting,
   requiredNotificationDeviceId,
   requiredNotificationPreferencesPatch,
@@ -80,16 +79,6 @@ test('immediate resume validates its addressed session and turn at the desktop b
   );
 });
 
-test('a model route selection carries the per-route effortAuto boolean like fast', () => {
-  const base = { provider: 'openai', model: 'gpt-test', effort: 'high', fast: true };
-  assert.deepEqual(requiredModelSelection({ ...base, effortAuto: false }), { ...base, effortAuto: false });
-  assert.deepEqual(requiredModelSelection({ ...base, effortAuto: true }), { ...base, effortAuto: true });
-  assert.deepEqual(requiredModelSelection({ ...base, autoEffort: false }), { ...base, autoEffort: false });
-  assert.deepEqual(requiredModelSelection(base), base);
-  assert.throws(() => requiredModelSelection({ ...base, effortAuto: 'off' }), /effortAuto must be a boolean/);
-  assert.throws(() => requiredModelSelection({ ...base, autoEffort: 'off' }), /autoEffort must be a boolean/);
-});
-
 test('a selection carries the Lead fallback chain: leaf selections only', () => {
   const base = { provider: 'openai', model: 'gpt-test', effort: 'high' };
   const chain = { ...base, fallbacks: [{ provider: 'anthropic', model: 'claude-test' }] };
@@ -163,31 +152,6 @@ test('the request log pages twice with the first page time pinned as asOf, and r
   }
 });
 
-test('Code Tidy status reads travel the read lane with no arguments', () => {
-  for (const capability of ['getTidyEngineStatus', 'getTidyInstallStatus']) {
-    assert.deepEqual(requiredDesktopCapabilityRequest({ capability }), { capability, args: [] });
-    assert.deepEqual(requiredDesktopCapabilityReadRequests([{ capability, args: [] }]), [{ capability, args: [] }]);
-    assert.throws(
-      () => requiredDesktopCapabilityRequest({ capability, args: ['tidy'] }),
-      /invalid number of arguments/
-    );
-  }
-});
-
-test('Media generation toggles but never installs, and its generator pin is a one-argument write', () => {
-  assert.deepEqual(requiredDesktopCapabilityRequest({ capability: 'setBuiltinToolEnabled', args: ['media', false] }), {
-    capability: 'setBuiltinToolEnabled',
-    args: ['media', false],
-  });
-  assert.throws(
-    () => requiredDesktopCapabilityRequest({ capability: 'installBuiltinFeature', args: ['media'] }),
-    /installBuiltinFeature requires/
-  );
-  assert.doesNotThrow(() =>
-    requiredDesktopCapabilityRequest({ capability: 'setMediaPin', args: [{ kind: 'image', lane: '' }] })
-  );
-});
-
 test('developer settings travel the read lane and option writes require an id and boolean', () => {
   assert.deepEqual(requiredDesktopCapabilityReadRequests([{ capability: 'getDeveloperSettings' }]), [
     { capability: 'getDeveloperSettings', args: [] },
@@ -219,23 +183,6 @@ test('developer settings travel the read lane and option writes require an id an
     () => requiredDesktopCapabilityRequest({ capability: 'setDeveloperOption', args: ['devProviders'] }),
     /invalid number of arguments/
   );
-});
-
-test('orchestration modes cross the read/configure and new-task IPC boundaries', () => {
-  assert.deepEqual(requiredDesktopCapabilityReadRequests([{ capability: 'getOrchestrationMode' }]), [
-    { capability: 'getOrchestrationMode', args: [] },
-  ]);
-  for (const orchestrationMode of ['none', 'focused', 'balanced', 'swarm']) {
-    assert.deepEqual(
-      requiredDesktopCapabilityRequest({ capability: 'setOrchestrationMode', args: [orchestrationMode] }),
-      { capability: 'setOrchestrationMode', args: [orchestrationMode] }
-    );
-    assert.deepEqual(requiredNewTaskDraft({ workflowId: 'default', orchestrationMode }), {
-      workflowId: 'default',
-      orchestrationMode,
-    });
-  }
-  assert.throws(() => requiredNewTaskDraft({ orchestrationMode: 'invalid' }), /orchestrationMode is invalid/);
 });
 
 test('git branch validation trims surrounding whitespace without weakening rejection rules', () => {

@@ -190,9 +190,3 @@ export function scopedSectionUpdate(
   }
   return { changes: isSectionUpdate(params) ? apply(route, params) : [], snapshot: false };
 }
-
-/** The changes a scoped feed's notification makes: a section update is one change; `feed/snapshot` is the feed's whole
- *  state, so what the feed held before and the snapshot lacks is removed. Other notifications change nothing. */
-export function scopedSectionChanges(route: ScopedFeedState, method: string, params: unknown): DesktopSectionChange[] {
-  return scopedSectionUpdate(route, method, params).changes;
-}

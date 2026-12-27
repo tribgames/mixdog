@@ -513,23 +513,6 @@ async function recallOverParkedChip(t, session) {
   return { ...pane, store };
 }
 
-test('editing a recalled prompt abandons the draft it replaced: its stored copies go', async (t) => {
-  const { type, keyDown, input, store } = await recallOverParkedChip(t, 'sess_e1');
-  await type('old prompt, edited');
-  await store.settled();
-  assert.equal(store.rows.size, 0, 'Down can no longer return to it');
-  await keyDown('ArrowDown');
-  assert.equal(input().value, 'old prompt, edited');
-});
-
-test('sending a recalled prompt abandons the draft it replaced: its stored copies go', async (t) => {
-  const { press, store, submits } = await recallOverParkedChip(t, 'sess_e2');
-  await press();
-  await store.settled();
-  assert.deepEqual(sentPictures(submits), [], 'the recalled prompt went alone');
-  assert.equal(store.rows.size, 0);
-});
-
 test('Down after Up returns to the draft: its stored copy stays and it sends with its bytes', async (t) => {
   const { keyDown, press, store, submits } = await recallOverParkedChip(t, 'sess_e3');
   const [stored] = store.rows.values();

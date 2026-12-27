@@ -82,10 +82,3 @@ function subscribe(listener: () => void): () => void {
 export function useOfficeInstall(): OfficeInstallState {
   return useSyncExternalStore(subscribe, () => state);
 }
-
-/** Forgets the outcome of an earlier install (tests). */
-export function resetOfficeInstall(): void {
-  running = null;
-  lastRefreshAt = Number.NEGATIVE_INFINITY;
-  state = { phase: 'idle', error: '' };
-}

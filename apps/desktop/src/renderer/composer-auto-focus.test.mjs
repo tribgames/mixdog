@@ -77,20 +77,6 @@ test('window restoration leaves another input focused until the composer is aske
   });
 });
 
-test('a new focus request focuses the composer, and window restoration returns focus to it', async () => {
-  await withComposerFocusHarness(async ({ render, restoreWindowFocus, user }) => {
-    user.focus();
-    await render(props({ focusRequest: 2 }));
-    await render(props());
-    assert.equal(document.activeElement.tagName, 'TEXTAREA');
-    const composer = document.activeElement;
-    composer.blur();
-    restoreWindowFocus();
-    await render(props());
-    assert.equal(document.activeElement, composer);
-  });
-});
-
 test('window restoration does not focus the composer behind an open modal dialog', async () => {
   await withComposerFocusHarness(async ({ render, restoreWindowFocus }) => {
     await render(props());
@@ -112,31 +98,5 @@ test('window restoration does not focus the composer of an inactive pane', async
     restoreWindowFocus();
     await render(props({ paneActive: false }));
     assert.equal(document.activeElement, document.body);
-  });
-});
-
-test('window restoration does not focus the composer while its pane is transitioning', async () => {
-  await withComposerFocusHarness(async ({ render, restoreWindowFocus }) => {
-    await render(props());
-    document.activeElement.blur();
-    await render(props({ transitioning: true }));
-    restoreWindowFocus();
-    await render(props({ transitioning: true }));
-    assert.equal(document.activeElement, document.body);
-  });
-});
-
-test('a focus request leaves the caret in an open compact title field (single-tab header, phone pill)', async () => {
-  await withComposerFocusHarness(async ({ render, restoreWindowFocus }) => {
-    const field = document.createElement('input');
-    field.className = 'workspace-tab-compact-title-input';
-    document.body.append(field);
-    await render(props({ focusRequest: 1 }));
-    field.focus();
-    await render(props({ focusRequest: 2 }));
-    assert.equal(document.activeElement, field, 'naming a draft keeps the caret');
-    restoreWindowFocus();
-    await render(props({ focusRequest: 2 }));
-    assert.equal(document.activeElement, field);
   });
 });

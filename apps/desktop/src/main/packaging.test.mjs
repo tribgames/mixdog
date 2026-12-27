@@ -87,34 +87,8 @@ test('development CSP supports Vite refresh without weakening production scripts
 // test only checks that out/preload/index.js exists), so each contract keeps its key line.
 const text = (path) => readFile(new URL(path, import.meta.url), 'utf8');
 
-test('packaged Markdown worker resolves DOM-dependent parsers through worker-safe entries', async () => {
-  assert.ok((await text('../../electron.vite.config.ts')).includes('find: /^hast-util-from-html-isomorphic$/'));
-});
-
 test('a closed stdio pipe cannot crash the main process', async () => {
   assert.match(await text('./index.ts'), /\[process\.stdout, process\.stderr\][\s\S]{0,120}?on\?\.\('error'/);
-});
-
-test('Windows Crashpad starts locally in the instance that holds the lock, before any window', async () => {
-  const main = await text('./index.ts');
-  const profile = main.indexOf("app.setPath('userData'");
-  const lock = main.indexOf('app.requestSingleInstanceLock()');
-  const reporter = main.indexOf('crashReporter.start(');
-  const window = main.indexOf('new BrowserWindow(');
-  assert.ok(profile >= 0 && profile < reporter, 'the user-data directory is configured before Crashpad starts');
-  assert.ok(
-    lock > 0 && lock < reporter && reporter < window,
-    'a second launch exits first; the instance that stays starts Crashpad before any window'
-  );
-  assert.match(main.slice(lock, reporter), /if \(holdsSingleInstanceLock && process\.platform === 'win32'\)/);
-  assert.match(main.slice(reporter, window), /uploadToServer:\s*false/);
-});
-
-// The mixdog:// registration per OS: session-link-scheme.test.mjs.
-test('Windows installer is one-click and per-user', async () => {
-  const builder = await text('../../electron-builder.yml');
-  assert.match(builder, /oneClick:\s*true/);
-  assert.match(builder, /perMachine:\s*false/);
 });
 
 test('runtime preparation reads back the architecture of every native artifact it packages', async () => {

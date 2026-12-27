@@ -26,7 +26,7 @@ const HUNK_HEADER = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
 
 type ParsedHunk = { lines: DiffLine[]; newStart: number; newCount: number };
 
-export function parseHunk(hunk: string): ParsedHunk {
+function parseHunk(hunk: string): ParsedHunk {
   const rows = hunk.split('\n');
   const header = HUNK_HEADER.exec(rows[0] || '');
   let oldNo = header ? Number(header[1]) : 1;
@@ -57,7 +57,7 @@ export function patchHunks(patch: string): string[] {
 
 /** Hunks → display items: one number column (new-file numbers; old numbers
  *  for deleted lines), long unchanged runs folded, gaps between hunks named. */
-export function buildDiffItems(hunks: readonly string[], fold = true): DiffItem[] {
+function buildDiffItems(hunks: readonly string[], fold = true): DiffItem[] {
   const items: DiffItem[] = [];
   let nextNew = 1;
   hunks.forEach((hunk, hunkIndex) => {

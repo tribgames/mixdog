@@ -16,7 +16,7 @@ displays, picks one, and streams it the same way it streams a browser page.
 
 | File                                                             | Role                                                                                                                                                                                                                                                                       |
 | ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `apps/desktop/src/shared/remote-screen.ts`                       | Screen-only helpers on top of the contract: the `KeyboardEvent.code` → virtual-key/scan-code table (`remoteScreenKeyForCode`) and `openRemoteScreenCaptureTrack` (opens the sender's track from a capture plan).                                                           |
+| `apps/desktop/src/shared/remote-screen.ts`                       | Screen-only helper on top of the contract: the `KeyboardEvent.code` → virtual-key/scan-code table (`remoteScreenKeyForCode`).                                                                                                                                             |
 | `apps/desktop/src/main/remote-screen/screen-geometry.ts`         | Display enumeration (`summarizeScreenDisplay` → the contract's `RemoteScreenDisplaySummary`), the locked video geometry (native pixels, capped and even), the video-pixel → desktop-pixel pointer map (multi-monitor, DPI), and fitting a helper frame onto that geometry. |
 | `apps/desktop/src/main/remote-screen/screen-input-host.ts`       | The Windows input/UAC-watcher helper process. It injects desktop input through Computer Use's own checked `SendInput` transport and watches the input desktop and `consent.exe`/`LogonUI`. It also holds the temp-file sweep.                                              |
 | `apps/desktop/src/main/remote-screen/screen-input-dispatch.ts`   | A pure mapper. It turns a viewer's `RemoteScreenInput` into host commands at the acknowledged geometry generation (`screenInputCommands`) and defines each press's identity and its release (`holdKeyOf`, `isHoldDown`, `releaseCommandFor`). It keeps no state.           |
@@ -49,7 +49,7 @@ module imports them and no longer defines its own copies:
   and the cursor `RemoteWebrtcScreenCursorMessage`, read on the phone by
   `readRemoteWebrtcScreenStatus` and `readRemoteWebrtcScreenCursor`.
 
-`remoteScreenKeyForCode` and `openRemoteScreenCaptureTrack` stay in
+`remoteScreenKeyForCode` stays in
 `shared/remote-screen.ts`. The `screen-input` control is a `RemoteScreenInput`:
 
 - `screen-pointer`: `move`, or `down`/`up` with `left|right|middle`. x/y are in
@@ -155,7 +155,7 @@ Phone → desktop, not input (never acked, never gated by the input epoch):
 
 Chosen approach: Electron's `desktopCapturer` plus a `getUserMedia`
 `chromeMediaSource: 'desktop'` MediaStream in the hidden sender renderer (owned
-by the WebRTC side), opened with `openRemoteScreenCaptureTrack` from the
+by the WebRTC side), opened with `remoteScreenCaptureConstraints` from the
 source's `capturePlan()`. The size is pinned to the display's native pixels.
 Why:
 

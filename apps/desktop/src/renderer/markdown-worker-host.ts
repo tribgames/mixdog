@@ -56,11 +56,6 @@ export class MarkdownWorkerHost {
     return this.failure === null;
   }
 
-  /** True while a worker instance is currently alive. */
-  get active(): boolean {
-    return this.worker !== null;
-  }
-
   /** Whether the worker, up, is idle, on `text` already, or on a text of at most `short` units: it gets to `text` soon. */
   reaches(text: string, short: number): boolean {
     if (!this.worker) return false;

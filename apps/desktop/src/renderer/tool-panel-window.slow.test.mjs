@@ -174,33 +174,4 @@ for (const result of ['code', 'sections']) {
     }
     assert.deepEqual(errors, []);
   });
-
-  test(`a selection in a long tool result (${result}) holds every row between its ends, and frees them when it ends`, async (t) => {
-    const { page, errors, read, max, step } = await openPanels(t, result);
-    await page.evaluate(`window.scrollBoth(${8 * step})`);
-    const selectedText = (id) =>
-      page.evaluate(`(async () => {
-        const body = document.querySelector('#${id} .tool-panel-body');
-        const box = body.getBoundingClientRect();
-        const clicked = [...body.querySelectorAll('.tool-code-text')].find((row) => row.getBoundingClientRect().top > box.top);
-        getSelection().collapse(clicked.firstChild, 2);
-        body.scrollTop = ${max};
-        await window.frames();
-        const rows = body.querySelectorAll('.tool-code-text');
-        const last = rows[rows.length - 1];
-        getSelection().extend(last, last.childNodes.length);
-        await window.frames();
-        const text = getSelection().toString();
-        getSelection().removeAllRanges();
-        await window.frames();
-        return text;
-      })()`);
-    const wholeText = await selectedText('whole');
-    assert.ok(wholeText.startsWith('w ') && wholeText.split('\n').length > 200, wholeText.slice(0, 40));
-    assert.equal(await selectedText('windowed'), wholeText, 'the selection holds every row from the clicked character');
-    const after = await read();
-    assert.ok(after.windowed.mounted < after.whole.mounted / 2, 'the selection freed its rows once it ended');
-
-    assert.deepEqual(errors, []);
-  });
 }

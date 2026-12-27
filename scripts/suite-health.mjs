@@ -104,8 +104,6 @@ export function failureParts({ stdout, stderr, status, signal, error }) {
 const failureText = ({ ended, failedLines, tails }) =>
   [ended, failedLines.join('\n'), tails].filter(Boolean).join('\n').trim();
 
-export const failureTail = (child) => failureText(failureParts(child));
-
 // GitHub rejects an issue body over 65,536 characters (HTTP 422). Past the
 // limit the tails go first, then failure lines from the end; the omission is
 // always stated, and the full diagnostics stay in the workflow log.

@@ -47,7 +47,7 @@ const _defaultIoClock = {
   now: () => performance.now(),
   loopActiveMs: () => performance.eventLoopUtilization().active,
 };
-let _ioClock = _defaultIoClock;
+const _ioClock = _defaultIoClock;
 
 function _noteIoLatency(wallMs, loopBusyMs) {
   const leastMs = Math.max(0, wallMs - loopBusyMs);
@@ -86,24 +86,6 @@ function _drainAdaptiveFileIo() {
         _drainAdaptiveFileIo();
       });
   }
-}
-
-/** Test seam: the gate's limit, its runner, a clock (`{ now, loopActiveMs }`,
- *  null for the real one) and a reset to the starting limit. */
-export function _fileIoGateForTest() {
-  return {
-    limit: () => _ioLimit,
-    floor: _ioFloor,
-    startLimit: _ioStartLimit,
-    run: _runAdaptiveFileIo,
-    setClock(clock) {
-      _ioClock = clock || _defaultIoClock;
-    },
-    reset() {
-      _ioLimit = _ioStartLimit;
-      _ioFastStreak = 0;
-    },
-  };
 }
 
 function _runAdaptiveFileIo(run) {

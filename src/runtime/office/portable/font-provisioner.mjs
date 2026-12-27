@@ -1,12 +1,7 @@
-import { createHash } from 'node:crypto';
-import { existsSync, promises as fsp } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { GlobalFonts } from '@napi-rs/canvas';
-
-const execFileAsync = promisify(execFile);
 
 // google/fonts commit the font URLs and sha256 digests below were taken from.
 const GOOGLE_FONTS_COMMIT = '23e54b51ddffbc7713c583748e3bd86f62b1fa4a';
@@ -132,40 +127,6 @@ export function isFontInstalled(fontDef) {
   return { installed: false, path: userPath };
 }
 
-// The registry name and the font path reach PowerShell as environment
-// variables, never as script text: an apostrophe in the path (C:\Users\O'Brien)
-// would end a quoted string and run the rest, and a single-quoted string keeps
-// backslashes literally, so doubling them wrote a path that is not the file's.
-export function fontRegistrationCommand(fontDef, targetPath) {
-  return {
-    command: 'powershell.exe',
-    args: [
-      '-NoProfile',
-      '-Command',
-      "New-ItemProperty -Path 'HKCU:\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts' -Name $env:MIXDOG_FONT_NAME -Value $env:MIXDOG_FONT_PATH -PropertyType String -Force",
-    ],
-    env: { ...process.env, MIXDOG_FONT_NAME: fontDef.registryName, MIXDOG_FONT_PATH: targetPath },
-  };
-}
-
-async function registerFontWithOs(fontDef, targetPath) {
-  const currentPlatform = platform();
-  if (currentPlatform === 'win32') {
-    try {
-      const { command, args, env } = fontRegistrationCommand(fontDef, targetPath);
-      await execFileAsync(command, args, { env, timeout: 15000, windowsHide: true });
-    } catch {
-      // non-fatal
-    }
-  } else if (currentPlatform === 'linux') {
-    try {
-      await execFileAsync('fc-cache', ['-f', getUserFontDirectory()], { timeout: 15000 });
-    } catch {
-      // non-fatal
-    }
-  }
-}
-
 function registerFontInProcess(fontPath, family) {
   try {
     if (existsSync(fontPath)) {
@@ -176,45 +137,6 @@ function registerFontInProcess(fontPath, family) {
     // non-fatal
   }
   return false;
-}
-
-export function verifyFontBuffer(fontDef, buffer) {
-  if (buffer.length !== fontDef.bytes) {
-    throw new Error(`Font ${fontDef.family} size mismatch: expected ${fontDef.bytes} bytes, got ${buffer.length}`);
-  }
-  const digest = createHash('sha256').update(buffer).digest('hex');
-  if (digest !== fontDef.sha256) {
-    throw new Error(`Font ${fontDef.family} sha256 mismatch: expected ${fontDef.sha256}, got ${digest}`);
-  }
-}
-
-async function installFont(fontDef) {
-  const status = isFontInstalled(fontDef);
-  if (status.installed) {
-    registerFontInProcess(status.path, fontDef.family);
-    return { installed: true, skipped: true, path: status.path };
-  }
-
-  const userDir = getUserFontDirectory();
-  await fsp.mkdir(userDir, { recursive: true });
-
-  const targetPath = join(userDir, fontDef.fileName);
-  const tempPath = `${targetPath}.tmp-${Date.now()}`;
-
-  const response = await fetch(fontDef.url, { signal: AbortSignal.timeout(60000) });
-  if (!response.ok) {
-    throw new Error(`Failed to download font ${fontDef.family} (${response.status})`);
-  }
-
-  const buffer = Buffer.from(await response.arrayBuffer());
-  verifyFontBuffer(fontDef, buffer);
-  await fsp.writeFile(tempPath, buffer);
-  await fsp.rename(tempPath, targetPath);
-
-  await registerFontWithOs(fontDef, targetPath);
-  registerFontInProcess(targetPath, fontDef.family);
-
-  return { installed: true, skipped: false, path: targetPath };
 }
 
 // Office for Mac keeps its faces (Calibri, Cambria, Aptos, Malgun Gothic, Yu
@@ -252,26 +174,4 @@ export function warmupInstalledOfficeFonts() {
       registerFontInProcess(status.path, fontDef.family);
     }
   }
-}
-
-export async function prepareOfficeFonts(options = {}) {
-  const results = {};
-  const targets = options.coreOnly
-    ? NOTO_FONT_DEFINITIONS.filter((def) => def.id === 'noto-sans-latin' || def.id === 'noto-sans-kr')
-    : options.targets || NOTO_FONT_DEFINITIONS;
-
-  const BATCH_SIZE = 3;
-  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
-    const batch = targets.slice(i, i + BATCH_SIZE);
-    await Promise.all(
-      batch.map(async (fontDef) => {
-        try {
-          results[fontDef.id] = await installFont(fontDef);
-        } catch (error) {
-          results[fontDef.id] = { installed: false, error: error?.message || String(error) };
-        }
-      })
-    );
-  }
-  return results;
 }

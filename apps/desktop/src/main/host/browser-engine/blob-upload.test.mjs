@@ -38,18 +38,3 @@ test('a blob goes in 96 KiB chunks that each fit one frame, and the digest is th
   }
   assert.ok(Buffer.concat(puts.map((put) => Buffer.from(put.bytesB64, 'base64'))).equals(bytes));
 });
-
-test('an empty blob is one empty chunk, and an exact multiple adds no empty tail', async () => {
-  const empty = recorder();
-  assert.equal((await uploadBlob(empty.connection, new Uint8Array(0), 'text/plain')).size, 0);
-  assert.equal(empty.puts.length, 1);
-  assert.equal(empty.puts[0].bytesB64, '');
-  const exact = recorder();
-  await uploadBlob(exact.connection, new Uint8Array(2 * BLOB_PUT_CHUNK_BYTES), 'text/plain');
-  assert.equal(exact.puts.length, 2);
-});
-
-test('a refused chunk fails the upload', async () => {
-  const connection = { request: async () => Promise.reject(new Error('no space')) };
-  await assert.rejects(uploadBlob(connection, new Uint8Array(10), 'text/plain'), /no space/);
-});

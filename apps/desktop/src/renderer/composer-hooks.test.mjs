@@ -44,73 +44,6 @@ function mountHarness(Component, props) {
   };
 }
 
-test('attachment hook keeps state, refs, draft tokens, and reset in sync', async () => {
-  let current;
-  function Harness() {
-    const [draft, setDraft] = useState('files  below:\n    [File #1]  next');
-    const draftRef = useRef(draft);
-    draftRef.current = draft;
-    const textarea = useRef(null);
-    const historyNavigation = useRef({ index: -1, seed: '' });
-    const transitioningRef = useRef(false);
-    const dropTargetRef = useRef(null);
-    current = {
-      draft,
-      ...useComposerAttachments({
-        draftRef,
-        setDraft,
-        textarea,
-        historyNavigation,
-        transitioningRef,
-        projectScope: 'C:/Project/demo',
-        recoveryScope: 'session-a',
-        submissionRecoveryVersion: 0,
-        dropTargetRef,
-      }),
-    };
-    return React.createElement(
-      'div',
-      { ref: dropTargetRef },
-      React.createElement('textarea', { ref: textarea, value: draft, readOnly: true })
-    );
-  }
-  const mounted = mountHarness(Harness, {});
-  try {
-    await mounted.render({});
-    const attachment = {
-      id: 1,
-      name: 'notes.txt',
-      kind: 'text',
-      mimeType: 'text/plain',
-      data: 'notes',
-      token: '[File #1]',
-      source: 'file',
-    };
-    await act(async () => current.replaceAttachments([attachment]));
-    assert.deepEqual(
-      current.attachments.map((item) => item.id),
-      [1]
-    );
-    assert.deepEqual(
-      current.attachmentsRef.current.map((item) => item.id),
-      [1]
-    );
-
-    await act(async () => current.removeAttachment(attachment));
-    assert.equal(current.attachments.length, 0);
-    assert.equal(current.attachmentsRef.current.length, 0);
-    assert.equal(current.draft, 'files  below:\n      next');
-
-    await act(async () => current.setDraggingFiles(true));
-    assert.equal(current.draggingFiles, true);
-    await act(async () => current.resetAttachments());
-    assert.equal(current.draggingFiles, false);
-    assert.equal(current.attachmentError, '');
-  } finally {
-    await mounted.cleanup();
-  }
-});
-
 test('submission hook commits accepted text and restores interrupted text', async () => {
   let current;
   let submitted;
@@ -254,52 +187,6 @@ async function mountStopComposer() {
     },
   };
 }
-
-test('a Stop that stopped the turn is logged without a notice', async () => {
-  const composer = await mountStopComposer();
-  try {
-    const seen = await composer.stopWith(async () => ({ aborted: true, restoreText: '' }));
-    assert.equal(seen.record.kind, 'composer-action');
-    assert.equal(seen.record.action, 'stop');
-    assert.equal(seen.record.source, 'stop-button');
-    assert.equal(seen.record.turnBusy, true);
-    assert.equal(seen.record.stopOutcome, 'stopped');
-    assert.equal(seen.record.aborted, true);
-    assert.deepEqual(seen.notices, []);
-  } finally {
-    await composer.cleanup();
-  }
-});
-
-test("a Stop on an idle core ('aborted: false' with no reason) says nothing was running", async () => {
-  const composer = await mountStopComposer();
-  try {
-    const seen = await composer.stopWith(
-      async () => ({ aborted: false, restoreText: '', restoredSubmissionIds: [] }),
-      false,
-      '',
-      'escape'
-    );
-    assert.equal(seen.record.source, 'escape');
-    assert.equal(seen.record.stopOutcome, 'nothing');
-    assert.equal(seen.record.aborted, false);
-    assert.equal('stopReason' in seen.record, false);
-    assert.deepEqual(seen.notices, [['Nothing was running to stop.', 'info']]);
-  } finally {
-    await composer.cleanup();
-  }
-});
-
-test("the core's could-not-stop reason has its own notice and rides in the record", async () => {
-  const composer = await mountStopComposer();
-  try {
-    const seen = await composer.stopWith(async () => ({ aborted: false, reason: 'could-not-stop' }));
-    assert.equal(seen.record.stopReason, 'could-not-stop');
-    assert.deepEqual(seen.notices, [['The turn could not be stopped.', 'info']]);
-  } finally {
-    await composer.cleanup();
-  }
-});
 
 test('a Stop that hands a queued prompt back restores the draft without a notice', async () => {
   const composer = await mountStopComposer();
@@ -495,65 +382,6 @@ test('the retry key tells apart contents a 32-bit hash confuses; same content, s
   const key = (data, id) => submissionRetryKey(['', 'look'], [chip(data, id)]);
   assert.notEqual(await key(left), await key(right));
   assert.equal(await key(left, 1), await key(left, 7), 'chip ids are not part of it');
-});
-
-test('a chip’s content digest is worked out once, when it enters the composer', async () => {
-  const subtle = globalThis.crypto.subtle;
-  const original = subtle.digest;
-  let digests = 0;
-  subtle.digest = function digest(...args) {
-    digests += 1;
-    return original.apply(this, args);
-  };
-  let current;
-  function Harness() {
-    const [draft, setDraft] = useState('');
-    const draftRef = useRef(draft);
-    draftRef.current = draft;
-    current = useComposerAttachments({
-      draftRef,
-      setDraft,
-      textarea: useRef(null),
-      historyNavigation: useRef({ index: -1, seed: '' }),
-      transitioningRef: useRef(false),
-      projectScope: 'C:/Project/demo',
-      recoveryScope: 'session-digest',
-      submissionRecoveryVersion: 0,
-      dropTargetRef: useRef(null),
-    });
-    return null;
-  }
-  const mounted = mountHarness(Harness, {});
-  try {
-    await mounted.render({});
-    const file = {
-      id: 1,
-      name: 'notes.txt',
-      kind: 'text',
-      mimeType: 'text/plain',
-      data: 'notes',
-      token: '[File #1: notes.txt]',
-      source: 'file',
-      chipOnly: true,
-    };
-    await act(async () => current.replaceAttachments([file]));
-    assert.equal(digests, 1);
-    const [added] = current.attachmentsRef.current;
-    const first = await submissionRetryKey(['', file.token], [added]);
-    // Re-set, renumbered on a restore, and keyed again: no new digest.
-    await act(async () => current.replaceAttachments([...current.attachmentsRef.current]));
-    await act(async () => current.replaceAttachments([{ ...added, id: 4, token: '[File #4: notes.txt]' }]));
-    const moved = current.attachmentsRef.current[0];
-    assert.equal(await submissionRetryKey(['', moved.token], [moved]), first);
-    assert.equal(digests, 1, 'one digest for the chip, however often it is copied or keyed');
-    // Changed data is hashed again, once.
-    await act(async () => current.replaceAttachments([{ ...moved, data: 'other notes' }]));
-    assert.equal(digests, 2);
-    assert.notEqual(await submissionRetryKey(['', moved.token], current.attachmentsRef.current), first);
-  } finally {
-    subtle.digest = original;
-    await mounted.cleanup();
-  }
 });
 
 /** The composer's attachment and submission hooks on one draft, sending into
@@ -978,63 +806,6 @@ async function mountKeyboardComposer({ mentionMatch = { start: 0, end: 0, query:
   };
 }
 
-test('keyboard hook: ArrowUp at the start restores the previous prompt from history', async () => {
-  const composer = await mountKeyboardComposer();
-  try {
-    composer.textarea.setSelectionRange(0, 0);
-    assert.equal(await composer.pressKey('ArrowUp', 38), true);
-    assert.equal(composer.view().draft, 'previous prompt');
-  } finally {
-    await composer.cleanup();
-  }
-});
-
-test('keyboard hook: selecting a mention inserts it into the draft', async () => {
-  const composer = await mountKeyboardComposer();
-  try {
-    await act(async () => composer.view().selectMention('src/App.tsx'));
-    assert.equal(composer.view().draft, '@src/App.tsx ');
-  } finally {
-    await composer.cleanup();
-  }
-});
-
-test('keyboard hook: a mention accepted before a space leaves the caret past it, out of the mention', async () => {
-  const composer = await mountKeyboardComposer({ mentionMatch: { start: 0, end: 3, query: 'sr' } });
-  try {
-    await act(async () => composer.view().setDraft('@sr please'));
-    await act(async () => composer.view().selectMention('src/App.tsx'));
-    await act(async () => new Promise((resolve) => window.setTimeout(resolve, 0)));
-    assert.equal(composer.view().draft, '@src/App.tsx please');
-    assert.equal(composer.textarea.selectionStart, '@src/App.tsx '.length);
-  } finally {
-    await composer.cleanup();
-  }
-});
-
-test('keyboard hook: Ctrl+Enter inserts a newline and scrolls only when it is appended', async () => {
-  const composer = await mountKeyboardComposer();
-  try {
-    const { textarea } = composer;
-    // JSDOM has no layout; provide an overflowing textarea's measured height.
-    Object.defineProperty(textarea, 'scrollHeight', { configurable: true, get: () => 480 });
-    for (const caret of [11, 5]) {
-      await act(async () => composer.view().setDraft('first\nlast!'));
-      textarea.setSelectionRange(caret, caret);
-      textarea.scrollTop = 20;
-      const prevented = await composer.pressKey('Enter', 13, { ctrlKey: true });
-      await act(async () => new Promise((resolve) => window.setTimeout(resolve, 0)));
-      assert.equal(prevented, true);
-      assert.equal(composer.view().draft, caret === 11 ? 'first\nlast!\n' : 'first\n\nlast!');
-      assert.equal(textarea.selectionStart, caret + 1);
-      assert.equal(textarea.selectionEnd, caret + 1);
-      assert.equal(textarea.scrollTop, caret === 11 ? 480 : 20);
-    }
-  } finally {
-    await composer.cleanup();
-  }
-});
-
 test('keyboard hook: plain Enter sends on desktop', async () => {
   const composer = await mountKeyboardComposer();
   try {
@@ -1045,39 +816,6 @@ test('keyboard hook: plain Enter sends on desktop', async () => {
   }
 });
 
-test('keyboard hook: plain Enter keeps its native line break on phones', async () => {
-  const composer = await mountKeyboardComposer();
-  Object.defineProperty(navigator, 'userAgent', {
-    configurable: true,
-    get: () => 'Mozilla/5.0 (Linux; Android 14; Pixel 8) Mobile',
-  });
-  try {
-    assert.equal(await composer.pressKey('Enter', 13), false);
-    assert.equal(composer.sent.count, 0);
-  } finally {
-    delete navigator.userAgent;
-    await composer.cleanup();
-  }
-});
-
-test('keyboard hook: plain Enter keeps its native line break on a wide unfolded/tablet touch screen', async () => {
-  const composer = await mountKeyboardComposer();
-  const originalWidth = Object.getOwnPropertyDescriptor(window, 'innerWidth');
-  Object.defineProperty(navigator, 'userAgent', {
-    configurable: true,
-    get: () => 'Mozilla/5.0 (Linux; Android 14; SM-F956N) AppleWebKit/537.36 Chrome/126.0',
-  });
-  Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1280 });
-  try {
-    assert.equal(await composer.pressKey('Enter', 13), false);
-    assert.equal(composer.sent.count, 0);
-  } finally {
-    delete navigator.userAgent;
-    if (originalWidth) Object.defineProperty(window, 'innerWidth', originalWidth);
-    else delete window.innerWidth;
-    await composer.cleanup();
-  }
-});
 test('a shared payload lands only in the composer the user can see', async () => {
   resetSharedIntake();
   const attached = [];

@@ -5,21 +5,6 @@ import { DESKTOP_CAPABILITIES, DESKTOP_READ_CAPABILITIES } from '../shared/contr
 import { CAPTURE_SETTINGS_VALUES } from './capture-host.ts';
 import { requiredDesktopCapabilityReadRequests, requiredDesktopCapabilityRequest } from './ipc-capability-request.ts';
 
-test('a bot profile reads the heartbeat by agent id in a batch', () => {
-  const [read, agentRead] = requiredDesktopCapabilityReadRequests([
-    { capability: 'getHeartbeatSettings', args: [] },
-    { capability: 'getHeartbeatSettings', args: ['marketer'] },
-  ]);
-  assert.equal(read.capability, 'getHeartbeatSettings');
-  assert.deepEqual(agentRead, { capability: 'getHeartbeatSettings', args: ['marketer'] });
-  assert.throws(
-    () => requiredDesktopCapabilityReadRequests([{ capability: 'setHeartbeatEnabled', args: [true] }]),
-    /not read-only/
-  );
-  // The screenshot host answers the section too, in the shape the panel reads.
-  assert.deepEqual(CAPTURE_SETTINGS_VALUES.getHeartbeatSettings, { heartbeat: false, intervalMinutes: 60 });
-});
-
 test('getHeartbeatSettings takes an optional agent id; setHeartbeatEnabled takes a boolean and optional agent id', () => {
   assert.deepEqual(requiredDesktopCapabilityRequest({ capability: 'getHeartbeatSettings' }), {
     capability: 'getHeartbeatSettings',

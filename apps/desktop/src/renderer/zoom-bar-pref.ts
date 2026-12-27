@@ -3,14 +3,14 @@ import { useSyncExternalStore } from 'react';
 import { t } from './i18n';
 import type { DockAction } from './pane-dock-chrome';
 
-export const ZOOM_BAR_STORAGE_KEY = 'mixdog:zoom-bar-visible';
+const ZOOM_BAR_STORAGE_KEY = 'mixdog:zoom-bar-visible';
 
 const listeners = new Set<() => void>();
 
 // Session-only value used when a storage write failed.
 let memoryFallback: boolean | null = null;
 
-export function readZoomBarVisible(): boolean {
+function readZoomBarVisible(): boolean {
   if (memoryFallback !== null) return memoryFallback;
   try {
     return window.localStorage.getItem(ZOOM_BAR_STORAGE_KEY) !== 'false';
@@ -19,7 +19,7 @@ export function readZoomBarVisible(): boolean {
   }
 }
 
-export function setZoomBarVisible(visible: boolean): void {
+function setZoomBarVisible(visible: boolean): void {
   try {
     window.localStorage.setItem(ZOOM_BAR_STORAGE_KEY, String(visible));
     memoryFallback = null;

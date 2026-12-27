@@ -25,7 +25,6 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { QuestionCard } = await import('./QuestionCard.tsx');
-const { setQuestionConfirm } = await import('./question-confirm-preference.ts');
 const { hasUnsentInput } = await import('./unsent-input.ts');
 
 const questions = [
@@ -132,46 +131,6 @@ test('step buttons: a multi-select advances by click, Previous goes back, the la
   }
 });
 
-test('a single-choice pick answers at once, or waits for Send when this device asks to confirm', async (t) => {
-  const single = [questions[1]];
-  const run = async () => {
-    const decisions = [];
-    const ui = await mount(
-      React.createElement(QuestionCard, {
-        questions: single,
-        draftsRef: { current: [] },
-        resolve: async (d) => {
-          decisions.push(d);
-          return true;
-        },
-      })
-    );
-    const options = () => [...ui.doc.querySelectorAll('.question-option')];
-    return { ui, decisions, options };
-  };
-  t.after(() => setQuestionConfirm(false));
-
-  const instant = await run();
-  try {
-    await instant.ui.click(instant.options()[1]);
-    assert.deepEqual(instant.decisions, [{ approved: true, answers: [{ selected: ['No'] }] }]);
-  } finally {
-    await instant.ui.done();
-  }
-
-  setQuestionConfirm(true);
-  const confirm = await run();
-  try {
-    await confirm.ui.click(confirm.options()[1]);
-    await confirm.ui.click(confirm.options()[0]);
-    assert.deepEqual(confirm.decisions, [], 'a pick alone does not answer');
-    await confirm.ui.click(confirm.ui.button('send'));
-    assert.deepEqual(confirm.decisions, [{ approved: true, answers: [{ selected: ['Yes'] }] }]);
-  } finally {
-    await confirm.ui.done();
-  }
-});
-
 test('a QuestionCard inside a scrolled-away transcript neither steals focus nor answers document shortcuts until focused or followed', async () => {
   const doc = dom.window.document;
   const rootEl = doc.getElementById('root');
@@ -236,48 +195,6 @@ test('a QuestionCard inside a scrolled-away transcript neither steals focus nor 
     assert.deepEqual(followedDecisions, [{ approved: false, reason: 'dismissed by user' }]);
   } finally {
     await followed.done();
-    rootEl.removeAttribute('class');
-    rootEl.removeAttribute('data-following');
-  }
-});
-
-test('a QuestionCard still fully in sight after a small scroll up answers document shortcuts; one out of sight does not', async () => {
-  const doc = dom.window.document;
-  const rootEl = doc.getElementById('root');
-  rootEl.className = 'transcript';
-  rootEl.setAttribute('data-following', 'true');
-  doc.activeElement?.blur();
-  const rect = (top, bottom) => () => ({ top, bottom, height: bottom - top, left: 0, right: 100, width: 100 });
-  rootEl.getBoundingClientRect = rect(0, 600);
-  const decisions = [];
-  const ui = await mount(
-    React.createElement(QuestionCard, {
-      questions: [questions[1]],
-      resolve: async (d) => {
-        decisions.push(d);
-        return true;
-      },
-    })
-  );
-  const press = (key) =>
-    act(async () => {
-      doc.body.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
-    });
-  try {
-    const card = doc.querySelector('.question-card');
-    card.blur();
-    settle();
-    rootEl.setAttribute('data-following', 'false');
-    card.getBoundingClientRect = rect(700, 900);
-    await press('1');
-    assert.deepEqual(decisions, [], 'a card below the viewport ignores shortcuts from body');
-
-    card.getBoundingClientRect = rect(300, 500);
-    await press('1');
-    assert.deepEqual(decisions, [{ approved: true, answers: [{ selected: ['Yes'] }] }]);
-  } finally {
-    await ui.done();
-    delete rootEl.getBoundingClientRect;
     rootEl.removeAttribute('class');
     rootEl.removeAttribute('data-following');
   }

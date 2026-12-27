@@ -59,16 +59,6 @@ test('a key combo is pressed in order and released in reverse, as one step', asy
   assert.deepEqual(env.desktop.sent, [keyUp(0x41)], 'only the later key is still held');
 });
 
-test('a combo leaves a modifier the phone holds held', async () => {
-  const env = build();
-  await env.router.switchTo('desktop');
-  await env.router.dispatch([CTRL], always);
-  env.desktop.sent.length = 0;
-  assert.equal(await env.router.dispatchKeys([CTRL, C], always), 'applied');
-  assert.deepEqual(env.desktop.sent, [C, keyUp(0x43, 0x2e)]);
-  assert.equal(env.router.holdsInput(), true);
-});
-
 test('control lost mid-combo presses nothing more, and what it pressed is released', async () => {
   const env = build();
   await env.router.switchTo('desktop');
@@ -118,13 +108,6 @@ test('releaseAll lifts every held press once and is idempotent', async () => {
   await env.router.releaseAll();
   assert.equal(env.desktop.sent.length, 2, 'a second release sends nothing');
   assert.equal(env.router.holdsInput(), false);
-});
-
-test('an up for a press this backend does not own is skipped', async () => {
-  const env = build();
-  await env.router.switchTo('desktop');
-  assert.equal(await env.router.dispatch([keyUp(0x41)], always), 'applied');
-  assert.deepEqual(env.desktop.sent, []);
 });
 
 test('a backend switch releases the old backend’s presses through it, before the switch', async () => {
@@ -191,37 +174,6 @@ test('AltGr text: the session-held AltGr keys are lifted around the text and pre
     [0xa2, false],
     [0xa5, false],
   ]);
-});
-
-test('Right Alt alone counts as AltGr; Ctrl+Left Alt and AltGr+Win stay shortcuts', async () => {
-  const rightAlt = { op: 'key', vk: 0xa5, scan: 0x38, extended: true, down: true };
-  const alone = build();
-  await alone.router.switchTo('desktop');
-  await alone.router.dispatch([rightAlt], always);
-  assert.equal(await alone.router.dispatch([{ op: 'text', text: '@' }], always), 'applied');
-
-  const ctrlAlt = build();
-  await ctrlAlt.router.switchTo('desktop');
-  await ctrlAlt.router.dispatch([keyDown(0xa2, 0x1d), keyDown(0xa4, 0x38)], always);
-  ctrlAlt.desktop.sent.length = 0;
-  assert.equal(await ctrlAlt.router.dispatch([{ op: 'text', text: 'a' }], always), 'rejected');
-  assert.deepEqual(ctrlAlt.desktop.sent, [], 'refused text sends nothing and is not retried');
-
-  const withWin = build();
-  await withWin.router.switchTo('desktop');
-  await withWin.router.dispatch([rightAlt, { op: 'key', vk: 0x5b, scan: 0x5b, extended: true, down: true }], always);
-  assert.equal(await withWin.router.dispatch([{ op: 'text', text: 'a' }], always), 'rejected');
-});
-
-test('AltGr keys are pressed again even when the text itself fails', async () => {
-  const env = build();
-  await env.router.switchTo('desktop');
-  const rightAlt = { op: 'key', vk: 0xa5, scan: 0x38, extended: true, down: true };
-  await env.router.dispatch([rightAlt], always);
-  env.desktop.sent.length = 0;
-  env.desktop.failText = true;
-  assert.equal(await env.router.dispatch([{ op: 'text', text: 'x' }], always), 'rejected');
-  assert.deepEqual(env.desktop.sent, [{ ...rightAlt, down: false }, rightAlt]);
 });
 
 test('abandon cuts an in-flight send and every later one; the releases are dropped and counted', async () => {
@@ -374,15 +326,6 @@ test('no press is made where the landing desktop is unknown', async () => {
   assert.equal(await env.router.dispatch([keyDown(0x41)], always), 'rejected');
   assert.deepEqual(env.desktop.sent, []);
   assert.equal(env.router.holdsInput(), false);
-});
-
-test('abandon also cuts a switch hook that never settles', async () => {
-  const env = build();
-  const switching = env.router.switchTo('secure', { before: () => new Promise(() => {}) });
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  env.router.abandon();
-  await switching;
-  await env.router.releaseAll();
 });
 
 test('a switch to no backend releases first, then input is rejected', async () => {

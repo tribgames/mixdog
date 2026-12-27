@@ -45,7 +45,7 @@ export function scaledSize(intrinsic: number, scale: number): number {
 }
 
 /** Wheel delta normalised to pixels and clamped to ±40. */
-export function normalizedWheelDelta(deltaY: number, deltaMode: number, pageSize: number): number {
+function normalizedWheelDelta(deltaY: number, deltaMode: number, pageSize: number): number {
   let unit = 1;
   if (deltaMode === 1) unit = 16;
   else if (deltaMode === 2) unit = pageSize;

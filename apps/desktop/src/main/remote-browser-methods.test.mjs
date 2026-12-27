@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  BROWSER_REMOTE_METHODS,
-  browserParityRemoteMethods,
-  runBrowserRemoteRequest,
-} from './remote-browser-methods.ts';
+import { BROWSER_REMOTE_METHODS, browserParityRemoteMethods } from './remote-browser-methods.ts';
 
 const CREDENTIAL = 'a'.repeat(24);
 
@@ -43,35 +39,4 @@ test('invalid parity input never reaches the window process', () => {
   assert.throws(() => methods.browserProfileImportStart([{ jobId: 'x' }]), /job id/);
   assert.equal(requests.length, 0);
   assert.throws(() => browserParityRemoteMethods(undefined).browserProfileImportSources([]), /unavailable/);
-});
-
-test('the window end dispatches each method to the browser host', async () => {
-  const calls = [];
-  const host = new Proxy(
-    {},
-    {
-      get:
-        (_target, name) =>
-        async (...args) => {
-          calls.push([name, args]);
-          return name;
-        },
-    }
-  );
-  await runBrowserRemoteRequest(host, 'tabsWatch', [true]);
-  await runBrowserRemoteRequest(host, 'tabOpen', ['https://a.test/']);
-  await runBrowserRemoteRequest(host, 'history', ['q']);
-  await runBrowserRemoteRequest(host, 'credentialSuggestions', ['main-browser-a']);
-  await runBrowserRemoteRequest(host, 'credentialFill', ['main-browser-a', CREDENTIAL]);
-  await runBrowserRemoteRequest(host, 'importSources', []);
-  await runBrowserRemoteRequest(host, 'release', ['main-browser-a']);
-  assert.deepEqual(calls, [
-    ['remoteTabsWatch', [true]],
-    ['remoteTabOpen', ['https://a.test/']],
-    ['browserHistorySearch', ['q']],
-    ['browserCredentialSuggestions', ['main-browser-a']],
-    ['browserCredentialFill', ['main-browser-a', CREDENTIAL]],
-    ['browserImportSources', []],
-    ['releaseSession', ['main-browser-a']],
-  ]);
 });

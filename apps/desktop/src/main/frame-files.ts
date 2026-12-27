@@ -74,12 +74,7 @@ async function pruneFrames(files: FrameEntry[], protectedPath: string): Promise<
   await Promise.all(removed.map((entry) => removeFrame(entry.path)));
 }
 
-let removeFrame = (path: string): Promise<void> => unlink(path).catch(() => undefined);
-
-/** Test seam: replaces the unlink so a test can delay an eviction. */
-export function setFrameRemoverForTest(remover?: (path: string) => Promise<void>): void {
-  removeFrame = remover ?? ((path) => unlink(path).catch(() => undefined));
-}
+const removeFrame = (path: string): Promise<void> => unlink(path).catch(() => undefined);
 
 // A write and its prune run as one step per directory, so an eviction's unlink
 // can never land after a later write of the same name.

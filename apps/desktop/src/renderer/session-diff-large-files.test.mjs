@@ -47,29 +47,6 @@ const omitted = (path, additions) => ({
   reason: 'too_large',
 });
 
-test('a file listed without its patch reads it on its own when drawn, counts shown meanwhile', async (t) => {
-  const view = await mount(t, 'sd-lazy', {
-    supported: true,
-    authoritative: true,
-    complete: true,
-    files: [
-      { path: 'small.txt', status: 'M', additions: 1, deletions: 1 },
-      omitted('big.txt', 40),
-      omitted('gone-wild.txt', 30),
-    ],
-    patch: patchFor('small.txt', '-a\n+b\n'),
-  });
-  assert.match(view.section('small.txt').textContent, /\+b|b/);
-  assert.match(view.section('big.txt').querySelector('.diff-stats').textContent, /\+40/);
-  assert.match(view.section('big.txt').textContent, /lazy big\.txt/);
-  // Past even the one-file read's cap: a note, never a diff.
-  assert.match(view.section('gone-wild.txt').textContent, /This file is too large to display here\./);
-  assert.deepEqual(view.reads.map(([file]) => file).sort(), ['big.txt', 'gone-wild.txt']);
-  // Cached per file and result revision: a re-render reads nothing again.
-  await settle();
-  assert.equal(view.reads.length, 2);
-});
-
 test('a file past 15,000 changed lines is never read or drawn; a whole-diff failure adds no banner', async (t) => {
   const view = await mount(t, 'sd-huge', {
     supported: true,

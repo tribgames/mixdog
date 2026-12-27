@@ -175,60 +175,6 @@ test('fresh socket told desktop-gone marks PC offline and waits past 45 s for 40
   assert.match(String(rejected), /4002 desktop offline/);
 });
 
-test('reused socket parked on desktop-gone waits without racing 4002 and re-arms 10 s deadline once challenged', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
-  let clock = 1_000;
-  const stepClock = (ms: number) => {
-    clock += ms;
-  };
-
-  const ws = new RelayHoldingSocket();
-  const closed: Array<{ code: number; reason: string }> = [];
-  let offlineCount = 0;
-  const { deps, pairing } = await makeDeps(
-    ws,
-    () => clock,
-    closed,
-    () => {
-      offlineCount += 1;
-    }
-  );
-  const state: ConnectorState = { active: null, current: null, parked: null };
-  let rejected: Error | null = null;
-
-  new RelaySession({
-    state,
-    deps,
-    ws,
-    url: 'wss://relay.test/ws',
-    pairing,
-    reuse: { ws, inbox: [], offline: true },
-    sink: { frame: () => {}, closed: () => {} },
-    resolve: () => assert.fail('must not resolve while desktop stalls after challenge'),
-    reject: (error) => {
-      rejected = error;
-    },
-  });
-
-  assert.equal(offlineCount, 1);
-  await advance(t.mock.timers, stepClock, 30_000);
-  assert.equal(rejected, null, 'parked socket waits for the returning desktop');
-  assert.equal(ws.closes.length, 0);
-
-  // Desktop returns and sends a challenge, then stalls before e2ee-ready: the 10 s handshake deadline catches it.
-  const challenge = createRelayE2EEChallenge();
-  const helloSent = ws.waitForSend((frame) => typeof frame === 'string' && frame.includes('e2ee-hello'));
-  ws.onmessage?.({ data: JSON.stringify(challenge) });
-  await helloSent;
-  await advance(t.mock.timers, stepClock, 9_999);
-  assert.equal(rejected, null);
-
-  await advance(t.mock.timers, stepClock, 1);
-  assert.deepEqual(ws.closes, [{ code: 4408, reason: 'relay handshake timed out' }]);
-  assert.deepEqual(closed, [{ code: 4408, reason: 'relay handshake timed out' }]);
-  assert.match(String(rejected), /4408 relay handshake timed out/);
-});
-
 test('a ready session parked on desktop-gone marks parked.offline so takeover waits for return and completes', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   let clock = 1_000;

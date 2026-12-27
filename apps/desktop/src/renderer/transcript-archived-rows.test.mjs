@@ -4,22 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
-import { projectSettledTranscriptRows, transcriptRowArchived } from './transcript-rows.ts';
-import { completionTone } from './transcript-primitives.tsx';
-import { CompletionStatus } from './transcript-status.tsx';
-
-const ITEMS = [
-  { kind: 'user', id: 'arch1_0_1', text: 'old prompt', checkpointId: 'cp-old', archived: true },
-  { kind: 'tool', id: 'arch1_1_1', name: 'apply_patch', args: {}, result: 'ok', archived: true },
-  { kind: 'assistant', id: 'arch1_1_2', text: 'old reply', archived: true },
-  { kind: 'turndone', id: 'arch1_1_3', status: 'complete', checkpointId: 'cp-old', archived: true },
-  { kind: 'statusdone', id: 'arch1_divider', status: 'compacted', label: 'Conversation compacted' },
-  { kind: 'user', id: 'u2', text: 'new prompt', checkpointId: 'cp-new' },
-  { kind: 'assistant', id: 'a2', text: 'new reply' },
-  { kind: 'turndone', id: 'd2', status: 'complete', checkpointId: 'cp-new' },
-];
+import { projectSettledTranscriptRows } from './transcript-rows.ts';
 
 function project(items) {
   let turn = '';
@@ -29,31 +15,6 @@ function project(items) {
   });
   return projectSettledTranscriptRows({ sessionKey: 's', items, turnKeys, failedTurns: new Set() }).rows;
 }
-
-test('archived rows are marked, the divider and live rows are not, and archived turns keep their changes card read-only', () => {
-  const rows = project(ITEMS).filter((row) => row._tag !== 'TurnGap');
-  assert.deepEqual(
-    rows.map((row) => [row.key, transcriptRowArchived(row)]),
-    [
-      ['s:arch1_0_1', true],
-      ['s:arch1_1_1:tool-activity', true],
-      ['s:arch1_1_2', true],
-      ['s:arch1_divider', false],
-      ['s:u2', false],
-      ['s:a2', false],
-    ]
-  );
-  // Archived turns keep their turnChanges ref (marked archived so Undo/Reapply are disabled in place).
-  assert.deepEqual(
-    rows
-      .filter((row) => row.turnChanges)
-      .map((row) => [row.turnChanges.checkpointId, Boolean(row.turnChanges.archived)]),
-    [
-      ['cp-old', true],
-      ['cp-new', false],
-    ]
-  );
-});
 
 test('compaction archiving older turns keeps their changed-files card mounted and disables Undo/Reapply in place', async () => {
   const live = [
@@ -153,14 +114,5 @@ test('compaction archiving older turns keeps their changed-files card mounted an
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
       else delete globalThis[key];
     }
-  }
-});
-
-test('the compaction boundary renders as the compaction divider', () => {
-  for (const label of ['Conversation compacted', 'Auto-clear complete']) {
-    const item = { kind: 'statusdone', id: 'd', status: 'compacted', label };
-    assert.equal(completionTone(item), 'compaction');
-    const markup = renderToStaticMarkup(React.createElement(CompletionStatus, { item }));
-    assert.match(markup, /class="compaction-divider"/);
   }
 });

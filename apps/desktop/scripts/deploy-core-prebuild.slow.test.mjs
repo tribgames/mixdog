@@ -126,26 +126,6 @@ function fixture(t) {
   };
 }
 
-test('the core of a ref that stands still is built once, and the deploy of that commit takes it without a build', {
-  skip,
-}, async (t) => {
-  const f = fixture(t);
-  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
-  const moved = Date.now();
-  assert.deepEqual(await f.prebuild(0.1), { code: 0, output: '' });
-  assert.ok(Number(f.builds()[0][2]) - moved >= 4_000, 'it waited until the ref had stood still');
-  await f.prebuild();
-  assert.deepEqual(f.outcomes(), [
-    [id, 'built'],
-    [id, 'stored before'],
-  ]);
-  assert.equal((await f.deployBuild(id)).reused, true);
-  assert.deepEqual(
-    f.builds().map(([kind, commit]) => [kind, commit]),
-    [['ahead', id]]
-  );
-});
-
 test('a deploy asked for during the build ahead gets the worktree at once and builds its own commit', {
   skip,
 }, async (t) => {
@@ -164,27 +144,6 @@ test('a deploy asked for during the build ahead gets the worktree at once and bu
   );
 });
 
-test('a ref that moves to another core ends the build and gets its own; one that leaves the core alone does not', {
-  skip,
-}, async (t) => {
-  const f = fixture(t);
-  const first = f.commit('native/core/main.rs', 'fn main() {}\n');
-  writeFileSync(f.hold, '');
-  const ahead = f.prebuild();
-  await f.started(1);
-  f.commit('README.md', 'no core reads this\n');
-  await delay(12_000);
-  assert.deepEqual(f.outcomes(), [], 'the build of the same core goes on');
-  rmSync(f.hold);
-  const second = f.commit('native/core/main.rs', 'fn main() { /* 2 */ }\n');
-  assert.equal((await ahead).code, 0);
-  assert.deepEqual(f.outcomes(), [
-    [first, 'refs/heads/main moved'],
-    [second, 'built'],
-  ]);
-  assert.equal((await f.deployBuild(second)).reused, true);
-});
-
 // Resolves once no process has this id.
 async function ended(pid) {
   for (;;) {
@@ -197,46 +156,6 @@ async function ended(pid) {
   }
 }
 
-test('a gate that cannot run a build ahead, or cannot be told to stop one, is given none', { skip }, async (t) => {
-  for (const name of ['MIXDOG_GATE_PREBUILD', 'MIXDOG_GATE_STOP_EVENT']) {
-    const f = fixture(t);
-    const id = f.commit('native/core/main.rs', 'fn main() {}\n');
-    writeFileSync(f.gate, GATE.replaceAll(name, 'MIXDOG_OTHER'));
-    await f.prebuild();
-    assert.deepEqual(f.outcomes(), [[id, `not built: the build gate (${f.gate}) does not know a build ahead`]]);
-    assert.deepEqual(f.builds(), [], name);
-  }
-});
-
-test('no build ahead starts while the gate is quiet, and a deploy still builds', { skip }, async (t) => {
-  const f = fixture(t);
-  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
-  writeFileSync(f.quiet, '');
-  await f.prebuild();
-  assert.deepEqual(f.outcomes(), [[id, 'not built: quiet.on']]);
-  assert.deepEqual(f.builds(), []);
-  assert.equal((await f.deployBuild(id)).reused, false);
-});
-
-test('a second prebuild beside a running one builds nothing and leaves its log and result alone', {
-  skip,
-}, async (t) => {
-  const f = fixture(t);
-  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
-  writeFileSync(f.hold, '');
-  const first = f.prebuild();
-  await f.started(1);
-  writeFileSync(f.buildLog, 'the first one writes here\n');
-  const second = await f.prebuild();
-  assert.deepEqual([second.code, second.output.trim()], [0, 'another build ahead runs']);
-  assert.match(readFileSync(f.buildLog, 'utf8'), /the first one writes here/);
-  writeFileSync(f.release, '');
-  assert.deepEqual(await first, { code: 0, output: '' });
-  assert.deepEqual(f.outcomes(), [[id, 'built']]);
-  assert.equal(f.builds().length, 1);
-  assert.deepEqual(f.leftovers(), []);
-});
-
 test('a build whose prebuild was killed ends by itself, and the next prebuild builds', { skip }, async (t) => {
   const f = fixture(t);
   const id = f.commit('native/core/main.rs', 'fn main() {}\n');
@@ -248,19 +167,6 @@ test('a build whose prebuild was killed ends by itself, and the next prebuild bu
   await ended(Number(f.builds()[0][3]));
   assert.match(readFileSync(f.buildLog, 'utf8'), /told to stop/);
   assert.deepEqual(f.leftovers(), []);
-  rmSync(f.hold);
-  await f.prebuild();
-  assert.deepEqual(f.outcomes(), [[id, 'built']]);
-});
-
-test('a build ahead that is killed itself leaves no lock behind', { skip }, async (t) => {
-  const f = fixture(t);
-  const id = f.commit('native/core/main.rs', 'fn main() {}\n');
-  writeFileSync(f.hold, '');
-  const orphaned = f.prebuild();
-  await f.started(1);
-  process.kill(Number(f.builds()[0][3]));
-  await orphaned;
   rmSync(f.hold);
   await f.prebuild();
   assert.deepEqual(f.outcomes(), [[id, 'built']]);

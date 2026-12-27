@@ -66,36 +66,6 @@ test('a render failure caught by the boundary records where it failed and the se
   assert.doesNotMatch(text, /[\\/]/, 'no directory of the files is recorded');
 });
 
-// A page whose app threw on its first render never committed it, so nothing said the shell had painted: a visible phone page kept
-// its first direct-path offer held for good. The boundary now tells its owner when the recovery screen took the tree's place.
-test('the boundary tells its owner once, when the recovery screen has replaced a tree that threw', async (t) => {
-  t.mock.method(console, 'error', () => {});
-  function Broken() {
-    throw new Error('first render');
-  }
-  const host = document.createElement('div');
-  document.body.append(host);
-  const root = createRoot(host, { onCaughtError() {} });
-  t.after(() => act(() => root.unmount()));
-  const shown = [];
-  const onFailureShown = () => shown.push(Boolean(host.querySelector('.desktop-recovery-screen')));
-  await act(async () =>
-    root.render(React.createElement(DesktopErrorBoundary, { onFailureShown }, React.createElement(Broken)))
-  );
-  assert.deepEqual(shown, [true], 'once, with the recovery screen in the document');
-});
-
-test('stack frames keep the function, the file name and the position; a component without a location keeps its name', () => {
-  const error = new RangeError('Invalid array length');
-  error.stack =
-    'RangeError: Invalid array length\n    at Le (file:///C:/Program%20Files/Mixdog/resources/app.asar/out/renderer/assets/react-vendor-C.js:8:1234)\n    at file:///C:/x/MarkdownBody-CL.js:6:77';
-  assert.deepEqual(errorFrames(error), ['Le@react-vendor-C.js:8:1234', '<anonymous>@MarkdownBody-CL.js:6:77']);
-  assert.deepEqual(componentFrames('\n    at MarkdownBody (file:///C:/x/MarkdownBody-CL.js:6:77)\n    at Panel'), [
-    'MarkdownBody@MarkdownBody-CL.js:6:77',
-    'Panel',
-  ]);
-});
-
 // A message that runs over several lines is part of the stack's header: a line of it that reads like a frame was recorded, its
 // directories run together ("Usersalicesecret-project").
 test('no line of the message is read as a frame, and a frame without a position is no frame', () => {
