@@ -58,6 +58,8 @@ export async function setStatsSharing(enabled: boolean): Promise<StatsSharing> {
   return take(answer?.value);
 }
 
+export const statsJoined = (): boolean => sharing?.joined === true;
+
 export const useStatsSharing = (): StatsSharing | null =>
   useSyncExternalStore(
     subscribe,

@@ -6,7 +6,7 @@ import { showDesktopToast } from '../desktop-toasts';
 import { t } from '../i18n';
 import { isMobileDeviceSurface } from '../mobile-surface';
 import { markStatsAsked, readStatsSharing, statsAsked, useStatsSharing } from '../shared-stats';
-import { openSharedStats } from '../shared-stats-window';
+import { ASK_SHARED_STATS_EVENT, openSharedStats } from '../shared-stats-window';
 import { atNextConnection, noteShownOnce, useCoreHeard, useShownOnce } from '../shown-once';
 import { starterGuideRetiredLocally, subscribeStarterGuideGone, useStarterGuideBlocking } from '../starter-guide-gate';
 import { afterStartupReads } from '../startup-reads';
@@ -17,7 +17,8 @@ const questionModule = deferredModule(() => import('../settings/stats-question')
 
 /** Whether to take part in the shared statistics, asked once by whichever client of the core comes first to it: as the
  *  starter guide goes away, once the start is over where none is under way, or in the place of an update's popup
- *  (use-release-news.tsx). Where the core has no server for them it never comes. */
+ *  (use-release-news.tsx). Where the core has no server for them it never comes. Whoever opens the statistics without
+ *  taking part gets it each time, in their place. */
 export function useStatsQuestion({
   free,
   start,
@@ -56,6 +57,12 @@ export function useStatsQuestion({
     else want();
     return now;
   });
+
+  useEffect(() => {
+    const ask = () => questionModule.load().then(() => setStage('open'), () => undefined);
+    window.addEventListener(ASK_SHARED_STATS_EVENT, ask);
+    return () => window.removeEventListener(ASK_SHARED_STATS_EVENT, ask);
+  }, []);
 
   const guideOpen = useStarterGuideBlocking();
   useEffect(() => (guideOpen ? afterStartupReads(prepare) : undefined), [guideOpen, prepare]);

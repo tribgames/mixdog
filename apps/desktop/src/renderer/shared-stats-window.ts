@@ -1,6 +1,9 @@
-export const OPEN_SHARED_STATS_EVENT = 'mixdog:open-shared-stats';
+import { statsJoined } from './shared-stats';
 
-/** Opens the statistics everybody who takes part shares. */
+export const OPEN_SHARED_STATS_EVENT = 'mixdog:open-shared-stats';
+export const ASK_SHARED_STATS_EVENT = 'mixdog:ask-shared-stats';
+
+/** Opens the statistics everybody who takes part shares. Who does not is asked to instead (useStatsQuestion). */
 export function openSharedStats(): void {
-  window.dispatchEvent(new window.Event(OPEN_SHARED_STATS_EVENT));
+  window.dispatchEvent(new window.Event(statsJoined() ? OPEN_SHARED_STATS_EVENT : ASK_SHARED_STATS_EVENT));
 }

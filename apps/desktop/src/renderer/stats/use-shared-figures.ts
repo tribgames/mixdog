@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { record } from '../record-utils';
-import { useStatsSharing } from '../shared-stats';
 import { readStatsFigures, type StatsFigures, type StatsPeriod } from './stats-figures';
 import type { StatsApi } from './stats-routes';
 
@@ -94,12 +93,6 @@ export function useSharedFigures(api: StatsApi | undefined, wanted: readonly Sta
     inSight.current = wanted;
     for (const period of wanted) if (!asked.current.has(period)) void ask(period);
   });
-  const joined = useStatsSharing()?.joined;
-  const wasJoined = useRef(joined);
-  useEffect(() => {
-    if (joined && wasJoined.current === false) for (const period of inSight.current) void follow(period, 'report');
-    wasJoined.current = joined;
-  }, [joined, follow]);
   return {
     of: (period: StatsPeriod) => read[period],
     again: () => {
