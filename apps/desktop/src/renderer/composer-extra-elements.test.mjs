@@ -128,7 +128,7 @@ test('cost: the usage ledger’s, whatever the live stats count', async (t) => {
     ]
   );
   assert.equal(view.text(), '$3.40');
-  assert.equal(view.node().title, '$3.40 est. cost');
+  assert.equal(view.node().title, '$3.40 API value');
   // A limit pressed whose window closed before it had loaded.
   focusQuotaUsage({ provider: 'openai-oauth' });
   await view.click();

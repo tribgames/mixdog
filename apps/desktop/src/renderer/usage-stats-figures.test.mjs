@@ -63,14 +63,15 @@ test('a request counted by its part inside the period reads as a whole one', asy
   assert.equal(document.querySelector(PROVIDER_ROW).cells[2].textContent, '1');
 });
 
-test('API-only catalog estimates are not labeled subscription value, estimated or no bill', async (context) => {
+test('the API value card is the whole amount; the API cost card, its API-key part, is not called estimated or unbilled', async (context) => {
   const render = harness(context);
   const stats = snapshot();
   stats.providers.push({ ...stats.providers[0], provider: 'openai-oauth', providerKind: 'oauth', costUsd: 7 });
+  Object.assign(stats.totals, { turns: 2, costUsd: 9 });
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   const cards = [...document.querySelectorAll('.stats-card')];
-  assert.match(cards[0].querySelector('b').textContent, /7/);
-  assert.match(cards[1].querySelector('b').textContent, /2/);
+  assert.equal(cards[0].textContent, `${t('API value')}$9.00`, 'the whole amount');
+  assert.equal(cards[1].querySelector('b').textContent, '$2.00', 'the part billed through API keys');
   assert.equal(cards[1].querySelector('small').textContent, t('API cost'));
   assert.equal(cards[1].textContent.includes(t('Not billed')), false);
   assert.equal(document.querySelector('.stats-surface').textContent.includes('(estimated)'), false);
@@ -86,7 +87,7 @@ test('models start expanded, request counts lead numeric columns, and cache hits
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   assert.deepEqual(
     [...document.querySelectorAll('thead th')].map((th) => th.textContent),
-    ['Provider', 'Share', 'Requests', 'tok/s', 'Input', 'Output', 'Cache hits', 'Hit rate', 'Tokens', 'Cost'].map(
+    ['Provider', 'Share', 'Requests', 'tok/s', 'Input', 'Output', 'Cache hits', 'Hit rate', 'Tokens', 'API value'].map(
       (key) => t(key)
     )
   );
@@ -209,7 +210,7 @@ test('wholly unpriced cost chart says price unavailable, while actual zero-cost 
   const stats = snapshot();
   stats.hourly = [{ key: '09', turns: 1, tokens: 100, costUsd: 0, costKnownTurns: 0 }];
   await render({ data: { getUsageStats: stats }, request: async () => stats });
-  await act(async () => button('Cost').click());
+  await act(async () => button('API value').click());
   assert.equal(document.querySelector('.stats-trend-empty').textContent, t('Price unavailable'));
   assert.equal(usageMoney(null), '—');
   assert.equal(usageMoney(0), '$0.00');
@@ -218,7 +219,7 @@ test('wholly unpriced cost chart says price unavailable, while actual zero-cost 
   assert.equal(usageMoney(0.0000001), '<$0.000001');
   const free = { ...stats, hourly: [{ ...stats.hourly[0], costKnownTurns: 1 }] };
   await render({ data: { getUsageStats: free }, request: async () => free });
-  assert.equal(document.querySelector('.stats-trend-empty').textContent, `${t('Cost')} $0.00`);
+  assert.equal(document.querySelector('.stats-trend-empty').textContent, `${t('API value')} $0.00`);
 });
 
 test('partial totals keep their amounts and price tooltip without trailing plus signs', async (context) => {
@@ -251,7 +252,7 @@ test('partial totals keep their amounts and price tooltip without trailing plus 
   assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '$1.04');
   assert.equal(document.querySelector(PROVIDER_ROW).cells[9].textContent, '$1.04');
   assert.equal(document.querySelector(MODEL_ROW).cells[9].textContent, '$1.04');
-  assert.equal(document.querySelector(PROVIDER_ROW).cells[9].title, t('Partial cost'));
+  assert.equal(document.querySelector(PROVIDER_ROW).cells[9].title, t('Partial API value'));
   assert.equal(
     document
       .querySelector('.stats-surface')
@@ -260,7 +261,7 @@ test('partial totals keep their amounts and price tooltip without trailing plus 
       ),
     false
   );
-  await act(async () => button('Cost').click());
+  await act(async () => button('API value').click());
   assert.equal(document.querySelector('.stats-trend-bar').getAttribute('aria-label'), '09:00 · $1.04');
   assert.equal(
     document.querySelector('.stats-trend header > span').textContent,

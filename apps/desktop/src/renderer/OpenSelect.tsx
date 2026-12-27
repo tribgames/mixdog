@@ -68,6 +68,11 @@ type MenuPosition = CSSProperties & { transformOrigin?: string };
 
 /** One row of `tiles` with its gap (16-overlays.css `.mx-menu-tile`), to place the menu before it renders. */
 const TILE_ROW_HEIGHT = 62;
+/** The menu's inset and border (16-overlays.css `.mx-menu`). */
+const MENU_FRAME = 14;
+/** A menu no taller than eight options stands whole where the window has room; a longer one scrolls from 240px,
+ *  its last row cut as the sign of more. */
+const WHOLE_MENU_HEIGHT = 8 * 30 + MENU_FRAME;
 
 function focusLost(): boolean {
   const focused = document.activeElement;
@@ -156,9 +161,11 @@ export function OpenSelect({
     // they open above (the whole pill is the anchor) and fall below only
     // when above cannot hold the menu.
     const groupCount = tiles ? 0 : options.reduce((sum, option) => sum + (option.groupLabel ? 1 : 0), 0);
+    const listHeight = options.length * 30 + groupCount * 24 + MENU_FRAME;
+    const listCap = listHeight > WHOLE_MENU_HEIGHT ? 240 : Number.POSITIVE_INFINITY;
     const estimatedHeight = tiles
       ? Math.ceil(options.length / tiles) * TILE_ROW_HEIGHT + 8
-      : Math.min(240, options.length * 30 + groupCount * 24 + 8);
+      : Math.min(listCap, listHeight);
     const rowWide = menuWidth === 'anchor';
     const geometry = anchoredPanelGeometry({
       trigger: anchorRect,
@@ -169,7 +176,7 @@ export function OpenSelect({
       placement: contextPillStyle ? 'above' : 'below',
     });
     const style = anchoredPanelStyle(geometry, anchorRect);
-    const placed = { ...style, width: geometry.width, maxHeight: Math.min(tiles ? 320 : 240, style.maxHeight) };
+    const placed = { ...style, width: geometry.width, maxHeight: Math.min(tiles ? 320 : listCap, style.maxHeight) };
     return rowWide ? onAnchorEdges(placed, anchorRect) : placed;
   }, [align, contextPillStyle, menuMinWidth, menuWidth, options, tiles]);
   const rememberPosition = useCallback(() => {

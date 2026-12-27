@@ -617,7 +617,7 @@ export function QuotaTrend({
                   <dd>{statsTokens(active.tokens)}</dd>
                 </div>
                 <div>
-                  <dt>{t('Est. value')}</dt>
+                  <dt>{t('API value')}</dt>
                   <dd title={`${quotaValueBreakdown(active)}\n${quotaValueCaution()}`}>{quotaValue(active)}</dd>
                 </div>
               </dl>
