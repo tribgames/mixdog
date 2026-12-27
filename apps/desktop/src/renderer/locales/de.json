@@ -7350,7 +7350,6 @@
   "Too many untracked files to bring along ({{files}}, limit {{limit}}). Add generated output to .gitignore, or leave the changes in the project folder.": "Zu viele nicht verfolgte Dateien zum Mitnehmen ({{files}}, Limit {{limit}}). Fügen Sie generierte Dateien zu .gitignore hinzu oder lassen Sie die Änderungen im Projektordner.",
   "Tool": "Tool",
   "Tool \"{{name}}\" was excluded from this session's requests because its input schema is invalid at {{pointer}}. Fix the tool's schema or disable the tool.": "Das Tool „{{name}}“ wurde aus den Anfragen dieser Sitzung ausgeschlossen, da sein Eingabeschema bei {{pointer}} ungültig ist. Korrigieren Sie das Schema oder deaktivieren Sie das Tool.",
-  "Tool activity": "Tool-Aktivität",
   "Tool approval required": "Tool-Genehmigung nötig",
   "Tool bridge": "Tool-Brücke",
   "Tool calls": "Tool-Aufrufe",

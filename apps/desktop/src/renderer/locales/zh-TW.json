@@ -7261,7 +7261,6 @@
   "Too many untracked files to bring along ({{files}}, limit {{limit}}). Add generated output to .gitignore, or leave the changes in the project folder.": "未追蹤的檔案太多，無法帶走（{{files}} 個，上限 {{limit}} 個）。請將產生的檔案加入 .gitignore，或將變更留在專案資料夾中。",
   "Tool": "工具",
   "Tool \"{{name}}\" was excluded from this session's requests because its input schema is invalid at {{pointer}}. Fix the tool's schema or disable the tool.": "工具「{{name}}」的輸入結構描述在 {{pointer}} 處無效，已從此工作階段的要求中排除。請修復該工具的結構描述或停用該工具。",
-  "Tool activity": "工具記錄",
   "Tool approval required": "需要工具核准",
   "Tool bridge": "工具橋接",
   "Tool calls": "工具呼叫",

@@ -7261,7 +7261,6 @@
   "Too many untracked files to bring along ({{files}}, limit {{limit}}). Add generated output to .gitignore, or leave the changes in the project folder.": "Quá nhiều tệp chưa theo dõi để mang theo ({{files}}, giới hạn {{limit}}). Thêm tệp sinh ra vào .gitignore hoặc giữ lại thay đổi trong thư mục dự án.",
   "Tool": "Công cụ",
   "Tool \"{{name}}\" was excluded from this session's requests because its input schema is invalid at {{pointer}}. Fix the tool's schema or disable the tool.": "Công cụ \"{{name}}\" đã bị loại khỏi các yêu cầu của phiên này vì lược đồ đầu vào không hợp lệ tại {{pointer}}. Hãy sửa lược đồ hoặc tắt công cụ.",
-  "Tool activity": "Hoạt động công cụ",
   "Tool approval required": "Cần phê duyệt công cụ",
   "Tool bridge": "Cầu nối công cụ",
   "Tool calls": "Gọi công cụ",

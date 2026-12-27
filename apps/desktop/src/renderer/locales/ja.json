@@ -7261,7 +7261,6 @@
   "Too many untracked files to bring along ({{files}}, limit {{limit}}). Add generated output to .gitignore, or leave the changes in the project folder.": "未追跡ファイルが多すぎて引き継げません（{{files}} 件、上限 {{limit}} 件）。生成物を .gitignore に追加するか、変更をプロジェクトフォルダーに残してください。",
   "Tool": "ツール",
   "Tool \"{{name}}\" was excluded from this session's requests because its input schema is invalid at {{pointer}}. Fix the tool's schema or disable the tool.": "ツール「{{name}}」は {{pointer}} の入力スキーマが無効なため、このセッションのリクエストから除外されました。ツールのスキーマを修正するか、ツールを無効にしてください。",
-  "Tool activity": "ツールの履歴",
   "Tool approval required": "ツールの承認が必要",
   "Tool bridge": "ツールブリッジ",
   "Tool calls": "ツール呼び出し",
