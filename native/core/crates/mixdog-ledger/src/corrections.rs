@@ -2,12 +2,12 @@
 //! [`apply`] writes a few of them in one transaction, and [`DONE`] is noted once all of them are written.
 //!
 //! Each correction is decided by what the ledger holds about its record, never by today's price table, and a corrected
-//! record is not found again: a correction that was interrupted, or that runs twice, goes on from what is left. Imported
-//! records, and days an import or a legacy total has a part in, are left as they are.
+//! record is not found again: a correction that was interrupted, or that runs twice, goes on from what is left. What an
+//! earlier release writes once they are done stays. Imported records, and days an import or a legacy total has a part in,
+//! are left as they are.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Weak;
@@ -97,10 +97,6 @@ enum To {
         cost: f64,
         fault: Fault,
     },
-    /// Listed as a send that used nothing by itself.
-    NoRequest {
-        signature: Arc<str>,
-    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -119,7 +115,6 @@ impl Correction {
             To::Priced { fault: Fault::Priority(_), .. } => "priority",
             To::Priced { fault: Fault::GrokLongPrompt, .. } => "grokLongPrompt",
             To::Priced { fault: Fault::GrokOtherModel, .. } => "grokOtherModel",
-            To::NoRequest { .. } => "parkedPauses",
         }
     }
 
@@ -166,7 +161,6 @@ struct Record {
     tokens: [f64; 4],
     cache_write_1h: f64,
     cost: Option<f64>,
-    duration_ms: f64,
 }
 
 impl Record {
@@ -195,7 +189,6 @@ pub fn plan(conn: &Connection) -> Result<Vec<Correction>> {
     let mut out = twin_searches(&source)?;
     let twins: HashSet<Vec<u8>> = out.iter().map(|twin| twin.id.clone()).collect();
     wrong_prices(&source, &twins, &mut out)?;
-    parked_pauses(&source, &mut out)?;
     Ok(out)
 }
 
@@ -228,7 +221,7 @@ impl<'a> Source<'a> {
     /// The records of `route` that `having` lets through.
     fn records(&self, route: &Route, having: &str) -> Result<Vec<Record>> {
         let sql = format!(
-            "SELECT e.day,e.id,e.ts,e.session,e.input,e.output,e.cache_read,e.cache_write,COALESCE(c.tokens,0),e.cost_usd,e.duration_ms
+            "SELECT e.day,e.id,e.ts,e.session,e.input,e.output,e.cache_read,e.cache_write,COALESCE(c.tokens,0),e.cost_usd
              FROM usage_events e LEFT JOIN usage_event_cache_1h c ON c.id=e.id WHERE e.route=?1 {having}"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
@@ -245,7 +238,6 @@ impl<'a> Source<'a> {
                 tokens: [row.get(4)?, row.get(5)?, row.get(6)?, row.get(7)?],
                 cache_write_1h: row.get(8)?,
                 cost: row.get(9)?,
-                duration_ms: row.get(10)?,
             });
         }
         Ok(out)
@@ -286,11 +278,10 @@ fn twin_searches(source: &Source<'_>) -> Result<Vec<Correction>> {
 
 fn fault_of(route: &Route) -> Option<Fault> {
     let (provider, model, source) = (route.text(0), route.text(1), route.text(4));
-    if matches!(provider, "openai" | "openai-oauth") && matches!(source, "subscription" | "catalog") {
-        // The API bills a request it served at the standard tier as one, whatever was asked for.
-        let served = route.rate_text("serviceTier");
-        let standard = served == "flex" || (route.text(2) == "api" && matches!(served, "default" | "provisioned_throughput"));
-        if route.rate_text("sentSpeedTier") != "priority" || route.rates.contains_key("requestServiceTier") || standard {
+    if provider == "openai-oauth" {
+        // The API's answers could name a premium tier, and be priced at it: only the subscription's are sure to be standard.
+        let standard = source == "subscription" && route.rate_text("serviceTier") == "default" && !route.rates.contains_key("requestServiceTier");
+        if !standard || route.rate_text("sentSpeedTier") != "priority" {
             return None;
         }
         return PRIORITY_TIMES.iter().find(|(id, _)| *id == route.rate_text("pricingModel")).map(|(_, times)| Fault::Priority(*times));
@@ -355,46 +346,10 @@ fn wrong_prices(source: &Source<'_>, twins: &HashSet<Vec<u8>>, out: &mut Vec<Cor
     Ok(())
 }
 
-/// A message given to an Antigravity prompt parked on a tool starts the next prompt and then ends the parked one. Where
-/// that one had itself come so, and ended without any usage, its end is no request: the prompts around it have the usage.
-/// Such an end is told by its time alone: the prompt before it was still running when it began, and the next had begun
-/// when it ended. Any other record without a measurement may be a request, and stays unknown.
-fn parked_pauses(source: &Source<'_>, out: &mut Vec<Correction>) -> Result<()> {
-    type Turns<'a> = BTreeMap<(i64, &'a str, &'a str), Vec<(&'a Route, Record)>>;
-    let mut prompts = Turns::new();
-    for route in source.routes.iter().filter(|route| route.text(0) == "acp-antigravity") {
-        // A step that only parked has no duration of its own.
-        for record in source.records(route, "AND e.duration_ms>0")? {
-            prompts.entry((record.session, route.text(3), route.text(8))).or_default().push((route, record));
-        }
-    }
-    let mut none: HashMap<i64, Arc<str>> = HashMap::new();
-    for turn in prompts.values_mut() {
-        turn.sort_by_key(|(_, record)| record.ts);
-        for prompt in turn.windows(3) {
-            let [(_, before), (route, record), (_, next)] = prompt else { continue };
-            let unmeasured = route.text(4) == "unpriced" && route.rate_text("unpricedReason") == "unmeasured-input";
-            let began = |record: &Record| record.ts as f64 - record.duration_ms;
-            let within = began(record) < before.ts as f64 && began(next) < record.ts as f64;
-            if !unmeasured || !within || record.cost.is_some() || record.tokens != [0.0; 4] {
-                continue;
-            }
-            let signature = none.entry(route.id).or_insert_with(|| {
-                let mut rates = route.rates.clone();
-                rates.retain(|key, _| !matches!(key.as_str(), "inputTokensKnown" | "outputTokensKnown" | "unpricedReason"));
-                route.with(NO_USAGE_COST_SOURCE, rates)
-            });
-            out.push(record.to(route, To::NoRequest { signature: signature.clone() }));
-        }
-    }
-    Ok(())
-}
-
 /// Corrects `step` in one transaction, with the daily totals and the sessions of the days. A record that is no longer as
-/// it was planned is left alone; how many were.
-pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<usize> {
+/// it was planned is left alone.
+pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut left = 0;
     let mut moved = Moved::new();
     let mut touched = BTreeSet::new();
     let mut uncounted: BTreeMap<(String, i64), f64> = BTreeMap::new();
@@ -405,7 +360,6 @@ pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<usize> {
             _ => true,
         };
         if !twin_stands || stored(&tx, id)? != Some((*route, *cost)) {
-            left += 1;
             continue;
         }
         let record = kept(&tx, id)?;
@@ -416,8 +370,7 @@ pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<usize> {
                     tx.prepare_cached(&format!("DELETE FROM {table} WHERE id=?1"))?.execute([id])?;
                 }
             }
-            To::Priced { signature, cost, .. } => rewrite(&tx, id, &record, signature, Some(*cost), &mut moved)?,
-            To::NoRequest { signature } => rewrite(&tx, id, &record, signature, None, &mut moved)?,
+            To::Priced { signature, cost, .. } => rewrite(&tx, id, &record, signature, *cost, &mut moved)?,
         }
         let priced = if let To::Priced { cost, .. } = to { Some(*cost) } else { None };
         crate::share::recount(&tx, record.ts, &decode_usage_id(id), |counted| {
@@ -438,20 +391,20 @@ pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<usize> {
     }
     uncount_sessions(&tx, &uncounted)?;
     tx.commit()?;
-    Ok(left)
+    Ok(())
 }
 
 fn stored(tx: &Transaction, id: &[u8]) -> Result<Option<(i64, Option<f64>)>> {
     Ok(tx.prepare_cached("SELECT route,cost_usd FROM usage_events WHERE id=?1")?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
 }
 
-fn rewrite<'a>(tx: &Transaction, id: &[u8], record: &Kept, signature: &'a str, cost: Option<f64>, moved: &mut Moved<'a>) -> Result<()> {
+fn rewrite<'a>(tx: &Transaction, id: &[u8], record: &Kept, signature: &'a str, cost: f64, moved: &mut Moved<'a>) -> Result<()> {
     let route = intern(tx, "usage_routes", "signature", signature)?;
     tx.prepare_cached("UPDATE usage_events SET route=?1,cost_usd=?2 WHERE id=?3")?.execute(params![route, cost, id])?;
     if kept(tx, id)? != *record {
         return Err(LedgerError::RepairIntegrity);
     }
-    note_moved(moved, signature, cost, 1, record);
+    note_moved(moved, signature, Some(cost), 1, record);
     Ok(())
 }
 
@@ -505,15 +458,11 @@ pub(crate) async fn correct_once(writer: Weak<UsageWriter>, reader: Arc<UsageRea
         let (records, usd) = report.entry(correction.name()).or_default();
         (*records, *usd) = (*records + 1, *usd + correction.moves_usd());
     }
-    let mut left = 0;
     while !plan.is_empty() {
         let rest = plan.split_off(plan.len().min(STEP));
         let Some(applied) = writer.upgrade().map(|writer| writer.correct(plan, rest.is_empty())) else { return Ok(()) };
-        left += applied.await?;
+        applied.await?;
         plan = rest;
-    }
-    if left > 0 {
-        return Ok(());
     }
     let moved: Map<String, Value> =
         report.into_iter().map(|(name, (records, usd))| (name.to_owned(), serde_json::json!({ "records": records, "usd": usd }))).collect();

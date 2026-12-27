@@ -101,7 +101,7 @@ enum Command {
     Correct {
         step: Vec<Correction>,
         last: bool,
-        reply: ReplyTx<Result<usize>>,
+        reply: ReplyTx<Result<()>>,
     },
     /// `liveSince` and `importedThrough`.
     HistoryState {
@@ -696,8 +696,8 @@ impl UsageWriter {
         }
     }
 
-    /// Applies a step of the corrections; how many of its records were not as planned any more.
-    pub(crate) fn correct(&self, step: Vec<Correction>, last: bool) -> impl Future<Output = Result<usize>> + Send + 'static + use<> {
+    /// Applies a step of the corrections.
+    pub(crate) fn correct(&self, step: Vec<Correction>, last: bool) -> impl Future<Output = Result<()>> + Send + 'static + use<> {
         let queued = self.enqueue(|reply| Command::Correct { step, last, reply });
         async move { queued?.await? }
     }
