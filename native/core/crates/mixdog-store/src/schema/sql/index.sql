@@ -53,7 +53,7 @@ CREATE TABLE sessions (
     classification TEXT,
     archived INTEGER NOT NULL CHECK (archived IN (0,1)),
     -- The `[Image]`/`[Video]`/`[File]` placeholder kind when the display title is a
-    -- localized label; refolded when the UI language changes.
+    -- localized label.
     title_kind TEXT CHECK (title_kind IN ('image','video','file')),
     -- localeCompare order of `id` as bytes (FORMAT.md §8.2).
     id_key BLOB NOT NULL,

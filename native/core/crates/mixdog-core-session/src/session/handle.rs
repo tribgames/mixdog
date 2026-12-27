@@ -981,12 +981,23 @@ impl SessionHandle {
             .cloned()
             .ok_or_else(|| CoreError::InvalidParams { path: "messages".into(), expected: "the room row messages".into() })?;
         let _one_at_a_time = self.reactions.enter(&req.ctx.cancel).await.map_err(caller_cancelled)?;
-        let context = self.history_context();
         // An inheritance carries the source's messages whole (`target.messages.push(...)`): none is judged held.
-        let fresh = if dedupe { super::room_log::fresh_rows(context.read().await?.iter().map(|(_, message)| message), messages) } else { messages };
-        if fresh.is_empty() {
+        let fresh = if dedupe {
+            // An earlier post whose caller stopped waiting, or whose write failed, may still be on its way to the log. Asked
+            // first: a row stored in between is read from the log.
+            let unsaved = cancellable(&req.ctx.cancel, self.unsaved_rows()).await??;
+            let stored = self.history_context().read().await?;
+            let unstored = super::room_log::fresh_rows(stored.iter().map(|(_, message)| message), messages);
+            if unstored.is_empty() {
+                return Ok(Reply::Value(json!({ "added": 0 })));
+            }
+            // With every row on its way the commit still goes: it is stored behind them, so its answer says they are.
+            super::room_log::fresh_rows(unsaved.iter().map(|(_, message, _)| message), unstored)
+        } else if messages.is_empty() {
             return Ok(Reply::Value(json!({ "added": 0 })));
-        }
+        } else {
+            messages
+        };
         // Each row's facts read the prompt-attachment store: an io-lane job.
         let store = self.deps.attachments.clone();
         let rows = on_lane_wait(self.deps.lanes.io, &req.ctx.cancel, move |lane| {

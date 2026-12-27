@@ -461,17 +461,28 @@ pub struct RoutineResultQueue {
     handoffs: Arc<dyn Handoffs>,
     /// `crypto.randomUUID()` of the wake batch ids; a test fixes the sequence.
     uuids: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Counted once the write is in, so a read that missed the rows was begun at an older count.
+    additions: std::sync::atomic::AtomicU64,
 }
 
 impl RoutineResultQueue {
     pub fn new(state: StateJson, limit: usize, caps: QueueCaps, clock: Arc<dyn Clock>, handoffs: Arc<dyn Handoffs>) -> Self {
-        Self { state, limit, caps, clock, handoffs, uuids: Arc::new(|| uuid::Uuid::new_v4().to_string()) }
+        Self { state, limit, caps, clock, handoffs, uuids: Arc::new(|| uuid::Uuid::new_v4().to_string()), additions: Default::default() }
     }
 
     /// The same queue with its own source of batch-id uuids.
     pub fn with_uuids(mut self, uuids: Arc<dyn Fn() -> String + Send + Sync>) -> Self {
         self.uuids = uuids;
         self
+    }
+
+    /// How often rows were queued in this process, whatever the home.
+    pub(super) fn additions(&self) -> u64 {
+        self.additions.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn count_addition(&self) {
+        self.additions.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     pub fn watch_cap(&self) -> usize {
@@ -691,25 +702,28 @@ impl RoutineResultQueue {
     pub async fn add(&self, home: &str, item: Value, unwatch: Vec<String>) -> Result<bool, String> {
         let home = home.to_string();
         let (limit, round_targets) = (self.limit, self.caps.round_targets);
-        self.update(move |stored, now| {
-            if !unwatch.is_empty() && !unwatch.iter().any(|run_id| stored.watches.get(run_id).is_some_and(truthy)) {
-                return Ok((None, false));
-            }
-            // An answer's end that open sends converging on it each report: queued once (folded into the queued end),
-            // never reposted.
-            let next: Option<Doc> = if let Some(folded) = with_folded_report(&stored, &home, &item) {
-                Some(folded)
-            } else if item.get("roundTrip") != Some(&Value::Bool(true)) {
-                appended_items(&stored, &home, std::slice::from_ref(&item), limit, 0.0)?
-            } else {
-                counted_round_trip(&stored, &home, &item, limit, round_targets, now)?
-            };
-            let base_changed = next.is_some();
-            let mut base = next.unwrap_or(stored);
-            let watches_changed = drop_watches(&mut base, &unwatch);
-            Ok(if base_changed || watches_changed { (Some(base), true) } else { (None, true) })
-        })
-        .await
+        let added = self
+            .update(move |stored, now| {
+                if !unwatch.is_empty() && !unwatch.iter().any(|run_id| stored.watches.get(run_id).is_some_and(truthy)) {
+                    return Ok((None, false));
+                }
+                // An answer's end that open sends converging on it each report: queued once (folded into the queued end),
+                // never reposted.
+                let next: Option<Doc> = if let Some(folded) = with_folded_report(&stored, &home, &item) {
+                    Some(folded)
+                } else if item.get("roundTrip") != Some(&Value::Bool(true)) {
+                    appended_items(&stored, &home, std::slice::from_ref(&item), limit, 0.0)?
+                } else {
+                    counted_round_trip(&stored, &home, &item, limit, round_targets, now)?
+                };
+                let base_changed = next.is_some();
+                let mut base = next.unwrap_or(stored);
+                let watches_changed = drop_watches(&mut base, &unwatch);
+                Ok(if base_changed || watches_changed { (Some(base), true) } else { (None, true) })
+            })
+            .await;
+        self.count_addition();
+        added
     }
 
     /// Keeps `watch` (`{ runId, agentId, homeSessionId, taskSessionId, title, target? }`) until its
@@ -823,15 +837,18 @@ impl RoutineResultQueue {
     pub async fn move_home(&self, from: &str, to: &str) -> Result<(), String> {
         let (from, to) = (from.to_string(), to.to_string());
         let limit = self.limit;
-        self.update(move |doc, _| {
-            let items = list_of(&doc.homes, &from);
-            let dropped = count_of(doc.omitted.get(&from).and_then(|o| o.get("count")));
-            let mut next = appended_items(&doc, &to, &items, limit, dropped)?.unwrap_or(doc);
-            next.homes.shift_remove(&from);
-            next.omitted.shift_remove(&from);
-            Ok((Some(next), ()))
-        })
-        .await
+        let moved = self
+            .update(move |doc, _| {
+                let items = list_of(&doc.homes, &from);
+                let dropped = count_of(doc.omitted.get(&from).and_then(|o| o.get("count")));
+                let mut next = appended_items(&doc, &to, &items, limit, dropped)?.unwrap_or(doc);
+                next.homes.shift_remove(&from);
+                next.omitted.shift_remove(&from);
+                Ok((Some(next), ()))
+            })
+            .await;
+        self.count_addition();
+        moved
     }
 
     /// Dequeues the posted `run_ids` (and the posted omission notice `omitted`); those in `wake`

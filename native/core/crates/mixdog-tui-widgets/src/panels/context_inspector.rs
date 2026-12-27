@@ -41,8 +41,20 @@ impl InspectorProps<'_> {
         4.max(self.columns.saturating_sub(4))
     }
 
+    /// The map and its lines leave a category at least one row.
+    fn shows_map(&self) -> bool {
+        self.rows >= 8
+    }
+
     fn visible_rows(&self, in_category: bool) -> usize {
-        1.max(self.rows.saturating_sub(if in_category { 3 } else { 7 }))
+        let taken = if in_category {
+            3
+        } else if self.shows_map() {
+            7
+        } else {
+            1
+        };
+        1.max(self.rows.saturating_sub(taken))
     }
 
     fn preview_rows(&self) -> usize {
@@ -375,7 +387,7 @@ pub fn paint_context_inspector(painter: &mut Painter, x: i32, y: i32, props: &In
                 .map(|row| text_or_empty(field(Some(row), "label")))
                 .unwrap_or_default();
             line(painter, &fit_line(&label, width), Style { bold: true, ..Style::default() });
-        } else {
+        } else if props.shows_map() {
             let map_columns = 4.max(32.min(width));
             let tokens: Vec<CategoryTokens> = categories
                 .iter()

@@ -9,6 +9,7 @@
 use mixdog_term::selection::{CellSpan, SelectionRect as TermRect, line_rect_at, word_rect_at};
 use mixdog_term::{KeyFlags, MouseReport};
 use mixdog_tui_style::{Key, theme_color};
+use mixdog_tui_widgets::panels::context_inspector::InspectorEffect;
 use mixdog_tui_widgets::question::{QuestionAction, QuestionState, questions_of};
 use serde_json::{Value, json};
 
@@ -25,10 +26,12 @@ use crate::handlers::paste::handle_prompt_paste;
 use crate::handlers::queue_restore::{RestoreOptions, restore_queued_to_prompt};
 use crate::mouse::host::{PromptSelection, RenderStore};
 use crate::mouse::{HintTone as MouseHint, Mouse};
+use crate::panels::context::{inspect_preview, open_context_panel};
 use crate::slash::commands::OverlayOwner;
 use crate::slash::palette::{PaletteInputs, PaletteKind, SlashPalette, clamp_slash_index, derive_slash_palette, fetch_mention_skills, mention_active};
 use crate::slash::workflow_cycle::{TabCycleOverlays, workflow_tab_cycle};
 use crate::transcript::scroll::engine::ScrollHost;
+use crate::view::panel::{btw_props, context_props, usage_props};
 use crate::view::{PaletteMove, step_palette_index};
 pub(super) use prompt_host::text_of;
 
@@ -242,6 +245,7 @@ impl AppState {
                 || !self.chrome.is_ready()
                 || self.surface.picker().is_some()
                 || self.surface.context().is_some()
+                || self.surface.usage().is_some()
                 || state.get("toolApproval").is_some_and(|approval| approval.is_object()),
             interrupt_active: state.get("busy") == Some(&Value::Bool(true)),
             command_palette_active: palette.slash_palette_open && count > 0,
@@ -327,7 +331,8 @@ impl AppState {
 
     // ---- the keys --------------------------------------------------------------------------------------------------
 
-    /// One decoded key: the global handler, then the picker on screen, the tool approval and the prompt.
+    /// One decoded key: the global handler, then the picker on screen, the tool approval, the context, usage and `/btw` panels
+    /// and the prompt.
     pub fn on_key(&mut self, input: &str, key: &KeyFlags) {
         if handle_global_key(self, input, key) == GlobalKeyOutcome::Consumed {
             return;
@@ -338,11 +343,55 @@ impl AppState {
         if self.approval_input(input, key) {
             return;
         }
+        if self.context_input(input, key) {
+            return;
+        }
+        if self.usage_input(key) {
+            return;
+        }
         if self.text_entry_open() {
             self.text_entry_key(input, key);
             return;
         }
+        if self.btw_input(key) {
+            return;
+        }
         self.prompt_key(input, key);
+    }
+
+    /// The keys of the context panel on screen: its inspector's, which fetches the preview of the entry opened.
+    fn context_input(&mut self, input: &str, key: &KeyFlags) -> bool {
+        let Some(panel) = self.surface.context() else { return false };
+        let effect = self.context_state.handle_key(input, key, &context_props(panel, self.view_columns, self.floating_panel_rows));
+        match effect {
+            InspectorEffect::None => {}
+            InspectorEffect::Refresh => {
+                open_context_panel(self);
+            }
+            InspectorEffect::Inspect { id, revision, token } => {
+                let outcome = inspect_preview(self, &id, &revision);
+                self.context_state.finish_inspect(token, outcome);
+            }
+        }
+        true
+    }
+
+    /// The keys of the usage panel on screen. It hides the prompt box, so no key goes on to it.
+    fn usage_input(&mut self, key: &KeyFlags) -> bool {
+        let Some(dashboard) = self.surface.usage() else { return false };
+        self.usage_state.handle_key(key, &usage_props(dashboard, self.view_columns, self.floating_panel_rows));
+        true
+    }
+
+    /// The page keys of the `/btw` panel. The prompt box stays in use under it and takes the rest, Escape included, which
+    /// closes the panel first; an open slash palette shows in the panel's place and pages itself.
+    fn btw_input(&mut self, key: &KeyFlags) -> bool {
+        if !(key.page_up || key.page_down) || self.palette().slash_palette_open {
+            return false;
+        }
+        let Some(panel) = self.btw.panel() else { return false };
+        self.btw_state.handle_key(key, &btw_props(panel, self.view_columns, self.floating_panel_rows));
+        true
     }
 
     /// The keys of the tool approval panel on screen: the picker's arrows and Enter, or the question panel's own keys.

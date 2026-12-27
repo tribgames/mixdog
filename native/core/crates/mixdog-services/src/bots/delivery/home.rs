@@ -31,6 +31,10 @@ use crate::scheduler::Clock;
 /// Task report statuses that post a row and wake nobody.
 const QUIET_TASK_STATUSES: [&str; 2] = ["started", "blocked"];
 
+fn is_agent_thread(session_id: &str) -> bool {
+    agent_id_of_home_session(session_id).is_some() || room_member_of_session(session_id).is_some()
+}
+
 /// A coding task session's report into the home of the agent that created it (`report` of
 /// `enqueueTask`).
 #[derive(Debug, Clone, Default)]
@@ -146,6 +150,8 @@ pub struct AgentHomeDelivery {
     held_shown: Mutex<HashSet<String>>,
     /// Per thread, one posting turn at a time.
     posting: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// Thread → [`RoutineResultQueue::additions`] as its last post before a turn left it nothing to post.
+    clear: Mutex<HashMap<String, u64>>,
     /// The process's sensitive values: a task's or routine run's reply leaves its session with them as the marker.
     marks: std::sync::OnceLock<Arc<crate::memory::sensitive::SensitiveStore>>,
     /// The calls of `drain` so far: a test waits for the one a settled wake's task makes.
@@ -180,6 +186,7 @@ impl AgentHomeDelivery {
             wait_logged: Mutex::default(),
             held_shown: Mutex::default(),
             posting: Mutex::default(),
+            clear: Mutex::default(),
             marks: std::sync::OnceLock::new(),
             #[cfg(test)]
             drain_calls: watch::channel(0).0,
@@ -501,22 +508,27 @@ impl AgentHomeDelivery {
     /// routine, a wake): posts its queued rows that wake nobody — start and wait lines of the sessions
     /// its agent handed work to, held requests, routine results — in queue
     /// order, so the turn reads them before its prompt. Rows that wake the agent stay for the drain
-    /// after the turn. A failure is logged; the turn goes on and the drain posts the rows later.
+    /// after the turn. A failure is logged; the turn goes on and the drain posts the rows later. So
+    /// does a post still going after `missing_retry`, the wait after which the delivery tries a
+    /// thread again: a storage job that hangs is never given up by its lane.
     pub async fn post_before_turn(&self, home: &str) {
-        if let Err(error) = self.posting_for(home, self.post_before(home)).await {
+        let wait = self.config.missing_retry;
+        let posted = mixdog_rt::time::timeout(wait, self.posting_for(home, self.post_before(home))).await;
+        if let Err(error) = posted.unwrap_or_else(|_| Err(format!("still going after {} s", wait.as_secs()))) {
             self.log(&format!("posting the rows owed before a turn of {home} failed: {error}"));
         }
     }
 
     async fn post_before(&self, home: &str) -> Result<(), String> {
+        let additions = self.queue.additions();
         let items: Vec<Value> = self.queue.items(home).await?.into_iter().filter(|item| !wakes_agent(item)).collect();
         let omitted = self.queue.omitted(home).await?;
-        if items.is_empty() && omitted.is_none() {
-            return Ok(());
+        if !items.is_empty() || omitted.is_some() {
+            let Some(thread) = self.threads.load(home).await?.filter(|thread| !thread.closed) else { return Ok(()) };
+            self.post_rows(home, &thread, &items, omitted.as_ref()).await?;
+            self.queue.remove(home, run_ids_of(&items), omitted, Vec::new()).await?;
         }
-        let Some(thread) = self.threads.load(home).await?.filter(|thread| !thread.closed) else { return Ok(()) };
-        self.post_rows(home, &thread, &items, omitted.as_ref()).await?;
-        self.queue.remove(home, run_ids_of(&items), omitted, Vec::new()).await?;
+        lock(&self.clear).insert(home.to_string(), additions);
         Ok(())
     }
 
@@ -524,9 +536,15 @@ impl AgentHomeDelivery {
     /// member session starts, its queued rows that wake nobody post first. Nothing for any other
     /// session.
     pub async fn post_before_agent_turn(&self, session_id: &str) {
-        if agent_id_of_home_session(session_id).is_some() || room_member_of_session(session_id).is_some() {
+        if is_agent_thread(session_id) {
             self.post_before_turn(session_id).await;
         }
+    }
+
+    /// Whether [`Self::post_before_agent_turn`] may have rows of `session_id` to post, told without
+    /// reading the queue: false once it left none and nothing was queued since.
+    pub fn may_owe_before_turn(&self, session_id: &str) -> bool {
+        is_agent_thread(session_id) && lock(&self.clear).get(session_id) != Some(&self.queue.additions())
     }
 
     // --- the drain ---
