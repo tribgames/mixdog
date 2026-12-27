@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { projectSettledTranscriptRows } from './transcript-rows.ts';
 import { lineCountsOf } from './tool-line-counts.tsx';
-import { toolWorkSummary } from './transcript-tool-core.ts';
+import { runningCallWords, toolWorkSummary } from './transcript-tool-core.ts';
 import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 import { changedPart } from './transcript-word-change.tsx';
+import { callsTogether, paceFoldedWords, paceWords } from './working-line.ts';
 
 const call = (name, args, extra) => ({
   kind: 'tool',
@@ -134,6 +135,87 @@ test('a group says what was done by kind, in a fixed order, three kinds and then
     toolWorkSummary([...taken, read('a.ts'), read('a.ts')], { total: 6 }).match(/read \d+ files/)[0],
     'read 6 files'
   );
+});
+
+test('the line over the work names a file, an address or a description, never a pattern or a command as it was typed', () => {
+  const said = (name, args) => {
+    const running = call(name, args, { result: undefined, completedAt: undefined });
+    const { text, detail, after } = runningCallWords([running], (item) => desktopToolActivityItemPresentation(item));
+    return [text, detail, after].filter(Boolean).join(' ');
+  };
+  assert.equal(said('grep', { pattern: '(?i)(tok/s|first token)', path: 'src' }), 'Searching code');
+  assert.equal(said('grep', { pattern: 'observe::', path: ['src', 'tests'] }), 'Searching code');
+  assert.equal(said('grep', { pattern: ['a', 'b'], path: 'src' }), 'Searching for 2 patterns');
+  assert.equal(said('glob', { pattern: '**/*.{css,css.br}' }), 'Finding files');
+  assert.equal(said('find', { query: 'core select' }), 'Finding files');
+  assert.equal(said('shell', { command: 'git log --oneline | head' }), 'Running a command');
+  assert.equal(said('terminal', { action: 'run', command: 'npm run dev | tee log' }), 'Terminal');
+  assert.equal(said('shell', { command: 'git log', description: 'Read the history' }), 'Read the history');
+  assert.equal(said('read', { file_path: 'src/main.ts' }), 'Reading main.ts');
+  assert.equal(said('web_search', { query: 'electron release notes' }), 'Searching for electron release notes');
+});
+
+test('calls made together are told of together until the last of them ends', () => {
+  const pace = {};
+  const said = (calls) => {
+    const running = calls.filter((item) => item.completedAt === undefined);
+    const together = callsTogether(pace, running, calls);
+    return running.length > 0
+      ? runningCallWords(together, (item) => desktopToolActivityItemPresentation(item)).text
+      : '';
+  };
+  const runs = (item) => ({ ...item, result: undefined, completedAt: undefined });
+  const before = call('edit', { file_path: 'z.ts' }, { id: 'e' });
+  const [read, one, two] = [
+    call('read', { file_path: 'a.ts' }, { id: 'r' }),
+    call('shell', { command: 'x' }, { id: 'c1' }),
+    call('shell', { command: 'y' }, { id: 'c2' }),
+  ];
+  const all = 'Running 2 commands, reading 1 file';
+  assert.equal(said([before]), '');
+  assert.equal(said([before, runs(read), runs(one), runs(two)]), all);
+  assert.equal(said([before, read, runs(one), runs(two)]), all);
+  assert.equal(said([before, read, one, runs({ ...two, id: 'm', rowId: 'c2' })]), all, 'by the row it stands for');
+  assert.equal(said([before, read, one, two]), '');
+  const next = call('grep', { pattern: 'x' }, { id: 'g', provisional: true });
+  assert.equal(said([before, read, one, two, runs(next)]), 'Searching code', 'the next answer begins anew');
+  assert.equal(said([before, read, one, two, next]), '');
+  const later = runs(call('shell', { command: 'z' }, { id: 'c3', provisional: true }));
+  assert.equal(
+    said([before, read, one, two, next, later]),
+    'Running 1 command, running 1 search',
+    'one that ended while the answer was still written'
+  );
+  const timed = (item, startedAt, completedAt) => ({ ...item, startedAt, completedAt });
+  const seenLate = [timed(before, 1, 9), timed(read, 10, 14), timed(one, 13, 20), runs({ ...two, startedAt: 15 })];
+  delete pace.together;
+  assert.equal(said(seenLate), all, 'and those that had ended before the line was seen');
+});
+
+test('calls that end while the words before still stand are told of after them', () => {
+  const one = { text: 'Reading a.ts' };
+  const four = { text: 'Reading 4 files', kind: 'many' };
+  const folded = { shown: undefined, since: 0, silentSince: 0 };
+  const says = (told, now, rest) => {
+    const wait = paceFoldedWords(folded, { told, rest, writing: false, thoughtAt: 0 }, now);
+    return [folded.shown?.text, wait > 0];
+  };
+  assert.deepEqual(says(one, 1000), ['Reading a.ts', false]);
+  assert.deepEqual(says(four, 1100), ['Reading a.ts', true]);
+  assert.deepEqual(says(null, 1200), ['Reading a.ts', true]);
+  assert.deepEqual(says(null, 1650), ['Reading 4 files', true]);
+  assert.deepEqual(says(null, 7000), [undefined, false], 'then the model thinks');
+  says(one, 8000);
+  says(four, 8100);
+  assert.deepEqual(says(null, 8700, { text: 'Read 4 files' }), ['Read 4 files', true], 'what is over says so itself');
+
+  const open = { shown: undefined, since: 0, silentSince: 0 };
+  const line = (told, now) => [paceWords(open, told, now) > 0, open.shown?.text];
+  assert.deepEqual(line(one, 1000), [false, 'Reading a.ts']);
+  assert.deepEqual(line(four, 1100), [true, 'Reading a.ts']);
+  assert.deepEqual(line(null, 1200), [true, 'Reading a.ts']);
+  assert.deepEqual(line(null, 1650), [true, 'Reading 4 files']);
+  assert.deepEqual(line(null, 2300), [false, undefined]);
 });
 
 test('the total of a group adds up each of its edits once, as their rows have them', () => {

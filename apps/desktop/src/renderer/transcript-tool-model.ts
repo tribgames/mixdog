@@ -63,6 +63,7 @@ import {
   shortMachineId,
   toolActivityRepresentedKeys,
   toolActivitySubject,
+  toolActivitySubjectCounts,
   toolActivityTargets,
   mcpToolSubject,
   visualizeRowSubject,
@@ -171,9 +172,8 @@ interface DesktopToolActivityItemPresentation {
   /** The subject names the target itself, so it may open it. A search
    *  pattern beside a search folder is not a link to that folder. */
   subjectIsTarget: boolean;
-  /** How the row sets its subject: a file or a count of them reads as a
-   *  name, a command or pattern as code, anything else as plain words. */
-  subjectKind: 'target' | 'code' | 'text';
+  /** Whether the subject is code as it was typed, a pattern or a command, which the line over the work leaves to the row. */
+  subjectKind: 'code' | 'text';
   /** A read, grep or code-graph result as per-file sections of numbered rows. */
   sections: ToolOutputSection[];
   /** A glob, find or list result as file rows, with the lines that are not. */
@@ -540,6 +540,9 @@ function presentationSubject(
     text = visualizeRowSubject(action, args, visualizeTabTitle) || summary;
   } else if (normalizedName === 'load_tool') text = loadToolSubject(args) || summary;
   else if (mcp) text = mcpToolSubject(String(mcp.tool || ''), summary);
+  // A command is written before what it does: while more of the input may follow, the row does not say the command.
+  else if (item.inputStreaming === true && COMMAND_CALL_TOOLS.test(normalizedName))
+    text = toolActivitySubject(normalizedName, { description: args.description }, '');
   else text = toolActivitySubject(normalizedName, action && !args.action ? { ...args, action } : args, summary);
   const subject = toolActivityRedactInlineSecrets(text, args);
   // A command is the user's own text; every other subject may carry machine
@@ -1082,20 +1085,6 @@ function describeResultLabel(describe: { missing: string[]; blocked: string[] })
   ].join(' · ');
 }
 
-function presentationSubjectKind(
-  normalizedName: string,
-  subject: string,
-  targetPath: string,
-  targets: readonly string[],
-  described: boolean
-): 'target' | 'code' | 'text' {
-  // A file, or a bare count of targets ("4 files"), names what was touched.
-  if ((targetPath && subject.startsWith(targetPath)) || (targets.length > 0 && !subject.includes(' · '))) {
-    return 'target';
-  }
-  return CODE_SUBJECT_TOOLS.test(normalizedName) && !described ? 'code' : 'text';
-}
-
 export function desktopToolActivityItemPresentation(
   row: TranscriptItem,
   nowMs = Date.now(),
@@ -1223,10 +1212,12 @@ export function desktopToolActivityItemPresentation(
   const listing = presentationListing(normalizedName, args, outputText);
   const sectionCopyText = presentationSectionCopyText(normalizedName, outputText, previewText, sections);
   const described = Boolean(named ? started?.described : command && toolActivityFirstText(args, 'description'));
-  const subjectKind =
-    named?.kind === 'command' && !described
-      ? 'code'
-      : presentationSubjectKind(normalizedName, subject, targetPath, targets, described);
+  const code = named
+    ? named.kind === 'command'
+    : (CODE_SUBJECT_TOOLS.test(normalizedName) && !toolActivitySubjectCounts(normalizedName, args)) ||
+      (normalizedName === 'terminal' && toolActivityFirstText(args, 'command') !== '');
+  const subjectKind = code && !described ? 'code' : 'text';
+  const subjectIsTarget = subjectKind === 'text' && Boolean(targetPath) && subject.startsWith(targetPath);
   const promptText = normalizedName === 'agent' && !model.isAgentResponse ? toolActivityFirstText(args, 'prompt') : '';
   // A finished background task with nothing to read keeps no disclosure where its
   // command is the subject: its status and id ride on the closed row.
@@ -1266,7 +1257,9 @@ export function desktopToolActivityItemPresentation(
   );
   // The words of an agent row stand alone; only a failure or a cancellation is told beside them.
   const agentWordsAlone = normalizedName === 'agent' && tone === 'neutral' && model.terminalStatus !== 'cancelled';
-  const headerTarget = patchSummary ? localizePatchTarget(patchSummary[1]) : fileHeaderSubject(subject, targetPath);
+  const headerTarget = patchSummary
+    ? localizePatchTarget(patchSummary[1])
+    : fileHeaderSubject(subject, subjectIsTarget ? targetPath : '');
   const headerSubject = importedCount ? `×${importedCount}` : rowSubject(normalizedName, headerTarget);
   // The row of a completion and of a cancel says how it ended; a line of the text it says it with is no second outcome.
   const saidOnRow = cancelReceipt !== null || (metaOnRow && tone === 'neutral');
@@ -1307,8 +1300,8 @@ export function desktopToolActivityItemPresentation(
     targetPath,
     ...(normalizedName === 'read' && Number(args.offset) > 0 ? { targetLine: Math.floor(Number(args.offset)) } : {}),
     headerSubject,
-    subjectIsTarget: Boolean(targetPath) && subject.startsWith(targetPath),
-    subjectKind: patchSummary ? 'target' : subjectKind,
+    subjectIsTarget,
+    subjectKind,
     sections,
     entries: listing.entries,
     entryNotes: listing.notes,

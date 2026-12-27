@@ -1114,6 +1114,12 @@ export function toolActivityTargets(normalizedName: string, args: Record<string,
   return (TOOL_TARGETS[normalizedName]?.(args) ?? []).filter((values) => values.length > 1).flat();
 }
 
+/** Whether the subject says how many the call names ("3 patterns"), not the one. A code graph's opens with its mode in
+ *  either case. */
+export function toolActivitySubjectCounts(normalizedName: string, args: Record<string, unknown>): boolean {
+  return normalizedName !== 'code_graph' && (TOOL_TARGETS[normalizedName]?.(args)[0]?.length ?? 0) > 1;
+}
+
 export function toolActivityFieldLabel(key: string, normalizedName = ''): string {
   if (normalizedName === 'github' && key === 'title') return t('Pull request title');
   if (normalizedName === 'shell' && key === 'interactive') return t('Asks you');

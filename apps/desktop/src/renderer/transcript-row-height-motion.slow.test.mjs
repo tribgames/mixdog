@@ -79,7 +79,7 @@ const HARNESS = `
               markProgrammaticScroll={follow.markProgrammaticScroll} hasScrollGesture={follow.hasScrollGesture}
               hasTouchScroll={follow.holdsScrollCorrections} touchHoldsCorrections={follow.touchHoldsCorrections}
               onSelectionAutoScroll={follow.handleSelectionAutoScroll} onSelectionHold={follow.handleSelectionHold}
-              onFollowYield={follow.pause} onFollowReturn={follow.resume}
+              onFollowYield={follow.pause}
               renderRow={(row, index, rows) => state.parsing && row.live
                 ? <div className="transcript-live-part" data-streaming-tail="true"><span hidden data-transcript-pending /></div>
                 : renderTranscriptRow(row, index, rows)} />

@@ -102,5 +102,11 @@
   "staged changes {{count}} times": "staged changes once",
   "managed worktrees {{count}} times": "managed worktrees once",
   "used {{name}} {{count}} times": "used {{name}} once",
-  "{{phrases}} and made {{count}} more tool calls": "{{phrases}} and made {{count}} more tool call"
+  "{{phrases}} and made {{count}} more tool calls": "{{phrases}} and made {{count}} more tool call",
+  "Editing {{count}} files": "Editing {{count}} file",
+  "Fetching {{count}} pages": "Fetching {{count}} page",
+  "Reading {{count}} files": "Reading {{count}} file",
+  "Running {{count}} commands": "Running {{count}} command",
+  "Running {{count}} searches": "Running {{count}} search",
+  "Running {{count}} tools": "Running {{count}} tool"
 }

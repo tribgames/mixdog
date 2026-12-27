@@ -78,8 +78,8 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   border-radius: var(--mx-radius-pill);
   color: var(--mx-text-muted);
   background: color-mix(in srgb, var(--mx-text) 7%, transparent);
-  font-size: var(--mx-font-micro);
-  line-height: var(--mx-line-meta);
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
 }
 .mx-chat-row {
   display: flex;
@@ -149,7 +149,7 @@ html[data-mixdog-mobile-tabs] .conversation[data-chat-mode="agent"] {
   margin: 0 2px;
   align-self: flex-start;
   color: var(--mx-text-faint);
-  font-size: var(--mx-font-micro);
+  font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
   line-height: var(--mx-line-meta);
   white-space: nowrap;
@@ -442,7 +442,7 @@ html[data-mixdog-mobile-tabs] .mx-chat-row .mx-chat-actions .message-actions {
   align-items: center;
   gap: 6px;
   color: var(--mx-text-faint);
-  font-size: var(--mx-font-micro);
+  font-size: var(--mx-font-meta);
   line-height: 18px;
 }
 .mx-handoff-when > .mx-chat-time {

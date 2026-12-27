@@ -26,7 +26,7 @@ import {
 import { END_TOLERANCE_PX, GESTURE_WINDOW_MS } from './transcript-follow-rules';
 import { dockInsetMatches, useDockInset } from './transcript-list-dock-inset';
 import type { MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
-import { useEndRoom } from './transcript-list-end-room';
+import { replyWritten, useHeldFolds } from './transcript-list-held-folds';
 import { useTranscriptRowEstimates } from './transcript-list-estimates';
 import {
   BAND_REST,
@@ -71,24 +71,26 @@ import {
   measureAnchorDrift,
   type LiveAnchor,
   scrollAnchors,
+  towardLowerEnd,
   underLiveEnd,
 } from './transcript-list-reading-anchor';
 import { registerTranscriptWidthSync } from './transcript-list-resize-patch';
 import { useLiveArrivals } from './transcript-list-arrivals';
 import { ROW_STEP_ATTRIBUTES, renderFlowRow } from './transcript-list-flow-row';
-import { bindDisclosureToggleAnchor, type OpenedHeader, type PressedLine } from './transcript-list-disclosure-anchor';
+import { bindDisclosureToggleAnchor, type PressedLine } from './transcript-list-disclosure-anchor';
 import { useEndGlide } from './transcript-list-end-glide';
 import { BODY_PENDING, mountedRowsReadiness } from './transcript-list-layout-readiness';
 import { useLeavingRows } from './transcript-list-leaving-rows';
-import { keysBehind, wholeRows } from './turn-fold';
+import { beginsTurn, keysBehind, wholeRows } from './turn-fold';
 import { createTranscriptRowNodes } from './transcript-list-row-nodes';
 import { useSelectionDrag, useSelectionPin } from './transcript-list-selection-pin';
 import { useSendRise } from './transcript-list-send-rise';
+import { useRowsOver } from './transcript-list-rows-over';
 import { useStreamingFloors } from './transcript-list-streaming-floors';
 import { type ScrollWrite, useTouchScrollDeviation } from './transcript-list-touch-deviation';
 import { continueFlowWindow } from './transcript-list-window-continuity';
 import { type KeepReadingPoint, ReadingPointContext } from './transcript-reading-point';
-import { stepsWide, type TranscriptRowSurface } from './transcript-row-estimates';
+import type { TranscriptRowSurface } from './transcript-row-estimates';
 import type { TranscriptRowModel } from './transcript-rows';
 import { logTranscriptScroll, transcriptScrollDiagnosticsEnabled } from './transcript-scroll-diagnostics';
 import {
@@ -101,7 +103,6 @@ import {
 import {
   readTranscriptVirtualSnapshot,
   rememberTranscriptVirtualMeasurements,
-  TRANSCRIPT_AFTER_CHANGES_STEP_PX,
   TRANSCRIPT_ENTRY_LAYOUT_ATTRIBUTE,
   TRANSCRIPT_RELEARN_ATTRIBUTE,
 } from './transcript-virtual-cache';
@@ -109,6 +110,16 @@ import { registerTranscriptScrollGeometry } from './use-transcript-follow';
 
 /** On a row, that it eases to its height or has text still to parse. */
 const EASES_OR_PARSES = '[data-disclosure-animating], :has([data-disclosure-animating], [data-transcript-pending])';
+
+/** The line an answer comes whole under at the followed end, and how far above the view's top it stood then (0 when in
+ *  view). Once the view stopped at it (`yielded`), its row is the reading anchor while the rest opens. */
+interface AnswerStart {
+  line: Element;
+  key: unknown;
+  floor: number;
+  yielded: boolean;
+  landed(): boolean;
+}
 
 type TranscriptListProps = {
   sessionKey: string;
@@ -138,10 +149,8 @@ type TranscriptListProps = {
   onSelectionAutoScroll(delta: number): void;
   /** A selection covers transcript text (true), or no longer does (false): the follow hook writes no end under it. */
   onSelectionHold?(held: boolean): void;
-  /** The list stopped short of the end to keep a header the reader opened in view: follow lets go there. */
+  /** The list stopped short of the end to keep the beginning of an answer in view: follow lets go there. */
   onFollowYield?(): void;
-  /** What the view stopped at was closed again with the reader still there: follow takes the end back. */
-  onFollowReturn?(): void;
   /** Who paints the rows: an agent chat's rows learn their heights apart. */
   surface?: TranscriptRowSurface;
   /** The rows are a stretch of history the reader moved to, not the live tail: rows that join it were read, not said. */
@@ -170,40 +179,6 @@ const lastBand = carriedLast<TranscriptRowModel>((row) => row._tag === 'Thinking
 
 /** The place of the line of the turn at work over its folded work. */
 const lastLine = carriedLast<TranscriptRowModel>((row) => row._tag === 'TurnWork' && row.line === true);
-
-/** Whether `rows[at]` is the gap over another turn: a message that waits for the turn over it begins none. */
-function beginsTurn(rows: readonly TranscriptRowModel[], at: number): boolean {
-  const next = rows[at + 1];
-  return rows[at]?._tag === 'TurnGap' && !(next?._tag === 'UserMessage' && next.item.steer);
-}
-
-/** What the rows of the last turn among `before` that folded away gave up: its words and its line, with the step the row
- *  under that took from it, the gap over a turn that left nothing, and the working band where no row comes in its place. */
-function foldedAway(
-  before: readonly TranscriptRowModel[],
-  rows: readonly TranscriptRowModel[],
-  given: (key: unknown) => number
-): number {
-  const end = rows.at(-1);
-  const bandFolds =
-    lastBand(rows) < 0 && end?._tag !== 'BandRest' && before.findLastIndex((row) => row.key === end?.key) >= 0;
-  const folds = (row: TranscriptRowModel, at: number): boolean =>
-    row._tag === 'Thinking'
-      ? bandFolds
-      : row._tag === 'AssistantPart' || row._tag === 'TurnWork' || beginsTurn(before, at);
-  let folded = 0;
-  for (let at = before.length - 1; at >= 0; at -= 1) {
-    const row = before[at] as TranscriptRowModel;
-    if (row._tag === 'UserMessage' && !row.item.steer) break;
-    if (!folds(row, at)) continue;
-    const own = given(row.key);
-    folded += own;
-    const under = before[at + 1];
-    if (own > 0 && row._tag === 'TurnWork' && under && given(under.key) === 0 && stepsWide(row, under))
-      folded += TRANSCRIPT_AFTER_CHANGES_STEP_PX;
-  }
-  return folded;
-}
 
 /** The line over whose work the turn ended with an answer that comes whole under it, and that answer. */
 function lineAnswered(
@@ -270,7 +245,6 @@ export function TranscriptList({
   onSelectionAutoScroll,
   onSelectionHold = noSelectionHold,
   onFollowYield,
-  onFollowReturn,
   surface = 'coding',
   history = false,
 }: TranscriptListProps) {
@@ -280,7 +254,7 @@ export function TranscriptList({
   const shownRef = useRef(shown);
   shownRef.current = shown;
   const waiting = useSessionsNeedingUser();
-  const { rows, leaving, leave } = useLeavingRows(listedRows, sessionKey);
+  const { rows, leaving, leave } = useLeavingRows(listedRows, sessionKey, anchorBottomProp);
   const leavingRef = useRef(leaving);
   leavingRef.current = leaving;
 
@@ -300,6 +274,12 @@ export function TranscriptList({
   const easingRowsRef = useRef(new Map<unknown, Set<HTMLElement>>());
   const easingBoxRowsRef = useRef(new Map<HTMLElement, unknown>());
   const easingPaintedRef = useRef(new Map<unknown, number>());
+  /** The boxes easing shut by the reader's press. */
+  const shuttingRef = useRef(new Set<HTMLElement>());
+  /** Whether the press under way shuts what is in a box. */
+  const pressShutsRef = useRef<((box: HTMLElement) => boolean) | null>(null);
+  /** One has shut since the end was last pinned. */
+  const shutRef = useRef(false);
   /** The height each row was last painted at, as the row observer told it before that paint. */
   const paintedHeightsRef = useRef(new WeakMap<Element, number>());
   const domTop = useRef<number | null>(null);
@@ -349,14 +329,10 @@ export function TranscriptList({
   const prevFollowingRef = useRef(following);
   const rowElementsDirtyRef = useRef(true);
   const anchorRef = useRef<LiveAnchor[]>([]);
-  const openedHeaderRef = useRef<OpenedHeader | null>(null);
+  const answerStartRef = useRef<AnswerStart | null>(null);
   const pressedLineRef = useRef<PressedLine | null>(null);
-  // The row whose opening the view stopped at, until the reader scrolls: closed again, the view goes back to the end.
-  const yieldedKeyRef = useRef<unknown>(null);
   const onFollowYieldRef = useRef(onFollowYield);
   onFollowYieldRef.current = onFollowYield;
-  const onFollowReturnRef = useRef(onFollowReturn);
-  onFollowReturnRef.current = onFollowReturn;
   const scrollClampedTopRef = useRef<number | null>(null);
   const rowElementsRef = useRef(new Map<unknown, HTMLDivElement>());
   const rowObserverRef = useRef<ResizeObserver | null>(null);
@@ -452,16 +428,6 @@ export function TranscriptList({
       : endLeft(prevRowsRef.current, (key) => model.indexOfKey(key) >= 0 && !leaving.has(key), givenUp);
 
   const folds = prevRowsRef.current !== rows && wholeRows(rows) !== rows;
-  // As a turn's work folds while it goes on, what its rows give up stays the end's room. Not for a reader who comes back to
-  // the end: what he then reads stands there, and what folds is above it.
-  const foldedAwayPx =
-    folds &&
-    following &&
-    prevFollowingRef.current &&
-    wholeRows(prevRowsRef.current) !== prevRowsRef.current &&
-    Math.max(lastBand(prevRowsRef.current), lastLine(prevRowsRef.current)) >= 0
-      ? foldedAway(prevRowsRef.current, rows, givenUp)
-      : 0;
   const answered = folds ? lineAnswered(prevRowsRef.current, rows, (key) => model.indexOfKey(key)) : undefined;
 
   const { arrivalsRef, bandTaker } = useLiveArrivals(model, rows, sessionKey, history);
@@ -470,16 +436,6 @@ export function TranscriptList({
   const promptCame = [...arrivalsRef.current].some((key) => rows[model.indexOfKey(key)]?._tag === 'UserMessage');
   const bandHeight =
     bandTaker && (easingPaintedRef.current.get(bandTaker.from) ?? exactRowHeightsRef.current.get(bandTaker.from));
-  // An answer that begins as the work over it folds takes the room of what folded: grown from nothing instead, it would let
-  // the working line rise by that much and push it back down.
-  const begun = foldedAwayPx > 0 ? rows.findLast((row) => row._tag !== 'Thinking') : undefined;
-  const answerBegun =
-    begun?._tag === 'AssistantPart' && begun.live && arrivalsRef.current.has(begun.key) && begun.key !== bandTaker?.key
-      ? begun.key
-      : undefined;
-  /** That answer's row, until it has eased to its own height. */
-  const answerBegunRef = useRef<unknown>(undefined);
-
   // Committed DOM window (`windowRef`) vs latest window requested via `setWindowState`
   // (`requestedWindowRef`). Spacers and live-anchor reads must always match the rows
   // currently in the DOM, never a pending state update that React has not committed yet.
@@ -506,29 +462,14 @@ export function TranscriptList({
     return scrollInsetRef.current;
   }, []);
 
-  const layOutEndRoomRef = useRef<() => void>(() => {});
-  const {
-    roomRef: endRoomRef,
-    giveEndRoom,
-    holdEndRoom,
-    easeHeldRoom,
-    foldEndRoom,
-    scrollFromEnd,
-    leaveEndRoom,
-    fillEndRoom,
-  } = useEndRoom({
+  const takeGrownOver = useRowsOver({ model, rowsRef, windowRef, bottomInset, followingRef, heightRef: lastHeightRef });
+  const { holdFold, payFold, settleFolds, takeFilled } = useHeldFolds({
     model,
     rowsRef,
-    windowRef,
-    viewport,
-    bottomInset,
-    followingRef,
-    widthRef: lastWidthRef,
-    heightRef: lastHeightRef,
-    topRef: domTop,
-    readScrollInset,
-    shown,
-    layOut: layOutEndRoomRef,
+    leavingRef,
+    rowElementsRef,
+    exactRowHeightsRef,
+    easingRowsRef,
   });
   // The spacers bring the rows, and the end of the scrolled content, to whole device pixels: the browser rounds that
   // end to one, and an end halfway between two would go to either.
@@ -536,10 +477,9 @@ export function TranscriptList({
   const bottomRoom = useCallback(
     (win: FlowWindow): number => {
       const inset = scrollInsetRef.current;
-      const under = bottomInset.current + endRoomRef.current;
-      return ceilRowHeight(inset + model.bottomSpacerHeight(win.end, under)) - inset;
+      return ceilRowHeight(inset + model.bottomSpacerHeight(win.end, bottomInset.current)) - inset;
     },
-    [endRoomRef, model]
+    [model]
   );
 
   // Capture a shrink clamp before a spacer grows in the same pass and hides `nativeTop === nativeMaxTop`.
@@ -563,22 +503,10 @@ export function TranscriptList({
     }
   }, [deviation, viewport]);
 
-  /** How far the end lies short of the offset the pressed line stands in its place at. */
-  const shortOfPressedLine = useCallback((): number => {
-    const pressed = pressedLineRef.current;
-    const element = viewport.current;
-    if (!pressed?.line.isConnected || !element) return 0;
-    const held = deviation.amount();
-    const moved = endGlide.still(
-      () => pressed.line.getBoundingClientRect().top - element.getBoundingClientRect().top - pressed.top
-    );
-    const maxTop = Math.max(0, element.scrollHeight + Math.max(0, held) - element.clientHeight);
-    return element.scrollTop + held + moved - maxTop;
-  }, [deviation, endGlide, viewport]);
-
   const applySpacers = useCallback(
     (win: FlowWindow = windowRef.current) => {
-      const grownOver = fillEndRoom();
+      settleFolds();
+      const grownOver = takeGrownOver();
       const topEl = topSpacerRef.current;
       const bottomEl = bottomSpacerRef.current;
       const topHeight = topRoom(win);
@@ -595,13 +523,6 @@ export function TranscriptList({
       if (bottomEl) {
         const nextBottom = `${bottomHeight}px`;
         if (bottomEl.style.height !== nextBottom) bottomEl.style.height = nextBottom;
-      }
-      // Rows that ease shut take the end up past the line over them: room under it keeps the line where it was pressed.
-      const short = shortOfPressedLine();
-      if (bottomEl && short >= 0.5) {
-        noteScrollClamp();
-        holdEndRoom(short);
-        bottomEl.style.height = `${bottomRoom(win)}px`;
       }
       const space = spacer.current;
       if (space) {
@@ -623,7 +544,7 @@ export function TranscriptList({
       }
       return grownOver;
     },
-    [bottomRoom, fillEndRoom, holdEndRoom, model, noteScrollClamp, shortOfPressedLine, topRoom]
+    [bottomRoom, model, noteScrollClamp, settleFolds, takeGrownOver, topRoom]
   );
 
   const motionHostRef = useRef<HeightMotionHost | null>(null);
@@ -857,34 +778,25 @@ export function TranscriptList({
     [deviation]
   );
   const keepReaderRowsRef = useRef<() => void>(() => {});
-  const releasePressedLine = useCallback(() => {
-    pressedLineRef.current?.land();
-    easeHeldRoom();
-  }, [easeHeldRoom]);
-  /** Lets the pressed line go once no row behind it eases or has text to parse. Shut where the view had stopped at its
-   *  opening, and at the end again, the view follows it on. */
+  /** Lets the pressed line go once no row behind it eases or has text to parse. */
   const landPressedLine = useCallback(() => {
     const pressed = pressedLineRef.current;
     if (!pressed?.committed) return;
-    const row = rowsRef.current[model.indexOfKey(pressed.key)];
-    const work = row?._tag === 'TurnWork' ? row : undefined;
+    const work = rowsRef.current[model.indexOfKey(pressed.key)];
     const moves = (key: unknown) =>
       leavingRef.current.has(key) || rowElementsRef.current.get(key)?.matches(EASES_OR_PARSES);
-    if (work && keysBehind(work).some(moves)) return;
-    releasePressedLine();
-    if (!work || work.open || yieldedKeyRef.current !== pressed.key) return;
-    yieldedKeyRef.current = null;
-    const element = viewport.current;
-    if (!element || followingRef.current) return;
-    if (element.scrollHeight - element.clientHeight - element.scrollTop <= END_TOLERANCE_PX)
-      onFollowReturnRef.current?.();
-  }, [model, releasePressedLine, viewport]);
+    if (work?._tag === 'TurnWork' && keysBehind(work).some(moves)) return;
+    pressed.land();
+  }, [model]);
   // Single native end-pin writer grounded in real DOM scrollHeight - clientHeight. `settle`: reports whether the list
   // is laid out once pinned (a card's motion frame leaves that to the commits that can change it). `glides`: what this
   // pin moves glides there (transcript-list-end-glide.ts); not a change already eased frame by frame, nor one of the view.
   const pinEndNow = useCallback(
     (settle = true, glides = false) => {
       endPinQueuedRef.current = false;
+      const shuts = shuttingRef.current.size > 0 || shutRef.current;
+      shutRef.current = false;
+      const filled = takeFilled();
       const element = viewport.current;
       if (!element?.isConnected) return;
       if (!followingRef.current || heldEndRef.current) {
@@ -935,21 +847,13 @@ export function TranscriptList({
       deviation.drop();
       const settledMaxTop = Math.max(0, element.scrollHeight - element.clientHeight);
       const before = element.scrollTop;
-      // A header the reader opened is never pushed above where it stood: the view stops with it there and lets go. The line
-      // he pressed is not moved at all.
-      const pressed = pressedLineRef.current;
-      const opened = openedHeaderRef.current;
-      const held = pressed
-        ? { header: pressed.line, floor: pressed.top }
-        : opened && !opened.yielded
-          ? opened
-          : undefined;
+      const answer = answerStartRef.current;
       let pinTarget = settledMaxTop;
-      if (held?.header.isConnected) {
-        const headerTop = endGlide.still(
-          () => held.header.getBoundingClientRect().top - element.getBoundingClientRect().top
+      if (answer?.line.isConnected && !answer.yielded) {
+        const lineTop = endGlide.still(
+          () => answer.line.getBoundingClientRect().top - element.getBoundingClientRect().top
         );
-        const kept = before + headerTop - held.floor;
+        const kept = before + lineTop - answer.floor;
         if (kept < settledMaxTop - 0.5) pinTarget = kept;
       }
       const yields = pinTarget !== settledMaxTop;
@@ -985,20 +889,18 @@ export function TranscriptList({
       });
       // The rise of a sent prompt draws the rows elsewhere than they stand.
       if (sendRise.rising()) endGlide.forget();
-      else endGlide.follow(glides);
+      // What comes while the rows over it come down with something the reader shut is taken at once: gliding against them, it
+      // would part them.
+      else endGlide.follow(glides && !filled && !shuts);
       if (yields) {
-        if (pressed) yieldedKeyRef.current = pressed.key;
-        else if (opened) {
-          opened.yielded = true;
-          if (!opened.until) yieldedKeyRef.current = opened.key;
-        }
+        if (answer) answer.yielded = true;
         onFollowYieldRef.current?.();
       }
-      // A change that has landed is kept by the pin that takes it in, and by none after.
-      if ((opened?.landed || opened?.until?.()) && openedHeaderRef.current === opened) openedHeaderRef.current = null;
+      // An answer that has landed is kept by the pin that takes it in, and by none after.
+      if (answer?.landed()) answerStartRef.current = null;
       if (settle) syncLayoutReadiness();
     },
-    [deviation, endGlide, model, readerHolds, sendRise, syncLayoutReadiness, viewport, writeScroll]
+    [deviation, endGlide, model, readerHolds, sendRise, syncLayoutReadiness, takeFilled, viewport, writeScroll]
   );
 
   const requestEndPin = useCallback(() => {
@@ -1073,7 +975,7 @@ export function TranscriptList({
           );
           if (
             pressedLineRef.current?.key === row.key ||
-            (openedHeaderRef.current?.yielded && openedHeaderRef.current.key === row.key) ||
+            (answerStartRef.current?.yielded && answerStartRef.current.key === row.key) ||
             holdsReaderTop(
               placedRowRef,
               { key: row.key, start: documentTop, end: documentTop + rect.height },
@@ -1294,9 +1196,6 @@ export function TranscriptList({
     viewport,
     spacer,
     bottomInset,
-    onInset: (change) => {
-      if (change > 0) giveEndRoom(-change);
-    },
     onChange: () => {
       applySpacers();
       if (followingRef.current) pinEndNow(false);
@@ -1799,19 +1698,18 @@ export function TranscriptList({
   /** An answer that comes whole at the followed end is read from its beginning: the end is not kept past its line, until
    *  the answer has landed, the reader lets go of the end or another turn comes. */
   const holdAnswerStart = () => {
-    const held = openedHeaderRef.current;
-    if (held?.until && !held.yielded && turnFollows(rows, model.indexOfKey(held.key))) openedHeaderRef.current = null;
+    const held = answerStartRef.current;
+    if (held && !held.yielded && turnFollows(rows, model.indexOfKey(held.key))) answerStartRef.current = null;
     if (!answered || !followingRef.current) return;
-    const header = rowElementsRef.current.get(answered.line);
+    const line = rowElementsRef.current.get(answered.line);
     const top = viewport.current?.getBoundingClientRect().top;
-    if (!header?.isConnected || top === undefined) return;
-    openedHeaderRef.current = {
-      header,
+    if (!line?.isConnected || top === undefined) return;
+    answerStartRef.current = {
+      line,
       key: answered.line,
-      floor: Math.min(0, endGlide.still(() => header.getBoundingClientRect().top) - top),
+      floor: Math.min(0, endGlide.still(() => line.getBoundingClientRect().top) - top),
       yielded: false,
-      landed: false,
-      until: () => !rowElementsRef.current.get(answered.answer)?.matches(EASES_OR_PARSES),
+      landed: () => !rowElementsRef.current.get(answered.answer)?.matches(EASES_OR_PARSES),
     };
   };
 
@@ -1943,8 +1841,6 @@ export function TranscriptList({
       }
       const told = viewportBindingRef.current?.takeChanges() !== undefined;
       const measuredChanged = measureMountedRows(!told || !wasLaidOut || widthChanged);
-      foldEndRoom(foldedAwayPx);
-      if (answerBegun !== undefined) answerBegunRef.current = answerBegun;
       holdAnswerStart();
       const grownOver = applySpacers(renderWindow);
       // Rows at the pane's foot begin wherever their height leaves them.
@@ -2003,6 +1899,7 @@ export function TranscriptList({
   /** `box` no longer moves its row; true when that let go of a height the row had eased to. */
   const dropEasingBox = useCallback(
     (box: HTMLElement): boolean => {
+      shuttingRef.current.delete(box);
       const key = easingBoxRowsRef.current.get(box);
       if (key === undefined) return false;
       easingBoxRowsRef.current.delete(box);
@@ -2031,6 +1928,7 @@ export function TranscriptList({
     // A line that comes while its row still eases shows nearly whole at once: the motion is far on by then.
     let lineCame = false;
     for (const step of steps) {
+      if (step.landed && shuttingRef.current.delete(step.box)) shutRef.current = true;
       const el = step.box.closest<HTMLDivElement>('.transcript-virtual-row');
       const index = Number(el?.dataset.index);
       const row = currentRows[index];
@@ -2086,24 +1984,12 @@ export function TranscriptList({
     const shifts: { index: number; delta: number }[] = [];
     for (const [key, group] of groups) {
       const boxes = easingRowsRef.current.get(key) ?? new Set<HTMLElement>();
-      const row = currentRows[group.index];
-      // The band's room, kept for a turn that has not come, goes over to a coding transcript's end, which closes it.
-      const roomLeaves =
-        surfaceRef.current === 'coding' &&
-        leaving.has(key) &&
-        (row?._tag === 'BandRest' || (row?._tag === 'Thinking' && !row.active));
       for (const step of group.steps) {
         const landing = landingHeightsRef.current.get(step.box);
         if (group.steps.length === 1 && !step.fixed && landing !== undefined && step.target - landing >= LINE_CAME_PX)
           lineCame = true;
         if (step.landed) landingHeightsRef.current.delete(step.box);
         else landingHeightsRef.current.set(step.box, step.target);
-        // What such an answer does not need of the room stays under it, as what folds does.
-        const begun = key === answerBegunRef.current && step.box === group.el;
-        if (begun && step.landed) answerBegunRef.current = undefined;
-        if (roomLeaves) giveEndRoom(Math.max(0, step.before - step.height));
-        else if (begun || step.box.matches('[data-line="over"] > .tool-activity-work'))
-          foldEndRoom(step.before - step.height);
         if (step.landed) {
           boxes.delete(step.box);
           easingBoxRowsRef.current.delete(step.box);
@@ -2159,7 +2045,7 @@ export function TranscriptList({
         return shift;
       };
       const { anchor, viewportEdge, documentEdge, nativeTop, nativeMaxTop, held, logicalTop } = reading;
-      const { drift, clamped } = measureAnchorDrift(
+      const measured = measureAnchorDrift(
         anchor,
         viewportEdge,
         nativeTop,
@@ -2167,6 +2053,18 @@ export function TranscriptList({
         held,
         scrollClampedTopRef.current
       );
+      const { clamped } = measured;
+      let { drift } = measured;
+      // Rows that shut under the reader's place may leave the end above the offset it is kept at. The view goes there in
+      // step with them: held until the browser clamps it, what stands over the end would first rise and then come down.
+      const toward = towardLowerEnd(
+        logicalTop + viewportEdge - anchor.viewportOffset,
+        element.scrollHeight + Math.max(0, held) - element.clientHeight,
+        shifts,
+        model.easingRows(),
+        anchor.edge === 'bottom' ? anchor.index + 1 : anchor.index
+      );
+      if (toward !== undefined) drift = toward - logicalTop;
       if (Math.abs(drift) >= 0.5) {
         const landed = scrollReaderBy(element, logicalTop, drift, false, anchor.index);
         anchor.documentEdge = documentEdge;
@@ -2198,14 +2096,6 @@ export function TranscriptList({
     settle();
     landPressedLine();
   };
-  layOutEndRoomRef.current = () => {
-    if (!shownRef.current || !laidOutRef.current) return;
-    applySpacers();
-    if (followingRef.current) pinEndNow(false);
-    else if (!pendingPlaceRef.current) compensateReadingAnchor();
-    commitWindowIfChanged(-1, true);
-    syncLayoutReadiness();
-  };
   const motionHost = useMemo<HeightMotionHost>(
     () => ({
       frame: (steps) => motionFrameRef.current(steps),
@@ -2220,7 +2110,7 @@ export function TranscriptList({
       },
       // Entering/hidden rows and rows wholly above the view land at once so entry never animates cards
       // and off-view motions never force whole-pixel scroll creep on visible rows.
-      landsAtOnce: (box) => {
+      landsAtOnce: (box, shuts) => {
         const view = viewport.current;
         if (!view || !shownRef.current || view.style.visibility === 'hidden') return true;
         if (view.closest('[data-transcript-entering="true"]')) return true;
@@ -2239,6 +2129,13 @@ export function TranscriptList({
             return true;
           }
         }
+        // What the reader shuts, and what shuts over a view at its end, brings the rows over it down into the view: they come
+        // with the rest. Over a reply being written its lines would take them back up on the way.
+        const pressed = shuttingRef.current.has(box);
+        if (shuts && (pressed || followingRef.current)) {
+          if (!pressed || !followingRef.current) return false;
+          return Number(row?.dataset.index) < replyWritten(rowsRef.current, leavingRef.current);
+        }
         return Boolean(row && row.getBoundingClientRect().bottom <= view.getBoundingClientRect().top);
       },
       // A row the observer has not told of yet stands as the list last measured it.
@@ -2246,8 +2143,14 @@ export function TranscriptList({
         paintedHeightsRef.current.get(el) ??
         exactRowHeightsRef.current.get(rowsRef.current[Number((el as HTMLElement).dataset.index)]?.key),
       endLeft: () => endLeftRef.current,
+      shuts: (box) => {
+        if (!pressShutsRef.current?.(box)) return holdFold(box);
+        shuttingRef.current.add(box);
+        payFold(box);
+        return false;
+      },
     }),
-    [arrivalsRef, dropEasingBox, viewport]
+    [arrivalsRef, dropEasingBox, holdFold, payFold, viewport]
   );
   motionHostRef.current = motionHost;
   // Viewport-bound subscriptions (single ResizeObserver, passive scroll listener,
@@ -2264,7 +2167,6 @@ export function TranscriptList({
     landPendingPlace,
     learnRowSizeAt,
     landPressedLine,
-    releasePressedLine,
     markFlowLayoutPending,
     measureMountedRows,
     pinEndNow,
@@ -2478,16 +2380,13 @@ export function TranscriptList({
         settleOwedPlaceRef.current();
       }
       if (hasScrollGestureRef.current()) {
-        yieldedKeyRef.current = null;
-        h.releasePressedLine();
+        pressedLineRef.current?.land();
         unpaintedRef.current = false;
         heldWindowRef.current = null;
       }
       const now = performance.now();
       const { px, at } = readerScrollRef.current;
       readerScrollRef.current = { px: (now - at < GESTURE_WINDOW_MS ? px : 0) + Math.abs(top - before), at: now };
-      scrollFromEnd(before - top);
-      if (!followingRef.current && deviation.amount() === 0 && leaveEndRoom()) h.applySpacers();
       const end = () => Math.max(0, root.scrollHeight + Math.max(0, deviation.amount()) - root.clientHeight);
       if (followingRef.current) {
         const above = h.readerHolds() && !h.pendingPlace && (deviation.amount() !== 0 || top < end() - 0.5);
@@ -2516,11 +2415,10 @@ export function TranscriptList({
       logicalTop: () => root.scrollTop + deviation.amount(),
       anchorRef,
       scrollClampedTopRef,
-      yieldedKeyRef,
       followingRef,
-      onFollowReturnRef,
-      openedHeaderRef,
       pressedLineRef,
+      pressShutsRef,
+      releaseFloors: () => latestViewportHandlers.current.clearAllStreamingShrinkHolds(),
     });
 
     const unregisterGeometry = registerTranscriptScrollGeometry(root, {
@@ -2789,12 +2687,10 @@ export function TranscriptList({
       if (bottom && !wasFollowing) {
         scrollClampedTopRef.current = null;
         anchorRef.current = [];
-        if (deviation.amount() === 0 && leaveEndRoom()) applySpacers();
         requestEndPin();
       } else if (!bottom) {
         scrollClampedTopRef.current = null;
-        const opened = openedHeaderRef.current;
-        if (!held && opened?.until && !opened.yielded) openedHeaderRef.current = null;
+        if (!held && !answerStartRef.current?.yielded) answerStartRef.current = null;
         cancelEndPin();
         endGlide.forget();
         clearAllStreamingShrinkHolds();
@@ -2808,17 +2704,7 @@ export function TranscriptList({
         setAnchorBottomRef.current = () => {};
       }
     };
-  }, [
-    applySpacers,
-    cancelEndPin,
-    captureLiveAnchor,
-    clearAllStreamingShrinkHolds,
-    deviation,
-    endGlide,
-    leaveEndRoom,
-    requestEndPin,
-    setAnchorBottomRef,
-  ]);
+  }, [cancelEndPin, captureLiveAnchor, clearAllStreamingShrinkHolds, endGlide, requestEndPin, setAnchorBottomRef]);
 
   // Save width-bucketed measurements on unmount or session swap (only when laid out at a real width).
   useLayoutEffect(
@@ -2957,11 +2843,7 @@ export function TranscriptList({
               parseMode,
               pinnedOutside,
               waiting,
-              key !== undefined && key === answerBegun
-                ? foldedAwayPx
-                : key !== undefined && key === bandTaker?.key
-                  ? bandHeight
-                  : undefined,
+              key !== undefined && key === bandTaker?.key ? bandHeight : undefined,
               key !== undefined && key === bandTaker?.key,
               key !== undefined && leaving.has(key) ? () => leave(key) : undefined
             );

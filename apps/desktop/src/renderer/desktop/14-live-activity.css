@@ -423,7 +423,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   /* A detail beside the phrase: muted behind a quiet middot, in the smaller
      metadata face the end time takes (.response-time). */
   color: var(--mx-text-muted);
-  font-size: var(--mx-font-micro);
+  font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
@@ -442,9 +442,9 @@ html[data-pet-over-transcript] .live-activity-tokens,
   gap: 12px;
   padding: 12px 0;
   color: var(--mx-text-muted);
-  font-size: var(--mx-font-micro);
+  font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-meta);
+  line-height: var(--mx-line-ui);
 }
 :is(.compaction-divider, .transcript-day-divider)::before,
 :is(.compaction-divider, .transcript-day-divider)::after {

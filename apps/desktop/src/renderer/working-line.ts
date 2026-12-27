@@ -220,24 +220,50 @@ function wokenWords({ agent, shell, other }: WokenBy): LineWords {
   return words(t('Checking the result'), t('Checking {{count}} results', { count }));
 }
 
+/** Of `calls`, those one answer made together with the ones at work (`running`), the ended ones too. An answer still being
+ *  written may add to its calls (`provisional`); one of them that ended before the next began is known by having been told
+ *  of with it (`pace.together`). Any other ended after one of them began: the model answers again once all have. */
+export function callsTogether(
+  pace: { together?: ReadonlySet<string> },
+  running: readonly TranscriptItem[],
+  calls: readonly TranscriptItem[]
+): TranscriptItem[] {
+  const idOf = (call: TranscriptItem) => String(call.rowId ?? call.id);
+  const going = calls.filter((call) => running.includes(call) || call.provisional === true);
+  const held = going.some((call) => pace.together?.has(idOf(call))) ? pace.together : undefined;
+  const together = new Set(held ? calls.filter((call) => going.includes(call) || held.has(idOf(call))) : going);
+  const startOf = (call: TranscriptItem) => Number(call.startedAt) || Number.POSITIVE_INFINITY;
+  let from = Math.min(...[...together].map(startOf));
+  const ended = calls.filter((call) => call.completedAt != null && !together.has(call));
+  for (const call of ended.sort((a, b) => Number(b.completedAt) - Number(a.completedAt))) {
+    if (Number(call.completedAt) < from) break;
+    together.add(call);
+    from = Math.min(from, startOf(call));
+  }
+  pace.together = new Set([...together].map(idOf));
+  return calls.filter((call) => together.has(call));
+}
+
 /** The words of what goes on now; null while nothing says any: a call has just ended, a thought has no title yet. */
 function useToldWords(
   sessionId: string,
+  pace: Pace,
   work: ToolActivityRow | undefined,
+  calls: readonly TranscriptItem[],
   writing: boolean,
   folds: boolean
 ): LineWords | null {
   const outcomeUnknown = useToolOutcomeUnknown();
-  const calls = work ? callsMade(work.items) : [];
   const last = work && groupSteps(work).at(-1);
   const [titleOf] = useState(titleReader);
   const title = useLiveThought(sessionId, !folds && isThought(last) ? last : undefined, titleOf);
-  if (writing && !folds) return { text: t('Writing'), unseen: true };
   const running = calls.filter((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
+  const together = callsTogether(pace, running, calls);
+  if (writing && !folds) return { text: t('Writing'), unseen: true };
   if (running.length > 0) {
     const present = (call: TranscriptItem) =>
       desktopToolActivityItemPresentation(call, undefined, { startedTask: startedTask(sessionId, call) });
-    return { ...runningCallWords(running, present), tool: true };
+    return { ...runningCallWords(together, present), tool: true };
   }
   return title ? { text: title } : null;
 }
@@ -257,6 +283,10 @@ interface Pace {
   silentSince: number;
   /** A text was written while the line stood without words. */
   wrote?: true;
+  /** The calls told of together last (`callsTogether`). */
+  together?: ReadonlySet<string>;
+  /** What was told while the words before still stood: it comes after them, though it may be over by then. */
+  due?: LineWords;
 }
 
 const newPace = (): Pace => ({ shown: undefined, since: 0, silentSince: 0 });
@@ -325,19 +355,20 @@ const sameWords = (a: Shown, b: Shown): boolean =>
 export function paceWords(pace: Pace, told: LineWords | null, now: number): number {
   if (told) pace.silentSince = 0;
   else if (!pace.silentSince) pace.silentSince = now;
-  const silent = told || pace.shown === undefined ? 0 : SILENCE_MS - (now - pace.silentSince);
-  if (pace.shown !== undefined) {
-    if (sameWords(pace.shown, told)) {
-      pace.shown = told;
-      return 0;
-    }
+  const next = told ?? pace.due ?? null;
+  const silent = SILENCE_MS - (now - pace.silentSince);
+  if (pace.shown !== undefined && !sameWords(pace.shown, next)) {
     // A text that begins takes the words' place at once.
-    const wait = told?.unseen ? 0 : Math.max(silent, WORDS_STAND_MS - (now - pace.since));
-    if (wait > 0) return wait;
+    const wait = told?.unseen ? 0 : Math.max(next ? 0 : silent, WORDS_STAND_MS - (now - pace.since));
+    if (wait > 0) {
+      if (next) pace.due = next;
+      return wait;
+    }
   }
-  pace.shown = told;
-  pace.since = now;
-  return 0;
+  if (pace.shown === undefined || !sameWords(pace.shown, next)) pace.since = now;
+  pace.shown = next;
+  delete pace.due;
+  return told || !next ? 0 : Math.max(silent, WORDS_STAND_MS);
 }
 
 /** The same over a turn's folded work. `rest`: what the line says of a stretch that is over. With nothing told the words
@@ -358,14 +389,19 @@ export function paceFoldedWords(
   const thinks = pace.silentSince ? pace.silentSince + THOUGHT_MS - now : 0;
   // A line that begins with nothing told of says so: the model reads what it was sent.
   const starts = pace.shown === undefined && rest === undefined && !writing && !pace.wrote;
-  const next = told ?? (starts || (pace.silentSince && thinks <= 0) ? null : rest);
+  if (told || rest) delete pace.due;
+  const next = told ?? pace.due ?? (starts || (pace.silentSince && thinks <= 0) ? null : rest);
   if (next !== undefined) {
     if (pace.shown === undefined || !sameWords(pace.shown, next)) {
       const wait = pace.shown ? WORDS_STAND_MS - (now - pace.since) : 0;
-      if (wait > 0) return wait;
+      if (wait > 0) {
+        if (told) pace.due = told;
+        return wait;
+      }
       pace.since = now;
     }
     pace.shown = next;
+    delete pace.due;
   }
   return Math.max(0, thinks);
 }
@@ -383,18 +419,18 @@ export function useLineWords(
     folds = false,
   }: { work?: ToolActivityRow; writing?: boolean; said?: Said; fold?: TurnWorkRow; folds?: boolean }
 ): { words: LineWords | null; moved: boolean } {
-  const told = useToldWords(sessionId, work, writing, folds);
   const { pace, moved } = usePace(sessionId, said, fold?.key ?? work?.key);
+  const made = useMemo(() => (fold ? callsIn(fold.rows) : work ? callsMade(work.items) : []), [fold, work]);
+  const told = useToldWords(sessionId, pace, work, made, writing, folds);
   const used = useMemo((): LineWords | undefined => {
     const calls = work ? callsMade(work.items) : [];
     if (fold?.woke && calls.length === 0) return { ...wokenWords(fold.woke), tool: true };
     if (!fold || !work) return undefined;
     // Without how long a thought took: beside the turn's own time it would be a second one.
-    const made = callsIn(fold.rows);
     if (made.length === 0) return { text: thoughtWords(), tool: true, still: true };
     const counts = fold.over ? lineCountsOf(made) : null;
     return { text: toolWorkSummary(made), kind: 'used', tool: true, still: true, counts };
-  }, [work, fold]);
+  }, [work, fold, made]);
   const rest = fold?.over || used?.kind !== 'used' ? used : undefined;
   const last = work && !fold?.over ? groupSteps(work).at(-1) : undefined;
   const thoughtAt = isThought(last) && last?.streaming === true ? Number(last.startedAt) || 0 : 0;

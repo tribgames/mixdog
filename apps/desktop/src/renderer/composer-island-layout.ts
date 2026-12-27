@@ -662,7 +662,6 @@ export function useIslandSlotPresence(
     };
     const collapse = () => {
       // In one step, with what takes its place: the rows go with the dock.
-      slot.removeAttribute('data-strip');
       resting = 0;
       resize(0);
       presence('closed');
@@ -740,9 +739,6 @@ export function useIslandSlotPresence(
         reserve(false);
         initialSettling = false;
         placementSettling = false;
-        // The slot of this one-line strip leaves its room to the transcript as it eases shut (transcript-list-end-room.ts);
-        // under a card the user has answered the rows come down with the dock.
-        slot.toggleAttribute('data-strip', mode !== 'approval');
         // Shown first: a closed slot has no box to measure.
         presence('open');
         if (pane && mode === 'approval') measureApprovalRoom(slot, island, stage, pane);

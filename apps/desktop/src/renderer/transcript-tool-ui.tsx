@@ -1039,7 +1039,7 @@ function renderToolActivityHeader({
       <span className="tool-title tool-activity-item-title">
         <b>{run?.state === 'running' ? <TextShimmer text={presentation.verb} /> : presentation.verb}</b>
         {presentation.headerSubject && (
-          <small data-kind={presentation.subjectKind}>
+          <small>
             {presentation.subjectIsTarget ? (
               <LocalPathMention path={presentation.targetPath} line={presentation.targetLine}>
                 {presentation.headerSubject}

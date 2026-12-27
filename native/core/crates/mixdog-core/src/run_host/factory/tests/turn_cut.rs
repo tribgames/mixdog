@@ -257,7 +257,8 @@ async fn settle_cut_turn(turn: CutTurn) -> CutOutcome {
 async fn a_note_written_before_parallel_calls_is_shown_live_and_on_reload_and_goes_back_as_it_came() {
     let note = "Reading both files.\n\n";
     let caps = ModelCaps { adaptive_thinking: true, effort_levels: vec!["high".into()], thinking_display_updates: true, ..ModelCaps::default() };
-    let codec = AnthropicCodec::new(Flavor::OAuth, AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))));
+    let config = AnthropicConfig { progress_notes: Arc::new(|| true), ..AnthropicConfig::new(Arc::new(move |_: &str| Some(caps.clone()))) };
+    let codec = AnthropicCodec::new(Flavor::OAuth, config);
     let asked = ModelRequest { model: "claude-opus-5-6".into(), messages: Vec::new(), tools: Vec::new(), options: Default::default() };
     let mut decoder = codec.decoder(&asked);
     let block = |index: u64, block: Value, deltas: &[Value]| {

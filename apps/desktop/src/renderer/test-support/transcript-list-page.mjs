@@ -100,8 +100,7 @@ const HARNESS = `
                   hasScrollGesture={follow.hasScrollGesture} hasTouchScroll={follow.holdsScrollCorrections}
                   touchHoldsCorrections={follow.touchHoldsCorrections}
                   onSelectionAutoScroll={follow.handleSelectionAutoScroll}
-                  onSelectionHold={follow.handleSelectionHold} onFollowYield={follow.pause}
-                  onFollowReturn={follow.resume} renderRow={renderRow} />
+                  onSelectionHold={follow.handleSelectionHold} onFollowYield={follow.pause} renderRow={renderRow} />
               </div>
             </div>
           </div>

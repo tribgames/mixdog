@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import { transcriptTurnKeys } from '../shared/core-src/runtime/shared/transcript-turn-keys.mjs';
 import { appendLiveTranscriptRows, projectSettledTranscriptRows } from './transcript-rows.ts';
-import { createTurnFolder, silentEndsOf } from './turn-fold.ts';
+import { createTurnFolder, repliesWith, silentEndsOf } from './turn-fold.ts';
 const NONE = new Map();
 let clock = 0;
 const at = () => (clock += 1_000);
@@ -97,11 +97,17 @@ test('a finished turn is one line over its last words, and opens in order', () =
   assert.equal(fold(rows, { folds: false }), rows, 'and nothing folds where the style shows all');
 });
 
-test('a message sent meanwhile and the words that answer it stand outside, as does a question', () => {
+test('a message sent meanwhile stands outside, the words that answer it under the line of the work after it; a question stands outside', () => {
   const items = [user('u'), read('t1'), said('a1'), read('t2'), user('m', { steered: true }), said('a2'), read('t3')];
   items.push(said('a3'), done('d', { toolCount: 3 }));
   const shown = fold(rowsOf(items));
-  assert.deepEqual(shape(shown), ['u', 'line 2', 'a1', 'gap', 'm', 'a2', 'line 1', 'a3']);
+  assert.deepEqual(shape(shown), ['u', 'line 2', 'a1', 'gap', 'm', 'line 1', 'a2', 'a3']);
+  const copied = repliesWith(shown, shown.length - 1).map(({ id }) => id);
+  assert.deepEqual(copied, ['a3'], 'copied without the words the work came after');
+  const running = (count) => shape(fold(rowsOf(items.slice(0, count), { live: true })));
+  assert.deepEqual(running(6), ['u', 'line 2', 'a1', 'gap', 'm', 'a2', 'band']);
+  assert.deepEqual(running(7), ['u', 'line 2', 'a1', 'gap', 'm', 'at work', 'a2', 'band']);
+  assert.deepEqual(running(8), ['u', 'line 2', 'a1', 'gap', 'm', 'at work over', 'a2', 'a3', 'band']);
   const asked = [user('u'), read('t1'), ask('q'), read('t2'), said('a'), done('d')];
   assert.deepEqual(shape(fold(rowsOf(asked))), ['u', 'line 1', 'q', 'line 1', 'a']);
   const waiting = [user('u'), read('t1')];

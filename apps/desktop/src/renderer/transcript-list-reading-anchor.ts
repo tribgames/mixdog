@@ -97,6 +97,24 @@ export function measureAnchorDrift(
   return { drift, clamped };
 }
 
+/** Where the view goes in a frame in which rows ease shut and leave the end above `kept`, the offset that keeps the reader's
+ *  place: toward that end in step with them, undefined where the place can be kept. `end`: the end as painted. `shifts`
+ *  and `left`: what the rows moved this frame, and what each still has to go, by index; `from`: the first under the place. */
+export function towardLowerEnd(
+  kept: number,
+  end: number,
+  shifts: readonly { index: number; delta: number }[],
+  left: readonly { index: number; delta: number }[],
+  from: number
+): number | undefined {
+  const sum = (rows: readonly { index: number; delta: number }[]) =>
+    rows.reduce((total, { index, delta }) => (index >= from ? total + delta : total), 0);
+  const moved = sum(shifts);
+  const rest = sum(left);
+  const short = kept - Math.max(0, end - rest);
+  return moved < 0 && rest >= 0 && short >= 0.5 ? kept - (short * moved) / (moved - rest) : undefined;
+}
+
 const INNER_ANCHOR_BLOCKS =
   'h1, h2, h3, h4, h5, h6, p, pre, .markdown-code-lines, li, blockquote, table, tr, hr, .tool-activity-item, .reasoning-block';
 

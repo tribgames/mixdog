@@ -108,18 +108,18 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
     let size = '';
     let frame: { view: Window; id: number } | null = null;
     let at = 0;
-    /** What this frame has moved each row up by, at once (`jumped`) and as a glide (`given`). */
-    const moved = new Map<HTMLElement, { jumped: number; given: number; at: number }>();
+    /** What this frame has moved each row up by, move for move: at once (`jumped`) and as a glide (`given`). */
+    const moved = new Map<HTMLElement, { jumped: number; given: number; at: number }[]>();
     /** The rows no frame has painted yet, and when they came: they have no place to glide from. */
     const unseen = new Map<HTMLElement, number>();
 
     /** A row's place moved up by `px`. Of two moves against each other in one frame only what is left of them shows. */
     const move = (row: HTMLElement, px: number, glides: boolean) => {
-      const own = moved.get(row) ?? { jumped: 0, given: 0, at: 0 };
-      own.at = row.ownerDocument.defaultView?.performance.now() ?? 0;
-      moved.set(row, own);
+      const own = { jumped: 0, given: 0, at: row.ownerDocument.defaultView?.performance.now() ?? 0 };
+      const others = moved.get(row) ?? [];
+      const other = others.reduce((sum, { jumped, given }) => sum + (glides ? jumped : given), 0);
+      moved.set(row, [...others, own]);
       const glide = gliding.get(row) ?? { x: 0, v: 0 };
-      const other = glides ? own.jumped : own.given;
       const back = Math.sign(px) * Math.min(Math.abs(px), Math.max(0, -Math.sign(px) * other));
       if (glides) own.jumped += back;
       else {
@@ -204,7 +204,11 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
     const step = (now: number) => {
       frame = null;
       // What was done before this frame began has been painted.
-      for (const [row, own] of moved) if (own.at < now) moved.delete(row);
+      for (const [row, moves] of moved) {
+        const left = moves.filter((own) => own.at >= now);
+        if (left.length > 0) moved.set(row, left);
+        else moved.delete(row);
+      }
       for (const [row, came] of unseen) if (came < now) unseen.delete(row);
       const ms = Math.max(0, now - at);
       at = now;
@@ -270,15 +274,15 @@ export function useEndGlide(viewport: RefObject<HTMLElement | null>, spacer: Ref
         schedule();
         return;
       }
-      // A row that is new among rows gliding alike, or over all of them, goes with them.
-      const seen = ({ row }: RowPlace) => was.has(row) && !unseen.has(row);
-      const top = now.findLastIndex(seen);
-      for (const [index, { row }] of now.entries()) {
-        if (!unseen.has(row)) continue;
-        const below = now.slice(0, index).findLast(seen);
-        const above = index > top ? below : now.slice(index + 1).find(seen);
-        const along = below && gliding.get(below.row);
-        if (along && above && gliding.get(above.row)?.x === along.x) gliding.set(row, { ...along });
+      // A new row goes with the one it came over: no room shows between the two. The working band stands apart as it is.
+      let under: HTMLElement | undefined;
+      for (const { row, band } of now) {
+        if (!unseen.has(row)) {
+          if (was.has(row) && !band) under = row;
+          continue;
+        }
+        const along = under && gliding.get(under);
+        if (along) gliding.set(row, { ...along });
         else if (gliding.delete(row)) rest(row);
       }
       draw();

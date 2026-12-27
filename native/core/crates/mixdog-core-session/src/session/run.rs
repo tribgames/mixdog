@@ -288,7 +288,7 @@ pub struct SteerInput {
     pub mode: SteerMode,
     /// A completion's execution provenance (`SteerEntry.execution`).
     pub execution: Option<Value>,
-    /// A steered entry's `submittedAt` and `messageId`; a merged group carries neither.
+    /// When a steered prompt was sent, and its `messageId`, which a merged group carries none of.
     pub submitted_at: Option<i64>,
     pub message_id: Option<String>,
     /// How many of the entry's images go without their original: the core's own count, taken from the entry as the input

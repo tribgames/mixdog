@@ -2,9 +2,10 @@ import { useCallback, useLayoutEffect, useMemo, useReducer, useRef } from 'react
 import { CarriedFacts, carriedFirsts, carriedState, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 import { flattenedToolActivityItems } from './transcript-tool-core';
-import { keysBehind, noteFoldedAs } from './turn-fold';
+import { beginsTurn, keysBehind, noteFoldedAs, wholeRows } from './turn-fold';
 
 const NONE: ReadonlySet<unknown> = new Set();
+const NONE_FOLDED: ReadonlySet<Key> = new Set();
 
 type Key = TranscriptRowModel['key'];
 /** A row leaving, and the rows it stood under, nearest first, down to one that stays. */
@@ -53,7 +54,31 @@ function shutBehind(rows: readonly TranscriptRowModel[], from: number): Readonly
   return keys;
 }
 
-/** What the reader shut a turn's line over (`shut`), a queued or steering prompt the turn takes away, the gap it stood
+/** The rows of the last turn among those of `before` from `from` on that folded away as it goes on: its words and its line, and the gap over a turn
+ *  that left nothing. A gap new among `rows` from `from` on stands where that one stood: easing shut beside it, it would
+ *  take the rows over both up and back down. */
+function foldedAway(
+  before: readonly TranscriptRowModel[],
+  rows: readonly TranscriptRowModel[],
+  from: number
+): ReadonlySet<Key> {
+  if (wholeRows(before) === before || wholeRows(rows) === rows) return NONE_FOLDED;
+  const stood = rowPlaces(before);
+  let gapped = false;
+  for (let at = from; at < rows.length && !gapped; at += 1) {
+    gapped = beginsTurn(rows, at) && !stood.has((rows[at] as TranscriptRowModel).key);
+  }
+  const folded = new Set<Key>();
+  for (let at = before.length - 1; at >= from; at -= 1) {
+    const row = before[at] as TranscriptRowModel;
+    if (row._tag === 'UserMessage' && !row.item.steer) break;
+    if (row._tag === 'AssistantPart' || row._tag === 'TurnWork' || (!gapped && beginsTurn(before, at)))
+      folded.add(row.key);
+  }
+  return folded;
+}
+
+/** What the reader shut a turn's line over (`shut`), what folded away under the followed end (`folded`), a queued or steering prompt the turn takes away, the gap it stood
  *  under, a withdrawn tool row, or the working band's room or the rest of it with no row come for it (`followed`): it
  *  eases shut where it stood instead of leaving in one step. */
 function leavesEased(
@@ -62,10 +87,12 @@ function leavesEased(
   shown: CarriedFacts<string, true>,
   gone: (key: Key) => boolean,
   followed: boolean,
-  shut: ReadonlySet<Key>
+  shut: ReadonlySet<Key>,
+  folded: ReadonlySet<Key>
 ): boolean {
   const row = previous[at];
   if (row && 'inside' in row && row.inside) return shut.has(row.key);
+  if (row && folded.has(row.key)) return true;
   if (row?._tag === 'UserMessage') return Boolean(row.item.steer);
   if (row?._tag === 'BandRest' || row?._tag === 'Thinking') return !followed;
   if (row && withdrawn(row, shown)) return true;
@@ -75,7 +102,12 @@ function leavesEased(
 
 /** The rows leaving once `previous` gives way to `rows`: those still leaving that have not come back, and each eased
  *  row `rows` no longer has. The rows both lists begin with stay, and are not read. */
-function nextLeaving(previous: readonly TranscriptRowModel[], rows: readonly TranscriptRowModel[], leaving: Leaving) {
+export function nextLeaving(
+  previous: readonly TranscriptRowModel[],
+  rows: readonly TranscriptRowModel[],
+  leaving: Leaving,
+  following: boolean
+) {
   const keys = rowPlaces(rows);
   const calls = callsShown(rows);
   const goneKey = (key: Key) => !keys.has(key);
@@ -90,9 +122,12 @@ function nextLeaving(previous: readonly TranscriptRowModel[], rows: readonly Tra
     )
   );
   const shut = shutBehind(rows, kept);
+  let folded: ReadonlySet<Key> | undefined;
   for (let at = kept; at < previous.length; at += 1) {
     const row = previous[at] as TranscriptRowModel;
-    if (keys.has(row.key) || !leavesEased(previous, at, calls, goneKey, followed, shut)) continue;
+    if (keys.has(row.key)) continue;
+    folded ??= following ? foldedAway(previous, rows, kept) : NONE_FOLDED;
+    if (!leavesEased(previous, at, calls, goneKey, followed, shut, folded)) continue;
     const under: Key[] = [];
     for (let above = at - 1; above >= 0; above -= 1) {
       const key = previous[above]?.key as Key;
@@ -150,11 +185,13 @@ function noteDrawn(next: Committed, held: Committed): void {
 /** The rows to draw: `rows`, with each row that leaves eased (`leavesEased`) kept where it stood until its seat
  *  has eased shut (`leave` then lets it go). `leaving`: their keys, which the rows around them no longer stand against.
  *  Another session's rows keep none. */
-export function useLeavingRows(rows: readonly TranscriptRowModel[], sessionKey: string) {
+export function useLeavingRows(rows: readonly TranscriptRowModel[], sessionKey: string, following: boolean) {
   // What the last commit showed: a render reads what leaves from it, so one that is not committed changes nothing.
   const committed = useRef<Committed>({ rows, sessionKey, leaving: new Map(), drawn: rows, leavingFrom: rows.length });
   /** The rows let go, as they were leaving: a row that leaves again under the same key is another. */
   const letGo = useRef(new WeakSet<LeavingRow>());
+  const followingRef = useRef(following);
+  followingRef.current = following;
   const [released, release] = useReducer((count: number) => count + 1, 0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `released` tells that a leaving row was let go
   const drawn = useMemo(() => {
@@ -167,7 +204,7 @@ export function useLeavingRows(rows: readonly TranscriptRowModel[], sessionKey: 
         ? new Map<unknown, LeavingRow>()
         : held.rows === rows
           ? held.leaving
-          : nextLeaving(held.rows, rows, held.leaving);
+          : nextLeaving(held.rows, rows, held.leaving, followingRef.current);
     const leaving: Leaving = new Map([...passed].filter(([, entry]) => !letGo.current.has(entry)));
     const state: Committed = { rows, sessionKey, leaving, ...withLeaving(rows, leaving) };
     noteDrawn(state, held);

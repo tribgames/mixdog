@@ -188,18 +188,20 @@ function publishes(id, step, n) {
 }
 
 /** No row of `frames` but the working band and its rest comes down from the frame before: neither its top nor its end does
- *  so with the other (a row can take a line in at its foot, or give up the step over it). */
+ *  so with the other (a row can take a line in at its foot, or give up the step over it). A gap on its way out with a turn
+ *  that left nothing paints nothing. */
 function assertNoneDown(rest, frames, label) {
   const ends = (view) => {
     const rows = Object.entries(view.offsets);
     return rows.map(([row, top], at) => [row, top, rows[at + 1]?.[1] ?? view.last.bottom]);
   };
+  const goes = (row) => row.includes(':gap:') && !(row in frames.at(-1).offsets);
   let last = rest;
   for (const [at, view] of frames.entries()) {
     assert.ok(view.following && Math.abs(view.gap) <= 1, `${label}: frame ${at + 1} is at the end (${view.gap}px off)`);
     const before = new Map(ends(last).map(([row, ...box]) => [row, box]));
     for (const [row, top, end] of ends(view)) {
-      if (!before.has(row) || /:thinking:|:band-rest$/.test(row)) continue;
+      if (!before.has(row) || /:thinking:|:band-rest$/.test(row) || goes(row)) continue;
       const [stood, ended] = before.get(row);
       const by = Math.min(top - stood, end - ended);
       assert.ok(by <= SAME, `${label}: ${row} came down ${by.toFixed(1)}px in frame ${at + 1}`);

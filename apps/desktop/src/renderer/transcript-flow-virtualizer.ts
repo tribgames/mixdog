@@ -258,7 +258,8 @@ export class TranscriptFlowModel {
     return true;
   }
 
-  private easingRows(): readonly { index: number; delta: number }[] {
+  /** The easing rows, and how much more each paints than it lands at. */
+  easingRows(): readonly { index: number; delta: number }[] {
     if (this.easingAt) return this.easingAt;
     const rows: { index: number; delta: number }[] = [];
     for (const [key, delta] of this.easing) {

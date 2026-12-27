@@ -490,7 +490,7 @@ html[data-mixdog-skin] .transcript-day-divider {
   justify-content: center;
 }
 html[data-mixdog-skin] .transcript-day-divider > time {
-  padding-inline: 12px;
+  padding: 3px 12px;
   border-radius: var(--mx-radius-pill);
   background: var(--mx-skin-card);
   backdrop-filter: var(--mx-skin-plate-blur);

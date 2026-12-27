@@ -267,16 +267,16 @@ impl ArgsPreview {
         Some(Value::Object(self.shown.iter().map(|(key, text)| (key.clone(), Value::String(text.clone()))).collect::<Map<_, _>>()))
     }
 
-    /// Each subject field read so far, redacted as a stored call's arguments are. A string still streaming, or cut at its
-    /// bound (whatever comes of the string after), shows only to its last whole word: the redactor masks a span it has
-    /// seen whole, and a word cut short (the first characters of a token) is not one; a field cut short ends in an
-    /// ellipsis.
+    /// Each subject field read, redacted as a stored call's arguments are. A string still streaming shows nothing: its first
+    /// words read as another subject. One cut at its bound (whatever comes of the string after) shows to its last whole
+    /// word and ends in an ellipsis: the redactor masks a span it has seen whole, and a word cut short (the first
+    /// characters of a token) is not one.
     fn shown_fields(&self) -> Vec<(String, String)> {
         self.fields
             .iter()
+            .filter(|field| field.closed || field.cut)
             .filter_map(|field| {
-                let whole = field.closed && !field.cut;
-                let text = if whole { field.text.as_str() } else { field.text.rfind(char::is_whitespace).map_or("", |at| field.text[..at].trim_end()) };
+                let text = if field.cut { field.text.rfind(char::is_whitespace).map_or("", |at| field.text[..at].trim_end()) } else { field.text.as_str() };
                 if text.is_empty() {
                     return None;
                 }
@@ -350,7 +350,6 @@ impl ArgsPreview {
                     if field.chars < bound {
                         field.text.push(c);
                         field.chars += 1;
-                        *changed = true;
                     } else if !field.cut {
                         field.cut = true;
                         *changed = true;
@@ -440,28 +439,22 @@ mod tests {
     }
 
     #[test]
-    fn a_command_shows_its_head_by_whole_words_with_credentials_masked() {
-        let (shown, _) = read("shell", &[r#"{"command": "npm te"#]);
-        assert_eq!(shown, json!({ "command": "npm" }), "a whole first word shows, the word still streaming does not");
-        let (shown, _) = read("shell", &[r#"{"command": "npm run te"#]);
-        assert_eq!(shown, json!({ "command": "npm run" }));
+    fn a_subject_shows_once_it_is_whole_or_cut_with_credentials_masked() {
+        assert_eq!(read("shell", &[r#"{"description": "Run the te"#]), (json!({}), 0), "no part of a subject still streaming");
         let (shown, _) = read("shell", &[r#"{"description": "Run the tests", "command": "npm run te"#]);
-        assert_eq!(shown, json!({ "description": "Run the tests", "command": "npm run" }));
+        assert_eq!(shown, json!({ "description": "Run the tests" }));
         let secret =
             r#"{"command": "curl https://me:pa55w0rd@ex.com?api_key=zz9 -H X-Token:ghp_abcdefghijklmnop1234 && npm run build --workspace=apps/desktop"}"#;
         let streamed = chars(secret);
         let mut preview = ArgsPreview::new("shell").unwrap();
-        let mut given = 0;
         for fragment in &streamed {
             if let Some(shown) = preview.feed(fragment) {
-                given += 1;
                 let text = shown["command"].as_str().unwrap_or("");
                 for leaked in ["ghp_abcdef", "pa55w0rd", "zz9"] {
                     assert!(!text.contains(leaked), "{leaked} shown in {text}");
                 }
             }
         }
-        assert!(given > 1, "the head grows a word at a time");
         let text = preview.shown[0].1.clone();
         assert!(text.starts_with("curl https://") && text.ends_with('…') && text.chars().count() <= COMMAND_CHARS + 1, "{text}");
     }

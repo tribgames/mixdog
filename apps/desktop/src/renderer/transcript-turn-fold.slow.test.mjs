@@ -115,6 +115,40 @@ test('the line opens and shuts in place in the middle of a conversation', async 
   }
 });
 
+test('work opened at the end leaves the view at the end; shut there or a little above it, every row goes one way, and no room shows under the last', async (t) => {
+  const { page, turn } = await working(t, 'concise');
+  const items = turn(read('t1', 1000), say('a1', LONG, 3000), read('t2', 5000), say('a2', LONG, 7000), done('a2'));
+  await page.evaluate((next) => window.fixture.set({ items: next, busy: false }), items);
+  await page.evaluate(() => window.fixture.settle());
+  const goesOneWay = (frames, what, of) => {
+    const places = frames.map(of).filter((place) => place !== null);
+    const steps = places.slice(1).map((place, at) => place - places[at]);
+    assert.ok(Math.min(...steps) > -0.5 || Math.max(...steps) < 0.5, `${what} goes both ways: ${places.join(', ')}`);
+    return places.at(-1) - places[0];
+  };
+  const oneWay = (frames, way) => {
+    assert.ok(Math.abs(goesOneWay(frames, `the line as it ${way}`, ({ line }) => line)) > 20, `the line ${way}`);
+    goesOneWay(frames, `the words behind as it ${way}`, ({ texts }) => texts.a1);
+    const rest = Math.max(frames[0].under, frames.at(-1).under);
+    assert.ok(
+      Math.max(...frames.map(({ under }) => under)) <= rest + 1,
+      `no room shows under the last row as it ${way}`
+    );
+    return goesOneWay(frames, `the answer as it ${way}`, ({ texts }) => texts.a2);
+  };
+  for (const way of ['opens', 'shuts', 'opens again']) {
+    const frames = await watched(page, ['press'], ['a1', 'a2']);
+    oneWay(frames, way);
+    still(frames, ({ texts }) => texts.a2, `the answer as the work ${way} at the end`);
+  }
+  // Not as far as the work goes on: the view reaches the end before all of it has shut.
+  await page.evaluate(() => window.fixture.leaveEnd(60));
+  assert.ok(
+    Math.abs(oneWay(await watched(page, ['press'], ['a1', 'a2']), 'shuts near the end')) > 20,
+    'the answer moves'
+  );
+});
+
 const edit = (id, by, added) => ({
   ...read(id, by),
   name: 'edit',
@@ -286,5 +320,5 @@ test('what leaves the line with nothing in its place fades out where it stood', 
   const leaving = on.frames.filter((frame) => total(frame).some(({ ink }) => ink < 1));
   assert.ok(leaving.length > 2, 'the lines changed are seen as they go');
   assert.ok(leaving.every((frame) => total(frame).length === 2 && Math.abs(total(frame)[0].top - stood.top) < 0.5));
-  assert.equal(says(on.frames.at(-1)), 'Runningmake c1');
+  assert.equal(says(on.frames.at(-1)), 'Running a command');
 });

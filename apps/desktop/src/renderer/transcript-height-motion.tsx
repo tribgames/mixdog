@@ -35,8 +35,11 @@ export interface HeightMotionHost {
   /** The row a seat mounted now in `box` comes into: one already shown, one that has just arrived live, or neither (a
    *  row drawn from history, a virtualized row mounted again, a transcript opened again). */
   rowOf(box: HTMLElement): 'shown' | 'arrived' | null;
-  /** Whether a change of `box` lands at once for where its row stands, at the start and on every frame. */
-  landsAtOnce(box: HTMLElement): boolean;
+  /** Whether a change of `box`, `shuts` where it eases to a set height, lands at once for where its row stands, at the
+   *  start and on every frame. */
+  landsAtOnce(box: HTMLElement, shuts: boolean): boolean;
+  /** `box` is about to shut. True where the list holds it (`holdHeight`). */
+  shuts(box: HTMLElement): boolean;
   /** The height `row` was last painted at; undefined for one not painted yet. */
   paintedHeight(row: Element): number | undefined;
   /** What the rows that leave the list's end in this commit, the working band aside, took there. */
@@ -143,6 +146,8 @@ interface Motion {
   host: HeightMotionHost | null;
   /** Keeps the end height on the box: a collapse whose owner then takes the content away. */
   hold: boolean;
+  /** The clock stands: the list says how tall the box is (`holdHeight`). */
+  held: boolean;
   /** How open a body stands that a header opens and shuts. */
   open: Openness | null;
   onLand?: () => void;
@@ -168,11 +173,6 @@ let scheduled: { view: Window; id: number } | null = null;
 
 function reducedMotion(view: Window): boolean {
   return view.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
-}
-
-/** The share still to go at `now` of a change that began at `start`, on the row-height motion's clock and curve. */
-export function heightMotionLeft(view: Window, start: number, now: number): number {
-  return reducedMotion(view) ? 0 : 1 - ease((now - start) / HEIGHT_MOTION_MS);
 }
 
 /** Draws how open the body of `motion` stands with `share` of its way behind it. */
@@ -202,6 +202,27 @@ function release(box: HTMLElement, hold: number | null): void {
   }
   box.style.height = `${hold}px`;
   box.setAttribute(MOTION_MARK, 'held');
+}
+
+/** Stops the clock of the collapse under way in `box` and cuts it down to `height`, never up; `null` lets it ease on from
+ *  where it stands. Returns the height it had, undefined once nothing eases there. */
+export function holdHeight(box: HTMLElement, height: number | null): number | undefined {
+  const motion = motions.get(box);
+  if (!motion || motion.to === null) return undefined;
+  const { shown, open } = motion;
+  motion.held = height !== null;
+  const view = box.ownerDocument.defaultView;
+  if (height === null && view && reducedMotion(view)) motion.start = Number.NEGATIVE_INFINITY;
+  if (height === null || height >= shown) return shown;
+  if (open) {
+    open.from = open.shown * (height / shown);
+    drawOpen(motion, 0);
+  }
+  motion.from = height;
+  motion.shown = height;
+  box.style.height = `${laidOutLength(height)}px`;
+  growMotions(box, height - shown);
+  return shown;
 }
 
 function schedule(view: Window): void {
@@ -236,7 +257,7 @@ function step(now: number): void {
   const due = [...motions.values()].map((motion) => ({
     motion,
     target: motion.to ?? motion.content.getBoundingClientRect().height,
-    atOnce: motion.box.isConnected && motion.host?.landsAtOnce(motion.box) === true,
+    atOnce: motion.box.isConnected && motion.host?.landsAtOnce(motion.box, motion.to !== null) === true,
   }));
   // By the list's own frame call: a host derived for a turn's end is the same list.
   const moved = new Map<HeightMotionHost['frame'], HeightMotionStep[]>();
@@ -258,8 +279,13 @@ function step(now: number): void {
     const grown = motion.to === null ? (passedOn.get(box) ?? 0) : 0;
     const target = read + grown;
     motion.from += grown;
+    if (motion.held && motion.from >= 0.5 && !atOnce) {
+      motion.start = now;
+      view = box.ownerDocument.defaultView;
+      continue;
+    }
     const before = motion.shown;
-    const progress = Math.min(1, Math.max(0, (now - motion.start) / HEIGHT_MOTION_MS));
+    const progress = motion.held ? 1 : Math.min(1, Math.max(0, (now - motion.start) / HEIGHT_MOTION_MS));
     const share = ease(progress);
     const done = progress >= 1 || atOnce;
     drawOpen(motion, done ? 1 : share);
@@ -309,6 +335,7 @@ export function easeHeight(
     hold = false,
     host = null,
     instant = false,
+    held = false,
     open = null,
     endLine = motions.get(box)?.endLine ?? footerSlot(box),
     onLand,
@@ -318,6 +345,8 @@ export function easeHeight(
     hold?: boolean;
     host?: HeightMotionHost | null;
     instant?: boolean;
+    /** The list says how tall it is (`holdHeight`), which moves nothing under reduced motion either. */
+    held?: boolean;
     /** What of the body stands open now and in the end, and the arrow that turns with it. */
     open?: Omit<Openness, 'shown'> | null;
     /** The end line `from` was painted with, where another has come since. */
@@ -341,6 +370,7 @@ export function easeHeight(
     start: view?.performance.now() ?? 0,
     host,
     hold,
+    held,
     open: open && { ...open, shown: open.from },
     onLand,
   };
@@ -348,7 +378,7 @@ export function easeHeight(
     instant ||
     !view ||
     typeof view.requestAnimationFrame !== 'function' ||
-    reducedMotion(view) ||
+    (reducedMotion(view) && !held) ||
     Math.abs(target - from) < 0.5
   ) {
     motions.delete(box);
@@ -392,7 +422,7 @@ export function landHostMotions(host: HeightMotionHost): void {
       host.drop(motion.box);
       continue;
     }
-    if (!host.landsAtOnce(motion.box)) continue;
+    if (!host.landsAtOnce(motion.box, motion.to !== null)) continue;
     due.push({ motion, target: motion.to ?? motion.content.getBoundingClientRect().height });
   }
   if (due.length === 0) return;
@@ -450,7 +480,7 @@ export class FootHandover extends Component<FootHandoverProps> {
     if (!gives && !motion) return;
     // A row still easing in goes on from the height it painted: read against its new, lower landing height from where it
     // began, it would drop.
-    const instant = gives || this.context?.landsAtOnce(row);
+    const instant = gives || this.context?.landsAtOnce(row, false);
     easeHeight(row, content, { from: painted, host: this.context, instant, onLand: motion?.onLand });
     if (!gives) return;
     const taker = [...(row.parentElement?.children ?? [])].find(
@@ -717,10 +747,10 @@ export class HeightSeat extends Component<HeightSeatProps> {
       const moved = (this.content.current?.getBoundingClientRect().height ?? this.beforeStep) - this.beforeStep;
       if (Math.abs(moved) >= 0.5) from = Math.max(0, box.getBoundingClientRect().height + moved);
     }
-    // The step over the content is taken or given at once: eased with the rest, it would push the text down on the first
-    // frame and take it back up as the row grows.
+    // The step over the content is taken at once: eased with the rest, it would push the text down on the first frame and
+    // take it back up as the row grows.
     if (from !== null && this.beforeTopStep !== null) {
-      from = Math.max(0, from + (this.topStep() ?? 0) - this.beforeTopStep);
+      from += Math.max(0, (this.topStep() ?? 0) - this.beforeTopStep);
     }
     this.beforeTopStep = null;
     const last = this.beforeLastPart;
@@ -764,7 +794,8 @@ export class HeightSeat extends Component<HeightSeatProps> {
       arrow && stood !== opened
         ? { from: stood, to: opened, arrow: arrow() ?? motions.get(box)?.open?.arrow ?? null }
         : null;
-    const instant = atOnce || this.context?.landsAtOnce(box);
+    const held = collapsed && this.context?.shuts(box);
+    const instant = atOnce || this.context?.landsAtOnce(box, collapsed);
     if (this.context && (readerMoved.has(box) || setOffByReader(box)) && box.closest(`[${TURN_END_MARK}]`)) {
       const previous = this.releaseDisclosure;
       this.releaseDisclosure = announceDisclosureToggle(box, content.getBoundingClientRect().height > from);
@@ -776,6 +807,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
       hold: collapsed,
       host: this.context,
       instant,
+      held,
       open,
       endLine: this.beforeEndLine,
       onLand: this.landed,

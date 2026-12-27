@@ -60,7 +60,7 @@ pub(crate) fn steered(qid: QueuedId, entry: &Value) -> SteerInput {
         text: entry.get("text").and_then(Value::as_str).map(str::to_owned),
         mode: SteerMode::Prompt,
         execution: None,
-        submitted_at: entry.get("submittedAt").and_then(Value::as_i64),
+        submitted_at: submitted_at(entry),
         message_id: entry.get("messageId").and_then(Value::as_str).map(str::to_owned),
         originals_missing: super::staged_originals::lost_in_entry(entry),
         transcript_meta: row_meta(entry),
@@ -80,13 +80,14 @@ pub(crate) fn groups(entries: &[(QueuedId, Value)]) -> Vec<SteerInput> {
         let queued_ids = delivery_ids_of(id.clone(), entry);
         out.push(if completions::is_notification(entry) {
             let meta = completions::card_meta(meta_of(entry).cloned(), std::slice::from_ref(entry));
-            input(queued_ids, merged, SteerMode::TaskNotification, completions::execution(entry), 0, meta, false)
+            input(queued_ids, merged, SteerMode::TaskNotification, completions::execution(entry), None, 0, meta, false)
         } else {
             input(
                 queued_ids,
                 merged,
                 SteerMode::Prompt,
                 None,
+                submitted_at(entry),
                 super::staged_originals::lost_in_entry(entry),
                 row_meta(entry),
                 super::control::is_delivery_uncertain(entry),
@@ -204,6 +205,11 @@ fn client_submission(entry: &Value) -> Option<&str> {
     entry.pointer("/options/clientSubmissionId").and_then(Value::as_str).filter(|id| !id.is_empty())
 }
 
+/// When the client sent the entry (`options.submittedAt`), which its row is stamped with as a turn-start row is.
+fn submitted_at(entry: &Value) -> Option<i64> {
+    entry.pointer("/options/submittedAt").and_then(Value::as_i64)
+}
+
 /// The `transcriptMeta` of the steering inputs [`groups`] makes of `entries`, in the same order:
 /// each entry's as its row is stored with, whether a person typed it included. An entry without one is absent.
 pub(crate) fn group_metas(entries: &[(QueuedId, Value)]) -> Vec<Value> {
@@ -215,6 +221,7 @@ fn input(
     merged: Normalized,
     mode: SteerMode,
     execution: Option<Value>,
+    submitted_at: Option<i64>,
     originals_missing: u32,
     transcript_meta: Option<Value>,
     redelivery: bool,
@@ -225,7 +232,7 @@ fn input(
         text: Some(merged.text),
         mode,
         execution,
-        submitted_at: None,
+        submitted_at,
         message_id: None,
         originals_missing,
         transcript_meta,
@@ -463,6 +470,10 @@ mod tests {
         let inputs = groups(&[(id("q1"), named), (id("q2"), bare), (id("q3"), note)]);
         assert_eq!(meta(&inputs[0]), Some(json!({ "device": "Desktop", "clientSubmissionId": "sub-1", "typed": true })));
         assert_eq!((meta(&inputs[1]), meta(&inputs[2])), (None, None));
+        let sent = json!({ "message": "a", "options": { "clientSubmissionId": "sub-1", "submittedAt": 1700 } });
+        for input in [steered(id("q1"), &sent), groups(&[(id("q1"), sent.clone())]).remove(0)] {
+            assert_eq!(injected_row(input)["meta"]["transcript"]["at"], 1700, "the row says when it was sent");
+        }
         // Only a prompt the user typed takes it: not a pending resume, a Goal entry or a meta entry.
         for other in [json!({ "mode": "pending-resume" }), json!({ "mode": super::super::goal_lane::CONTINUATION_MODE }), json!({ "isMeta": true })] {
             let mut entry = json!({ "message": "x", "options": { "clientSubmissionId": "sub-3" } });

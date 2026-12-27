@@ -10,7 +10,7 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react';
-import { memo, type ReactNode } from 'react';
+import { memo, type ReactNode, useRef } from 'react';
 import { MarkdownParseOffscreenContext, type MarkdownParseOffscreenMode } from './markdown-parse-offscreen';
 import { HeightSeat } from './transcript-height-motion';
 import { dividesThread, isTurnPart, leadsBand, stepsWide } from './transcript-row-estimates';
@@ -203,19 +203,7 @@ const FlowRow = memo(function FlowRow({
   rowKey,
   index,
   tag,
-  blank,
-  bandSeat,
-  bandLead,
   bandIdle,
-  stepBefore,
-  turnEnd,
-  afterChanges,
-  inside,
-  sign,
-  rail,
-  dividerAbove,
-  dividerStep,
-  dividerGap,
   variant,
   leads,
   shape,
@@ -227,7 +215,25 @@ const FlowRow = memo(function FlowRow({
   yields,
   onLeft,
   node,
+  ...steps
 }: FlowRowProps) {
+  // One that has left stands on as it stood, whatever the rows around it have become.
+  const stood = useRef(steps);
+  if (!onLeft) stood.current = steps;
+  const {
+    blank,
+    bandSeat,
+    bandLead,
+    stepBefore,
+    turnEnd,
+    afterChanges,
+    inside,
+    sign,
+    rail,
+    dividerAbove,
+    dividerStep,
+    dividerGap,
+  } = stood.current;
   const Sign = sign && SIGN_ICONS[sign];
   const content = (
     <div

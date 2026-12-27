@@ -69,7 +69,6 @@ export function useDockInset({
   spacer,
   bottomInset,
   onChange,
-  onInset,
 }: {
   viewport: RefObject<HTMLDivElement | null>;
   spacer: RefObject<HTMLDivElement | null>;
@@ -77,14 +76,10 @@ export function useDockInset({
   bottomInset: MutableRefObject<number>;
   /** The inset changed in an observer pass: re-pin or restore anchor in the same frame. */
   onChange: () => void;
-  /** Optional hook called whenever `bottomInset` updates (before `onChange`): by how much (below 0: it shrank). */
-  onInset?: (change: number) => void;
 }): () => boolean {
   const watched = useRef<{ element: HTMLDivElement; dock: HTMLElement | null; stop(): void } | null>(null);
   const latest = useRef(onChange);
   latest.current = onChange;
-  const latestOnInset = useRef(onInset);
-  latestOnInset.current = onInset;
   const docked = useCallback((): HTMLDivElement | null => {
     const element = viewport.current ?? spacer.current?.closest<HTMLDivElement>(DOCKED_VIEWPORT) ?? null;
     return element?.parentElement && element.matches(DOCKED_VIEWPORT) ? element : null;
@@ -104,9 +99,7 @@ export function useDockInset({
       shell.style.setProperty(TRANSCRIPT_DOCK_INSET, value);
     }
     if (inset === bottomInset.current) return false;
-    const change = inset - bottomInset.current;
     bottomInset.current = inset;
-    latestOnInset.current?.(change);
     return true;
   }, [bottomInset, docked]);
   const watch = () => {
