@@ -36,12 +36,12 @@ function Statistics({ page, tools, onPage }: Around & { page: PageId }) {
     if (page !== stats.page) stats.goTo(page);
   }, [page]);
 
-  // The periods keep the end of the line; the rest has it before them, or a line of its own.
+  // The period keeps the end of the line; the rest has it before it, or a line of its own.
   const rest = stats.isEmpty ? [] : stats.choices.filter((one) => one !== 'period');
   const ownLine = rest.length > (phone || stats.size === 'tight' ? 0 : 3);
   const choices = (
     <StatsTools line={ownLine}>
-      {rest.map((one) => stats.choose(one, { width: phone ? (rest.length > 2 ? 72 : undefined) : 132 }))}
+      {rest.map((one) => stats.choose(one, phone ? (rest.length > 2 ? 72 : undefined) : 132))}
     </StatsTools>
   );
   const { icon: Icon } = PAGES[stats.page];
@@ -50,7 +50,7 @@ function Statistics({ page, tools, onPage }: Around & { page: PageId }) {
       {createPortal(
         <>
           {!ownLine && rest.length > 0 && choices}
-          {stats.choose('period', { open: true })}
+          {stats.choose('period', phone ? 88 : 96)}
         </>,
         tools
       )}

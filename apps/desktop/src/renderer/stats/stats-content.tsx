@@ -4,7 +4,6 @@ import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'reac
 
 import { t } from '../i18n';
 import type { SettingsSection } from '../slash-commands';
-import { Segmented } from '../ui/segments';
 import { Select } from '../ui/select';
 import { ChartGrounds } from './stats-charts';
 import { DashboardPage } from './stats-dashboard';
@@ -346,8 +345,8 @@ export function useStatsContent({
     }
   };
 
-  /** A choice as a list, `width` px wide or as wide as its room; `open`: the periods side by side. */
-  const choose = (which: Choice | 'view', { width, open = false }: { width?: number; open?: boolean } = {}) => {
+  /** A choice as a list, `width` px wide or as wide as its room. */
+  const choose = (which: Choice | 'view', width?: number) => {
     switch (which) {
       case 'view':
         return (
@@ -363,22 +362,24 @@ export function useStatsContent({
             onChange={setFact}
           />
         );
-      case 'period': {
-        const of = {
-          label: t('Period'),
-          value: String(days),
-          options: STATS_PERIODS.filter((one) => one > 1 || !noDay).map((one) => ({
-            value: String(one),
-            label: one === 1 ? t('1 day') : t('{{count}} days', { count: one }),
-          })),
-          onChange: (value: string) => {
-            const chosen = Number(value) as StatsPeriod;
-            if (curves) setSpans((now) => ({ ...now, [page]: chosen }));
-            else setPeriod(chosen);
-          },
-        };
-        return open ? <Segmented key={which} {...of} /> : <Select key={which} width={width} {...of} />;
-      }
+      case 'period':
+        return (
+          <Select
+            key={which}
+            label={t('Period')}
+            width={width}
+            value={String(days)}
+            options={STATS_PERIODS.filter((one) => one > 1 || !noDay).map((one) => ({
+              value: String(one),
+              label: one === 1 ? t('1 day') : t('{{count}} days', { count: one }),
+            }))}
+            onChange={(value) => {
+              const chosen = Number(value) as StatsPeriod;
+              if (curves) setSpans((now) => ({ ...now, [page]: chosen }));
+              else setPeriod(chosen);
+            }}
+          />
+        );
       case 'agent':
         return (
           <Select

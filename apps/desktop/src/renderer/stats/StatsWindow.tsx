@@ -54,7 +54,7 @@ export default function StatsWindow({
   const width = shared ? undefined : ownLine && count > 2 ? 72 : phone ? 88 : count > 3 ? 132 : 148;
   const tools = (
     <StatsTools line={ownLine} many={count > 3}>
-      {choices.map((one) => choose(one, { width: one === 'period' && width === 132 ? 96 : width }))}
+      {choices.map((one) => choose(one, one === 'period' && width === 132 ? 96 : width))}
     </StatsTools>
   );
 

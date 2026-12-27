@@ -78,8 +78,9 @@ test('only the file of the page and period in sight is asked for, by its tag, an
   assert.deepEqual(asked, [['/v1/public/7.json', tagOf(sharedFigures(7))]]);
   assert.equal(changes.length, 0);
 
+  await click(all('#tools .mx-pick > button').at(-1));
   asked.length = 0;
-  await click(all('#tools .mx-segments [data-value="1"]')[0]);
+  await click(all('[role="option"]').find(({ textContent }) => textContent.trim() === '1일'));
   await show('valueTrend');
   assert.deepEqual([...new Set(asked.map(([path]) => path))], ['/v1/public/1.json', '/v1/public/30.json']);
 });

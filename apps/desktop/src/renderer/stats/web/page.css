@@ -10,14 +10,6 @@
   padding: 1px 12px 12px;
 }
 
-.tools .mx-segments:not(#_) > button {
-  min-width: 52px;
-}
-html[data-mixdog-mobile-tabs] .tools .mx-segments:not(#_) > button {
-  min-width: 44px;
-  padding: 0 6px;
-}
-
 /* "Try again" as the page has it itself. */
 html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
   --b-height: 44px;
