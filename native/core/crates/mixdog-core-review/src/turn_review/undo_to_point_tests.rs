@@ -2110,16 +2110,7 @@ async fn undo_to_point_evicted_chat_only_turn_does_not_block_range_while_evicted
     rig.write("c.txt", "c0\n");
     rig.review.store().set_change_budget(128 * 1024);
 
-    // Earlier undoable turn (68 KiB) so a later 64 KiB turn crosses the 128 KiB session budget.
-    let big_old = serde_json::json!({
-        "checkpointId": "cp-big-old",
-        "kind": "tracked",
-        "root": rig.ws_text,
-        "files": [{"path": "old.txt", "patch": format!("p{}", "x".repeat(68 * 1024))}]
-    });
-    rig.review.store().upsert_turn_change_record("s1", big_old.as_object().unwrap()).await.expect("store big old");
-
-    // Earlier view-only shell turn (nothing to undo, but changed a file outside tools).
+    // Oldest: a view-only shell turn (nothing to undo, but changed a file outside tools).
     let shell_turn = serde_json::json!({
         "checkpointId": "cp-shell",
         "kind": "tracked",
@@ -2156,6 +2147,15 @@ async fn undo_to_point_evicted_chat_only_turn_does_not_block_range_while_evicted
         "recovery": super::recovery::turn_recovery_to_value(&capture_failed_rec),
     });
     rig.review.store().upsert_turn_change_record("s1", capture_failed_turn.as_object().unwrap()).await.expect("store capture_failed turn");
+
+    // Earlier undoable turn (68 KiB) so a later 64 KiB turn crosses the 128 KiB session budget.
+    let big_old = serde_json::json!({
+        "checkpointId": "cp-big-old",
+        "kind": "tracked",
+        "root": rig.ws_text,
+        "files": [{"path": "old.txt", "patch": format!("p{}", "x".repeat(68 * 1024))}]
+    });
+    rig.review.store().upsert_turn_change_record("s1", big_old.as_object().unwrap()).await.expect("store big old");
 
     // Real turns: edit cp2, chat-only cp3, edit cp4.
     rig.begin("cp2").await;
