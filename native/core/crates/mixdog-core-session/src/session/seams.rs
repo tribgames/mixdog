@@ -371,7 +371,27 @@ pub enum PageAt {
     Before(String),
     /// That record, then the records newer than it.
     After(String),
+    /// The record at this place, then the records newer than it.
+    At(RecordPlace),
 }
+
+/// Where a record of a thread's lineage is stored: the log that holds it, and its ordinal there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordPlace {
+    pub session: String,
+    pub ordinal: u64,
+}
+
+/// The names of a log's rows, by ordinal, from the bodies below the ordinal `below`.
+#[derive(Clone, Debug)]
+pub struct RowsNamed {
+    pub session: String,
+    pub below: u64,
+    pub names: Vec<(u64, Vec<String>)>,
+}
+
+/// The history revision places were read at, and those of each name asked for.
+pub type ItemPlaces = (u64, Vec<Vec<RecordPlace>>);
 
 /// One stored page asked of [`ThreadStore::history_page`]: `records` records at `at` (beside the named record itself).
 #[derive(Clone, Debug)]
@@ -770,6 +790,24 @@ pub trait ThreadStore: Send + Sync + 'static {
     /// stored result has no record. A store without an index of its rows finds none.
     fn call_results(&self, _lane: &InLane<InteractiveIo>, _id: &ThreadId, _calls: &[(u64, String)]) -> Result<(u64, Vec<ItemRecord>), CoreError> {
         Ok((0, Vec::new()))
+    }
+
+    /// For each of `asked` (an id a client holds for a row, and the ids a call it names may be stored under),
+    /// the records that can show the row, oldest first. `None`: the store indexes no rows.
+    fn item_places(&self, _lane: &InLane<InteractiveIo>, _id: &ThreadId, _asked: &[(String, Vec<String>)]) -> Result<Option<ItemPlaces>, CoreError> {
+        Ok(None)
+    }
+
+    /// The next names of the thread's rows the index does not hold yet, read from the stored bodies in one bounded job, for
+    /// [`put_names`](Self::put_names); `None` once it holds them all. An index written by an earlier build lacks those of a reply's
+    /// later parts.
+    fn missing_names(&self, _lane: &InLane<InteractiveIo>, _id: &ThreadId) -> Result<Option<RowsNamed>, CoreError> {
+        Ok(None)
+    }
+
+    /// Writes `names` to the index; the next [`missing_names`](Self::missing_names) goes on after them.
+    fn put_names(&self, _names: RowsNamed) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     /// The thread's live prompts a rewind can name, older than the ordinal `before`, newest first, with the history

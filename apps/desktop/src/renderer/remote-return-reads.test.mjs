@@ -154,6 +154,8 @@ test("the reader's place, its read cut by the return: the place is kept and read
   await page.leg(false);
   assert.equal(at().length, 3);
   await act(async () => at()[2].reject(unanswered()));
+  assert.equal(pendingReaderPlace(PANE, SESSION)?.position, 'p:far', 'asked once more');
+  await act(async () => at()[3].reject(unanswered()));
   assert.equal(pendingReaderPlace(PANE, SESSION), null);
   assert.equal(shown().historyFailed, true, 'a real failure is told as before');
 });

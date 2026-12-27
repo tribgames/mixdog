@@ -599,6 +599,15 @@ fn anchor_iids(shown: &str) -> Vec<String> {
     ids
 }
 
+/// What finds the records that can show a row under `shown`, a client's row id or a row's position: their ids, and the alias a
+/// submission id is.
+fn anchor_names(shown: &str) -> (Vec<String>, &str) {
+    match super::reads::history_cursor_iid(shown) {
+        Some(iid) => (vec![iid.to_owned()], ""),
+        None => (anchor_iids(shown), shown),
+    }
+}
+
 /// The window rows a compaction took out of the context, which a restored window still shows (1.4.5 `archived: true`): the model
 /// rows it dropped, and the display rows (a turn's end) of a turn none of whose messages is left.
 fn archived_ordinals(rows: &[HistoryRow]) -> Vec<u64> {
@@ -3434,10 +3443,7 @@ impl StoreThreads {
             }
         }
         let anchor = |shown: &str| {
-            let (ids, alias) = match super::reads::history_cursor_iid(shown) {
-                Some(iid) => (vec![iid.to_owned()], ""),
-                None => (anchor_iids(shown), shown),
-            };
+            let (ids, alias) = anchor_names(shown);
             // On a page of occurrences a position may name a compaction's boundary: its divider's id.
             let boundary = ids.first().and_then(|id| super::transcript::divider_cid(id)).filter(|_| occurrences);
             self.index.unit_anchor_on_lane(lane, lineage, cut, &ids, alias, boundary).map_err(|e| internal("history", &e))
@@ -3465,6 +3471,11 @@ impl StoreThreads {
                 };
                 (read, named.named)
             }
+            PageAt::At(place) => {
+                let Some(level) = lineage.iter().position(|level| level.session == place.session) else { return Ok(PageRead::Unplaced) };
+                let from = mixdog_store::sqlite::AfterCursor { history_rev: rev, level, from: place.ordinal };
+                (self.read_rows_after(lane, id, lineage, cut, Some(from), beside, ctl, boundaries)?, 1)
+            }
         };
         let Some((mut records, mut marks, complete)) = read else {
             return again();
@@ -3474,7 +3485,7 @@ impl StoreThreads {
             PageAt::Newest => (complete, true),
             PageAt::Before(_) => (complete, false),
             PageAt::Oldest => (true, complete),
-            PageAt::After(_) => (false, complete),
+            PageAt::After(_) | PageAt::At(_) => (false, complete),
         };
         // Records oldest first; their index rows newest first, as the dividers are placed among them.
         if newest_first {
@@ -3946,6 +3957,57 @@ impl ThreadStore for StoreThreads {
         let mut reader = log::FrameReader::default();
         let records = rows.iter().map(|row| self.history_item_with(lane, id, row, &mut reader)).collect::<Result<Vec<_>, _>>()?;
         Ok((rev, records))
+    }
+
+    fn item_places(&self, lane: &InLane<InteractiveIo>, id: &ThreadId, asked: &[(String, Vec<String>)]) -> Result<Option<super::seams::ItemPlaces>, CoreError> {
+        let _gate = self.read_gate(id)?;
+        let shape = self.shape(lane, id)?;
+        // Read before the places: a rewind that lands meanwhile leaves them at a revision no page is of any more.
+        let rev = self.index.history_rev_on_lane(lane, &shape.lineage).map_err(|e| internal("history", &e))?;
+        let named = |(shown, calls): &(String, Vec<String>)| {
+            let (ids, alias) = anchor_names(shown);
+            mixdog_store::sqlite::RowNames { ids, alias: alias.to_owned(), calls: calls.clone() }
+        };
+        let names: Vec<_> = asked.iter().map(named).collect();
+        let found = self.index.row_places_on_lane(lane, &shape.lineage, shape.base_cut, &names).map_err(|e| internal("history", &e))?;
+        let place = |(level, ordinal): (usize, u64)| super::seams::RecordPlace { session: shape.lineage[level].session.clone(), ordinal };
+        Ok(Some((rev, found.into_iter().map(|places| places.into_iter().map(place).collect()).collect())))
+    }
+
+    fn missing_names(&self, lane: &InLane<InteractiveIo>, id: &ThreadId) -> Result<Option<super::seams::RowsNamed>, CoreError> {
+        let _gate = self.read_gate(id)?;
+        let shape = self.shape(lane, id)?;
+        for level in shape.lineage.iter() {
+            let frames = self.index.naming_frames_on_lane(lane, &level.session).map_err(|e| internal("history", &e))?;
+            let Some(last) = frames.last() else { continue };
+            let (dir, mut below) = (self.dir(&level.session), last.pos.ordinal + 1);
+            let (mut reader, mut names, mut rows) = (log::FrameReader::default(), Vec::new(), 0);
+            for frame in frames {
+                // A body that is lost shows no row to name.
+                let record = match reader.read(lane, &dir, frame.pos, frame.frame_len) {
+                    Ok(record) => record,
+                    Err(ReadError::Damaged(_)) => continue,
+                    Err(error) => return Err(Self::read_error(id, error)),
+                };
+                let mut resolve = |blob: &mixdog_store::schema::blob::BodyBlob| self.blobs.read(lane, &blob.descriptor().digest).map_err(|e| e.to_string());
+                let own = mixdog_store::projection::record_aliases(&record, &mut resolve).unwrap_or_default();
+                if !own.is_empty() {
+                    rows += own.len();
+                    names.push((frame.row, own));
+                }
+                if rows >= mixdog_store::sqlite::STEP_ROWS {
+                    below = frame.pos.ordinal + 1;
+                    break;
+                }
+            }
+            return Ok(Some(super::seams::RowsNamed { session: level.session.clone(), below, names }));
+        }
+        Ok(None)
+    }
+
+    fn put_names(&self, named: super::seams::RowsNamed) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {
+        let index = self.index.clone();
+        Box::pin(async move { index.write_names(&named.session, named.below, named.names).await.map_err(|e| internal("history", &e)) })
     }
 
     fn page_held(&self, by: &super::seams::HeldBy) -> futures::future::BoxFuture<'static, Result<(), CoreError>> {

@@ -241,6 +241,13 @@ pub(super) enum Command {
         sources: Vec<String>,
         ack: Ack,
     },
+    /// Aliases an earlier build's projection did not write ([`SqliteStore::write_names`]).
+    Names {
+        session: String,
+        below: u64,
+        names: Vec<(u64, Vec<String>)>,
+        ack: Ack,
+    },
     /// Backfills `acp_sessions` for existing sessions that lacked a row before the sidecar table existed.
     BackfillAcpSessions {
         entries: Vec<(String, Option<(String, String)>)>,
@@ -293,6 +300,12 @@ pub(super) enum Command {
         op_id: String,
         ack: Ack,
     },
+    /// Test support: `session`'s aliases removed ([`SqliteStore::forget_names`]).
+    #[cfg(any(test, feature = "test-support"))]
+    ForgetNames {
+        session: String,
+        ack: Ack,
+    },
     /// Test support: how long each statement of the writer waits for a foreign lock from here on, in place of [`LOCK_WAIT`].
     #[cfg(test)]
     LockWait {
@@ -321,6 +334,7 @@ impl Command {
             | Command::Status { ack, .. }
             | Command::Delete { ack, .. }
             | Command::OffloadScan { ack, .. }
+            | Command::Names { ack, .. }
             | Command::BackfillAcpSessions { ack, .. }
             | Command::Arrived { ack, .. }
             | Command::Pending { ack, .. }
@@ -328,7 +342,7 @@ impl Command {
             | Command::Withhold { ack, .. }
             | Command::Release { ack, .. } => ack,
             #[cfg(any(test, feature = "test-support"))]
-            Command::ClearAcpSessions { ack, .. } | Command::ForgetThreadOp { ack, .. } => ack,
+            Command::ClearAcpSessions { ack, .. } | Command::ForgetThreadOp { ack, .. } | Command::ForgetNames { ack, .. } => ack,
             #[cfg(test)]
             Command::LockWait { ack, .. } => ack,
             Command::Close
@@ -734,6 +748,7 @@ pub(super) fn apply_small(tx: &Transaction<'_>, cmd: &Command, env: &SmallEnv<'_
             tx.prepare_cached("UPDATE sessions SET deleted = 1, dirty = 0 WHERE id = ?1")?.execute([session])?;
         }
         Command::OffloadScan { session, ordinal, sources, .. } => record_offload_scan(tx, session, *ordinal, sources)?,
+        Command::Names { session, below, names, .. } => write_names_on(tx, session, *below as i64, names)?,
         Command::BackfillAcpSessions { entries, .. } => acp_sessions::backfill_acp_sessions_on(tx, entries)?,
         #[cfg(any(test, feature = "test-support"))]
         Command::ClearAcpSessions { session, .. } => {
@@ -788,6 +803,10 @@ pub(super) fn apply_small(tx: &Transaction<'_>, cmd: &Command, env: &SmallEnv<'_
             if tx.prepare_cached("DELETE FROM thread_ops WHERE session = ?1 AND op_id = ?2")?.execute([session, op_id])? == 0 {
                 return Ok(Some(format!("{session}: the index holds no row of the op {op_id}")));
             }
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        Command::ForgetNames { session, .. } => {
+            tx.prepare_cached("DELETE FROM history_alias WHERE session = ?1")?.execute([session])?;
         }
         #[cfg(test)]
         Command::LockWait { wait, .. } => tx.busy_timeout(*wait)?,

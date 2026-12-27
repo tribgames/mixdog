@@ -179,6 +179,11 @@ const LOCAL_FILE_CONCURRENCY = 2;
 const FILE_READS: ReadonlySet<string> = new Set(['readProjectFile', 'readAttachmentThumbnail', 'browserPageIdentity']);
 const FILE_READ_CONCURRENCY = 4;
 
+// Rows of a conversation read for the person looking at them, in slots of their own: one the PC is slow to answer holds no other
+// call, and least of all the conversation's own pages.
+const TRANSCRIPT_READS: ReadonlySet<string> = new Set(['readTranscriptItem', 'readTranscriptHistory']);
+const TRANSCRIPT_READ_CONCURRENCY = 2;
+
 // What the user does in a conversation changes no file, so it waits for no file read.
 const CONVERSATION_CALLS: ReadonlySet<string> = new Set([
   'prefetchSession',
@@ -239,6 +244,11 @@ const BROWSER_PANEL_CALLS: ReadonlySet<string> = new Set([
   'browserRemoteTabClose',
   'browserReleasePage',
 ]);
+/** Where the reader of a conversation is: it changes only what this phone is sent of it, one request at a time in the order asked
+ *  (protocol-client `moveTranscriptWindow`), which also lets a later place replace one still waiting. In the general lane it waited for
+ *  every read out, until its deadline told the reader that the rows could not be loaded. One its caller gave up on is not sent: a
+ *  later place went out before it. */
+const READER_MOVE_CALL = 'moveTranscriptWindow';
 // Behind the stream calls asked before them: a renewal that arrives after its page was released would open the page again.
 const PAGE_RELEASES: ReadonlySet<string> = new Set(['browserRemoteTabClose', 'browserReleasePage']);
 // It fills in the tab shown, so it keeps its place among the controls.
@@ -254,7 +264,8 @@ const BROWSER_CHANGES: ReadonlySet<string> = new Set([
   ...PAGE_RELEASES,
   'browserRemoteTabOpen',
 ]);
-export const endsWithItsCaller = (method: string): boolean => BROWSER_CHANGES.has(method);
+export const endsWithItsCaller = (method: string): boolean =>
+  BROWSER_CHANGES.has(method) || method === READER_MOVE_CALL;
 // Runs until the import has ended; its progress is pushed.
 const BROWSER_IMPORT_CALL = 'browserProfileImportStart';
 
@@ -374,6 +385,7 @@ export function createRemoteCallQueue(
   const tabLists = createCallLane(TAB_LIST_CONCURRENCY);
   const localFiles = createCallLane(LOCAL_FILE_CONCURRENCY);
   const fileReads = createCallLane(FILE_READ_CONCURRENCY);
+  const transcriptReads = createCallLane(TRANSCRIPT_READ_CONCURRENCY);
   const turnAnswers = createCallLane(BESIDE_CONCURRENCY);
   const uploads = createCallLane(BESIDE_CONCURRENCY);
   const downloadSteps = createCallLane(BESIDE_CONCURRENCY);
@@ -401,6 +413,7 @@ export function createRemoteCallQueue(
     tabLists,
     localFiles,
     fileReads,
+    transcriptReads,
     turnAnswers,
     uploads,
     downloadSteps,
@@ -479,6 +492,7 @@ export function createRemoteCallQueue(
           signal
         );
       }
+      if (TRANSCRIPT_READS.has(method)) return transcriptReads.run(method, task, signal);
       if (PANE_READS.has(method)) return paneReads.run(method, task, signal);
       if (PANE_PAGE_READS.has(method)) return panePages.run(method, task, signal);
       if (method === 'visualizePaneRange') return previewRanges.run(method, task, signal);
@@ -563,6 +577,7 @@ const isRead = (method: string): boolean =>
   PANE_PAGE_READS.has(method) ||
   LOCAL_FILE_READS.has(method) ||
   FILE_READS.has(method) ||
+  TRANSCRIPT_READS.has(method) ||
   TURN_ANSWERS.has(method) ||
   UPLOADS.has(method) ||
   DOWNLOAD_STEPS.has(method) ||
@@ -777,18 +792,68 @@ export const replacesAttach = (method: string, params: readonly unknown[]): bool
  *  waits for it, and nothing a queued call does is in what it answers. */
 const SHOWN_STATE_CALL = 'refreshSessionState';
 
+/** The calls that make another history of a session, by method or by capability. */
+const HISTORY_REWRITES: ReadonlySet<unknown> = new Set(['undoToPoint', 'abandonUndo', 'rewindToItem', 'clear']);
+
+/** The session whose history `method` rewrites ('': the call names none), or undefined for any other call. */
+function rewrittenSession(method: string, params: readonly unknown[]): unknown {
+  if (HISTORY_REWRITES.has(method)) return params[0];
+  if (method !== 'invokeCapability') return undefined;
+  const request = params[0] as { capability?: unknown; sessionId?: unknown } | null | undefined;
+  return HISTORY_REWRITES.has(request?.capability) ? (request?.sessionId ?? '') : undefined;
+}
+
+/** The last call of each session still out, by connection. */
+type OpenCalls = WeakMap<object, Map<unknown, Promise<unknown>>>;
+/** `prefetchSession`: what a reader asks of a conversation before it is attached is refused. */
+const attaching: OpenCalls = new WeakMap();
+/** What rewrites its history: rows read before it ends are those it takes away. */
+const rewriting: OpenCalls = new WeakMap();
+
+function whileOut<T>(calls: OpenCalls, connection: object, sessionId: unknown, running: Promise<T>): Promise<T> {
+  const open = calls.get(connection) ?? new Map<unknown, Promise<unknown>>();
+  calls.set(connection, open);
+  const settled: Promise<unknown> = running
+    .catch(() => undefined)
+    .then(() => {
+      if (open.get(sessionId) === settled) open.delete(sessionId);
+    });
+  open.set(sessionId, settled);
+  return running;
+}
+
 /**
  * The one entry of a phone connection's calls into its queue, as Node's dispatch was (`remote-relay-client-calls.ts`, `callQueue.run`):
  * the router (remote-shim-protocol.ts) sends EVERY call of EVERY adapter through here, so a later chat mutation cannot overtake an
  * unfinished file mutation. The call's lane, its newest-wins search scope and its side-question session are read off the call itself,
  * as Node read them; `task` is the whole handler, its argument checks included, which run in the call's slot as Node's did.
  * A search or side question a newer one replaced before it started rejects with Node's text.
- * Three calls run beside the queue. The Retry of a transcript (`replacesAttach`): any call ahead of it, a read or a mutation, may hold
+ * Four calls run beside the queue. The Retry of a transcript (`replacesAttach`): any call ahead of it, a read or a mutation, may hold
  * its slot until the attach the Retry replaces is answered. It changes nothing on the core but the thread's subscription.
- * `SHOWN_STATE_CALL`: behind the reads of a launch, a conversation already here stayed blank for as long. The browser view's painted
- * frames.
+ * `SHOWN_STATE_CALL`: behind the reads of a launch, a conversation already here stayed blank for as long. `READER_MOVE_CALL`, behind
+ * its session's attach alone. The browser view's painted frames.
  */
 export function runQueued<T>(
+  connection: object,
+  method: string,
+  params: unknown[],
+  task: () => T | Promise<T>,
+  signal?: AbortSignal
+): Promise<T> {
+  const attach = attaching.get(connection)?.get(params[0]);
+  if (method === READER_MOVE_CALL) return Promise.resolve(attach).then(task);
+  if (TRANSCRIPT_READS.has(method)) {
+    const rewrites = rewriting.get(connection);
+    const before = [attach, rewrites?.get(params[0]), rewrites?.get('')].filter((call) => call !== undefined);
+    if (before.length) return Promise.all(before).then(() => queuedCall(connection, method, params, task, signal));
+  }
+  const running = queuedCall(connection, method, params, task, signal);
+  if (method === 'prefetchSession') return whileOut(attaching, connection, params[0], running);
+  const rewritten = rewrittenSession(method, params);
+  return rewritten === undefined ? running : whileOut(rewriting, connection, rewritten, running);
+}
+
+function queuedCall<T>(
   connection: object,
   method: string,
   params: unknown[],

@@ -93,6 +93,51 @@ async fn an_abandoned_call_reads_ended_in_an_idle_thread() {
     assert_eq!(opened, (false, Some(1), Some(mixdog_protocol::ItemStatus::Interrupted)), "the abandoned call reads ended, not answered");
 }
 
+/// A thought and a later text of a stored reply, which are no record's id, are found by the ids they were shown under once the
+/// thread is no longer loaded, from their record and not through the whole history, which on a long conversation takes longer
+/// than any reader waits. So they are in a thread whose rows an earlier build indexed without those names, which are completed once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replys_later_parts_are_read_by_the_ids_they_were_shown_under() {
+    let data = tempfile::tempdir().expect("data dir");
+    let (stored, index) = real_store_and_index(data.path()).await;
+    let store = crate::session::testing::CallCounted::paging(stored);
+    let rig = Rig::new();
+    rig.set_script(Arc::new(|run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let thought = json!({ "kind": "reasoning", "id": "itm_thought", "content": ["hm"], "at": 6, "startedAt": 5 });
+            let segments = json!([
+                { "id": "a1", "len": 5, "after": 0 },
+                { "id": "itm_thought", "len": 0, "after": 0, "thought": thought },
+                { "id": "itm_later", "len": 6, "after": 0 },
+            ]);
+            let body = json!({ "role": "assistant", "content": "firstsecond", "meta": { "segments": segments } });
+            run.port.commit_item(visible_row("a1", "assistant", body)).await.expect("reply");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = record_directory(&rig, store.clone());
+    let handle = start_thread(&directory).await;
+    let thread = handle.id.clone();
+    turn(&handle, "think", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
+    drop((handle, directory));
+
+    let rig = Rig::new();
+    let directory = record_directory(&rig, store.clone());
+    let ids = json!({ "threadId": thread, "itemIds": ["itm_thought", "itm_later"] });
+    for indexed in ["as now", "by an earlier build", "completed"] {
+        if indexed == "by an earlier build" {
+            index.forget_names(thread.as_str()).await.expect("the index forgets");
+        }
+        let Reply::Value(read) = directory.request(request("thread/items/read", ids.clone(), indexed)).await.expect(indexed) else { panic!("a value") };
+        assert_eq!((&read["items"][0]["content"], &read["items"][1]["text"]), (&json!(["hm"]), &json!("second")), "{indexed}: {read}");
+    }
+    let names = store.calls().iter().filter(|call| **call == "missing_names").count();
+    assert_eq!(names, 2, "read once, and once more to find none left");
+    assert!(!store.calls().contains(&"history_tail_decor"), "no whole history was read");
+}
+
 #[test]
 fn detached_call_stays_open_past_turn_end_until_settled_or_released() {
     let record = |result: bool| {

@@ -42,8 +42,8 @@ pub enum FrameKind {
         msg: Option<MessageRow>,
         /// What a compaction can take out of a model message row (`history.facets`).
         facets: Option<Facets>,
-        /// The ids other than `iid` by which a client may name a row of this item: the submission id of a user row and the
-        /// own id of a display row (`history_alias`). A superset is harmless: the reader checks what it finds.
+        /// The ids other than `iid` by which a client may name a row of this item: the submission id of a user row, the own id of a
+        /// display row and those a reply's parts were shown under (`history_alias`). A superset is harmless: the reader checks what it finds.
         aliases: Vec<String>,
     },
     /// `aliases`: the ids the amended body names, added to the row it amends (the original's stay: a superset).
@@ -263,12 +263,35 @@ pub fn project(record: &Record, resolve: &mut ResolveBody<'_>) -> Result<(FrameK
     Ok((kind, record_op(record)))
 }
 
+/// The ids besides the row's own by which a client may name a row of the body `record` stores ([`FrameKind::Item`]'s `aliases`, and
+/// those an amend adds); none for any other record.
+pub fn record_aliases(record: &Record, resolve: &mut ResolveBody<'_>) -> Result<Vec<String>, String> {
+    let (iid, body, display) = match record {
+        Record::Item(r) => (&r.iid, &r.body, r.form == Form::Display),
+        Record::Amend(r) => (&r.iid, &r.body, false),
+        _ => return Ok(Vec::new()),
+    };
+    Ok(aliases_of(iid.as_str(), &message_body(body, resolve)?, display))
+}
+
 /// The ids besides `iid` that name a row of the item `body`: a submission id (`clientSubmissionId` of a display row, of a
-/// message's `meta.transcript`), and for a `display` row its own `id`.
+/// message's `meta.transcript`), for a `display` row its own `id`, and for a reply those its parts were shown under: the texts and
+/// thoughts of `meta.segments`, and each call card whose id does not begin with its call's.
 fn aliases_of(iid: &str, body: &Value, display: bool) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
     let named = [body.get("clientSubmissionId"), body.pointer("/meta/transcript/clientSubmissionId"), body.get("id").filter(|_| display)];
     for id in named.into_iter().flatten().filter_map(Value::as_str) {
+        if !id.is_empty() && id != iid && !found.iter().any(|f| f == id) {
+            found.push(id.to_owned());
+        }
+    }
+    let segments = body.pointer("/meta/segments").and_then(Value::as_array).into_iter().flatten().filter_map(|segment| segment.get("id"));
+    let cards = body.pointer("/meta/transcript/provisionalToolCalls").and_then(Value::as_object).into_iter().flatten();
+    let cards = cards.filter_map(|(call, card)| Some((call, card.get("itemId")?))).filter(|(call, id)| {
+        let rest = id.as_str().and_then(|id| id.strip_prefix("call:")?.strip_prefix(call.as_str()));
+        !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+    });
+    for id in segments.chain(cards.map(|(_, id)| id)).filter_map(Value::as_str) {
         if !id.is_empty() && id != iid && !found.iter().any(|f| f == id) {
             found.push(id.to_owned());
         }
