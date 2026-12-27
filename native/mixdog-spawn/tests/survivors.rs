@@ -57,6 +57,9 @@ async fn a_survivor_is_listed_an_abort_confirms_nothing_and_its_end_wakes_the_wa
     assert!(pid_alive(sleeper));
     let report = watch.survivors(&h).expect("the sleeper outlived its command");
     assert!(report.reachable);
+    assert!(watch.may_have_left(&h));
+    let (_, named) = watch.left(std::slice::from_ref(&h)).pop().flatten().expect("the same look with its processes");
+    assert!(named.iter().any(|(pid, name)| *pid == sleeper && matches!(name.to_lowercase().as_str(), "ping.exe" | "sleep")), "{named:?}");
 
     let abort = CancellationToken::new();
     let aborted = tokio::spawn({
@@ -81,6 +84,8 @@ async fn a_survivor_is_listed_an_abort_confirms_nothing_and_its_end_wakes_the_wa
     let confirmed = mixdog_rt::time::timeout(Duration::from_secs(10), waiter).await.expect("the survivor's end wakes the waiter").unwrap();
     assert!(confirmed, "the end of the last survivor is a confirmation");
     assert_eq!(watch.survivors(&h), None);
+    assert!(!watch.may_have_left(&h) && !watch.may_have_left(&handle("never-run")));
+    assert_eq!(watch.left(&[h, handle("never-run")]), [None, None]);
 }
 
 /// The use of a command counts the processes it started before anything looked at it, those that ended already included, and

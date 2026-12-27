@@ -112,9 +112,14 @@ pub enum StreamKind {
 }
 
 /// The shell jobs a `task wait` is parked on, read at the moment of the status read.
+#[async_trait::async_trait]
 pub trait WaitedJobs: Send + Sync {
     /// `waitedJobSilence(ids, { now })`: the quietest running shell job, or `None`.
     fn silence(&self, ids: &[String], now_ms: i64) -> Option<ToolSilence>;
+    /// The background commands each of `sessions` still has running, each its task's id and what it does.
+    async fn commands_of(&self, sessions: &[String]) -> Vec<Vec<String>> {
+        vec![Vec::new(); sessions.len()]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -57,6 +57,8 @@ pub(crate) struct Proc {
     pub(crate) ppid: u32,
     pub(crate) pgid: u32,
     pub(crate) token: String,
+    /// What the system calls the program, as the same read tells it.
+    pub(crate) name: String,
 }
 
 /// What a read shows of one pid.
@@ -147,6 +149,12 @@ impl Table {
 
     fn token(&self, pid: u32) -> Option<&str> {
         self.at.get(&pid).map(|&index| self.procs[index].token.as_str())
+    }
+
+    /// What the program of `identity` is called; `None` when the table does not show that process.
+    pub(crate) fn name(&self, identity: &Identity) -> Option<&str> {
+        let proc = &self.procs[*self.at.get(&identity.pid)?];
+        (proc.token == identity.token && !proc.name.is_empty()).then_some(proc.name.as_str())
     }
 
     fn children(&self, pid: u32) -> &[u32] {
@@ -466,8 +474,13 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
 
     /// One look at the tree.
     pub(crate) fn observe(&self) -> Observation {
-        let observation = match self.reader.table() {
-            Ok(table) => self.tracker().observe(&table, self.reaped.load(Ordering::Acquire)),
+        self.observe_in(&self.reader.table())
+    }
+
+    /// The look at the tree that `table`, read just now, gives.
+    pub(crate) fn observe_in(&self, table: &io::Result<Table>) -> Observation {
+        let observation = match table {
+            Ok(table) => self.tracker().observe(table, self.reaped.load(Ordering::Acquire)),
             Err(_) => Observation::Unknown,
         };
         *self.live.lock().unwrap_or_else(|e| e.into_inner()) = match &observation {
@@ -475,6 +488,15 @@ impl<R: Reader, S: Signals, C: Clock> Tree<R, S, C> {
             _ => Vec::new(),
         };
         observation
+    }
+
+    /// Whether the root has been reaped and nothing is left that a look would find, told without reading the table: a first
+    /// look starts from the group's members alone, since what the root started by itself lost its link to it as it ended.
+    /// Never blocks; `false` where it cannot be told this way.
+    pub(crate) fn known_gone(&self) -> bool {
+        self.reaped.load(Ordering::Acquire)
+            && self.tracker.try_lock().is_ok_and(|tracker| tracker.tracked.is_empty() && tracker.candidates.is_empty())
+            && !self.group_may_be_occupied()
     }
 
     /// Whether the root's pid and group id still name our root's, read now. An unreaped root is owned

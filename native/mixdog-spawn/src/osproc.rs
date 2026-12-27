@@ -168,7 +168,9 @@ mod sys {
         let pgid = fields.next().ok_or_else(unreadable)?.parse().map_err(|_| unreadable())?;
         // Fields 4..19 (session ... itrealvalue) follow the group; the 20th is the start time.
         let token = fields.nth(16).ok_or_else(unreadable)?.to_owned();
-        Ok((state != "Z" && state != "X").then_some(Proc { pid, ppid, pgid, token }))
+        let name = stat.iter().position(|&byte| byte == b'(').and_then(|open| stat.get(open + 1..close)).unwrap_or_default();
+        let name = String::from_utf8_lossy(name).into_owned();
+        Ok((state != "Z" && state != "X").then_some(Proc { pid, ppid, pgid, token, name }))
     }
 
     pub(super) fn table() -> io::Result<Table> {
@@ -389,7 +391,9 @@ mod sys {
                 return Ok(None);
             };
             if after.unique_id == before.unique_id {
-                return Ok(Some(Proc { pid, ppid: info.pbsi_ppid, pgid: info.pbsi_pgid, token: before.unique_id.to_string() }));
+                let name: Vec<u8> = info.pbsi_comm.iter().map(|&byte| byte as u8).take_while(|&byte| byte != 0).collect();
+                let name = String::from_utf8_lossy(&name).into_owned();
+                return Ok(Some(Proc { pid, ppid: info.pbsi_ppid, pgid: info.pbsi_pgid, token: before.unique_id.to_string(), name }));
             }
         }
     }

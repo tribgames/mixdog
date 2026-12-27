@@ -42,17 +42,21 @@ impl Member {
         (unsafe { WaitForSingleObject(self.0, 0) }) == WAIT_OBJECT_0
     }
 
-    /// Whether it may be a console host on its way out: its image is `conhost.exe`, or its image can no longer be read,
-    /// which Windows answers for a process already tearing down (access denied, or a device error once its image is
-    /// unmapped). Either is waited on with the hosts; one that is in fact a survivor is still in the job at the deadline.
-    fn may_be_exiting_host(&self) -> bool {
+    /// The file name of its image; `None` when it can no longer be read, which Windows answers for a process already tearing
+    /// down (access denied, or a device error once its image is unmapped).
+    fn image(&self) -> Option<String> {
         let mut path = [0u16; 1024];
         let mut len = path.len() as u32;
         if unsafe { QueryFullProcessImageNameW(self.0, PROCESS_NAME_WIN32, path.as_mut_ptr(), &mut len) } == 0 {
-            return true;
+            return None;
         }
-        let path = String::from_utf16_lossy(&path[..len as usize]);
-        path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case("conhost.exe"))
+        String::from_utf16_lossy(&path[..len as usize]).rsplit('\\').next().map(str::to_owned)
+    }
+
+    /// Whether it may be a console host on its way out: its image is `conhost.exe`, or cannot be read ([`Self::image`]).
+    /// Either is waited on with the hosts; one that is in fact a survivor is still in the job at the deadline.
+    fn may_be_exiting_host(&self) -> bool {
+        self.image().is_none_or(|name| is_console_host(&name))
     }
 }
 
@@ -60,6 +64,20 @@ impl Drop for Member {
     fn drop(&mut self) {
         unsafe { CloseHandle(self.0) };
     }
+}
+
+fn is_console_host(image: &str) -> bool {
+    image.eq_ignore_ascii_case("conhost.exe")
+}
+
+/// The pid and image name of each process running in `job`, console hosts and those that cannot be read left out.
+#[cfg(feature = "core")]
+pub(crate) fn named(job: HANDLE) -> Vec<(u32, String)> {
+    let name = |pid: usize| {
+        let member = open_member(job, pid).ok().flatten().filter(|member| !member.exited())?;
+        Some((pid as u32, member.image().filter(|name| !is_console_host(name))?))
+    };
+    list_pids(job).unwrap_or_default().into_iter().filter_map(name).collect()
 }
 
 fn list_pids(job: HANDLE) -> Option<Vec<usize>> {

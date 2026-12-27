@@ -239,8 +239,8 @@ async fn a_user_attends_a_worker_delegated_under_a_session_they_can_answer_in() 
     drop(schedule_mark);
 }
 
-/// Who may end an agent's shell command (`task cancel`): the session that started the agent, at any depth, never the agent's
-/// sibling, its own agents, or the session a conversation that is no agent came from.
+/// Who may see and end an agent's shell command (`task`): the session that started the agent, at any depth, never the agent's
+/// sibling, its own agents, or the session a conversation that is no agent came from. The agent goes by its tag.
 #[tokio::test]
 async fn a_session_leads_the_agents_it_started_at_any_depth_and_no_other_session() {
     use mixdog_tools::exec::AgentLeads;
@@ -249,7 +249,7 @@ async fn a_session_leads_the_agents_it_started_at_any_depth_and_no_other_session
     {
         let mut map = threads.0.lock().expect("threads");
         for (id, header) in [
-            ("sess_worker", json!({ "owner": "agent", "parentSessionId": "sess_lead" })),
+            ("sess_worker", json!({ "owner": "agent", "parentSessionId": "sess_lead", "agentTag": "rev" })),
             ("sess_sub", json!({ "owner": "agent", "parentSessionId": "sess_worker" })),
             ("sess_sibling", json!({ "owner": "agent", "parentSessionId": "sess_lead" })),
             ("sess_fork", json!({ "parentSessionId": "sess_lead" })),
@@ -273,6 +273,7 @@ async fn a_session_leads_the_agents_it_started_at_any_depth_and_no_other_session
     ] {
         assert_eq!(callers.leads(&ThreadId::from(lead), &ThreadId::from(agent)).await, leads, "{lead} leads {agent}");
     }
+    assert_eq!((callers.name(&ThreadId::from("sess_worker")).await, callers.name(&ThreadId::from("sess_sub")).await), ("rev".into(), "sess_sub".into()));
 }
 
 fn ctx() -> ToolContext {
