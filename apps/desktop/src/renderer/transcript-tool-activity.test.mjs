@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { projectSettledTranscriptRows } from './transcript-rows.ts';
-import { desktopToolActivityItemPresentation } from './TranscriptView.tsx';
+import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 
 test('a failed turn with no completion marker shows its failure even when its last item shows nothing', () => {
   const notice = { kind: 'notice', id: 'notice', text: 'Provider retry', tone: 'warn' };

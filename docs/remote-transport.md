@@ -1021,7 +1021,7 @@ bounds mean for existing payloads.
 | Most RPCs, state patches, transcript pages (`REMOTE_TRANSCRIPT_TAIL_BYTES` 128 KB)                                                                           | ≤ 1 MiB      | One record                                            |
 | Native file-save chunks (1 MiB raw, base64 ≈ 1.33 MiB)                                                                                                       | > 1 MiB      | 2 fragments                                           |
 | File preview, page and download reads (4 MiB raw, base64 ≈ 5.6 MB)                                                                                           | 2–6 MB       | Fragments                                             |
-| View baselines and snapshots (measured ≤ 243 KB) and the unbounded producers (uncached view frames at `main/remote-view-sync.ts:228`, unbounded RPC results) | Up to 64 MiB | Fragments, as one relay frame carries them today      |
+| View baselines and snapshots (measured ≤ 243 KB) and the unbounded producers (uncached view frames, unbounded RPC results)                                   | Up to 64 MiB | Fragments, as one relay frame carries them today      |
 | Anything above 64 MiB from the PC                                                                                                                            | —            | Refused before sealing, as the relay refuses it today |
 | Media lane: one media-crypto frame (≤ 64 KiB + 32 B, ≈ 87 KiB as base64)                                                                                     | —            | One `chunk` record each                               |
 | Every phone message: its calls, its uploads as `blob/put` chunks of `maxBlobPutChunkBytes` (193,536 B raw), and any larger field (prompt attachments among them) as `blob/put` chunks it names by `$blobRef` (`core-direct/sized-call.ts`) | ≤ 256 KiB (`maxInboundFrameBytes`) | One record; a phone message in fragments or parts ends its session at the first one (§3) |
@@ -1046,7 +1046,7 @@ refusal.
   whole today in the same way.
 - Processing lifetime: nothing bounds how long the application keeps a parsed
   message.
-- The unbounded producers above (`remote-view-sync.ts:228`, unbounded RPC
+- The unbounded producers above (uncached view frames, unbounded RPC
   results) should become paged or streamed results.
 - Media adapter buffering on the phone: the phone's stream acknowledges media
   records as soon as they are accepted into the ordered stream, whether or not

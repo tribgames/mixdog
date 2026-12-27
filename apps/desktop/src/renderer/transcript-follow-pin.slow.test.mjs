@@ -10,7 +10,7 @@ import { pageAssets } from './test-support/page-assets.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 import puppeteer from 'puppeteer-core';
-import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
 
 const HARNESS = `
   import { useRef, useSyncExternalStore } from 'react';

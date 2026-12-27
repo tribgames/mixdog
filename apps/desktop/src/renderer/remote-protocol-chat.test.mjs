@@ -7,7 +7,7 @@ import { createChatApi, foldTranscript } from './remote-protocol-chat.ts';
 import { createCapabilityLane } from '../main/protocol/capability-route.ts';
 import { routeService } from '../main/protocol/service-route.ts';
 import { coreErrorForWindow } from '../main/protocol/core-error.ts';
-import { normalizedProviderModels } from '../main/desktop-support.ts';
+import { normalizedProviderModels } from '../shared/core-lanes/transcript-support.ts';
 import { verifiedFixture } from './remote-protocol-chat-fixtures.mjs';
 
 const refusals = verifiedFixture('refusals').recordings[0];

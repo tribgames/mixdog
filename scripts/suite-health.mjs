@@ -16,7 +16,6 @@ export const WORKSPACES = [
       'test:release-critical': 'alias of test:release-assets, swept on its own',
       'test:bench-tools':
         'the terminal-bench harness suites for the Rust core; the release gate core-real job runs them',
-      'test:spec-advisory': 'advisory by design (MIXDOG_TEST_ADVISORY)',
     },
   },
   {
@@ -27,7 +26,7 @@ export const WORKSPACES = [
       'test:all': 'aggregate of the fast, slow, live, and electron lanes',
       'test:electron': 'needs a real Electron window and graphics device, which the Linux sweep runner lacks',
       'test:live':
-        'the packaging workflow runs only packaging-artifact.live.test.mjs (verify:packaging-artifact); cursor-theme and clipboard live tests are manual Windows checks (MIXDOG_CURSOR_LIVE_TEST, MIXDOG_COMPUTER_LIVE_CLIPBOARD) that change the real cursor and clipboard',
+        'the packaging workflow runs packaging-artifact.live.test.mjs, the only file of the lane (verify:packaging-artifact)',
       'test:spec-advisory': 'advisory by design (MIXDOG_TEST_ADVISORY)',
       'test:browser-host:integration':
         'manual live desktop integration harness; no CI owner (needs a real desktop runner)',

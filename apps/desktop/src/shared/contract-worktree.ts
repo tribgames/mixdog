@@ -1,6 +1,5 @@
 // Lead-session git worktrees: workspace and branch-occupancy DTOs, the
 // capability names the branch chip menu calls, and their argument shapes.
-// Mirrors src/runtime/shared/worktrees/contract.mjs and settings.mjs.
 import type { DesktopGitBranch } from './contract-git';
 
 export type DesktopWorkspaceTransitionState = 'idle' | 'provisioning' | 'switching' | 'removing' | 'recovery';

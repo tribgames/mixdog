@@ -25,7 +25,6 @@ displays, picks one, and streams it the same way it streams a browser page.
 | `apps/desktop/src/main/remote-screen/screen-source.ts`           | `RemoteScreenSource`, one per viewer: start/stop, geometry, capture plan, frames, input, live re-authorization, the secure-desktop switch, the indicator and the log.                                                                                                      |
 | `apps/desktop/src/main/remote-screen/screen-webrtc-source.ts`    | `createScreenWebrtcSource`: adapts a `RemoteScreenSource` to the WebRTC host's `RemoteWebrtcVideoSource` (`main/remote-webrtc/source.ts`).                                                                                                                                 |
 | `apps/desktop/src/main/remote-screen/screen-webrtc-sources.ts`   | The window process's screen sessions for the WebRTC host: per-connection access, resolve, close (see "Main wiring").                                                                                                                                                       |
-| `apps/desktop/src/main/remote-screen/screen-access-publisher.ts` | Service side: sends each relay connection's access (grant / deny) to the window.                                                                                                                                                                                           |
 | `apps/desktop/src/main/remote-screen/screen-electron.ts`         | Electron pieces: displays with capture ids, the input host factory, the on-PC indicator (the remote-control pill).                                                                                                                                                         |
 | `apps/desktop/src/main/remote-screen/secure-desktop-adapter.ts`  | Adapts the real secure-desktop client (`main/secure-desktop/`, protocol v4) to the switch's `SecureDesktopClient` interface, plus the grant, lock-state and issue surface.                                                                                                 |
 | `apps/desktop/src/main/remote-screen/secure-desktop-helper.ts`   | `SecureDesktopHelper`: the adapter every session shares, rebuilt after an install, plus the install state and the phone's install request (see "Helper install and control grants").                                                                                       |
@@ -974,8 +973,8 @@ process's set of screen sessions for the WebRTC host
 (`apps/desktop/src/main/browser/host.ts` resolves `kind: 'screen'` through
 it; Windows only):
 
-- **Access.** The service (`native/core/crates/mixdog-remote`) owns the relay connections. Its
-  publisher (`screen-access-publisher.ts`) sends a client's
+- **Access.** The service (`native/core/crates/mixdog-remote`) owns the relay connections. It sends
+  a client's
   `RemoteScreenAccess` (`epoch`, `revision`, `connection`, `paired`, `label`)
   over the window request `screenAccess`. Every decision is synchronous and
   reads nothing: access is only "this connection is paired, E2EE-established
@@ -1192,23 +1191,6 @@ sources (Node's own type stripping can't, e.g. parameter properties):
   session stops; a new epoch retires the previous one; after `dispose` a
   paired `ready` is refused and starts no input host; close latches before
   the shutdown and stays closed.
-- `remote-screen/screen-access-publisher.test.mjs` (service side, deliveries
-  held by the test): access is bound to epoch, revision and connection; none
-  before the E2EE channel; a disconnect is denied synchronously and a grant
-  still in delivery refuses the `ready`; a client id reused by another
-  device's connection (with or without a removal) never gets the old access;
-  a `ready` from a connection the id no longer names sends no grant; an
-  unpair denies its connections synchronously, and a connection still
-  present after an unpair is never granted again; revisions only grow.
-  Regressions: a connection admitted while an unpair is in force and first
-  used after the relay confirmed it is refused; after a failed revoke a
-  fresh reconnect of that credential is refused; once the record clears
-  (confirmed or re-paired) only connections admitted after that get access.
-- `remote-webrtc/relay.test.mjs` (screen parts): a screen `ready` and the
-  display list need access; out-of-order checks forward only the newer
-  `ready`. Regression: a `ready` whose connection leaves during ICE while
-  another connection takes the id is cancelled, a mismatch alone refuses
-  it, and the new connection's own `ready` is forwarded with it as origin.
 
 - Combos, pushes, cursor, adapter: `screen-input-router.test.mjs` (a combo
   in order then reverse as one step; a held modifier stays held; control

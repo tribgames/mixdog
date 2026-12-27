@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { desktopToolActivityItemPresentation } from './TranscriptView.tsx';
+import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 
 test('desktop activity shows an edit in a batch its own file patch and counts', () => {
   // An edit landing in a batch can carry the whole batch's patch: its body

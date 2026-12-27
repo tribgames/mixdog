@@ -156,26 +156,28 @@ test('a mixed-EOL read-only file is clean on mount and keeps its raw disk text',
   }
 });
 
-test('invalidly encoded text is read-only, cannot restore a backup or save even via conversion', async (t) => {
-  const fs = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { readProjectTextFileIn, writeProjectTextFileIn } = await import('../main/project-files.ts');
-  const folder = await fs.mkdtemp(join(tmpdir(), 'mixdog-editor-encoding-'));
-  t.after(() => fs.rm(folder, { recursive: true, force: true }));
-  const bytes = Buffer.from([0x61, 0x80, 0x62]);
-  await fs.writeFile(join(folder, 'bad.txt'), bytes);
-  const opened = await readProjectTextFileIn(folder, 'bad.txt');
+// What the core answers for a file whose bytes are not valid text.
+const undecodable = {
+  content: 'a\uFFFDb',
+  mtimeMs: 5,
+  binary: false,
+  tooLarge: false,
+  readOnly: true,
+  readOnlyReason: 'encoding',
+  encoding: 'utf8',
+};
+
+test('invalidly encoded text is read-only, cannot restore a backup or save even via conversion', async () => {
   const model = textModel('a\uFFFDb');
   let writes = 0;
   const api = {
-    readProjectFile: async () => opened,
+    readProjectFile: async () => undecodable,
     readEditorBackup: async () => ({ content: 'stale backup', expectedContent: 'a\uFFFDb' }),
     writeEditorBackup: async () => undefined,
     deleteEditorBackup: async () => undefined,
-    writeProjectFile: async (_project, _rel, content, expected, _token, encoding) => {
+    writeProjectFile: async () => {
       writes++;
-      return writeProjectTextFileIn(folder, 'bad.txt', content, expected, encoding);
+      return { mtimeMs: 6 };
     },
   };
   const { root, session } = await mountSession(api, 'bad.txt', model);
@@ -190,23 +192,14 @@ test('invalidly encoded text is read-only, cannot restore a backup or save even 
       assert.equal(await session.current.save('utf8'), false);
     });
     assert.equal(writes, 0);
-    assert.deepEqual(await fs.readFile(join(folder, 'bad.txt')), bytes);
   } finally {
     await act(async () => root.unmount());
   }
 });
 
 for (const action of ['keepEdits', 'revertFromDisk']) {
-  test(`${action} refuses a newly encoding-read-only disk without discarding edits or changing the save baseline`, async (t) => {
-    const fs = await import('node:fs/promises');
-    const { tmpdir } = await import('node:os');
-    const { join } = await import('node:path');
-    const { readProjectTextFileIn, writeProjectTextFileIn } = await import('../main/project-files.ts');
-    const folder = await fs.mkdtemp(join(tmpdir(), 'mixdog-editor-conflict-'));
-    t.after(() => fs.rm(folder, { recursive: true, force: true }));
-    const file = join(folder, 'a.txt');
-    await fs.writeFile(file, 'original');
-    let disk = await readProjectTextFileIn(folder, 'a.txt');
+  test(`${action} refuses a newly encoding-read-only disk without discarding edits or changing the save baseline`, async () => {
+    let disk = { content: 'original', mtimeMs: 3, binary: false, tooLarge: false, encoding: 'utf8' };
     const model = textModel('original');
     const writes = [];
     let backupDeletes = 0;
@@ -219,7 +212,7 @@ for (const action of ['keepEdits', 'revertFromDisk']) {
       },
       writeProjectFile: async (_project, _rel, content, expected) => {
         writes.push({ content, expected });
-        return writeProjectTextFileIn(folder, 'a.txt', content, expected);
+        return { mtimeMs: 7 };
       },
     };
     const { root, session } = await mountSession(api, 'a.txt', model);
@@ -228,10 +221,7 @@ for (const action of ['keepEdits', 'revertFromDisk']) {
         model.setValue('retained edits');
         session.current.onEditorChange('retained edits');
       });
-      const unsafe = Buffer.from([0x61, 0x80, 0x62]);
-      await fs.writeFile(file, unsafe);
-      disk = await readProjectTextFileIn(folder, 'a.txt');
-      assert.equal(disk.readOnly, true);
+      disk = undecodable;
       const deletesBefore = backupDeletes;
       await act(async () => {
         const result = await session.current[action]();
@@ -245,14 +235,12 @@ for (const action of ['keepEdits', 'revertFromDisk']) {
       assert.match(message, /no longer be safely edited/);
       assert.equal(backupDeletes, deletesBefore);
       assert.deepEqual(writes, []);
-      assert.deepEqual(await fs.readFile(file), unsafe);
       // Once the disk is repaired, the retained edits still save against the
       // original exact baseline. The rejected action never rebased them onto
       // replacement-decoded content.
-      await fs.writeFile(file, 'original');
+      disk = { content: 'original', mtimeMs: 3, binary: false, tooLarge: false, encoding: 'utf8' };
       await act(async () => assert.equal(await session.current.save(), true));
       assert.deepEqual(writes, [{ content: 'retained edits', expected: 'original' }]);
-      assert.equal(await fs.readFile(file, 'utf8'), 'retained edits');
     } finally {
       await act(async () => root.unmount());
     }

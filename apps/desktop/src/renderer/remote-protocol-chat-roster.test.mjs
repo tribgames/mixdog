@@ -6,7 +6,7 @@ import { createCapabilityLane } from '../main/protocol/capability-route.ts';
 import { routeService } from '../main/protocol/service-route.ts';
 import { coreErrorForWindow } from '../main/protocol/core-error.ts';
 import { createThreadRowSummaries } from '../main/protocol/thread-rows.ts';
-import { normalizedProviderModels } from '../main/desktop-support.ts';
+import { normalizedProviderModels } from '../shared/core-lanes/transcript-support.ts';
 import { remoteToolOutput } from '../main/remote-transcript.ts';
 import { createProtocolRouter } from './remote-shim-protocol.ts';
 import { DIRECT_KEYS } from '../shared/desktop-api-split.ts';

@@ -12,7 +12,7 @@ import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS, wheelUnderVirtualClock } from './test-support/virtual-clock.mjs';
 import puppeteer from 'puppeteer-core';
 import { openWarmPage } from './test-support/warm-pages.mjs';
-import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
 
 const HARNESS = `
   import { useRef, useSyncExternalStore } from 'react';

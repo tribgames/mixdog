@@ -6,7 +6,7 @@
 #                               .github/actions/stage-mixdogd action lays the artifacts out that way). The npm package
 #                               takes both from the same artifact.
 #   mixdog                      the terminal program (crate mixdog-entry): the mixdog-entry-<target> artifact, for the npm
-#                               platform packages (scripts/stage-npm-native.mjs). Its name does not match mixdogd-*, so the
+#                               platform packages. Its name does not match mixdogd-*, so the
 #                               desktop jobs do not download it; no artifact but mixdogd-<target> may match a pattern of the
 #                               stage-mixdogd action (scripts/ci/server-cores-signing.test.mjs).
 #   mixdog-relay                the relay server (a program of its own that is not staged into any package), built on the

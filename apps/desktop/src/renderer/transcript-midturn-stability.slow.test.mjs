@@ -11,7 +11,7 @@ import { installVirtualClock, VIRTUAL_CLOCK_ARGS, wheelUnderVirtualClock } from 
 import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 import { openWarmPage } from './test-support/warm-pages.mjs';
 import puppeteer from 'puppeteer-core';
-import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
 
 const HARNESS = `
   import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';

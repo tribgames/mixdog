@@ -1,4 +1,4 @@
-// Pieces of desktop-support.ts the phone's web bundle needs: the main module imports node:path/node:url, which a web build refuses.
+// Imported by the phone's web bundle too: no node:path or node:url here, which a web build refuses.
 import type { DesktopModelOption } from './contract';
 
 /** First-open transcript tail for paging views: the virtual list paints about
