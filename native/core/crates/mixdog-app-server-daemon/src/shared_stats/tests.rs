@@ -672,7 +672,9 @@ async fn days_that_ended_while_the_pc_was_off_have_the_accounts_too() {
         rig.request(id).await;
     }
     rig.clock.fetch_add(DAY, Ordering::Relaxed);
+    let read = PLANS_READ.load(Ordering::Relaxed);
     rig.house.tick().await.unwrap();
+    assert_eq!(PLANS_READ.load(Ordering::Relaxed) - read, 2, "each account once for all of these days");
     rig.pass(7 * HOUR).await;
     let reports = rig.reports();
     let days: BTreeSet<_> = reports.iter().map(|(day, _)| day.as_str()).collect();

@@ -26,6 +26,7 @@ use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
 use mixdog_ledger::quota::QuotaHistoryOptions;
 use mixdog_ledger::quota::get_quota_history;
 use mixdog_ledger::quota::quota_reading_at;
+use mixdog_ledger::quota::quota_selection;
 use mixdog_ledger::share::Route;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
@@ -245,7 +246,8 @@ impl HostFacts {
         each_once(accounts)
     }
 
-    /// The history of a weekly limit of the account: of the window called `anchor`, else of the last one.
+    /// The history of a weekly limit of the account: of the window called `anchor`, else of the last one; none, and nothing read,
+    /// where it has no such limit.
     async fn window(&self, provider: &str, account: &str, anchor: Option<String>) -> Option<Value> {
         let options = QuotaHistoryOptions {
             provider: Some(provider.to_owned()),
@@ -255,16 +257,19 @@ impl HostFacts {
             meter_providers: self.meter_providers.clone(),
             ..QuotaHistoryOptions::default()
         };
-        let now = (self.now)();
+        let (now, own) = ((self.now)(), (provider.to_owned(), account.to_owned()));
+        let read = move |conn: &_| {
+            let in_use = BTreeMap::new();
+            let selection = quota_selection(conn, &options, &in_use)?;
+            if !selection.is_some_and(|picked| picked.is_weekly() && (picked.provider, picked.account) == own) {
+                return Ok(None);
+            }
+            get_quota_history(conn, &options, &in_use, now).map(Some)
+        };
         let ledger = self.ledger.ledger().await.ok()?;
         ledger.writer.settle_writes().await;
         // Nobody waits for it: `UsageLedger::get_quota_history` reads at the priority of a screen.
-        let history = ledger.reader.share(false, move |conn| get_quota_history(conn, &options, &BTreeMap::new(), now)).await.ok()?;
-        let selection = &history["selection"];
-        if text(selection, "provider") != provider || text(selection, "account") != account || !matches!(text(selection, "label"), "7D" | "W") {
-            return None;
-        }
-        Some(history)
+        ledger.reader.share(false, read).await.ok()?
     }
 
     /// How far the weekly limit was used up at each of `times`, the last of which is now, and what a percent of it was worth then.

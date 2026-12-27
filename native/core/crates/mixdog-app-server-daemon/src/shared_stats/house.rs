@@ -49,6 +49,7 @@ use super::code::Code;
 use super::published;
 use super::report::AccountPlan;
 use super::report::CodeRow;
+use super::report::PlanRow;
 use super::report::Setup;
 use super::report::Tally;
 use super::report::UNTOLD;
@@ -810,6 +811,14 @@ impl House {
         Ok((files.into_iter().filter(|(of, _)| *of == day).map(|(_, file)| file).collect(), tasks))
     }
 
+    /// The accounts for the report of a day that has just ended: as they were `read`, else as they are now.
+    async fn plans_now(&self, read: Option<Vec<AccountPlan>>, known: &[AccountPlan]) -> Vec<PlanRow> {
+        plan_rows(match read {
+            Some(read) => read,
+            None => self.app.plans(known).await,
+        })
+    }
+
     /// Sums the days that ended since the last one closed, and keeps their reports for sending.
     async fn close_days(&self, state: State, now: i64) -> Result<(), Failed> {
         let last = closed_day(&state, now);
@@ -826,21 +835,21 @@ impl House {
         if let Some(told) = state.told.as_ref().filter(|told| (state.sealed + 1..=last).contains(&told.day)) {
             days.entry(told.day).or_default();
         }
-        let mut closed = Vec::new();
-        let known = known_plans(state.told.as_ref(), now);
-        if !code.is_empty() && !days.contains_key(&last) {
-            // A day without a request tells of the accounts, and this.
-            let plans = plan_rows(self.app.plans(&known).await);
-            let body = Tally::default().report(None, plans, std::mem::take(&mut code)).body();
-            closed.push((last, Closed { report: Some(Sealed { body, due: now + some_of(SPREAD), revision: 0 }), ..Closed::default() }));
-        }
         days.retain(|day, _| last - day < LATE_DAYS);
+        let known = known_plans(state.told.as_ref(), now);
         // The days that ended while the PC was off, and that nothing was told of.
         let missed: Vec<i64> = days.keys().copied().filter(|day| *day != last && state.told.as_ref().is_none_or(|told| told.day != *day)).collect();
         let mut plans_of: BTreeMap<i64, Vec<AccountPlan>> = BTreeMap::new();
         if !missed.is_empty() {
             let times: Vec<i64> = missed.iter().map(|day| state.end_of(*day) - 1).chain([now]).collect();
-            plans_of.extend(missed.into_iter().zip(self.app.plans_at(&times).await));
+            plans_of.extend(missed.into_iter().chain([last]).zip(self.app.plans_at(&times).await));
+        }
+        let mut closed = Vec::new();
+        if !code.is_empty() && !days.contains_key(&last) {
+            // A day without a request tells of the accounts, and this.
+            let plans = self.plans_now(plans_of.remove(&last), &known).await;
+            let body = Tally::default().report(None, plans, std::mem::take(&mut code)).body();
+            closed.push((last, Closed { report: Some(Sealed { body, due: now + some_of(SPREAD), revision: 0 }), ..Closed::default() }));
         }
         let mut setup = None;
         for (day, tally) in days {
@@ -859,7 +868,7 @@ impl House {
             }
             // How far a weekly limit is used up is known for now, from what was told on the day, or as it was read then.
             let plans = if day == last {
-                plan_rows(self.app.plans(&known).await)
+                self.plans_now(plans_of.remove(&day), &known).await
             } else if let Some(told) = told {
                 plans_in(&told.body)
             } else {
