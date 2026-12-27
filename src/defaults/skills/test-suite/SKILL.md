@@ -16,7 +16,9 @@ Owns which tests a change gets, how they are written, checked before handover,
 run during a change, and diagnosed when they fail. The project's own commands,
 lanes and conventions win over every default here; this skill supplies the
 judgement and procedure around them. Clearing tests that have piled up belongs
-to the skill `code-tidy`; driving a running app or device by hand is outside.
+to the skill `code-tidy`; when that skill is not offered, follow
+`${MIXDOG_SKILL_DIR}/../code-tidy/references/clear-tests.md`. Driving a running
+app or device by hand is outside.
 
 ## Pick the mode
 
