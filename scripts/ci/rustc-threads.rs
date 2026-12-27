@@ -22,9 +22,17 @@ fn main() {
     // Cargo's version and target probes, and a build script's own probes (CARGO_CFG_TARGET_OS is set only while one runs).
     let probe = env::var_os("CARGO_CFG_TARGET_OS").is_some()
         || rest.iter().any(|a| a == "-vV" || a == "--version" || a == "-" || a.to_string_lossy().starts_with("--print"));
+    // The Linux test archive is uploaded from the project's own PC and downloaded by nine jobs, and the symbol tables of its programs
+    // were a third of their bytes (`debug = false` strips the debug information alone). No test reads a symbol's name. Given
+    // here, not in the cargo profile, which would build every dependency again; the last `-C strip` counts.
+    let strips = cfg!(target_os = "linux")
+        && (rest.iter().any(|a| a == "--test") || rest.windows(2).any(|pair| pair[0] == "--crate-type" && pair[1] == "bin"));
     let run = |parallel: bool| {
         let mut command = Command::new(&rustc);
         command.args(&rest);
+        if strips {
+            command.args(["-C", "strip=symbols"]);
+        }
         if parallel {
             command.arg(format!("-Zthreads={threads}")).env("RUSTC_BOOTSTRAP", "1");
         }
