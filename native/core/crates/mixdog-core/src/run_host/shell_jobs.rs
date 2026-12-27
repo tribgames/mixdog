@@ -9,10 +9,16 @@ use super::pool_inputs::AwaitedShells;
 
 pub struct ShellJobs(pub Arc<ExecRuntime>);
 
+#[async_trait::async_trait]
 impl WaitedJobs for ShellJobs {
     fn silence(&self, ids: &[String], now_ms: i64) -> Option<ToolSilence> {
         let silence = self.0.waited_silence(ids, now_ms.max(0) as u64)?;
         Some(ToolSilence { task_id: silence.task_id, silent_ms: silence.silent_ms, hung: silence.hung })
+    }
+
+    async fn commands_of(&self, sessions: &[String]) -> Vec<Vec<String>> {
+        let owners: Vec<_> = sessions.iter().map(|session| session.as_str().into()).collect();
+        self.0.background_lines(&owners).await
     }
 }
 

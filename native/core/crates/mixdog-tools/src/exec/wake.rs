@@ -47,6 +47,11 @@ pub trait QueuedWake: Send + Sync {
     fn queued(&self, _thread: &ThreadId, _execution_id: &str) -> Option<bool> {
         None
     }
+
+    /// Whether `thread` is a delegated agent's that runs no turn now; `false` when this source cannot tell.
+    fn agent_left(&self, _thread: &ThreadId) -> bool {
+        false
+    }
 }
 
 struct Waiter {
@@ -272,6 +277,12 @@ impl WakeHub {
             }
         }
         known
+    }
+
+    /// Whether `thread` is a delegated agent's that has ended its turn, so nobody looks at what it left running.
+    pub fn agent_left(&self, thread: &ThreadId) -> bool {
+        let sources: Vec<Arc<dyn QueuedWake>> = lock(&self.queued).clone();
+        sources.iter().any(|source| source.agent_left(thread))
     }
 
     /// `thread`'s user sent a prompt.

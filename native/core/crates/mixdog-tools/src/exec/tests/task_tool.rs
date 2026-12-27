@@ -400,28 +400,31 @@ async fn a_cancelled_shell_call_still_notes_its_folder() {
 }
 
 /// The header a survivors task reads under, with its task id and timestamps as placeholders.
-fn survivors_header(status: &str, finished: bool) -> String {
-    let finished = if finished { "\nfinished: <TIME>" } else { "" };
-    format!("background task\ntask_id: <TASK>\nsurface: shell\nstatus: {status}\nstarted: <TIME>{finished}")
+fn survivors_header(status: &str) -> String {
+    let exit = if status == "completed" { "\nexit_code: 0" } else { "" };
+    format!("background task\ntask_id: <TASK>\nsurface: shell\nstatus: {status}{exit}\nstarted: <TIME>\nfinished: <TIME>")
 }
 
-/// A survivors task that ends on its own reads at every step: running without a body, completed with the
-/// result's `(no new output)` (`(no output)` for an explicit tail), and nothing left to cancel afterwards.
+/// A survivors task that ends on its own reads at every step: as its command ended with the processes that still run, then
+/// completed with the result's `(no new output)` (`(no output)` for an explicit tail), and nothing left to cancel afterwards.
 #[tokio::test]
-async fn a_survivors_task_that_ends_on_its_own_reads_as_running_then_completed() {
+async fn a_survivors_task_that_ends_on_its_own_reads_as_ended_with_its_processes_then_completed() {
     let rig = rig();
     let watch = FakeSurvivors::new(true);
     let (_, task, _, tracked) = survivors_rig(&rig, watch.clone()).await;
     let read = |call: &'static str| view(&task, &rig, call, serde_json::json!({"action": "read", "task_id": "task-s1"}));
-    assert_eq!(read("r1").await, survivors_header("running", false));
+    assert_eq!(
+        read("r1").await,
+        format!("{}\nnotification: the command has ended but left running: java.exe (pid 4711); task cancel ends them", survivors_header("completed"))
+    );
     watch.gone.notify_one();
     tracked.settled().await;
-    let completed = format!("{}\n\n(no new output)", survivors_header("completed", true));
+    let completed = format!("{}\n\n(no new output)", survivors_header("completed"));
     assert_eq!(view(&task, &rig, "w", serde_json::json!({"action": "read", "task_id": "task-s1"})).await, completed);
-    assert_eq!(read("r2").await, format!("{}\n\n(no new output)", survivors_header("completed", true)));
+    assert_eq!(read("r2").await, format!("{}\n\n(no new output)", survivors_header("completed")));
     assert_eq!(
         view(&task, &rig, "t", serde_json::json!({"action": "read", "task_id": "task-s1", "output": "tail"})).await,
-        format!("{}\n\n(no output)", survivors_header("completed", true))
+        format!("{}\n\n(no output)", survivors_header("completed"))
     );
     assert_eq!(view(&task, &rig, "c", serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await, "Error: task not found: <TASK>");
 }
@@ -447,7 +450,7 @@ async fn a_cancelled_survivors_task_stays_cancelled_whichever_exit_event_comes_f
         args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         view(&task, &rig, call, args)
     };
-    let cancelled_read = format!("{}\nerror: cancelled by task control", survivors_header("cancelled", true));
+    let cancelled_read = format!("{}\nerror: cancelled by task control", survivors_header("cancelled"));
     assert_eq!(got("r1", serde_json::json!({})).await, cancelled_read);
     assert_eq!(got("r2", serde_json::json!({"output": "tail"})).await, cancelled_read);
     assert_eq!(view(&task, &rig, "c2", serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await, "Error: task not found: <TASK>");

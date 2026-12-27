@@ -44,10 +44,12 @@ impl TaskNotifier for CheckInNotices {
     }
 }
 
-/// The owner's queue as the hub asks it: the notification it holds, and whether its thread is loaded (else it cannot tell).
+/// The owner's queue as the hub asks it: the notification it holds, whether its thread is loaded (else it cannot tell), and
+/// whether it is an agent's that has ended its turn.
 struct CheckInQueue {
     held: std::sync::Mutex<Option<String>>,
     loaded: std::sync::atomic::AtomicBool,
+    left: std::sync::atomic::AtomicBool,
 }
 
 impl super::super::wake::QueuedWake for CheckInQueue {
@@ -56,6 +58,9 @@ impl super::super::wake::QueuedWake for CheckInQueue {
     }
     fn queued(&self, _: &ThreadId, execution_id: &str) -> Option<bool> {
         self.loaded.load(std::sync::atomic::Ordering::SeqCst).then(|| self.held.lock().unwrap().as_deref() == Some(execution_id))
+    }
+    fn agent_left(&self, _: &ThreadId) -> bool {
+        self.left.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -74,7 +79,7 @@ fn watched_runtime(
     notices: &Arc<CheckInNotices>,
     watch: Option<Arc<dyn SurvivorWatch>>,
 ) -> (Arc<ExecRuntime>, Arc<CheckInQueue>) {
-    let queue = Arc::new(CheckInQueue { held: std::sync::Mutex::default(), loaded: std::sync::atomic::AtomicBool::new(true) });
+    let queue = Arc::new(CheckInQueue { held: std::sync::Mutex::default(), loaded: true.into(), left: false.into() });
     let mut config = rig.runtime.config.clone_for_test();
     let clock = now.clone();
     config.now_ms = Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst));
@@ -379,6 +384,41 @@ async fn a_silent_shell_that_works_is_checked_in_only_after_the_longest_interval
     assert_eq!(runtime.check_in(&owner).await, Some(40 * MIN));
     runtime.config.wake.user_prompt(&owner);
     assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN), "the user's turn starts the looks over too");
+}
+
+/// A silent shell that works, left by an agent that has ended its turn, gets its check-in after 20 minutes and then after 20 and
+/// 40 more: it says that the processes are active and that the agent may no longer need it. While the agent runs a turn, the shell
+/// is told of as any other.
+#[tokio::test]
+async fn a_working_shell_an_agent_left_is_checked_in_after_twenty_minutes() {
+    let rig = rig();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
+    let notices = Arc::new(CheckInNotices::default());
+    let used = Arc::new(ScriptedUse::default());
+    used.cpu_seconds(1);
+    let (runtime, queue) = watched_runtime(&rig, &now, &notices, Some(Arc::new(UseWatch(used.clone()))));
+    queue.left.store(true, std::sync::atomic::Ordering::SeqCst);
+    let owner = ThreadId::from("t");
+    ShellTool::new(runtime.clone()).call(&ctx(&rig, "l1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    noted(&runtime.get(&owner, "task-l1").unwrap()).await;
+    let look = async |minutes: u64| {
+        now.store(golden_ms() + minutes * MIN, std::sync::atomic::Ordering::SeqCst);
+        used.cpu_seconds(1 + minutes * 6);
+        (runtime.check_in(&owner).await.map(|ms| ms / MIN), notices.check_ins().len())
+    };
+    assert_eq!(look(10).await, (Some(10), 0));
+    assert_eq!(look(20).await, (Some(20), 1));
+    let text = notices.check_ins()[0].1.clone();
+    assert!(
+        text.contains("This is a check-in; the task is still running. Its processes are active: ")
+            && text.contains(" You ended your turn while it runs: if it only waits for something that has happened or is no longer needed, cancel it."),
+        "{text}"
+    );
+    let short = mixdog_protocol::short_note::short_note(&text).expect("a check-in");
+    assert!(short.contains("endless loop. You ended your turn while it runs: "), "{short}");
+    assert_eq!(look(40).await, (Some(40), 2));
+    queue.left.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(look(80).await, (Some(40), 2), "the agent works again and looks after its own");
 }
 
 /// Every shell due at a look is read by the one reading of the processes, for a check-in and for a prompt alike.

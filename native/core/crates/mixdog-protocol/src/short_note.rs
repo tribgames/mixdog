@@ -205,8 +205,13 @@ fn check_in(note: &Envelope) -> Option<String> {
         return Some(element("task", &attributes.concat(), &body));
     }
     let working = if note.result.contains(" Its processes are active: ") { " Its processes are active: it works or runs in an endless loop." } else { "" };
+    let left = if note.result.contains(" You ended your turn while it runs: ") {
+        " You ended your turn while it runs: if it only waits for something that has happened or is no longer needed, cancel it."
+    } else {
+        ""
+    };
     let mut body = format!(
-        "Check-in, not its end.{working} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn without writing to the user. If another session waits for its result, send that first (session tool, action \"report\").{next}"
+        "Check-in, not its end.{working}{left} Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn without writing to the user. If another session waits for its result, send that first (session tool, action \"report\").{next}"
     );
     if let Some((_, others)) = note.result.split_once("Other background shells without output:\n") {
         body.push_str(&format!("\nAlso silent:\n{}", short_rows(others)));
@@ -236,13 +241,22 @@ pub fn short_shown_result(text: &str, code: &str) -> Option<String> {
 
 /// `lines` with the task each one opens with (`- <id> …`) by its short id, a longer one where two of them share it.
 fn short_rows(lines: &str) -> String {
-    let id = |line: &'_ str| line.strip_prefix("- ").map(|rest| rest.split(' ').next().unwrap_or_default().to_owned()).filter(|id| whole_id(id).is_some());
-    let ids: std::collections::HashSet<String> = lines.split('\n').filter_map(id).collect();
+    short_opening(lines, &["- "])
+}
+
+/// [`short_rows`] for lines whose id follows one of `leads`.
+fn short_opening(lines: &str, leads: &[&str]) -> String {
+    let id = |line: &'_ str| {
+        let (lead, rest) = leads.iter().find_map(|lead| Some((lead.len(), line.strip_prefix(lead)?)))?;
+        let own = rest.split(' ').next().unwrap_or_default();
+        whole_id(own).is_some().then(|| (lead, own.to_owned()))
+    };
+    let ids: std::collections::HashSet<String> = lines.split('\n').filter_map(id).map(|(_, own)| own).collect();
     let shown = |own: &str| {
         let short = short_id(own);
         if ids.iter().any(|other| other != own && short_id(other) == short) { whole_id(own).unwrap_or(short) } else { short }
     };
-    let row = |line: &str| id(line).map_or_else(|| line.to_owned(), |own| format!("- {}{}", shown(&own), &line[2 + own.len()..]));
+    let row = |line: &str| id(line).map_or_else(|| line.to_owned(), |(lead, own)| format!("{}{}{}", &line[..lead], shown(&own), &line[lead + own.len()..]));
     lines.split('\n').map(row).collect::<Vec<_>>().join("\n")
 }
 
@@ -466,6 +480,10 @@ fn session_words(note: &str) -> (&'static str, &str) {
     ("", note)
 }
 
+/// What names a command an idle agent still has running, ahead of its task's id: under the agent's row, and in its own card.
+/// The apps skip both as they skip the agent's own row and the head of its card.
+const AGENT_COMMAND: [&str; 2] = ["  - command ", "notification: command "];
+
 fn agent(text: &str) -> Option<String> {
     let (head, body) = text.split_once("\n\n").map_or((text, None), |(head, body)| (head, Some(body)));
     let lines: Vec<&str> = head.split('\n').collect();
@@ -477,7 +495,8 @@ fn agent(text: &str) -> Option<String> {
                 format!("- {}  {} {}{}", part(3), part(1), part(2), part(4))
             })
         };
-        return Some(text.split('\n').map(|line| row(&line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n"));
+        let rows = text.split('\n').map(|line| row(&line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n");
+        return Some(short_opening(&rows, &AGENT_COMMAND));
     }
     let (fields, other) = fields(&lines[1..]);
     let get = |name: &str| field(&fields, name);
@@ -487,8 +506,11 @@ fn agent(text: &str) -> Option<String> {
     });
     let task = lines[0].strip_prefix("agent task: ");
     let named = target.or(get("tag")).filter(|tag| *tag != "-").or(session).or(get("sessionId")).or(task).or(get("task_id"))?;
-    let mut said = vec!["type", "target", "tag", "status", "notification", "reused", "respawned", "resumed", "note", "queueDepth"];
-    let known = |said: &[&str]| fields.iter().filter(|(key, _)| !said.contains(key)).map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>();
+    let mut said = vec!["type", "target", "tag", "status", "reused", "respawned", "resumed", "note", "queueDepth"];
+    let known = |said: &[&str]| {
+        let told = fields.iter().filter(|(key, value)| !said.contains(key) && (*key, *value) != ("notification", "on completion"));
+        told.map(|(key, value)| format!("{key}: {value}")).collect::<Vec<_>>()
+    };
     let (words, more) = get("note").map_or(("", ""), session_words);
     let words = if words.is_empty() && get("resumed").is_some() { " again (session resumed, prior context kept)" } else { words };
     let more = if more.is_empty() { String::new() } else { format!(" — {more}") };
@@ -515,7 +537,7 @@ fn agent(text: &str) -> Option<String> {
         out.extend(known(&said));
     }
     out.extend(other.into_iter().map(str::to_owned));
-    let head = out.join("\n");
+    let head = short_opening(&out.join("\n"), &AGENT_COMMAND);
     Some(body.map_or(head.clone(), |body| format!("{head}\n\n{body}")))
 }
 
@@ -640,6 +662,11 @@ mod tests {
         );
         assert!(short.ends_with(" Next check-in after 20 more silent minutes.\nAlso silent:\n- b8 for 12m: sleep\n</task>"), "{short}");
         assert!(!short.contains("processes are active") && !short.contains("Prompt"), "{short}");
+        let left = short_note(
+            &stored.replace("[…]", "the task is still running. Its processes are active: they work. You ended your turn while it runs: cancel it. […]"),
+        )
+        .expect("a check-in");
+        assert!(left.contains("endless loop. You ended your turn while it runs: if it only waits for something"), "{left}");
     }
 
     /// A start says the id and why it is in the background; the log's path is left to `task read`, and only a result its tool
@@ -711,6 +738,24 @@ mod tests {
             .as_deref(),
             Some("background tasks: 3\n- b1 running: npm test\n- agent rev failed error=quota\n- c2 media running")
         );
+        assert_eq!(
+            short_result(
+                &read("status: completed\nexit_code: 0\nstarted: 2026-12-25T00:31:26.813Z\nfinished: 2026-12-25T00:33:31.900Z\nnotification: the command has ended but left running: java.exe (pid 4711); task cancel ends them\nlogs: C:/L\n\n[stdout]\nok"),
+                &json!({ "code": TASK_VIEW, "executionId": "b1" })
+            )
+            .as_deref(),
+            Some("task b1: completed, 2m 5s\nnotification: the command has ended but left running: java.exe (pid 4711); task cancel ends them\nlog: C:/L\n[stdout]\nok")
+        );
+        assert_eq!(
+            short_result(
+                "background tasks: 2\n- task-same shell/shell running label=agent rev, 1h, no output for 1h: poll\n- b1 shell/shell completed label=npm start — left running: java.exe (pid 4711); task cancel ends them",
+                &json!({ "code": TASK_LIST })
+            )
+            .as_deref(),
+            Some(
+                "background tasks: 2\n- bpzv7sn running: agent rev, 1h, no output for 1h: poll\n- b1 completed: npm start — left running: java.exe (pid 4711); task cancel ends them"
+            )
+        );
     }
 
     /// The short id is made from the task's own alone; a list whose tasks share one names them by longer ones.
@@ -759,6 +804,14 @@ mod tests {
             (
                 "agents: 1 · tasks: 2\n- rev  running\n- task_agent_1  spawn  running  rev\n- task_agent_2  spawn  failed  - error=x",
                 "agents: 1 · tasks: 2\n- rev  running\n- rev  spawn running\n- task_agent_2  spawn  failed  - error=x",
+            ),
+            (
+                "agents: 1 · tasks: 0\n- rev  idle\n  - command task-same running 1h, no output for 58m: poll",
+                "agents: 1 · tasks: 0\n- rev  idle\n  - command bpzv7sn running 1h, no output for 58m: poll",
+            ),
+            (
+                "agent task: t9\nstatus: completed\ntarget: rev sess_1\nnotification: command task-same running 1h, no output for 58m: poll\n\nnotification: command task-same",
+                "agent rev: completed\nsession: sess_1\nnotification: command bpzv7sn running 1h, no output for 58m: poll\n\nnotification: command task-same",
             ),
         ] {
             assert_eq!(short_result(stored, &meta).as_deref(), Some(short), "{stored}");

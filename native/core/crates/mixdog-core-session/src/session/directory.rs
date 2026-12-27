@@ -1744,6 +1744,13 @@ impl SessionDirectory {
                 let handle = self.0.upgrade()?.loaded(thread)?;
                 Some(handle.cell.queued.load().contains(&qid))
             }
+
+            fn agent_left(&self, thread: &ThreadId) -> bool {
+                self.0
+                    .upgrade()
+                    .and_then(|dir| dir.loaded(thread))
+                    .is_some_and(|handle| handle.cell.run.load().is_none() && mixdog_store::agent_mode::is_agent_owner(&**handle.cell.header.load()))
+            }
         }
         inner.deps.wakes.register_queued(Arc::new(SessionQueuedWake(Arc::downgrade(inner))));
     }

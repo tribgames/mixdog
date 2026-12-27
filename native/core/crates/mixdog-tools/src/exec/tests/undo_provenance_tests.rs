@@ -507,7 +507,7 @@ async fn undo_shell_late_completion_suppressed_while_unrelated_shell_notifies() 
 }
 
 /// Regression test: if a detached shell's surviving children exit between `finish_job`'s
-/// initial `has_live_survivors` check and `track_survivors`, provenance must still be marked
+/// look and the watch of what it found, provenance must still be marked
 /// settled so turn-scoped undo does not wait forever for a dead job.
 #[tokio::test]
 async fn finish_job_marks_provenance_settled_when_survivors_exit_before_tracking() {
@@ -569,13 +569,15 @@ async fn finish_job_marks_provenance_settled_when_survivors_exit_before_tracking
 
     // Wait until `finish_job` has checked `has_live_survivors == true` and paused in `report_finished`.
     mixdog_rt::time::timeout(std::time::Duration::from_secs(5), entered.notified()).await.expect("finish_job reached notifier");
-    // Surviving children exit before `track_survivors` runs.
+    // Surviving children exit before anything watches them.
     survivors.alive.store(false, Ordering::SeqCst);
     release.notify_waiters();
 
     mixdog_rt::time::timeout(std::time::Duration::from_secs(5), initial_job.settled()).await.expect("job settles");
+    let tracked = runtime.get_by_id("task-survrace").expect("the task that watches them");
+    mixdog_rt::time::timeout(std::time::Duration::from_secs(5), tracked.settled()).await.expect("their task settles");
     let rec = prov.get("task-survrace").expect("provenance record");
-    assert!(rec.state.is_terminal(), "provenance must be marked settled even if survivors exit before track_survivors: {rec:?}");
+    assert!(rec.state.is_terminal(), "provenance must be marked settled even if survivors exit before they are watched: {rec:?}");
     assert!(rec.settled_at_ms.is_some());
 }
 

@@ -40,6 +40,77 @@ async fn thirty_shell_calls_start_and_record_while_io_maintenance_is_held() {
     drop(releases);
 }
 
+/// With the lane of the look held, a command that left nothing ends without it, and one that may have left something ends with what
+/// is known once the look is late or its call is cancelled; a read of a cancelled call answers at once. The executors are
+/// process-wide: this test needs a process of its own (nextest).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ended_commands_and_reads_do_not_wait_for_a_held_lane() {
+    use mixdog_rt::LaneToken;
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::Duration;
+    let mut config = mixdog_rt::exec::RtConfig::for_cores(4);
+    config.interactive_io = mixdog_rt::exec::PoolParams::fixed(1, 16, 512);
+    let (_executors, tokens) = mixdog_rt::exec::boot(config).expect("the executors");
+    let mut rig = rig_on(tokens, Arc::new(OsPromptElevation), None);
+    let watch = FakeSurvivors::new(true);
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(watch.clone());
+    rig.runtime = ExecRuntime::new(config);
+    rig.shell = ShellTool::new(rig.runtime.clone());
+    let task = TaskTool::new(rig.runtime.clone());
+    for call in ["none", "late", "stop"] {
+        background_of(&rig, call, "t", "sleep 100").await;
+    }
+    let (started, held_started) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let holder = tokens.interactive_io.submit(&CancellationToken::new(), move |_| {
+        started.send(()).unwrap();
+        let _ = held.recv_timeout(Duration::from_secs(120));
+    });
+    let holder = holder.expect("io-interactive takes the holder");
+    held_started.recv_timeout(Duration::from_secs(60)).expect("io-interactive is held");
+    let end = |call: &str| {
+        let job = rig.runtime.get_by_id(&format!("task-{call}")).unwrap();
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&job.handle).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+        drop(senders);
+        job
+    };
+    let soon = Duration::from_secs(30);
+
+    watch.nothing_left.store(true, SeqCst);
+    let none = end("none");
+    mixdog_rt::time::timeout(soon, none.settled()).await.expect("a command that left nothing ends");
+    assert!(none.survivor_successor().is_none());
+    watch.nothing_left.store(false, SeqCst);
+
+    let late = end("late");
+    mixdog_rt::time::timeout(soon, late.settled()).await.expect("the end does not wait for the lane");
+    assert!(late.survivor_successor().is_some());
+    let stop = end("stop");
+    let cancelled = async {
+        while stop.is_running() {
+            stop.stop_look();
+            tokio::task::yield_now().await;
+        }
+    };
+    mixdog_rt::time::timeout(soon, cancelled).await.expect("a cancelled wait for the look ends");
+
+    let read = serde_json::json!({"action": "read", "task_id": "task-late"});
+    let call = ctx(&rig, "r1");
+    call.cancel.cancel();
+    let told = mixdog_rt::time::timeout(soon, task.call(&call, read.clone())).await.expect("a cancelled read answers");
+    assert!(body(told).contains("\nnotification: the command has ended but left running: processes it started; task cancel ends them"));
+    assert_eq!(watch.looks.load(SeqCst), 0);
+
+    drop(release);
+    holder.await.unwrap();
+    assert!(body(task.call(&ctx(&rig, "r2"), read).await).contains("left running: java.exe (pid 4711)"));
+    let on = watch.looked_on.lock().unwrap().clone();
+    assert!(on.contains("io-interactive"), "looked on {on}");
+}
+
 /// The executors are process-wide: this test needs a process of its own (nextest).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_log_writer_keeps_within_its_cap_and_loses_or_reorders_nothing() {

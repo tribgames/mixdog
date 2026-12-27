@@ -197,6 +197,13 @@ impl Workers for AgentWorkers {
         live
     }
 
+    async fn left_commands(&self, session_ids: &[String]) -> Vec<Vec<String>> {
+        let busy = |id: &String| self.directory.handle(&ThreadId::from(id.as_str())).is_some_and(|handle| handle.cell.run.load().is_some());
+        let idle: Vec<String> = session_ids.iter().filter(|id| !busy(id)).cloned().collect();
+        let found: std::collections::HashMap<String, Vec<String>> = idle.iter().cloned().zip(self.jobs.commands_of(&idle).await).collect();
+        session_ids.iter().map(|id| found.get(id).cloned().unwrap_or_default()).collect()
+    }
+
     /// `agentSessionEntries`: index rows and live sessions as the registry holds them; the list
     /// never reads a worker's result.
     async fn entries(&self, scan_sessions: bool, scope: &Scope) -> Vec<(String, WorkerFacts)> {

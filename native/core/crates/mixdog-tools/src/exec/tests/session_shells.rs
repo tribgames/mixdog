@@ -77,28 +77,100 @@ impl AgentLeads for Leads {
     async fn leads(&self, lead: &ThreadId, agent: &ThreadId) -> bool {
         (lead.as_str(), agent.as_str()) == ("t", "sess_agent")
     }
+    async fn name(&self, _: &ThreadId) -> String {
+        "rev".to_owned()
+    }
 }
 
-/// A lead ends a command its agent left running, by the id the agent's report names; it reads as unknown to any other session,
-/// the agent's own agents and siblings among them, and only a cancel reaches it.
+/// A lead sees, reads and ends a command its agent left running, by the id the agent's report names; it reads as unknown to any
+/// other session, the agent's own agents and siblings among them. The lead's read takes nothing from the agent: what the agent
+/// has not read is still new to it, and its completion still comes.
 #[tokio::test]
-async fn a_lead_cancels_the_shell_of_its_own_agent_and_no_other_session_does() {
-    let rig = rig();
+async fn a_lead_reads_and_cancels_the_shell_of_its_own_agent_and_no_other_session_does() {
+    let mut rig = rig();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
+    let mut config = rig.runtime.config.clone_for_test();
+    config.now_ms = Arc::new({
+        let now = now.clone();
+        move || now.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    rig.runtime = ExecRuntime::new(config);
+    rig.shell = ShellTool::new(rig.runtime.clone());
     let task = TaskTool::new(rig.runtime.clone()).with_leads(Arc::new(Leads));
     background_of(&rig, "a1", "sess_agent", "sleep 100").await;
     background_of(&rig, "s1", "sess_stranger", "sleep 100").await;
     let call = |action: &str, id: &str| serde_json::json!({ "action": action, "task_id": id });
     assert_eq!(body(task.call(&ctx(&rig, "c0"), call("cancel", "task-s1")).await), "Error: task not found: task-s1");
-    assert_eq!(body(task.call(&ctx(&rig, "c1"), call("read", "task-a1")).await), "Error: task not found: task-a1");
-    let mut agent = ctx(&rig, "c2");
-    agent.thread_id = ThreadId::from("sess_stranger");
-    assert_eq!(body(task.call(&agent, call("cancel", "task-a1")).await), "Error: task not found: task-a1");
+    assert_eq!(body(task.call(&ctx(&rig, "c1"), call("read", "task-s1")).await), "Error: task not found: task-s1");
+    let mut stranger = ctx(&rig, "c2");
+    stranger.thread_id = ThreadId::from("sess_stranger");
+    for action in ["read", "cancel"] {
+        assert_eq!(body(task.call(&stranger, call(action, "task-a1")).await), "Error: task not found: task-a1");
+    }
+
+    now.fetch_add(62 * 60_000, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(
+        body(task.call(&ctx(&rig, "l1"), serde_json::json!({ "action": "list" })).await),
+        "background tasks: 1\n- task-a1 shell/shell running label=agent rev, 1h, no output for 1h: sleep 100\n[other sessions in this runtime] 0 foreground shell lease(s), 1 background shell job(s) — read-only; only their owner sessions, and an agent's lead, can cancel them."
+    );
+    let lines = rig.runtime.background_lines(&["sess_agent", "sess_none"].map(ThreadId::from)).await;
+    assert_eq!(lines, [vec!["task-a1 running 1h, no output for 1h: sleep 100".to_owned()], vec![]]);
+
+    let job = rig.runtime.get(&ThreadId::from("sess_agent"), "task-a1").unwrap();
+    let mut taken = job.output_updates();
+    {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&job.handle).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"polling\n".to_vec() });
+    }
+    taken.changed().await.expect("the collector takes the output");
+    let mut agent = ctx(&rig, "c4");
+    agent.thread_id = ThreadId::from("sess_agent");
+    for by in [&ctx(&rig, "c5"), &agent] {
+        let read = body(task.call(by, call("read", "task-a1")).await);
+        assert!(read.contains("\nstatus: running\n") && read.ends_with("[stdout]\npolling\n"), "{read}");
+    }
     assert!(rig.runtime.get(&ThreadId::from("sess_agent"), "task-a1").unwrap().is_running());
 
     let cancelled = body(task.call(&ctx(&rig, "c3"), call("cancel", "task-a1")).await);
     assert_eq!(cancelled, "status: completed\ntask_id: task-a1\ncancelled: shell/shell");
-    assert!(!rig.runtime.get(&ThreadId::from("sess_agent"), "task-a1").unwrap().is_running());
+    assert!(!job.is_running());
+    let ended = task.call(&ctx(&rig, "c6"), call("read", "task-a1")).await.unwrap();
+    assert_eq!(ended.meta.as_ref().unwrap()["code"], "task-view", "the agent's completion is its own");
+    assert!(!job.acknowledged());
     assert!(rig.runtime.get(&ThreadId::from("sess_stranger"), "task-s1").unwrap().is_running());
+}
+
+/// The processes ended commands left are told of with one look for a whole list, in the lead's own rows and its agent's.
+#[tokio::test]
+async fn a_list_looks_once_at_what_ended_commands_left() {
+    let mut rig = rig();
+    let watch = FakeSurvivors::new(true);
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(watch.clone());
+    rig.runtime = ExecRuntime::new(config);
+    rig.shell = ShellTool::new(rig.runtime.clone());
+    let task = TaskTool::new(rig.runtime.clone()).with_leads(Arc::new(Leads));
+    for (call, owner) in [("o1", "t"), ("a1", "sess_agent"), ("a2", "sess_agent")] {
+        background_of(&rig, call, owner, "sleep 100").await;
+        let job = rig.runtime.get_by_id(&format!("task-{call}")).unwrap();
+        {
+            let mut senders = rig.processes.senders.lock().unwrap();
+            let (tx, seq) = senders.get_mut(&job.handle).unwrap();
+            send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(0), killed: None } });
+        }
+        job.settled().await;
+    }
+    let looks = || watch.looks.load(std::sync::atomic::Ordering::SeqCst);
+    let before = looks();
+    let listed = body(task.call(&ctx(&rig, "l1"), serde_json::json!({ "action": "list" })).await);
+    assert_eq!(
+        listed,
+        "background tasks: 3\n- task-o1 shell/shell completed label=sleep 100 — left running: java.exe (pid 4711); task cancel ends them\n- task-a1 shell/shell completed label=agent rev, left running: java.exe (pid 4711): sleep 100\n- task-a2 shell/shell completed label=agent rev, left running: java.exe (pid 4711): sleep 100"
+    );
+    let lines = rig.runtime.background_lines(&["sess_agent"].map(ThreadId::from)).await;
+    assert_eq!(lines[0][0], "task-a1 ended (completed) but left java.exe (pid 4711) running: sleep 100");
+    assert_eq!((lines[0].len(), looks() - before), (2, 2), "one look for the list and one for the lines");
 }
 
 /// The end of a command names its lead beside the agent's notice only when the lead cancelled it, so the agent's session can keep

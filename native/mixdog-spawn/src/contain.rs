@@ -435,6 +435,23 @@ mod imp {
             }
         }
 
+        /// Whether nothing is known to be left, asked without waiting for anything.
+        pub(crate) fn known_gone(&self) -> bool {
+            self.observe() == super::Seen::Gone
+        }
+
+        /// What is left in each of `jobs`, with the pid and name of each process that can be named; empty for a job that is
+        /// not given.
+        pub(crate) fn left(jobs: &[Option<Arc<Self>>]) -> Vec<(super::Seen, Vec<(u32, String)>)> {
+            let look = |job: &Self| {
+                let handle = job.handle();
+                let named = if handle.is_null() { Vec::new() } else { crate::console_hosts::named(*handle) };
+                drop(handle);
+                (job.observe(), named)
+            };
+            jobs.iter().map(|job| job.as_deref().map_or((super::Seen::Gone, Vec::new()), look)).collect()
+        }
+
         /// A job is not named by a pid, so the root's exit changes nothing about it.
         pub(crate) fn root_reaped(&self) {}
 
@@ -618,6 +635,7 @@ mod imp {
     use crate::osproc::TRACKING;
     use crate::osproc::TokioClock;
     use crate::tree::Observation;
+    use crate::tree::Reader;
     use crate::tree::Signal;
     use crate::tree::Tree;
     use tokio_util::sync::CancellationToken;
@@ -627,6 +645,15 @@ mod imp {
 
     use super::ShutdownOutcome;
     use super::Waited;
+
+    /// `None` for a containment that never adopted a root.
+    fn seen(found: Option<&Observation>) -> super::Seen {
+        match found {
+            Some(Observation::Running(_)) => super::Seen::Running { reachable: true },
+            Some(Observation::Unknown) => super::Seen::Unknown,
+            Some(Observation::Gone) | None => super::Seen::Gone,
+        }
+    }
 
     /// The tree of a child started as its own group leader (`setsid`): one
     /// [`Tree`] follows it by identity, whether the group still has members or not.
@@ -747,11 +774,30 @@ mod imp {
 
         /// What is left of the tree.
         pub(crate) fn observe(&self) -> super::Seen {
-            match self.tree.get().map(Tree::observe) {
-                Some(Observation::Running(_)) => super::Seen::Running { reachable: true },
-                Some(Observation::Unknown) => super::Seen::Unknown,
-                Some(Observation::Gone) | None => super::Seen::Gone,
+            seen(self.tree.get().map(Tree::observe).as_ref())
+        }
+
+        /// Whether nothing is known to be left, asked without a look ([`Tree::known_gone`]).
+        pub(crate) fn known_gone(&self) -> bool {
+            self.tree.get().is_none_or(Tree::known_gone)
+        }
+
+        /// What is left of each of `trees`, with the pid and name of each process verified as left, over one read of the
+        /// process table; empty for a tree that is not given.
+        pub(crate) fn left(trees: &[Option<std::sync::Arc<Self>>]) -> Vec<(super::Seen, Vec<(u32, String)>)> {
+            if trees.iter().all(Option::is_none) {
+                return trees.iter().map(|_| (super::Seen::Gone, Vec::new())).collect();
             }
+            let table = OsReader.table();
+            let look = |tree: &Option<std::sync::Arc<Self>>| {
+                let found = tree.as_ref().and_then(|tree| tree.tree.get()).map(|tree| tree.observe_in(&table));
+                let named = match (&found, &table) {
+                    (Some(Observation::Running(left)), Ok(table)) => left.iter().filter_map(|left| Some((left.pid, table.name(left)?.to_owned()))).collect(),
+                    _ => Vec::new(),
+                };
+                (seen(found.as_ref()), named)
+            };
+            trees.iter().map(look).collect()
         }
 
         /// Whether the survivors of this platform can be followed at all: it needs a process table.

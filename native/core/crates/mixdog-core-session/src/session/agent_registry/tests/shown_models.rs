@@ -92,6 +92,34 @@ async fn a_closed_worker_shows_the_model_its_last_turn_ran_on_not_a_held_one() {
     assert_eq!(world.shown().await, ((Some("m-a".into()), Some("high".into()), false), json!("m-a")));
 }
 
+/// The commands a session has running are shown to its lead, and looked after by the check-ins, as left ones once no turn of the
+/// agent runs.
+#[tokio::test(start_paused = true)]
+async fn an_agents_commands_are_left_only_while_no_turn_of_it_runs() {
+    use crate::eventually_on;
+    use crate::session::tests::idle;
+    use crate::session::tests::turn;
+    use mixdog_agent::agent_tool::views::Workers;
+
+    let world = ShownWorld::up().await;
+    let handle = &world.handle;
+    let sessions = ["sess_other".to_owned(), handle.id.as_str().to_owned()];
+    let left = async || {
+        let commands = world.workers.left_commands(&sessions).await;
+        assert_eq!(commands[0], ["task-1 of sess_other"]);
+        (commands[1].len(), world._srig.wakes.agent_left(&handle.id))
+    };
+    assert_eq!(left().await, (1, false), "a person's own session");
+    world.patch(json!({ "owner": "agent" }), &[]).await;
+    assert_eq!(left().await, (1, true));
+    turn(handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_some().then_some(())).await;
+    assert_eq!(left().await, (0, false), "its turn looks after them");
+    world.release.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || idle(handle).then_some(())).await;
+    assert_eq!(left().await, (1, true));
+}
+
 /// A worker restarted with a model held for its next turn, its session not loaded, is written by the scan with that model:
 /// the scan reads the session as the index summarizes its header.
 #[tokio::test]

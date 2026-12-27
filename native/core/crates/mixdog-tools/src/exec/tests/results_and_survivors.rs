@@ -56,11 +56,69 @@ async fn surviving_descendants_become_a_tracked_task_that_cancels_and_completes(
     );
     let c = ctx(&rig, "s2");
     let listed = body(task.call(&c, serde_json::json!({"action": "list"})).await);
-    assert_eq!(listed, "background tasks: 1\n- task-s1 shell/shell running label=echo hi");
+    assert_eq!(listed, "background tasks: 1\n- task-s1 shell/shell completed label=echo hi — left running: java.exe (pid 4711); task cancel ends them");
     let cancelled = body(task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await);
     assert_eq!(cancelled, "status: completed\ntask_id: task-s1\ncancelled: shell/shell");
     let read = body(task.call(&c, serde_json::json!({"action": "read", "task_id": "task-s1"})).await);
     assert!(read.contains("status: cancelled") && read.ends_with("error: cancelled by task control"), "{read}");
+}
+
+/// A background command that ended and left processes running says so in its completion, and until they end every read shows
+/// its result with them. The end of the command and each read look at the processes once.
+#[tokio::test]
+async fn a_background_command_that_left_processes_says_so_with_its_result() {
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<String>>);
+    #[async_trait]
+    impl TaskNotifier for Told {
+        async fn finished(&self, _: &ThreadId, _: &str, _: &str, _: &str, text: String) -> bool {
+            self.0.lock().unwrap().push(text);
+            true
+        }
+    }
+    let told = Arc::new(Told::default());
+    let rig = rig_full(Arc::new(OsPromptElevation), Some(told.clone()));
+    let watch = FakeSurvivors::new(true);
+    let mut config = rig.runtime.config.clone_for_test();
+    config.survivors = Some(watch.clone());
+    let runtime = ExecRuntime::new(config);
+    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime.clone()));
+    shell.call(&ctx(&rig, "e1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let job = runtime.get_by_id("task-e1").unwrap();
+    {
+        let mut senders = rig.processes.senders.lock().unwrap();
+        let (tx, seq) = senders.get_mut(&job.handle).unwrap();
+        send(tx, seq, |seq| ProcessEvent::Output { seq, stream: OutputStream::Stdout, bytes: b"passed\n".to_vec() });
+        send(tx, seq, |seq| ProcessEvent::Exited { seq, exit: ProcessExit { status: ExitStatus::Code(3), killed: None } });
+    }
+    job.settled().await;
+    let looks = || watch.looks.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(looks(), 1);
+    let note = told.0.lock().unwrap()[0].clone();
+    assert!(
+        note.contains("<status>completed</status>\n<exit-code>3</exit-code>\n")
+            && note.contains("\n[still running] The command has ended but left running: java.exe (pid 4711). They stay under this task id: task cancel ends them, and their end is reported.\n<result>\n[stdout]\npassed\n"),
+        "{note}"
+    );
+    let short = mixdog_protocol::short_note::short_note(&note).expect("a completion");
+    assert!(short.contains(" status=\"completed\" exit=\"3\">\n[still running] The command has ended but left running: java.exe (pid 4711)."), "{short}");
+
+    let read = serde_json::json!({"action": "read", "task_id": "task-e1"});
+    for call in ["e2", "e3"] {
+        let answer = task.call(&ctx(&rig, call), read.clone()).await.unwrap();
+        assert_eq!(answer.meta.as_ref().unwrap()["code"], "task-view", "its processes' end is still to be told");
+        assert_eq!(
+            normalize(&body(Ok(answer))),
+            "background task\ntask_id: JOB\nsurface: shell\nstatus: completed\nexit_code: 3\nstarted: TS\nfinished: TS\nnotification: the command has ended but left running: java.exe (pid 4711); task cancel ends them\nlogs: LOGS\n\n[stdout]\npassed\n"
+        );
+    }
+    assert_eq!(looks(), 3);
+    let tracked = runtime.get_by_id("task-e1").unwrap();
+    watch.gone.notify_one();
+    tracked.settled().await;
+    let after = body(task.call(&ctx(&rig, "e4"), read).await);
+    assert!(after.contains("\nexit_code: 3\n") && !after.contains("left running") && after.ends_with("\n\n(no new output)"), "{after}");
+    assert_eq!(told.0.lock().unwrap().len(), 2, "the end of the processes is told apart");
 }
 
 /// `renderBackgroundTaskList`: a failed shell job's list row carries its cause as ` error=…`.

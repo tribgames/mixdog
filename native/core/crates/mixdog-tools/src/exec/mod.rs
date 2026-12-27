@@ -69,6 +69,7 @@ pub use jobs::IoLanes;
 pub use jobs::Job;
 pub use jobs::JobOutputChunk;
 pub use jobs::JobStatus;
+pub use jobs::LeftBehind;
 pub use jobs::OsPromptElevation;
 pub use jobs::PromptEnd;
 pub use jobs::PromptKind;

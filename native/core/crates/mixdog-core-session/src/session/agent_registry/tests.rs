@@ -1195,9 +1195,13 @@ impl ShownWorld {
         use crate::session::seams::RunOutcome;
 
         struct NoJobs;
+        #[async_trait::async_trait]
         impl mixdog_core_run::run_host::progress::WaitedJobs for NoJobs {
             fn silence(&self, _: &[String], _: i64) -> Option<mixdog_agent::agent_tool::progress::ToolSilence> {
                 None
+            }
+            async fn commands_of(&self, sessions: &[String]) -> Vec<Vec<String>> {
+                sessions.iter().map(|session| vec![format!("task-1 of {session}")]).collect()
             }
         }
         let srig = crate::session::testing::Rig::new();

@@ -809,7 +809,8 @@ async fn completed(
 /// so the caller leaves with a task_id that reads, completes on its own and cancels the set. With it the meta the result
 /// names that task to its card by.
 async fn survivors_warning(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) -> (String, Option<JsonValue>) {
-    let Some((tracked, survivors)) = runtime.track_survivors(job) else { return (String::new(), None) };
+    let Some(survivors) = job.seen_survivors() else { return (String::new(), None) };
+    let tracked = runtime.track_survivors(job);
     let mut fenced = false;
     if let Some(prov) = runtime.provenance()
         && let Some(survivor_prov) = tracked.provenance()
@@ -1617,6 +1618,7 @@ fn process_env(name: &str) -> Option<String> {
 async fn cancel_foreground(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, job: &Arc<Job>) {
     // A kill of a process that just exited is not an error.
     let _ = ctx.processes.kill(&job.handle);
+    job.stop_look();
     release_when_settled(runtime, job).await;
 }
 

@@ -136,6 +136,11 @@ pub trait Workers: Send + Sync {
         self.session(session_id).await
     }
     fn live(&self, session_id: &str) -> WorkerLive;
+    /// The background commands each of the sessions still has running although no turn of it runs, each its task's id and what it
+    /// does ([`WorkerRow::commands`]); none of one while its turn runs, whose own they are.
+    async fn left_commands(&self, session_ids: &[String]) -> Vec<Vec<String>> {
+        vec![Vec::new(); session_ids.len()]
+    }
     /// `agentSessionEntries`: the tag-bound sessions (and, when `scan_sessions`, stored ones)
     /// visible in `scope`, as `(tag, session)`.
     async fn entries(&self, scan_sessions: bool, scope: &Scope) -> Vec<(String, WorkerFacts)>;
@@ -431,6 +436,9 @@ impl JobViews {
             view.note = Some("reused open session — brief delivered as a follow-up, prior context kept; close first for a fresh session".to_owned());
         }
         self.apply_job_progress(&mut view, &job).await;
+        if let Some(session_id) = view.session_id.as_deref() {
+            view.commands = self.workers.left_commands(&[session_id.to_owned()]).await.pop().unwrap_or_default();
+        }
         view.elapsed = elapsed_from_stamps(job.started_at.as_deref().unwrap_or_default(), job.finished_at.as_deref().unwrap_or_default(), now);
         if include_result {
             view.result = job.result.clone();
@@ -530,7 +538,7 @@ impl Views for JobViews {
                 running_stages.insert(session_id, stage);
             }
         }
-        let mut rows = Vec::new();
+        let (mut rows, mut sessions) = (Vec::new(), Vec::new());
         for (tag, facts) in self.workers.entries(options.scan_sessions, scope).await {
             // An agent its owner closed (and no turn started on since) is not listed, as Node's list drops it once closed.
             if self.registry.is_released(&facts.id) {
@@ -559,6 +567,7 @@ impl Views for JobViews {
                 .or_else(|| facts.updated_at.as_ref().and_then(Stamp::shown))
                 .or_else(|| facts.last_used_at.as_ref().and_then(Stamp::shown))
                 .unwrap_or_default();
+            sessions.push(facts.id);
             rows.push(WorkerRow {
                 tag,
                 active: facts.awaiting_user || is_active_worker(&status, &stage),
@@ -568,7 +577,12 @@ impl Views for JobViews {
                 tool_silent_for: progress.tool_silent_for,
                 hung_diagnostic: hung,
                 stamp,
+                commands: Vec::new(),
             });
+        }
+        let commands = self.workers.left_commands(&sessions).await;
+        for (row, commands) in rows.iter_mut().zip(commands) {
+            row.commands = commands;
         }
         Ok(rows)
     }
@@ -808,6 +822,9 @@ mod route_sync_tests {
             async fn entries(&self, _: bool, _: &Scope) -> Vec<(String, WorkerFacts)> {
                 self.0.clone()
             }
+            async fn left_commands(&self, session_ids: &[String]) -> Vec<Vec<String>> {
+                session_ids.iter().map(|id| if id == "sess_idle" { vec!["task-1 running 1h: poll".into()] } else { Vec::new() }).collect()
+            }
         }
         let clock: Arc<dyn Clock> = Arc::new(FixedClock);
         let board = JobBoard::new(clock.clone(), None, None);
@@ -849,6 +866,7 @@ mod route_sync_tests {
         assert!(busy.stamp.parse::<i64>().is_ok(), "expected epoch ms stamp, got {}", busy.stamp);
         let idle = rows.iter().find(|r| r.tag == "idle-iso").expect("idle row");
         assert_eq!(idle.last_progress.as_deref(), Some("idle"));
+        assert_eq!((idle.commands.as_slice(), busy.commands.len()), (&["task-1 running 1h: poll".to_owned()][..], 0));
         assert!(idle.stamp.parse::<i64>().is_ok(), "expected epoch ms stamp, got {}", idle.stamp);
         assert!(busy.stamp.parse::<i64>().unwrap() > idle.stamp.parse::<i64>().unwrap());
     }
