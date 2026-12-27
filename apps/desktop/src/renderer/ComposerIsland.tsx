@@ -26,13 +26,7 @@ import { ZONES } from './composer-layout';
 import { ComposerPanelFrame } from './composer-panels/host';
 import { panelOf } from './composer-panels/registry';
 import { useClosePanelOfHidden } from './composer-panels/trigger';
-import {
-  COMMAND_INPUT,
-  type ComposerSurface,
-  type ComposerView,
-  inLine,
-  QUOTA_RESUME,
-} from './composer-surface-layout';
+import { type ComposerSurface, type ComposerView, inLine, QUOTA_RESUME } from './composer-surface-layout';
 import { leaveZone, useZoneFit } from './composer-zone-fit';
 import { ItemElsewhere, useComposerView, ZonePlaces } from './composer-zones';
 import { t } from './i18n';
@@ -211,7 +205,7 @@ function createTabHost(): HTMLElement {
 
 const NO_SURFACE: ComposerSurface = {};
 const OWN_ELEMENTS = ['goal', 'agents', 'shells', 'branch', 'files', 'git'] as const;
-type OwnElement = (typeof OWN_ELEMENTS)[number] | typeof COMMAND_INPUT | typeof QUOTA_RESUME;
+type OwnElement = (typeof OWN_ELEMENTS)[number] | typeof QUOTA_RESUME;
 /** The island's own elements; one left undefined is another part's to draw (a new task's branch picker). */
 type OwnNodes = Partial<Record<OwnElement, ReactNode>>;
 
@@ -257,8 +251,6 @@ interface ComposerIslandProps {
   /** The live tool approval card: the island grows into it. */
   approval?: ReactNode;
   flash?: ComposerIslandFlash | null;
-  /** The pill of a command that may be asking for input. */
-  commandInput?: ReactNode;
   /** A waiting auto-resume: a pill segment that expands into its panel. */
   quotaResume?: ComposerIslandQuotaResume | null;
   /** The resting slot height of the island this one replaces in the same
@@ -288,7 +280,6 @@ export const ComposerIsland = memo(function ComposerIsland({
   workBusy = false,
   approval,
   flash,
-  commandInput,
   quotaResume,
   carriedHeight = 0,
   onOpenAgentSession,
@@ -296,12 +287,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   onCloseSnap,
 }: ComposerIslandProps) {
   const phone = usePhoneSurfaceMarked();
-  const view = useComposerView({
-    ...surface,
-    phone,
-    commandInput: Boolean(commandInput),
-    quotaResume: Boolean(quotaResume),
-  });
+  const view = useComposerView({ ...surface, phone, quotaResume: Boolean(quotaResume) });
   const [expanded, setExpanded] = useIslandTabs();
   const { snapshot, jobRows, agentRows, poolRows, shellKeys, finishedShellCount, shellCount, listedShellCount } =
     useSessionJobs(sessionId, expanded === 'agents');
@@ -423,7 +409,6 @@ export const ComposerIsland = memo(function ComposerIsland({
     />
   );
   const nodes: OwnNodes = {
-    [COMMAND_INPUT]: commandInput,
     [QUOTA_RESUME]: resumeSegment,
     goal: goal ?? null,
     agents: agentsSegment,
@@ -463,7 +448,6 @@ export const ComposerIsland = memo(function ComposerIsland({
             >
               {fixed ? (
                 <>
-                  {commandInput}
                   {resumeSegment}
                   {goal}
                   {agentsSegment}

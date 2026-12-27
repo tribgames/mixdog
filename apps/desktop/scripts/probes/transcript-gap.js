@@ -61,7 +61,7 @@
     );
     const chrome = [
       dock.querySelector('.composer-island'),
-      ...dock.querySelectorAll(':scope > .composer-quota-card, :scope > .btw-card'),
+      ...dock.querySelectorAll(':scope > .composer-notice, :scope > .btw-card'),
       dock.querySelector(':scope > .composer-queue-tray'),
       dock.querySelector('form.composer'),
     ]
@@ -243,7 +243,7 @@
       let card;
       return pair(
         () => {
-          card = stand('composer-quota-card', '<span>probe quota</span>');
+          card = stand('composer-notice', '<span>probe quota</span>');
           dock().insertBefore(card, dock().querySelector(':scope > .composer-queue-tray'));
         },
         () => card.remove()
@@ -311,7 +311,7 @@
           () => {
             list = stand('queue-list', '<div class="queue-items"><div class="queue-item">probe</div></div>');
             dock().querySelector(':scope > .composer-queue-tray')?.append(list);
-            card = stand('composer-quota-card', '<span>probe quota</span>');
+            card = stand('composer-notice', '<span>probe quota</span>');
             dock().insertBefore(card, dock().querySelector(':scope > .composer-queue-tray'));
           },
           FRAMES,

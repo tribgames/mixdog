@@ -4,7 +4,7 @@ import { COMPOSER_EXTRA_ELEMENTS } from './composer-extra-elements';
 import { isElement, isUsage, type Place, placeOf, usageFaceOf, type Zone, ZONES } from './composer-layout';
 import { useClosePanelOfHidden, useComposerPanelTrigger } from './composer-panels/trigger';
 import { ComposerRouteLabel, routeLabelParts } from './composer-route-label';
-import { COMMAND_INPUT, type ComposerView, isPinned, QUOTA_RESUME, SERVER_ACCOUNT } from './composer-surface-layout';
+import { type ComposerView, isPinned, QUOTA_RESUME, SERVER_ACCOUNT } from './composer-surface-layout';
 import { ReadoutPartContext } from './composer-usage-readout';
 import { UsageFaceView } from './composer-usage-face';
 import { ItemElsewhere, type ItemNodes, ZoneForms, ZonePlaces } from './composer-zones';
@@ -104,7 +104,6 @@ function itemNodes({ view, ...source }: ComposerZoneSource & { view: ComposerVie
       case 'shells':
       case 'files':
       case 'git':
-      case COMMAND_INPUT:
       case QUOTA_RESUME:
         return undefined;
     }
