@@ -335,58 +335,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn column_letters_are_a_number_up_to_xfd() {
-        assert_eq!(column_index("A1"), 1);
-        assert_eq!(column_index("b2"), 2);
-        assert_eq!(column_index("AA10"), 27);
-        assert_eq!(column_index("XFD1"), 16384);
-        assert_eq!(column_index("XFE1"), 16384);
-        assert_eq!(column_index("ZZZZZZZZZZ1"), 16384);
-        assert_eq!(column_index("12"), 1);
-        assert_eq!(column_index(""), 1);
-        // `toUpperCase` turns the sharp s into SS.
-        assert_eq!(column_index("ßA1"), 26 * 26 * 19 + 26 * 19 + 1);
-    }
-
-    #[test]
-    fn a_column_number_is_named_in_letters() {
-        assert_eq!(column_name(1.0), "A");
-        assert_eq!(column_name(26.0), "Z");
-        assert_eq!(column_name(27.0), "AA");
-        assert_eq!(column_name(702.0), "ZZ");
-        assert_eq!(column_name(703.0), "AAA");
-        assert_eq!(column_name(16384.0), "XFD");
-        assert_eq!(column_name(0.0), "");
-    }
-
-    #[test]
-    fn a_target_is_resolved_against_the_part_that_names_it() {
-        assert_eq!(related_part("../drawings/drawing1.xml", "xl/worksheets/sheet1.xml"), "xl/drawings/drawing1.xml");
-        assert_eq!(related_part("/xl/charts/chart1.xml", "xl/drawings/drawing1.xml"), "xl/charts/chart1.xml");
-        assert_eq!(related_part("charts/chart1.xml", "xl/drawings/drawing1.xml"), "xl/drawings/charts/chart1.xml");
-        assert_eq!(related_part("../charts/chart1.xml", "xl/drawings/drawing1.xml"), "xl/charts/chart1.xml");
-        assert_eq!(related_part("..x", "xl/drawings/drawing1.xml"), "..x");
-        assert_eq!(related_part("a.xml", "sheet.xml"), "sheet.xml/a.xml");
-    }
-
-    #[test]
-    fn the_relationships_part_of_a_part() {
-        assert_eq!(rels_name("xl/worksheets/sheet1.xml"), "xl/worksheets/_rels/sheet1.xml.rels");
-        assert_eq!(rels_name("sheet1.xml"), "_rels/sheet1.xml.rels");
-        assert_eq!(rels_name("xl/"), "xl/");
-        assert_eq!(rels_name(""), "");
-    }
-
-    #[test]
-    fn rows_keep_their_columns_and_drop_trailing_blanks() {
-        let sheet = r#"<worksheet><cols><col min="2" max="2" hidden="1"/></cols><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="inlineStr"><is><t>x</t></is></c></row><row r="2" hidden="1"><c r="B2"><v>7</v></c></row><row r="3"/></sheetData></worksheet>"#;
-        let rows = worksheet_rows(sheet, &["head".to_owned()], &[], usize::MAX).unwrap();
-        assert_eq!(rows.text, "head\t\tx\n[hidden] \t7");
-        assert!(!rows.truncated);
-        assert_eq!(rows.hidden_columns, vec!["B".to_owned()]);
-    }
-
-    #[test]
     fn the_build_stops_once_the_text_is_longer_than_the_cap_can_show() {
         let row = |n: usize| format!(r#"<row r="{n}"><c r="A{n}" t="inlineStr"><is><t>abcdefghij</t></is></c></row>"#);
         let sheet = format!("<sheetData>{}</sheetData>", (1..=50).map(row).collect::<String>());

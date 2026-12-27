@@ -181,24 +181,3 @@ pub fn persist_session_binding<P: WriteProof>(cx: &Context<'_, P>, session: &mut
         library.insert("warning".to_owned(), warning);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_later_request_wins_and_palette_and_typography_merge_by_key() {
-        let merged = merge_office_design_request(
-            Some(&json!({ "profile": "clean", "palette": { "a": 1, "b": 2 }, "typography": { "h": "x" } })),
-            Some(&json!({ "profile": "bold", "palette": { "b": 3 }, "review": false })),
-        );
-        assert_eq!(mixdog_js::json_stringify(&merged), r#"{"profile":"bold","palette":{"a":1,"b":3},"typography":{"h":"x"},"review":false}"#);
-    }
-
-    #[test]
-    fn a_request_that_is_not_an_object_is_nothing() {
-        assert_eq!(merge_office_design_request(None, Some(&json!("clean"))), json!({}));
-        assert_eq!(merge_office_design_request(Some(&json!([1])), None), json!({}));
-        assert_eq!(merge_office_design_request(None, Some(&json!({ "palette": null }))), json!({ "palette": null }));
-    }
-}

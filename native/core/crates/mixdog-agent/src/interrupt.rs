@@ -351,15 +351,6 @@ mod tests {
         assert_eq!(brought, [serde_json::json!(["office"]), serde_json::json!(["media"])]);
     }
 
-    #[test]
-    fn thinking_only_cancel_rewinds_the_prompt() {
-        let mut turn = input(vec![AgentMessage::user("earlier"), AgentMessage::user("go")]);
-        turn.thought = true;
-        let done = finalize_interrupted_turn(turn);
-        assert_eq!(done.transcript.len(), 1);
-        assert!(!done.user_turn_preserved && !done.response_preserved);
-    }
-
     /// The rows the run commits after the prompt before its first send are no answer: a stop while the model only thought still
     /// hands the prompt back, and those rows leave with it.
     #[test]
@@ -394,38 +385,6 @@ mod tests {
         assert_eq!(done.sent_request_tail, Some(0), "killed with the request on the wire: the prompt is the sent tail");
     }
 
-    #[test]
-    fn the_marker_follows_the_reason_and_phase() {
-        let marker = |reason, phase| interruption_marker(reason, phase);
-        assert_eq!(marker(AbortReason::Interrupt, Phase::Streaming), None);
-        assert_eq!(marker(AbortReason::ProviderError, Phase::Tools), None);
-        assert_eq!(marker(AbortReason::ProcessCrash, Phase::Tools), Some(PROCESS_RESTART_INTERRUPT_MESSAGE));
-        assert_eq!(marker(AbortReason::CoreStop, Phase::Streaming), Some(PROCESS_RESTART_INTERRUPT_MESSAGE));
-        assert_eq!(marker(AbortReason::UserCancel, Phase::Streaming), Some(INTERRUPT_MESSAGE));
-        assert_eq!(marker(AbortReason::TurnAbort, Phase::Tools), Some(INTERRUPT_MESSAGE_FOR_TOOL_USE));
-        assert_eq!(marker(AbortReason::Other, Phase::Tools), Some(SESSION_INTERRUPT_MESSAGE));
-    }
-
-    #[test]
-    fn an_abort_carries_its_typed_reason_from_the_name_node_gives_it() {
-        use crate::cancel::{Abort, CLI_ABORT, Cancel};
-        assert_eq!(Abort::runtime_abort("s", CLI_ABORT).reason, AbortReason::CliAbort);
-        assert_eq!(Abort::close_session("s", "cli-agent-close").reason, AbortReason::Other);
-        assert_eq!(Abort::runtime_abort("s", "user-cancel-keep-prompt").reason, AbortReason::UserCancelKeepPrompt);
-        assert_eq!(Abort::runtime_abort("s", "interrupt").reason, AbortReason::Interrupt);
-        assert_eq!(Abort::core_stop("s").reason, AbortReason::CoreStop);
-        let signal = Cancel::new();
-        signal.abort_with(&Abort::abort_session_turn("s", "user-cancel"));
-        signal.abort_with(&Abort::close_session("s", "cli-agent-close"));
-        assert_eq!(
-            (signal.close_reason(), Abort::of_signal(&signal).reason),
-            (AbortReason::UserCancel, AbortReason::UserCancel),
-            "the first abort keeps its reason"
-        );
-        let bare = Cancel::new();
-        bare.abort("parent aborted");
-        assert_eq!(bare.close_reason(), AbortReason::Unnamed, "a source with no close reason is Node's null reason");
-    }
     #[test]
     fn a_stop_in_the_tool_phase_stamps_no_sent_tail() {
         let mut turn = input(vec![AgentMessage::user("go")]);

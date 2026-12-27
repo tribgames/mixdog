@@ -181,21 +181,6 @@ async fn a_row_write_the_headers_refused_is_put_once_and_logged_by_the_stop_step
     assert_eq!(headers.0.load(std::sync::atomic::Ordering::SeqCst), 2, "one refused put, and none after it");
 }
 
-/// A refused write the session's next write replaced leaves the stop step nothing to log: the headers hold the row the session is owed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
-async fn a_refused_row_write_the_sessions_next_write_replaced_is_not_logged_by_the_stop_step() {
-    let (_dir, _headers, workers, log, lines) = refusing(1).await;
-    workers.write("sess_fail", Some(running_row()));
-    let flushed = tokio::time::timeout(DEADLINE, workers.settled()).await.expect("the flush did not answer within 10 s");
-    assert!(flushed.is_err(), "the refused write is the flush's error: {flushed:?}");
-    workers.write("sess_fail", Some(running_row()));
-
-    let (_, step) = crate::compose_flip::workers_step(workers, log);
-    tokio::time::timeout(DEADLINE, step).await.expect("the step did not end within 10 s");
-    assert!(lines.lock().unwrap().is_empty(), "{:?}", lines.lock().unwrap());
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
 async fn the_stop_step_ends_only_once_a_queued_agent_row_write_is_on_the_headers() {

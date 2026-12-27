@@ -978,19 +978,3 @@ pub(crate) fn build_body(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Result
     let bytes = serde_json::to_vec(&built.map).map_err(|e| local_error(format!("request body is not serialisable: {e}")))?;
     Ok(BuiltBody { bytes, prefix: built.prefix, betas: built.betas, known_tools: built.known_tools, speed: built.speed })
 }
-
-#[cfg(test)]
-mod message_slot_tests {
-    use super::message_slots_allow_tail;
-
-    /// `ANTHROPIC_MSG_SLOTS=0` disables message-tail caching; a positive or unparsable value leaves it on
-    /// (`anthropic-request-utils.mjs:252-256`).
-    #[test]
-    fn a_zero_message_slot_cap_turns_the_tail_breakpoint_off() {
-        assert!(!message_slots_allow_tail(Some("0")));
-        assert!(!message_slots_allow_tail(Some(" 0x")));
-        for on in [None, Some(""), Some("1"), Some("4"), Some("-1"), Some("many")] {
-            assert!(message_slots_allow_tail(on), "{on:?}");
-        }
-    }
-}

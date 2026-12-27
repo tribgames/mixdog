@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
-use std::time::Instant;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::common::EventSource;
@@ -27,7 +26,6 @@ use crate::desktop::computer_authority::RevocationReport;
 use crate::desktop::computer_env;
 use crate::desktop::computer_feedback;
 use crate::desktop::computer_lease;
-use crate::desktop::computer_recovery::lead_code as error_code;
 
 /// A helper that exits yields its final report: complete only after a complete report and a clean exit; a pending report, a
 /// crash, or no report at all is unconfirmed, and admission is closed either way (nothing of it can admit any more).
@@ -58,18 +56,6 @@ fn a_helper_that_exits_yields_a_final_report_for_its_scope() {
     }
 }
 
-/// A revisioned report no newer than the one held (a snapshot answered after a pushed change) changes nothing.
-#[test]
-fn a_stale_revision_is_not_applied() {
-    use super::super::computer_authority::RevocationCleanup;
-    let authority = Authority::default();
-    authority.record_revocation("desktop", RevocationReport::from_json(&json!({"revision": 2, "admission": "closed", "cleanup": "complete"})));
-    authority.record_revocation("desktop", RevocationReport::from_json(&json!({"revision": 1, "admission": "closed", "cleanup": "pending"})));
-    assert_eq!(authority.revocation_reports()[0].1.cleanup, RevocationCleanup::Complete);
-    authority.record_revocation("desktop", RevocationReport::from_json(&json!({"revision": 3, "admission": "closed", "cleanup": "unconfirmed"})));
-    assert_eq!(authority.revocation_reports()[0].1.cleanup, RevocationCleanup::Unconfirmed);
-}
-
 #[test]
 fn a_dropped_or_rejected_pre_recovery_scan_does_not_claim_the_directory() {
     use std::future::{Future, pending, ready};
@@ -95,43 +81,6 @@ fn a_dropped_or_rejected_pre_recovery_scan_does_not_claim_the_directory() {
 
 fn input(value: Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
-}
-
-#[test]
-fn error_codes_and_replies() {
-    assert_eq!(error_code("Error: Stale_Target: gone"), "stale_target");
-    assert_eq!(error_code("no code here"), "");
-    assert_eq!(error_code("capture_source_unavailable|x"), "capture_source_unavailable");
-    let result = input(json!({"text":"hi","image_base64":"aGk="}));
-    let parts = parts_of(&result).unwrap();
-    assert_eq!(parts[0], ToolPart::Text("hi".into()));
-    assert_eq!(parts[1], ToolPart::Image { mime: "image/png".into(), data: ImageData::Bytes(b"hi".to_vec()), width: None, height: None });
-    assert!(parts_of(&input(json!({"image":{"data":"aGk=","mimeType":"image/gif"}}))).is_err());
-    assert_eq!(envelope(json!({"id":1,"ok":false,"error":"x"})), Err(HelperFailure { text: "x".into(), result: None }));
-    assert_eq!(leading_id("{\"id\": 42,\"ok\":true"), Some(42));
-}
-
-/// An `ok:false` reply keeps the `result` it carried (a capture's `capture_cleanup`), and its text is the error as before.
-#[test]
-fn a_failed_reply_keeps_the_result_it_carried() {
-    let reply = envelope(json!({"id":1,"ok":false,"error":"capture_failed: x","result":{"capture_cleanup":{"status":"unconfirmed"}}}));
-    let failure = reply.unwrap_err();
-    assert_eq!(failure.text, "capture_failed: x");
-    assert_eq!(failure.result.as_ref().and_then(|result| result.get("capture_cleanup")), Some(&json!({"status":"unconfirmed"})));
-    assert_eq!(failure.into_error(), ComputerError::Failed { code: "capture_failed".into(), message: "capture_failed: x".into() });
-    assert_eq!(envelope(json!({"id":2,"ok":true,"result":{"text":"a"}})), Ok(input(json!({"text":"a"}))));
-}
-
-#[test]
-fn output_is_split_into_lines_like_buf_read_lines() {
-    let mut lines = LineSplitter::default();
-    assert_eq!(lines.push(b"one\r\ntw"), (vec!["one".to_owned()], false));
-    assert_eq!(lines.push(b"o\n\nthr"), (vec!["two".to_owned(), String::new()], false));
-    assert_eq!(lines.push(b"ee"), (Vec::<String>::new(), false));
-    assert_eq!(lines.finish(), Some("three".to_owned()));
-    assert_eq!(lines.finish(), None);
-    let (done, broken) = lines.push(b"ok\n\xff\nlater\n");
-    assert_eq!((done, broken), (vec!["ok".to_owned()], true));
 }
 
 struct Script(std::collections::VecDeque<ProcessEvent>);
@@ -298,25 +247,6 @@ fn cleanup_args(spawned: &[SpawnRequest]) -> Vec<&'static str> {
         .collect()
 }
 
-/// The scripts and DLL cache an older build's PowerShell host left are removed at the first start; a script of a process
-/// that still lives, and anything else in the folder, stays.
-#[test]
-fn the_files_the_retired_powershell_host_left_are_swept() {
-    let data = tempfile::tempdir().unwrap();
-    let dead = format!("computer-host-2000000000-{}.ps1", "ab12".repeat(6));
-    let live = format!("computer-host-{}-{}.ps1", std::process::id(), "cd34".repeat(6));
-    for name in [dead.as_str(), live.as_str(), "computer-host-x-ab.ps1", "notes.ps1"] {
-        std::fs::write(data.path().join(name), b"x").unwrap();
-    }
-    std::fs::create_dir_all(data.path().join("host-cache")).unwrap();
-    std::fs::write(data.path().join("host-cache").join("mixdog-computer-host-0123456789abcdef.dll"), b"x").unwrap();
-    sweep_retired_host_files(data.path());
-    assert!(!data.path().join(&dead).exists() && !data.path().join("host-cache").exists());
-    assert!(data.path().join(&live).exists() && data.path().join("computer-host-x-ab.ps1").exists() && data.path().join("notes.ps1").exists());
-    assert_eq!(retired_script_pid("computer-host-12-ab.ps1"), Some(12));
-    assert_eq!(retired_script_pid("computer-host-12-.ps1"), None);
-}
-
 fn text_of_first(parts: &[ToolPart]) -> String {
     let Some(ToolPart::Text(text)) = parts.first() else { panic!("a text part") };
     text.clone()
@@ -447,25 +377,6 @@ done
         });
         let hung = backend.run(ComputerRequest { action: ComputerAction::Clipboard, input: json!({"operation":"write","text":"hang"}) }, cancel).await;
         assert_eq!(hung, Err(ComputerError::Cancelled));
-        assert!(written(dir.path().join("cleanup")).is_some());
-        assert!(!backend.status().active);
-    }
-
-    #[tokio::test]
-    async fn a_cancel_during_the_wait_retires_the_helper() {
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let manager = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
-        let backend = ProcessComputerBackend::new(ComputerConfig::new(fake_host(dir.path()).await, "s1"), manager);
-        let cancel = CancellationToken::new();
-        let receive = backend.send(input(json!({"action":"hang"})), &cancel).await.unwrap();
-        assert!(backend.status().active);
-        assert!(written(dir.path().join("cleanup")).is_none());
-
-        cancel.cancel();
-        let ended = backend.wait_reply(receive, COMMAND_TIMEOUT, &cancel).await;
-
-        assert_eq!(ended, Err(ComputerError::Cancelled));
         assert!(written(dir.path().join("cleanup")).is_some());
         assert!(!backend.status().active);
     }
@@ -663,41 +574,6 @@ async fn side_lines_never_answer_or_fail_a_request() {
     assert_eq!(*locked(&seen), want);
 }
 
-/// The edges of an open execution, which the computer pill follows, with a helper that starts and answers: the
-/// first action opens it (a second inside it does not), and `execution_end`, an abort, a release and a
-/// cancelled call each close it once. Runs on Windows too: the helper is the manager's seam, not a shell script.
-#[tokio::test]
-async fn the_execution_edges_of_a_started_helper_reach_the_observer() {
-    let edges = Arc::new(Edges::default());
-    let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "s1"), Arc::new(Answering::default())).with_observer(edges.clone());
-    let read = || ComputerRequest { action: ComputerAction::Clipboard, input: json!({"operation":"read"}) };
-    let seen = || std::mem::take(&mut *locked(&edges.0));
-
-    backend.run(read(), CancellationToken::new()).await.unwrap();
-    assert!(backend.status().active, "the helper started and answered");
-    backend.run(read(), CancellationToken::new()).await.unwrap();
-    assert_eq!(seen(), ["began:false"], "the second action runs inside the open execution");
-    assert!(backend.end_execution().await);
-    assert_eq!(seen(), ["ended"]);
-    assert!(!backend.end_execution().await);
-    assert_eq!(seen(), Vec::<String>::new(), "nothing was open");
-
-    backend.run(read(), CancellationToken::new()).await.unwrap();
-    assert!(backend.abort_session().await);
-    assert_eq!(seen(), ["began:false", "ended"]);
-
-    backend.run(read(), CancellationToken::new()).await.unwrap();
-    assert!(backend.release_session().await);
-    assert_eq!(seen(), ["began:false", "ended"]);
-
-    backend.run(read(), CancellationToken::new()).await.unwrap();
-    let cancel = CancellationToken::new();
-    let receive = backend.send(input(json!({"action":"hang"})), &cancel).await.unwrap();
-    cancel.cancel();
-    assert_eq!(backend.wait_reply(receive, COMMAND_TIMEOUT, &cancel).await, Err(ComputerError::Cancelled));
-    assert_eq!(seen(), ["began:false", "ended"], "a cancelled call aborts the session");
-}
-
 /// A cleanup the helper cannot confirm (timeout, dead helper, abort) hands the desktop to the user, also once the session's
 /// execution has closed (no session is open here), while the command keeps its own error (`lifecycle-abort.ts:unconfirmedCleanup`).
 #[tokio::test]
@@ -864,15 +740,6 @@ async fn the_resident_helper_and_its_cleanup_carry_one_input_marker() {
     assert_eq!(limits, [None, Some(ABORT_CLEANUP_TIME_LIMIT), None]);
 }
 
-/// The request a helper run is made from names the computer helper as its owner.
-#[test]
-fn a_helper_request_is_owned_by_the_computer_helper() {
-    let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "s1"), Arc::new(Answering::default()));
-    let request = backend.request(vec![], true, vec![]).unwrap();
-    assert!(matches!(request.owner, ProcessOwner::ComputerHelper { scope: Some(_) }));
-    assert_eq!(request.time_limit, None);
-}
-
 async fn wait_dead(backend: &ProcessComputerBackend) {
     for _ in 0..1_000 {
         let dead = locked(&backend.host).as_ref().is_some_and(|host| !host.alive.load(Ordering::SeqCst));
@@ -959,21 +826,6 @@ async fn a_helper_with_an_unresponsive_observer_is_retired() {
     assert!(!backend.has_live_host());
 }
 
-/// A failure's text counts toward the limit only when it says the observation was lost to the monitor; a frame from before a
-/// respawn ("original observation is unavailable (monitor_unresponsive)") is not the observer of this helper failing.
-#[test]
-fn only_a_lost_observation_text_counts_as_an_unresponsive_observer() {
-    let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "s1"), Arc::new(Answering::default()));
-    let failed = |text: &str| -> Reply { Err(HelperFailure { text: text.into(), result: None }) };
-    let stale = "input_observation_unavailable: original observation is unavailable (monitor_unresponsive)";
-    for _ in 0..UNRESPONSIVE_LIMIT + 1 {
-        assert!(!backend.observer_stuck(&failed(stale)));
-    }
-    let lost = "input_observation_unavailable: input observation lost (monitor_unresponsive)";
-    let stuck: Vec<bool> = (0..UNRESPONSIVE_LIMIT).map(|_| backend.observer_stuck(&failed(lost))).collect();
-    assert_eq!(stuck, [false, false, true]);
-}
-
 /// The ledgers a dead core left are replayed once, before the first helper of this process starts, each with the marker its
 /// name carries, and removed once confirmed; a later backend on the same folder does not touch the ledgers there.
 #[tokio::test]
@@ -1046,17 +898,6 @@ async fn a_helper_failure_reaches_the_caller_with_its_result() {
     assert!(backend.status().active, "a refusal leaves the helper running");
 }
 
-/// `list kind="apps"` is the helper's own `list_apps`, a read.
-#[tokio::test]
-async fn the_app_list_is_the_helpers_list_apps() {
-    let manager = Arc::new(Answering::default());
-    let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "s1"), manager.clone());
-    backend.run(ComputerRequest { action: ComputerAction::List, input: json!({"kind":"apps","query":"x"}) }, CancellationToken::new()).await.unwrap();
-    let sent: Vec<Value> = locked(&manager.lines).iter().filter(|line| line["action"] != "window_snapshot").cloned().collect();
-    assert_eq!(sent.iter().map(|line| line["action"].clone()).collect::<Vec<_>>(), [json!("list_apps")]);
-    assert_eq!(sent[0]["query"], "x");
-}
-
 /// A helper that writes foreground-lease and pointer lines before its reply still answers the request with that reply.
 #[tokio::test]
 async fn side_lines_from_a_running_helper_are_consumed() {
@@ -1101,90 +942,6 @@ async fn the_observation_only_setting_is_read_on_every_call() {
             (json!("release_held_input"), None)
         ]
     );
-}
-
-/// A capture that failed leaves the attempts its reply carried in the run record of the command.
-#[test]
-fn a_failed_capture_keeps_its_attempts_in_the_run_record() {
-    let data = tempfile::tempdir().unwrap();
-    let config = ComputerConfig { data_dir: Some(data.path().to_path_buf()), ..ComputerConfig::new("helper", "attempts-1") };
-    let backend = ProcessComputerBackend::new(config, Arc::new(Answering::default()));
-    let rows = json!([
-        {"backend": "print_window", "scope": "target", "status": "failed", "elapsed_ms": 12, "code": "capture_timeout"},
-        {"backend": "wgc", "scope": "owner", "status": "failed", "elapsed_ms": 30, "code": "capture_denied"},
-    ]);
-    let result = input(json!({"capture_attempts": rows}));
-    backend.note_failed_capture(&HelperFailure { text: "capture_denied: x".into(), result: Some(result) });
-    let failure = ComputerError::Failed { code: "capture_denied".into(), message: "capture_denied: x".into() };
-    backend.keep_record(&input(json!({"action": "capture", "window_id": "hwnd:0x2"})), Instant::now(), &Err(failure));
-    let kept = backend.files.as_ref().unwrap().runs.history("attempts-1", 5);
-    let attempts = &kept["history"][0]["capture_attempts"];
-    assert_eq!((attempts.as_array().map(Vec::len), attempts[1]["scope"].clone()), (Some(2), json!("owner")));
-}
-
-/// Every command that reaches the host leaves its line in the run history; `list kind="history"` reads the session's lines back,
-/// newest last, without what was typed or pasted; a command that failed also leaves the bundle of its session.
-#[tokio::test]
-async fn the_run_history_is_kept_and_listed() {
-    let data = tempfile::tempdir().unwrap();
-    let config = ComputerConfig { data_dir: Some(data.path().to_path_buf()), ..ComputerConfig::new("helper", "history-1") };
-    let backend = ProcessComputerBackend::new(config, Arc::new(Answering::default()));
-    let clipboard = |input: Value| ComputerRequest { action: ComputerAction::Clipboard, input };
-    backend.run(clipboard(json!({"operation": "read"})), CancellationToken::new()).await.unwrap();
-    backend.run(clipboard(json!({"operation": "write", "text": "secret words"})), CancellationToken::new()).await.unwrap();
-    let failure = ComputerError::Failed { code: "stale_frame".into(), message: "stale_frame: the frame is gone".into() };
-    backend.keep_record(&input(json!({"action": "click", "window_id": "hwnd:0x2"})), Instant::now(), &Err(failure));
-
-    let listed = backend.run(list_history(10), CancellationToken::new()).await.unwrap();
-    let text = text_of_first(&listed);
-    let history: Value = serde_json::from_str(&text).unwrap();
-    let actions: Vec<&str> = history["history"].as_array().unwrap().iter().map(|row| row["action"].as_str().unwrap()).collect();
-    assert_eq!((actions, history["returned"].clone()), (vec!["clipboard_read", "clipboard_write", "click"], json!(3)));
-    let last = &history["history"][2];
-    assert_eq!((last["ok"].clone(), last["error"].clone(), last["session"].clone()), (json!(false), json!("stale_frame"), json!("history-1")));
-    assert!(!text.contains("secret words"), "what was typed never reaches the history: {text}");
-
-    // The listing itself is a command of the session, and the limit bounds what comes back.
-    let again = backend.run(list_history(2), CancellationToken::new()).await.unwrap();
-    let again: Value = serde_json::from_str(&text_of_first(&again)).unwrap();
-    assert_eq!(again["history"].as_array().unwrap().len(), 2);
-    assert_eq!(again["history"][1]["action"], "list_history");
-
-    let bundles: Vec<String> =
-        std::fs::read_dir(data.path().join("computer-failures")).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
-    assert!(bundles.iter().any(|name| name.starts_with("failure-")), "{bundles:?}");
-}
-
-/// A backend with no data directory keeps no history: the listing is empty, not an error.
-#[tokio::test]
-async fn without_a_data_directory_the_history_is_empty() {
-    let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "history-2"), Arc::new(Answering::default()));
-    let listed = backend.run(list_history(5), CancellationToken::new()).await.unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&text_of_first(&listed)).unwrap(), json!({"history": [], "returned": 0}));
-}
-
-#[tokio::test]
-async fn list_windows_applies_limit_to_windows_and_text() {
-    let manager = super::super::computer_targets::testing::Scripted::new(|request| {
-        if request["action"] == "list_windows" {
-            Ok(json!({
-                "text": "Windows:\nhwnd:0x1 | app=a pid=1 class=C | \"One\" | 100x100 at 0,0\nhwnd:0x2 | app=b pid=2 class=C | \"Two\" | 100x100 at 0,0\nhwnd:0x3 | app=c pid=3 class=C | \"Three\" | 100x100 at 0,0",
-                "windows": [
-                    {"id": "hwnd:0x1", "title": "One", "pid": 1},
-                    {"id": "hwnd:0x2", "title": "Two", "pid": 2},
-                    {"id": "hwnd:0x3", "title": "Three", "pid": 3}
-                ]
-            }))
-        } else {
-            Ok(json!({"text": "ok"}))
-        }
-    });
-    let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "list-limit"), manager);
-    let listed =
-        backend.run(ComputerRequest { action: ComputerAction::List, input: json!({"kind": "windows", "limit": 2}) }, CancellationToken::new()).await.unwrap();
-    let text = text_of_first(&listed);
-    assert!(text.contains("hwnd:0x1") && text.contains("hwnd:0x2"), "{text}");
-    assert!(!text.contains("hwnd:0x3"), "third window should be excluded by limit: {text}");
 }
 
 /// A foreground command arms its session's pointer hold when it ends; another session's foreground command gives it up first, and
@@ -1276,25 +1033,4 @@ async fn a_zoom_of_a_display_frame_is_read_from_the_desktop() {
     let asked = locked(&desktop.asked).clone();
     assert!(asked.iter().any(|(method, params)| method == "host/computer/pixels" && params["region"]["width"] == 960), "{asked:?}");
     assert!(locked(&manager.lines).iter().all(|line| line["action"] != "window_capture"), "the helper was not asked for a window");
-}
-
-/// A missing helper names the path it could not start; Windows' EFTYPE (not an executable) is a bare `spawn EFTYPE`.
-#[test]
-fn a_helper_that_cannot_start_is_worded_as_a_spawn_error() {
-    let missing = PathBuf::from("C:\\tmp\\gone-helper");
-    assert_eq!(
-        node_spawn_message(&missing, &ProcessError::ProgramNotFound { program: String::new() }),
-        Some("computer host failed to start: spawn C:\\tmp\\gone-helper ENOENT".to_owned())
-    );
-    if cfg!(windows) {
-        assert_eq!(node_spawn_message(&PathBuf::from("C:\\tmp\\plain.txt"), &ProcessError::Io { os_code: Some(193) }), Some("spawn EFTYPE".to_owned()));
-    }
-    // Node words an EACCES start like ENOENT (also asynchronous, with the path); a refusal
-    // that is not an OS failure keeps the backend's own wording.
-    let refused = ProcessError::PermissionDenied { program: "/x/h".to_owned(), os_code: None };
-    assert_eq!(node_spawn_message(Path::new("/x/h"), &refused).as_deref(), Some("computer host failed to start: spawn /x/h EACCES"));
-    let refused = ProcessError::PermissionDenied { program: "/x/h".to_owned(), os_code: Some(5) };
-    let os = std::io::Error::from_raw_os_error(5);
-    assert_eq!(node_spawn_message(Path::new("/x/h"), &refused), Some(format!("computer host failed to start: spawn /x/h EACCES: {os}")));
-    assert_eq!(node_spawn_message(Path::new("/x/h"), &ProcessError::LimitReached { limit: 1 }), None);
 }

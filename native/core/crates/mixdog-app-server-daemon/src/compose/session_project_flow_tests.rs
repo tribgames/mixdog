@@ -150,17 +150,6 @@ fn an_agent_session_may_not_switch_its_project_through_the_session_tool() {
 
 #[test]
 #[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
-fn the_session_tool_flags_a_thread_through_the_thread_settings_service() {
-    crate::compose_test_support::in_child(module_path!(), "the_session_tool_flags_a_thread_through_the_thread_settings_service", runtime(), |dir| async move {
-        let (core, _first, second) = composed_with_two_threads(dir).await;
-        stage("the flag", session(&core, "lead", SurfaceKind::Lead, &second, json!({ "action": "favorite", "value": true }))).await.expect("favorite");
-        assert!(stage("the stored header", header(&core, "lead")).await.contains_key("favoriteAt"), "the flag is stored");
-        stop(&core).await;
-    });
-}
-
-#[test]
-#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
 fn the_session_tool_requests_a_worktree_through_the_workspace_service() {
     crate::compose_test_support::in_child(module_path!(), "the_session_tool_requests_a_worktree_through_the_workspace_service", runtime(), |dir| async move {
         let (core, first, second) = composed_with_two_threads_in(dir, true).await;

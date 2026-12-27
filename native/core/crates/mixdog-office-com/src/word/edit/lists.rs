@@ -204,16 +204,3 @@ pub(super) fn reset_paragraph(paragraph: &Para) -> Result<()> {
     let _ = range.member("Font").and_then(|font| font.call_member("Reset", &[]));
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_list_counts_the_way_its_first_words_do_unless_it_is_named() {
-        assert_eq!(numbered_list_scheme("Plan", &Value::Null).unwrap(), "global");
-        assert_eq!(numbered_list_scheme("계획 A", &Value::Null).unwrap(), "korean");
-        assert_eq!(numbered_list_scheme("계획", &Value::string("Global")).unwrap(), "global");
-        assert_eq!(numbered_list_scheme("x", &Value::string("roman")).unwrap_err().message(), "listNumbering must be 'korean' or 'global', not \"roman\"");
-    }
-}

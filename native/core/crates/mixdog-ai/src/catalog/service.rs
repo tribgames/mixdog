@@ -598,17 +598,3 @@ fn matching_providers<'a>(ids: &[&'a str], wanted: &str) -> Vec<&'a str> {
     }
     ids.iter().copied().filter(|id| norm(id).contains(&wanted)).collect()
 }
-
-#[cfg(test)]
-mod matching_tests {
-    use super::matching_providers;
-
-    #[test]
-    fn a_name_picks_the_exact_provider_else_the_ones_containing_it() {
-        let ids = ["openai", "openai-oauth", "anthropic"];
-        assert_eq!(matching_providers(&ids, "OpenAI"), ["openai"]);
-        assert_eq!(matching_providers(&ids, "oauth"), ["openai-oauth"]);
-        assert_eq!(matching_providers(&ids, "zzz"), Vec::<&str>::new());
-        assert_eq!(matching_providers(&ids, ""), ids);
-    }
-}

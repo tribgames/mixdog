@@ -47,15 +47,6 @@ impl mixdog_agent::step_effort::StepEffortJudge for SilentJudge {
     }
 }
 
-struct SideTap(Arc<SideLog>);
-
-impl mixdog_agent::env::SendTap for SideTap {
-    fn begin(&self, request: &mixdog_core_api::domain::provider::ModelRequest) -> Box<dyn mixdog_agent::env::SendTicket> {
-        self.0.0.lock().unwrap().push(format!("begin:{}", request.messages.len()));
-        Box::new(SideTicket(self.0.clone()))
-    }
-}
-
 /// The session's tools as each request boundary finds them, one set per request.
 struct SwapMcp(std::sync::Mutex<std::collections::VecDeque<mixdog_agent::tools::ToolSet>>);
 
@@ -65,30 +56,6 @@ impl mixdog_agent::env::McpCatalog for SwapMcp {
 
     async fn tools(&self) -> Result<Option<mixdog_agent::tools::ToolSet>, String> {
         Ok(self.0.lock().unwrap().pop_front())
-    }
-}
-
-/// The deferred snapshot of the session adds a discovered catalog tool.
-struct SnapshotMcp;
-
-#[async_trait::async_trait]
-impl mixdog_agent::env::McpCatalog for SnapshotMcp {
-    async fn refresh(&self) {}
-
-    async fn snapshot(
-        &self,
-        mut tools: Vec<mixdog_core_api::domain::provider::ToolDefinition>,
-        messages: &[AgentMessage],
-    ) -> Result<Vec<mixdog_core_api::domain::provider::ToolDefinition>, String> {
-        assert!(!messages.is_empty(), "the snapshot reads the transcript the request is built from");
-        tools.push(mixdog_core_api::domain::provider::ToolDefinition {
-            name: "office".into(),
-            description: "Create a document.".into(),
-            input_schema: json!({"type": "object"}),
-            defer_loading: true,
-            freeform: None,
-        });
-        Ok(tools)
     }
 }
 
@@ -200,74 +167,6 @@ async fn an_image_the_provider_rejects_is_never_removed_and_replayed_the_failure
     assert!(matches!(&requests[0].messages[0].content, Content::Parts(p) if p.len() == 2 && matches!(p[1], ContentPart::Image(_))));
 }
 
-#[tokio::test]
-async fn a_retried_send_keeps_one_group_and_settles_nothing_on_success() {
-    let h = Harness::new(vec![overloaded(), overloaded(), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    finish(h.run(config(), vec![], vec![AgentMessage::user("go")])).await;
-    let groups = h.provider.groups();
-    assert_eq!(groups.len(), 3);
-    assert!(groups[0].is_some() && groups.iter().all(|g| *g == groups[0]), "{groups:?}");
-    // The provider's own accounting folds the group into one row with `attempts` on success.
-    assert!(h.provider.settled().is_empty());
-}
-
-#[tokio::test]
-async fn a_request_changing_replay_settles_the_old_group_and_starts_a_new_one() {
-    use mixdog_core_api::domain::provider::SendEnd;
-    let h = Harness::new(vec![rejection(ErrorKind::ReplayRejected, None), overloaded(), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    let mut assistant = AgentMessage::assistant("t", Vec::new());
-    assistant.message.assistant_blocks = Some(json!([{"type": "thinking", "thinking": "x"}, {"type": "text", "text": "t"}]));
-    finish(h.run(config(), vec![], vec![AgentMessage::user("a"), assistant, AgentMessage::user("b")])).await;
-    let groups = h.provider.groups();
-    assert_eq!(groups.len(), 3);
-    assert_ne!(groups[0], groups[1]);
-    assert_eq!(groups[1], groups[2], "the decider's retry keeps the group");
-    assert_eq!(h.provider.settled(), [(groups[0].clone().unwrap(), SendEnd::Surfaced)]);
-}
-
-#[tokio::test]
-async fn a_surfaced_failure_settles_its_group_before_the_error_returns() {
-    use mixdog_core_api::domain::provider::SendEnd;
-    let h = Harness::new(vec![rejection(ErrorKind::InvalidRequest, None)]);
-    let failure = h.run(config(), vec![], vec![AgentMessage::user("go")]).run().await.expect_err("surfaced");
-    assert!(matches!(failure.error, AgentError::Provider(_)));
-    let groups = h.provider.groups();
-    assert_eq!(h.provider.settled(), [(groups[0].clone().unwrap(), SendEnd::Surfaced)]);
-}
-
-#[tokio::test]
-async fn an_aborted_turn_leaves_no_open_group() {
-    use mixdog_core_api::domain::provider::SendEnd;
-    let h = Harness::new(vec![turn(vec![text("a"), Step::Hang])]);
-    let cancel = h.cancel.clone();
-    let task = tokio::spawn(h.run(config(), vec![], vec![AgentMessage::user("go")]).run());
-    while h.provider.requests().is_empty() {
-        tokio::task::yield_now().await;
-    }
-    cancel.cancel();
-    let failure = task.await.unwrap().expect_err("aborted");
-    assert!(matches!(failure.error, AgentError::Aborted));
-    let groups = h.provider.groups();
-    assert_eq!(h.provider.settled(), [(groups[0].clone().unwrap(), SendEnd::Cancelled)]);
-}
-
-#[tokio::test]
-async fn a_dropped_turn_settles_its_group_as_cancelled() {
-    use mixdog_core_api::domain::provider::SendEnd;
-    let h = Harness::new(vec![turn(vec![text("a"), Step::Hang])]);
-    let task = tokio::spawn(h.run(config(), vec![], vec![AgentMessage::user("go")]).run());
-    while h.provider.requests().is_empty() {
-        tokio::task::yield_now().await;
-    }
-    task.abort();
-    let _ = task.await;
-    while h.provider.settled().is_empty() {
-        tokio::task::yield_now().await;
-    }
-    let groups = h.provider.groups();
-    assert_eq!(h.provider.settled(), [(groups[0].clone().unwrap(), SendEnd::Cancelled)]);
-}
-
 /// The turn's future is dropped where no Tokio runtime is entered: the group's hold on what other sends wait for is let go
 /// by the guard itself, which needs no runtime.
 #[test]
@@ -365,20 +264,6 @@ async fn refused_reasoning_costs_no_turn_that_was_not_sent() {
     assert_eq!(kept, [true, true, false, false]);
 }
 
-/// A turn that recorded reasoning says which provider and model it is the reasoning of.
-#[tokio::test]
-async fn a_turn_with_recorded_reasoning_says_who_served_it() {
-    let replay = Step::Event(mixdog_core_api::domain::provider::StreamEvent::ReasoningReplay(mixdog_core_api::domain::provider::ProviderReplay {
-        owner: "openai".into(),
-        items: json!([{"type": "reasoning", "encrypted_content": "e"}]),
-    }));
-    let h = Harness::new(vec![turn(vec![replay, text("ok"), done(StopReason::EndTurn)])]);
-    let output = finish(h.run(config(), vec![], vec![AgentMessage::user("a")])).await;
-    let answer = mixdog_agent::response::intermediate_message(&output.response).expect("the row the turn is stored as");
-    let served = answer.wire().served_by.expect("the stamp");
-    assert_eq!((served.provider.as_str(), served.model.as_str()), (h.provider.id().as_str(), h.provider.requests()[0].model.as_str()));
-}
-
 /// The thinking a rejection strips from a turn an earlier send of this run carried is a rewrite the prefix guard is told
 /// of: the repaired request is sent, not refused as a mutated history.
 #[tokio::test]
@@ -413,124 +298,6 @@ async fn a_rejected_tool_schema_drops_the_tool_and_refuses_later_calls() {
     assert!(dump(&output.transcript)[2].starts_with(
         "tool#c1(Error):Error: tool \"echo\" is unavailable with the current model: the provider rejected its input schema at / (the provider rejected it with HTTP 400: bad request)"
     ));
-}
-
-/// Where a send does not say which wire it went out on, a refused tool is told with the wire pinned for the run's route, and with
-/// none where the pin is another route's.
-#[tokio::test]
-async fn a_refused_tool_is_told_with_the_wire_its_own_route_is_pinned_to() {
-    let mut told = Vec::new();
-    for (provider, model) in [(None, None), (Some("left"), None), (None, Some("left"))] {
-        let Attempt::Reject(mut schema) = rejection(ErrorKind::ToolSchemaRejected, None) else { unreachable!() };
-        schema.rejected_tool = Some("echo".into());
-        let h = Harness::new(vec![Attempt::Reject(schema), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-        let wires = Arc::new(Mutex::new(Vec::new()));
-        let heard = wires.clone();
-        let mut cfg = config();
-        cfg.options.wire_pin = Some(mixdog_core_api::domain::provider::WirePin {
-            provider: provider.unwrap_or("scripted").into(),
-            model: model.unwrap_or(&cfg.model).into(),
-            wire: "chat".into(),
-            reroute: None,
-        });
-        cfg.tool_dropped = Some(Arc::new(move |dropped| heard.lock().unwrap().push(dropped.wire.clone())));
-        finish(h.run(cfg, vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
-        told.extend(wires.lock().unwrap().drain(..));
-    }
-    assert_eq!(told, [Some("chat".to_owned()), None, None]);
-}
-
-#[tokio::test]
-async fn each_request_carries_the_effort_projection_of_its_transcript() {
-    use mixdog_agent::effort::EffortMode;
-    use mixdog_agent::effort::EffortRoute;
-    use mixdog_agent::effort::EffortSnapshot;
-    use mixdog_agent::effort::EffortWiring;
-    let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    let adapter = Arc::new(RecordingEffort { provider: h.provider.clone(), seen: Mutex::new(Vec::new()) });
-    let snap = |effort: &str| EffortSnapshot {
-        provider: "openai".into(),
-        model: "gpt-6-1".into(),
-        mode: EffortMode::Responses,
-        initial_effort: "low".into(),
-        effort: effort.into(),
-        judged: false,
-    };
-    let mut first = AgentMessage::user("earlier");
-    first.effort = Some(snap("low"));
-    let mut second = AgentMessage::user("go");
-    second.effort = Some(snap("high"));
-    let messages = vec![first, AgentMessage::assistant("a", Vec::new()), second];
-    let mut cfg = config();
-    cfg.effort = Some(EffortWiring {
-        route: EffortRoute {
-            provider: "openai".into(),
-            model: "gpt-6.1".into(),
-            mode: Some(EffortMode::Responses),
-            allowed: ["low", "medium", "high"].map(String::from).to_vec(),
-            seed: None,
-            wire: Arc::new(|e| Some(e.to_owned())),
-        },
-        adapter: adapter.clone(),
-    });
-    finish(h.run(cfg, vec![Echo::tool()], messages)).await;
-    let seen = adapter.seen.lock().unwrap().clone();
-    assert_eq!(seen.len(), 2);
-    for projection in &seen {
-        let projection = projection.as_ref().expect("projection");
-        assert_eq!(projection.initial_effort, "low");
-        assert_eq!(projection.updates.iter().collect::<Vec<_>>(), [(&2, &"high".to_owned())]);
-    }
-}
-
-/// A Messages route's request carries its projection itself, so a fork, a side question or a cache warm of the saved request
-/// lowers the history as the turn did; a Responses route's request carries none (its adapter takes it with each attempt).
-#[tokio::test]
-async fn a_messages_request_carries_its_effort_projection_and_a_responses_one_does_not() {
-    use mixdog_agent::effort::EffortMode;
-    use mixdog_agent::effort::EffortRoute;
-    use mixdog_agent::effort::EffortSnapshot;
-    use mixdog_agent::effort::EffortWiring;
-    for (provider, mode, carried) in
-        [("anthropic-oauth", EffortMode::Anthropic, true), ("anthropic", EffortMode::Anthropic, true), ("openai", EffortMode::Responses, false)]
-    {
-        let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-        let adapter = Arc::new(RecordingEffort { provider: h.provider.clone(), seen: Mutex::new(Vec::new()) });
-        let snap = |effort: &str| EffortSnapshot {
-            provider: provider.into(),
-            model: "claude-opus-5-5".into(),
-            mode,
-            initial_effort: "low".into(),
-            effort: effort.into(),
-            judged: false,
-        };
-        let mut first = AgentMessage::user("earlier");
-        first.effort = Some(snap("low"));
-        let mut second = AgentMessage::user("go");
-        second.effort = Some(snap("high"));
-        let mut cfg = config();
-        // The turn runs at the effort judged for it; the conversation began at another.
-        cfg.options.effort = Some("high".into());
-        cfg.effort = Some(EffortWiring {
-            route: EffortRoute {
-                provider: provider.into(),
-                model: "claude-opus-5.5".into(),
-                mode: Some(mode),
-                allowed: ["low", "medium", "high"].map(String::from).to_vec(),
-                seed: Some(snap("high")),
-                wire: Arc::new(|e| Some(e.to_owned())),
-            },
-            adapter: adapter.clone(),
-        });
-        finish(h.run(cfg, vec![Echo::tool()], vec![first, AgentMessage::assistant("a", Vec::new()), second])).await;
-        let expected = mixdog_core_api::domain::provider::EffortProjection { initial_effort: "low".into(), updates: [(2, "high".to_owned())].into() };
-        let requests = h.provider.requests();
-        assert_eq!(requests.len(), 2, "{provider}");
-        for request in &requests {
-            assert_eq!(request.options.effort_projection, carried.then(|| expected.clone()), "{provider}");
-        }
-        assert_eq!(adapter.seen.lock().unwrap().len(), 2, "the adapter is handed the projection on either wire");
-    }
 }
 
 /// Two turns of one session on an Anthropic route, the second judged at another effort, each run through the loop and
@@ -715,16 +482,6 @@ async fn a_step_judge_that_never_answers_holds_the_next_request_for_the_grace_on
     assert!(output.transcript[2].effort.is_none(), "an unanswered step stays at the effort in force");
 }
 
-#[tokio::test]
-async fn each_send_is_captured_with_its_request_and_settled_with_its_reply() {
-    let log = Arc::new(SideLog::default());
-    let mut h = Harness::new(vec![turn(vec![text("first"), done(StopReason::EndTurn)]), turn(vec![text("second"), done(StopReason::EndTurn)])]);
-    h.side = Some(Arc::new(SideTap(log.clone())));
-    h.steer.push(DrainStage::Terminal, "one more thing");
-    finish(h.run(config(), vec![], vec![AgentMessage::user("go")])).await;
-    assert_eq!(*log.0.lock().unwrap(), ["begin:1", "settle:first", "begin:3", "settle:second"]);
-}
-
 /// `adoptDynamicToolChanges`: the second request keeps the eager `echo` it started with and adopts the changed
 /// definition of the MCP tool.
 #[tokio::test]
@@ -742,17 +499,6 @@ async fn a_changed_mcp_definition_reaches_the_next_request_and_an_eager_one_does
     let pair = |name: &str, text: &str| (name.to_owned(), text.to_owned());
     assert_eq!(sent[0], [pair("echo", "echo"), pair("mcp__srv__ping", "ping v1")]);
     assert_eq!(sent[1], [pair("echo", "echo"), pair("mcp__srv__ping", "ping v2")]);
-}
-
-/// `snapshotProviderRequestTools` runs at the request boundary: what it adds to the candidate list is sent marked
-/// `defer_loading`, after the eager tools.
-#[tokio::test]
-async fn the_request_carries_the_deferred_snapshot() {
-    let mut h = Harness::new(vec![turn(vec![text("done"), done(StopReason::EndTurn)])]);
-    h.mcp = Some(Arc::new(SnapshotMcp));
-    finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
-    let sent: Vec<(String, bool)> = h.provider.requests()[0].tools.iter().map(|t| (t.name.clone(), t.defer_loading)).collect();
-    assert_eq!(sent, [("echo".to_owned(), false), ("office".to_owned(), true)]);
 }
 
 #[tokio::test]

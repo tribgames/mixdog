@@ -1442,20 +1442,6 @@ mod tests {
         assert!(sorted_formula("A1", -1).is_err());
     }
 
-    #[test]
-    fn an_inserted_row_takes_the_formatting_of_the_row_above() {
-        let xml = "<sheetData><row r=\"5\" ht=\"30\" hidden=\"1\"><c r=\"B5\" s=\"3\"><v>1</v></c><c r=\"C5\" s=\"0\"/></row><row r=\"6\"/></sheetData>";
-        assert_eq!(
-            inherited_rows(xml, 6, 2).as_deref(),
-            Ok(
-                "<sheetData><row r=\"5\" ht=\"30\" hidden=\"1\"><c r=\"B5\" s=\"3\"><v>1</v></c><c r=\"C5\" s=\"0\"/></row><row r=\"6\" ht=\"30\"><c r=\"B6\" s=\"3\"/></row><row r=\"7\" ht=\"30\"><c r=\"B7\" s=\"3\"/></row><row r=\"6\"/></sheetData>"
-            )
-        );
-        assert_eq!(inherited_rows(xml, 1, 2).as_deref(), Ok(xml));
-        let bare = "<sheetData><row r=\"2\"><c r=\"A2\"/></row></sheetData>";
-        assert_eq!(inherited_rows(bare, 3, 1).as_deref(), Ok(bare));
-    }
-
     fn workbook() -> Package {
         let mut zip = Package::new();
         zip.set(

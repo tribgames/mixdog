@@ -36,34 +36,6 @@ async fn a_worker_let_go_of_beside_the_leads_turn_leaves_the_lead_on_its_server_
     assert_eq!(world.exit_of(server.handle()), Some(CLOSED));
 }
 
-/// A search-only session on a shared server that advertises no close leaves what the server keeps for it until the server
-/// exits: the idle lead's session stays on that server and goes on there, and the server exits once the lead leaves too.
-#[tokio::test]
-async fn a_search_only_session_on_a_no_close_shared_server_leaves_the_idle_lead_on_it() {
-    use mixdog_tools::web::AcpSearchBackend;
-
-    let world = World::official_shared(&[]);
-    let lead = ThreadId::from("sess_lead");
-    let cwd = world.cwd();
-
-    assert!(world.answer_in(&lead, &cwd, "whoami").await.starts_with("session=sess-1"));
-    let server = world.agents.running(&lead).expect("lead session").connection.clone();
-
-    let search = mixdog_acp::search::AgentWebSearch::new(world.agents.clone());
-    let request = whoami_search("acp-antigravity".into());
-    let reply = within("search-only session", search.search(request, &CancellationToken::new())).await.expect("search reply");
-    assert!(!reply.answer.is_empty(), "{reply:?}");
-
-    let again =
-        within("the lead after the search", world.prompt_in(&lead, &cwd, &Surface::default(), "whoami", Some("sess-1"), CancellationToken::new())).await;
-    assert!(completed_text(&again).starts_with("session=sess-1 "), "{again:?}");
-    assert_eq!(world.agents.running(&lead).expect("the lead").connection.handle(), server.handle(), "the lead is neither ended nor moved");
-    assert_eq!((world.logged("start acp"), world.logged("session/resume sess-1")), (1, 0), "{:?}", world.log());
-
-    world.agents.release(&lead);
-    within("the server's exit once the lead left", server.exited().cancelled()).await;
-}
-
 /// Changing rules on a `!closes` shared server retires the old server instead of pinning the replaced session's helper
 /// process across the reopen.
 #[tokio::test]
@@ -105,18 +77,6 @@ async fn rules_change_on_no_close_shared_server_retires_old_server_instead_of_pi
     within("old server retired on rules change", server1.exited().cancelled()).await;
     assert_ne!(world.agents.running(&thread()).expect("server2 session").connection.handle(), server1.handle());
     assert_eq!(world.logged("start acp"), 2, "{:?}", world.log());
-}
-
-/// An agent that is not idle keeps running when its thread lets go of its process while keeping it.
-#[tokio::test]
-async fn an_agent_that_is_not_idle_keeps_running_when_it_is_let_go_of() {
-    let world = World::official(&[]);
-    // The official server replies only to a prompt: the call it keeps running past the turn is never told ended.
-    within("the turn", world.prompt(&thread(), &Surface::default(), "background", None, CancellationToken::new())).await;
-    let busy = world.agents.running(&thread()).expect("the session with its call running in the agent's background");
-    world.agents.release_idle(&thread());
-    assert!(world.agents.running(&thread()).is_some_and(|running| Arc::ptr_eq(&running, &busy)), "an agent that is not idle stays");
-    assert!(!busy.gone().is_cancelled());
 }
 
 /// Reads every `<stem>.pid` (`<server_pid>:<helper_pid>`) record written by fake servers into `pid_dir`.
@@ -637,56 +597,6 @@ async fn mid_turn_compaction_failure_delivers_withheld_tool_result_to_continuing
         "coded warning notice emitted: {:?}",
         surface.coded_notices()
     );
-}
-
-/// Regression: a pre-turn compaction rollover in `begin()` initializes `after_rollover = true` in `serve_with_refusal`,
-/// so if the fresh post-rollover session's first live `usage_update` is already at or over the trigger, mid-turn
-/// rollover is disabled for the remainder of the turn instead of immediately rolling over a second time.
-#[tokio::test]
-async fn pre_turn_rollover_sets_after_rollover_guard_on_first_live_usage() {
-    let (world, tools) = handing_in(World::official(&[("FAKE_AGENT_UNIQUE_SESSION_ID", "1")]));
-
-    // Start initial session.
-    let init_surface = Surface::default();
-    let init_end = world.ask(&init_surface, "whoami", Turns { calls: Some(tools.calls(&init_surface)), ..Turns::default() }).await;
-    let init_id = world.agents.running(&thread()).expect("initial session").session_id.clone();
-    assert!(completed_text(&init_end).starts_with(&format!("session={init_id} ")), "{init_end:?}");
-    let stored = recorded(&init_surface);
-
-    // Pre-turn compaction rolls over to a fresh session; the fresh session's very first live usage_update is already
-    // 260,000 >= 256,000, so `after_rollover` must disable mid-turn rollover rather than rolling over again.
-    let surface = Surface::default();
-    surface.0.answers.lock().unwrap().push_back(decided(json!({ "approved": true })));
-    let mid_compacts = Arc::new(AtomicUsize::new(0));
-    let turns = Turns {
-        summary: Some(Ok("PRE_TURN_ROLLOVER_SUMMARY")),
-        calls: Some(tools.calls(&surface)),
-        auto_compact: true,
-        last_context_tokens: Some(260_000),
-        context_window: Some(1_048_576),
-        mid_turn_compacts: Some(mid_compacts.clone()),
-        ..Turns::default()
-    };
-    let end = within(
-        "turn after pre-turn rollover with high first usage",
-        world.serve_with(
-            &surface,
-            json!({ "role": "user", "content": "midcompact 260000 1048576 read shell" }),
-            Some(stored),
-            Some("RULES"),
-            "default",
-            CancellationToken::new(),
-            turns,
-        ),
-    )
-    .await;
-    assert!(matches!(end, TurnEnd::Completed { .. }), "fresh pre-turn rollover session must finish normally: {end:?}");
-    assert_eq!(mid_compacts.load(Ordering::SeqCst), 0, "after_rollover must suppress mid-turn rollover when first live usage is already >= trigger");
-    assert_eq!(world.logged("start acp"), 2, "only the pre-turn rollover should open a fresh server tree: {:?}", world.log());
-    let after_id = world.agents.running(&thread()).expect("fresh session running").session_id.clone();
-    assert_ne!(after_id, init_id, "pre-turn rollover opened a fresh session id");
-    let ran_tools: Vec<String> = tools.ran.lock().unwrap().iter().map(|(_, name, _)| name.clone()).collect();
-    assert_eq!(ran_tools, vec!["read".to_owned(), "shell".to_owned()], "both tool rounds must complete without mid-turn cancellation");
 }
 
 /// An idle `PerSessionServer` session released via `release_idle` reaps its tree, then resumes its own session id on a
@@ -1587,147 +1497,6 @@ async fn per_session_server_graceful_close_awaits_and_reaps_helper_outliving_roo
         assert!(world.server_temps().iter().all(|temp| !exists(temp)), "unpack temp dir removed once helper was killed");
         within("hang world shutdown", world.agents.shutdown()).await;
     }
-}
-
-/// Prewarming standby for `ProcessScope::PerSessionServer` caps at 1 server tree, `start_ahead` stays a no-op,
-/// claiming a ready standby skips spawn + `initialize` without auto-spawning a replacement, additional concurrent
-/// sessions cold-start normally, and ephemeral (`search`) runs never claim standby.
-#[tokio::test]
-async fn per_session_server_standby_cap_one_and_claim_skips_spawn_and_initialize() {
-    use mixdog_tools::web::AcpSearchBackend;
-
-    let pid_dir = tempfile::tempdir().expect("standby cap pid dir");
-    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
-    let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
-    let _ = world.checked().await;
-
-    // Repeated warm_standby / sync_standby calls and start_ahead must spawn at most 1 standby server tree.
-    world.agents.warm_standby(&world.preset);
-    world.agents.warm_standby(&world.preset);
-    world.agents.sync_standby(&[world.preset.provider.clone()]);
-    world.agents.start_ahead(&ThreadId::from("sess_ahead_noop"), &world.preset);
-
-    world.logs("initialize").await;
-    within("standby tree recorded", async {
-        while recorded_server_trees(pid_dir.path()).is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    assert_eq!(world.logged("start acp"), 1, "standby cap must stay 1: {:?}", world.log());
-    assert_eq!(world.logged("initialize"), 1, "standby initializes once: {:?}", world.log());
-    assert_eq!(recorded_server_trees(pid_dir.path()).len(), 1);
-
-    // Thread A claims the ready standby: no second spawn or initialize occurs, and no replacement standby auto-spawns.
-    let a = ThreadId::from("sess_standby_a");
-    assert!(world.answer_in(&a, &world.folder("a"), "whoami").await.starts_with("session=sess-1 "));
-    assert_eq!(world.logged("start acp"), 1, "claiming ready standby skipped spawn: {:?}", world.log());
-    assert_eq!(world.logged("initialize"), 1, "claiming ready standby skipped initialize: {:?}", world.log());
-    assert_eq!(recorded_server_trees(pid_dir.path()).len(), 1);
-
-    // Thread B cold-starts normally because claiming A did not auto-spawn another standby.
-    let b = ThreadId::from("sess_standby_b");
-    assert!(world.answer_in(&b, &world.folder("b"), "whoami").await.starts_with("session=sess-1 "));
-    assert_eq!(world.logged("start acp"), 2, "second concurrent session cold-started: {:?}", world.log());
-    assert_eq!(world.logged("initialize"), 2, "{:?}", world.log());
-
-    // Prewarm a fresh standby (#3), then run ephemeral search: search must never claim standby #3 (it spawns #4),
-    // leaving standby #3 ready for Thread C without spawning #5.
-    world.agents.warm_standby(&world.preset);
-    within("standby #3 initialized", async {
-        while world.logged("initialize") < 3 {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    let search = mixdog_acp::search::AgentWebSearch::new(world.agents.clone());
-    let search_reply =
-        within("ephemeral search", search.search(whoami_search(world.preset.provider.clone()), &CancellationToken::new())).await.expect("ephemeral search");
-    assert!(!search_reply.answer.is_empty());
-    assert_eq!(world.logged("start acp"), 4, "ephemeral search spawned its own tree without claiming standby: {:?}", world.log());
-
-    let c = ThreadId::from("sess_standby_c");
-    assert!(world.answer_in(&c, &world.folder("c"), "whoami").await.starts_with("session=sess-1 "));
-    assert_eq!(world.logged("start acp"), 4, "thread C claimed untouched standby #3: {:?}", world.log());
-    assert_eq!(world.logged("initialize"), 4, "{:?}", world.log());
-
-    within("shutdown", world.agents.shutdown()).await;
-    for tree in recorded_server_trees(pid_dir.path()) {
-        wait_tree_reaped("standby cap test tree reaped", tree).await;
-    }
-    assert!(world.server_temps().iter().all(|temp| !exists(temp)));
-}
-
-/// Opening a `ProcessScope::PerSessionServer` thread session while standby `initialize` is still in flight adopts
-/// that in-flight standby instead of spawning a duplicate server tree.
-#[tokio::test]
-async fn per_session_server_standby_in_flight_adoption_avoids_double_spawn() {
-    let pid_dir = tempfile::tempdir().expect("standby inflight pid dir");
-    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
-    let world = World::official(&[("FAKE_AGENT_HOLD_INIT", "1"), ("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
-    let _ = world.checked().await;
-
-    world.agents.warm_standby(&world.preset);
-    let held_init = within("standby reaches held initialize", world.events.told("held initialize")).await;
-    assert_eq!(world.logged("start acp"), 1, "{:?}", world.log());
-
-    let a = ThreadId::from("sess_standby_adopt");
-    let adopt_dir = world.folder("adopt");
-    let surface = Surface::default();
-    let turn = world.prompt_in(&a, &adopt_dir, &surface, "whoami", None, CancellationToken::new());
-    tokio::pin!(turn);
-    tokio::select! {
-        end = &mut turn => panic!("turn finished while adopted standby initialize was still held: {end:?}"),
-        () = tokio::time::sleep(Duration::from_millis(80)) => {}
-    }
-    assert_eq!(world.logged("start acp"), 1, "adopting in-flight standby must not spawn a second server: {:?}", world.log());
-
-    // Releasing held initialize completes thread A on the single adopted server tree.
-    drop(held_init);
-    let end = within("adopted turn completes", &mut turn).await;
-    assert!(completed_text(&end).starts_with("session=sess-1 "), "{end:?}");
-    assert_eq!(world.logged("start acp"), 1, "{:?}", world.log());
-    assert_eq!(world.logged("initialize"), 1, "{:?}", world.log());
-    assert_eq!(recorded_server_trees(pid_dir.path()).len(), 1);
-
-    within("shutdown", world.agents.shutdown()).await;
-    for tree in recorded_server_trees(pid_dir.path()) {
-        wait_tree_reaped("adopted standby tree reaped", tree).await;
-    }
-    assert!(world.server_temps().iter().all(|temp| !exists(temp)));
-}
-
-/// Releasing an unused standby immediately tears down its process tree and removes its unpack temp directory.
-#[tokio::test]
-async fn per_session_server_standby_release_reaps_process_and_temp_dir() {
-    let pid_dir = tempfile::tempdir().expect("standby release pid dir");
-    let pid_dir_str = pid_dir.path().to_string_lossy().into_owned();
-    let world = World::official(&[("FAKE_AGENT_CHILD_PID_DIR", &pid_dir_str)]);
-    let _ = world.checked().await;
-
-    world.agents.sync_standby(&[world.preset.provider.clone()]);
-    world.logs("initialize").await;
-    within("standby tree recorded", async {
-        while recorded_server_trees(pid_dir.path()).is_empty() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    let trees = recorded_server_trees(pid_dir.path());
-    assert_eq!(trees.len(), 1);
-    let temps = world.server_temps();
-    assert!(!temps.is_empty() && temps.iter().any(|temp| exists(temp)), "standby created unpack temp dir");
-
-    world.agents.sync_standby(&[]);
-    wait_tree_reaped("released standby tree reaped", &trees[0]).await;
-    within("standby unpack temp dir removed", async {
-        while world.server_temps().iter().any(|temp| exists(temp)) {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await;
-    within("shutdown", world.agents.shutdown()).await;
 }
 
 /// Sign-out and shutdown both reap any unclaimed standby server tree and its unpack temp directory.

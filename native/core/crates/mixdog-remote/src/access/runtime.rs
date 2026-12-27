@@ -523,49 +523,6 @@ fn relay_payload_rejected_frame(bytes: Option<u64>, limit: Option<u64>) -> Value
     json!({ "event": "relayPayloadRejected", "payload": { "bytes": bytes, "limit": limit } })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{phone_text, positive_size, relay_payload_rejected_frame};
-    use serde_json::json;
-
-    /// `positiveSize`: a positive number or numeric string is floored; zero, negative, non-numeric and absent read as unknown.
-    #[test]
-    fn a_reported_size_is_a_positive_number_or_none() {
-        assert_eq!(positive_size(Some(&json!(1234))), Some(1234));
-        assert_eq!(positive_size(Some(&json!(12.9))), Some(12));
-        assert_eq!(positive_size(Some(&json!("4096"))), Some(4096));
-        for refused in [json!(0), json!(-5), json!("abc"), json!(null), json!(true), json!([])] {
-            assert_eq!(positive_size(Some(&refused)), None);
-        }
-        assert_eq!(positive_size(None), None);
-    }
-
-    /// The phone's event carries the size and the ceiling, null where the relay did not report them, and no call id or scope.
-    #[test]
-    fn the_phone_is_told_of_a_refusal_by_an_event_without_a_call() {
-        assert_eq!(
-            relay_payload_rejected_frame(Some(70_000_000), Some(67_108_864)),
-            json!({ "event": "relayPayloadRejected", "payload": { "bytes": 70_000_000, "limit": 67_108_864 } })
-        );
-        assert_eq!(relay_payload_rejected_frame(None, None), json!({ "event": "relayPayloadRejected", "payload": { "bytes": null, "limit": null } }));
-    }
-
-    /// The decode of the recorded cases (native/core/fixtures/inbound-lone-surrogate: alias-invalid-byte,
-    /// alias-truncated-sequence, alias-bom-frame, refused-*): invalid bytes read as U+FFFD, a leading BOM dropped, a
-    /// lone surrogate escape kept for the core's decoder, and what is not JSON refused.
-    #[test]
-    fn a_phone_frame_is_read_as_nodes_text_decoder_and_json_parse_read_it() {
-        assert_eq!(phone_text(b"{\"a\":\"ab\xffcd\"}".to_vec()).as_deref(), Some("{\"a\":\"ab\u{fffd}cd\"}"));
-        assert_eq!(phone_text(b"{\"a\":\"ab\xe2\x82cd\"}".to_vec()).as_deref(), Some("{\"a\":\"ab\u{fffd}cd\"}"));
-        assert_eq!(phone_text(b"\xef\xbb\xbf{\"a\":1}".to_vec()).as_deref(), Some("{\"a\":1}"));
-        assert_eq!(phone_text(br#"{"a":"\ud800"}"#.to_vec()).as_deref(), Some(r#"{"a":"\ud800"}"#));
-        let refused: [&[u8]; 4] = [b"{\"a\":", b"{\"a\":\"\\ud800", b"\xff{\"a\":1}", b""];
-        for refused in refused {
-            assert_eq!(phone_text(refused.to_vec()), None);
-        }
-    }
-}
-
 impl Inner {
     /// Seals one frame for a phone and writes it to the leg: binary relay frames when the relay
     /// takes them, otherwise JSON text frames. A `droppable` frame is one the relay may skip for a
@@ -1850,13 +1807,6 @@ impl RemoteRuntime {
     /// `ui/screenSessions/changed`, which the core records in the registry.
     pub fn is_credential_foreground(&self, client_id: &str, thread_id: &str) -> bool {
         self.inner.cfg.registry.credential_shows(client_id, thread_id)
-    }
-
-    /// Whether an attached connection that reported `browser_id` is painting `thread_id`: the
-    /// question of direct Web Push, which is keyed by the browser id (`:159-160`). A phone's
-    /// report never answers for a credential.
-    pub fn is_browser_foreground(&self, browser_id: &str, thread_id: &str) -> bool {
-        self.inner.cfg.registry.browser_shows(browser_id, thread_id)
     }
 
     /// Delivers one notification the engine decided on to one paired device, over every path

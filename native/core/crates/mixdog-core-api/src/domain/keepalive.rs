@@ -51,11 +51,6 @@ impl KeepaliveSchedule {
         self.ws_max_age = Some(age);
         self
     }
-
-    /// Longest time a half-open TCP connection stays undetected.
-    pub fn tcp_detection_bound(&self) -> Duration {
-        self.tcp.idle + self.tcp.interval * self.tcp.count
-    }
 }
 
 /// Wire family of a provider connection; selects which keepalive applies

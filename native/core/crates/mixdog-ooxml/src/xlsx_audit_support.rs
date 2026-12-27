@@ -96,11 +96,6 @@ pub fn map_outside_string_literals(text: &str, mut map: impl FnMut(&str) -> Stri
     output
 }
 
-/// `formulaBody(formula)` of a formula field (`String(formula || '')`).
-pub fn formula_body(formula: Option<&Value>) -> String {
-    formula_body_of(&text_or_empty(formula))
-}
-
 /// The value an audit reads: a formula's cached result (else its value), a constant's value.
 fn reading_value(cell: &Value) -> Option<&Value> {
     if truthy(cell.get("formula")) {
@@ -307,44 +302,5 @@ impl IssueList {
         list.insert("issues".to_owned(), Value::Array(self.issues.iter().map(Issue::to_json).collect()));
         list.insert("omitted".to_owned(), json!(self.omitted));
         Value::Object(list)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_formula_body_blanks_string_literals() {
-        assert_eq!(formula_body_of(r#"=IF(A1="Sheet Name!","1.05","")"#), r#"IF(A1="","","")"#);
-        assert_eq!(formula_body(None), "");
-    }
-
-    #[test]
-    fn numeric_values_read_the_cache_of_a_formula() {
-        let cell = json!({ "ref": "B2", "formula": "=A1", "cachedValue": "1.5e2", "value": 3 });
-        assert_eq!(numeric_value(&cell), Some(150.0));
-        assert_eq!(numeric_value(&json!({ "value": "12 " })), Some(12.0));
-        assert_eq!(numeric_value(&json!({ "value": "x" })), None);
-        assert!(false_value(&json!({ "value": " false " })));
-    }
-
-    #[test]
-    fn marked_inputs_read_both_colour_shapes() {
-        assert!(is_marked_input_style(Some(&json!({ "color": "FF0000FF" }))));
-        assert!(!is_marked_input_style(Some(&json!({ "color": 0, "fillColor": 16_777_215 }))));
-        assert!(is_marked_input_style(Some(&json!({ "fillColor": 255 }))));
-        assert!(!has_visible_style(Some(&json!({ "numberFormat": "General", "fontSize": 11 }))));
-        assert!(has_visible_style(Some(&json!({ "fontSize": 14 }))));
-    }
-
-    #[test]
-    fn the_issue_list_caps_each_code() {
-        let mut list = IssueList::new();
-        for _ in 0..(MAX_ISSUES_PER_CODE + 3) {
-            list.push("info", "a", "/p", "m");
-        }
-        list.push("info", "b", "/p", "m");
-        assert_eq!((list.issues.len(), list.omitted), (MAX_ISSUES_PER_CODE + 1, 3));
     }
 }

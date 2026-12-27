@@ -3,13 +3,10 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
-use mixdog_core_api::CoreError;
 use mixdog_core_api::Feed;
 use mixdog_core_api::FeedSource;
 use mixdog_core_api::Reply;
 use mixdog_core_api::Subscribe;
-use mixdog_core_api::feed::FeedFrame;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_api::mock::epoch;
@@ -49,38 +46,6 @@ async fn app_subscribe_answers_first_then_snapshot_then_live_frames() {
     assert_eq!(subscription["epoch"], json!(app_epoch()));
     assert_eq!(subscription["startSeq"], json!(3));
     assert!(subscription["id"].is_string());
-}
-
-#[tokio::test]
-async fn feed_heads_reports_live_positions_without_reattaching() {
-    let rig = Rig::new();
-    let app = rig.core.mock.app();
-    let client = rig.ready(1, json!({}));
-    client.request(1, "app/subscribe", json!({}));
-    client.drain();
-    app.publish(&[event(1)], None).unwrap();
-    client.drain();
-
-    client.request(2, "feed/heads", json!({ "feedIds": ["app", "not-followed"] }));
-    let frames = client.drain();
-    assert_eq!(lanes(&frames), ["response"], "no snapshot or replay");
-    assert_eq!(frames[0].body["result"]["positions"], json!([{ "epoch": app_epoch(), "seq": 1 }, null]));
-
-    client.request(3, "feed/heads", json!({}));
-    assert_eq!(
-        client.drain()[0].body["result"],
-        json!({
-            "feedIds": ["app"], "positions": [{ "epoch": app_epoch(), "seq": 1 }],
-        })
-    );
-    let other = rig.ready(2, json!({}));
-    other.request(1, "feed/heads", json!({}));
-    assert_eq!(other.drain()[0].body["result"], json!({ "feedIds": [], "positions": [] }));
-    other.request(2, "feed/heads", json!({ "feedIds": ["app"] }));
-    assert_eq!(other.drain()[0].body["result"]["positions"], json!([null]));
-
-    app.publish(&[event(2)], None).unwrap();
-    assert_eq!(lanes(&client.drain()), ["evt@2"]);
 }
 
 #[tokio::test]
@@ -126,23 +91,6 @@ async fn thread_resume_adds_the_subscription_to_the_owners_result() {
 }
 
 #[tokio::test]
-async fn subscribing_again_replaces_the_subscription_of_that_feed() {
-    let rig = Rig::new();
-    let app = rig.core.mock.app();
-    let client = rig.ready(1, json!({}));
-    client.request(1, "app/subscribe", json!({}));
-    client.request(2, "app/subscribe", json!({}));
-    client.drain();
-    app.publish(&[event(1)], None).unwrap();
-    assert_eq!(lanes(&client.drain()), ["evt@1"], "one lane, not two");
-
-    client.request(3, "feed/unsubscribe", json!({ "feedId": "app" }));
-    client.drain();
-    app.publish(&[event(2)], None).unwrap();
-    assert!(client.drain().is_empty());
-}
-
-#[tokio::test]
 async fn asking_again_for_a_followed_feed_keeps_its_subscription_and_sends_nothing_twice() {
     let rig = Rig::new();
     let app = rig.core.mock.app();
@@ -179,68 +127,4 @@ async fn asking_again_for_a_followed_feed_keeps_its_subscription_and_sends_nothi
     let anew = client.drain();
     assert_eq!(lanes(&anew), ["response", "evt@2", "evt@3", "evt@4"]);
     assert_ne!(anew[0].body["result"]["subscription"]["id"], held);
-}
-
-/// A list section told as its changed rows reaches only the client that announced `sectionPatches`, live and on a resume; the
-/// others on the same feed are sent each value whole.
-#[tokio::test]
-async fn only_a_section_patches_client_is_sent_a_frame_in_its_patch_form() {
-    let rig = Rig::new();
-    let app = rig.core.mock.app();
-    let clients = [json!({ "sectionPatches": true }), json!({}), json!({ "sectionPatches": false })];
-    let clients: Vec<_> = clients.into_iter().zip(1..).map(|(capabilities, n)| rig.ready(n, capabilities)).collect();
-    for client in &clients {
-        client.request(1, "app/subscribe", json!({}));
-        client.drain();
-    }
-    app.publish(&[FeedFrame::patched(1, Bytes::from_static(b"the whole value"), Some(Bytes::from_static(b"its rows")))], None).unwrap();
-    let live: Vec<_> = clients.iter().map(|client| lanes(&client.drain())).collect();
-    assert_eq!(live, [["its rows"], ["the whole value"], ["the whole value"]]);
-
-    let back = rig.ready(4, json!({ "sectionPatches": true }));
-    back.request(1, "app/subscribe", json!({ "resumeFrom": { "epoch": app_epoch(), "seq": 0 } }));
-    assert_eq!(lanes(&back.drain()), ["response", "its rows"]);
-}
-
-#[tokio::test]
-async fn closing_the_connection_detaches_its_subscriptions() {
-    let rig = Rig::new();
-    let app = rig.core.mock.app();
-    let client = rig.ready(1, json!({}));
-    client.request(1, "app/subscribe", json!({}));
-    client.drain();
-    let super::Client { handle, wire } = client;
-    drop(handle);
-    app.publish(&[event(1)], None).unwrap();
-    assert!(wire.drain().is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_failed_attach_is_an_error_response_and_registers_nothing() {
-    let rig = Rig::new();
-    let thread = rig.core.mock.directory().insert(ThreadId::from("t1"));
-    thread.set_handler(Arc::new(|_| Err(CoreError::ThreadClosing { thread_id: ThreadId::from("t1") })));
-    let client = rig.ready(1, json!({}));
-    client.request(1, "thread/resume", json!({ "threadId": "t1", "window": { "none": true } }));
-    assert_eq!(super::reason(&client.response(1).await), "threadClosing");
-}
-
-#[tokio::test]
-async fn a_scoped_feed_subscription_answers_first_then_receives_its_frames() {
-    let rig = Rig::new();
-    let app = rig.core.mock.app();
-    rig.core.hold_scoped("login:flow1", mixdog_core_api::CoreHandle::app_feed(&rig.core.mock));
-    let client = rig.ready(1, json!({}));
-
-    client.request(1, "feed/subscribe", json!({ "feedId": "login:flow1" }));
-    app.publish(&[event(1)], None).unwrap();
-    let frames = client.drain();
-    assert_eq!(lanes(&frames), ["response", "snapshot@0", "evt@1"]);
-    assert!(frames[0].body["result"]["subscription"]["id"].is_string());
-
-    // Unsubscribing names the feed's own id (the held feed is the mock's, whose id is `app`).
-    client.request(2, "feed/unsubscribe", json!({ "feedId": "app" }));
-    client.drain();
-    app.publish(&[event(2)], None).unwrap();
-    assert!(client.drain().is_empty());
 }

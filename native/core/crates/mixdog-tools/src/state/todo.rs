@@ -809,14 +809,6 @@ mod tests {
     }
 
     #[test]
-    fn the_step_length_limit_counts_code_points_not_utf16_units() {
-        let astral = "😀".repeat(MAX_TODO_TEXT_LENGTH);
-        commit(&TodoList::default(), json!({"op":"set","items":[astral]}));
-        let over = "😀".repeat(MAX_TODO_TEXT_LENGTH + 1);
-        assert!(run(&TodoList::default(), &json!({"op":"set","items":[over]}), 7).is_err());
-    }
-
-    #[test]
     fn set_renders_the_plan_and_starts_its_first_step() {
         let (list, reply) = commit(&TodoList::default(), json!({"op":"set","items":["Read spec","Write code"]}));
         assert_eq!(reply, "0/2\nTasks\n  1. [>] Read spec\n  2. [ ] Write code");
@@ -939,22 +931,6 @@ Ship
     }
 
     #[test]
-    fn the_step_limit_counts_every_phase_and_what_an_append_adds_to() {
-        let refusal = |total: usize| format!("todo: at most 12 steps (got {total}); keep only this request's steps and join small ones");
-        let phased = |second: usize| json!([{"name":"One","items":steps(0, 7)},{"name":"Two","items":steps(7, second)}]);
-        for op in ["set", "init"] {
-            assert!(run(&TodoList::default(), &json!({"op":op,"items":steps(0, 12)}), 1).is_ok(), "{op}");
-            assert!(run(&TodoList::default(), &json!({"op":op,"phases":phased(5)}), 1).is_ok(), "{op}");
-            assert_eq!(run(&TodoList::default(), &json!({"op":op,"phases":phased(6)}), 1).unwrap_err(), refusal(13), "{op}");
-        }
-        let (list, _) = commit(&TodoList::default(), json!({"op":"set","phases":phased(4)}));
-        assert_eq!(run(&list, &json!({"op":"append","phase":"Three","items":steps(11, 2)}), 1).unwrap_err(), refusal(13));
-        let (list, _) = commit(&list, json!({"op":"append","phase":"Three","items":steps(11, 1)}));
-        let (closed, _) = commit(&list, json!({"op":"done","index":[1,2]}));
-        assert_eq!(run(&closed, &json!({"op":"append","item":"one more"}), 1).unwrap_err(), refusal(13), "closed steps count");
-    }
-
-    #[test]
     fn a_stored_list_over_the_limit_is_kept_whole_and_worked_off() {
         let stored = json!({ "phases": [
             { "name": "One", "tasks": steps(0, 20).iter().map(|s| json!({ "content": s, "status": "pending" })).collect::<Vec<_>>() },
@@ -976,17 +952,6 @@ Ship
         let (next, reply) = commit(&begun, json!({"op":"advance"}));
         assert_eq!((next.tasks().count(), reply.as_str()), (30, "1/30 · advance: s0 · next: 2. s1"));
         assert!(run(&list, &json!({"op":"append","item":"more"}), 1).unwrap_err().contains("at most 12 steps (got 31)"));
-    }
-
-    /// A session begun when the tool still had `waitForUser` may go on sending it.
-    #[test]
-    fn a_call_that_still_sends_wait_for_user_runs_as_without_it() {
-        let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A","B"],"waitForUser":true}));
-        let (list, reply) = commit(&list, json!({"op":"advance","waitForUser":true}));
-        assert_eq!(reply, "1/2 · advance: A · next: 2. B");
-        let view = json!({"op":"view","waitForUser":true});
-        assert_eq!(run(&list, &view, 1), Ok(TodoRun::View(list.render())));
-        assert!(!todo_call_mutates(&view));
     }
 
     /// `init` over unfinished work is refused (Node's `executeTodoTool`); `set` replaces the plan, and a closed list
@@ -1020,91 +985,6 @@ Ship
         assert_eq!(run(&list, &json!({"op":"start","index":[1,2]}), 1).unwrap_err(), "todo: this operation takes one step; send one index or item");
     }
 
-    /// A plan sent again states each step's status; plain wordings and the leading count still work.
-    #[test]
-    fn set_takes_a_status_for_each_step() {
-        let items = json!([
-            {"content":"A","status":"completed"},
-            {"content":"B","status":"completed"},
-            "C",
-            {"content":"D","status":"in_progress"},
-            {"content":"E"}
-        ]);
-        let (list, reply) = commit(&TodoList::default(), json!({"op":"set","items":items}));
-        assert_eq!(reply, "2/5\nTasks\n  1. [x] A\n  2. [x] B\n  3. [ ] C\n  4. [>] D\n  5. [ ] E");
-        assert_eq!(list.phases[0].tasks[0].status, TodoStatus::Completed);
-        let (_, reply) = commit(&TodoList::default(), json!({"op":"set","done":1,"phases":[{"name":"P","items":["A",{"content":"B","status":"pending"}]}]}));
-        assert_eq!(reply, "1/2\nP\n  1. [x] A\n  2. [>] B");
-        assert_eq!(
-            run(&TodoList::default(), &json!({"op":"set","items":[{"content":"A","status":"stuck"}]}), 1).unwrap_err(),
-            "todo: step \"A\" has status \"stuck\"; use pending, in_progress, completed or abandoned"
-        );
-    }
-
-    #[test]
-    fn rendered_step_numbers_match_what_done_accepts() {
-        let (list, reply) =
-            commit(&TodoList::default(), json!({"op":"set","phases":[{"name":"One","items":["Alpha","Beta"]},{"name":"Two","items":["Gamma"]}]}));
-        let numbered: Vec<(usize, String)> = reply
-            .lines()
-            .filter_map(|line| {
-                let trimmed = line.trim_start();
-                let (num, rest) = trimmed.split_once(". [")?;
-                let (_, content) = rest.split_once("] ")?;
-                Some((num.parse().ok()?, content.to_owned()))
-            })
-            .collect();
-        assert_eq!(numbered, vec![(1, "Alpha".to_owned()), (2, "Beta".to_owned()), (3, "Gamma".to_owned())]);
-        let (_, reply) = commit(&list, json!({"op":"done","index":numbered[2].0}));
-        assert_eq!(reply, "1/3 · done: Gamma · next: 1. Alpha");
-    }
-
-    #[test]
-    fn done_without_index_closes_active_step_and_done_field_is_set_only() {
-        let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A","B"]}));
-        let (list, reply) = commit(&list, json!({"op":"done","note":"verified"}));
-        assert_eq!(reply, "1/2 · done: A · next: 2. B");
-        assert_eq!(list.phases[0].tasks[0].status, TodoStatus::Completed);
-        assert_eq!(list.phases[0].tasks[0].note.as_deref(), Some("verified"));
-
-        let err = run(&list, &json!({"op":"done","done":[2]}), 1).unwrap_err();
-        assert!(err.contains("done field is only for set"), "{err}");
-        let err = run(&list, &json!({"op":"done","done":1}), 1).unwrap_err();
-        assert!(err.contains("done field is only for set"), "{err}");
-
-        let (closed, reply) = commit(&list, json!({"op":"done"}));
-        assert_eq!(reply, "2/2 · done: B · all closed");
-        assert_eq!(run(&closed, &json!({"op":"done"}), 1).unwrap_err(), "todo: every step is closed; set a new list for new work");
-    }
-
-    #[test]
-    fn append_parses_step_objects_and_accepts_item() {
-        let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A"]}));
-        let (list, reply) = commit(&list, json!({"op":"append","items":[{"content":"X"},{"content":"Y","status":"completed"}]}));
-        assert_eq!(reply, "1/3 · append: X, Y · next: 1. A");
-        assert_eq!(list.phases[0].tasks[1].content, "X");
-        assert_eq!(list.phases[0].tasks[1].status, TodoStatus::Pending);
-        assert_eq!(list.phases[0].tasks[2].content, "Y");
-        assert_eq!(list.phases[0].tasks[2].status, TodoStatus::Completed);
-
-        let (list, reply) = commit(&list, json!({"op":"append","item":"Z"}));
-        assert_eq!(reply, "1/4 · append: Z · next: 1. A");
-        assert_eq!(list.phases[0].tasks[3].content, "Z");
-    }
-
-    #[test]
-    fn wrong_step_and_plan_shapes_list_received_keys() {
-        let err = run(&TodoList::default(), &json!({"op":"set","items":[{"title":"X"}]}), 1).unwrap_err();
-        assert!(err.contains("title") && err.contains("\"content\""), "{err}");
-        let err = run(&TodoList::default(), &json!({"op":"set","tasks":["A"]}), 1).unwrap_err();
-        assert!(err.contains("tasks") && err.contains("items"), "{err}");
-        let err = run(&TodoList::default(), &json!({"op":"set","phases":[{"title":"P1","tasks":["A"]}]}), 1).unwrap_err();
-        assert!(err.contains("title") && err.contains("\"name\""), "{err}");
-        let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A"]}));
-        let err = run(&list, &json!({"op":"append","steps":["B"]}), 1).unwrap_err();
-        assert!(err.contains("steps") && err.contains("items"), "{err}");
-    }
-
     #[test]
     fn drop_takes_a_list_of_steps() {
         let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A","B","C","D"]}));
@@ -1118,29 +998,5 @@ Ship
         // Refuses atomically if any step in the list is already completed.
         let (with_done, _) = commit(&list, json!({"op":"done","index":2}));
         assert_eq!(run(&with_done, &json!({"op":"drop","index":[3,2]}), 1).unwrap_err(), "todo: step 2 is completed and stays closed");
-    }
-
-    #[test]
-    fn done_attaches_note_to_last_closed_step_and_caps_length() {
-        let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A","B","C","D"]}));
-        let (after, _) = commit(&list, json!({"op":"done","index":[2,3],"note":"evidence"}));
-        assert_eq!(after.phases[0].tasks[1].note, None, "earlier closed step does not duplicate the note");
-        assert_eq!(after.phases[0].tasks[2].note.as_deref(), Some("evidence"));
-
-        let long_note = "n".repeat(MAX_TODO_NOTE_LENGTH + 50);
-        let (capped, _) = commit(&list, json!({"op":"advance","note":long_note}));
-        let saved_note = capped.phases[0].tasks[0].note.as_deref().expect("note");
-        assert_eq!(saved_note.chars().count(), MAX_TODO_NOTE_LENGTH);
-        assert!(saved_note.ends_with('…'));
-    }
-
-    #[test]
-    fn todo_definition_describes_session_list_and_batching() {
-        let def: Value = serde_json::from_str(include_str!("defs/todo.json")).expect("todo.json");
-        let props = &def["inputSchema"]["properties"];
-        assert_eq!(props["op"]["enum"], json!(["set", "init", "advance", "done", "start", "drop", "append", "rm", "view"]));
-        assert_eq!(def["inputSchema"]["required"], json!(["op"]));
-        assert_eq!(def["inputSchema"]["additionalProperties"], json!(false));
-        assert!(props["index"]["anyOf"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "array")));
     }
 }

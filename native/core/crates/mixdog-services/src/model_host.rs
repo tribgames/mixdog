@@ -63,9 +63,6 @@ pub(crate) struct Pipes {
     state: tokio::sync::watch::Receiver<Lifecycle>,
     /// Set by [`Pipes::retire`] before its kill: the host's end is its owner's choice, not a failure.
     retired: Arc<AtomicBool>,
-    /// Held by a test to withhold the reaper's publication of `Ended`.
-    #[cfg(test)]
-    pub(crate) end_gate: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     pub(crate) child_exit: ChildExit,
     _contained: Containment,
@@ -230,17 +227,9 @@ impl Pipes {
             state,
             retired,
             #[cfg(test)]
-            end_gate,
-            #[cfg(test)]
             child_exit,
             _contained: contained,
         })
-    }
-
-    /// This host's generation.
-    #[cfg(test)]
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
     }
 
     /// The host's lifecycle now: a kill already requested reads as `Stopping` until the reaper publishes the end.

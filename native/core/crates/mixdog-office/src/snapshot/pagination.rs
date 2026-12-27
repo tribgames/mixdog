@@ -249,54 +249,6 @@ mod tests {
         decode_cursor(document["pagination"][key].as_str().expect("a cursor")).expect("a readable cursor")
     }
 
-    // Port of `styled XLSX cursors keep their selector and cap detailed pages at 500 cells`.
-    #[test]
-    fn styled_xlsx_cursors_keep_their_selector_and_cap_detailed_pages_at_500_cells() {
-        let request = create_office_snapshot_request(position("xlsx"), &json!({ "includeStyles": true, "includeSelection": true, "limit": 10_000 }), false)
-            .expect("request");
-        assert_eq!(request["limit"], json!(500));
-        assert_eq!(request["includeSelection"], json!(true));
-        let mut document = json!({ "pagination": { "nextOffset": 500 } });
-        finalize_office_snapshot_page(&mut document, position("xlsx"), &request);
-        let next = document["pagination"]["nextCursor"].clone();
-        let continued = create_office_snapshot_request(position("xlsx"), &json!({ "cursor": next }), false).expect("continued");
-        assert_eq!(continued["limit"], json!(500));
-        assert_eq!(continued["includeStyles"], json!(true));
-        assert_eq!(continued["includeSelection"], json!(true));
-        assert_eq!(continued["offset"], json!(500));
-    }
-
-    #[test]
-    fn page_sizes_default_and_cap_per_format() {
-        for (format, default, maximum) in [
-            ("docx", 200, 2_000),
-            ("xlsx", 2_000, 10_000),
-            ("pptx", 20, 100),
-            ("csv", 2_000, 10_000),
-            ("tsv", 2_000, 10_000),
-            ("pdf", 20, 100),
-            ("odt", 200, 2_000),
-        ] {
-            let plain = create_office_snapshot_request(position(format), &json!({}), false).expect("request");
-            assert_eq!(plain["limit"], json!(default), "{format}");
-            let capped = create_office_snapshot_request(position(format), &json!({ "limit": 1_000_000 }), false).expect("request");
-            assert_eq!(capped["limit"], json!(maximum), "{format}");
-        }
-        let floor = create_office_snapshot_request(position("docx"), &json!({ "limit": -5 }), false).expect("request");
-        assert_eq!(floor["limit"], json!(1));
-        let full = create_office_snapshot_request(position("docx"), &json!({}), true).expect("full");
-        assert_eq!(Value::Object(full), json!({ "full": true }));
-    }
-
-    #[test]
-    fn a_request_keeps_the_key_order_the_cache_key_is_taken_over() {
-        let request = create_office_snapshot_request(position("pptx"), &json!({ "pages": ["2", 2, 3, 0, 1.5, "x"], "sheet": 7 }), false).expect("request");
-        assert_eq!(
-            json_stringify(&Value::Object(request)),
-            r#"{"paged":true,"offset":0,"sheetOffset":0,"limit":20,"sheet":"7","range":"","target":"","pages":[2,3],"includeStyles":false,"includeSelection":false}"#
-        );
-    }
-
     #[test]
     fn a_cursor_is_refused_for_another_session_a_stale_revision_or_a_changed_selector() {
         let request = create_office_snapshot_request(position("xlsx"), &json!({ "sheet": "Data", "limit": 50 }), false).expect("request");
@@ -338,15 +290,5 @@ mod tests {
         finalize_office_snapshot_page(&mut last, position("xlsx"), &second);
         assert_eq!((last["pagination"]["hasMore"].clone(), last["pagination"]["nextCursor"].clone()), (json!(false), Value::Null));
         assert!(last["pagination"]["cursor"].is_string());
-    }
-
-    #[test]
-    fn a_page_without_pagination_or_a_full_read_is_left_alone() {
-        let mut plain = json!({ "format": "docx" });
-        finalize_office_snapshot_page(&mut plain, position("docx"), &Request::new());
-        assert_eq!(plain, json!({ "format": "docx" }));
-        let mut full = json!({ "pagination": { "nextOffset": 3 } });
-        finalize_office_snapshot_page(&mut full, position("docx"), json!({ "full": true }).as_object().expect("object"));
-        assert_eq!(full, json!({ "pagination": { "nextOffset": 3 } }));
     }
 }

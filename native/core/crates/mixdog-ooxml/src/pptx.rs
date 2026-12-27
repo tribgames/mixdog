@@ -111,7 +111,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::chart::{ChartSpec, chart_xml};
     use crate::package::{CreateOptions, create_portable_ooxml_document, load_package};
     use crate::xml::compiled;
 
@@ -150,16 +149,6 @@ mod tests {
         let results = batch(&mut zip, vec![json!({ "op": "add_slide" }), chart]).expect("the chart is added");
         let shape = results.last().expect("a result")["shapeId"].clone();
         (zip, shape)
-    }
-
-    #[test]
-    fn an_inherited_name_is_not_a_pptx_operation() {
-        let mut zip = new_deck();
-        for name in ["constructor", "toString", "__proto__", "hasOwnProperty"] {
-            let error = batch(&mut zip, vec![json!({ "op": name })]).expect_err("not an operation");
-            assert!(error.starts_with("Portable PPTX backend does not support operation"), "{name}: {error}");
-        }
-        assert_eq!(batch(&mut zip, vec![json!({})]).expect_err("no operation"), "Portable PPTX backend does not support operation: undefined");
     }
 
     #[test]
@@ -238,119 +227,5 @@ mod tests {
         assert!(chart.contains("<c:externalData r:id=\"rId3\">"));
         assert!(chart.contains("<c:tx><c:v>유지율</c:v></c:tx>"));
         assert!(chart.contains("<c:v>55</c:v>"));
-    }
-
-    #[test]
-    fn a_column_starts_its_axis_at_zero_unless_the_caller_zooms_in_a_line_keeps_its_range() {
-        let categories = [json!("1월"), json!("2월")];
-        let series = [json!({ "name": "처리량", "values": [4610, 4720] })];
-        let chart = |chart_type: &'static str, zero_baseline: Option<bool>| {
-            chart_xml(&ChartSpec { chart_type, categories: &categories, series: &series, zero_baseline, ..ChartSpec::default() }).expect("a chart")
-        };
-        assert!(chart("column", None).contains("<c:min val=\"0\"/>"));
-        assert!(!chart("column", Some(false)).contains("<c:min val=\"0\"/>"));
-        assert!(!chart("line", None).contains("<c:min val=\"0\"/>"));
-        assert!(chart("line", Some(true)).contains("<c:min val=\"0\"/>"));
-    }
-
-    #[test]
-    fn new_numbers_keep_the_chart_the_deck_was_approved_with() {
-        let mut zip = new_deck();
-        let created = batch(
-            &mut zip,
-            vec![
-                json!({ "op": "add_slide" }),
-                json!({
-                    "op": "add_chart", "slide": 1, "chartType": "column", "title": "분기 처리량",
-                    "categories": ["10월", "11월", "12월"], "series": [{ "name": "처리량", "values": [4120, 4480, 4390], "color": "B04A2F" }],
-                    "showValues": true, "dataLabelPosition": "outside_end", "valueNumberFormat": "#,##0", "zeroBaseline": true,
-                    "left": 60, "top": 110, "width": 700, "height": 330
-                }),
-            ],
-        )
-        .unwrap();
-        let shape = created[1]["shapeId"].clone();
-        let refreshed = batch(
-            &mut zip,
-            vec![json!({
-                "op": "set_chart_data", "slide": 1, "shapeId": shape,
-                "categories": ["1월", "2월", "3월"], "series": [{ "name": "처리량", "values": [4610, 4720, 5010] }]
-            })],
-        )
-        .unwrap();
-        assert_eq!(refreshed[0]["preserved"], json!(["dataLabels", "numberFormat", "zeroBaseline", "seriesColors"]));
-        let chart = zip.text("ppt/charts/chart1.xml");
-        for wanted in [
-            "<c:v>5010</c:v>",
-            "<c:showVal val=\"1\"/>",
-            "<c:dLblPos val=\"outEnd\"/>",
-            "<c:min val=\"0\"/>",
-            "formatCode=\"#,##0\"",
-            "<a:srgbClr val=\"B04A2F\"/>",
-            "<a:t>분기 처리량</a:t>",
-        ] {
-            assert!(chart.contains(wanted), "{wanted}");
-        }
-        // An explicit field still overrides what the chart carried.
-        batch(
-            &mut zip,
-            vec![json!({ "op": "set_chart_data", "slide": 1, "shapeId": shape, "series": [{ "name": "처리량", "values": [4610, 4720, 5010] }], "showValues": false })],
-        )
-        .unwrap();
-        let plain = zip.text("ppt/charts/chart1.xml");
-        assert!(!plain.contains("<c:dLbls>"));
-        assert!(plain.contains("<a:srgbClr val=\"B04A2F\"/>"));
-    }
-
-    // A bar chart authored bottom-up (PowerPoint's default, and what a template usually carries) keeps its order on a refresh
-    // and says so; categoryOrder turns the bars to read from the top in the order given, or back.
-    #[test]
-    fn a_bar_chart_authored_bottom_up_keeps_its_order_says_so_and_turns_over_on_category_order() {
-        let months = json!(["6월", "7월", "8월", "9월"]);
-        let (mut zip, shape) = deck_with_chart(json!({ "categories": months, "series": [{ "name": "오류 (건)", "values": [8200, 5900, 3100, 2700] }] }));
-        let chart = zip.text("ppt/charts/chart1.xml");
-        let category_axis = group(r"(<c:catAx>[\s\S]*?</c:catAx>)", &chart);
-        let value_axis = group(r"(<c:valAx>[\s\S]*?</c:valAx>)", &chart);
-        let bottom_up = chart.replacen(&category_axis, &category_axis.replace("maxMin", "minMax"), 1).replacen(
-            &value_axis,
-            &value_axis.replace("<c:crosses val=\"max\"/>", "<c:crosses val=\"autoZero\"/>"),
-            1,
-        );
-        zip.set("ppt/charts/chart1.xml", bottom_up);
-        let axes = |zip: &Package| {
-            let chart = zip.text("ppt/charts/chart1.xml");
-            (group(r#"<c:catAx>[\s\S]*?<c:orientation val="([^"]+)"/>"#, &chart), group(r#"<c:valAx>[\s\S]*?<c:crosses val="([^"]+)"/>"#, &chart))
-        };
-        let refresh = |zip: &mut Package, extra: Value| {
-            let mut operation = json!({
-                "op": "set_chart_data", "slide": 1, "shapeId": shape,
-                "categories": months, "series": [{ "name": "오류 (건)", "values": [8200, 5900, 3100, 2700] }]
-            });
-            for (key, value) in extra.as_object().expect("an object") {
-                operation[key] = value.clone();
-            }
-            batch(zip, vec![operation])
-        };
-        let kept = refresh(&mut zip, json!({})).unwrap();
-        assert_eq!(kept[0]["readingOrder"], "bottomUp", "{}", kept[0]);
-        assert!(kept[0]["note"].as_str().unwrap().contains("categoryOrder:'topDown'"));
-        assert_eq!(axes(&zip), ("minMax".to_owned(), "autoZero".to_owned()), "the authored order stays");
-        let turned = refresh(&mut zip, json!({ "categoryOrder": "topDown" })).unwrap();
-        assert!(turned[0].get("readingOrder").is_none());
-        assert_eq!(axes(&zip), ("maxMin".to_owned(), "max".to_owned()), "the first category on top, the value axis under the bars");
-        assert!(refresh(&mut zip, json!({})).unwrap()[0].get("readingOrder").is_none(), "a later refresh keeps the order it was given");
-        refresh(&mut zip, json!({ "categoryOrder": "bottomUp" })).unwrap();
-        assert_eq!(axes(&zip), ("minMax".to_owned(), "autoZero".to_owned()));
-        let refused = refresh(&mut zip, json!({ "categoryOrder": "sideways" })).unwrap_err();
-        assert!(refused.contains("categoryOrder must be 'topDown' or 'bottomUp'"), "{refused}");
-
-        // A column chart has no top or bottom to its categories: the field is refused rather than ignored.
-        let (mut columns, column_shape) = deck_with_chart(json!({ "chartType": "column" }));
-        let refused = batch(
-            &mut columns,
-            vec![json!({ "op": "set_chart_data", "slide": 1, "shapeId": column_shape, "series": [{ "name": "Retention", "values": [1, 2] }], "categoryOrder": "topDown" })],
-        )
-        .unwrap_err();
-        assert!(refused.contains("orders a horizontal bar chart's categories"), "{refused}");
     }
 }

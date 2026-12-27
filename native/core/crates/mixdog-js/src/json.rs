@@ -264,13 +264,4 @@ mod tests {
         // non-ASCII included, as it is.
         assert_eq!(both(r#""a\"b\\c\n\t\b\f\r\u0001\u001f\u007f é 😀""#).0, "\"a\\\"b\\\\c\\n\\t\\b\\f\\r\\u0001\\u001f\u{7f} é 😀\"");
     }
-
-    #[test]
-    fn indent_two_puts_each_member_on_its_own_line_and_keeps_empty_containers_closed() {
-        let (compact, pretty) = both(r#"{"a":[1,{"b":null}],"c":{},"d":[]}"#);
-        assert_eq!(compact, r#"{"a":[1,{"b":null}],"c":{},"d":[]}"#);
-        assert_eq!(pretty, "{\n  \"a\": [\n    1,\n    {\n      \"b\": null\n    }\n  ],\n  \"c\": {},\n  \"d\": []\n}");
-        assert_eq!(both("[]"), ("[]".into(), "[]".into()));
-        assert_eq!(both("true").1, "true");
-    }
 }

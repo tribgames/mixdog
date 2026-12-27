@@ -653,7 +653,7 @@ only. The reader also holds the `GROUP_LOOKBACK` bytes before the anchor (§3.5)
 file is a group file, the open reads it once, in `GROUP_CHECK_CHUNK` pieces: **time ∝ the last
 group, not the log; memory one chunk and one frame** (plus the fold's per-row positions), and
 only until the next write, which starts a new segment. A long file of small writes reads the
-window only (`store_tests::the_open_reads_the_last_group_once_and_otherwise_the_window`).
+window only.
 
 A clean close ends the file with a checkpoint, so the common open reads that frame and the
 lookback before it. Open cost is independent of history length. History rows, pages and the model context come
@@ -958,9 +958,8 @@ Full v3 object list: 19 tables — `metadata`, `usage_routes`, `usage_sessions`,
 (`usage_events_time`, `usage_events_time_usage`, `usage_events_session`,
 `usage_session_owners_owner`, `usage_requests_status_time`, `usage_events_route_time`,
 `usage_routes_model`); view `events`; 31 triggers (the 16 `day_rev_*` of `Tag145` + the
-15 above). The test
-`new_ledger_has_the_v3_object_set` pins the counts and both upgrade paths to the same
-`sqlite_master`.
+15 above). The test `both_v2_ledger_shapes_upgrade_to_the_new_schema` pins both upgrade
+paths to the same `sqlite_master`.
 
 A route rewrite now costs three row writes (the route, `day_revisions['']`,
 `usage_membership_revision`); the membership revision already invalidates every group

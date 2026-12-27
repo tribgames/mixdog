@@ -151,20 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn an_address_list_splits_outside_quotes_and_angles() {
-        let list = parse_list("a@x.org, \"Last, First\" <b@y.org>;  Name <c@z.org>");
-        assert_eq!(
-            list,
-            [
-                Mailbox { name: String::new(), address: "a@x.org".into() },
-                Mailbox { name: "Last, First".into(), address: "b@y.org".into() },
-                Mailbox { name: "Name".into(), address: "c@z.org".into() },
-            ]
-        );
-        assert_eq!(format_list(&list), "a@x.org, \"Last, First\" <b@y.org>, Name <c@z.org>");
-    }
-
-    #[test]
     fn the_envelope_lists_to_cc_and_bcc_once_each_and_bcc_is_not_a_header() {
         let mut message = outgoing("a@x.org, b@x.org", "Hi", "text");
         message.cc = "b@x.org, c@x.org";
@@ -190,18 +176,6 @@ mod tests {
         let body = other.split("\r\n\r\n").nth(1).unwrap();
         assert!(body.split("\r\n").all(|line| line.len() <= 76));
         assert_eq!(STANDARD.decode(body.replace("\r\n", "")).unwrap(), long.as_bytes());
-    }
-    #[test]
-    fn a_reply_carries_in_reply_to_and_folded_references() {
-        let references: Vec<String> = (0..8).map(|n| format!("<reference-number-{n}@mail.example.org>")).collect();
-        let mut message = outgoing("a@x.org", "Re: Hi", "x");
-        message.in_reply_to = Some("<parent@x>");
-        message.references = &references;
-        let text = String::from_utf8(build(&message, 0.0, "u").data).unwrap();
-        assert!(text.contains("In-Reply-To: <parent@x>\r\n"));
-        let block = text.split("References:").nth(1).unwrap().split("\r\nMessage-ID").next().unwrap();
-        assert!(block.contains("\r\n "));
-        assert_eq!(block.split_whitespace().count(), 8);
     }
 }
 

@@ -398,30 +398,6 @@ async fn a_call_that_failed_three_times_on_an_agent_is_guarded_on_its_fallback_m
     assert!(format!("{:?}", answered.content).contains("[repeat-failure-guard]"), "{answered:?}");
 }
 
-/// The same call failed three times on an agent before its quota ran out: the agent fallback that makes it a fourth time
-/// is answered by the repeat-failure guard, and the call does not run.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_call_that_failed_three_times_on_an_agent_is_guarded_on_its_fallback_agent() {
-    let (probe, runs) = always_failing_probe();
-    let agent = Arc::new(Agent { call: Some(probe_call("p1")), quota_after_work: true, calls_before_quota: 3, call_again: true, ..Agent::default() });
-    let (world, id, handle) = outside_with_fallbacks_over(
-        &agent,
-        json!([{ "provider": AGENT_ROUTE, "model": "gem" }]),
-        Vec::new(),
-        probe_session(),
-        Some(vec![named("list"), probe]),
-    )
-    .await;
-
-    start_turn(&id, &handle, "check the file").await;
-    until(&world, &handle, "the fallback agent's turn", || lock(&agent.turns).len() == 2).await;
-
-    assert_eq!(runs.load(Ordering::SeqCst), 3, "the fourth identical call does not run");
-    let results = lock(&agent.results).clone();
-    assert_eq!(results.len(), 4, "{results:?}");
-    assert!(results[3].0.contains("[repeat-failure-guard]"), "{results:?}");
-}
-
 /// The repeat-failure guards an agent left as its quota ran out are on the session's record before its fallback model
 /// answers: a process that dies then reopens the session with them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

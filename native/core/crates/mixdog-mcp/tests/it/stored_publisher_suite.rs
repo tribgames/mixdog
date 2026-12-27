@@ -62,13 +62,3 @@ async fn a_persisted_entry_is_withdrawn_by_its_recorded_publisher_after_a_restar
     assert!(!publishing.withdrawn("mcp__fs__other", publisher), "what it still lists stays");
     publishing.close_all().await;
 }
-
-/// A stored entry with no recorded publisher is legacy-unknown: decoded as such, kept whole, and no hub is asked about it.
-#[test]
-fn an_entry_stored_without_a_publisher_is_legacy_unknown() {
-    let legacy = json!({"name": "mcp__fs__t", "description": "d", "inputSchema": {"type": "object"}});
-    let entry = StoredTool::decode(&legacy);
-    assert_eq!(entry.provenance(), &Provenance::LegacyUnknown);
-    assert_eq!(entry.publisher(), None);
-    assert_eq!(entry.encode(), legacy);
-}

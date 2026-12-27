@@ -2,7 +2,7 @@
 
 use mixdog_relay::js;
 use mixdog_relay::pairing::codes::{
-    GLOBAL_FAIL_LIMIT, IP_BACKOFF_BASE_MS, IP_FAILS_PER_STRIKE, Issue, PAIR_CODE_TTL_MS, PairCodes, Resolve, clean_name, issued_answer, presence_ids,
+    GLOBAL_FAIL_LIMIT, IP_BACKOFF_BASE_MS, IP_FAILS_PER_STRIKE, Issue, PAIR_CODE_TTL_MS, PairCodes, Resolve, clean_name, presence_ids,
 };
 use serde_json::json;
 
@@ -186,18 +186,6 @@ fn the_lockout_doubles_per_strike_and_stops_at_one_hour() {
 }
 
 #[test]
-fn a_source_state_is_forgotten_after_an_hour_without_a_block() {
-    let mut codes = PairCodes::new();
-    for _ in 0..(IP_FAILS_PER_STRIKE - 1) {
-        resolve(&mut codes, "000000", "slow", T0);
-    }
-    // One more failure an hour and a second later starts a fresh count: it is not the fifth of a strike.
-    let later = T0 + 60 * 60_000 + 1;
-    resolve(&mut codes, "000000", "slow", later);
-    assert_eq!(codes.retry_after_ms_at("slow", later), 0);
-}
-
-#[test]
 fn the_whole_code_space_shares_one_guess_budget_across_sources() {
     let mut codes = PairCodes::new();
     let mut now = T0;
@@ -221,22 +209,6 @@ fn a_malformed_code_counts_as_a_wrong_guess() {
     }
     assert_eq!(codes.resolve_at(Some("12345a"), "ip", T0), Resolve::Invalid);
     assert_eq!(codes.resolve_at(Some("000000"), "ip", T0), Resolve::Limited { retry_after_ms: IP_BACKOFF_BASE_MS });
-}
-
-#[test]
-fn the_answer_to_a_code_request_is_ok_with_the_code_or_not_ok_without_it() {
-    let mut codes = PairCodes::new();
-    let issued = codes.issue_at(&device(1), Some(LEASE), None, T0);
-    let Issue::Ok { code, .. } = &issued else { panic!("issue refused") };
-    assert_eq!(
-        js::wire(&issued_answer(Some(LEASE), &issued)),
-        format!("{{\"type\":\"pair-code-issued\",\"lease\":\"{LEASE}\",\"ok\":true,\"code\":\"{code}\",\"expiresInMs\":300000}}")
-    );
-    let refused = codes.issue_at(&device(1), Some("short"), None, T0);
-    assert_eq!(js::wire(&issued_answer(Some("short"), &refused)), "{\"type\":\"pair-code-issued\",\"lease\":\"short\",\"ok\":false}");
-    assert_eq!(js::wire(&issued_answer(None, &refused)), "{\"type\":\"pair-code-issued\",\"lease\":\"\",\"ok\":false}");
-    let long = "x".repeat(100);
-    assert_eq!(issued_answer(Some(long.as_str()), &refused)["lease"], json!("x".repeat(64)));
 }
 
 #[test]

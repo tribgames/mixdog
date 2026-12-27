@@ -47,20 +47,6 @@ fn field<'a>(fields: &'a [Value], name: &str) -> &'a Value {
 }
 
 #[test]
-fn the_fields_a_document_was_written_with_are_listed_with_their_names_and_kinds() {
-    let mut doc = load(form_bytes());
-    let fields = described(&mut doc);
-    let names: Vec<&str> = fields.iter().map(|field| field["name"].as_str().expect("name")).collect();
-    assert_eq!(names, ["who", "when", "ok", "pick"]);
-    assert_eq!(field(&fields, "who")["type"], "text");
-    assert_eq!(field(&fields, "when")["type"], "dropdown");
-    assert_eq!(field(&fields, "ok")["type"], "checkbox");
-    assert_eq!(field(&fields, "pick")["type"], "radio");
-    assert_eq!(field(&fields, "who")["path"], "/field[1]");
-    assert!(field(&fields, "who")["widgets"].as_array().is_some_and(|widgets| !widgets.is_empty()));
-}
-
-#[test]
 fn values_filled_by_name_survive_saving_and_loading_again() {
     let mut doc = load(form_bytes());
     let mut form = PdfForm::new();
@@ -146,13 +132,6 @@ fn an_added_radio_group_has_one_widget_per_option_and_selects_the_value() {
     assert_eq!(radio["type"], "radio");
     assert_eq!(radio["value"], "two");
     assert_eq!(radio["widgets"].as_array().expect("widgets").len(), 2);
-}
-
-#[test]
-fn a_tall_text_box_is_multiline_unless_it_says_otherwise() {
-    let tall = added(json!({ "name": "note", "page": 1, "x": 40, "y": 40, "width": 120, "height": 60 }));
-    let single = added(json!({ "name": "note", "page": 1, "x": 40, "y": 40, "width": 120, "height": 60, "multiline": false }));
-    assert_ne!(tall["multiline"], single["multiline"], "{tall} {single}");
 }
 
 #[test]

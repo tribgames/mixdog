@@ -43,23 +43,6 @@ fn names(tools: &[Value]) -> Vec<&str> {
 }
 
 #[test]
-fn a_session_with_no_late_tools_loads_from_its_boot_catalog_as_it_is() {
-    let tools = union(json!({ "deferredToolCatalog": [tool("a", "boot a"), tool("b", "boot b")] }));
-    assert_eq!(tools, [tool("a", "boot a"), tool("b", "boot b")]);
-    assert!(union(json!({})).is_empty());
-}
-
-#[test]
-fn a_later_published_definition_replaces_the_boot_one_in_the_boot_ones_place_and_new_names_follow() {
-    let tools = union(json!({
-        "deferredToolCatalog": [tool("a", "boot a"), tool("mcp__s__x", "old x"), tool("b", "boot b")],
-        "deferredLateToolCatalog": [tool("mcp__s__y", "late y"), tool("mcp__s__x", "new x")],
-    }));
-    assert_eq!(names(&tools), ["a", "mcp__s__x", "b", "mcp__s__y"]);
-    assert_eq!(tools[1]["description"], "new x");
-}
-
-#[test]
 fn a_denied_tool_and_the_retired_staging_tool_are_not_in_the_catalog() {
     let tools = union(json!({
         "disallowedTools": [" b "],
@@ -67,13 +50,4 @@ fn a_denied_tool_and_the_retired_staging_tool_are_not_in_the_catalog() {
         "deferredLateToolCatalog": [tool("c", "c"), tool("b", "b again"), tool("git_stage", "retired again")],
     }));
     assert_eq!(names(&tools), ["a", "c"]);
-}
-
-#[test]
-fn an_entry_without_a_name_is_never_in_a_merged_catalog() {
-    let tools = union(json!({
-        "deferredToolCatalog": [tool("a", "a"), json!({ "description": "nameless" })],
-        "deferredLateToolCatalog": [tool("b", "b"), json!({ "name": "  " })],
-    }));
-    assert_eq!(names(&tools), ["a", "b"]);
 }

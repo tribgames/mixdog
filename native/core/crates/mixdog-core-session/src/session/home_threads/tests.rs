@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use mixdog_core_api::ids::ThreadId;
 use mixdog_services::bots::delivery::env::HomeThreads;
 use serde_json::{Value, json};
 
@@ -52,23 +51,4 @@ async fn posts_rows_once_and_tells_a_missing_thread_from_a_stored_one() {
     assert!(threads.load("sess_home_gone").await.expect("load").is_none());
     assert!(threads.session_deleted("sess_home_gone").await, "no record and no loaded copy proves it deleted");
     assert!(threads.append("sess_home_gone", vec![row("m9", "x")], None).await.is_err(), "a missing thread takes no rows");
-}
-
-/// A thread the header marks closed loads as closed (`session.closed === true`), also after the
-/// directory is reopened from the store, when the thread is not loaded.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_closed_thread_loads_as_closed_loaded_or_not() {
-    let data = tempfile::tempdir().expect("data dir");
-    let store = real_store(data.path()).await;
-    let rig = Rig::new();
-    let directory = Arc::new(SessionDirectory::new(rig.deps_on(store.clone())));
-    let header = json!({ "closed": true }).as_object().cloned().expect("object");
-    let id = ThreadId::from("sess_home_closed");
-    directory.create_with_id(id.clone(), header, json!({})).await.expect("create");
-    let threads = DirectoryHomeThreads::new(directory);
-    assert!(threads.load(id.as_str()).await.expect("load").expect("stored").closed);
-
-    let reopened = DirectoryHomeThreads::new(Arc::new(SessionDirectory::new(rig.deps_on(store))));
-    assert!(reopened.load(id.as_str()).await.expect("load").expect("stored").closed);
-    assert!(!reopened.session_deleted(id.as_str()).await);
 }

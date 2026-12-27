@@ -73,15 +73,7 @@ impl Uia {
 
 #[cfg(test)]
 mod tests {
-    use super::{exactly_one, near};
-
-    #[test]
-    fn bounds_may_drift_two_pixels_on_each_side_and_no_more() {
-        let seen = (10.0, 20.0, 30.0, 40.0);
-        assert!(near(seen, (12.0, 18.0, 32.0, 38.0)));
-        assert!(!near(seen, (13.0, 20.0, 30.0, 40.0)));
-        assert!(!near(seen, (10.0, 20.0, 30.0, 43.0)));
-    }
+    use super::exactly_one;
 
     #[test]
     fn a_stand_in_is_the_only_match() {

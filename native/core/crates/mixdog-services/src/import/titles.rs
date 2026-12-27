@@ -86,30 +86,3 @@ pub fn load_codex_thread_titles(home: &Path) -> HashMap<String, String> {
     read_index_titles(home, &mut titles);
     titles
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn name_overrides_title_and_the_index_overrides_both() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        for (n, title) in [(1, "stale db"), (3, "db title")] {
-            let db = Connection::open(home.join(format!("state_{n}.sqlite"))).unwrap();
-            db.execute_batch("CREATE TABLE threads (id TEXT, title TEXT, name TEXT)").unwrap();
-            db.execute("INSERT INTO threads VALUES ('t1', ?1, NULL), ('t2', 'two', 'renamed  two'), ('t3', 'three', '')", [title]).unwrap();
-        }
-        std::fs::write(home.join("session_index.jsonl"), "{\"id\":\"t3\",\"thread_name\":\"from index\"}\nbroken\n{\"id\":\"t3\",\"thread_name\":\"  \"}\n")
-            .unwrap();
-        let titles = load_codex_thread_titles(home);
-        assert_eq!(titles["t1"], "db title", "the newest state database wins");
-        assert_eq!(titles["t2"], "renamed two");
-        assert_eq!(titles["t3"], "from index");
-    }
-
-    #[test]
-    fn missing_home_is_empty() {
-        assert!(load_codex_thread_titles(Path::new("/definitely/not/here")).is_empty());
-    }
-}

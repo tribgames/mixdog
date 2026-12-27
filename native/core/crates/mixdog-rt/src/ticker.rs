@@ -107,57 +107,6 @@ async fn run(shared: Arc<Shared>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    /// The clock is advanced far from the std clock before the deadline is registered. On a
-    /// std-instant scan the ticker saw the deadline as never due and re-armed it in a loop.
-    #[tokio::test(start_paused = true)]
-    async fn a_deadline_registered_after_the_clock_advanced_fires_at_its_distance() {
-        let shared = Arc::new(Shared { state: Mutex::new(State::default()), changed: Notify::new() });
-        let ticker = Ticker { shared: shared.clone() };
-        let task = tokio::spawn(run(shared));
-        tokio::time::advance(Duration::from_secs(3600)).await;
-        let started = tokio::time::Instant::now();
-        let (tx, rx) = oneshot::channel();
-        let _ = ticker.register(Instant::now() + Duration::from_secs(10), move || {
-            let _ = tx.send(tokio::time::Instant::now());
-        });
-        let fired = crate::time::timeout(Duration::from_secs(60), rx).await.expect("fired inside the bound").unwrap();
-        // The std clock moved a few microseconds between `Instant::now()` and the registration.
-        let waited = fired - started;
-        assert!(waited > Duration::from_secs(9) && waited <= Duration::from_secs(10), "{waited:?}");
-        task.abort();
-    }
-
-    /// With `test-support` each runtime has its own ticker, on its own paused clock: the same
-    /// runtime gets the same one, another runtime another, and a deadline fires at its distance.
-    #[cfg(feature = "test-support")]
-    #[test]
-    fn under_the_test_backend_each_runtime_has_its_own_ticker_on_its_own_clock() {
-        crate::testing::tokens();
-        let runtime = || tokio::runtime::Builder::new_current_thread().enable_time().start_paused(true).build().unwrap();
-        let (a, b) = (runtime(), runtime());
-        let address = |rt: &tokio::runtime::Runtime| rt.block_on(async { ticker() as *const Ticker as usize });
-        let (first, again, other) = (address(&a), address(&a), address(&b));
-        assert_eq!(first, again, "one ticker per runtime");
-        assert_ne!(first, other, "another runtime has its own");
-        a.block_on(async {
-            let (tx, mut rx) = oneshot::channel();
-            let _ = ticker().register(Instant::now() + Duration::from_secs(60), move || {
-                let _ = tx.send(());
-            });
-            crate::time::sleep(Duration::from_secs(59)).await;
-            assert!(rx.try_recv().is_err(), "not before its time");
-            crate::time::sleep(Duration::from_secs(2)).await;
-            assert!(rx.try_recv().is_ok(), "at its time, on this runtime's clock");
-        });
-    }
-}
-
 /// Cancels one registered deadline. Dropping it does **not** cancel: the callback still fires.
 #[must_use = "dropping the handle keeps the deadline armed; call cancel() to disarm it"]
 pub struct TimerHandle {

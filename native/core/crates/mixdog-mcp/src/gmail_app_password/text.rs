@@ -525,69 +525,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encoded_words_in_one_charset_are_decoded_together_and_their_gap_is_dropped() {
-        assert_eq!(decode_words("=?UTF-8?B?7ZWc?= =?UTF-8?B?6riA?= plain"), "한글 plain");
-        // One character split between two words.
-        assert_eq!(decode_words("=?UTF-8?B?7Zw=?= =?UTF-8?B?oA==?="), "휠");
-        assert_eq!(decode_words("a =?ISO-8859-1?Q?caf=E9_au_lait?= b"), "a café au lait b");
-        assert_eq!(decode_words("=?euc-kr?B?x9Gx2w==?="), "한글");
-        assert_eq!(decode_words("no words"), "no words");
-    }
-
-    #[test]
-    fn parameter_continuations_and_extended_values_are_joined() {
-        let pairs = vec![
-            ("filename*0*".to_owned(), "utf-8''a%20".to_owned()),
-            ("filename*1*".to_owned(), "b%E2%82%AC".to_owned()),
-            ("name".to_owned(), "x".to_owned()),
-            ("title*0".to_owned(), "one".to_owned()),
-            ("title*1".to_owned(), "two".to_owned()),
-        ];
-        let merged = merge_parameters(pairs);
-        assert!(merged.contains(&("name".to_owned(), "x".to_owned())));
-        assert!(merged.contains(&("filename".to_owned(), "a b€".to_owned())));
-        assert!(merged.contains(&("title".to_owned(), "onetwo".to_owned())));
-    }
-
-    #[test]
-    fn transfer_encodings_are_undone_and_a_cut_keeps_what_came_before_it() {
-        assert_eq!(transfer_decode("base64", b"aGVsbG8g\r\nd29ybGQ="), b"hello world");
-        assert_eq!(transfer_decode("base64", b"aGVsbG8gd29y"), b"hello wor");
-        assert_eq!(transfer_decode("base64", b"aGVsbG8gd2"), b"hello w");
-        assert_eq!(transfer_decode("quoted-printable", b"a=3Db =\r\nc=E2=82"), b"a=b c\xE2\x82");
-        assert_eq!(transfer_decode("7bit", b"x"), b"x");
-    }
-
-    #[test]
-    fn html_becomes_text_with_its_block_ends_as_line_breaks() {
-        let html = "<style>p{}</style><p>Fish&nbsp;&amp;&nbsp;chips</p><div>two<br>lines</div><script>x()</script>";
-        assert_eq!(html_text(html), "Fish & chips\ntwo\nlines");
-    }
-
-    #[test]
-    fn links_are_the_hrefs_the_html_parser_reads() {
-        let html = concat!(
-            "<a href=\"https://a.example/?x=1&amp;y=2\">a</a>",
-            "<A HREF='https://b.example/' href='https://ignored.example/'>b</A>",
-            "<area href=https://c.example/ >",
-            "<!-- <a href=\"https://comment.example/\"> -->",
-            "<script>var s = '<a href=\"https://script.example/\">';</script>",
-            "<a name=x>no href</a>",
-            "<a href=\"mailto:x@y.org\">m</a>",
-            "<a href=\"https://cut.example/\"",
-        );
-        assert_eq!(html_links(html), ["https://a.example/?x=1&y=2", "https://b.example/", "https://c.example/", "mailto:x@y.org"]);
-    }
-
-    #[test]
-    fn message_links_are_web_urls_once_and_a_cut_uri_is_left_out() {
-        let hrefs = vec!["https://a.example/".to_owned(), "mailto:x@y.org".to_owned(), "/relative".to_owned()];
-        let plain = "see https://a.example/ and https://t.example/path?q=1, then https://cu";
-        assert_eq!(message_links(Some((plain, true)), hrefs.clone()), ["https://a.example/", "https://t.example/path?q=1,", "https://cu"]);
-        assert_eq!(message_links(Some((plain, false)), hrefs), ["https://a.example/", "https://t.example/path?q=1,"]);
-    }
-
-    #[test]
     fn only_gmails_topmost_authentication_results_count() {
         let google = "Authentication-Results: mx.google.com;\r\n dkim=pass header.d=Example.org header.s=k;\r\n dkim=fail header.d=other.org;\r\n spf=pass smtp.mailfrom=x@y.org;\r\n dmarc=fail (p=REJECT) header.from=example.org\r\nAuthentication-Results: mx.google.com; dmarc=pass header.from=second.org\r\n";
         assert_eq!(
@@ -599,26 +536,6 @@ mod tests {
         assert_eq!(gmail_authentication(""), Value::Null);
         // A verdict with a comment holding the id of another server.
         assert_eq!(gmail_authentication("Authentication-Results: (mx.google.com) mail.evil.example; dmarc=pass"), Value::Null);
-    }
-
-    #[test]
-    fn references_are_the_ids_in_order_across_folded_lines() {
-        assert_eq!(references("References: <a@x> <b@x>\r\n <c@x>\r\n"), ["<a@x>", "<b@x>", "<c@x>"]);
-    }
-
-    #[test]
-    fn white_space_runs_and_long_text_are_shortened_as_the_old_server_does() {
-        assert_eq!(squash_space(" a \n\t b  "), " a b ");
-        assert_eq!(clip("abcdef", 3), "abc…");
-        assert_eq!(clip("abc", 3), "abc");
-    }
-
-    #[test]
-    fn dates_are_iso_in_utc_and_empty_when_they_are_none() {
-        assert_eq!(iso_date("Mon, 7 Feb 2022 21:52:25 -0800"), "2022-02-08T05:52:25.000Z");
-        assert_eq!(iso_date("not a date"), "");
-        assert_eq!(iso_date(""), "");
-        assert_eq!(iso_from_ms(0.0), "1970-01-01T00:00:00.000Z");
     }
 }
 

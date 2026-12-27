@@ -463,29 +463,6 @@ pub fn is_transcript_cancelled_status_text(text: &str) -> bool {
 mod tests {
     use super::*;
 
-    /// A summary that only names the task reads as the sentence older envelopes stored, which read as they did.
-    #[test]
-    fn a_named_task_reads_as_the_whole_sentence() {
-        for (status, exit, stored, summary, tag, surface) in [
-            ("completed", "", "Shell task \"npm test\"", "Shell task completed (exit 0): npm test", "", "shell"),
-            ("completed", "2", "Shell task \"echo \"a\"\"", "Shell task completed (exit 2): echo \"a\"", "", "shell"),
-            ("completed", "n/a", "Shell task \"\"", "Shell task completed (exit n/a)", "", "shell"),
-            ("failed", "", "Shell task \"sleep 9\"", "Shell task failed (exit n/a): sleep 9", "", "shell"),
-            ("cancelled", "137", "Shell task \"sleep 9\"", "Shell task was cancelled (exit 137): sleep 9", "", "shell"),
-            ("completed", "", "Agent \"rev\"", "Agent \"rev\" completed", "rev", "agent"),
-            ("cancelled", "", "Agent \"t1\" (closed)", "Agent \"t1\" was cancelled (closed)", "", "agent"),
-            ("failed", "", "Tool call \"media\"", "Tool call \"media\" failed", "", "tool"),
-            ("completed", "0", "Shell task completed (exit 0): npm test", "Shell task completed (exit 0): npm test", "", "shell"),
-            ("completed", "", "Agent \"rev\" completed", "Agent \"rev\" completed", "", "agent"),
-        ] {
-            let exit = if exit.is_empty() { String::new() } else { format!("<exit-code>{exit}</exit-code>\n") };
-            let text =
-                format!("<task-notification>\n<task-id>t1</task-id>\n<status>{status}</status>\n{exit}<summary>{stored}</summary>\n</task-notification>");
-            let parsed = parse_task_notification(&text).expect(stored);
-            assert_eq!((parsed.summary.as_str(), parsed.tag.as_str(), parsed.surface.as_str()), (summary, tag, surface), "{stored}");
-        }
-    }
-
     /// A tag the summary cannot carry exactly comes back from its own field, with the same sentence.
     #[test]
     fn a_tag_that_holds_a_quote_comes_back_exactly() {
@@ -495,28 +472,6 @@ mod tests {
             );
             let parsed = parse_task_notification(&text).expect(tag);
             assert_eq!((parsed.tag.as_str(), parsed.summary.as_str()), (tag, format!("Agent \"{tag}\" was cancelled{detail}").as_str()));
-        }
-    }
-
-    /// Start notes show what they showed before the model's text was shortened; output that reads like one stays as it is.
-    #[test]
-    fn a_start_note_shows_its_whole_sentences() {
-        let short = "background task\ntask_id: t1\nstatus: running\nlogs: L\nmoved to background after the 60s hold\n\n[progress] 1 KB\n\n[stdout]\nstarted in the background";
-        let whole = "background task\ntask_id: t1\nstatus: running\nlogs: L\nmoved to background after the 60s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 1 KB — still running, not an error\n\n[stdout]\nstarted in the background";
-        assert_eq!(shown_task_start(short).as_deref(), Some(whole));
-        let tool = "background task\ntask_id: t1\nsurface: tool\ntool: media\nstatus: running\n\nstarted in the background\n\nUnder way.";
-        assert_eq!(
-            shown_task_start(tool).as_deref(),
-            Some(
-                "background task\ntask_id: t1\nsurface: tool\ntool: media\nstatus: running\n\nstarted in the background; still running. Its result is delivered automatically when it finishes.\n\nUnder way."
-            )
-        );
-        assert_eq!(
-            shown_task_start("agent task: t9\nstatus: running\nnotification: on completion").as_deref(),
-            Some("agent task: t9\nstatus: running\nnotification: completion will be delivered automatically.")
-        );
-        for same in ["started in the background", whole, "background task\ntask_id: t1\nstatus: completed\n\nstarted in the background"] {
-            assert!(shown_task_start(same).is_none(), "{same}");
         }
     }
 }

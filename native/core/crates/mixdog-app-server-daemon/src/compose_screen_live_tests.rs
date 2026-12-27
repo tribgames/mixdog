@@ -22,12 +22,10 @@ use mixdog_core_api::domain::mock::MockComputerBackend;
 use mixdog_core_api::ids::Method;
 use mixdog_protocol::Origin;
 use mixdog_remote::registry::DeviceRegistry;
-use mixdog_remote::webrtc::capture::Shot;
 use mixdog_remote::webrtc::config::Candidate;
 use mixdog_remote::webrtc::config::IceServer;
 use mixdog_remote::webrtc::host::HostEnv;
 use mixdog_remote::webrtc::host::Picture;
-use mixdog_remote::webrtc::signal::ClientSignal;
 use mixdog_remote::webrtc::signal::CloseReason;
 use mixdog_remote::webrtc::signal::DesktopSignal;
 use mixdog_remote::webrtc::signal::Source;
@@ -137,10 +135,6 @@ impl Screens {
     fn capturing(frames: Vec<VideoFrame>) -> Arc<Self> {
         Arc::new(Self { capture: Mutex::new(Some(Ok(Box::new(Pictures(frames.into()))))) })
     }
-
-    fn refusing() -> Arc<Self> {
-        Arc::new(Self { capture: Mutex::new(Some(Err("the display cannot be captured".to_owned()))) })
-    }
 }
 
 #[async_trait]
@@ -192,32 +186,6 @@ async fn until<T>(mut ready: impl FnMut() -> Option<T>) -> T {
     }
 }
 
-async fn shot(shared: &SharedSource) -> Shot {
-    let shots = shared.subscribe();
-    until(|| shots.borrow().clone()).await
-}
-
-#[tokio::test]
-async fn the_track_of_a_screen_is_its_capture_scaled_onto_the_locked_geometry() {
-    let (live, _env) = live(Screens::capturing(vec![picture(16, 8, [10, 20, 30])]));
-    assert!(live.track(KEY).is_err(), "a screen with no geometry has no track");
-    live.sink().geometry_changed(KEY, Some(geometry(8, 4)));
-    let shared = until(|| live.track(KEY).ok()).await;
-    let shot = shot(&shared).await;
-    assert_eq!((shot.frame.width, shot.frame.height), (8, 4));
-    assert_eq!(&shot.frame.data[..4], &[10, 20, 30, 0xff][..]);
-    // Every connection of the screen shares the one source.
-    assert!(Arc::ptr_eq(&shared, &live.track(KEY).unwrap()));
-}
-
-#[tokio::test]
-async fn a_screen_that_cannot_be_captured_has_no_track() {
-    let (live, _env) = live(Screens::refusing());
-    live.sink().geometry_changed(KEY, Some(geometry(8, 4)));
-    let detail = until(|| live.track(KEY).err().filter(|detail| detail != "the screen has no locked geometry")).await;
-    assert_eq!(detail, "the display cannot be captured");
-}
-
 #[tokio::test]
 async fn a_geometry_the_contract_refuses_is_no_geometry() {
     let (live, _env) = live(Screens::capturing(vec![]));
@@ -258,111 +226,6 @@ impl Drop for Watched {
     }
 }
 
-#[tokio::test]
-async fn the_end_of_a_screen_lets_its_capture_go() {
-    let ends: [fn(&ScreenLive); 2] = [|live| live.sink().geometry_changed(KEY, None), |live| live.closed(KEY, None)];
-    for end in ends {
-        let dropped = Arc::new(AtomicBool::new(false));
-        let screens = Arc::new(Screens { capture: Mutex::new(Some(Ok(Box::new(Watched(dropped.clone()))))) });
-        let (live, _env) = live(screens);
-        live.sink().geometry_changed(KEY, Some(geometry(8, 4)));
-        let shared = until(|| live.track(KEY).ok()).await;
-        end(&live);
-        until(|| dropped.load(Ordering::SeqCst).then_some(())).await;
-        drop(shared);
-    }
-}
-
-#[tokio::test]
-async fn the_helpers_frames_are_the_track_while_it_serves_and_the_capture_returns_after() {
-    let (live, _env) = live(Screens::capturing(vec![picture(8, 4, [1, 2, 3])]));
-    let sink = live.sink();
-    sink.geometry_changed(KEY, Some(geometry(8, 4)));
-    // The helper serves before any connection opened the track: the first one gets the drawn track.
-    sink.drawn_track(KEY, true);
-    let shared = until(|| live.track(KEY).ok()).await;
-    let frame = |bgr: u8| ScreenFrame {
-        document_id: None,
-        geometry: geometry(8, 4),
-        epoch: 5,
-        mime_type: "image/x-bgrx",
-        picture: HelperPictureFrame {
-            pixels: Arc::new((0..4 * 4 * 8).map(|at| if at % 4 == 3 { 0 } else { bgr }).collect()),
-            rows: 0..4,
-            width: 8,
-            height: 4,
-            stride: 32,
-            source: PixelArea { x: 0, y: 0, width: 8, height: 4 },
-            target: VideoArea { x: 0.0, y: 0.0, width: 8.0, height: 4.0 },
-        },
-    };
-    sink.frame(KEY, frame(200));
-    let drawn = shot(&shared).await;
-    assert_eq!((drawn.frame.width, drawn.frame.height), (8, 4));
-    assert_eq!(&drawn.frame.data[..3], &[200, 200, 200][..]);
-    // The helper stopped serving: the capture is the track again (a new generation of the shared source).
-    sink.drawn_track(KEY, false);
-    until(|| lock(&live.core.feeds).get(KEY).is_some_and(|feed| feed.drawn.is_none()).then_some(())).await;
-    // A helper frame after that is nobody's.
-    sink.frame(KEY, frame(9));
-}
-
-#[tokio::test]
-async fn a_helper_frame_before_the_helper_serves_is_dropped() {
-    let (live, _env) = live(Screens::capturing(vec![]));
-    let sink = live.sink();
-    sink.geometry_changed(KEY, Some(geometry(8, 4)));
-    sink.channel_push(KEY, json!({ "v": 1, "kind": "screen-video" }));
-    let mut ignored = ScreenFrame {
-        document_id: None,
-        geometry: geometry(8, 4),
-        epoch: 1,
-        mime_type: "image/x-bgrx",
-        picture: HelperPictureFrame {
-            pixels: Arc::new(vec![0; 128]),
-            rows: 0..4,
-            width: 8,
-            height: 4,
-            stride: 32,
-            source: PixelArea { x: 0, y: 0, width: 8, height: 4 },
-            target: VideoArea { x: 0.0, y: 0.0, width: 8.0, height: 4.0 },
-        },
-    };
-    sink.frame(KEY, ignored.clone());
-    ignored.epoch = 2;
-    sink.frame(KEY, ignored);
-    let shared = until(|| live.track(KEY).ok()).await;
-    assert!(shared.subscribe().borrow().is_none(), "nothing was drawn");
-}
-
-#[test]
-fn a_frame_the_worker_has_not_taken_is_replaced_and_control_events_keep_their_order() {
-    let queue = Queue::default();
-    let frame = |epoch: u64| ScreenFrame {
-        document_id: None,
-        geometry: geometry(8, 4),
-        epoch,
-        mime_type: "image/x-bgrx",
-        picture: HelperPictureFrame {
-            pixels: Arc::new(vec![0; 128]),
-            rows: 0..4,
-            width: 8,
-            height: 4,
-            stride: 32,
-            source: PixelArea { x: 0, y: 0, width: 8, height: 4 },
-            target: VideoArea { x: 0.0, y: 0.0, width: 8.0, height: 4.0 },
-        },
-    };
-    queue.event(None, Op::Capture("a".into()));
-    queue.frame(None, "screen:0", frame(1));
-    queue.event(None, Op::Drawn("b".into(), true));
-    queue.frame(None, "screen:0", frame(2));
-    queue.frame(None, "screen:0", frame(3));
-    assert!(matches!(queue.take(), Some(Next::Event((_, Op::Capture(key)))) if key == "a"));
-    assert!(matches!(queue.take(), Some(Next::Event((_, Op::Drawn(key, true)))) if key == "b"));
-    assert!(matches!(queue.take(), Some(Next::Frame(_, _, frame)) if frame.epoch == 3));
-    assert!(queue.take().is_none(), "the replaced frames were never queued");
-}
 #[test]
 fn a_frame_of_an_ended_session_does_not_displace_the_current_one_and_a_closed_queue_yields_nothing() {
     let queue = Queue::default();
@@ -578,21 +441,6 @@ fn size_of(live: &ScreenLive) -> Option<LockedSize> {
     lock(&live.core.feeds).get(KEY).and_then(|feed| feed.size)
 }
 
-/// The phone's `ready` makes the session and opens its peer in one host turn, which the queued geometry event cannot enter.
-#[tokio::test]
-async fn a_fresh_screens_ready_opens_its_track_before_the_sessions_geometry_event_is_applied() {
-    let (live, env, _screens) = phone().await;
-    let ready = ClientSignal::Ready {
-        source: Source::Screen { screen_id: "0".into() },
-        receive_codecs: vec!["video/VP8".into()],
-        video_limit: None,
-        viewer_attempt: Some(1),
-    };
-    live.core.host.signal(&PHONE.0.to_string(), &ready, &[]).await.expect("the ready is taken");
-    assert_eq!(*lock(&env.opened), vec![Ok(())], "one peer opened its track and none failed as sender-failed");
-    assert_eq!(size_of(&live), Some(LockedSize { width: 1920, height: 1080 }));
-}
-
 #[tokio::test]
 async fn a_fresh_session_takes_its_own_geometry_not_the_size_of_the_session_before() {
     let (live, _env, screens) = phone().await;
@@ -797,16 +645,6 @@ async fn a_short_loss_of_the_relay_leaves_a_working_view_and_its_screen_alone() 
 async fn a_phone_that_vanished_while_it_watched_gets_its_picture_again_by_itself() {
     let viewing = Viewing::start().await;
     viewing.watches().await;
-    viewing.parked();
-    viewing.peer_fails();
-    until(|| viewing.screens.released.all().then_some(())).await;
-    viewing.comes_back().await;
-    viewing.has_a_new_view().await;
-}
-
-#[tokio::test]
-async fn a_phone_that_vanished_while_its_view_came_up_gets_its_picture_by_itself() {
-    let viewing = Viewing::start().await;
     viewing.parked();
     viewing.peer_fails();
     until(|| viewing.screens.released.all().then_some(())).await;

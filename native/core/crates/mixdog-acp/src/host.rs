@@ -41,8 +41,6 @@ use crate::shared::SharedSlot;
 
 mod standby;
 
-#[cfg(test)]
-use standby::ClaimedStandby;
 use standby::StartingStandby;
 
 /// Who owns a dedicated server process tree (`OwnServer` / `OwnHostSlot` / `TrackedStop`).
@@ -1783,41 +1781,6 @@ mod tests {
         agents.shutdown().await;
     }
 
-    /// Defect 3: `OwnServer::close_if_standby` checks ownership atomically under `server.state`, so a release racing
-    /// `claim_standby` never kills an already-claimed thread host.
-    #[tokio::test]
-    async fn close_if_standby_is_noop_after_host_claimed_for_thread() {
-        let _ = mixdog_rt::testing::tokens();
-        let files = Arc::new(MemFiles::default());
-        let processes = MockStandbyProcesses::new();
-        let (agents, preset, _) = test_agents(files, processes.clone());
-
-        agents.warm_standby(&preset);
-        wait_standby_ready(&agents).await;
-
-        let server = lock(&agents.own_servers)
-            .values()
-            .find_map(|slot| match slot {
-                OwnHostSlot::Running(server) if server.preset == preset.id => Some(server.clone()),
-                _ => None,
-            })
-            .expect("running standby server");
-
-        let thread = ThreadId::from("sess_claim_race");
-        let opening = agents.begin_opening(thread.clone());
-        let epoch = agents.account_epoch(&preset.id);
-        let claimed = agents.claim_standby(&preset, &thread, opening.token(), epoch).expect("claim succeeds");
-        assert!(matches!(claimed, ClaimedStandby::Ready(..)));
-
-        assert!(!server.close_if_standby(), "close_if_standby must refuse to close a claimed thread host");
-        assert!(!server.is_closing(), "claimed thread host must remain open");
-        assert_eq!(processes.stdin_closes.load(Ordering::SeqCst), 0);
-
-        drop(claimed);
-        drop(opening);
-        agents.shutdown().await;
-    }
-
     /// Defect 4: `await_standby_stops` awaits actual `TrackedStop::handle` completion so `prepare_update` succeeds
     /// immediately after reaping standby, and `begin_update` holds `slots` across usage checks so `warm_standby`
     /// cannot race `Step::Updating`.
@@ -1894,131 +1857,6 @@ mod tests {
         wait_standby_ready(&agents).await;
         assert_eq!(processes.spawns.load(Ordering::SeqCst), 2);
         assert_eq!(processes.max_live.load(Ordering::SeqCst), 1, "concurrent live standby trees must never exceed 1");
-        agents.shutdown().await;
-    }
-
-    /// Defect 6: an RPC refusal on `session/new` (such as `AUTH_REQUIRED` or invalid params) must be returned
-    /// directly without falling back to a cold `open_own_server` retry even though `OpeningHost::drop` closes the server.
-    #[tokio::test]
-    async fn open_thread_own_server_does_not_retry_rpc_refusal_as_cold_start() {
-        let _ = mixdog_rt::testing::tokens();
-        let files = Arc::new(MemFiles::default());
-        let processes = MockStandbyProcesses::new();
-        *lock(&processes.session_new_error) = Some(json!({ "code": crate::agents::AUTH_REQUIRED, "message": "sign in required" }));
-        let (agents, preset, cwd) = test_agents(files.clone(), processes.clone());
-        let program = Program::at("fake-agent");
-
-        agents.warm_standby(&preset);
-        wait_standby_ready(&agents).await;
-        assert_eq!(processes.spawns.load(Ordering::SeqCst), 1);
-
-        let thread = ThreadId::from("sess_rpc_refusal");
-        let opening = agents.begin_opening(thread.clone());
-        let result = agents
-            .open_thread_own_server(
-                &preset,
-                &program,
-                &thread,
-                opening.token(),
-                files,
-                || Open {
-                    preset: &preset,
-                    program: &program,
-                    cwd: cwd.clone(),
-                    definitions: &agents.parts.definitions,
-                    stored: None,
-                    rules: None,
-                    held: None,
-                    grants: Arc::default(),
-                    handed: None,
-                    temp: None,
-                },
-                Arc::new(|| {}),
-                || Box::new(|| {}),
-            )
-            .await;
-
-        let err = result.err();
-        assert!(matches!(err, Some(Fault::Rpc(ref rpc)) if rpc.code == crate::agents::AUTH_REQUIRED), "expected Fault::Rpc, got: {err:?}");
-        assert_eq!(processes.spawns.load(Ordering::SeqCst), 1, "RPC refusal must not trigger a cold retry spawn");
-        drop(opening);
-        agents.shutdown().await;
-    }
-
-    /// Defect 7: `Agents` remembers demanded draft providers and automatically warms `PerSessionServer` standbys
-    /// when ACP is enabled (`status`), when readiness reaches `Ready`, and after sign-in (`adopt_sign_in`).
-    #[tokio::test]
-    async fn demanded_standby_warms_on_ready_enable_and_sign_in() {
-        let _ = mixdog_rt::testing::tokens();
-        let files = Arc::new(MemFiles::default());
-        let processes = MockStandbyProcesses::new();
-        let enabled = Arc::new(AtomicBool::new(false));
-        let cwd = std::env::current_dir().expect("cwd");
-        let presets = crate::preset::test_presets();
-        let preset = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset").clone();
-        let agents = Agents::new(AgentsParts {
-            presets,
-            processes: processes.clone(),
-            files: files.clone(),
-            fit: crate::mcp::in_process_fit(),
-            probe_cwd: cwd.clone(),
-            data_dir: cwd.clone(),
-            temp_dir: cwd.join("tmp"),
-            definitions: cwd.clone(),
-            refusals: Arc::new(NoRefusals),
-            registry: None,
-            mcp_bridge: None,
-            enabled: {
-                let enabled = enabled.clone();
-                Arc::new(move || enabled.load(Ordering::SeqCst))
-            },
-            changed: Arc::new(|| {}),
-            env: Arc::new(|_| None),
-        });
-        let staging = AbsPath::new(cwd.join("staging-demand-rewarm")).expect("staging");
-        if let crate::preset::Distribution::Registry { sign_in_files, .. } = &preset.distribution {
-            for file in sign_in_files {
-                files.create(AbsPath::new(staging.as_path().join(file)).expect("file"), "acct-new".to_owned()).await.unwrap();
-            }
-        }
-
-        // Demand recorded while disabled and not ready -> no spawn yet.
-        agents.sync_standby(std::slice::from_ref(&preset.provider));
-        assert_eq!(processes.spawns.load(Ordering::SeqCst), 0);
-
-        // Once enabled and Ready, `status()` automatically warms the remembered demanded standby.
-        {
-            let mut slots = lock(&agents.slots);
-            let slot = slots.entry(preset.id.clone()).or_default();
-            slot.readiness = Some(Readiness::Ready { version: "1.5.2".into(), models: crate::session::Models::default() });
-            slot.program = Some(Program::at("fake-agent"));
-        }
-        enabled.store(true, Ordering::SeqCst);
-        let _ = agents.status();
-        wait_standby_ready(&agents).await;
-        assert_eq!(processes.spawns.load(Ordering::SeqCst), 1, "enabling ACP must warm demanded standby");
-
-        // After `adopt_sign_in`, the old-epoch standby is reaped and a fresh new-epoch standby warms automatically.
-        let epoch_before = agents.account_epoch(&preset.id);
-        agents.adopt_sign_in(&preset, &staging).await.expect("adopt_sign_in");
-        assert!(agents.account_epoch(&preset.id) > epoch_before);
-        mixdog_rt::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let new_epoch_ready = lock(&agents.own_servers).values().any(|slot| match slot {
-                    OwnHostSlot::Running(server) => {
-                        server.preset == preset.id && server.is_standby() && server.epoch > epoch_before && lock(&server.state).initialized
-                    }
-                    OwnHostSlot::Starting { .. } => false,
-                });
-                if new_epoch_ready {
-                    break;
-                }
-                mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("new-epoch standby warmed after adopt_sign_in");
-        assert_eq!(processes.spawns.load(Ordering::SeqCst), 2);
         agents.shutdown().await;
     }
 

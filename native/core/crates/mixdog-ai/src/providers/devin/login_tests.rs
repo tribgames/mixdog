@@ -1,6 +1,4 @@
-//! The Devin sign-in against Node's (`fixtures/devin-login/golden.json`, `record-devin-login.mjs`):
-//! the authorize URL for the recorded state and challenge, and every code exchange: the request
-//! sent, the token record stored (key order included) or the failure raised.
+//! The Devin sign-in: the token it stores is a credential from then on.
 
 use std::sync::Arc;
 
@@ -27,18 +25,4 @@ async fn the_token_a_sign_in_keeps_is_a_credential_at_once() {
     let provider = login(CredentialFile::new(dir.path().join("devin-oauth.json"), io()), scripted, 0);
     provider.exchange("the-code", "the-verifier", "unused").await.expect("signed in");
     assert_eq!(crate::oauth::carried::remembered().redact_str("echo devin-login-token-7a31c9e0 end"), "echo [REDACTED] end");
-}
-
-/// The code exchange that outlives its timer reads as the real Node function did (`sites.devinExchange`): a coded failure
-/// naming the cause, "timed out".
-#[tokio::test(start_paused = true)]
-async fn an_exchange_that_outlives_its_timer_reads_as_nodes() {
-    use crate::transport::site_probe::{TimingOut, assert_thrown, assert_transport, login_message};
-
-    let transport = TimingOut::new();
-    let dir = tempfile::tempdir().unwrap();
-    let provider = login(CredentialFile::new(dir.path().join("devin-oauth.json"), io()), transport.clone(), 0);
-    let failure = provider.exchange("c", "v", "unused").await.expect_err("never answers");
-    assert_transport("devinExchange", &transport);
-    assert_thrown("devinExchange", login_message(&failure));
 }

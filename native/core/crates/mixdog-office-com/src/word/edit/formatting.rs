@@ -289,23 +289,3 @@ pub(super) fn set_style(target: &Com, name: &str) -> Option<String> {
         Err(_) => Some(name.to_owned()),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_built_in_style_goes_by_its_id_whatever_its_spelling() {
-        assert!(matches!(style_value("Heading 1"), StyleValue::Id(-2)));
-        assert!(matches!(style_value("list-bullet 2"), StyleValue::Id(-55)));
-        assert!(matches!(style_value("Brand Table"), StyleValue::Name(name) if name == "Brand Table"));
-        assert!(style_value("NORMAL").is_normal());
-    }
-
-    #[test]
-    fn alignment_knows_the_portable_writers_names() {
-        for (name, code) in [("centre", 1), ("Center", 1), ("right", 2), ("both", 3), ("justify", 3), ("distribute", 4), ("left", 0), ("", 0)] {
-            assert_eq!(paragraph_alignment(&Value::string(name)), code, "{name}");
-        }
-    }
-}

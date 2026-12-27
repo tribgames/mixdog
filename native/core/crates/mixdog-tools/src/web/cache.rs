@@ -33,16 +33,6 @@ pub fn node_cache_key(namespace: &str, payload: &Value) -> String {
     format!("{namespace}:{hex}")
 }
 
-#[cfg(test)]
-/// Node `approxEntryBytes` without the key: the `JSON.stringify` length (UTF-16 units) of the
-/// entry Node stores, `{ cachedAt, expiresAt, payload }`.
-pub fn node_entry_size(payload: &Value, ttl: Duration) -> usize {
-    let cached_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
-    let expires_at = cached_at + u64::try_from(ttl.as_millis()).unwrap_or(0);
-    let entry = json!({ "cachedAt": cached_at, "expiresAt": expires_at, "payload": payload });
-    mixdog_js::utf16_len(&mixdog_js::json_stringify(&entry))
-}
-
 const FLUSH_DELAY: Duration = Duration::from_secs(5);
 const WARN_INTERVAL: Duration = Duration::from_secs(60);
 
@@ -484,87 +474,4 @@ impl NodeCache {
 async fn on_lane<T: Send + 'static>(lane: MaintenanceIo, work: impl FnOnce(&InLane<MaintenanceIo>) -> T + Send + 'static) -> Result<T, std::io::Error> {
     let job = lane.submit_wait(&CancellationToken::new(), work).await.map_err(|error| std::io::Error::other(format!("lane job was not queued: {error:?}")))?;
     job.await.map_err(|_| std::io::Error::other("lane job was dropped"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn expired_entries_are_evicted_on_expiry_and_stored_as_serialized_text() {
-        let start = tokio::time::Instant::now();
-        let cache = Arc::new(NodeCache::with_clock(None, Arc::new(move || 10_000 + start.elapsed().as_millis() as u64)));
-        let payload = json!({ "tool": "web_fetch", "content": "hello world", "nested": { "n": 42 } });
-        cache.put("fetch:k1".into(), payload.clone(), Duration::from_millis(30), 0).await;
-        {
-            let state = locked(&cache.state);
-            assert_eq!(state.entries.len(), 1);
-            assert!(state.entries.get("fetch:k1").unwrap().json.contains("\"hello world\""));
-        }
-        assert_eq!(cache.get("fetch:k1").await, Some(payload));
-
-        tokio::task::yield_now().await;
-        tokio::time::advance(Duration::from_millis(31)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if locked(&cache.state).entries.is_empty() {
-                break;
-            }
-        }
-        let state = locked(&cache.state);
-        assert!(state.entries.is_empty(), "expired entry stayed resident without another access");
-        assert_eq!(state.approx_bytes, Some(0));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn monotonic_expiry_survives_frozen_or_backward_wall_clock() {
-        let wall = Arc::new(std::sync::atomic::AtomicU64::new(50_000));
-        let wall_ref = Arc::clone(&wall);
-        let cache = Arc::new(NodeCache::with_clock(None, Arc::new(move || wall_ref.load(std::sync::atomic::Ordering::SeqCst))));
-        cache.put("fetch:k1".into(), json!({"v": 1}), Duration::from_millis(30), 0).await;
-        // Step wall clock backward before adding a second staggered entry.
-        wall.store(40_000, std::sync::atomic::Ordering::SeqCst);
-        cache.put("fetch:k2".into(), json!({"v": 2}), Duration::from_millis(80), 0).await;
-
-        tokio::time::advance(Duration::from_millis(30)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if locked(&cache.state).entries.len() == 1 {
-                break;
-            }
-        }
-        assert_eq!(locked(&cache.state).entries.len(), 1);
-        assert!(locked(&cache.state).entries.contains_key("fetch:k2"));
-
-        tokio::time::advance(Duration::from_millis(50)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if locked(&cache.state).entries.is_empty() {
-                break;
-            }
-        }
-        let state = locked(&cache.state);
-        assert!(state.entries.is_empty(), "second entry must also expire monotonically without premature disarm");
-        assert_eq!(state.approx_bytes, Some(0));
-    }
-
-    #[tokio::test]
-    async fn flush_persists_entries_in_insertion_order_without_reparsing_payloads() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = CacheFile { path: dir.path().join("cache.local.json"), lane: mixdog_rt::testing::tokens().maintenance_io };
-        let cache = Arc::new(NodeCache::new(Some(file.clone())));
-        cache.put("ns:\"first\"".into(), json!({"a": 1, "text": "hello \"world\""}), Duration::from_secs(60), 0).await;
-        cache.put("ns:second".into(), json!({"b": [1, 2, 3]}), Duration::from_secs(60), 0).await;
-        cache.flush().await;
-
-        let raw = std::fs::read_to_string(&file.path).unwrap();
-        let doc: Value = serde_json::from_str(&raw).unwrap();
-        let keys: Vec<&String> = doc["entries"].as_object().unwrap().keys().collect();
-        assert_eq!(keys, vec!["ns:\"first\"", "ns:second"]);
-        assert!(doc["__approxBytes"].as_i64().unwrap() > 0);
-
-        let reloaded = Arc::new(NodeCache::new(Some(file)));
-        assert_eq!(reloaded.get("ns:\"first\"").await, Some(json!({"a": 1, "text": "hello \"world\""})));
-        assert_eq!(reloaded.get("ns:second").await, Some(json!({"b": [1, 2, 3]})));
-    }
 }

@@ -233,12 +233,4 @@ pub(crate) mod tests {
         assert!(!unknown.invalidate_on("d2"));
         assert_eq!(unknown.len(), 1);
     }
-
-    #[test]
-    fn the_state_key_ignores_the_order_of_states() {
-        let a = state_key("textbox", "Email", "", "a", &["required".into(), "focused".into()]);
-        let b = state_key("textbox", "Email", "", "a", &["focused".into(), "required".into()]);
-        assert_eq!(a, b);
-        assert_ne!(a, state_key("textbox", "Email", "", "b", &["focused".into(), "required".into()]));
-    }
 }

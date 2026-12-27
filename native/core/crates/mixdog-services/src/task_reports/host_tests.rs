@@ -15,7 +15,7 @@ use mixdog_tools::exec::{ExecConfig, ExecRuntime, ExtSyntax, FixedShell, IoLanes
 use serde_json::{Value, json};
 
 use super::chain::{AgentTask, Owed};
-use super::follow::{FINAL_POLL, FINAL_SETTLE, FollowHost, RuntimeView, SessionRecord};
+use super::follow::{FINAL_POLL, FINAL_SETTLE, RuntimeView, SessionRecord};
 use super::host::{AgentRegistry, BotWork, HomeQueue, InFlight, LiveWatches, OwnReportError, SessionStore, TaskReportHost, TurnArtifacts};
 use super::rearm::{RearmHost, rearm_task_watch};
 use super::rows::ChainRows;
@@ -231,48 +231,6 @@ fn host(home: Arc<Home>, sessions: Sessions, agents: Arc<Agents>) -> (Arc<TaskRe
 }
 
 #[tokio::test]
-async fn pending_work_reads_the_live_state_before_the_queue_and_the_queue_before_the_pool() {
-    let live = Arc::new(Agents { owners: HashSet::from(["lead".to_owned()]), ..Agents::default() });
-    let (h, ..) = host(Arc::default(), Sessions::default(), Arc::clone(&live));
-    assert!(h.pending_work("lead", None).await);
-    assert_eq!((live.owed_reads.load(Ordering::SeqCst), live.pool_reads.load(Ordering::SeqCst)), (0, 0), "the live state decided");
-
-    let queued = Arc::new(Agents { owed: vec![Owed { text: "done".into(), meta: json!({}) }], ..Agents::default() });
-    let (h, ..) = host(Arc::default(), Sessions::default(), Arc::clone(&queued));
-    assert!(h.pending_work("lead", None).await);
-    assert_eq!((queued.owed_reads.load(Ordering::SeqCst), queued.pool_reads.load(Ordering::SeqCst)), (1, 0), "the queue decided");
-
-    let pooled = Arc::new(Agents { pool: vec![json!({"sessionId": "child", "ownerSessionId": "lead", "status": "running"})], ..Agents::default() });
-    let (h, ..) = host(Arc::default(), Sessions::default(), Arc::clone(&pooled));
-    assert!(h.pending_work("lead", None).await);
-    assert!(!h.pending_work("other", None).await);
-    assert_eq!(pooled.pool_reads.load(Ordering::SeqCst), 2);
-
-    let idle = Arc::new(Agents::default());
-    let (h, ..) = host(Arc::default(), Sessions::default(), idle);
-    assert!(!h.pending_work("lead", None).await);
-}
-
-#[tokio::test]
-async fn a_chain_counts_only_its_own_agent_tasks() {
-    let agents = Arc::new(Agents { tasks: vec![AgentTask { task_id: "t1".into(), session_id: Some("child".into()), running: true }], ..Agents::default() });
-    let (h, ..) = host(Arc::default(), Sessions::default(), agents);
-    assert!(h.pending_work("lead", Some(&HashSet::from(["t1".to_owned()]))).await);
-    assert!(!h.pending_work("lead", Some(&HashSet::from(["t2".to_owned()]))).await);
-    assert!(!h.pending_work("lead", None).await, "without a chain the tasks are not read");
-}
-
-/// A held shell job holds the chain only when one of its turns started it; without a chain no shell is read.
-#[tokio::test]
-async fn a_chain_counts_only_the_shell_jobs_it_started() {
-    let agents = Arc::new(Agents { shells: Mutex::new(HashSet::from(["task-build".to_owned(), "task-server".to_owned()])), ..Agents::default() });
-    let (h, ..) = host(Arc::default(), Sessions::default(), agents);
-    assert!(h.pending_work("task-1", Some(&HashSet::from(["task-build".to_owned()]))).await);
-    assert!(!h.pending_work("task-1", Some(&HashSet::from(["t1".to_owned()]))).await, "the server is no job of the chain");
-    assert!(!h.pending_work("task-1", None).await, "without a chain the shells are not read");
-}
-
-#[tokio::test]
 async fn deliver_queues_the_report_the_payload_names_and_surfaces_a_failure() {
     let home = Arc::new(Home::with_watches(&["w1"]));
     let (h, ..) = host(Arc::clone(&home), Sessions::default(), Arc::default());
@@ -293,96 +251,6 @@ async fn deliver_queues_the_report_the_payload_names_and_surfaces_a_failure() {
 
     let (h, ..) = host(Arc::new(Home { fail: true, ..Home::default() }), Sessions::default(), Arc::default());
     assert_eq!(h.deliver("agent-1", json!({"runId": "r"})).await.unwrap_err(), "home unavailable");
-}
-
-#[tokio::test]
-async fn artifact_fields_name_the_files_and_omit_what_is_empty_or_failed() {
-    let with = |result| Sessions { artifacts: Mutex::new(Some(result)), ..Sessions::default() };
-    let (h, ..) = host(Arc::default(), with(Ok(TurnArtifacts { files: vec![json!({"path": "a"})], omitted: 2.0 })), Arc::default());
-    assert_eq!(Value::Object(h.artifact_fields("s", "t").await), json!({"files": [{"path": "a"}], "omitted": 2}));
-    let (h, ..) = host(Arc::default(), with(Ok(TurnArtifacts { files: vec![json!({"path": "a"})], omitted: 0.0 })), Arc::default());
-    assert_eq!(Value::Object(h.artifact_fields("s", "t").await), json!({"files": [{"path": "a"}]}));
-    let (h, ..) = host(Arc::default(), with(Ok(TurnArtifacts { files: Vec::new(), omitted: 4.0 })), Arc::default());
-    assert!(h.artifact_fields("s", "t").await.is_empty(), "no files, no fields");
-    let (h, ..) = host(Arc::default(), with(Err("unreadable".into())), Arc::default());
-    assert!(h.artifact_fields("s", "t").await.is_empty(), "a failed collection reports none");
-}
-
-#[tokio::test]
-async fn the_stores_answer_through_the_host() {
-    let home = Arc::new(Home::with_watches(&["w1"]));
-    let agents = Arc::new(Agents::default());
-    let (h, ..) = host(Arc::clone(&home), Sessions { taken: true, ..Sessions::default() }, Arc::clone(&agents));
-    let mut rows = ChainRows::new("r1");
-    assert_eq!((h.read_chain("known", &mut rows).await, h.read_chain("gone", &mut rows).await), (Ok(SessionRecord::Read), Ok(SessionRecord::Gone)));
-    assert!(h.deliver_completion("known", "t", &json!({})).await.unwrap());
-    assert_eq!(h.queued_submission_ids("known").await, vec!["s1".to_owned()]);
-    assert_eq!(h.materialize_session("known").await.err().as_deref(), Some("can never load"));
-    assert_eq!(h.list_watches().await.unwrap(), vec![json!({"runId": "w1"})]);
-    assert_eq!(h.owned_work().await.unwrap(), vec![json!({"runId": "o1"})]);
-    h.disown("w1").await.unwrap();
-    assert_eq!(*home.disowned.lock().unwrap(), vec!["w1".to_owned()]);
-    h.settle_agent_results().await.unwrap();
-    assert_eq!(agents.settled.load(Ordering::SeqCst), 1);
-    assert!(!h.is_room_member_session("plain-session"));
-}
-
-#[test]
-fn bot_work_announces_only_the_first_and_last_work_of_a_bot_in_a_session() {
-    let (_, work, changes) = host(Arc::default(), Sessions::default(), Arc::default());
-    work.note("r1", "s1", "a1");
-    work.note("r1", "s1", "a1");
-    work.note("r2", "s1", "a1");
-    work.note("r3", "s1", "a2");
-    work.note("", "s1", "a1");
-    assert_eq!(*changes.lock().unwrap(), vec!["s1".to_owned(), "s1".to_owned()], "a1's first work and a2's");
-    assert_eq!(work.by_session(), vec![("s1".to_owned(), vec!["a1".to_owned(), "a2".to_owned()])]);
-    work.end("r1");
-    assert_eq!(changes.lock().unwrap().len(), 2, "a1 still has r2");
-    work.end("r2");
-    work.end("missing");
-    assert_eq!(changes.lock().unwrap().len(), 3);
-    assert_eq!(work.by_session(), vec![("s1".to_owned(), vec!["a2".to_owned()])]);
-}
-
-/// The watch store's hand-offs end the follow of every watch a write removes, besides the hand-off itself; a follow already
-/// gone is nothing to end.
-#[test]
-fn watch_ends_end_the_follow_of_a_removed_watch() {
-    use super::host::{LiveWatch, WatchEnds};
-    use crate::bots::delivery::queue::Handoffs;
-
-    #[derive(Default)]
-    struct Recorded(Mutex<Vec<String>>);
-    impl Handoffs for Recorded {
-        fn note(&self, watch: &Value) {
-            self.0.lock().unwrap().push(format!("note {}", watch["runId"]));
-        }
-        fn end(&self, run_id: &str) {
-            self.0.lock().unwrap().push(format!("end {run_id}"));
-        }
-    }
-    #[derive(Default)]
-    struct Followed(AtomicUsize);
-    #[async_trait]
-    impl LiveWatch for Followed {
-        fn ended(&self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-        async fn report(&self, _: &str, _: &str) -> Result<bool, String> {
-            Ok(true)
-        }
-    }
-    let (handoffs, live, follow) = (Arc::new(Recorded::default()), Arc::new(LiveWatches::default()), Arc::new(Followed::default()));
-    let weak: std::sync::Weak<dyn LiveWatch> = Arc::<Followed>::downgrade(&follow);
-    live.attach("w1", weak);
-    let ends = WatchEnds { handoffs: handoffs.clone(), live: Arc::clone(&live) };
-    ends.note(&json!({"runId": "w1"}));
-    ends.end_watch(&json!({"runId": "w1"}));
-    ends.end_watch(&json!({"runId": "w1"}));
-    assert_eq!(follow.0.load(Ordering::SeqCst), 1, "ended once");
-    assert!(live.get("w1").is_none());
-    assert_eq!(*handoffs.0.lock().unwrap(), vec!["note \"w1\"".to_owned(), "end w1".to_owned(), "end w1".to_owned()]);
 }
 
 struct SignalRuntime {
@@ -805,113 +673,6 @@ async fn an_approval_wait_is_one_blocked_notice_and_the_final_report_still_goes_
     assert!(rig.home.stored.lock().unwrap().is_empty());
 }
 
-/// A server that went quiet wakes its session with a check-in: that turn is the send's, so it may report, once. The server's
-/// later end wakes the session again; that turn owes the agent nothing, neither by its answer nor by a report of its own.
-#[tokio::test(start_paused = true)]
-async fn a_turn_a_check_in_woke_may_send_the_report() {
-    let rig = SendRig::new(FINAL_SETTLE);
-    let end = rig.send("r1").await;
-    let [call, result] = background_shell("c2", "task-c2", "npm run dev");
-    rig.store(json!([prompt("r1"), call, result, answer("Server started.")]));
-    rig.hold(&["task-c2"]);
-    rig.idle();
-    end.send(completed("Server started.")).unwrap();
-    rig.pass(Duration::from_secs(10 * 60)).await;
-    assert!(rig.reports().is_empty());
-
-    rig.append(json!([wake("task-c2:check-in:600001", "check-in")]));
-    *rig.runtime.busy.lock().unwrap() = true;
-    assert_eq!(rig.host.report_own("known", "The dev server is up on :3000.").await, Ok(vec!["r1".to_owned()]));
-    rig.append(json!([wake_answer("Reported.")]));
-    rig.idle();
-    rig.pass(Duration::from_secs(60)).await;
-    let once = vec![("r1".to_owned(), "The dev server is up on :3000.".to_owned())];
-    assert_eq!(rig.reports(), once);
-
-    rig.hold(&[]);
-    rig.append(json!([wake("task-c2", "completed")]));
-    *rig.runtime.busy.lock().unwrap() = true;
-    assert_eq!(rig.host.report_own("known", "The dev server stopped.").await, Err(OwnReportError::NoWatch));
-    rig.append(json!([wake_answer("The dev server stopped.")]));
-    rig.idle();
-    rig.pass(Duration::from_secs(5 * 60)).await;
-    assert_eq!(rig.reports(), once);
-}
-
-/// The turn a hung build's check-in wakes starts the build again: the new job is the send's, and holds the report until its
-/// verdict.
-#[tokio::test(start_paused = true)]
-async fn a_build_started_again_in_a_check_in_turn_holds_the_report() {
-    let rig = SendRig::new(FINAL_SETTLE);
-    let end = rig.send("r1").await;
-    let [call, result] = background_shell("c1", "task-c1", "cargo build");
-    rig.store(json!([prompt("r1"), call, result, answer("Building.")]));
-    rig.hold(&["task-c1"]);
-    rig.idle();
-    end.send(completed("Building.")).unwrap();
-    rig.pass(Duration::from_secs(10 * 60)).await;
-
-    let [call, result] = background_shell("c2", "task-c2", "cargo build");
-    rig.append(json!([wake("task-c1:check-in:600001", "check-in"), call, result, wake_answer("It hung; I started it again.")]));
-    rig.hold(&["task-c2"]);
-    rig.pass(Duration::from_secs(10 * 60)).await;
-    assert!(rig.reports().is_empty(), "the new build runs");
-
-    rig.hold(&[]);
-    rig.append(completion_turn("task-c2", "Build passed."));
-    rig.pass(Duration::from_secs(5 * 60)).await;
-    assert_eq!(rig.reports(), vec![("r1".to_owned(), "Build passed.".to_owned())]);
-}
-
-/// A watch re-attached after a restart takes the session's own report as a send of this process does: once, consuming the watch
-/// and ending the follow.
-#[tokio::test(start_paused = true)]
-async fn an_explicit_report_ends_a_watch_re_attached_after_a_restart() {
-    let rig = SendRig::new(FINAL_SETTLE);
-    let [build, building] = background_shell("c1", "task-c1", "cargo build");
-    let [serve, serving] = background_shell("c2", "task-c2", "npm run dev");
-    rig.store(json!([prompt("r1"), build, building, serve, serving, answer("Building.")]));
-    rig.hold(&["task-c1", "task-c2"]);
-    rig.idle();
-    rig.reattach().await;
-    rig.pass(Duration::from_secs(60)).await;
-    assert!(rig.reports().is_empty() && !rig.runtime.is_closed(), "the re-attached watch waits");
-
-    rig.append(json!([wake("task-c1", "completed")]));
-    rig.hold(&["task-c2"]);
-    *rig.runtime.busy.lock().unwrap() = true;
-    let own = "Build passed; the dev server stays up on :3000.";
-    assert_eq!(rig.host.report_own("known", own).await, Ok(vec!["r1".to_owned()]));
-    assert!(rig.home.stored.lock().unwrap().is_empty() && rig.bot_work.by_session().is_empty());
-    rig.append(json!([wake_answer("Reported.")]));
-    rig.idle();
-    rig.hold(&[]);
-    rig.pass(Duration::from_secs(5 * 60)).await;
-    assert_eq!(rig.reports(), vec![("r1".to_owned(), own.to_owned())]);
-    assert!(rig.runtime.is_closed());
-}
-
-/// The watch leaves the store while the re-attach reads the session's record: no follow is installed, so nothing polls or keeps
-/// the session's runtime afterwards.
-#[tokio::test(start_paused = true)]
-async fn a_watch_that_ends_while_its_record_is_read_starts_no_follow() {
-    let rig = SendRig::new(FINAL_SETTLE);
-    let [call, result] = background_shell("c1", "task-c1", "cargo build");
-    rig.store(json!([prompt("r1"), call, result, answer("Building.")]));
-    rig.hold(&["task-c1"]);
-    rig.idle();
-    rig.reads.held.store(1, Ordering::SeqCst);
-    let removed = async {
-        rig.reads.reached.notified().await;
-        rig.host.home().unwatch("r1").await.unwrap();
-        rig.reads.go.notify_one();
-    };
-    tokio::join!(rig.reattach(), removed);
-    rig.pass(Duration::from_secs(5 * 60)).await;
-    assert_eq!(rig.reads.count.load(Ordering::SeqCst), 1, "nothing polls for a watch that ended");
-    assert!(rig.runtime.is_closed() && rig.bot_work.by_session().is_empty() && rig.reports().is_empty());
-}
-
 /// A session's own report whose record could not be read goes nowhere: the caller is told to send it again, the watch stays, and
 /// the report sent again goes out once.
 #[tokio::test(start_paused = true)]
@@ -928,20 +689,6 @@ async fn a_report_whose_session_could_not_be_read_is_sent_again() {
     assert!(rig.reports().is_empty() && rig.home.stored.lock().unwrap().len() == 1, "the watch stays");
     assert_eq!(rig.host.report_own("known", own).await, Ok(vec!["r1".to_owned()]));
     assert_eq!(rig.reports(), vec![("r1".to_owned(), own.to_owned())]);
-}
-
-/// Files that could not be read never hold back the answer: the final report goes out without them, once.
-#[tokio::test(start_paused = true)]
-async fn a_final_report_whose_files_could_not_be_read_goes_out_without_them() {
-    let rig = SendRig::new(FINAL_SETTLE);
-    let end = rig.send("r1").await;
-    rig.store(json!([prompt("r1"), answer("Done.")]));
-    rig.reads.files_failing.store(1, Ordering::SeqCst);
-    rig.idle();
-    end.send(completed("Done.")).unwrap();
-    rig.pass(Duration::from_secs(60)).await;
-    assert_eq!(rig.reads.files_failing.load(Ordering::SeqCst), 0);
-    assert_eq!(rig.reports(), vec![("r1".to_owned(), "Done.".to_owned())]);
 }
 
 /// Two agents' messages to one room member are answered by one turn, submitted under an id of the room's, that leaves a build

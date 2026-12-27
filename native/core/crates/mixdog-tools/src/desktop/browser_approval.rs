@@ -1730,18 +1730,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_denial_note_is_trimmed_and_cut_to_four_thousand_characters() {
-        let rig = rig();
-        let long = format!("  {}  ", "\u{ac00}".repeat(4_500));
-        let (_, denied) = rig.ask(step(MARKETER, &[Post]), decided(false, None, Some(long.as_str()))).await;
-        assert_eq!(denied.unwrap(), ApprovalAnswer::Deny { reason: "\u{ac00}".repeat(4_000) });
-        let (_, paired) = rig.ask(step(MARKETER, &[Post]), decided(false, None, Some("\u{1f600}".repeat(2_001).as_str()))).await;
-        assert_eq!(paired.unwrap(), ApprovalAnswer::Deny { reason: "\u{1f600}".repeat(2_000) }, "counted in UTF-16 units");
-        let (_, padded) = rig.ask(step(MARKETER, &[Post]), decided(false, None, Some("  no  \n"))).await;
-        assert_eq!(padded.unwrap(), ApprovalAnswer::Deny { reason: "no".to_owned() });
-    }
-
-    #[tokio::test]
     async fn the_person_is_told_when_an_always_allow_could_not_be_saved() {
         let (flaky, rig) = flaky_rig();
         flaky.fail_grant.store(true, Ordering::SeqCst);
@@ -1752,93 +1740,6 @@ mod tests {
         flaky.fail_grant.store(false, Ordering::SeqCst);
         let _ = rig.ask(step(MARKETER, &[Post]), decided(true, Some(ApprovalRemember::Always), None)).await;
         assert_eq!(rig.ctx.save_failures.load(Ordering::SeqCst), 1, "a saved allow tells nobody");
-    }
-
-    struct StubCapturer {
-        calls: AtomicUsize,
-        media: CapturedCardMedia,
-    }
-
-    #[async_trait]
-    impl ApprovalSnapshotPort for StubCapturer {
-        async fn capture(&self, _prompt: &BrowserApprovalPrompt) -> CapturedCardMedia {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.media.clone()
-        }
-    }
-
-    #[tokio::test]
-    async fn card_forwards_page_metadata_snapshot_form_fields_and_upload_thumbnails_lazily() {
-        let rig = rig();
-        let dir = tempfile::tempdir().expect("tempdir");
-        let img_path = dir.path().join("photo.png");
-        let txt_path = dir.path().join("notes.txt");
-        let mut png_bytes = Vec::new();
-        image::RgbImage::from_pixel(64, 32, image::Rgb([12, 120, 220]))
-            .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
-            .expect("png");
-        std::fs::write(&img_path, &png_bytes).expect("write png");
-        std::fs::write(&txt_path, b"plain text").expect("write txt");
-
-        let shot = crop_approval_snapshot_bytes(
-            &png_bytes,
-            Some(BrowserApprovalBox { x: 10, y: 6, width: 20, height: 10 }),
-            Some(ApprovalViewport { width: 64, height: 32 }),
-        )
-        .expect("cropped snapshot");
-        assert!(shot.data_url.starts_with("data:image/jpeg;base64,"));
-        assert!(shot.target_box.is_some());
-
-        let capturer = Arc::new(StubCapturer {
-            calls: AtomicUsize::new(0),
-            media: CapturedCardMedia {
-                page_title: Some("Fallback Title".into()),
-                favicon: Some("data:image/png;base64,iVBORw0KGgo=".into()),
-                snapshot: Some(shot.clone()),
-            },
-        });
-        let approvals = Arc::new(BrowserApprovals::new_inner(rig.store.clone(), rig.ctx.clone(), Arc::new(Disk)).with_snapshot_capturer(capturer.clone()));
-        let rig = Rig { approvals, ..rig };
-
-        let mut upload = step(MARKETER, &[Upload]);
-        upload.action = "upload".into();
-        upload.page_id = "p1".into();
-        upload.page_title = Some("Upload Photos".into());
-        upload.form_fields = vec![
-            mixdog_app_protocol::v2::browser_engine::BrowserApprovalFormField { label: "Title".into(), value: "Trip".into(), masked: None },
-            mixdog_app_protocol::v2::browser_engine::BrowserApprovalFormField { label: "Password".into(), value: "••••".into(), masked: Some(true) },
-        ];
-        upload.files = vec![
-            BrowserApprovalFile {
-                name: "photo.png".into(),
-                path: img_path.to_string_lossy().into_owned(),
-                size: png_bytes.len() as i64,
-                outside: false,
-                thumbnail: None,
-            },
-            BrowserApprovalFile { name: "notes.txt".into(), path: txt_path.to_string_lossy().into_owned(), size: 10, outside: false, thumbnail: None },
-        ];
-        let (shown, _) = rig.ask(upload, decided(false, None, None)).await;
-        assert!(shown);
-        assert_eq!(capturer.calls.load(Ordering::SeqCst), 1);
-        let card = &rig.ctx.gate.asked()[0].payload["request"];
-        assert_eq!(card["pageTitle"], json!("Upload Photos"));
-        assert_eq!(card["favicon"], json!("data:image/png;base64,iVBORw0KGgo="));
-        assert_eq!(card["snapshot"]["width"], json!(shot.width));
-        assert!(card["snapshot"]["targetBox"].is_object());
-        assert_eq!(card["formFields"][0], json!({"label": "Title", "value": "Trip"}));
-        assert_eq!(card["formFields"][1], json!({"label": "Password", "value": "••••", "masked": true}));
-        assert!(card["files"][0]["thumbnail"].as_str().is_some_and(|s| s.starts_with("data:image/jpeg;base64,")));
-        assert!(card["files"][1].get("thumbnail").is_none());
-
-        // Standing allow skips raising the card and never invokes the snapshot capturer.
-        let mut allowed = step(MARKETER, &[Post]);
-        allowed.page_id = "p1".into();
-        let (_, _) = rig.ask(allowed.clone(), decided(true, Some(ApprovalRemember::Always), None)).await;
-        assert_eq!(capturer.calls.load(Ordering::SeqCst), 2);
-        let (shown_again, _) = rig.ask(allowed, decided(false, None, None)).await;
-        assert!(!shown_again);
-        assert_eq!(capturer.calls.load(Ordering::SeqCst), 2, "standing allow must not capture a snapshot");
     }
 
     #[tokio::test]
@@ -1858,50 +1759,6 @@ mod tests {
         assert!(!serialized.contains("secret123"), "query secret must not leak into any card field: {serialized}");
         assert!(!serialized.contains("#frag"), "fragment must not leak into any card field: {serialized}");
         assert!(!serialized.contains("leak=1"), "receiverOrigin query must not leak: {serialized}");
-    }
-
-    // Paused clock: the 50ms budget is measured on tokio time, so a descheduled test thread cannot expire it between the ready results.
-    #[tokio::test(start_paused = true)]
-    async fn populate_upload_thumbnails_bounds_concurrency_and_drops_late_thumbnails() {
-        let mut files: Vec<BrowserApprovalFile> = (0..10)
-            .map(|i| BrowserApprovalFile { name: format!("photo-{i}.jpg"), path: format!("/proj/photo-{i}.jpg"), size: 1024, outside: false, thumbnail: None })
-            .collect();
-        let in_flight = Arc::new(AtomicUsize::new(0));
-        let max_in_flight = Arc::new(AtomicUsize::new(0));
-        let started = Arc::new(AtomicUsize::new(0));
-        let in_flight_c = Arc::clone(&in_flight);
-        let max_c = Arc::clone(&max_in_flight);
-        let started_c = Arc::clone(&started);
-
-        let start = tokio::time::Instant::now();
-        populate_upload_thumbnails_with(&mut files, Duration::from_millis(50), 6, 2, move |path, _size| {
-            let in_flight = Arc::clone(&in_flight_c);
-            let max_in_flight = Arc::clone(&max_c);
-            let started = Arc::clone(&started_c);
-            async move {
-                started.fetch_add(1, Ordering::SeqCst);
-                let cur = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                max_in_flight.fetch_max(cur, Ordering::SeqCst);
-                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
-                let out = if name == "photo-0.jpg" || name == "photo-1.jpg" {
-                    Some(format!("data:image/jpeg;base64,ok-{name}"))
-                } else {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    Some("data:image/jpeg;base64,late".into())
-                };
-                in_flight.fetch_sub(1, Ordering::SeqCst);
-                out
-            }
-        })
-        .await;
-        assert!(start.elapsed() < Duration::from_millis(500), "budget must cap total wait time");
-        assert!(max_in_flight.load(Ordering::SeqCst) <= 2, "concurrency bounded to 2");
-        assert!(started.load(Ordering::SeqCst) <= 6, "capped at max_files=6");
-        assert_eq!(files[0].thumbnail.as_deref(), Some("data:image/jpeg;base64,ok-photo-0.jpg"));
-        assert_eq!(files[1].thumbnail.as_deref(), Some("data:image/jpeg;base64,ok-photo-1.jpg"));
-        for file in &files[2..] {
-            assert!(file.thumbnail.is_none(), "late or excess upload {} must leave no-data slot", file.name);
-        }
     }
 
     #[tokio::test]

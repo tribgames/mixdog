@@ -30,12 +30,6 @@ impl InProcessHost {
     pub(super) fn of(engine: GraphEngine) -> Self {
         Self { worker: Arc::new(Worker(engine)) }
     }
-
-    /// The engine, for a test that looks inside it.
-    #[cfg(test)]
-    pub(super) fn engine(&self) -> &GraphEngine {
-        &self.worker.0
-    }
 }
 
 #[async_trait]

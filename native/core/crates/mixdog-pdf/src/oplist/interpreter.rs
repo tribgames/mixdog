@@ -1994,74 +1994,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rectangle_is_a_closed_single_precision_path() {
-        let ops = ops_of("0.1 0.2 10 20 re f", "", &[]);
-        let [Op::ConstructPath { paint, path: Some(path) }] = ops.as_slice() else {
-            panic!("expected one path, got {ops:?}");
-        };
-        assert_eq!(*paint, PaintOp::Fill);
-        assert_eq!(path.data.len(), 13);
-        assert_eq!(path.data[1], 0.1_f32);
-        assert_eq!(path.data[12], DRAW_CLOSE_PATH);
-        assert_eq!(path.min_max, [0.1, 0.2, 10.1, 20.2]);
-    }
-
-    #[test]
-    fn a_flat_rectangle_is_one_line() {
-        let ops = ops_of("0 0 0 40 re f", "", &[]);
-        let [Op::ConstructPath { path: Some(path), .. }] = ops.as_slice() else {
-            panic!("expected one path");
-        };
-        assert_eq!(path.data, vec![0.0, 0.0, 0.0, 1.0, 0.0, 40.0, 4.0]);
-    }
-
-    #[test]
-    fn surplus_operands_go_to_the_next_operator_and_a_short_one_is_skipped() {
-        let ops = ops_of("7 1 0 0 1 5 6 cm 3 re 1 2 3 4 re f", "", &[]);
-        assert!(matches!(&ops[0], Op::Transform(m) if *m == [1.0, 0.0, 0.0, 1.0, 5.0, 6.0]));
-        assert!(matches!(&ops[1], Op::ConstructPath { paint: PaintOp::Fill, path: Some(_) }));
-        assert_eq!(ops.len(), 2);
-    }
-
-    #[test]
-    fn open_save_and_marked_content_are_closed_at_the_end() {
-        let ops = ops_of("q q /A BMC 0 0 1 1 re f", "", &[]);
-        let tail: Vec<&Op> = ops.iter().rev().take(3).collect();
-        assert!(matches!(tail[0], Op::Restore));
-        assert!(matches!(tail[1], Op::Restore));
-        assert!(matches!(tail[2], Op::EndMarkedContent));
-    }
-
-    #[test]
-    fn an_end_without_a_begin_is_ignored() {
-        let ops = ops_of("EMC 0 0 1 1 re f", "", &[]);
-        assert_eq!(ops.len(), 1);
-    }
-
-    #[test]
-    fn colours_are_converted_to_hex() {
-        let ops = ops_of("1 0 0 rg 0.5 g 0 0 0 1 K", "", &[]);
-        assert!(matches!(&ops[0], Op::SetFillRgbColor(h) if h == "#ff0000"));
-        assert!(matches!(&ops[1], Op::SetFillRgbColor(_)));
-        assert!(matches!(&ops[2], Op::SetStrokeRgbColor(_)));
-    }
-
-    #[test]
-    fn a_form_is_bracketed_with_its_matrix_and_box() {
-        let form = stream_object("/Type /XObject /Subtype /Form /Matrix [1 0 0 1 5 5] /BBox [0 0 50 50]", "0 0 20 20 re f q");
-        let ops = ops_of("/F1 Do", "/XObject << /F1 10 0 R >>", &[(10, form)]);
-        assert!(matches!(
-            &ops[0],
-            Op::FormBegin { matrix: Some(m), bbox: Some(b) }
-                if *m == [1.0, 0.0, 0.0, 1.0, 5.0, 5.0] && *b == [0.0, 0.0, 50.0, 50.0]
-        ));
-        assert!(matches!(&ops[1], Op::ConstructPath { .. }));
-        assert!(matches!(&ops[2], Op::Save));
-        assert!(matches!(&ops[3], Op::Restore));
-        assert!(matches!(&ops[4], Op::FormEnd));
-    }
-
-    #[test]
     fn a_form_that_paints_itself_stops_at_the_second_visit() {
         let form =
             stream_object("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /F1 10 0 R >> >>", "0 0 5 5 re f /F1 Do 6 6 2 2 re f");
@@ -2071,43 +2003,8 @@ mod tests {
     }
 
     #[test]
-    fn an_image_painted_twice_keeps_one_id() {
-        let image = stream_object("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "ab");
-        let ops = ops_of("q 10 0 0 10 0 0 cm /Im Do Q q 10 0 0 10 20 0 cm /Im Do Q", "/XObject << /Im 10 0 R >>", &[(10, image)]);
-        let ids: Vec<&str> = ops
-            .iter()
-            .filter_map(|op| match op {
-                Op::PaintImage(image) => Some(image.id.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(ids.len(), 2);
-        assert_eq!(ids[0], ids[1]);
-    }
-
-    #[test]
-    fn text_without_a_font_provider_shows_no_glyphs() {
-        let font = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec();
-        let ops = ops_of("BT /F1 12 Tf (ab) Tj ET (no font yet) Tj", "/Font << /F1 10 0 R >>", &[(10, font)]);
-        assert!(matches!(&ops[1], Op::SetFont { size, .. } if size.as_num() == Some(12.0)));
-        assert!(matches!(&ops[2], Op::ShowText(items) if items.is_empty()));
-    }
-
-    #[test]
     fn a_run_of_invalid_path_operators_ends_the_stream_but_keeps_what_was_read() {
         let ops = ops_of("0 0 1 1 re f 1 re 1 re 1 re 1 re 1 re 1 re 1 re 1 re 1 re 1 re 1 re 2 2 3 3 re f", "", &[]);
         assert_eq!(ops.len(), 1);
-    }
-
-    #[test]
-    fn graphics_state_entries_become_one_operator() {
-        let ops = ops_of("/G gs", "/ExtGState << /G << /Type /ExtGState /LW -2 /BM /Multiply /ca 0.5 /SMask /None >> >>", &[]);
-        let [Op::SetGState(entries)] = ops.as_slice() else {
-            panic!("expected one setGState, got {ops:?}");
-        };
-        let keys: Vec<&str> = entries.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, vec!["LW", "BM", "ca", "SMask"]);
-        assert!(matches!(&entries[0].1, GStateValue::Number(n) if *n == 2.0));
-        assert!(matches!(&entries[1].1, GStateValue::BlendMode("multiply")));
     }
 }

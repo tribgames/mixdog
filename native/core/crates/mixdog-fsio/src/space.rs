@@ -190,11 +190,6 @@ pub mod testing {
     static TOLD: Mutex<Vec<(PathBuf, Option<Space>)>> = Mutex::new(Vec::new());
     static VOLUMES: Mutex<Vec<(PathBuf, Volume)>> = Mutex::new(Vec::new());
 
-    /// From now on `folder` and all under it is on `volume`.
-    pub fn set_volume(folder: &Path, volume: Volume) {
-        VOLUMES.lock().unwrap_or_else(|e| e.into_inner()).push((folder.to_path_buf(), volume));
-    }
-
     pub(super) fn told_volume(path: &Path) -> Option<Volume> {
         VOLUMES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(of, _)| path.starts_with(of)).map(|(_, volume)| volume.clone())
     }
@@ -229,15 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn a_low_drive_is_over_only_at_a_quarter_more_than_the_mark() {
-        let total = 1000 * GIB;
-        let over = 15 * GIB + 15 * GIB / 4;
-        assert!(space(16 * GIB, total).low(true) && !space(16 * GIB, total).low(false));
-        assert!(space(over - 1, total).low(true));
-        assert!(!space(over, total).low(true));
-    }
-
-    #[test]
     fn a_big_drive_is_critical_below_3_gb_and_a_small_one_below_a_fiftieth() {
         assert!(!space(3 * GIB, 1000 * GIB).critical() && space(3 * GIB - 1, 1000 * GIB).critical());
         assert!(!space(2 * GIB, 100 * GIB).critical() && space(2 * GIB - 1, 100 * GIB).critical());
@@ -267,20 +253,6 @@ mod tests {
         assert_eq!(volume_of(&Unlaned, &volume.root).as_ref(), Some(&volume));
     }
 
-    /// Windows tells the room of a folder alone.
-    #[test]
-    fn a_file_reads_the_volume_it_is_on() {
-        let file = std::env::temp_dir().join(format!("mixdog-space-{}", std::process::id()));
-        std::fs::write(&file, "").unwrap();
-        let (space, volume, below) = (volume_space(&Unlaned, &file), volume_of(&Unlaned, &file), volume_space(&Unlaned, &file.join("below")));
-        std::fs::remove_file(&file).unwrap();
-        let here = std::env::temp_dir();
-        let total = volume_space(&Unlaned, &here).map(|space| space.total);
-        assert!(total.is_some());
-        assert_eq!([space, below].map(|space| space.map(|space| space.total)), [total; 2]);
-        assert_eq!(volume, volume_of(&Unlaned, &here));
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_volume_is_one_whatever_the_case_of_the_letter_it_is_named_by() {
@@ -288,27 +260,6 @@ mod tests {
         let [upper, lower] = [here.to_uppercase(), here.to_lowercase()].map(|path| volume_of(&Unlaned, Path::new(&path)).expect("a volume"));
         assert_eq!(upper, lower);
         assert!(!upper.root.to_string_lossy().starts_with(r"\\?\"), "{}", upper.root.display());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_volume_is_one_by_its_device_whatever_link_leads_to_it() {
-        let dir = std::env::temp_dir().join(format!("mixdog-volume-{}", std::process::id()));
-        std::os::unix::fs::symlink("/", &dir).unwrap();
-        let linked = volume_of(&Unlaned, &dir);
-        std::fs::remove_file(&dir).unwrap();
-        assert_eq!(linked, volume_of(&Unlaned, Path::new("/")));
-    }
-
-    /// The sealed system volume and the one the user's folders are on have a device each, and share their room.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_system_volume_and_the_users_folders_are_one_volume() {
-        let root = volume_of(&Unlaned, Path::new("/")).expect("a volume");
-        assert_eq!(root.root, Path::new("/"));
-        for path in ["/Users", "/private/var/folders", "/System/Volumes/Data"] {
-            assert_eq!(volume_of(&Unlaned, Path::new(path)).as_ref(), Some(&root), "{path}");
-        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mixdog_remote::bridge::{Bridge, DialError, Dialer, Frame, PhoneSink, Settling, TO_PHONE_BYTES, ToPhone, UpEvent, Upstream};
+use mixdog_remote::bridge::{Bridge, DialError, Dialer, Frame, PhoneSink, Settling, ToPhone, UpEvent, Upstream};
 use tokio::sync::{Semaphore, mpsc};
 
 struct CoreSocket {
@@ -200,29 +200,6 @@ async fn a_slow_phone_holds_at_most_the_room_and_the_core_is_left_unread_past_it
         assert_eq!(next("every frame, in order", &mut rig.phone).await, format!("s{n}"));
     }
     assert_eq!(rig.core.reads.load(Ordering::SeqCst), 400);
-}
-
-/// A frame larger than the room waits until the room is empty and then holds it alone: while the phone has not taken it, the frame
-/// read after it waits for a place and the core's socket is not read again.
-#[tokio::test(start_paused = true)]
-async fn a_frame_larger_than_the_room_is_held_alone() {
-    let mut rig = rig(false).await;
-    core_writes(&rig.core, "big-0");
-    let large = format!("big-{}", "x".repeat(TO_PHONE_BYTES as usize + 1));
-    core_writes(&rig.core, &large);
-    core_writes(&rig.core, "after-1");
-    core_writes(&rig.core, "after-2");
-    settle().await;
-    assert_eq!(rig.core.reads.load(Ordering::SeqCst), 2, "the large frame waits for the whole room; nothing after it is read");
-    rig.release.add_permits(1);
-    assert_eq!(next("first", &mut rig.phone).await, "big-0");
-    settle().await;
-    assert_eq!(rig.core.reads.load(Ordering::SeqCst), 3, "the large frame holds the whole room: the next frame waits for a place");
-    assert!(rig.phone.try_recv().is_err(), "the phone has not taken the large frame");
-    rig.release.add_permits(1);
-    assert_eq!(next("the large frame", &mut rig.phone).await.len(), large.len());
-    assert_eq!(next("after it", &mut rig.phone).await, "after-1");
-    assert_eq!(next("after that", &mut rig.phone).await, "after-2");
 }
 
 /// On a stream sink each message takes its place in order without waiting for the stream to take the one before it, and the

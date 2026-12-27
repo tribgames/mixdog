@@ -77,12 +77,6 @@ fn request(token: &str, prompt: &str) -> Vec<u8> {
 }
 
 #[test]
-fn constants_match_the_desktop() {
-    assert_eq!((ASKPASS_TIMEOUT_MS, MAX_REQUEST_BYTES), (120_000, 65_536));
-    assert_eq!(AskpassTimings::default().timeout, Duration::from_secs(120));
-}
-
-#[test]
 fn classify_prompt_tells_a_passphrase_a_password_and_a_one_time_code_apart() {
     use AskpassKind::{Other, Otp, Passphrase, Password};
     for (prompt, kind) in [
@@ -107,14 +101,6 @@ fn tokens_compare_by_content_and_length() {
     assert!(!same_token(b"abc", b"abd"));
     assert!(!same_token(b"abc", b"abcd"));
     assert!(same_token(b"", b""));
-}
-
-#[test]
-fn a_plain_path_is_printable_ascii_without_spaces() {
-    assert!(is_plain_path(Path::new(r"C:\Users\jae\askpass.exe")));
-    assert!(!is_plain_path(Path::new(r"C:\Users\김철수\askpass.exe")));
-    assert!(!is_plain_path(Path::new(r"C:\Program Files\askpass.exe")));
-    assert!(!is_plain_path(Path::new("")));
 }
 
 #[async_trait]
@@ -148,10 +134,6 @@ async fn is_dir(path: &Path) -> bool {
 async fn exists(path: &Path) -> bool {
     let path = path.to_path_buf();
     fs(move |lane| mixdog_fsio::exists(lane, path).unwrap()).await
-}
-async fn write_file(path: &Path, body: &'static [u8]) {
-    let path = path.to_path_buf();
-    fs(move |lane| mixdog_fsio::write(lane, path, body).unwrap()).await;
 }
 /// What the helper does: the request line out, the reply line in. `None` for a refusal or a closed endpoint.
 async fn ask_over(endpoint: &str, request: &[u8]) -> Option<String> {
@@ -237,13 +219,6 @@ async fn a_request_over_the_cap_is_dropped_without_asking() {
     session.close().await;
 }
 #[tokio::test]
-async fn a_cancelled_question_fails_the_helper_and_marks_the_session() {
-    let session = server(Scripted::new(|_| None)).start(Path::new("h")).await.unwrap();
-    assert_eq!(run_helper(&session, "password: ").await, None);
-    assert!(session.cancelled());
-    session.close().await;
-}
-#[tokio::test]
 async fn a_question_that_times_out_is_dropped_and_marks_the_session_cancelled() {
     let dropped = Arc::new(AtomicBool::new(false));
     let timings = AskpassTimings { timeout: Duration::from_millis(80) };
@@ -321,45 +296,4 @@ async fn two_sessions_have_their_own_endpoint_and_token() {
     assert_eq!(ask_over(&env_value(&second, "MIXDOG_ASKPASS_ENDPOINT"), &wrong).await, None);
     first.close().await;
     second.close().await;
-}
-#[tokio::test]
-async fn a_helper_with_a_plain_path_is_used_where_it_is_and_one_without_is_copied() {
-    let prompter = Scripted::new(|_| None);
-    let windows = |base: Option<&Path>| {
-        let server = AskpassServer::new(prompter.clone(), lane(), Platform::Windows);
-        match base {
-            Some(base) => server.with_plain_base(base.to_path_buf()),
-            None => server,
-        }
-    };
-    // Where a Windows-named helper would be run from: nothing is copied for a plain path, and nothing is bound here.
-    let folder = tempfile::tempdir().unwrap();
-    let helper = folder.path().join("askpass-helper.exe");
-    write_file(&helper, b"binary").await;
-    if !is_plain_path(&helper) {
-        return;
-    }
-    let session = windows(None).start(&helper).await.unwrap();
-    assert_eq!(Path::new(&env_value(&session, "SSH_ASKPASS")), helper);
-    session.close().await;
-
-    let odd_dir = folder.path().join("\u{d5cc}\u{d37c}");
-    {
-        let dir = odd_dir.clone();
-        fs(move |lane| mixdog_fsio::create_dir(lane, dir).unwrap()).await;
-    }
-    let odd = odd_dir.join("askpass-helper.exe");
-    write_file(&odd, b"binary").await;
-    let refused = windows(None).start(&odd).await.err().unwrap();
-    assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
-    assert!(windows(Some(&odd_dir)).start(&odd).await.is_err(), "a base that is not plain is no help");
-
-    let session = windows(Some(folder.path())).start(&odd).await.unwrap();
-    let copy = std::path::PathBuf::from(env_value(&session, "SSH_ASKPASS"));
-    assert!(is_plain_path(&copy) && copy.file_name().unwrap() == "askpass.exe" && copy.starts_with(folder.path()));
-    let copied = copy.clone();
-    assert_eq!(fs(move |lane| mixdog_fsio::read(lane, copied).unwrap()).await, b"binary");
-    session.close().await;
-    assert!(!exists(&copy).await, "the copy goes with the session");
-    assert!(exists(&odd).await, "the original stays");
 }

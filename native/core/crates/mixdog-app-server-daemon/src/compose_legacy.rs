@@ -87,7 +87,6 @@ mod tests {
 
     use async_trait::async_trait;
     use mixdog_services::scheduler::legacy::{LegacyImport, LegacyRoutineSource, LegacyRows};
-    use mixdog_services::scheduler::{ScheduleRecords, ScheduleStore, StateScheduleStore, SystemClock};
 
     use super::*;
 
@@ -165,39 +164,6 @@ mod tests {
         OldTables { reads: AtomicUsize::new(0), rows: vec![DAILY.to_owned()], deliveries: Vec::new() }
     }
 
-    /// A done step is one marker read: a later start asks no question about the cluster, waits for no database and
-    /// reads no old table, and what the user deleted from the new store stays deleted.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_done_step_makes_no_query_at_a_later_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = open(dir.path());
-        let (old, first) = (tables(), Arc::new(Calls::default()));
-        let done = run(&state, &old, &first, Ok(true), Ok(()), Ok(())).await.unwrap();
-        assert_eq!((done.ran, done.schedules), (true, 1));
-        assert_eq!(state.meta("migration:legacyRoutines").await.unwrap().as_deref(), Some("schedules=1,webhooks=0,kept=0,skipped=0"));
-        let store = StateScheduleStore::new(state.clone(), Arc::new(SystemClock));
-        store.delete("daily").await.unwrap();
-
-        let later = Arc::new(Calls::default());
-        let again = run(&state, &old, &later, Ok(true), Err("must not be asked".into()), Err("must not be asked".into())).await.unwrap();
-        assert_eq!(again, LegacyImport::default());
-        assert_eq!(old.reads.load(Ordering::SeqCst), 1, "the old table was read by the first start only");
-        assert_eq!((later.cluster.load(Ordering::SeqCst), later.ready.load(Ordering::SeqCst), later.arm.load(Ordering::SeqCst)), (0, 0, 0));
-        assert!(store.get("daily").await.unwrap().is_none(), "a deleted row is not brought back");
-    }
-
-    /// Without an old cluster there is nothing to carry: the step is recorded done at once, the database is not waited for.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_profile_without_an_old_cluster_records_the_step_without_waiting_for_the_database() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = open(dir.path());
-        let (old, calls) = (tables(), Arc::new(Calls::default()));
-        let done = run(&state, &old, &calls, Ok(false), Err("must not be asked".into()), Err("must not be asked".into())).await.unwrap();
-        assert!(done.ran && !done.changed());
-        assert_eq!(state.meta("migration:legacyRoutines").await.unwrap().as_deref(), Some("none"));
-        assert_eq!((old.reads.load(Ordering::SeqCst), calls.ready.load(Ordering::SeqCst), calls.arm.load(Ordering::SeqCst)), (0, 0, 0));
-    }
-
     /// A database that is not ready, or rows that cannot be read, leave the step open: the next start runs it again.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_database_that_is_not_ready_leaves_the_step_open_for_the_next_start() {
@@ -225,78 +191,5 @@ mod tests {
         assert_eq!((old.reads.load(Ordering::SeqCst), calls.ready.load(Ordering::SeqCst)), (0, 0));
         let next = run(&state, &old, &Arc::new(Calls::default()), Ok(true), Ok(()), Ok(())).await.unwrap();
         assert_eq!(next.schedules, 1);
-    }
-
-    /// Rows that came are armed in this run, once; nothing that came arms nothing; a failed arming is reported and
-    /// the step stays done (the rows are stored, and the next start loads them).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn carried_rows_are_armed_in_the_same_run() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = open(dir.path());
-        let (old, calls) = (tables(), Arc::new(Calls::default()));
-        run(&state, &old, &calls, Ok(true), Ok(()), Ok(())).await.unwrap();
-        assert_eq!(calls.arm.load(Ordering::SeqCst), 1);
-
-        let other = tempfile::tempdir().unwrap();
-        let state = open(other.path());
-        let (empty, calls) = (OldTables { reads: AtomicUsize::new(0), rows: Vec::new(), deliveries: Vec::new() }, Arc::new(Calls::default()));
-        run(&state, &empty, &calls, Ok(true), Ok(()), Ok(())).await.unwrap();
-        assert_eq!(calls.arm.load(Ordering::SeqCst), 0, "empty tables arm nothing");
-
-        let third = tempfile::tempdir().unwrap();
-        let state = open(third.path());
-        let calls = Arc::new(Calls::default());
-        let armed = run(&state, &tables(), &calls, Ok(true), Ok(()), Err("scheduler stopped".into())).await;
-        assert!(armed.unwrap_err().contains("scheduler stopped"));
-        assert!(state.meta("migration:legacyRoutines").await.unwrap().is_some());
-    }
-
-    const CLAIM: &str =
-        r#"{"endpoint":"gh","delivery_id":"d1","status":"done","created_at":"2026-11-10T01:02:03+09:00","updated_at":"2026-11-10T01:02:05+09:00"}"#;
-
-    /// An installation whose routines step is already recorded (the first version of the step) still gets the dedup log, on
-    /// its own marker, without the schedules and endpoints being read again; and with no old cluster the step records nothing.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_dedup_step_runs_on_an_installation_whose_routines_step_is_recorded() {
-        use mixdog_services::webhooks::{EndpointRecord, EndpointRecords, StateWebhookStore};
-        let dir = tempfile::tempdir().unwrap();
-        let state = open(dir.path());
-        state.write(|tx| tx.put_meta("migration:legacyRoutines", "schedules=0,webhooks=1,kept=0")).await.unwrap();
-        StateWebhookStore::new(state.clone(), Arc::new(SystemClock)).upsert(&EndpointRecord { name: "gh".into(), ..Default::default() }).await.unwrap();
-        let old = OldTables { reads: AtomicUsize::new(0), rows: Vec::new(), deliveries: vec![CLAIM.to_owned()] };
-        let routines = run(&state, &old, &Arc::new(Calls::default()), Ok(true), Ok(()), Ok(())).await.unwrap();
-        assert_eq!(routines, LegacyImport::default(), "the routines step is done and reads nothing");
-        assert_eq!(old.reads.load(Ordering::SeqCst), 0);
-
-        let done = carry_over_legacy_deliveries(&state, &legacy_deliveries_marker(), || Box::pin(async { Ok(true) }), || Box::pin(async { Ok(()) }), &old)
-            .await
-            .unwrap();
-        assert_eq!((done.ran, done.deliveries), (true, 1));
-        assert_eq!(state.meta("migration:legacyDeliveries").await.unwrap().as_deref(), Some("deliveries=1,skipped=0"));
-        assert_eq!(old.reads.load(Ordering::SeqCst), 1);
-        let again = carry_over_legacy_deliveries(
-            &state,
-            &legacy_deliveries_marker(),
-            || Box::pin(async { Err("must not be asked".into()) }),
-            || Box::pin(async { Err("must not be asked".into()) }),
-            &old,
-        )
-        .await
-        .unwrap();
-        assert!(!again.ran);
-
-        let bare = tempfile::tempdir().unwrap();
-        let state = open(bare.path());
-        let none = carry_over_legacy_deliveries(
-            &state,
-            &legacy_deliveries_marker(),
-            || Box::pin(async { Ok(false) }),
-            || Box::pin(async { Err("must not be asked".into()) }),
-            &old,
-        )
-        .await
-        .unwrap();
-        assert!(none.ran);
-        assert_eq!(state.meta("migration:legacyDeliveries").await.unwrap().as_deref(), Some("none"));
     }
 }

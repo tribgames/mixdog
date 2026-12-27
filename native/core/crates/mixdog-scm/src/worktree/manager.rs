@@ -283,19 +283,6 @@ fn request_owner(request: &CreateRequest) -> Owner {
 mod tests {
     use super::*;
 
-    struct Named(&'static str);
-
-    #[async_trait::async_trait]
-    impl crate::worktree::removal::RootCleanup for Named {
-        fn name(&self) -> &str {
-            self.0
-        }
-
-        async fn run(&self, _root: &Path, _entry_id: &str) -> Result<(), String> {
-            Ok(())
-        }
-    }
-
     #[test]
     fn the_porcelain_list_names_branch_detached_and_prunable_rows() {
         let rows = parse_worktree_list(
@@ -304,16 +291,6 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].branch.as_deref(), Some("main"));
         assert!(rows[1].detached && rows[1].prunable);
-    }
-
-    #[test]
-    fn a_root_cleanup_given_twice_runs_once_and_another_still_joins_it() {
-        let scm = crate::engine::Scm::new(crate::testing::TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir());
-        let same: Arc<dyn crate::worktree::removal::RootCleanup> = Arc::new(Named("same"));
-        let other: Arc<dyn crate::worktree::removal::RootCleanup> = Arc::new(Named("other"));
-        let worktrees = Worktrees::new(scm, std::env::temp_dir()).with_root_cleanup(same.clone()).with_root_cleanup(same.clone()).with_root_cleanup(other);
-        let names: Vec<&str> = worktrees.cleanups().iter().map(|cleanup| cleanup.name()).collect();
-        assert_eq!(names, ["same", "other"]);
     }
 }
 

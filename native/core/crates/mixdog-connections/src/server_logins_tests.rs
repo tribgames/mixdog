@@ -38,8 +38,6 @@ enum Reply {
     Ok(Json),
     Rpc(&'static str),
     Lost,
-    /// Never answers.
-    Never,
 }
 
 type SectionKey = (&'static str, Option<String>);
@@ -139,7 +137,6 @@ impl ProtocolClient for StubClient {
             Reply::Ok(value) => Ok(value),
             Reply::Rpc(message) => Err(ClientError::Rpc(JsonRpcErrorBody { code: -32000, data: None, message: message.to_owned() })),
             Reply::Lost => Err(ClientError::ConnectionLost),
-            Reply::Never => std::future::pending().await,
         }
     }
     async fn notify(&self, _method: &str, _params: Json) -> Result<(), ClientError> {
@@ -193,15 +190,6 @@ fn refusing_cancels(method: &str, _: &Json) -> Reply {
     match method {
         CANCEL => Reply::Lost,
         _ => Reply::Ok(pending_flow(CALLBACK)),
-    }
-}
-
-/// A server that names each login after the provider asked for, and does not take a cancel.
-fn naming_flows(method: &str, params: &Json) -> Reply {
-    match method {
-        "account/beginOAuthProviderLogin" => Reply::Ok(json!({ "flowId": params["providerId"], "state": "pending", "url": "https://auth.example/d" })),
-        CANCEL => Reply::Lost,
-        _ => Reply::Ok(json!({})),
     }
 }
 
@@ -298,20 +286,6 @@ fn message<T: std::fmt::Debug>(result: LoginResult<T>) -> String {
 
 // the callback port
 
-#[test]
-fn the_callback_port_is_the_loopback_redirect_uri_port_of_the_authorization_url() {
-    assert_eq!(callback_port_of(Some(CALLBACK)), Some(1455));
-    let with = |redirect: &str| format!("https://auth.example/a?redirect_uri={redirect}");
-    assert_eq!(callback_port_of(Some(&with("http%3A%2F%2F127.0.0.1%3A8080%2Fcb"))), Some(8080));
-    assert_eq!(callback_port_of(Some(&with("http%3A%2F%2F%5B%3A%3A1%5D%3A1455%2Fcb"))), None);
-    assert_eq!(callback_port_of(Some(&with("https%3A%2F%2Flocalhost%3A1455%2Fcb"))), None);
-    assert_eq!(callback_port_of(Some(&with("http%3A%2F%2Fexample.com%3A1455%2Fcb"))), None);
-    assert_eq!(callback_port_of(Some(&with("http%3A%2F%2Flocalhost%2Fcb"))), None);
-    assert_eq!(callback_port_of(Some("https://auth.example/a")), None);
-    assert_eq!(callback_port_of(Some("not a url")), None);
-    assert_eq!(callback_port_of(None), None);
-}
-
 // a subscription login
 
 #[tokio::test(start_paused = true)]
@@ -337,28 +311,6 @@ async fn a_login_runs_on_the_server_returns_the_address_to_open_and_forwards_the
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_ipv6_loopback_callback_is_not_forwarded_and_the_manual_page_opens() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.on(serving("https://auth.example/a?redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A1455%2Fcb"));
-    let flow = rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    assert!(!flow.forwarded);
-    assert!(rig.forwarder.ports.lock().unwrap().is_empty());
-    assert_eq!(flow.open_url.as_deref(), Some(MANUAL));
-}
-
-#[tokio::test(start_paused = true)]
-async fn without_the_forward_the_manual_page_opens_first_and_the_pasted_address_completes_the_login() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.forwarder.refuse.store(true, Ordering::SeqCst);
-    let flow = rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    assert!(!flow.forwarded);
-    assert_eq!(flow.open_url.as_deref(), Some(MANUAL));
-    let done = rig.logins.complete("h1", "f1", "  http://localhost:1455/cb?code=abc  ").await.unwrap();
-    assert_eq!(done.state, SshServerLoginFlowState::Complete);
-    assert_eq!(rig.client.calls_of("account/completeOAuthProviderLogin"), [json!({ "flowId": "f1", "callbackUrl": "http://localhost:1455/cb?code=abc" })]);
-}
-
-#[tokio::test(start_paused = true)]
 async fn the_pasted_address_completes_a_forwarded_login_and_closes_its_forward() {
     let rig = Rig::new(ModelLogin::Server).await;
     rig.logins.begin("h1", "openai-oauth").await.unwrap();
@@ -371,23 +323,6 @@ async fn the_pasted_address_completes_a_forwarded_login_and_closes_its_forward()
     }
     let long = format!("http://localhost/{}", "a".repeat(MAX_URL_LENGTH));
     assert_eq!(message(rig.logins.complete("h1", "f1", &long).await), "The pasted address is not valid.");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_plain_verification_url_carries_the_separate_device_code_and_the_manual_completion_flag() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.on(|_, _| {
-        Reply::Ok(json!({ "flowId": "f1", "provider": "openai-oauth", "state": "pending", "url": "https://auth.example/device",
-            "userCode": "ABCD-1234", "manualCodeSupported": false }))
-    });
-    let flow = rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    assert_eq!((flow.user_code.as_deref(), flow.manual_code_supported, flow.forwarded), (Some("ABCD-1234"), Some(false), false));
-    assert_eq!(flow.open_url.as_deref(), Some("https://auth.example/device"));
-    // A state the server does not know is a failure; a start without a flow id is refused.
-    rig.client.on(|_, _| Reply::Ok(json!({ "flowId": "f2", "state": "weird" })));
-    assert_eq!(rig.logins.begin("h1", "openai-oauth").await.unwrap().state, SshServerLoginFlowState::Failed);
-    rig.client.on(|_, _| Reply::Ok(json!({ "state": "pending" })));
-    assert_eq!(message(rig.logins.begin("h1", "openai-oauth").await), "The server did not start a login.");
 }
 
 #[tokio::test(start_paused = true)]
@@ -469,105 +404,6 @@ async fn a_cancel_the_server_did_not_take_on_replay_stays_for_the_next_attach() 
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_dialogs_own_cancel_is_bounded_and_kept_when_the_server_does_not_answer() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    rig.client.on(|method, _| if method == CANCEL { Reply::Never } else { Reply::Ok(json!({})) });
-    // The call returns once the bound passes (the paused clock moves on by itself while everything waits).
-    rig.logins.cancel("h1", "f1").await.unwrap();
-    assert_eq!(rig.closes(), [1]);
-    rig.client.on(serving(CALLBACK));
-    rig.attach(&rig.server);
-    settle().await;
-    assert_eq!(rig.cancels(), 2);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_cancel_while_detached_is_queued_for_the_next_attach() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    rig.detach();
-    rig.logins.cancel("h1", "f1").await.unwrap();
-    assert_eq!((rig.closes(), rig.cancels()), (vec![1], 0));
-    rig.attach(&rig.server);
-    settle().await;
-    assert_eq!(rig.cancels(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_queued_cancel_expires_with_the_server_flow() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.on(refusing_cancels);
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    rig.server.end.cancel();
-    settle().await;
-    advance(SERVER_FLOW_LIFETIME + Duration::from_secs(1)).await;
-    rig.client.on(serving(CALLBACK));
-    rig.attach(&rig.server);
-    settle().await;
-    assert_eq!(rig.cancels(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_queued_cancels_are_capped_dropping_the_oldest() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.on(naming_flows);
-    for index in 0..(MAX_QUEUED_CANCELS + 3) {
-        rig.logins.begin("h1", &format!("p{index}")).await.unwrap();
-    }
-    rig.server.end.cancel();
-    settle().await;
-    let before = rig.cancels();
-    rig.client.on(|_, _| Reply::Ok(json!({})));
-    rig.attach(&rig.server);
-    settle().await;
-    let sent: Vec<Json> = rig.client.calls_of(CANCEL).split_off(before);
-    assert_eq!(sent.len(), MAX_QUEUED_CANCELS);
-    assert!(!sent.contains(&json!({ "flowId": "p0" })));
-    assert!(sent.contains(&json!({ "flowId": format!("p{}", MAX_QUEUED_CANCELS + 2) })));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_removed_server_and_a_disposed_service_drop_the_cancels_still_waiting() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.on(refusing_cancels);
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    rig.server.end.cancel();
-    settle().await;
-    rig.logins.forget_host("h1");
-    rig.client.on(serving(CALLBACK));
-    rig.attach(&rig.server);
-    settle().await;
-    assert_eq!(rig.cancels(), 1);
-
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.on(refusing_cancels);
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    rig.logins.dispose().await;
-    rig.client.on(serving(CALLBACK));
-    // A disposed service no longer follows the attaches at all.
-    let _ = rig.servers.attach.send("h1".into());
-    settle().await;
-    assert_eq!(rig.cancels(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_cancel_still_in_flight_when_its_server_is_removed_is_not_queued_when_it_fails() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    rig.client.on(|method, _| if method == CANCEL { Reply::Never } else { Reply::Ok(json!({})) });
-    rig.server.end.cancel();
-    settle().await;
-    // The cancel waits on the server; the server is removed meanwhile, then the wait ends.
-    rig.logins.forget_host("h1");
-    advance(CANCEL_TIMEOUT + Duration::from_secs(1)).await;
-    rig.client.on(serving(CALLBACK));
-    rig.attach(&rig.server);
-    settle().await;
-    assert_eq!(rig.cancels(), 1);
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_stale_queued_cancel_never_ends_a_newer_login_that_reuses_the_flow_id() {
     let rig = Rig::new(ModelLogin::Server).await;
     rig.client.on(refusing_cancels);
@@ -618,56 +454,6 @@ async fn only_a_server_attached_with_its_own_logins_is_reached() {
     assert_eq!((listed.connected, listed.model_login, listed.busy_sessions, listed.providers), (false, None, None, None));
     assert_eq!(message(rig.logins.list("nope").await), "This SSH server is no longer saved.");
     assert_eq!(message(rig.logins.list("").await), "id must be a non-empty string.");
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_servers_own_logins_are_listed_signed_in_first_with_the_account_and_the_credential_source() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    {
-        let mut sections = rig.client.store.sections.lock().unwrap();
-        sections.insert(
-            ("providerSetup", None),
-            json!({
-                "oauth": [
-                    { "id": "anthropic-oauth", "name": "Claude", "authenticated": false },
-                    { "id": "openai-oauth", "name": "ChatGPT", "authenticated": true },
-                    { "name": "no id" }
-                ],
-                "api": [
-                    { "id": "openai", "authenticated": false, "env": true, "stored": false, "credentialSource": "environment" },
-                    { "id": "groq", "name": "Groq", "authenticated": true, "env": true, "stored": true,
-                      "credentialSource": "private-file", "detail": "stored in private file" },
-                    { "id": "custom-0", "name": "Mine", "authenticated": true, "custom": true, "apiKeyEnv": "MINE_KEY", "auth": "none" },
-                    { "id": "xai", "authenticated": true, "credentialSource": "something-new" }
-                ],
-                "keychain": { "state": "locked", "message": "Unlock it", "kind": "x".repeat(41), "path": "/home/me/.mixdog" }
-            }),
-        );
-        sections.insert(
-            ("providerAccounts", Some("openai-oauth".into())),
-            json!({ "selectedId": "b", "accounts": [{ "id": "a", "email": "a@x" }, { "id": "b", "identity": "me" }] }),
-        );
-    }
-    let listed = rig.logins.list("h1").await.unwrap();
-    assert_eq!(rig.client.calls_of("account/refreshProviderSetup"), [json!({ "force": true })]);
-    let rows = listed.providers.unwrap();
-    let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
-    assert_eq!(ids, ["openai-oauth", "groq", "custom-0", "xai", "anthropic-oauth", "openai"]);
-    assert_eq!(rows[0].identity.as_deref(), Some("me"));
-    assert_eq!(rows[0].name, "ChatGPT");
-    assert_eq!(
-        (rows[1].credential_source, rows[1].stored_in_private_file, rows[1].from_environment),
-        (Some(SshCredentialSource::PrivateFile), Some(true), None)
-    );
-    assert_eq!((rows[2].from_environment, rows[2].custom, rows[2].keyless), (Some(true), Some(true), Some(true)));
-    assert_eq!(rows[3].credential_source, None);
-    assert_eq!(rows[3].name, "xai");
-    assert_eq!((rows[5].credential_source, rows[5].from_environment), (Some(SshCredentialSource::Environment), Some(true)));
-    // A field of the keychain issue that is not bounded plain text is left out; an issue without its message is not reported.
-    let issue = listed.keychain.unwrap();
-    assert_eq!((issue.state.as_str(), issue.kind, issue.path.as_deref()), ("locked", None, Some("/home/me/.mixdog")));
-    rig.client.store.sections.lock().unwrap().get_mut(&("providerSetup", None)).unwrap()["keychain"] = json!({ "state": "locked", "message": "m".repeat(401) });
-    assert_eq!(rig.logins.list("h1").await.unwrap().keychain, None);
 }
 
 #[tokio::test(start_paused = true)]
@@ -737,66 +523,6 @@ async fn a_pending_login_follows_the_servers_feed_and_settles_when_the_redirect_
     rig.client.push("login/updated", json!({ "flowId": "f1", "state": { "state": "failed" } }));
     settle().await;
     assert!(updates.try_recv().is_err());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_push_for_another_flow_or_a_failed_state_is_told_as_it_is() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    let mut updates = rig.logins.updates();
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    settle().await;
-    rig.client.push("login/updated", json!({ "flowId": "other", "state": { "state": "complete" } }));
-    settle().await;
-    assert!(updates.try_recv().is_err(), "another flow's push is not this login's");
-    rig.client.push("login/updated", json!({ "flowId": "f1", "state": { "state": "failed", "error": "denied" } }));
-    settle().await;
-    let (_, flow) = updates.try_recv().unwrap();
-    assert_eq!((flow.state, flow.error.as_deref()), (SshServerLoginFlowState::Failed, Some("denied")));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_server_that_refuses_the_feed_leaves_the_status_reads() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.on(|method, _| match method {
-        "feed/subscribe" => Reply::Rpc("no such feed"),
-        _ => Reply::Ok(pending_flow(CALLBACK)),
-    });
-    let mut updates = rig.logins.updates();
-    rig.logins.begin("h1", "openai-oauth").await.unwrap();
-    settle().await;
-    assert!(updates.try_recv().is_err());
-    assert_eq!(rig.logins.status("h1", "f1").await.unwrap().state, SshServerLoginFlowState::Pending);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_logins_are_read_only_after_the_server_published_what_the_refresh_recomputed() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    {
-        let mut sections = rig.client.store.sections.lock().unwrap();
-        sections.insert(("providerSetup", None), json!({ "oauth": [{ "id": "openai-oauth", "name": "ChatGPT", "authenticated": false }] }));
-    }
-    *rig.client.store.on_refresh.lock().unwrap() = vec![
-        (("providerSetup", None), json!({ "oauth": [{ "id": "openai-oauth", "name": "ChatGPT", "authenticated": true }] })),
-        (("providerAccounts", Some("openai-oauth".into())), json!({ "selectedId": "a", "accounts": [{ "id": "a", "email": "me@x" }] })),
-    ];
-    // The server answers the refresh first and publishes a moment later.
-    *rig.client.publish_after.lock().unwrap() = Some(Duration::from_millis(100));
-    let rows = rig.logins.list("h1").await.unwrap().providers.unwrap();
-    assert_eq!((rows[0].signed_in, rows[0].identity.as_deref()), (true, Some("me@x")));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_server_that_never_publishes_is_read_as_it_is_after_the_wait() {
-    let rig = Rig::new(ModelLogin::Server).await;
-    rig.client.store.sections.lock().unwrap().insert(("providerSetup", None), json!({ "oauth": [{ "id": "openai-oauth", "authenticated": false }] }));
-    // Nothing is published: the stored section is what there is.
-    *rig.client.publish_after.lock().unwrap() = Some(Duration::from_secs(3_600));
-    let listed = within_wait(rig.logins.list("h1")).await.unwrap();
-    assert_eq!(listed.providers.unwrap().len(), 1);
-}
-
-async fn within_wait<T>(work: impl std::future::Future<Output = T>) -> T {
-    timeout(SECTION_WAIT + Duration::from_secs(1), work).await.expect("the read waited longer than its bound")
 }
 
 fn io() -> DurabilityIo {

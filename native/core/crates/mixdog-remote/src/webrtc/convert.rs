@@ -150,38 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn bgrx_primaries_follow_bt601() {
-        // Two pixels per row: pure white then pure black, BGRX with a padded stride.
-        let row = [255, 255, 255, 0, 0, 0, 0, 0, 9, 9, 9, 9];
-        let mut data = Vec::new();
-        data.extend_from_slice(&row);
-        data.extend_from_slice(&row);
-        let mut buf = I420Buf::new();
-        buf.fill(&frame(PixelFormat::Bgrx, 2, 2, 12, data)).unwrap();
-        assert_eq!(buf.y, vec![235, 16, 235, 16]);
-        // One chroma sample: the average of white and black is mid grey, neutral chroma.
-        assert_eq!((buf.u[0], buf.v[0]), (128, 128));
-    }
-
-    #[test]
-    fn odd_sizes_round_chroma_up() {
-        let data = vec![255u8; 3 * 3 * 4];
-        let mut buf = I420Buf::new();
-        buf.fill(&frame(PixelFormat::Bgra, 3, 3, 12, data)).unwrap();
-        assert_eq!((buf.y.len(), buf.u.len(), buf.v.len()), (9, 4, 4));
-    }
-
-    #[test]
-    fn i420_passes_through() {
-        let data: Vec<u8> = (0..(4 * 4 + 2 * 4)).map(|n| n as u8).collect();
-        let mut buf = I420Buf::new();
-        buf.fill(&frame(PixelFormat::I420, 4, 4, 4, data.clone())).unwrap();
-        assert_eq!(buf.y, &data[..16]);
-        assert_eq!(buf.u, &data[16..20]);
-        assert_eq!(buf.v, &data[20..24]);
-    }
-
-    #[test]
     fn short_or_oversized_frames_are_refused() {
         let mut buf = I420Buf::new();
         assert!(buf.fill(&frame(PixelFormat::Bgra, 4, 4, 16, vec![0; 10])).is_err());

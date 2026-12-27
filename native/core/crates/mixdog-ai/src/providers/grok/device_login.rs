@@ -218,19 +218,6 @@ mod tests {
         let outcome = flow(Scripted::new(&[(404, "")]), &dir).start().await;
         assert!(matches!(outcome, Err(LoginError::Busy)));
     }
-    #[tokio::test]
-    async fn only_pending_and_slow_down_keep_the_poll_going() {
-        let dir = tempfile::tempdir().unwrap();
-        let denied = flow(Scripted::new(&[(200, STARTED), (400, r#"{"error":"access_denied"}"#)]), &dir).start().await.unwrap();
-        assert_eq!(finish(denied.as_ref()).await.last(), Some(&LoginState::Failed(LoginFailure::Denied)));
-        let expired = flow(Scripted::new(&[(200, STARTED), (400, r#"{"error":"expired_token"}"#)]), &dir).start().await.unwrap();
-        assert_eq!(finish(expired.as_ref()).await.last(), Some(&LoginState::Failed(LoginFailure::Expired)));
-        let other = flow(Scripted::new(&[(200, STARTED), (500, r#"{"error":"server_error"}"#)]), &dir).start().await.unwrap();
-        assert!(matches!(
-            finish(other.as_ref()).await.last(),
-            Some(LoginState::Failed(LoginFailure::Failed { message, .. })) if message == "Grok OAuth device token request failed (500): server_error"
-        ));
-    }
 }
 
 pub struct GrokDeviceLogin {

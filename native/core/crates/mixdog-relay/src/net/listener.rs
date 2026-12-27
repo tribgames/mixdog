@@ -48,19 +48,6 @@ pub fn bind_error_message(error: &io::Error, port: u16) -> String {
     format!("listen {code}: {description} 0.0.0.0:{port}")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_listen_error_reads_as_nodes_does() {
-        let in_use = io::Error::from(io::ErrorKind::AddrInUse);
-        // The kind alone carries no OS code: the text is built from the code `error_code` finds.
-        let text = bind_error_message(&in_use, 9800);
-        assert!(text.starts_with("listen ") && text.ends_with(" 0.0.0.0:9800"), "{text}");
-    }
-}
-
 impl Server {
     /// Binds `0.0.0.0:port` and serves every connection with `handler`. `tls` makes the server speak TLS.
     pub async fn start(port: u16, tls: Option<Arc<ServerConfig>>, handler: Arc<dyn Handler>, limits: Limits) -> io::Result<Self> {

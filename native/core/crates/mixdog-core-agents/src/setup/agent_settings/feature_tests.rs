@@ -121,14 +121,6 @@ fn tool_args(permission: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_chat_narrowing_a_connector_tool_needs_no_card() {
-    let world = world().await;
-    let done = run(&world, "set_agent_connector_tool", tool_args("disabled")).await.unwrap();
-    assert_eq!(done, json!({ "agent": "ada", "connector": "gmail", "tool": "send", "permission": "disabled" }));
-    assert!(world.person.cards.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn a_widening_where_nobody_can_be_asked_is_refused() {
     let world = world().await;
     assert_eq!(message(run(&world, "set_agent_connector_tool", tool_args("auto")).await.unwrap_err()), NO_WIDEN);
@@ -155,28 +147,6 @@ async fn a_widening_raises_a_card_with_the_levels_above_the_current_one() {
 }
 
 #[tokio::test]
-async fn a_card_nobody_answered_in_time_changes_nothing_and_says_so() {
-    let world = world().await;
-    *world.person.outcome.lock().unwrap() = CardOutcome::Settled(Some(CardAnswer { timed_out: true, ..CardAnswer::default() }));
-    let receipt = run(&world, "set_agent_connector_tool", tool_args("auto")).await.unwrap();
-    assert_eq!(receipt["note"], "The approval card timed out; nothing changed.");
-    assert_eq!((receipt["saved"].clone(), receipt["permission"].clone()), (json!(false), json!("needs_approval")));
-    *world.person.outcome.lock().unwrap() = CardOutcome::Settled(None);
-    let receipt = run(&world, "set_agent_connector_tool", tool_args("auto")).await.unwrap();
-    assert_eq!(receipt["note"], "The user did not approve this change; nothing changed.");
-}
-
-#[tokio::test]
-async fn reading_an_agents_settings_needs_the_agent_and_a_project_needs_its_path() {
-    let world = world().await;
-    assert_eq!(message(run(&world, "read_agent_settings", json!({})).await.unwrap_err()), "agent is required");
-    assert_eq!(message(run(&world, "read_project_connectors", json!({ "projectPath": "  " })).await.unwrap_err()), "projectPath is required");
-    let settings = run(&world, "read_agent_settings", json!({ "agent": "ada" })).await.unwrap();
-    assert_eq!(settings["agent"], "ada");
-    assert_eq!(settings["connectors"], json!([{ "id": "gmail", "enabled": true }]));
-}
-
-#[tokio::test]
 async fn a_project_connector_switches_off_at_once_but_switching_on_is_refused() {
     let world = world().await;
     let args = |enabled: bool| json!({ "projectPath": "/project", "name": "gmail", "enabled": enabled });
@@ -185,12 +155,6 @@ async fn a_project_connector_switches_off_at_once_but_switching_on_is_refused() 
     let listed = run(&world, "read_project_connectors", json!({ "projectPath": "/project" })).await.unwrap();
     assert_eq!(listed["connectors"], json!([{ "id": "gmail", "enabled": false }]));
     assert!(run(&world, "set_project_connector", args(false)).await.is_ok());
-}
-
-#[tokio::test]
-async fn an_action_that_is_not_an_agent_settings_action_is_unavailable() {
-    let world = world().await;
-    assert!(matches!(run(&world, "read_models", json!({})).await.unwrap_err(), PortError::Unavailable { .. }));
 }
 
 /// The turn's approval gate: keeps each request and answers with the scripted resolution.

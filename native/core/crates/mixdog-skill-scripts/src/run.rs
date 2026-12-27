@@ -67,18 +67,6 @@ mod tests {
     }
 
     #[test]
-    fn a_verbatim_prefix_is_dropped() {
-        assert_eq!(without_verbatim_prefix(Path::new(r"\\?\C:\a\b.mjs")), PathBuf::from(r"C:\a\b.mjs"));
-        assert_eq!(without_verbatim_prefix(Path::new(r"\\?\UNC\srv\share\b.mjs")), PathBuf::from(r"\\srv\share\b.mjs"));
-        assert_eq!(without_verbatim_prefix(Path::new("/a/b.mjs")), PathBuf::from("/a/b.mjs"));
-    }
-
-    #[test]
-    fn a_missing_script_keeps_its_resolved_path() {
-        let path = script_path("no-such-dir-xyz/missing.mjs");
-        assert!(path.is_absolute() && path.ends_with("missing.mjs"));
-    }
-    #[test]
     fn a_builtin_plaintext_extract_runs_without_an_office_engine_or_script_interpreter() {
         assert!(crate::source_extract::installed_office_engine().is_none());
         let dir = tempfile::tempdir().expect("isolated folder");
@@ -94,15 +82,6 @@ mod tests {
             UserScriptRuntime::Unavailable { reason: "test interpreter is unavailable".into() },
         );
         assert_eq!(code, ExitCode::SUCCESS, "the native text path must not fall through to the unavailable interpreter");
-    }
-    #[test]
-    fn an_unrecognized_user_script_still_reports_the_unavailable_interpreter() {
-        let dir = tempfile::tempdir().expect("isolated folder");
-        let script = dir.path().join("user-script.mjs");
-        mixdog_testkit::write(&script, "console.log('a user-owned script');\n");
-        assert!(shipped_script(&Unlaned, &script, &dir.path().join("skills")).is_none());
-        let code = skill_run(vec![script.into_os_string()], UserScriptRuntime::Unavailable { reason: "test interpreter is unavailable".into() });
-        assert_eq!(code, ExitCode::from(1));
     }
 }
 

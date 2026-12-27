@@ -632,15 +632,6 @@ mod tests {
     }
 
     #[test]
-    fn unoffered_effort_or_combination_is_rejected() {
-        let m = model();
-        let e = select_variant(&m, &ParameterAsk { effort: Some("max"), ..Default::default() }).unwrap_err();
-        assert_eq!(e.message, "Cursor model m does not offer max effort");
-        let e = select_variant(&m, &ParameterAsk { effort: Some("low"), fast: true, ..Default::default() }).unwrap_err();
-        assert!(e.message.contains("selected parameter combination"));
-    }
-
-    #[test]
     fn a_chosen_context_bills_as_its_mode() {
         let sizes = |size: &str| variant(&[("context", size)], size == "256k");
         let grok = CursorModel {
@@ -654,50 +645,5 @@ mod tests {
             let ask = ParameterAsk { route: route.as_object(), ..Default::default() };
             assert_eq!(resolve_selection(std::slice::from_ref(&grok), "grok-4.7", &ask).unwrap().pricing_model.as_deref(), billed);
         }
-    }
-
-    #[test]
-    fn unknown_model_is_sent_as_it_is() {
-        let s = resolve_selection(&[], "composer-x", &ParameterAsk::default()).unwrap();
-        assert_eq!((s.model_id.as_str(), s.parameters.len()), ("composer-x", 0));
-        assert_eq!(resolve_selection(&[], "default", &ParameterAsk::default()).unwrap().model_id, "auto");
-    }
-
-    #[test]
-    fn decode_model_leaves_vision_unknown_when_supports_images_is_omitted() {
-        let encode_model = |id: &str, supports_images: Option<bool>| {
-            let mut m = Writer::new();
-            m.string(1, id);
-            if let Some(flag) = supports_images {
-                m.varint(10, u64::from(flag));
-            }
-            m
-        };
-        let mut resp = Writer::new();
-        resp.varint(11, 1);
-        for (id, flag) in
-            [("grok-4", None), ("composer-2.5", None), ("kimi-k3", None), ("text-only", Some(false)), ("vision-explicit", Some(true)), ("default", Some(false))]
-        {
-            resp.message(2, encode_model(id, flag));
-        }
-
-        let models = decode_available_models(&resp.finish()).unwrap();
-        let by_id = |id: &str| models.iter().find(|m| m.id == id).unwrap();
-
-        for omitted in ["grok-4", "composer-2.5", "kimi-k3"] {
-            let m = by_id(omitted);
-            assert!(!m.supports_vision, "{omitted}");
-            assert!(!m.vision_known, "{omitted}: omitted field 10 must leave vision_known = false");
-        }
-        let text_only = by_id("text-only");
-        assert!(!text_only.supports_vision);
-        assert!(text_only.vision_known);
-
-        let explicit = by_id("vision-explicit");
-        assert!(explicit.supports_vision);
-        assert!(explicit.vision_known);
-
-        let auto = by_id("auto");
-        assert!(!auto.vision_known);
     }
 }

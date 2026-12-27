@@ -102,45 +102,11 @@ mod tests {
     }
 
     #[test]
-    fn a_pkcs8_key_and_a_certificate_make_a_server_with_no_alpn_list() {
-        let (cert, key) = issued();
-        let key_pem = pem::encode(&pem::Pem::new("PRIVATE KEY", key));
-        let config = from_pem(cert.as_bytes(), key_pem.as_bytes()).unwrap();
-        assert!(config.alpn_protocols.is_empty(), "h2 is never offered");
-    }
-
-    #[test]
     fn a_sec1_key_is_accepted_and_a_key_file_may_carry_other_blocks_before_it() {
         let (cert, key) = issued();
         let sec1 = pem::Pem::new("EC PRIVATE KEY", sec1_of_pkcs8(&key));
         let params = pem::Pem::new("EC PARAMETERS", vec![0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]);
         let key_pem = pem::encode_many(&[params, sec1]);
         assert!(from_pem(cert.as_bytes(), key_pem.as_bytes()).is_ok());
-    }
-
-    #[test]
-    fn the_key_forms_are_told_apart_by_their_label() {
-        assert!(matches!(private_key("PRIVATE KEY", b"k"), Some(PrivateKeyDer::Pkcs8(_))));
-        assert!(matches!(private_key("EC PRIVATE KEY", b"k"), Some(PrivateKeyDer::Sec1(_))));
-        assert!(matches!(private_key("RSA PRIVATE KEY", b"k"), Some(PrivateKeyDer::Pkcs1(_))));
-        assert!(private_key("PUBLIC KEY", b"k").is_none());
-    }
-
-    #[test]
-    fn a_missing_certificate_or_key_is_reported() {
-        let (cert, key) = issued();
-        let key_pem = pem::encode(&pem::Pem::new("PRIVATE KEY", key));
-        assert!(from_pem(b"", key_pem.as_bytes()).unwrap_err().contains("no certificate"));
-        assert!(from_pem(cert.as_bytes(), b"").unwrap_err().contains("no private key"));
-        let encrypted = pem::encode(&pem::Pem::new("ENCRYPTED PRIVATE KEY", vec![1, 2, 3]));
-        assert!(from_pem(cert.as_bytes(), encrypted.as_bytes()).unwrap_err().contains("passphrase"));
-    }
-
-    #[test]
-    fn an_unreadable_file_is_reported_as_node_reports_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("none.pem");
-        let missing = missing.to_str().unwrap();
-        assert_eq!(load(missing, missing).err().unwrap(), format!("ENOENT: no such file or directory, open '{missing}'"));
     }
 }

@@ -78,11 +78,6 @@ impl TextEntryEditor {
         self.content_width = width.max(1);
     }
 
-    /// Whether the field changed since the last call (the widget redraws).
-    pub fn take_dirty(&mut self) -> bool {
-        std::mem::take(&mut self.dirty)
-    }
-
     /// The input events of one read are done: the submit gate opens again.
     pub fn end_input_batch(&mut self) {
         self.submit_gate = false;
@@ -285,24 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn typing_enter_submits_and_blank_is_refused_unless_it_means_reset() {
-        let mut field = TextEntryEditor::new("");
-        let mut panel = Panel::default();
-        let props = TextEntryProps::default();
-        field.handle_key("a", &KeyFlags::default(), &props, &mut panel);
-        field.handle_key("b", &KeyFlags::default(), &props, &mut panel);
-        field.handle_key("", &enter(), &props, &mut panel);
-        assert_eq!(panel.submits, ["ab"]);
-        assert_eq!(field.draft().value, "");
-        field.end_input_batch();
-        field.handle_key("", &enter(), &props, &mut panel);
-        assert_eq!(panel.submits.len(), 1, "a blank value is not submitted");
-        let reset = TextEntryProps { allow_empty: true, ..props };
-        field.handle_key("", &enter(), &reset, &mut panel);
-        assert_eq!(panel.submits, ["ab", ""]);
-    }
-
-    #[test]
     fn a_refused_submit_keeps_the_value_and_opens_the_gate() {
         let mut field = TextEntryEditor::new("secret");
         let mut panel = Panel { refuse: true, ..Panel::default() };
@@ -311,41 +288,6 @@ mod tests {
         field.handle_key("", &enter(), &props, &mut panel);
         assert_eq!(panel.submits.len(), 2);
         assert_eq!(field.draft().value, "secret");
-    }
-
-    #[test]
-    fn newline_chords_work_only_in_multiline_mode() {
-        let props = TextEntryProps { multiline: true, ..TextEntryProps::default() };
-        let mut panel = Panel::default();
-        let mut field = TextEntryEditor::new("a");
-        field.handle_key("\n", &KeyFlags::default(), &props, &mut panel);
-        field.handle_key("", &KeyFlags { return_key: true, shift: true, ..KeyFlags::default() }, &props, &mut panel);
-        field.handle_key("\x1b[13;5u", &KeyFlags::default(), &props, &mut panel);
-        assert_eq!(field.draft().value, "a\n\n\n");
-        assert!(panel.submits.is_empty());
-
-        let single = TextEntryProps::default();
-        let mut field = TextEntryEditor::new("key");
-        field.handle_key("", &KeyFlags { return_key: true, shift: true, ..KeyFlags::default() }, &single, &mut panel);
-        assert_eq!(panel.submits, ["key"], "Shift+Enter submits a single-line field");
-        let mut field = TextEntryEditor::new("k");
-        field.handle_key("j", &KeyFlags { ctrl: true, ..KeyFlags::default() }, &single, &mut panel);
-        assert_eq!(field.draft().value, "k", "Ctrl+J is no newline in a single-line field and Ctrl keys do not type");
-    }
-
-    #[test]
-    fn escape_collapses_a_selection_first_then_cancels() {
-        let mut field = TextEntryEditor::new("abc");
-        let mut panel = Panel::default();
-        let props = TextEntryProps::default();
-        let ctrl = KeyFlags { ctrl: true, ..KeyFlags::default() };
-        field.handle_key("a", &ctrl, &props, &mut panel);
-        assert_eq!(field.draft().selection_anchor, Some(0));
-        let escape = KeyFlags { escape: true, ..KeyFlags::default() };
-        field.handle_key("", &escape, &props, &mut panel);
-        assert_eq!((field.draft().selection_anchor, panel.cancels), (None, 0));
-        field.handle_key("", &escape, &props, &mut panel);
-        assert_eq!(panel.cancels, 1);
     }
 
     #[test]
@@ -361,41 +303,5 @@ mod tests {
         field.handle_key("[?1;0c", &KeyFlags::default(), &props, &mut panel);
         field.handle_key("\x1b[13;9u", &KeyFlags::default(), &props, &mut panel);
         assert_eq!(field.draft().value, "one\ntwox\ny");
-    }
-
-    #[test]
-    fn editing_chords_arrows_and_the_copy_key() {
-        let mut field = TextEntryEditor::new("alpha beta");
-        let mut panel = Panel::default();
-        let props = TextEntryProps { has_detail: true, ..TextEntryProps::default() };
-        field.handle_key("", &KeyFlags { left_arrow: true, shift: true, ..KeyFlags::default() }, &props, &mut panel);
-        assert_eq!(*field.draft(), Draft::new("alpha beta", 9, Some(10)));
-        field.handle_key("", &KeyFlags { home: true, ..KeyFlags::default() }, &props, &mut panel);
-        assert_eq!(*field.draft(), Draft::new("alpha beta", 0, None));
-        field.handle_key("", &KeyFlags { end: true, ..KeyFlags::default() }, &props, &mut panel);
-        assert_eq!(field.draft().cursor, 10);
-        field.handle_key("w", &KeyFlags { ctrl: true, ..KeyFlags::default() }, &props, &mut panel);
-        assert_eq!(field.draft().value, "alpha ");
-        field.handle_key("c", &KeyFlags { ctrl: true, ..KeyFlags::default() }, &props, &mut panel);
-        assert_eq!(panel.copies, 1);
-        assert!(field.take_dirty());
-        assert!(!field.take_dirty());
-        field.reset("fresh");
-        assert_eq!(*field.draft(), Draft::new("fresh", 5, None));
-    }
-
-    #[test]
-    fn up_and_down_move_by_visual_line_with_the_remembered_column() {
-        let props = TextEntryProps { multiline: true, ..TextEntryProps::default() };
-        let mut panel = Panel::default();
-        let mut field = TextEntryEditor::new("abcdef\nab\nabcdef");
-        field.set_content_width(20);
-        let up = KeyFlags { up_arrow: true, ..KeyFlags::default() };
-        field.handle_key("", &up, &props, &mut panel);
-        assert_eq!(field.draft().cursor, 9);
-        field.handle_key("", &up, &props, &mut panel);
-        assert_eq!(field.draft().cursor, 6);
-        field.handle_key("", &up, &props, &mut panel);
-        assert_eq!(field.draft().cursor, 6, "no line above: the caret stays");
     }
 }

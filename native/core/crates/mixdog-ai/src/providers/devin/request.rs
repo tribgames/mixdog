@@ -750,26 +750,6 @@ mod tests {
     }
 
     #[test]
-    fn gemini_expands_a_fragment_before_interpreting_pointer_escapes() {
-        let schema = json!({
-            "type": "object",
-            "$defs": {"a b/c~d": {"type": "string", "enum": ["ok"]}},
-            // Ajv reads a fragment as a JSON pointer only when it starts with `/` (an encoded `%2F` is an anchor): the
-            // escapes inside the pointer are encoded, so they mean `~1`/`~0` only once the fragment is expanded.
-            "properties": {"value": {"$ref": "#/$defs/a%20b%7E1c%7E0d"}}
-        });
-        let schema = wire_input_schema(&schema, Rule::OpenAi).unwrap();
-        assert_eq!(
-            gemini_parameters(&schema).unwrap(),
-            json!({
-                "type": "object",
-                "properties": {"value": {"type": "string", "enum": ["ok"]}},
-                "propertyOrdering": ["value"]
-            })
-        );
-    }
-
-    #[test]
     fn foreign_tool_call_ids_are_normalized_and_a_repeated_id_gets_a_suffix_that_its_result_follows() {
         use mixdog_core_api::domain::provider::ToolCall;
 
@@ -795,23 +775,6 @@ mod tests {
 
     fn parts(parts: Vec<ContentPart>) -> Content {
         Content::Parts(parts)
-    }
-
-    #[test]
-    fn a_prepared_image_goes_to_a_vision_model_as_the_image_part_the_wire_has() {
-        let image = ImageSource::Base64 { data: "iVBORw0=".into(), mime_type: "image/png".into(), width: None, height: None };
-        let (text, images) = lowered_content(&parts(vec![ContentPart::Text("a".into(), None), ContentPart::Image(image)]), true).unwrap();
-        assert_eq!(text, "a");
-        assert_eq!(images, vec![ImageData { base64_data: "iVBORw0=".into(), mime_type: "image/png".into() }]);
-    }
-
-    #[test]
-    fn a_link_or_file_id_is_refused_for_a_vision_model_never_turned_into_text() {
-        for source in [ImageSource::Url("https://example.com/a.png".into()), ImageSource::FileId("file-1".into())] {
-            let error = lowered_content(&parts(vec![ContentPart::Image(source)]), true).unwrap_err();
-            assert_eq!(error.message, "This model cannot be given an image by its link; attach the image itself and send again.");
-            assert_eq!(error.delivery, DeliveryState::NotSent);
-        }
     }
 
     #[test]

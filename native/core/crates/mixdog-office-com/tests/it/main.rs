@@ -26,8 +26,6 @@ mod excel_read;
 mod excel_read_live;
 #[path = "../host_protocol.rs"]
 mod host_protocol;
-#[path = "../no_powershell.rs"]
-mod no_powershell;
 #[path = "../platform.rs"]
 mod platform;
 #[path = "../platform_live.rs"]

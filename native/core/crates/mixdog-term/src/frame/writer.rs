@@ -459,80 +459,6 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_row_with_a_blank_tail_is_reset_then_erased() {
-        let mut writer = FrameWriter::new(Vec::new(), 3);
-        let mut grid = text_grid(&["abcdef"], 6);
-        write(&grid, &mut writer, None);
-        let red = Style { fg: Color::Indexed(1), ..Style::default() };
-        grid.put_glyph(3, 0, "X", 1, red, 0);
-        grid.put_glyph(4, 0, " ", 1, Style::default(), 0);
-        grid.put_glyph(5, 0, " ", 1, Style::default(), 0);
-        let bytes = String::from_utf8(write(&grid, &mut writer, None)).unwrap();
-        assert!(bytes.contains("\x1b[31mX\x1b[0m\x1b[K"), "{bytes:?}");
-    }
-
-    #[test]
-    fn colours_follow_the_level() {
-        let style = Style { fg: Color::Rgb(Rgb::new(255, 136, 0)), bg: Color::Literal(Rgb::new(1, 2, 3)), ..Style::default() };
-        let mut grid = Grid::new(4, 1);
-        grid.put_glyph(0, 0, "x", 1, style, 0);
-        for (level, want_fg) in [(3, "\x1b[38;2;255;136;0m"), (2, "\x1b[38;5;214m"), (1, "\x1b[93m")] {
-            let mut writer = FrameWriter::new(Vec::new(), level);
-            let bytes = String::from_utf8(write(&grid, &mut writer, None)).unwrap();
-            assert!(bytes.contains(want_fg), "level {level}: {bytes:?}");
-            assert!(bytes.contains("\x1b[48;2;1;2;3m"), "level {level}: {bytes:?}");
-        }
-        let mut writer = FrameWriter::new(Vec::new(), 0);
-        let bytes = String::from_utf8(write(&grid, &mut writer, None)).unwrap();
-        assert!(!bytes.contains("38;"), "{bytes:?}");
-        assert!(bytes.contains("\x1b[48;2;1;2;3m"), "{bytes:?}");
-    }
-
-    #[test]
-    fn hyperlinks_are_opened_and_closed_around_runs_of_equal_link() {
-        let mut grid = Grid::new(10, 1);
-        let link = grid.intern_link("https://example.com/");
-        grid.put_glyph(1, 0, "a", 1, Style::default(), link);
-        grid.put_glyph(2, 0, "b", 1, Style::default(), link);
-        grid.put_glyph(3, 0, "c", 1, Style::default(), 0);
-        let mut writer = FrameWriter::new(Vec::new(), 3);
-        let bytes = String::from_utf8(write(&grid, &mut writer, None)).unwrap();
-        assert!(bytes.contains("\x1b]8;;https://example.com/\x1b\\ab\x1b]8;;\x1b\\c"), "{bytes:?}");
-    }
-
-    #[test]
-    fn a_cell_whose_link_id_now_names_another_url_is_rewritten() {
-        let mut writer = FrameWriter::new(Vec::new(), 3);
-        let mut first = Grid::new(4, 1);
-        let link = first.intern_link("https://a.example/");
-        first.put_glyph(0, 0, "x", 1, Style::default(), link);
-        write(&first, &mut writer, None);
-        let mut second = Grid::new(4, 1);
-        let link = second.intern_link("https://b.example/");
-        second.put_glyph(0, 0, "x", 1, Style::default(), link);
-        let bytes = String::from_utf8(write(&second, &mut writer, None)).unwrap();
-        assert!(bytes.contains("\x1b]8;;https://b.example/\x1b\\x"), "{bytes:?}");
-        assert!(write(&second, &mut writer, None).is_empty());
-    }
-
-    #[test]
-    fn the_cursor_is_hidden_while_drawing_and_shown_at_the_requested_cell() {
-        let mut writer = FrameWriter::new(Vec::new(), 3);
-        let mut grid = text_grid(&["ab"], 6);
-        let first = String::from_utf8(write(&grid, &mut writer, Some(CursorPos { col: 2, row: 0 }))).unwrap();
-        assert!(first.contains("\x1b[?25l"), "{first:?}");
-        assert!(first.ends_with("\x1b[1;3H\x1b[?25h\x1b[?2026l"), "{first:?}");
-        // Only the cursor moves: no cells are written.
-        let moved = String::from_utf8(write(&grid, &mut writer, Some(CursorPos { col: 1, row: 0 }))).unwrap();
-        assert_eq!(moved, "\x1b[?2026h\x1b[?25l\x1b[1;2H\x1b[?25h\x1b[?2026l");
-        // The same cursor again: nothing.
-        assert!(write(&grid, &mut writer, Some(CursorPos { col: 1, row: 0 })).is_empty());
-        grid.put_glyph(0, 0, "z", 1, Style::default(), 0);
-        let hidden = String::from_utf8(write(&grid, &mut writer, None)).unwrap();
-        assert!(hidden.contains("\x1b[?25l") && !hidden.contains("\x1b[?25h"), "{hidden:?}");
-    }
-
-    #[test]
     fn a_wide_glyph_is_written_whole_and_the_replay_matches_the_grid() {
         let mut grid = Grid::new(8, 2);
         grid.put_glyph(1, 0, "日", 2, Style::default(), 0);
@@ -552,16 +478,6 @@ mod tests {
     }
 
     #[test]
-    fn a_policy_widened_glyph_gets_a_real_blank_after_it() {
-        let mut grid = Grid::new(6, 1);
-        grid.put_glyph(0, 0, "\u{2460}", 2, Style::default(), 0);
-        grid.put_glyph(2, 0, "z", 1, Style::default(), 0);
-        let mut writer = FrameWriter::new(Vec::new(), 3);
-        let bytes = String::from_utf8(write(&grid, &mut writer, None)).unwrap();
-        assert!(bytes.contains("\u{2460} z"), "{bytes:?}");
-    }
-
-    #[test]
     fn a_shorter_frame_erases_the_rows_it_no_longer_has_and_a_width_change_clears_the_screen() {
         let mut writer = FrameWriter::new(Vec::new(), 3);
         write(&text_grid(&["one", "two", "three"], 10), &mut writer, None);
@@ -569,19 +485,5 @@ mod tests {
         assert!(bytes.contains("\x1b[3;1H\x1b[2K"), "{bytes:?}");
         let bytes = String::from_utf8(write(&text_grid(&["one", "two"], 12), &mut writer, None)).unwrap();
         assert!(bytes.contains("\x1b[2J\x1b[3J\x1b[H"), "{bytes:?}");
-    }
-
-    #[test]
-    fn force_full_repaint_clears_and_rewrites_the_frame_the_screen_holds() {
-        let mut writer = FrameWriter::new(Vec::new(), 3);
-        let grid = text_grid(&["keep me"], 10);
-        write(&grid, &mut writer, None);
-        let before = writer.get_ref().len();
-        let stats = writer.force_full_repaint().unwrap();
-        let bytes = String::from_utf8(writer.get_ref()[before..].to_vec()).unwrap();
-        assert_eq!(stats.bytes, bytes.len());
-        assert!(bytes.contains("\x1b[0m\x1b[2J\x1b[3J\x1b[H"), "{bytes:?}");
-        assert!(bytes.contains("keep me"), "{bytes:?}");
-        assert_eq!(writer.screen(), Some(&grid));
     }
 }

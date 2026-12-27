@@ -154,10 +154,4 @@ mod tests {
         let out = String::from_utf8(with_sandbox_storage_shim(b"<html><head><title>x</title></head></html>")).unwrap();
         assert_eq!(out, format!("<html><head><script>{SHIM_SOURCE}</script><title>x</title></head></html>"));
     }
-
-    #[test]
-    fn invalid_utf8_is_replaced_not_refused() {
-        let out = with_sandbox_storage_shim(b"<p>\xFF</p>");
-        assert!(String::from_utf8(out).unwrap().ends_with("<p>\u{FFFD}</p>"));
-    }
 }

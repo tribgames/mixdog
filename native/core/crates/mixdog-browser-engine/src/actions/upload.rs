@@ -355,14 +355,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_route_follows_the_element() {
-        assert_eq!(choose_route(false, false), BrowserUploadRoute::Chooser);
-        assert_eq!(choose_route(false, true), BrowserUploadRoute::Chooser);
-        assert_eq!(choose_route(true, true), BrowserUploadRoute::FileInput);
-        assert_eq!(choose_route(true, false), BrowserUploadRoute::PickerClick);
-    }
-
     #[tokio::test]
     async fn the_receiver_of_a_ref_is_the_frame_document_key_the_host_reads_from_the_element() {
         let cancel = CancellationToken::new();

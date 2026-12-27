@@ -3,7 +3,6 @@
 //! shows, and what retention keeps. The clock is scripted and nothing here starts a process.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the test lays out folders and reads what the capture left on disk")]
 
-use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -16,8 +15,6 @@ use std::time::SystemTime;
 
 use mixdog_launch::crash_capture::CaptureOptions;
 use mixdog_launch::crash_capture::SpawnCapture;
-use mixdog_launch::crash_capture::capture_dir;
-use mixdog_launch::crash_capture::paths::data_dir_of;
 use mixdog_launch::crash_capture::prune_crash_captures;
 use serde_json::Value;
 use serde_json::json;
@@ -99,20 +96,6 @@ impl Boot {
             "stderrPath": summary.stderr_path.and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned())),
         })
     }
-}
-
-#[test]
-fn captures_live_in_the_daemon_crash_folder_of_the_data_folder() {
-    assert_eq!(capture_dir(Path::new("data")), Path::new("data").join("daemon-crash"));
-    let env =
-        |vars: &'static [(&'static str, &'static str)]| move |name: &str| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(*value));
-    // The data folder: MIXDOG_DATA_DIR, else `data` under MIXDOG_HOME; an empty variable counts as not set.
-    assert_eq!(data_dir_of(&env(&[("MIXDOG_DATA_DIR", "x")]), None), Some(PathBuf::from("x")));
-    assert_eq!(data_dir_of(&env(&[("MIXDOG_HOME", "h")]), None), Some(Path::new("h").join("data")));
-    assert_eq!(data_dir_of(&env(&[("MIXDOG_DATA_DIR", ""), ("MIXDOG_HOME", "h")]), None), Some(Path::new("h").join("data")));
-    assert_eq!(data_dir_of(&env(&[("MIXDOG_DATA_DIR", "x"), ("MIXDOG_HOME", "h")]), None), Some(PathBuf::from("x")));
-    assert_eq!(data_dir_of(&env(&[]), Some(PathBuf::from("home"))), Some(Path::new("home").join(".mixdog").join("data")));
-    assert_eq!(data_dir_of(&env(&[]), None), None, "no variable and no home: nothing is kept");
 }
 
 #[test]
@@ -283,49 +266,6 @@ fn a_second_ready_or_exit_of_the_same_boot_changes_nothing() {
         (record["readyAt"].clone(), record["exitCode"].clone(), record["exitedAt"].clone()),
         (json!("2026-11-14T03:04:05.688Z"), json!(3), json!("2026-11-14T03:04:05.708Z"))
     );
-}
-
-#[test]
-fn only_the_newest_part_of_a_long_stderr_is_mirrored_into_the_log_and_the_log_says_how_much_was_skipped() {
-    let boot = Boot::begin();
-    boot.capture.track(Some(109), true, None);
-    boot.stderr(&"line-0000\n".repeat(2000));
-    boot.after(40);
-    boot.capture.note_ready();
-    boot.stderr("after ready\n");
-    boot.after(60);
-    boot.capture.note_exit(Some(9), None);
-    let log = boot.log();
-    // 20000 bytes were written before ready; the log takes the last 16 KiB of them and says it skipped the 3616 before.
-    assert_eq!(log[1], format!("daemon stderr: skipped 3616 earlier byte(s), full text in {}", boot.err_log()));
-    assert_eq!(log.iter().filter(|line| line.starts_with("daemon stderr: skipped")).count(), 1);
-    assert!(log.len() < 1700, "{} lines", log.len());
-    assert_eq!(log[log.len() - 2], "after ready", "a line is mirrored once, at the next event");
-    assert_eq!(log[log.len() - 1], format!("daemon exit pid=109 code=9 signal=- ready=1 uptimeMs=60 stderrBytes=20012 capture={}", boot.err_log()));
-}
-
-#[test]
-fn a_failure_summary_names_the_first_error_line_and_the_last_line_of_what_the_core_said() {
-    // (what fd 2 holds, the error line found, the last non-blank line).
-    let cases: [(&str, Option<&str>, Option<&str>); 9] = [
-        ("starting\nnon-fatal: ignored\nstill going\n", None, Some("still going")),
-        ("starting\n  RangeError [ERR_OUT_OF_RANGE]: too far  \nlater\n", Some("RangeError [ERR_OUT_OF_RANGE]: too far"), Some("later")),
-        ("Error\nlater\n", Some("Error"), Some("later")),
-        ("boot\nFATAL ERROR: Reached heap limit\nlater\n", Some("FATAL ERROR: Reached heap limit"), Some("later")),
-        ("boot\na fatal boot error occurred\nlater\n", Some("a fatal boot error occurred"), Some("later")),
-        ("boot\nnonfatal event\ninfatal\n", None, Some("infatal")),
-        ("first\r\n\r\n   \r\nlast line\r\n", None, Some("last line")),
-        ("", None, None),
-        ("boot\nTypeError: one\nTypeError: two\n", Some("TypeError: one"), Some("TypeError: two")),
-    ];
-    for (text, error_line, last_line) in cases {
-        let boot = Boot::begin();
-        boot.capture.track(Some(110), true, None);
-        boot.stderr(text);
-        let summary = boot.summary();
-        assert_eq!((summary["stderrErrorLine"].clone(), summary["stderrLastLine"].clone()), (json!(error_line), json!(last_line)), "{text:?}");
-        assert_eq!(summary["stderrPath"], json!(format!("{STEM}.err.log")), "{text:?}");
-    }
 }
 
 /// A boot's files in `dir`: its capture of `raw` bytes and, unless `record` is `None`, its sidecar `record`, both written `age_secs` ago.

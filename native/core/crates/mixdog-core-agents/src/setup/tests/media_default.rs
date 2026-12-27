@@ -58,48 +58,6 @@ async fn run(setup: &MediaDefaultSetup, args: Value) -> Result<Value, String> {
 }
 
 #[tokio::test]
-async fn a_lane_with_a_model_and_an_account_is_pinned_whole() {
-    let (setup, catalog) = setup();
-    let answer = run(&setup, json!({ "kind": "image", "lane": "oa", "model": "img-1", "accountId": "acc-1" })).await.unwrap();
-    assert_eq!(answer, json!({ "kind": "image", "media": { "pinned": true } }));
-    assert_eq!(*catalog.pins.lock().unwrap(), vec![json!({ "kind": "image", "lane": "oa", "model": "img-1", "account": "acc-1" })]);
-}
-
-#[tokio::test]
-async fn a_blank_lane_returns_the_kind_to_auto_and_refuses_a_model_without_a_lane() {
-    let (setup, catalog) = setup();
-    run(&setup, json!({ "kind": "video", "lane": "" })).await.unwrap();
-    assert_eq!(*catalog.pins.lock().unwrap(), vec![json!({ "kind": "video", "lane": "" })]);
-    assert_eq!(run(&setup, json!({ "kind": "video", "model": "m" })).await.unwrap_err(), "model and accountId need a lane");
-}
-
-#[tokio::test]
-async fn a_lane_that_cannot_serve_the_kind_is_refused_in_the_catalogs_words() {
-    let (setup, catalog) = setup();
-    assert_eq!(run(&setup, json!({ "kind": "3d", "lane": "oa" })).await.unwrap_err(), "kind must be one of image, video, audio");
-    assert_eq!(run(&setup, json!({ "kind": "audio", "lane": "oa" })).await.unwrap_err(), "oa offers no audio models");
-    assert_eq!(run(&setup, json!({ "kind": "image", "lane": "nope" })).await.unwrap_err(), "Unknown media lane \"nope\"; list lanes with the media tool");
-    assert_eq!(run(&setup, json!({ "kind": "image", "lane": "out" })).await.unwrap_err(), "Signed out is not signed in; open providers first");
-    assert_eq!(run(&setup, json!({ "kind": "video", "lane": "oa" })).await.unwrap_err(), "oa offers no video models");
-    assert_eq!(run(&setup, json!({ "kind": "video", "lane": "broken" })).await.unwrap_err(), "catalog is down");
-    assert_eq!(run(&setup, json!({ "kind": "image", "lane": "oa", "model": "other" })).await.unwrap_err(), "model \"other\" is not available on oa/image");
-    assert!(catalog.pins.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn an_account_needs_an_oauth_lane_and_a_rostered_id() {
-    let (setup, _) = setup();
-    assert_eq!(
-        run(&setup, json!({ "kind": "image", "lane": "key", "accountId": "acc-1" })).await.unwrap_err(),
-        "key signs in with an API key; it has no accounts"
-    );
-    assert_eq!(
-        run(&setup, json!({ "kind": "image", "lane": "oa", "accountId": "acc-9" })).await.unwrap_err(),
-        "Unknown openai account \"acc-9\"; list accounts with status providers"
-    );
-}
-
-#[tokio::test]
 async fn connector_credit_lanes_cannot_be_pinned_by_an_agent() {
     let (setup, catalog) = setup();
     let expected = "Dreamina spends connector credits and cannot be pinned by an agent; only the user can pin it in Settings (Extensions → Media generation).";

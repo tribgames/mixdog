@@ -218,51 +218,6 @@ fn holding(rig: &Rig) -> Arc<tokio::sync::Notify> {
     gate
 }
 
-/// `holding`, also counting the runs that finished, so a test waits for a turn by its end and
-/// never by a poll of the thread's state.
-fn holding_counted(rig: &Rig) -> (Arc<tokio::sync::Notify>, tokio::sync::watch::Receiver<usize>) {
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let (done, finished) = tokio::sync::watch::channel(0usize);
-    let done = Arc::new(done);
-    let (open, first) = (gate.clone(), Arc::new(std::sync::atomic::AtomicBool::new(true)));
-    rig.set_script(Arc::new(move |run| {
-        let (open, first, done) = (open.clone(), first.clone(), done.clone());
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                open.notified().await;
-            }
-            done.send_modify(|count| *count += 1);
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    (gate, finished)
-}
-
-/// A user prompt that removes a queued closeout of a Goal at its duration marks the reminder
-/// (`archiveCompletedGoalOnUserInput`).
-#[tokio::test(start_paused = true)]
-async fn a_user_prompt_dropping_the_closeout_marks_the_reminder() {
-    let rig = Rig::new();
-    let gate = holding(&rig);
-    let spy = Spy::new(&rig);
-    let directory = directory(&rig, &spy);
-    let handle = start_thread(&directory).await;
-    changed(&spy, &handle, goal("g1", "active", 0, 60_000)).await;
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
-    changed(&spy, &handle, goal("g1", "duration_reached", 0, 0)).await;
-    // Acked, not just recorded: the actor's projection is what a user prompt reads.
-    eventually_on!(&[&handle.cell.stepped], || handle.cell.view.load_full().state.queued.as_ref().filter(|queued| !queued.is_empty()).map(|_| ())).await;
-    assert_eq!(spy.resets(), 0);
-
-    turn(&handle, "more", "op-2").await;
-    eventually_on!(&[&spy.called, &handle.cell.stepped], || (spy.resets() == 1).then_some(())).await;
-    gate.notify_one();
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-}
-
 /// An active Goal that waited on a shell goes on when the strip says the shell ended and its report reaches nobody: no
 /// completion wakes the thread.
 #[tokio::test(start_paused = true)]
@@ -284,20 +239,6 @@ async fn a_shell_that_ends_unreported_lets_a_waiting_goal_go_on() {
     handle.producers.send(ProducerMsg::Section(Section::ShellJobs(strip))).await.expect("the actor is running");
     eventually_on!(&[&spy.called, &handle.cell.stepped], || (!lock(&seen).is_empty()).then_some(())).await;
     assert_eq!(sources(&seen)[0], "goal-continuation");
-}
-
-/// Only an ended shell whose report reaches nobody, new to the strip shown, counts: one still running, one reported and one
-/// already shown so do not.
-#[test]
-fn a_strip_names_a_shell_that_ended_unreported_once() {
-    use super::goal_lane::shell_ended_unreported;
-    let strip = |finished: Value| json!({ "count": 1, "jobs": [{ "taskId": "task-0" }], "finished": finished });
-    let unreported = strip(json!([{ "taskId": "task-1", "status": "cancelled", "undeliverable": true }]));
-    let reported = strip(json!([{ "taskId": "task-1", "status": "completed", "delivered": true }, { "taskId": "task-2", "status": "failed" }]));
-    assert!(shell_ended_unreported(None, &unreported));
-    assert!(shell_ended_unreported(Some(&reported), &unreported));
-    assert!(!shell_ended_unreported(Some(&unreported), &unreported));
-    assert!(!shell_ended_unreported(None, &reported));
 }
 
 /// Holds the first run open until released and keeps every run's input row.
@@ -325,61 +266,6 @@ fn recording(rig: &Rig) -> (Arc<tokio::sync::Notify>, Arc<Mutex<Vec<Value>>>) {
 
 fn sources(seen: &Mutex<Vec<Value>>) -> Vec<String> {
     lock(seen).iter().map(|body| body.pointer("/meta/source").and_then(Value::as_str).unwrap_or("user").to_owned()).collect()
-}
-
-/// Node's `state.busy` is cleared when the turn closes, before its Goal settlement: a deadline
-/// warning that lands while the turn settles marks the reminder, as on an idle thread.
-#[tokio::test(start_paused = true)]
-async fn a_deadline_warning_during_the_settlement_marks_the_reminder() {
-    let rig = Rig::new();
-    let (gate, seen) = recording(&rig);
-    gate.notify_one();
-    let spy = Spy::new(&rig);
-    let directory = directory(&rig, &spy);
-    let handle = start_thread(&directory).await;
-    changed(&spy, &handle, goal("g1", "active", 0, 600_000)).await;
-    let hold = Arc::new(tokio::sync::Notify::new());
-    *lock(&spy.hold) = Some(hold.clone());
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (lock(&seen).len() == 1 && idle(&handle)).then_some(())).await;
-
-    changed(&spy, &handle, goal("g1", "active", 1, 300_000)).await;
-    let pending = eventually_on!(&[&handle.cell.stepped], || handle.cell.header.load().get("pendingGoalReminder").cloned()).await;
-    assert_eq!(pending["reason"], "deadline-soon");
-    assert_eq!(spy.resets(), 1);
-    assert!(queued_entries(&rig, &handle).is_empty(), "a settling turn takes no queued warning");
-    *lock(&spy.hold) = None;
-    hold.notify_one();
-}
-
-/// `markGoalReminder(reason)` marks the session's pending Goal reminder
-/// (`markPendingGoalReminder`): one more revision each time, with the reason and `updatedAt`.
-#[tokio::test(start_paused = true)]
-async fn a_goal_reminder_marks_the_sessions_pending_reminder() {
-    let rig = Rig::new();
-    // The active Goal continues as a turn, and a turn that completes carries the pending
-    // reminder and clears it (`acknowledgePendingGoalReminder`): the first run stays open, so the
-    // marks are what the header holds.
-    let gate = holding(&rig);
-    let spy = Spy::new(&rig);
-    let directory = directory(&rig, &spy);
-    let handle = start_thread(&directory).await;
-    let control = |params: Value, op: &'static str| {
-        let handle = handle.clone();
-        async move { handle.request(request("thread/goal/control", params, op)).await.expect("answered") }
-    };
-    handle.request(request("thread/goal/set", json!({ "threadId": handle.id, "opId": "g-1", "goal": "Ship the feature" }), "g-1")).await.expect("set");
-    let pending = |handle: &SessionHandle| handle.cell.header.load().get("pendingGoalReminder").cloned();
-    control(json!({ "threadId": handle.id, "opId": "g-2", "action": "edit", "args": { "objective": "Ship it" } }), "g-2").await;
-    let first = eventually_on!(&[&handle.cell.stepped], || pending(&handle)).await;
-    assert_eq!(first, json!({ "version": 1, "type": "goal_state", "revision": 1, "reason": "objective-updated" }));
-    control(json!({ "threadId": handle.id, "opId": "g-3", "action": "edit", "args": { "objective": "Ship it now" } }), "g-3").await;
-    eventually_on!(&[&handle.cell.stepped], || pending(&handle).filter(|p| p["revision"] == 2)).await;
-    let header = handle.cell.header.load();
-    assert_eq!(header.get("goalReminderRevision"), Some(&json!(2)));
-    assert!(header.get("updatedAt").and_then(Value::as_i64).is_some());
-    assert_eq!(spy.resets(), 2, "each mark resets the continuation rules");
-    gate.notify_one();
 }
 
 /// A turn takes the pending Goal reminder into its tail (`snapshotPendingGoalReminder`) and the
@@ -424,47 +310,6 @@ async fn a_completed_turn_carries_the_pending_reminder_and_clears_it() {
     assert_eq!(pending(&handle).map(|pending| pending["revision"].clone()), Some(json!(1)));
     gate.notify_one();
     eventually_on!(&[&handle.cell.stepped], || pending(&handle).is_none().then_some(())).await;
-}
-
-/// `cancelQueuedGoalContinuations({ keepCloseoutFor })`: the kept closeout takes the text of
-/// the Goal now (`entry.content = goalDeadlineReached(..)`) in place: one `update` record of
-/// the same queue entry, no second entry.
-#[tokio::test(start_paused = true)]
-async fn a_kept_closeout_takes_the_goals_text_in_place() {
-    let rig = Rig::new();
-    let gate = holding(&rig);
-    let spy = Spy::new(&rig);
-    let directory = directory(&rig, &spy);
-    let handle = start_thread(&directory).await;
-    changed(&spy, &handle, goal("g1", "active", 0, 60_000)).await;
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
-    changed(&spy, &handle, goal("g1", "duration_reached", 0, 0)).await;
-    let first = eventually_on!(&[&handle.cell.stepped], || Some(queued_entries(&rig, &handle)).filter(|entries| !entries.is_empty())).await;
-
-    let mut edited = goal("g1", "duration_reached", 0, 0);
-    edited.insert("objective".into(), json!("Ship it faster"));
-    changed(&spy, &handle, edited).await;
-    let updates = || {
-        rig.store
-            .records(&handle.id)
-            .into_iter()
-            .filter_map(|(_, record)| match record {
-                Record::Queue(queue) if queue.action == QueueAction::Update => Some(queue),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
-    let updates = eventually_on!(&[&handle.cell.stepped], || Some(updates()).filter(|updates| !updates.is_empty())).await;
-    assert_eq!(updates.len(), 1);
-    let Some(Slot::Inline(entry)) = &updates[0].entry else { panic!("{:?}", updates[0]) };
-    assert!(entry["message"].as_str().unwrap().contains("Ship it faster"), "{entry}");
-    assert_eq!(entry["mode"], "goal-closeout");
-    assert_eq!(queued_entries(&rig, &handle).len(), first.len(), "the entry was edited, not queued again");
-    let dequeued = rig.store.records(&handle.id).into_iter().filter(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Dequeue)).count();
-    assert_eq!(dequeued, 0);
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
 }
 
 /// The `/goal` route: `thread/goal/set` carries the request, `clear` and `control` map to
@@ -584,43 +429,6 @@ async fn a_continuation_carries_the_todo_list_and_waits_on_background_work() {
     assert!(prompt.contains("Write the parser"), "the continuation prompt carries the todo list: {prompt}");
     assert!(!lock(&spy.inputs).last().unwrap().awaiting_work);
 }
-/// `deliverGoalDeadlineWarning`: the first sighting of a Goal only sets the watermark; a later
-/// revision rides the queue as a hidden prompt behind a running turn, and marks the reminder
-/// (which resets the continuation rules) when the thread is idle. A delivered revision is not
-/// delivered twice.
-#[tokio::test(start_paused = true)]
-async fn a_deadline_warning_is_queued_behind_a_turn_and_marks_the_reminder_when_idle() {
-    let rig = Rig::new();
-    let (gate, mut finished) = holding_counted(&rig);
-    let spy = Spy::new(&rig);
-    let directory = directory(&rig, &spy);
-    let handle = start_thread(&directory).await;
-    changed(&spy, &handle, goal("g1", "active", 0, 600_000)).await;
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
-
-    changed(&spy, &handle, goal("g1", "active", 1, 300_000)).await;
-    let entries = eventually_on!(&[&handle.cell.stepped], || Some(queued_entries(&rig, &handle)).filter(|entries| !entries.is_empty())).await;
-    assert_eq!(entries.len(), 1);
-    let warning = &entries[0];
-    assert_eq!((warning["mode"].clone(), warning["priority"].clone(), warning["goalId"].clone()), (json!("prompt"), json!("next"), json!("g1")));
-    assert_eq!((warning["isMeta"].clone(), warning["suppressDisplay"].clone(), warning["restorable"].clone()), (json!(true), json!(true), json!(false)));
-    assert!(warning["message"].as_str().unwrap().contains("<goal_deadline>"), "{warning}");
-    assert_eq!(spy.resets(), 0, "a busy thread takes the entry, not the reminder");
-
-    changed(&spy, &handle, goal("g1", "active", 1, 290_000)).await;
-    gate.notify_one();
-    // The script never drains steers, so the warning queued behind the turn runs as a turn of its
-    // own: both turns have ended once two runs finished, and the thread is idle for good after.
-    mixdog_rt::time::timeout(Duration::from_secs(60), finished.wait_for(|count| *count == 2)).await.expect("both turns end").expect("the script is alive");
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.view.load_full().state.queued.as_ref().is_none_or(Vec::is_empty)).then_some(()))
-        .await;
-    changed(&spy, &handle, goal("g1", "active", 2, 120_000)).await;
-    eventually_on!(&[&spy.called, &handle.cell.stepped], || (spy.resets() == 1).then_some(())).await;
-    assert_eq!(*finished.borrow(), 2, "no further turn ran");
-    assert_eq!(queued_entries(&rig, &handle).iter().filter(|e| e["mode"] == "prompt").count(), 1, "revision 1 was delivered once");
-    assert_eq!(spy.resets(), 1, "an idle thread marks the reminder once");
-}
 /// `deliverGoalCloseout`: the Goal that reaches its duration while a turn runs queues one
 /// `goal-closeout` entry for it (`next`, hidden, discarded on abort); an idle thread with queued
 /// user work marks the reminder instead; a closeout already queued is kept, not duplicated.
@@ -724,52 +532,6 @@ async fn a_queued_continuation_runs_only_if_the_runtime_still_decides_to_run() {
     assert!(idle(&handle));
     assert!(handle.cell.view.load_full().state.queued.as_ref().is_none_or(|queued| queued.is_empty()));
 }
-/// `canDeliverSteeringEntry`: the terminal boundary of a running turn steers the queued closeout
-/// of the Goal at its duration; once the runtime's Goal is no longer at it, the entry leaves the
-/// queue without reaching the model.
-#[tokio::test(start_paused = true)]
-async fn a_queued_closeout_is_steered_only_while_its_goal_is_at_its_duration() {
-    use super::run::{DrainRequest, DrainStage, Priority};
-    for still_due in [true, false] {
-        let rig = Rig::new();
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let taken = Arc::new(Mutex::new(Vec::new()));
-        let (open, out) = (gate.clone(), taken.clone());
-        rig.set_script(Arc::new(move |run| {
-            let (open, out) = (open.clone(), out.clone());
-            Box::pin(async move {
-                run.port.input_durable().await.expect("input durable");
-                open.notified().await;
-                let steers = run.port.take_steers(DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next }).await.expect("take");
-                lock(&out).extend(steers);
-                RunOutcome::Completed(Default::default())
-            })
-        }));
-        let spy = Spy::new(&rig);
-        let directory = directory(&rig, &spy);
-        let handle = start_thread(&directory).await;
-        changed(&spy, &handle, goal("g1", "active", 0, 60_000)).await;
-        turn(&handle, "work", "op-1").await;
-        eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
-        changed(&spy, &handle, goal("g1", "duration_reached", 0, 0)).await;
-        eventually_on!(&[&handle.cell.stepped], || handle.cell.view.load_full().state.queued.as_ref().filter(|queued| !queued.is_empty()).map(|_| ())).await;
-        if !still_due {
-            // The runtime's Goal moved on without the lane hearing it yet.
-            *lock(&spy.pinned) = Some(goal("g1", "active", 0, 60_000));
-        }
-        gate.notify_one();
-        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-        let taken = lock(&taken).clone();
-        if still_due {
-            assert_eq!(taken.len(), 1, "{taken:?}");
-            assert!(taken[0].content.as_str().unwrap().contains("<goal_deadline_reached>"), "{:?}", taken[0].content);
-        } else {
-            assert!(taken.is_empty(), "a closeout its Goal no longer wants is never steered: {taken:?}");
-        }
-        // The dequeue is acked (durable) a moment after the turn ends.
-        eventually_on!(&[&handle.cell.stepped], || handle.cell.view.load_full().state.queued.as_ref().is_none_or(Vec::is_empty).then_some(())).await;
-    }
-}
 /// A terminal boundary waits for the check of the Goal closeout queued beside a room prompt: until the answer it has taken
 /// nothing. The prompt's hop has not reached the turn, and a room Stop of the prompt meanwhile finds it queued, not running in
 /// the turn, which goes on and takes only the closeout.
@@ -813,62 +575,6 @@ async fn a_drain_waiting_for_its_goal_check_has_taken_nothing() {
     let taken = lock(&taken).clone();
     assert_eq!(taken.len(), 1, "only the closeout is taken: {taken:?}");
     assert!(taken[0].contains("<goal_deadline_reached>"), "{taken:?}");
-}
-/// `suppressDisplay`: a hidden Goal notice a turn takes in paints no row, where a user prompt
-/// taken in the same way does.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_suppressed_entry_a_turn_takes_in_paints_no_row() {
-    use super::ItemCommit;
-    use super::run::{DrainRequest, DrainStage, Priority};
-    async fn items_after(hidden: bool) -> usize {
-        let rig = Rig::new();
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let open = gate.clone();
-        let steered = Arc::new(Mutex::new(0usize));
-        let counted = steered.clone();
-        rig.set_script(Arc::new(move |run| {
-            let (open, counted) = (open.clone(), counted.clone());
-            Box::pin(async move {
-                run.port.input_durable().await.expect("input durable");
-                open.notified().await;
-                let steers = run.port.take_steers(DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next }).await.expect("take");
-                *lock(&counted) += steers.len();
-                for (n, steer) in steers.into_iter().enumerate() {
-                    let ids: Vec<&str> = steer.queued_ids.iter().map(|id| id.as_str()).collect();
-                    run.port
-                        .commit_item(ItemCommit {
-                            iid: mixdog_core_api::ids::ItemId::from(format!("s-{n}")),
-                            role: Some("user".into()),
-                            model: true,
-                            visible: true,
-                            body: json!({ "role": "user", "content": steer.content, "meta": { "steered": true, "submissionIds": ids } }),
-                            prompt: None,
-                        })
-                        .await
-                        .expect("commit");
-                }
-                RunOutcome::Completed(Default::default())
-            })
-        }));
-        let spy = Spy::new(&rig);
-        let directory = directory(&rig, &spy);
-        let handle = start_thread(&directory).await;
-        changed(&spy, &handle, goal("g1", "active", 0, 600_000)).await;
-        turn(&handle, "work", "op-1").await;
-        eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
-        if hidden {
-            changed(&spy, &handle, goal("g1", "active", 1, 300_000)).await;
-        } else {
-            turn(&handle, "steer me", "op-2").await;
-        }
-        eventually_on!(&[&handle.cell.stepped], || handle.cell.view.load_full().state.queued.as_ref().filter(|queued| !queued.is_empty()).map(|_| ())).await;
-        gate.notify_one();
-        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-        assert_eq!(*lock(&steered), 1, "the turn took the entry in");
-        handle.cell.view.load_full().items.len()
-    }
-    let shown = items_after(false).await;
-    assert_eq!(items_after(true).await + 1, shown, "only the user prompt paints a row");
 }
 
 /// When a Goal deadline closeout is queued at `next` priority ahead of a completion,

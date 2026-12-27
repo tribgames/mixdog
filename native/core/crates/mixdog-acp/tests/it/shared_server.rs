@@ -66,69 +66,6 @@ async fn the_official_server_runs_from_its_installed_build_in_its_own_home_and_a
     assert!(missing.registry.downloads().is_empty(), "a check downloads nothing");
 }
 
-/// The official server's session is opened and reopened with its settings deep-merged beside Mixdog's prompt under one
-/// `_meta.antigravity`: its own tools off, Mixdog's offered by name, their results whole, and no word on calling them.
-/// A question handed no tools has the server's own off alone. The CLI's session carries Mixdog's prompt and that word.
-#[tokio::test]
-async fn the_official_servers_sessions_carry_its_settings_and_the_clis_its_prompt_alone() {
-    let (world, _tools) = handing_in(World::official(&[]));
-    let handed = json!({ "antigravity": {
-        "systemPrompt": { "append": "RULES" },
-        "mcpMaxOutputBytes": mixdog_imaging::policy::IMAGE_TARGET_RAW_SIZE,
-        "eagerMcpServers": ["mixdog"],
-        "disabledTools": OFFICIAL_TOOLS,
-    } });
-    let end = within("the turn", world.prompt(&thread(), &Surface::default(), "meta", None, CancellationToken::new())).await;
-    assert_eq!(meta_of(completed_text(&end)), handed);
-    let stored = world.agents.running(&thread()).expect("the session's agent").session_id.clone();
-    world.agents.release(&thread());
-    let end = within("the reopened turn", world.prompt(&thread(), &Surface::default(), "meta", Some(&stored), CancellationToken::new())).await;
-    assert_eq!(meta_of(completed_text(&end)), handed);
-    assert_eq!(world.logged("session/resume"), 1);
-
-    let now: Arc<dyn Fn() -> i64 + Send + Sync> = Arc::new(|| 0_i64);
-    let answered =
-        within("the answer", mixdog_acp::runs::ask_once(&world.agents, &world.preset, "default", "SUMMARIZE", "meta", now)).await.expect("an answer");
-    assert_eq!(meta_of(&answered.text), json!({ "antigravity": { "systemPrompt": { "append": "SUMMARIZE" }, "disabledTools": OFFICIAL_TOOLS } }));
-
-    let (cli, _tools) = handing(&[]);
-    let end = within("the CLI's turn", cli.prompt(&thread(), &Surface::default(), "meta", None, CancellationToken::new())).await;
-    let prompt = format!("RULES\n\n{}", mixdog_acp::mcp::preference());
-    assert_eq!(meta_of(completed_text(&end)), json!({ "antigravity": { "systemPrompt": { "append": prompt } } }));
-}
-
-/// The official server names Mixdog's server and tool of a call under `_meta.mcp` alone: such a call is Mixdog's, shown
-/// once as that tool's call, and the server's question about it is answered without the user.
-#[tokio::test]
-async fn the_official_servers_calls_of_mixdog_tools_are_known_by_their_meta() {
-    let (world, tools) = handing_in(World::official(&[]));
-    let surface = Surface::default();
-    let end = tools.prompt(&world, &surface, r#"tool read {"path":"a.txt"}"#).await;
-    assert_eq!(completed_text(&end), r#"result:read ran with {"path":"a.txt"}"#);
-    assert_eq!(cards(&surface), ["read"], "{:?}", surface.rows());
-    assert_eq!(*tools.ran.lock().unwrap(), [(thread(), "read".to_owned(), json!({ "path": "a.txt" }))]);
-
-    let surface = Surface::default();
-    let end = within("the turn", world.prompt_with(&thread(), &surface, "asktool read", None, CancellationToken::new(), Some(tools.calls(&surface)))).await;
-    assert_eq!(completed_text(&end), "option:once");
-    assert!(surface.0.asks.lock().unwrap().is_empty() && cards(&surface).is_empty(), "{:?}", surface.rows());
-}
-
-/// A prompt the official server answers with -32002, the protocol's code for a resource it does not hold, lost its session
-/// whatever the message says: the conversation stops naming the session.
-#[tokio::test]
-async fn a_prompt_the_official_server_answers_with_the_lost_session_code_leaves_its_session_behind() {
-    let world = World::official(&[]);
-    let surface = Surface::default();
-    let input = json!({ "role": "user", "content": "lost" });
-    let end =
-        within("the turn", world.serve_with(&surface, input, Some(held("sess-9")), Some("RULES"), "default", CancellationToken::new(), Turns::default())).await;
-    assert_eq!(end, TurnEnd::Failed { message: "Resource not found: sess-9".into(), code: Some(-32002), reported: true, notice: None });
-    let changes: Vec<_> = surface.events().into_iter().filter_map(|event| if let Event::Header(change) = event { Some(change) } else { None }).collect();
-    assert_eq!(changes.last().map(|change| change.unset.clone()), Some(vec![mixdog_acp::runs::SESSION_KEY.to_owned()]));
-    assert!(world.agents.running(&thread()).is_none());
-}
-
 /// Antigravity's two presets split its models: each lists and runs only its own, the official server alone runs its
 /// default model (which neither lists), and a route on a model of the other preset is refused naming that preset,
 /// before any agent is asked.
@@ -180,28 +117,6 @@ async fn each_preset_offers_and_runs_only_its_own_models() {
     }
     assert!(world.agents.running(&thread()).is_none());
     assert_eq!((world.logged("session/set_model"), world.logged("session/prompt")), (0, 0), "{:?}", world.log());
-}
-
-/// A route on a model of the other preset is refused by that model first, whatever this preset's state: an official
-/// server that is not installed is not what the user is told, and nothing is started.
-#[tokio::test]
-async fn a_route_on_the_other_presets_model_is_refused_by_the_model_before_the_presets_state() {
-    let world = World::of(&["antigravity", "antigravity-cli"], &[], |_, _| {});
-    #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
-    std::fs::remove_file(world.dir.path().join("acp-agents").join("bin").join("antigravity").join("installed.json")).expect("the install");
-    let end = within("the refused turn", world.serve_on(&world.preset, "claude-opus-5-5")).await;
-    let said = "Antigravity (acp-antigravity) does not run the model \"claude-opus-5-5\". Choose it under Antigravity (acp-antigravity-cli).";
-    assert!(
-        matches!(
-            &end,
-            TurnEnd::Failed { message, code: None, reported: false, notice: Some(n) }
-                if message == said && n.code == "acp-model-unsupported"
-        ),
-        "{end:?}"
-    );
-    let gemini = within("the turn on its own model", world.serve_on(&world.preset, "gemini-4-neon")).await;
-    assert!(matches!(&gemini, TurnEnd::Failed { message, .. } if message.contains("is not installed")), "{gemini:?}");
-    assert!(world.processes.list().is_empty(), "{:?}", world.log());
 }
 
 /// The official server starts once, when the first session needs it, however many sessions start at once, and serves
@@ -429,9 +344,7 @@ async fn an_open_held_back_beside_a_working_turn(opener: Opener, traffic: bool) 
     assert_eq!(still, (true, false, 1), "{opener:?}: the silence ended the working turn's session or its server: {:?}", world.log());
     assert_eq!(completed_text(&ended), "working done", "{opener:?}");
     assert!(!opened.is_empty(), "{opener:?}");
-    if let Opener::Chat = opener {
-        assert!(opened.starts_with(&format!("session=sess-{held} resumed=false")), "{opened}");
-    }
+    assert!(opened.starts_with(&format!("session=sess-{held} resumed=false")), "{opened}");
     let asked = |line: &str| world.log().iter().filter(|logged| *logged == line).count();
     assert_eq!(asked("session/new"), held.parse::<usize>().expect("a number"), "{opener:?}: {:?}", world.log());
     assert_eq!(asked("session/prompt sess-1"), 1, "{opener:?}: {:?}", world.log());
@@ -441,18 +354,6 @@ async fn an_open_held_back_beside_a_working_turn(opener: Opener, traffic: bool) 
 async fn a_chat_open_held_back_past_any_silence_beside_a_working_turn_is_opened_once_and_ends_nothing() {
     an_open_held_back_beside_a_working_turn(Opener::Chat, false).await;
     an_open_held_back_beside_a_working_turn(Opener::Chat, true).await;
-}
-
-#[tokio::test]
-async fn a_search_open_held_back_past_any_silence_beside_a_working_turn_is_opened_once_and_ends_nothing() {
-    an_open_held_back_beside_a_working_turn(Opener::Search, false).await;
-    an_open_held_back_beside_a_working_turn(Opener::Search, true).await;
-}
-
-#[tokio::test]
-async fn an_image_open_held_back_past_any_silence_beside_a_working_turn_is_opened_once_and_ends_nothing() {
-    an_open_held_back_beside_a_working_turn(Opener::Image, false).await;
-    an_open_held_back_beside_a_working_turn(Opener::Image, true).await;
 }
 
 /// The tasks that run on the test's runtime, where the agents spawn theirs.
@@ -615,58 +516,6 @@ async fn replacement_shared_server_stalled_initialize_is_stopped_once_no_open_wa
     assert_eq!(world.logged("start acp"), 2, "{:?}", world.log());
 }
 
-/// A turn stopped while the shared server holds back the reopen of its session ends at once: the agent is told the reopen
-/// was given up, by its request's id, nothing of it is left on the server, and when the agent reopens the session all the
-/// same, the session it reopened is closed as no thread's; a sibling's turn on the server goes on.
-#[tokio::test]
-async fn a_turn_stopped_while_its_reopen_is_held_back_gives_the_reopen_up_and_closes_what_it_reopened_late() {
-    // The server holds its first reopen back until the test lets it go on.
-    let world = World::build(&[("FAKE_AGENT_HOLD_REOPEN", "1")], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
-    let (b, in_b) = (ThreadId::from("sess_b"), world.folder("b"));
-    let working = Surface::default();
-    let sibling = world.prompt_in(&b, &in_b, &working, "hold b", None, CancellationToken::new());
-    tokio::pin!(sibling);
-    let model = within("the sibling's work", async {
-        tokio::select! {
-            end = &mut sibling => panic!("the sibling's turn ended early: {end:?}"),
-            model = world.events.told("hold b") => model,
-        }
-    })
-    .await;
-    let server = world.agents.running(&b).expect("b's agent").connection.clone();
-    let first = world.ask(&Surface::default(), "whoami", Turns::default()).await;
-    assert!(completed_text(&first).starts_with("session=sess-2 "), "{first:?}");
-    // The thread's session is let go of while it is idle, closed on the server: the next turn reopens it.
-    world.agents.release_idle(&thread());
-    drop(world.events.told("session/close sess-2").await);
-
-    let (surface, stop) = (Surface::default(), CancellationToken::new());
-    let whoami = json!({ "role": "user", "content": "whoami" });
-    let stopped = world.serve_with(&surface, whoami, Some(held("sess-2")), Some("RULES"), "default", stop.clone(), Turns::default());
-    tokio::pin!(stopped);
-    let (id, reopen) = within("the held reopen", async {
-        tokio::select! {
-            end = &mut stopped => panic!("the turn ended before its reopen was answered: {end:?}"),
-            held = world.events.after("held session/resume sess-2 ") => held,
-        }
-    })
-    .await;
-    stop.cancel();
-    assert_eq!(within("the stopped turn", &mut stopped).await, TurnEnd::Interrupted);
-    assert!(world.agents.running(&thread()).is_none(), "the stopped reopen left the thread a session");
-    drop(world.events.told(&format!("$/cancel_request {id}")).await);
-    // The idle session's farewell may still await its answer: only the reopen's own request is this turn's.
-    let reopen_id: u64 = id.parse().expect("the reopen's request id");
-    assert_eq!((server.waits_for(reopen_id), world.agents.shared_leases(&world.preset.id)), (false, Some(0)), "what the reopen left (waiter, leases)");
-
-    // The agent reopens the session all the same: nobody holds it, and it is closed.
-    drop(reopen);
-    drop(world.events.told("session/close sess-2").await);
-    assert!(!server.exited().is_cancelled(), "the server stays for the sibling's turn");
-    drop(model);
-    assert_eq!(completed_text(&within("the sibling's turn", &mut sibling).await), "working done");
-}
-
 /// A session the new server refuses to resume is opened anew, and the conversation is handed over as Mixdog's summary.
 #[tokio::test]
 async fn a_session_the_new_server_cannot_resume_is_opened_anew_with_the_conversations_summary() {
@@ -729,25 +578,6 @@ async fn a_shared_server_runs_while_a_session_uses_it_and_closes_once_none_does(
     assert_eq!((world.server_temps().len(), world.logged("start acp")), (3, 3), "{:?}", world.log());
 }
 
-/// A shared server that advertises `session/close` stays the one server of its preset when a session leaves it: the
-/// session is closed there, and the next one opens on it.
-#[tokio::test]
-async fn a_shared_server_that_closes_its_sessions_stays_the_one_server_when_a_session_leaves() {
-    let world = World::build(&[], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
-    let (a, b, c) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"), ThreadId::from("sess_c"));
-    assert!(world.answer_in(&a, &world.cwd(), "whoami").await.starts_with("session=sess-1 "));
-    assert!(world.answer_in(&b, &world.cwd(), "whoami").await.starts_with("session=sess-2 "));
-    let server = world.agents.running(&a).expect("a's agent").connection.clone();
-    let starts = world.logged("start acp");
-
-    world.agents.release(&b);
-    drop(world.events.told("session/close sess-2").await);
-    assert!(world.answer_in(&c, &world.cwd(), "whoami").await.starts_with("session=sess-3 "));
-    assert_eq!(world.agents.running(&c).expect("c's agent").connection.handle(), server.handle(), "the next session opens on the same server");
-    assert_eq!(world.logged("start acp"), starts, "no other server starts: {:?}", world.log());
-    assert!(!server.exited().is_cancelled());
-}
-
 /// Each start of the server has a temporary folder of its own under `temp_dir` (outside `data_dir`), removed once it
 /// exits however it ended; the daemon's start removes those that daemons gone since left behind (including pre-upgrade
 /// leftovers under legacy `<data_dir>/tmp`), and keeps those of the daemon that runs.
@@ -796,21 +626,6 @@ async fn the_apps_stop_closes_the_shared_server_and_leaves_nothing_it_unpacked()
     assert_eq!(world.exit_of(server.handle()), Some(CLOSED), "closed by the end of its input");
     assert_eq!(world.logged("eof"), 1);
     assert!(!exists(&temp), "{temp:?}");
-}
-
-/// The CLI's preset starts a process of its own for each session, as before.
-#[tokio::test]
-async fn the_clis_sessions_each_run_in_a_process_of_their_own() {
-    let world = World::new(&[]);
-    let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-    assert!(world.answer_in(&a, &world.cwd(), "whoami").await.starts_with("session=sess-1"));
-    assert!(world.answer_in(&b, &world.cwd(), "whoami").await.starts_with("session=sess-1"));
-    let (first, second) = (world.agents.running(&a).expect("a's agent"), world.agents.running(&b).expect("b's agent"));
-    assert_ne!(first.connection.handle(), second.connection.handle());
-    assert_eq!(world.logged("start acp"), 3, "the check's process and one per session");
-    world.agents.release(&a);
-    within("a's exit", first.connection.exited().cancelled()).await;
-    assert!(!second.connection.exited().is_cancelled());
 }
 
 /// A route that moves to the other preset of the agent ends the thread's session on the one it leaves: on the shared

@@ -173,12 +173,6 @@ impl SectionFeedState {
         let entry = inner.entries.get(&(section, key.map(str::to_owned)))?;
         Some((entry.revision, entry.change.clone()))
     }
-
-    #[cfg(test)]
-    pub(crate) fn entry_counts(&self) -> (usize, usize) {
-        let inner = lock(&self.inner);
-        (inner.entries.len(), inner.removed.len())
-    }
 }
 
 impl SectionFeedState {

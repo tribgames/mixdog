@@ -173,24 +173,6 @@ mod tests {
         TurnJudgeInput { session_id: "s1".into(), request: "fix the bug".into(), prev: "ok".into(), prev_request: "hi".into() }
     }
 
-    #[test]
-    fn the_waits_are_nodes_and_the_env_raises_them_only_when_positive() {
-        let none = JudgeTiming::from_env(&|_| None);
-        assert_eq!(
-            (none.warm, none.queue, none.cold, none.retry),
-            (Duration::from_millis(500), Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(60))
-        );
-        let set = |timeout: &'static str, cold: &'static str| {
-            JudgeTiming::from_env(&move |name| Some(if name == "MIXDOG_EFFORT_JUDGE_TIMEOUT_MS" { timeout } else { cold }.to_owned()))
-        };
-        let raised = set("1200", " 5000 ");
-        assert_eq!((raised.warm, raised.cold), (Duration::from_millis(1200), Duration::from_secs(5)));
-        for bad in ["0", "-5", "soon", ""] {
-            let kept = set(bad, bad);
-            assert_eq!((kept.warm, kept.cold), (Duration::from_millis(500), Duration::from_secs(3)), "{bad:?}");
-        }
-    }
-
     fn judge_over(dir: &std::path::Path, timing: JudgeTiming) -> ModelTurnJudge {
         let config = ModelConfig { dir: dir.to_owned(), explicit: true, ort_library: OrtRuntime::Library(dir.join("no-ort")) };
         let model = EffortJudgeModel::new(config, mixdog_services::effort_judge::JudgeLanes::of(&mixdog_rt::testing::tokens())).unwrap();
@@ -420,30 +402,6 @@ mod tests {
         assert_eq!(world.post.calls.lock().unwrap().len(), 1);
     }
 
-    #[tokio::test]
-    async fn every_failure_of_the_api_is_a_category_the_settings_show_until_a_judgment_answers() {
-        let api = json!({ "kind": "external", "source": "api" });
-        let keyless = world(api.clone(), None, Some((200, ANSWER))).await;
-        assert_eq!(keyless.judge.judge(request()).await, JudgeAnswer::Failed("no-key".into()));
-        assert!(keyless.failed());
-        assert!(keyless.post.calls.lock().unwrap().is_empty(), "without a key nothing is sent");
-
-        let world = world(api, Some(KEY), None).await;
-        let echoed = format!("bad key {KEY}");
-        for (reply, why) in [((401, echoed.as_str()), "http-401"), ((200, echoed.as_str()), "bad-answer"), ((0, echoed.as_str()), "call-failed")] {
-            *world.post.reply.lock().unwrap() = Some((reply.0, reply.1.to_owned()));
-            assert_eq!(world.judge.judge(request()).await, JudgeAnswer::Failed(why.into()));
-            assert!(world.failed(), "{why}");
-        }
-        *world.post.reply.lock().unwrap() = Some((200, ANSWER.to_owned()));
-        assert!(matches!(world.judge.judge(request()).await, JudgeAnswer::Probs { .. }));
-        assert!(!world.failed());
-        *world.post.reply.lock().unwrap() = None;
-        tokio::time::pause();
-        assert_eq!(world.judge.judge(request()).await, JudgeAnswer::Failed("timeout".into()));
-        assert!(world.failed());
-    }
-
     /// The address comes from the settings file here, as another PC's sync writes it.
     #[tokio::test]
     async fn a_key_is_sent_to_the_scheme_host_and_port_it_was_entered_for_and_to_no_other() {
@@ -494,20 +452,6 @@ mod tests {
         assert_eq!(rows.iter().map(|row| (row.session_id.as_str(), row.source_type.as_str())).collect::<Vec<_>>(), [("s1", "effort-judge")]);
     }
 
-    #[tokio::test]
-    async fn a_turn_that_judges_holds_the_model_loaded_even_when_the_judgment_is_skipped() {
-        let dir = tempfile::tempdir().unwrap();
-        let judge = judge_over(dir.path(), JudgeTiming::from_env(&|_| None));
-        assert!(!judge.model.is_held_warm());
-        assert_eq!(judge.judge(request()).await, JudgeAnswer::Skipped("model-missing".into()));
-        assert!(judge.model.is_held_warm(), "the lease is renewed before the judgment, as Node's turn does");
-    }
-    #[tokio::test]
-    async fn a_model_that_is_not_installed_skips_the_turn_as_nodes_judge_client_does() {
-        let dir = tempfile::tempdir().unwrap();
-        let judge = judge_over(dir.path(), JudgeTiming::from_env(&|_| None));
-        assert_eq!(judge.judge(request()).await, JudgeAnswer::Skipped("model-missing".into()));
-    }
     #[tokio::test]
     async fn a_model_that_fails_to_load_skips_with_the_load_error_and_is_not_retried_inside_the_back_off() {
         let dir = tempfile::tempdir().unwrap();

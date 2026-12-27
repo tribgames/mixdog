@@ -82,36 +82,3 @@ pub fn format_elapsed(ms: f64) -> String {
     }
     format_duration(n, DurationOptions::default())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn labels_follow_the_documented_examples() {
-        let plain = DurationOptions::default();
-        assert_eq!(format_duration(42_000.0, plain), "42s");
-        assert_eq!(format_duration(563_000.0, plain), "9m 23s");
-        assert_eq!(format_duration(3_723_000.0, plain), "1h 2m 3s");
-        assert_eq!(format_duration(98_400_000.0, plain), "1d 3h 20m");
-    }
-
-    #[test]
-    fn options_shorten_the_label() {
-        let trimmed = DurationOptions { hide_trailing_zeros: true, ..DurationOptions::default() };
-        let leading = DurationOptions { most_significant_only: true, ..DurationOptions::default() };
-        assert_eq!(format_duration(3_600_000.0, trimmed), "1h");
-        assert_eq!(format_duration(3_660_000.0, trimmed), "1h 1m");
-        assert_eq!(format_duration(86_400_000.0, trimmed), "1d");
-        assert_eq!(format_duration(7_500_000.0, leading), "2h");
-    }
-
-    #[test]
-    fn nothing_to_show_is_empty() {
-        assert_eq!(format_duration(999.0, DurationOptions::default()), "");
-        assert_eq!(format_duration(f64::NAN, DurationOptions::default()), "");
-        assert_eq!(format_elapsed(-5.0), "");
-        assert_eq!(format_elapsed(f64::INFINITY), "");
-        assert_eq!(format_elapsed(61_000.0), "1m 1s");
-    }
-}

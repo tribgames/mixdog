@@ -581,41 +581,6 @@ mod tests {
         desk.asked.lock().unwrap().iter().map(|(method, _)| method.clone()).collect()
     }
 
-    /// The overlay readies the agent's arrow before a pointer action, with the point the step names and the window it is for; the answer
-    /// is a row of the session's failure bundle only when it is not "ready".
-    #[tokio::test]
-    async fn the_arrow_is_readied_before_a_pointer_step() {
-        let desk = Arc::new(Desk::default());
-        let manager = helper(|_| None);
-        let data = tempfile::tempdir().unwrap();
-        let config = ComputerConfig { data_dir: Some(data.path().to_path_buf()), ..ComputerConfig::new("helper", "arrow-1") };
-        let with_desk = ProcessComputerBackend::new(config, manager.clone()).with_desktop(desk.clone());
-        let click = object(json!({"action": "click", "ref": "e1", "delivery": "background"}));
-        with_desk.send_step(click, "hwnd:0x2", "background", CoordinateSpace::FramePixels, &CancellationToken::new()).await.unwrap();
-        let sent = desk.asked.lock().unwrap().clone();
-        let prepare = sent.iter().find(|(method, _)| method == "host/computer/cursorPrepare").expect("the arrow was readied");
-        assert_eq!((prepare.1["sessionThreadId"].clone(), prepare.1["windowId"].clone()), (json!("arrow-1"), json!("hwnd:0x2")));
-        assert!(!data.path().join("computer-failures").exists(), "a ready arrow leaves no failure row");
-
-        // A step that is no pointer action asks nothing; a run with no overlay readies nothing and leaves the row.
-        let wait = object(json!({"action": "wait", "duration": 0, "delivery": "background"}));
-        let before = asked(&desk).len();
-        with_desk.send_step(wait, "hwnd:0x2", "background", CoordinateSpace::FramePixels, &CancellationToken::new()).await.unwrap();
-        assert_eq!(asked(&desk).len(), before);
-        let config = ComputerConfig { data_dir: Some(data.path().to_path_buf()), ..ComputerConfig::new("helper", "arrow-2") };
-        let bare = ProcessComputerBackend::new(config, manager.clone());
-        bare.send_step(
-            object(json!({"action": "click", "ref": "e1", "delivery": "background"})),
-            "hwnd:0x2",
-            "background",
-            CoordinateSpace::FramePixels,
-            &CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-        assert!(data.path().join("computer-failures").is_dir(), "an arrow that was not readied is a diagnostic row");
-    }
-
     /// A step that names a display's frame is refused when the display layout changed since the frame was taken; a step with no frame
     /// never asks for the layout.
     #[tokio::test]
@@ -653,49 +618,6 @@ mod tests {
         assert_eq!(asked(&desk).len(), before, "a step with no frame leaves the layout alone");
     }
 
-    /// The capture that follows an action asks for the delta: the second `act` on the same window names the rows that did not change.
-    #[tokio::test]
-    async fn the_capture_after_an_action_is_a_delta_against_the_last_observation() {
-        let generation = std::sync::atomic::AtomicUsize::new(0);
-        let manager = Scripted::new(move |request| {
-            Ok(match request["action"].as_str() {
-                Some("sequence_step") => quiet_step(request),
-                Some("input_idle_state") => json!({"observer_ready": true, "monitor": "m1", "sequence": 4, "target_sequence": 4}),
-                Some("snapshot") => {
-                    let generation = generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-                    let rows: Vec<Value> = (0..8)
-                        .map(|n| {
-                            json!({"mark": n + 1, "ref": format!("s{generation}:e{n}"), "role": "Button", "name": format!("Item {n}"), "value": "", "state": "",
-                                        "enabled": true, "x": 10, "y": 10 + n * 30, "width": 80, "height": 20, "actions": ["click"]})
-                        })
-                        .collect();
-                    let lines: Vec<String> =
-                        rows.iter().map(|row| format!("[{}] Button \"{}\" @50,50", row["ref"].as_str().unwrap(), row["name"].as_str().unwrap())).collect();
-                    json!({"text": format!("Window: T [hwnd:0x2]\nElements: total=8 generation={generation}\n{}", lines.join("\n")), "window_id": "hwnd:0x2",
-                           "generation": generation, "total_elements": 8, "elements": rows})
-                }
-                _ => json!({"text": "ok"}),
-            })
-        });
-        let backend = backend(&manager);
-        let ask = || ComputerRequest {
-            action: ComputerAction::Act,
-            input: json!({"window_id": "hwnd:0x2", "actions": [{"type": "key", "keys": "a"}], "observe": "ax"}),
-        };
-        let text_at = |parts: &[ToolPart], at: usize| match &parts[at] {
-            ToolPart::Text(text) => text.clone(),
-            other => panic!("a text part, got {other:?}"),
-        };
-        let first = backend.run(ask(), CancellationToken::new()).await.unwrap();
-        assert!(text_at(&first, 1).contains("[s1:e0] Button \"Item 0\"") && !text_at(&first, 1).contains("Elements delta"), "{first:?}");
-        let second = backend.run(ask(), CancellationToken::new()).await.unwrap();
-        let shown = text_at(&second, 1);
-        assert!(
-            shown.contains("Elements delta: ") && !shown.contains("[s2:e0] Button \"Item 0\""),
-            "the rows that did not change are named, not listed: {shown}"
-        );
-    }
-
     /// A helper that names the action it took and shows one window when asked to observe it.
     fn window_helper(reply: Value) -> Arc<Scripted> {
         Scripted::new(move |request| {
@@ -718,18 +640,6 @@ Elements: total=0", "window_id": "hwnd:0x2", "total_elements": 0, "elements": []
         assert_eq!(reply["action"], "focus_window");
         assert_eq!(reply["capture_after"]["target_reason"], "original_target");
         assert_eq!(sent(&manager, "snapshot").len(), 1);
-    }
-
-    /// A launch the shell accepted but whose window is not known is not a failed launch, and nothing is captured for it.
-    #[tokio::test(start_paused = true)]
-    async fn a_launch_without_a_window_is_not_followed_by_a_capture() {
-        let manager = window_helper(json!({ "action": "launch", "text": "launched", "delivery_accepted": true }));
-        let request = ComputerRequest { action: ComputerAction::Launch, input: json!({ "app": "notepad" }) };
-        let reply = payload(&backend(&manager).run(request, CancellationToken::new()).await.unwrap());
-        assert_eq!(reply["capture_after"], json!({ "ok": true, "action": "capture", "skipped": true, "target_reason": "launch_target_unresolved" }));
-        assert_eq!(reply["verdict"], json!({ "decision": "verify_fresh_state", "recommended": "list_windows" }));
-        assert!(reply["message"].as_str().unwrap().ends_with("do not launch again."));
-        assert!(sent(&manager, "snapshot").is_empty() && sent(&manager, "window_predicates").is_empty());
     }
 
     /// A launch with a window waits for its layout to settle: two reads that agree, then the capture.

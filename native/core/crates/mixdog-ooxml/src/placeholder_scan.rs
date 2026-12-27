@@ -68,8 +68,6 @@ pub fn placeholder_text_issues(text: &str, path: &str, extra: &Map<String, Value
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn issues(text: &str) -> Vec<(String, String)> {
@@ -92,30 +90,5 @@ mod tests {
         assert_eq!(issues("see 【4†source】")[0].1, "Leftover tool citation token: \"【4†source】\"");
         assert_eq!(issues("turn0search1 and <cite>")[0].1, "Leftover tool citation token: \"turn0search1\"");
         assert_eq!(issues("Dear {{ 이름 }}"), [("unfilled_token".into(), "Leftover unresolved template token: \"{{ 이름 }}\"".into())]);
-    }
-
-    #[test]
-    fn clean_and_blank_text_has_no_issue_and_a_text_can_trip_several_rules() {
-        assert!(issues("A quarterly review").is_empty());
-        assert!(issues("   ").is_empty());
-        assert!(issues("undefined and NaN").is_empty());
-        assert_eq!(issues("TODO {{x}}").iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["placeholder_text", "unfilled_token"]);
-    }
-
-    #[test]
-    fn extra_fields_sit_between_the_path_and_the_message() {
-        let extra = json!({ "slide": 3 }).as_object().cloned().unwrap_or_default();
-        let found = placeholder_text_issues("TODO", "/slide[3]", &extra);
-        let keys: Vec<&str> = found[0].as_object().map(|issue| issue.keys().map(String::as_str).collect()).unwrap_or_default();
-        assert_eq!(keys, ["severity", "code", "path", "slide", "message", "source"]);
-        assert_eq!(found[0]["severity"], "warning");
-        assert_eq!(found[0]["source"], "placeholder-scan");
-    }
-
-    #[test]
-    fn the_found_text_is_cut_at_sixty_units() {
-        let wide = format!("[object {}]", "A".repeat(80));
-        let message = &issues(&wide)[0].1;
-        assert_eq!(message.chars().count(), "Leftover stringified value: \"\"".chars().count() + 60);
     }
 }

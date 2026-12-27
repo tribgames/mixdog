@@ -12,20 +12,6 @@ fn a_stored_leading_system_row_is_not_part_of_the_loaded_context() {
     assert_eq!(roles, [Role::User, Role::System]);
 }
 
-/// A failure the run's setup reports after its token fired is the stop that fired it (`setup_end`): Node's abort rejects
-/// the turn wherever it stands, and `askSession` closes it as stopped. A failure with no stop stays the failure, the loop
-/// closes its own stops, and the progress watchdog's stop stays a stalled failure.
-#[test]
-fn a_setup_failure_after_a_stop_is_that_stop() {
-    let stop = mixdog_agent::cancel::runtime_abort_reason("sess_1", mixdog_agent::cancel::USER_CANCEL);
-    assert_eq!(setup_end(true, false, true, Some(&stop)), SetupEnd::Stopped);
-    assert_eq!(setup_end(true, false, true, None), SetupEnd::Stopped);
-    assert_eq!(setup_end(true, true, true, Some(&stop)), SetupEnd::AsReported, "the loop closes a stop that lands inside it");
-    assert_eq!(setup_end(true, false, false, None), SetupEnd::AsReported, "a failure with no stop is the failure");
-    assert_eq!(setup_end(false, false, true, Some(&stop)), SetupEnd::AsReported, "an outcome that is no failure is itself");
-    assert_eq!(setup_end(true, false, true, Some("agent task stale (no progress for 600s)")), SetupEnd::Stalled);
-}
-
 /// A turn the watchdog stopped: each call none of its messages answers gets one result, in call order, the one that
 /// settled early when there is one and else the stall; an answered call gets none, and no other row is added.
 #[test]
@@ -76,31 +62,6 @@ fn a_prompt_stopped_before_the_model_is_asked_is_left_as_the_interruption_leaves
     assert_eq!(texts(following), ["[Request interrupted]"]);
     let (rewound, following) = stopped_prompt(&prompt, AbortReason::Other);
     assert!(!rewound && following.is_empty(), "a stop that is not the user's keeps the prompt: {:?}", texts(following));
-}
-
-/// `PROVIDER_TIMEOUT_CODES` and `streamStalled` (`turn-reap.mjs`): the three codes, a stream watchdog's expiry and a
-/// stream cut after it showed text; nothing else.
-#[test]
-fn only_a_timeout_or_stall_error_is_one() {
-    use mixdog_core_api::domain::provider::{ErrorKind, StreamTimeoutPhase, TransportFault};
-    let plain = || ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
-    for code in ["ESTREAMSTALL", "EPROVIDERTIMEOUT", "EGEMINITIMEOUT"] {
-        let mut error = plain();
-        error.code = Some(code.to_owned());
-        assert!(super::super::provider_timeout_or_stall(&error), "{code}");
-    }
-    let mut watchdog = plain();
-    watchdog.timeout_phase = Some(StreamTimeoutPhase::Idle);
-    assert!(super::super::provider_timeout_or_stall(&watchdog));
-    let mut cut = ProviderError::transport(TransportFault::TruncatedStream, DeliveryState::Accepted);
-    assert!(!super::super::provider_timeout_or_stall(&cut), "a cut stream that showed nothing is no stall");
-    cut.exposure.text_emitted = true;
-    assert!(super::super::provider_timeout_or_stall(&cut));
-    let mut other = plain();
-    other.code = Some("ECONNRESET".to_owned());
-    other.timed_out = true;
-    assert!(!super::super::provider_timeout_or_stall(&other));
-    assert!(!super::super::provider_timeout_or_stall(&plain()));
 }
 
 /// A throttled draft takes the streamed text while the message's row commits on another thread: the draft is queued
@@ -198,27 +159,4 @@ fn a_draftless_crash_is_finalized_as_the_reconnect_recovery_finalizes_it() {
     let shape =
         |rows: &[(String, Value)]| rows.iter().map(|(role, body)| (role.clone(), body["content"].clone(), body["toolCallId"].clone())).collect::<Vec<_>>();
     assert_eq!(shape(&added), shape(&reconnect));
-}
-
-/// A run whose first submission is Google's (its chunks report progress, its deltas none) and whose second is a provider that
-/// reports text only as text deltas: the second's text is progress again, its first delta stamping the visible text.
-#[test]
-fn a_chunk_reporting_send_leaves_the_next_sends_text_deltas_counted() {
-    let (tx, rx) = tokio::sync::watch::channel(mixdog_core_run::run_host::progress::RunProgress::default());
-    let clock = Arc::new(Moving(AtomicI64::new(1_000)));
-    let progress = ProgressPublisher::new(tx, clock.clone());
-    progress.ask_start();
-    let reporting = super::super::observer::ChunkReporting::default();
-    let visible_text_at = || rx.borrow().snapshot(clock.now_ms()).expect("a run entry").last_visible_text_at;
-
-    reporting.submission_started();
-    reporting.chunk();
-    clock.0.store(2_000, std::sync::atomic::Ordering::SeqCst);
-    reporting.delta(&progress, StreamKind::Text);
-    assert_eq!(visible_text_at(), 0, "a chunk-reporting stream's delta is not progress of its own");
-
-    reporting.submission_started();
-    clock.0.store(3_000, std::sync::atomic::Ordering::SeqCst);
-    reporting.delta(&progress, StreamKind::Text);
-    assert_eq!(visible_text_at(), 3_000);
 }

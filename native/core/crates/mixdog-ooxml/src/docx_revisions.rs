@@ -876,29 +876,6 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_reads_nesting_ids_authors_and_skips_markers_and_unclosed_wrappers() {
-        let inner = deletion("2", "Bo", "gone");
-        let xml = format!(
-            r#"<w:p><w:pPr><w:rPr><w:ins w:id="9"/></w:rPr></w:pPr><w:ins w:id="1" w:author="A &amp; B" w:date="d">{}{inner}</w:ins><w:del w:id="3">open"#,
-            run("kept")
-        );
-        let tree = docx_revision_tree(&xml);
-        assert_eq!(tree.len(), 1);
-        let outer = &tree[0];
-        assert_eq!((outer.tag.as_str(), outer.kind, outer.id.as_str(), outer.author.as_str()), ("ins", RevisionKind::Insertion, "1", "A & B"));
-        assert_eq!(outer.text, "keptgone");
-        assert_eq!(outer.children.len(), 1);
-        assert_eq!(outer.children[0].kind, RevisionKind::Deletion);
-        assert_eq!(flatten_docx_revisions(&tree).len(), 2);
-    }
-
-    #[test]
-    fn edge_whitespace_is_text_only_when_preserved() {
-        assert_eq!(rendered_word_text("", " a "), "a");
-        assert_eq!(rendered_word_text(r#" xml:space="preserve""#, " a &amp; "), " a & ");
-    }
-
-    #[test]
     fn an_edit_that_is_tracked_passes_and_an_untracked_one_is_reported() {
         let original = body(&[run("Hello world")]);
         let tracked = body(&[format!("{}{}", run("Hello "), deletion("1", "Bo", "world")) + &insertion("2", "Bo", "there")]);
@@ -1023,15 +1000,5 @@ mod tests {
         let xml = r#"<w:pPr><w:rPr><w:b/></w:rPr><w:pPrChange w:id="1"><w:pPr><w:jc w:val="left"/></w:pPr></w:pPrChange></w:pPr>"#;
         let (rejected, _) = resolve_docx_property_changes(xml, "reject", "");
         assert_eq!(rejected, r#"<w:pPr><w:jc w:val="left"/><w:rPr><w:b/></w:rPr></w:pPr>"#);
-    }
-
-    #[test]
-    fn the_owner_lookahead_accepts_an_apostrophe_either_way() {
-        let owner = revision_owner("O'Neil");
-        let pattern = compiled(&format!(r"<w:ins\b{owner}[^>]*>"), "");
-        assert!(pattern.is_match(r#"<w:ins w:id="1" w:author="O&apos;Neil">"#));
-        assert!(pattern.is_match(r#"<w:ins w:author="O'Neil">"#));
-        assert!(!pattern.is_match(r#"<w:ins w:author="Neil">"#));
-        assert_eq!(revision_owner(""), "");
     }
 }

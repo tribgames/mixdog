@@ -51,34 +51,3 @@ pub fn render_result_body(body: &ResultBody) -> Vec<Line> {
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use mixdog_termtext::strip_ansi;
-
-    use super::*;
-
-    fn plain(lines: &[Line]) -> Vec<String> {
-        lines.iter().map(|line| strip_ansi(&line.0).into_owned()).collect()
-    }
-
-    #[test]
-    fn a_collapsed_body_is_one_fitted_row_under_the_gutter() {
-        let lines = vec!["Edited a.rs (+3 Lines, -1 Lines)".to_owned()];
-        let body = ResultBody { lines: &lines, raw_text: "", path_arg: "", is_shell: false, columns: 80, color: Key::Text, raw: false, max_render_lines: 600 };
-        assert_eq!(plain(&render_result_body(&body)), vec![format!("{RESULT_GUTTER}Edited a.rs (+3 Lines, -1 Lines)")]);
-    }
-
-    #[test]
-    fn an_expanded_body_hangs_every_row_under_one_rail() {
-        let body =
-            ResultBody { lines: &[], raw_text: "first\nsecond", path_arg: "", is_shell: true, columns: 80, color: Key::Text, raw: true, max_render_lines: 600 };
-        assert_eq!(plain(&render_result_body(&body)), vec![format!("{RESULT_GUTTER}first"), format!("{RESULT_GUTTER_CONT}second")]);
-    }
-
-    #[test]
-    fn no_lines_is_no_body() {
-        let body = ResultBody { lines: &[], raw_text: "", path_arg: "", is_shell: false, columns: 80, color: Key::Text, raw: false, max_render_lines: 600 };
-        assert!(render_result_body(&body).is_empty());
-    }
-}

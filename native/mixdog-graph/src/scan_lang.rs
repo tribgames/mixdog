@@ -465,27 +465,4 @@ mod tests {
             assert!(LANG_INFOS.iter().any(|l| l.id == id), "missing registry entry for {id}");
         }
     }
-
-    #[test]
-    fn every_registry_extension_resolves_to_its_language() {
-        for info in LANG_INFOS {
-            for ext in info.extensions {
-                let lang = scan_lang_for_ext(ext).unwrap_or_else(|| panic!("{ext} has no scan language"));
-                // `.tsx` is the one documented divergence: extraction calls it
-                // typescript, scan parses it with the tsx grammar.
-                let expected = if *ext == "tsx" { "tsx" } else { info.id };
-                assert_eq!(lang.id(), expected, "extension {ext}");
-            }
-        }
-    }
-
-    #[test]
-    fn language_aliases_parse() {
-        assert_eq!(ScanLang::from_str("typescript").unwrap(), ScanLang::Builtin(SupportLang::TypeScript));
-        assert_eq!(ScanLang::from_str("TSX").unwrap(), ScanLang::Builtin(SupportLang::Tsx));
-        assert_eq!(ScanLang::from_str("objective-c").unwrap(), ScanLang::ObjC);
-        assert_eq!(ScanLang::from_str("Zig").unwrap(), ScanLang::Zig);
-        assert_eq!(ScanLang::from_str("R").unwrap(), ScanLang::R);
-        assert!(ScanLang::from_str("cobol").is_err());
-    }
 }

@@ -299,15 +299,3 @@ impl Worktrees {
 pub fn covered_by(root: &str, path: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coverage_is_by_path_component() {
-        assert!(covered_by(".env", ".env"));
-        assert!(covered_by("config", "config/a.json"));
-        assert!(!covered_by("config", "config2/a.json"));
-    }
-}

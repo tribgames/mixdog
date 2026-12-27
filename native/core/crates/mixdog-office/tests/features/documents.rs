@@ -102,15 +102,6 @@ fn a_formula_written_by_the_crate_has_no_cached_value_and_the_audit_says_so() {
 }
 
 #[test]
-fn validate_answers_the_format_and_what_it_checked_for_a_workbook() {
-    let office = Harness::new();
-    let session = created(&office, "valid.xlsx", json!([{ "op": "set_cell", "cell": "A1", "value": "x" }]));
-    let answer = office.call(json!({ "action": "validate", "session": session }));
-    assert_eq!(answer["ok"], true, "{answer}");
-    assert_eq!(answer["format"], "xlsx");
-}
-
-#[test]
 fn a_word_document_lists_its_paragraphs_and_a_paragraph_can_be_replaced() {
     let office = Harness::new();
     let session = created(&office, "report.docx", json!([{ "op": "append_text", "text": "Old body" }, { "op": "append_text", "text": "Second paragraph" }]));

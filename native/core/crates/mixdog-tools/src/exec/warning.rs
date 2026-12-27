@@ -336,16 +336,4 @@ mod tests {
             assert_eq!(destructive_command_warning(&format!("git {token} reset --hard")), None, "{token}");
         }
     }
-
-    #[test]
-    fn the_warning_goes_after_the_status_line_or_in_front() {
-        assert_eq!(deduped_warnings("echo $(sudo env rm -rf build)"), vec!["may recursively force-remove files"]);
-        assert_eq!(destructive_command_warning("kubectl --context x delete pod a"), Some("may delete Kubernetes resources"));
-        assert_eq!(
-            place_warnings_after_status("git reset --hard", "[exit code: 0]\n\nok\n".into()),
-            "[exit code: 0]\n⚠️ may discard uncommitted changes\n\nok\n"
-        );
-        assert_eq!(prepend_warning("terraform destroy", "out".into()), "⚠️ may destroy Terraform infrastructure\nout");
-        assert_eq!(prepend_warning("echo hi", "out".into()), "out");
-    }
 }

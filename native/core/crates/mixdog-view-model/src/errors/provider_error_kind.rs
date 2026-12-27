@@ -15,7 +15,6 @@ use mixdog_js::js_to_lowercase;
 use mixdog_js::js_trim;
 use mixdog_js::json_number;
 use mixdog_js::time::date_parse;
-use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
@@ -31,9 +30,6 @@ use super::js_value::str_of;
 use super::js_value::string_or_empty;
 use super::js_value::system_now_ms;
 use super::js_value::truthy;
-use super::provider_timeout_phase::AUTH;
-use super::provider_timeout_phase::IDLE;
-use super::provider_timeout_phase::is_first_byte_timeout;
 
 /// The kinds `providerErrorKind` answers (`PROVIDER_ERROR_KINDS`).
 pub const PROVIDER_ERROR_KINDS: &[&str] = &[
@@ -260,30 +256,6 @@ fn gateway_error_type_code(error_type: Js) -> Option<&'static str> {
         "precondition_failed" => "failed_precondition",
         _ => return None,
     })
-}
-
-/// Pre-classification normalizer for a wire error detail: when the envelope (or the detail itself) carries a gateway
-/// `error_type`, its typed code replaces the lossy native code (kept as `native_code`). Any other detail is returned
-/// unchanged.
-pub fn normalize_gateway_error_detail(detail: Js, envelope: Js) -> Option<Value> {
-    let error_type = first_defined(&[
-        path(envelope, &["response", "error_type"]),
-        get(envelope, "error_type"),
-        get(detail, "error_type"),
-        path(detail, &["metadata", "error_type"]),
-    ]);
-    let Some(code) = gateway_error_type_code(error_type) else { return detail.cloned() };
-    let mut out: Map<String, Value> = match detail {
-        Some(Value::Object(map)) => map.clone(),
-        _ => Map::new(),
-    };
-    let native = get(detail, "code").filter(|native| !native.is_null());
-    out.insert("code".into(), json!(code));
-    out.insert("error_type".into(), error_type.cloned().unwrap_or(Value::Null));
-    if let Some(native) = native.filter(|native| native.as_str() != Some(code)) {
-        out.insert("native_code".into(), native.clone());
-    }
-    Some(Value::Object(out))
 }
 
 /// The error followed down its `cause` chain, at most eight deep.
@@ -891,62 +863,6 @@ pub fn provider_error_kind(err: Js, options: &KindOptions) -> KindDescriptor {
     describe(kind, &code)
 }
 
-const SERVER_ERROR_CODES: &[&str] = &["server_error", "api_error", "internal", "internal_error", "unavailable", "service_unavailable"];
-// Responses failure codes the WS retry classifier acts on beyond the shared provider vocabulary.
-const WS_RETRY_ERROR_CODES: &[&str] = &["auth_context_expired", "auth_expired"];
-const STALL_ERROR_NAMES: &[&str] = &["StreamStalledError", "StreamStalledAbortError"];
-
-/// True when `code` is one of the provider error codes this module classifies (rate/usage limits, quota, overload,
-/// server/transient, context length, model not found, auth, policy, ...): a known vocabulary word, never free text.
-fn is_known_provider_error_code(code: &str) -> bool {
-    code_kind(code).is_some() || code == RESOURCE_EXHAUSTED
-}
-
-/// The typed error code when it is a known provider error code; `None` otherwise.
-pub fn safe_retry_error_code(err: Js, now_ms: f64) -> Option<String> {
-    let code = provider_error_kind(err, &KindOptions { now_ms: Some(now_ms), ..KindOptions::default() }).code;
-    (is_known_provider_error_code(&code) || WS_RETRY_ERROR_CODES.contains(&code.as_str())).then_some(code)
-}
-
-/// One of rate_limited / overloaded / server_error / auth / first_response_timeout / stalled / other. The timeout classes
-/// read our own typed timeout stamps (name, code, timeoutPhase), never message text.
-pub fn retry_reason_class(err: Js, now_ms: f64) -> &'static str {
-    let descriptor = provider_error_kind(err, &KindOptions { now_ms: Some(now_ms), ..KindOptions::default() });
-    let (kind, status) = (descriptor.kind, descriptor.status);
-    let code = safe_retry_error_code(err, now_ms);
-    if kind == "rate_limited" || kind == "quota_exhausted" || status == 429.0 {
-        return "rate_limited";
-    }
-    if kind == "overloaded" || status == 529.0 {
-        return "overloaded";
-    }
-    if kind == "auth" || kind == "permission" || status == 401.0 || status == 403.0 {
-        return "auth";
-    }
-    // A token-refresh timeout is a sign-in problem, not a slow model.
-    let phase = str_of(get(err, "timeoutPhase"));
-    if phase == Some(AUTH) {
-        return "auth";
-    }
-    if (500.0..600.0).contains(&status) || code.as_deref().is_some_and(|code| SERVER_ERROR_CODES.contains(&code)) {
-        return "server_error";
-    }
-    if phase == Some(IDLE) || str_of(get(err, "name")).is_some_and(|name| STALL_ERROR_NAMES.contains(&name)) || str_of(get(err, "code")) == Some("ESTREAMSTALL")
-    {
-        return "stalled";
-    }
-    // `firstByteTimeout` is the stamp the Anthropic first-message and OpenAI WS/HTTP first-event watchdogs put on their
-    // errors.
-    if is_first_byte_timeout(err)
-        || get(err, "firstByteTimeout") == Some(&Value::Bool(true))
-        || str_of(get(err, "name")) == Some("ProviderTimeoutError")
-        || str_of(get(err, "code")) == Some("EPROVIDERTIMEOUT")
-    {
-        return "first_response_timeout";
-    }
-    "other"
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -973,26 +889,6 @@ mod tests {
     }
 
     #[test]
-    fn untyped_wording_only_refines_request_refusals() {
-        assert_eq!(kind(json!({ "status": 400, "message": "prompt is too long" })).kind, "context_overflow");
-        assert_eq!(kind(json!({ "status": 429, "message": "model is at capacity" })).kind, "overloaded");
-        assert_eq!(kind(json!({ "message": "prompt is too long" })).kind, "context_overflow");
-        assert_eq!(kind(json!({ "status": 500, "message": "overloaded" })).kind, "transient");
-        let untyped = |text| provider_error_kind(Some(&json!({ "message": text })), &KindOptions { legacy_quota_wording: true, ..KindOptions::default() }).kind;
-        assert_eq!(untyped("You exceeded your current quota"), "billing");
-        assert_eq!(untyped("hit your usage limit"), "quota_exhausted");
-    }
-
-    #[test]
-    fn the_tool_surface_refusal_is_no_provider_kind() {
-        let wrapped = json!({ "message": "wrapper", "cause": { "message": "x (TOOL_SURFACE_EXCEEDS_CONTEXT) context_length_exceeded", "code": "context_length_exceeded" } });
-        let descriptor = kind(wrapped.clone());
-        assert_eq!((descriptor.kind, descriptor.code.as_str()), ("unknown", TOOL_SURFACE_EXCEEDS_CONTEXT));
-        assert!(is_tool_surface_exceeds_context_error(Some(&wrapped)));
-        assert!(!is_tool_surface_exceeds_context_error(Some(&json!(5))));
-    }
-
-    #[test]
     fn retry_advice_follows_its_precedence() {
         let advice = |err: Value| retry_after_ms_from_error(Some(&err), NOW);
         assert_eq!(advice(json!({ "retryAfterMs": 1500, "headers": { "retry-after": "9" } })), Some(1500.0));
@@ -1003,29 +899,5 @@ mod tests {
         assert_eq!(advice(json!({ "code": "rate_limit_exceeded", "message": "Please try again in 1.5 seconds" })), Some(1500.0));
         assert_eq!(advice(json!({ "message": "Please try again in 1.5 seconds" })), None);
         assert_eq!(advice(json!("x")), None);
-    }
-
-    #[test]
-    fn retry_reasons_read_stamps_not_text() {
-        let class = |err: Value| retry_reason_class(Some(&err), NOW);
-        assert_eq!(class(json!({ "status": 429 })), "rate_limited");
-        assert_eq!(class(json!({ "status": 503 })), "server_error");
-        assert_eq!(class(json!({ "timeoutPhase": "auth" })), "auth");
-        assert_eq!(class(json!({ "timeoutPhase": "idle" })), "stalled");
-        assert_eq!(class(json!({ "timeoutPhase": "headers" })), "first_response_timeout");
-        assert_eq!(class(json!({ "message": "first byte timed out" })), "other");
-        assert_eq!(safe_retry_error_code(Some(&json!({ "code": "acct_123" })), NOW), None);
-        assert_eq!(safe_retry_error_code(Some(&json!({ "code": "Rate_Limit_Exceeded" })), NOW).as_deref(), Some("rate_limit_exceeded"));
-    }
-
-    #[test]
-    fn a_gateway_error_type_replaces_the_native_code() {
-        let detail = json!({ "code": "server_error", "message": "m" });
-        let envelope = json!({ "error_type": "authentication" });
-        assert_eq!(
-            normalize_gateway_error_detail(Some(&detail), Some(&envelope)),
-            Some(json!({ "code": "authentication_error", "message": "m", "error_type": "authentication", "native_code": "server_error" }))
-        );
-        assert_eq!(normalize_gateway_error_detail(Some(&detail), None), Some(detail));
     }
 }

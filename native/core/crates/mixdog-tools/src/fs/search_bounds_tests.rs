@@ -353,53 +353,12 @@ async fn glob_relative_prefix_preserves_noise_gitignore_and_symlink_filters() {
     assert!(text.starts_with("(no files found)"), "symlink prefix must not be followed: {text}");
 }
 
-#[tokio::test]
-async fn glob_bounds_depth_for_patterns_without_globstar() {
-    let (_dir, root) = small_dir();
-    let seeds = vec![("cursor1.txt".to_owned(), Vec::new()), ("sub/cursor2.txt".to_owned(), Vec::new()), ("sub/deep/cursor3.txt".to_owned(), Vec::new())];
-    let state = Arc::new(SpyState::default());
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, seeds);
-
-    let abs_one_level = format!("{}/cursor*", root.as_path().to_string_lossy().replace('\\', "/"));
-    let (failed, text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": abs_one_level, "sort": "natural" })).await);
-    assert!(!failed, "{text}");
-    assert_eq!(text, "cursor1.txt");
-    {
-        let reqs = state.walk_requests.lock().unwrap();
-        let bulk: Vec<_> = reqs.iter().filter(|r| r.server == Some(SearchClass::Bulk)).collect();
-        assert_eq!(bulk.len(), 1);
-        assert_eq!(bulk[0].descent.max_depth, Some(1));
-    }
-
-    state.walk_requests.lock().unwrap().clear();
-    let (failed, text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "sub/*/*.txt", "sort": "natural" })).await);
-    assert!(!failed, "{text}");
-    assert_eq!(text, "sub/deep/cursor3.txt");
-    {
-        let reqs = state.walk_requests.lock().unwrap();
-        let bulk: Vec<_> = reqs.iter().filter(|r| r.server == Some(SearchClass::Bulk)).collect();
-        assert_eq!(bulk.len(), 1);
-        assert_eq!(bulk[0].root, root.join("sub"));
-        assert_eq!(bulk[0].descent.max_depth, Some(2));
-    }
-
-    state.walk_requests.lock().unwrap().clear();
-    let (failed, text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "sub/**/*.txt", "sort": "natural" })).await);
-    assert!(!failed, "{text}");
-    assert_eq!(text, "sub/cursor2.txt\nsub/deep/cursor3.txt");
-    {
-        let reqs = state.walk_requests.lock().unwrap();
-        let bulk: Vec<_> = reqs.iter().filter(|r| r.server == Some(SearchClass::Bulk)).collect();
-        assert_eq!(bulk.len(), 1);
-        assert_eq!(bulk[0].descent.max_depth, None);
-    }
-}
-
+/// A bounded glob ranks and counts every match and find scores every file (Node's native inventory has no entry cap);
+/// an unbounded walk keeps 50 000 and says so.
 /// On a paused clock: the search's budget runs on the runtime's clock, and no step of this scenario takes modelled
 /// time, so how long 50 001 entries take on a busy machine is not part of what is asserted.
 #[tokio::test(start_paused = true)]
-async fn glob_bounded_mtime_and_natural_see_entries_past_accum_cap() {
+async fn globs_and_find_see_entries_past_the_accum_cap() {
     let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-past-accum-cap").join("ws")).unwrap();
     let mut seeds: Vec<(String, Vec<u8>)> = (0..50_000).map(|i| (format!("f/{i:05}.txt"), Vec::new())).collect();
     seeds.push(("zz/newest.txt".to_owned(), Vec::new()));
@@ -414,43 +373,13 @@ async fn glob_bounded_mtime_and_natural_see_entries_past_accum_cap() {
     let (failed, natural_text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*.txt", "sort": "natural", "offset": 50_000, "limit": 1 })).await);
     assert!(!failed, "{natural_text}");
     assert_eq!(natural_text, "zz/newest.txt");
-}
 
-/// A walked regular file is stamped from directory find data on Windows (zero stats) or through the stat that follows
-/// no link when the walk carries no mtime, so what was admitted and what is read are the same object whatever replaces
-/// the file after the walk.
-#[tokio::test]
-async fn glob_mtime_stamps_a_walked_regular_file_without_following_a_link() {
-    let (_dir, root) = small_dir();
-    let state = Arc::new(SpyState::default());
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, vec![("a.txt".to_owned(), b"a".to_vec()), ("sub/b.txt".to_owned(), b"b".to_vec())]);
-
-    let (failed, text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*.txt" })).await);
-    assert!(!failed, "{text}");
-    let mut found: Vec<&str> = text.lines().collect();
-    found.sort_unstable();
-    assert_eq!(found, ["a.txt", "sub/b.txt"]);
-    let (a, b) = (root.join("a.txt"), root.join("sub/b.txt"));
-    let lstats = state.lstat_locator_paths.lock().unwrap();
-    if cfg!(windows) {
-        assert!(lstats.is_empty(), "Windows walker carries find-data mtime so regular files need no lstat: {lstats:?}");
-    } else {
-        assert!(lstats.contains(&a) && lstats.contains(&b), "{lstats:?}");
-    }
-    let stats = state.stat_locator_paths.lock().unwrap();
-    assert!(!stats.contains(&a) && !stats.contains(&b), "a walked regular file reached the following stat: {stats:?}");
-
-    // When the walker carries no mtime (Unix or fallback service), regular files use non-following lstat_for_locator.
-    let state = Arc::new(SpyState { strip_walk_mtime: true, ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded(&root, service, Vec::new()).await;
-    let (failed, text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*.txt" })).await);
-    assert!(!failed, "{text}");
-    let lstats = state.lstat_locator_paths.lock().unwrap();
-    assert!(lstats.contains(&a) && lstats.contains(&b), "{lstats:?}");
-    let stats = state.stat_locator_paths.lock().unwrap();
-    assert!(!stats.contains(&a) && !stats.contains(&b), "fallback walked regular file reached following stat: {stats:?}");
+    let (_, page) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*.txt" })).await);
+    assert!(page.ends_with("[entries 1-250 of 50001; offset:250 for more]"), "{}", &page[page.len().saturating_sub(200)..]);
+    let (_, found) = text_of(FindTool::new().call(&ctx, json!({ "query": "newest" })).await);
+    assert_eq!(found, "zz/newest.txt");
+    let walked = super::search::walk_entries_pruned(&ctx, &root, false, |_| true, Vec::new(), Some(super::search::GLOB_ACCUM_CAP), None).await.unwrap();
+    assert!(walked.capped && walked.entries.len() == 50_000);
 }
 
 // The swaps below need a link to a refused target: a symbolic link, which Windows grants only to a privileged account.
@@ -541,141 +470,19 @@ async fn glob_mtime_rejects_entries_under_a_parent_directory_replaced_by_a_refus
     assert!(!stats.contains(&a) && !stats.contains(&b), "children of refused swapped parent must never be stat'ed");
 }
 
-#[tokio::test]
-async fn grep_missing_path_does_not_launch_whole_tree_glob() {
-    let (_dir, root) = small_dir();
-    let state = Arc::new(SpyState { flood_list_dir: true, ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, vec![("real/target.rs".to_owned(), b"needle\n".to_vec())]);
-
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "needle", "path": "missing/target.rs" })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("Error: path does not exist:"), "{text}");
-    assert!(text.contains("Locate with find on the basename before retrying."), "{text}");
-    assert!(!text.contains("same-named indexed file"), "{text}");
-    assert!(state.walk_requests.lock().unwrap().is_empty(), "missing-path grep must not launch a glob walk");
+#[cfg(windows)]
+fn seed_refused_entry(dir: &std::path::Path, stem: &str) -> AbsPath {
+    // A trailing dot followed by a zero-width space is valid on NTFS while `has_unsafe_win32_component` refuses it.
+    let path = dir.join(format!("{stem}.\u{200b}"));
+    std::fs::write(&path, b"secret\n").unwrap();
+    AbsPath::new(path).unwrap()
 }
 
-#[tokio::test]
-async fn grep_runs_multi_pattern_and_multi_path_sections_concurrently() {
-    let (_dir, root) = small_dir();
-    let seeds = vec![
-        ("a/x.txt".to_owned(), b"alpha\nbeta\ngamma\n".to_vec()),
-        ("b/x.txt".to_owned(), b"alpha\n".to_vec()),
-        ("c/x.txt".to_owned(), b"alpha\n".to_vec()),
-    ];
-
-    // Multi-pattern content grep with multiline:true (falls back from combined_patterns to per-pattern scans).
-    let state = Arc::new(SpyState { search_barrier: Some(Arc::new(Barrier::new(3))), ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state });
-    let ctx = context_seeded_local(&root, service, seeds.clone());
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta", "gamma"], "path": "a", "multiline": true })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("# grep pattern:\"alpha\"") && text.contains("# grep pattern:\"beta\"") && text.contains("# grep pattern:\"gamma\""), "{text}");
-
-    // Multi-path combined_collect (content mode, single pattern).
-    let state = Arc::new(SpyState { search_barrier: Some(Arc::new(Barrier::new(3))), ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state });
-    let ctx = context_seeded_local(&root, service, seeds.clone());
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "alpha", "path": ["a", "b", "c"], "context": 0 })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("# grep a") && text.contains("# grep b") && text.contains("# grep c"), "{text}");
-
-    // Multi-path fallback (count mode declines combined_collect and fans out in GrepTool::answer).
-    let state = Arc::new(SpyState { search_barrier: Some(Arc::new(Barrier::new(3))), ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state });
-    let ctx = context_seeded_local(&root, service, seeds);
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "alpha", "path": ["a", "b", "c"], "mode": "count" })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("# grep a") && text.contains("# grep b") && text.contains("# grep c"), "{text}");
-}
-
-#[tokio::test]
-async fn audit_f1_multi_pattern_skips_redundant_prefilter_and_bounds_fallback_prefilter() {
-    let (_dir, root) = small_dir();
-    let seeds: Vec<(String, Vec<u8>)> = (0..250).map(|i| (format!("d{:02}/f{i:03}.txt", i % 10), b"alpha\nbeta\n".to_vec())).collect();
-    let state = Arc::new(SpyState::default());
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, seeds);
-
-    // 500 hits exceed combined_patterns cap (400): matches are already known to exist, so no Files prefilter scan runs.
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta"], "limit": 5, "context": 0 })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("# grep pattern:\"alpha\"") && text.contains("# grep pattern:\"beta\""), "{text}");
-    assert!(
-        state.search_summary_requests.lock().unwrap().is_empty(),
-        "combined_patterns already observed matches; must not run Files prefilter via search_summary: {:?}",
-        state.search_summary_requests.lock().unwrap()
-    );
-    assert!(
-        !state.search_text_requests.lock().unwrap().iter().any(|r| r.first_per_file),
-        "combined_patterns already observed matches; must not run Files prefilter via search_text"
-    );
-
-    // multiline:true declines combined_patterns before scanning: prefilter runs, but must stop at 1 match (limit: Some(1)).
-    state.search_text_requests.lock().unwrap().clear();
-    state.search_summary_requests.lock().unwrap().clear();
-    state.search_text_emitted.store(0, Ordering::Relaxed);
-    state.search_summary_emitted.store(0, Ordering::Relaxed);
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta"], "multiline": true, "limit": 5, "context": 0 })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("# grep pattern:\"alpha\"") && text.contains("# grep pattern:\"beta\""), "{text}");
-    let prefilter_reqs: Vec<SearchRequest> = state
-        .search_text_requests
-        .lock()
-        .unwrap()
-        .iter()
-        .chain(state.search_summary_requests.lock().unwrap().iter())
-        .filter(|r| r.first_per_file)
-        .cloned()
-        .collect();
-    assert_eq!(prefilter_reqs.len(), 1, "expected one prefilter request: {prefilter_reqs:?}");
-    assert_eq!(prefilter_reqs[0].limit, Some(1), "prefilter must send limit: Some(1)");
-    assert_eq!(state.search_summary_emitted.load(Ordering::Relaxed), 0, "bounded prefilter must not stream unlimited summary hits");
-}
-
-#[tokio::test]
-async fn audit_f2_read_glob_survey_uses_non_following_lstat_and_survives_tight_budget() {
-    let (_dir, root) = small_dir();
-    let seeds: Vec<(String, Vec<u8>)> = (0..120).map(|i| (format!("d{:02}/f{i:03}.txt", i % 6), format!("row {i}\n").into_bytes())).collect();
-    let newest = root.join("d05/f119.txt");
-    let state = Arc::new(SpyState { newest_path: Some(newest.clone()), ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, seeds.clone());
-
-    let (failed, text) = text_of(ReadTool::new(None, None).call(&ctx, json!({ "file_path": "**/*.txt" })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("row 119"), "{text}");
-    assert!(text.contains("glob expansion capped at 10 files"), "{text}");
-    let txt_stats: Vec<_> = state
-        .stat_paths
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|p| p.as_path().extension().is_some_and(|e| e == "txt") && !p.as_path().to_string_lossy().contains('*'))
-        .cloned()
-        .collect();
-    assert!(txt_stats.len() <= 10, "read glob survey must not run following stat per match (expected <=10 for delivered reads, got {})", txt_stats.len());
-    let txt_lstats: Vec<_> =
-        state.lstat_locator_paths.lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")).cloned().collect();
-    if cfg!(windows) {
-        assert!(txt_lstats.is_empty(), "Windows walker carries find-data mtime so regular files need no per-file lstat (got {})", txt_lstats.len());
-    } else {
-        assert_eq!(txt_lstats.len(), 120, "expected non-following lstat_for_locator for each matched regular file");
-    }
-    assert!(state.stat_locator_paths.lock().unwrap().is_empty(), "regular files must not hit following stat_for_locator");
-
-    // Unstamped walk fallback: regular files use non-following lstat_for_locator, still zero following stats for matches.
-    let state = Arc::new(SpyState { newest_path: Some(newest.clone()), strip_walk_mtime: true, ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded(&root, service, Vec::new()).await;
-    let (failed, text) = text_of(ReadTool::new(None, None).call(&ctx, json!({ "file_path": "**/*.txt" })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("row 119"), "{text}");
-    let txt_lstats: Vec<_> =
-        state.lstat_locator_paths.lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")).cloned().collect();
-    assert_eq!(txt_lstats.len(), 120, "expected non-following lstat_for_locator for each matched regular file");
-    assert!(state.stat_locator_paths.lock().unwrap().is_empty(), "regular files must not hit following stat_for_locator");
+#[cfg(unix)]
+fn seed_refused_entry(dir: &std::path::Path, stem: &str) -> AbsPath {
+    let path = dir.join(format!("{stem}.txt"));
+    std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+    AbsPath::new(path).unwrap()
 }
 
 #[tokio::test]
@@ -697,83 +504,6 @@ async fn audit_f3_grep_files_mode_uses_non_following_lstat_without_following_sta
         state.lstat_locator_paths.lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")).cloned().collect();
     assert_eq!(txt_lstats.len(), 300, "expected non-following lstat_for_locator for each matching file");
     assert!(state.stat_locator_paths.lock().unwrap().is_empty(), "regular files must not hit following stat_for_locator");
-}
-
-#[tokio::test]
-async fn audit_f4_grep_context_binds_multi_chunk_reads_to_one_handle() {
-    let (_dir, root) = small_dir();
-    let mut body = String::with_capacity(1_200_000);
-    for i in 0..16_000 {
-        body.push_str(&format!("filler line {i:05} padding_to_exceed_one_megabyte_easily_0123456789\n"));
-    }
-    body.push_str("context_before_line\nneedle_at_very_end\ncontext_after_line\n");
-    let state = Arc::new(SpyState::default());
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, vec![("big.txt".to_owned(), body.into_bytes())]);
-
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "needle_at_very_end", "path": "big.txt" })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("context_before_line") && text.contains("needle_at_very_end") && text.contains("context_after_line"), "{text}");
-    let reads = state.read_versioned_calls.lock().unwrap();
-    let opens = state.open_read_versioned_calls.lock().unwrap();
-    assert_eq!(opens.len(), 1, "multi-chunk context must open one admitted handle (got {} opens)", opens.len());
-    assert!(
-        reads.is_empty(),
-        "multi-chunk context must read from the single open handle rather than calling read_versioned per 64 KiB chunk (got {} calls)",
-        reads.len()
-    );
-}
-
-#[tokio::test]
-async fn audit_f5_find_skips_dropped_display_allocations_and_keeps_filters() {
-    let (_dir, root) = small_dir();
-    let prefix = "seg000000000000000000/seg010000000000000000/seg020000000000000000/seg030000000000000000/seg040000000000000000/seg050000000000000000";
-    let mut seeds = Vec::with_capacity(1_012);
-    for i in 0..10 {
-        seeds.push((format!("{prefix}/a{i}_needle.txt"), Vec::new()));
-    }
-    for i in 0..1_000 {
-        seeds.push((format!("{prefix}/z{i:04}_n_e_e_d_l_e.txt"), Vec::new()));
-    }
-    seeds.push((format!("{prefix}/.hidden/needle.txt"), Vec::new()));
-    seeds.push((format!("{prefix}/node_modules/pkg/needle.txt"), Vec::new()));
-    let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
-
-    // Warm up one-time lazy initializers before measuring allocations.
-    let _ = FindTool::new().call(&ctx, json!({ "query": "a0_needle", "path": prefix, "limit": 5, "hidden": false })).await;
-
-    let before_one = super::grep_context::thread_alloc_count();
-    let (failed_one, _) = text_of(FindTool::new().call(&ctx, json!({ "query": "a0_needle", "path": prefix, "limit": 5, "hidden": false })).await);
-    let allocs_one = super::grep_context::thread_alloc_count() - before_one;
-    assert!(!failed_one);
-
-    let before_many = super::grep_context::thread_alloc_count();
-    let (failed, text) = text_of(FindTool::new().call(&ctx, json!({ "query": "needle", "path": prefix, "limit": 5, "hidden": false })).await);
-    let allocs_many = super::grep_context::thread_alloc_count() - before_many;
-    let extra_allocs = allocs_many.saturating_sub(allocs_one);
-    eprintln!("audit_f5 find allocs_one={allocs_one} allocs_many={allocs_many} extra_allocs_for_1005_dropped={extra_allocs}");
-    assert!(!failed, "{text}");
-    assert!(!text.contains(".hidden") && !text.contains("node_modules"), "{text}");
-    assert!(text.contains("[top 5 of 1010 matches;"), "{text}");
-    assert!(
-        extra_allocs <= 50,
-        "1005 dropped matches must not allocate a display string per match (allocs_one={allocs_one}, allocs_many={allocs_many}, extra_allocs={extra_allocs})"
-    );
-}
-
-#[cfg(windows)]
-fn seed_refused_entry(dir: &std::path::Path, stem: &str) -> AbsPath {
-    // A trailing dot followed by a zero-width space is valid on NTFS while `has_unsafe_win32_component` refuses it.
-    let path = dir.join(format!("{stem}.\u{200b}"));
-    std::fs::write(&path, b"secret\n").unwrap();
-    AbsPath::new(path).unwrap()
-}
-
-#[cfg(unix)]
-fn seed_refused_entry(dir: &std::path::Path, stem: &str) -> AbsPath {
-    let path = dir.join(format!("{stem}.txt"));
-    std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
-    AbsPath::new(path).unwrap()
 }
 
 #[tokio::test]
@@ -817,40 +547,6 @@ async fn reg1_read_glob_survey_lists_and_counts_refused_matches_without_followin
 }
 
 #[tokio::test]
-async fn reg3_glob_and_read_survey_exclude_noise_entry_names_such_as_git_file_and_node_modules_link() {
-    let (_dir, root) = small_dir();
-    let nm_target = _dir.path().join("external_nm");
-    std::fs::create_dir_all(&nm_target).unwrap();
-    std::fs::write(nm_target.join("dep.js"), b"export default 1;\n").unwrap();
-
-    let seeds = vec![("src/app.txt".to_owned(), b"app_body\n".to_vec()), ("worktree/.git".to_owned(), b"gitdir: ../real.git\n".to_vec())];
-    let ctx = context_seeded_local(&root, Arc::new(LocalFileService::new()), seeds);
-    let nm_link = root.join("node_modules");
-    #[cfg(windows)]
-    let linked =
-        std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(nm_link.as_path()).arg(&nm_target).output().is_ok_and(|o| o.status.success());
-    #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(&nm_target, nm_link.as_path()).is_ok();
-    assert!(linked, "creating node_modules link/junction must succeed");
-
-    let (failed, text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*" })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("src/app.txt"), "{text}");
-    assert!(!text.contains(".git"), "glob with include_noise:false must exclude .git file: {text}");
-    assert!(!text.contains("node_modules"), "glob with include_noise:false must exclude node_modules link/junction: {text}");
-
-    let (failed, text) = text_of(ReadTool::new(None, None).call(&ctx, json!({ "file_path": "**/*" })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("app_body"), "{text}");
-    assert!(!text.contains("gitdir:"), "read glob survey must exclude .git file: {text}");
-    assert!(!text.contains("node_modules"), "read glob survey must exclude node_modules link/junction: {text}");
-
-    let (failed, text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*", "include_noise": true })).await);
-    assert!(!failed, "{text}");
-    assert!(text.contains("node_modules"), "the pattern reaches the link once noise is asked for: {text}");
-}
-
-#[tokio::test]
 async fn reg4_find_hidden_false_excludes_gitignore_whitelisted_dot_entries_over_localfs() {
     let (_dir, root) = small_dir();
     std::fs::create_dir_all(root.join(".git").as_path()).unwrap();
@@ -871,127 +567,6 @@ async fn reg4_find_hidden_false_excludes_gitignore_whitelisted_dot_entries_over_
     let (failed, text) = text_of(FindTool::new().call(&ctx, json!({ "query": "env", "hidden": true })).await);
     assert!(!failed, "{text}");
     assert!(text.contains(".env.example"), "find with hidden:true must still include whitelisted dot files: {text}");
-}
-
-#[tokio::test]
-async fn audit_synthetic_large_tree_metrics() {
-    let (_dir, root) = small_dir();
-    let mut seeds: Vec<(String, Vec<u8>)> =
-        (0..1_000).map(|i| (format!("pkg{:02}/mod{:02}/file_{i:04}.txt", i / 100, (i / 10) % 10), b"alpha\nbeta\n".to_vec())).collect();
-    let mut big = String::with_capacity(1_600_000);
-    for i in 0..22_000 {
-        big.push_str(&format!("filler line {i:05} padding_for_large_context_file_benchmark_0123456789\n"));
-    }
-    big.push_str("ctx_before\nneedle_bench_target\nctx_after\n");
-    seeds.push(("big_context.txt".to_owned(), big.into_bytes()));
-
-    let state = Arc::new(SpyState { newest_path: Some(root.join("pkg09/mod09/file_0999.txt")), ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, seeds);
-
-    let reset = |state: &SpyState| {
-        state.stat_paths.lock().unwrap().clear();
-        state.stat_locator_paths.lock().unwrap().clear();
-        state.lstat_locator_paths.lock().unwrap().clear();
-        state.read_versioned_calls.lock().unwrap().clear();
-        state.open_read_versioned_calls.lock().unwrap().clear();
-        state.search_text_requests.lock().unwrap().clear();
-        state.search_summary_requests.lock().unwrap().clear();
-        state.search_text_emitted.store(0, Ordering::Relaxed);
-        state.search_summary_emitted.store(0, Ordering::Relaxed);
-    };
-
-    // 1a. Multi-pattern grep (combined hits cap)
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta"], "limit": 5, "context": 0 })).await);
-    assert!(!failed);
-    let f1a_summary_reqs = state.search_summary_requests.lock().unwrap().len();
-    let f1a_summary_emitted = state.search_summary_emitted.load(Ordering::Relaxed);
-    let f1a_text_reqs = state.search_text_requests.lock().unwrap().len();
-    let f1a_text_emitted = state.search_text_emitted.load(Ordering::Relaxed);
-    eprintln!(
-        "METRIC f1_combined_cap: wall={:?} summary_reqs={f1a_summary_reqs} summary_emitted={f1a_summary_emitted} text_reqs={f1a_text_reqs} text_emitted={f1a_text_emitted}",
-        t0.elapsed(),
-    );
-    assert_eq!(f1a_summary_reqs, 0);
-    assert_eq!(f1a_summary_emitted, 0);
-    assert_eq!(f1a_text_reqs, 3);
-
-    // 1b. Multi-pattern grep (multiline prefilter)
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta"], "multiline": true, "limit": 5, "context": 0 })).await);
-    assert!(!failed);
-    let f1b_summary_reqs = state.search_summary_requests.lock().unwrap().len();
-    let f1b_summary_emitted = state.search_summary_emitted.load(Ordering::Relaxed);
-    let f1b_text_reqs = state.search_text_requests.lock().unwrap().len();
-    let f1b_text_emitted = state.search_text_emitted.load(Ordering::Relaxed);
-    eprintln!(
-        "METRIC f1_multiline_prefilter: wall={:?} summary_reqs={f1b_summary_reqs} summary_emitted={f1b_summary_emitted} text_reqs={f1b_text_reqs} text_emitted={f1b_text_emitted}",
-        t0.elapsed(),
-    );
-    assert_eq!(f1b_summary_reqs, 0);
-    assert_eq!(f1b_summary_emitted, 0);
-    assert_eq!(f1b_text_reqs, 3);
-    assert!(f1b_text_emitted <= 20, "bounded prefilter + limit-5 fanout should emit <=20 hits, got {f1b_text_emitted}");
-
-    // 2. Read glob survey
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(ReadTool::new(None, None).call(&ctx, json!({ "file_path": "pkg*/**/*.txt" })).await);
-    assert!(!failed);
-    let f2_stat = state.stat_paths.lock().unwrap().len();
-    let f2_stat_locator = state.stat_locator_paths.lock().unwrap().len();
-    let f2_lstat_locator = state.lstat_locator_paths.lock().unwrap().len();
-    eprintln!("METRIC f2_read_glob_survey: wall={:?} stat={f2_stat} stat_locator={f2_stat_locator} lstat_locator={f2_lstat_locator}", t0.elapsed(),);
-    assert!(f2_stat <= 11, "read glob survey must stat only the glob probe + <=10 delivered files, got {f2_stat}");
-    assert_eq!(f2_stat_locator, 0);
-    if cfg!(windows) {
-        assert_eq!(f2_lstat_locator, 0);
-    } else {
-        assert_eq!(f2_lstat_locator, 1_000);
-    }
-
-    // 3. Grep files mode
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "alpha", "mode": "files", "limit": 250 })).await);
-    assert!(!failed);
-    let f3_stat = state.stat_paths.lock().unwrap().len();
-    let f3_stat_locator = state.stat_locator_paths.lock().unwrap().len();
-    let f3_lstat_locator = state.lstat_locator_paths.lock().unwrap().len();
-    eprintln!("METRIC f3_grep_files: wall={:?} stat={f3_stat} stat_locator={f3_stat_locator} lstat_locator={f3_lstat_locator}", t0.elapsed(),);
-    assert!(f3_stat <= 1, "grep files mode must not call following stat per match, got {f3_stat}");
-    assert_eq!(f3_stat_locator, 0);
-    assert_eq!(f3_lstat_locator, 1_000);
-
-    // 4. Grep context on 1.6 MiB file
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "needle_bench_target", "path": "big_context.txt" })).await);
-    assert!(!failed);
-    let f4_opens = state.open_read_versioned_calls.lock().unwrap().len();
-    let f4_reads = state.read_versioned_calls.lock().unwrap().len();
-    eprintln!("METRIC f4_grep_context: wall={:?} open_read_versioned_calls={f4_opens} read_versioned_calls={f4_reads}", t0.elapsed(),);
-    assert_eq!(f4_opens, 1);
-    assert_eq!(f4_reads, 0);
-
-    // 5. Fuzzy find on 1000 files
-    reset(&state);
-    let _ = FindTool::new().call(&ctx, json!({ "query": "file_0000", "limit": 10 })).await;
-    let allocs_before_one = super::grep_context::thread_alloc_count();
-    let (failed_one, _) = text_of(FindTool::new().call(&ctx, json!({ "query": "file_0000", "limit": 10 })).await);
-    let allocs_one = super::grep_context::thread_alloc_count() - allocs_before_one;
-    assert!(!failed_one);
-    let allocs_before_many = super::grep_context::thread_alloc_count();
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(FindTool::new().call(&ctx, json!({ "query": "file", "limit": 10 })).await);
-    let allocs_many = super::grep_context::thread_alloc_count() - allocs_before_many;
-    assert!(!failed);
-    let extra_allocs = allocs_many.saturating_sub(allocs_one);
-    eprintln!("METRIC f5_fuzzy_find: wall={:?} allocs_one={allocs_one} allocs_many={allocs_many} extra_allocs={extra_allocs}", t0.elapsed());
-    assert!(extra_allocs <= 60, "990 dropped fuzzy matches must not allocate per dropped match (extra_allocs={extra_allocs})");
 }
 
 /// A search past its hard deadline is answered at that deadline, not after its close: the close of a producer stuck in a

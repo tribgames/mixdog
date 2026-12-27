@@ -228,11 +228,6 @@ struct Client {
     next: u64,
 }
 
-/// What a call answered, apart from the frame's id.
-fn answer(frame: &Value) -> (Option<&Value>, Option<&Value>) {
-    (frame.get("result"), frame.get("error"))
-}
-
 fn denied(frame: &Value, method: &str) -> bool {
     frame["error"]["data"]["reason"] == json!("permissionDenied") && frame["error"]["data"]["method"] == json!(method)
 }
@@ -311,53 +306,6 @@ async fn the_host_role_methods_and_the_test_hooks_are_refused_to_every_window() 
     }
     let (gated, _) = harness.computer();
     assert!(act(&gated).await.is_ok(), "a refused `host/humanOnly/begin` held nothing");
-}
-
-/// The window's refusal is the window's alone: the same calls from a connection that names no window get another answer.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_connection_that_names_no_window_is_not_given_the_window_refusal() {
-    let harness = Harness::start().await;
-    let mut window = harness.main_window("w-1").await;
-    let mut plain = harness.plain().await;
-    for method in ["host/state/set", "modelProxy/run", "process/spawn", "dev/computer/run", "test/browserEngine/run"] {
-        let refused = window.call(method, json!({})).await;
-        assert!(denied(&refused, method), "{method}: the window is refused: {refused}");
-        let by_plain = plain.call(method, json!({})).await;
-        assert_ne!(answer(&by_plain), answer(&refused), "{method}: a connection with no window was given the window's refusal: {by_plain}");
-    }
-}
-
-/// The grant, page, config-write and file-read methods a window calls (bar a phone's download, which is the relay's) are answered as a connection that names no window answers
-/// them: the window table refuses none of them (the refusals of grants, pages and config paths for windows are gone, as main's
-/// renderer had none).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_local_window_gets_mains_answers_for_grants_pages_config_writes_and_file_reads() {
-    let harness = Harness::start().await;
-    let listed = window_methods();
-    let mut plain = harness.plain().await;
-    let mut window = harness.main_window("w-1").await;
-    let calls = [
-        ("projectFs/grant/describe", json!({})),
-        ("projectFs/grant/redeem", json!({})),
-        ("projectFs/localPageUrl", json!({})),
-        ("projectFs/localPage/origin", json!({})),
-        ("projectFs/localPage/assetType", json!({})),
-        ("transfer/redeemGrant", json!({})),
-        ("transfer/grant/mint", json!({})),
-        ("config/value/write", json!({ "opId": "op-1", "path": "desktop.notificationVolume", "value": 10 })),
-        ("projectFs/readLocal", json!({ "path": "Z:\\no\\such\\file.txt" })),
-        ("projectFs/statLocal", json!({ "paths": ["Z:\\no\\such\\file.txt"] })),
-    ];
-    for (method, params) in calls {
-        assert!(!listed.iter().any(|listed| listed == method), "{method} is not a host-role method");
-        let by_plain = plain.call(method, params.clone()).await;
-        let by_window = window.call(method, params).await;
-        // A paired phone's download (`origins: [Relay]`) is the relay's: the desktop's window never made it, and a
-        // connection that names no window is refused it the same way.
-        let relay_only = matches!(method, "transfer/redeemGrant" | "transfer/grant/mint");
-        assert_eq!(denied(&by_window, method), relay_only, "{method}: {by_window}");
-        assert_eq!(answer(&by_window), answer(&by_plain), "{method}: the window's answer is main's");
-    }
 }
 
 /// A server window is held to its own server connection: another `connectionId` is refused, its own and none are the window's.

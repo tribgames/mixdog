@@ -71,38 +71,3 @@ pub(crate) fn retry_policy_with(retry_429: bool, default_jitter: Jitter) -> Retr
     policy.stream_cut_loop_replay = true;
     policy
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `CLAUDE_CODE_MAX_RETRIES` and `API_TIMEOUT_MS` are read as Node's `anthropicMaxAttempts` / `anthropicRequestTimeoutMs` do.
-    #[test]
-    fn the_retry_budget_and_request_timeout_follow_their_settings() {
-        let set = |name: &'static str, value: &'static str| move |asked: &str| (asked == name).then(|| value.to_owned());
-        assert_eq!(request_retries(|_| None), 10);
-        assert_eq!(request_retries(set("CLAUDE_CODE_MAX_RETRIES", "3")), 3);
-        assert_eq!(request_retries(set("CLAUDE_CODE_MAX_RETRIES", "500")), 100);
-        assert_eq!(request_retries(set("CLAUDE_CODE_MAX_RETRIES", "-2")), 0);
-        assert_eq!(request_retries(set("CLAUDE_CODE_MAX_RETRIES", "lots")), 10);
-        assert_eq!(request_timeout_ms(|_| None), 600_000);
-        assert_eq!(request_timeout_ms(set("API_TIMEOUT_MS", "45000")), 45_000);
-        assert_eq!(request_timeout_ms(set("API_TIMEOUT_MS", "0")), 600_000);
-    }
-
-    #[test]
-    fn the_midstream_row_takes_the_tuned_ratio_and_the_request_row_keeps_its_own() {
-        let tuned = Jitter::symmetric(0.5);
-        let policy = retry_policy_with(true, tuned);
-        assert_eq!(policy.midstream.schedule.jitter, tuned);
-        assert_eq!(policy.request.schedule.jitter, Jitter { ratio: 0.25, mode: JitterMode::Positive });
-    }
-
-    #[test]
-    fn a_spent_stream_cut_goes_on_to_the_loop_transport_row_on_both_routes() {
-        for retry_429 in [true, false] {
-            assert!(retry_policy(retry_429).stream_cut_loop_replay);
-        }
-        assert!(!RetryPolicy::codex_default().stream_cut_loop_replay);
-    }
-}

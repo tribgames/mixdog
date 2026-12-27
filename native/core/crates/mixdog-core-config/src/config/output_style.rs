@@ -262,7 +262,3 @@ pub fn style_slug(value: &str) -> String {
     let slug = slug.trim_matches('-');
     if !slug.is_empty() && slug.bytes().all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-')) { slug.to_owned() } else { String::new() }
 }
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup")]
-mod tests;

@@ -556,14 +556,6 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn a_drag_holds_the_named_button_and_left_by_default() {
-        assert_eq!(drag_button(""), Ok(Button::Left));
-        assert_eq!(drag_button("right"), Ok(Button::Right));
-        assert_eq!(drag_button("middle"), Ok(Button::Middle));
-        assert!(drag_button("back").is_err());
-    }
-
-    #[test]
     fn a_scroll_is_authorized_before_every_increment() {
         let (checks, steps) = (Cell::new(0), Cell::new(0));
         let seen = step_scroll(

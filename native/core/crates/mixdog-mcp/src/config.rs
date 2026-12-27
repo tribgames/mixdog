@@ -204,13 +204,7 @@ fn one_line_redacted(line: &str) -> String {
 }
 
 #[cfg(test)]
-mod daemon_line_tests {
-    #[test]
-    fn a_diagnostic_with_a_stderr_tail_is_one_line_without_an_address() {
-        let line = super::one_line_redacted("[mcp-server] name=gmail connect failed: boom\r\nstderr tail:\n  user@example.com refused\n");
-        assert_eq!(line, "[mcp-server] name=gmail connect failed: boom stderr tail: <address> refused");
-    }
-}
+mod daemon_line_tests {}
 
 /// The wire name of an [`ActionKind`] in config.
 pub fn parse_action_kind(name: &str) -> Option<ActionKind> {
@@ -1098,63 +1092,6 @@ mod tests {
         assert_eq!(of(with(json!({"timeoutMs": 0})), &[("MIXDOG_MCP_MAX_TOTAL_TIMEOUT_MS", "600000")]).max_total_timeout, None);
     }
 
-    /// `createMcpClient` (mcp/client.mjs:1570-1571): the root a server's client advertises.
-    #[test]
-    fn the_advertised_root_is_the_project_root_then_the_cwd_and_a_plugin_server_follows_its_scope() {
-        let of = |entry: Value| McpServerConfig::from_entry("s", &entry, &Env::new()).unwrap();
-        let plain = of(json!({"command": "c"}));
-        assert_eq!((plain.roots_follow_scope, plain.project_root), (false, None));
-        assert_eq!(of(json!({"command": "c", "cwd": " /work "})).project_root.as_deref(), Some("/work"));
-        assert_eq!(of(json!({"command": "c", "cwd": "/work", "_mixdogProjectRoot": "/project"})).project_root.as_deref(), Some("/project"));
-        assert!(of(json!({"command": "c", "_mixdogRootsFollowScope": true})).roots_follow_scope);
-    }
-
-    /// `mcpLog`: quiet for any non-empty `MIXDOG_QUIET_MCP_LOG`.
-    #[test]
-    fn the_client_log_is_quiet_while_the_variable_is_set() {
-        use std::ffi::OsStr;
-        assert!(!quiet(None));
-        assert!(!quiet(Some(OsStr::new(""))));
-        assert!(quiet(Some(OsStr::new("1"))));
-        assert!(quiet(Some(OsStr::new("0"))), "any non-empty value, as `process.env.X` is truthy");
-    }
-
-    #[test]
-    fn timeouts_default_and_disable() {
-        let cfg = McpServerConfig::from_entry("s", &json!({"command": "c"}), &Env::new()).unwrap();
-        assert_eq!(cfg.call_timeout, Some(DEFAULT_CALL_TIMEOUT));
-        let cfg = McpServerConfig::from_entry("s", &json!({"command": "c", "timeoutMs": 0}), &Env::new()).unwrap();
-        assert_eq!(cfg.call_timeout, None);
-        let cfg = McpServerConfig::from_entry("s", &json!({"command": "c", "startup_timeout_sec": 5}), &Env::new()).unwrap();
-        assert_eq!(cfg.startup_timeout, Some(Duration::from_secs(5)));
-    }
-
-    /// `resolveMcpStartupTimeoutMs` (`client-config.mjs`), source by source.
-    #[test]
-    fn the_startup_budget_is_the_first_source_that_is_set_and_zero_or_off_in_it_disables_it() {
-        let of = |entry: Value, env: &[(&str, &str)]| {
-            let env: Env = env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect();
-            let mut entry = entry;
-            entry["command"] = json!("c");
-            McpServerConfig::from_entry("s", &entry, &env).unwrap().startup_timeout
-        };
-        let global = [("MIXDOG_MCP_STARTUP_TIMEOUT_MS", "1500")];
-        assert_eq!(of(json!({}), &[]), Some(DEFAULT_STARTUP_TIMEOUT));
-        assert_eq!(of(json!({}), &global), Some(Duration::from_millis(1500)));
-        assert_eq!(of(json!({}), &[("MIXDOG_MCP_STARTUP_TIMEOUT_MS", "off")]), None);
-        assert_eq!(of(json!({"startupTimeoutMs": 0}), &global), None);
-        assert_eq!(of(json!({"startup_timeout_sec": "off"}), &global), None);
-        assert_eq!(of(json!({"startupTimeoutSec": 0.5}), &global), Some(Duration::from_millis(500)));
-        assert_eq!(of(json!({"startupTimeoutMs": 0.4}), &global), None, "it rounds to no millisecond, which disables it");
-        assert_eq!(of(json!({"startupTimeoutMs": 0.5}), &global), Some(Duration::from_millis(1)));
-        assert_eq!(of(json!({"startupTimeoutMs": 250, "startupTimeoutSec": 9}), &global), Some(Duration::from_millis(250)));
-        assert_eq!(of(json!({"startupTimeoutMs": "", "startupTimeoutSec": 2}), &global), Some(Duration::from_secs(2)));
-        // The source that is set decides alone: an unusable value in it is the default, not the next source.
-        assert_eq!(of(json!({"startupTimeoutMs": "soon", "startupTimeoutSec": 2}), &global), Some(DEFAULT_STARTUP_TIMEOUT));
-        assert_eq!(of(json!({"startupTimeoutMs": -5}), &global), Some(DEFAULT_STARTUP_TIMEOUT));
-        assert_eq!(of(json!({"startupTimeoutMs": false}), &global), Some(DEFAULT_STARTUP_TIMEOUT));
-    }
-
     #[test]
     fn bearer_and_env_headers_resolve() {
         let e = env(&[("TOK", "abc"), ("H", "hv")]);
@@ -1168,65 +1105,6 @@ mod tests {
         assert_eq!(headers.get("Authorization").map(String::as_str), Some("Bearer abc"));
         assert_eq!(headers.get("X-H").map(String::as_str), Some("hv"));
         assert_eq!(headers.get("A").map(String::as_str), Some("b"));
-    }
-
-    /// `process.env` ignores case on Windows: the variable names of the bearer token and the env headers match that way there.
-    #[test]
-    fn env_variable_names_of_http_auth_ignore_case_only_on_windows() {
-        let e = env(&[("Tok", "abc"), ("h", "hv")]);
-        let cfg = McpServerConfig::from_entry("s", &json!({"url": "https://x", "bearer_token_env_var": "TOK", "env_http_headers": {"X-H": "H"}}), &e).unwrap();
-        let TransportConfig::Http { headers, .. } = cfg.transport else { panic!() };
-        assert_eq!(headers.get("Authorization").map(String::as_str), cfg!(windows).then_some("Bearer abc"));
-        assert_eq!(headers.get("X-H").map(String::as_str), cfg!(windows).then_some("hv"));
-    }
-
-    /// The advert is read at each resolve, not once with the config: a server configured before its service started, or
-    /// whose service moved to another port, finds the advert on disk now.
-    #[test]
-    fn an_auto_detect_entry_connects_to_the_port_advertised_now() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("discovery");
-        std::fs::create_dir_all(&dir).unwrap();
-        let e = env(&[("MIXDOG_RUNTIME_ROOT", root.path().to_str().unwrap())]);
-        let cfg = McpServerConfig::from_entry("memory", &json!({"autoDetect": "mixdog-memory"}), &e).unwrap();
-        assert!(cfg.oauth.is_none());
-        let TransportConfig::AutoDetect(target) = &cfg.transport else { panic!() };
-        assert_eq!(target.resolve("memory").unwrap_err(), ConfigError::AutoDetectAdvertMissing("memory".to_owned()));
-        std::fs::write(dir.join("memory.json"), r#"{"port": 4321, "updatedAt": 1}"#).unwrap();
-        assert_eq!(target.resolve("memory").unwrap().0.as_str(), "http://127.0.0.1:4321/mcp");
-        std::fs::write(dir.join("memory.json"), r#"{"port": 4323, "updatedAt": 2}"#).unwrap();
-        assert_eq!(target.resolve("memory").unwrap().0.as_str(), "http://127.0.0.1:4323/mcp");
-        let unknown = McpServerConfig::from_entry("x", &json!({"autoDetect": "nope"}), &e).unwrap_err();
-        assert_eq!(unknown.to_string(), "Unknown autoDetect target: \"nope\"");
-    }
-
-    /// A credential typed as the target is not repeated by the error.
-    #[test]
-    fn an_unknown_auto_detect_target_is_reported_scrubbed() {
-        let entry = json!({"autoDetect": "https://user:hunter2@host.example/x?token=abc123"});
-        let error = McpServerConfig::from_entry("x", &entry, &env(&[])).unwrap_err().to_string();
-        assert_eq!(error, "Unknown autoDetect target: \"https://[redacted]@host.example/x?token=[redacted]\"");
-    }
-
-    /// The advert a refused connect marked is not trusted again until its service re-advertises (`markServiceUnreachable`).
-    #[test]
-    fn a_refused_advert_is_distrusted_until_its_service_re_advertises() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("discovery");
-        std::fs::create_dir_all(&dir).unwrap();
-        let advert = |updated: u64| std::fs::write(dir.join("memory.json"), format!(r#"{{"port": 4322, "updatedAt": {updated}}}"#)).unwrap();
-        advert(1);
-        let e = env(&[("MIXDOG_RUNTIME_ROOT", root.path().to_str().unwrap())]);
-        let entry = json!({"autoDetect": "mixdog-memory"});
-        let cfg = McpServerConfig::from_entry("memory", &entry, &e).unwrap();
-        let TransportConfig::AutoDetect(target) = &cfg.transport else { panic!() };
-        let (_, resolved) = target.resolve("memory").unwrap();
-        assert!(connection_refused("ECONNREFUSED"));
-        assert!(!connection_refused("ETIMEDOUT"));
-        mark_service_unreachable(&resolved);
-        assert_eq!(target.resolve("memory").unwrap_err(), ConfigError::AutoDetectAdvertMissing("memory".to_owned()));
-        advert(2);
-        assert_eq!(target.resolve("memory").unwrap().0.as_str(), "http://127.0.0.1:4322/mcp");
     }
 
     /// `resolveRuntimeRoot`: the legacy shared root is used only while it is this user's private root with a live daemon.

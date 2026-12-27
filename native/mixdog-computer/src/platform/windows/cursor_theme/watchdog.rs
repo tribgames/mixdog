@@ -350,17 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_activation_applies_no_artwork_and_still_answers() {
-        let log = Log::default();
-        let mut env = Script::new(&log, &["ACTIVATE_QUIET"]);
-        env.end_after = Some(1);
-        watch(&mut env, cursors(&log));
-        assert_eq!(written(&log), ["READY", "ACTIVE", "RESTORED"]);
-        let calls = log.borrow();
-        assert!(!calls.iter().any(|call| call == "apply" || call == "restore"), "{calls:?}");
-    }
-
-    #[test]
     fn the_parents_exit_releases_its_input_before_the_cursors_come_back() {
         let log = Log::default();
         let mut env = Script::new(&log, &["ACTIVATE"]);

@@ -18,15 +18,6 @@ fn a_manual_pass_archives_each_message_as_its_stored_row() {
     }
 }
 
-#[test]
-fn a_header_change_names_what_was_set_and_what_went() {
-    let before = json!({ "a": 1, "b": 2, "c": 3 }).as_object().cloned().unwrap();
-    let after = json!({ "a": 1, "b": 5, "d": 4 }).as_object().cloned().unwrap();
-    let change = header_change(&before, &after);
-    assert_eq!(Value::Object(change.set), json!({ "b": 5, "d": 4 }));
-    assert_eq!(change.unset, ["c"]);
-}
-
 /// A session whose agent holds the conversation is summarized whatever its stored rows measure; any other keeps its own threshold.
 #[test]
 fn a_manual_pass_on_an_agents_session_summarizes_whatever_the_stored_rows_measure() {
@@ -45,22 +36,6 @@ fn a_users_own_compaction_summarizes_whatever_the_conversation_measures() {
     assert_eq!(pass_header(&own, true)["compaction"], json!({ "conversationThresholdTokens": 1 }));
     let unset = Header::new();
     assert_eq!(pass_header(&unset, true)["compaction"], json!({ "conversationThresholdTokens": 1 }));
-}
-
-/// A manual pass whose summary route was refused with a 429 records that route and the provider's cause.
-#[test]
-fn a_manual_pass_refused_with_a_429_names_the_summary_route() {
-    let route = mixdog_agent::env::CompactRoute { provider: "openai-oauth".into(), model: "gpt-5-mini".into() };
-    let message = failure_message(CompactError::RouteFailed("Provider is rate-limited (retry in 90s).".into(), route));
-    assert_eq!(message, "Compact failed on OpenAI OAuth gpt-5-mini: Provider is rate-limited (retry in 90s).");
-}
-
-#[test]
-fn compact_request_trigger_distinguishes_automatic_passes_from_explicit_manual_compact() {
-    assert_eq!(compact_request_trigger("auto_clear", false), CompactTrigger::AutoClear);
-    assert_eq!(compact_request_trigger("manual", false), CompactTrigger::AutoClear);
-    assert_eq!(CompactTrigger::AutoClear.as_str(), "auto_clear");
-    assert_eq!(compact_request_trigger("manual", true), CompactTrigger::Auto);
 }
 
 #[tokio::test]

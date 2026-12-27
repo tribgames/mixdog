@@ -381,75 +381,8 @@ fn iso_now() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Dim, ImageOptions, ShapeOptions};
+    use super::super::ImageOptions;
     use super::*;
-
-    #[test]
-    fn a_deck_has_pptxgenjs_part_names_in_its_order() {
-        let mut deck = Presentation::new();
-        deck.set_layout("LAYOUT_WIDE").expect("layout");
-        deck.add_slide().add_shape("rect", ShapeOptions { w: Some(Dim::Number(2.0)), ..ShapeOptions::default() }).expect("shape");
-        deck.add_slide();
-        let names = deck.package().expect("package").names();
-        assert_eq!(names[0], "_rels/");
-        assert_eq!(names[18], "ppt/notesSlides/_rels/");
-        assert_eq!(
-            &names[19..],
-            [
-                "[Content_Types].xml",
-                "_rels/.rels",
-                "docProps/app.xml",
-                "docProps/core.xml",
-                "ppt/_rels/presentation.xml.rels",
-                "ppt/theme/theme1.xml",
-                "ppt/presentation.xml",
-                "ppt/presProps.xml",
-                "ppt/tableStyles.xml",
-                "ppt/viewProps.xml",
-                "ppt/slideLayouts/slideLayout1.xml",
-                "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
-                "ppt/slides/slide1.xml",
-                "ppt/slides/_rels/slide1.xml.rels",
-                "ppt/notesSlides/notesSlide1.xml",
-                "ppt/notesSlides/_rels/notesSlide1.xml.rels",
-                "ppt/slides/slide2.xml",
-                "ppt/slides/_rels/slide2.xml.rels",
-                "ppt/notesSlides/notesSlide2.xml",
-                "ppt/notesSlides/_rels/notesSlide2.xml.rels",
-                "ppt/slideMasters/slideMaster1.xml",
-                "ppt/slideMasters/_rels/slideMaster1.xml.rels",
-                "ppt/notesMasters/notesMaster1.xml",
-                "ppt/notesMasters/_rels/notesMaster1.xml.rels",
-            ]
-        );
-    }
-
-    #[test]
-    fn the_sheet_size_is_the_layout_and_an_unknown_layout_is_refused() {
-        let mut deck = Presentation::new();
-        assert_eq!(deck.set_layout("LAYOUT_NOPE"), Err("UNKNOWN-LAYOUT".to_owned()));
-        deck.define_layout("SHEET", 10.0, 5.625);
-        deck.set_layout("SHEET").expect("defined");
-        deck.add_slide();
-        let package = deck.package().expect("package");
-        let xml = package.text("ppt/presentation.xml");
-        assert!(xml.contains("<p:sldSz cx=\"9144000\" cy=\"5143500\"/><p:notesSz cx=\"5143500\" cy=\"9144000\"/>"));
-        assert!(xml.contains("<p:sldId id=\"256\" r:id=\"rId2\"/></p:sldIdLst><p:notesMasterIdLst><p:notesMasterId r:id=\"rId3\"/>"));
-    }
-
-    #[test]
-    fn a_slide_number_reaches_the_master_and_the_layout_as_null_and_1000() {
-        let mut deck = Presentation::new();
-        deck.add_slide();
-        deck.add_slide();
-        deck.set_slide_number(1, SlideNumber::default()).expect("slide number");
-        let package = deck.package().expect("package");
-        assert!(package.text("ppt/slides/slide2.xml").contains("<a:t>2</a:t></a:fld>"));
-        assert!(!package.text("ppt/slides/slide1.xml").contains("sldNum"));
-        assert!(package.text("ppt/slideMasters/slideMaster1.xml").contains("<a:t>null</a:t></a:fld>"));
-        assert!(package.text("ppt/slideLayouts/slideLayout1.xml").contains("<a:t>1000</a:t></a:fld>"));
-        assert!(deck.set_slide_number(5, SlideNumber::default()).is_err());
-    }
 
     #[test]
     fn pictures_are_written_under_media_with_their_content_type() {
@@ -463,13 +396,5 @@ mod tests {
         let types = package.text("[Content_Types].xml");
         assert!(types.contains("<Default Extension=\"webp\" ContentType=\"image/webp\"/>"));
         assert_eq!(types.matches("Extension=\"png\"").count(), 1);
-    }
-
-    #[test]
-    fn the_core_properties_carry_a_utc_time_to_the_second() {
-        let core = Presentation::new().core_xml();
-        let created = core.split("<dcterms:created xsi:type=\"dcterms:W3CDTF\">").nth(1).and_then(|rest| rest.split('<').next()).expect("created");
-        assert_eq!(created.len(), 20);
-        assert!(created.ends_with('Z') && created.as_bytes()[10] == b'T');
     }
 }

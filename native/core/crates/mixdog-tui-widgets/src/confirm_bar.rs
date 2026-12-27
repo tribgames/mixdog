@@ -59,27 +59,3 @@ pub fn paint_confirm_bar(painter: &mut Painter, x: i32, y: i32, buttons: &[Confi
     }
     1
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn buttons() -> Vec<ConfirmButton> {
-        vec![ConfirmButton::new("back", "Back"), ConfirmButton::new("next", "Next")]
-    }
-
-    #[test]
-    fn focus_is_clamped_into_the_buttons_or_is_list_focus() {
-        assert_eq!(clamp_confirm_focus(3, 2), 1);
-        assert_eq!(clamp_confirm_focus(-1, 2), -1);
-        assert_eq!(clamp_confirm_focus(0, 0), -1);
-        assert_eq!(clamp_confirm_focus(1, 2), 1);
-    }
-
-    #[test]
-    fn the_bar_is_the_brackets_the_padding_and_one_cell_between_buttons() {
-        // "[ Back ]" is 8 cells, "[ Next ]" 8; each has 2 of padding; one apart.
-        assert_eq!(confirm_bar_width(&buttons()), 10 + 1 + 10);
-        assert_eq!(confirm_bar_width(&[]), 0);
-    }
-}

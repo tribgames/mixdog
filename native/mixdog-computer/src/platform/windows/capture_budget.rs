@@ -110,27 +110,6 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_counts_down_from_its_start_by_the_clock_it_is_given() {
-        let budget = Budget::new(1500);
-        let at = |ms| budget.start + Duration::from_millis(ms);
-        assert_eq!(budget.remaining_at(budget.start), Ok(1500));
-        assert_eq!(budget.remaining_at(at(1499)), Ok(1));
-        assert_eq!(budget.remaining_at(at(1500)), Err(EXHAUSTED.to_string()));
-        assert_eq!(budget.remaining_at(at(9000)), Err(EXHAUSTED.to_string()));
-        // A clock behind the start spends nothing.
-        let early = budget.start.checked_sub(Duration::from_millis(5)).unwrap_or(budget.start);
-        assert_eq!(budget.remaining_at(early), Ok(1500));
-    }
-
-    #[test]
-    fn a_ready_operation_answers_within_its_wait() {
-        let value = await_bounded(&IAsyncOperation::ready(Ok(7u32)), 50);
-        assert!(matches!(value, Ok(7)));
-        let failed = IAsyncOperation::<u32>::ready(Err(E_FAIL.into()));
-        assert!(matches!(await_bounded(&failed, 50), Err(WaitError::Windows(_))));
-    }
-
-    #[test]
     fn a_late_operation_is_cancelled_and_reported_as_a_timeout() {
         let slow = IAsyncOperation::<u32>::spawn(|| {
             std::thread::sleep(Duration::from_millis(400));

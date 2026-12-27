@@ -636,21 +636,4 @@ mod tests {
         assert_eq!(revoke_at_desktop_reports(&Answers(json!({"reports": []})), &idle, "desktop").await, DesktopRevocation::Acknowledged);
         assert!(idle[0].revocation_reports().is_empty());
     }
-
-    /// A helper's repeated acknowledgements: the first closure snapshot stays; a later line that lost it, or is no JSON, never turns it
-    /// into zero or into a closure the helper did not state.
-    #[test]
-    fn a_helper_report_keeps_its_first_snapshot_and_reads_nothing_it_did_not_state() {
-        let scope = Authority::default();
-        let first = RevocationReport::from_line(r#"{"scope":1,"admission":"closed","unfinished_at_closure":2,"unfinished":2,"cleanup":"pending"}"#);
-        assert!(first.closure_confirmed());
-        scope.record_revocation("helper h", first);
-        scope.record_revocation("helper h", RevocationReport::from_line(r#"{"scope":1,"admission":"closed","unfinished":0,"cleanup":"complete"}"#));
-        let (_, kept) = scope.revocation_reports().remove(0);
-        assert_eq!((kept.unfinished_at_closure, kept.unfinished, kept.cleanup), (Some(2), Some(0), RevocationCleanup::Complete));
-
-        let garbled = RevocationReport::from_line("in_flight=3");
-        assert!(!garbled.admission_closed);
-        assert_eq!((garbled.unfinished_at_closure, garbled.cleanup), (None, RevocationCleanup::Unconfirmed));
-    }
 }

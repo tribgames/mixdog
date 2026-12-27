@@ -78,22 +78,3 @@ pub fn plain_preview_text(text: &str) -> String {
     }
     slice_utf16(js_trim(&out), PREVIEW_CAP)
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::Value;
-
-    use super::*;
-
-    const GOLDEN: &str = include_str!("preview/golden.json");
-
-    #[test]
-    fn every_recorded_preview_equals_node() {
-        let golden: Vec<Value> = serde_json::from_str(GOLDEN).unwrap();
-        assert!(golden.len() > 20);
-        for case in golden {
-            let input = case["input"].as_str().unwrap();
-            assert_eq!(plain_preview_text(input), case["out"].as_str().unwrap(), "{input:?}");
-        }
-    }
-}

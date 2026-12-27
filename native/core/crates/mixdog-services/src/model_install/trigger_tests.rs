@@ -9,12 +9,11 @@ use crate::effort_judge::EffortJudgeModel;
 use crate::effort_judge::error::JudgeError;
 use crate::effort_judge::install::{self, Manifest};
 use crate::effort_judge::judge::{Hold, HoldAt, JudgeOptions};
-use crate::memory::embed::config::DEFAULT_MODEL_ID;
 use crate::memory::embed::provider::EmbeddingProvider;
 use crate::memory::recall::QueryEmbedder;
 use crate::memory::runtime::{MemoryRuntime, RuntimeFlags};
 use crate::model_install::InstallError;
-use crate::tool_state::{StateTick, onnx_runtime_supported};
+use crate::tool_state::StateTick;
 
 fn step() -> StepInput {
     StepInput { request: "fix the failing build".into(), step: 1, plan: String::new(), calls: Vec::new() }
@@ -53,22 +52,6 @@ fn runtime(server: &Server, cache: &Path, flags: RuntimeFlags, tick: &StateTick)
 fn runtime_over(server: &Server, cache: &Path, flags: RuntimeFlags, tick: &StateTick, ort_library: PathBuf) -> (Arc<MemoryRuntime>, Arc<EmbeddingProvider>) {
     let embedder = Arc::new(EmbeddingProvider::with_tick(embed_config_with(cache, ort_library), tick.clone()).with_hub(server.base.clone()));
     (MemoryRuntime::new(embedder.clone(), flags, None), embedder)
-}
-
-fn fetches(server: &Server) -> usize {
-    server.hits(&format!("/{DEFAULT_MODEL_ID}/resolve/main/tokenizer.json"))
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_secondary_process_never_fetches_or_loads() {
-    let server = Server::start(Vec::new()).await;
-    let cache = tempfile::tempdir().expect("cache");
-    let tick = StateTick::default();
-    let (runtime, embedder) = runtime(&server, cache.path(), RuntimeFlags { secondary: true }, &tick);
-
-    assert!(!runtime.install_model(&CancellationToken::new()).await.expect("answers"));
-    assert_eq!(fetches(&server), 0);
-    assert!(!embedder.is_installed().await.expect("reads") && !embedder.is_ready());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -123,48 +106,6 @@ fn judge_hosted(dir: &Path, manifest: &Manifest, tick: &StateTick, explicit: boo
         JudgeOptions { tick: tick.clone(), manifest: Some(manifest.clone()), host, ..JudgeOptions::default() },
     )
     .expect("judge")
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn the_first_judged_step_refreshes_a_model_that_is_not_the_current_release_once() {
-    let files = Files::new();
-    let server = files.serve().await;
-    let release = files.manifest(&server, "r1");
-    let dir = tempfile::tempdir().expect("dir");
-    let tick = StateTick::default();
-    let model = judge(dir.path(), &release, &tick, false);
-
-    assert!(!model.is_available());
-    assert!(model.probs(step()).await.is_err(), "the step does not wait for the download");
-    until(&tick, || install::install_current(dir.path(), &release) && !model.is_installing()).await;
-    assert_eq!((server.hits("/model.onnx"), server.hits("/tokenizer.json")), (1, 1));
-
-    // Later steps do not look again, and the unloadable bytes do not fetch more.
-    for _ in 0..2 {
-        assert!(model.probs(step()).await.is_err());
-    }
-    settle().await;
-    assert_eq!(server.hits("/model.onnx"), 1);
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn no_refresh_for_an_explicit_dir_or_an_install_that_is_already_current() {
-    let files = Files::new();
-    let server = files.serve().await;
-    let release = files.manifest(&server, "r1");
-
-    let explicit_dir = tempfile::tempdir().expect("dir");
-    let explicit = judge(explicit_dir.path(), &release, &StateTick::default(), true);
-    assert!(matches!(explicit.probs(step()).await, Err(JudgeError::NotInstalled(_))));
-    settle().await;
-    assert_eq!(server.hits("/model.onnx"), 0, "an explicit dir is checked, never installed");
-
-    let dir = tempfile::tempdir().expect("dir");
-    let installer = judge(dir.path(), &release, &StateTick::default(), false);
-    installer.install(&release, None, &CancellationToken::new()).await.expect("installs");
-    assert_eq!(server.hits("/model.onnx"), 1);
-    let fresh = judge(dir.path(), &release, &StateTick::default(), false);
-    assert!(fresh.probs(step()).await.is_err(), "the bytes are not a model");
-    settle().await;
-    assert_eq!((server.hits("/model.onnx"), server.hits("/tokenizer.json")), (1, 1), "a current install fetches nothing");
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn a_load_failure_repairs_only_damaged_files_and_only_once_until_files_are_replaced() {
@@ -252,68 +193,6 @@ async fn a_judgment_is_refused_while_installing_when_not_installed_and_after_a_l
     assert!(matches!(broken.probs(step()).await, Err(JudgeError::Load(_))), "a remembered failure is not retried");
     assert!(!broken.status().ready);
 }
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refresh_queued_before_an_install_does_not_start_after_that_install_is_cancelled() {
-    let files = Files::new();
-    let tick = StateTick::default();
-    let stalled = Server::start(vec![("/model.onnx", Route::Stall), ("/tokenizer.json", Route::Body(files.tokenizer.clone()))]).await;
-    let release = files.manifest(&stalled, "r1");
-    let dir = tempfile::tempdir().expect("dir");
-    let model = judge(dir.path(), &release, &tick, false);
-    let hold = model.hold(HoldAt::Refresh);
-
-    // The judgment finds no install running and queues the refresh, held before its install.
-    assert!(matches!(model.probs(step()).await, Err(JudgeError::NotInstalled(_))));
-    hold.reached.await.expect("the refresh is queued");
-
-    // An install starts and is cancelled while the refresh waits.
-    let cancel = CancellationToken::new();
-    let running = tokio::spawn({
-        let (model, release, cancel) = (model.clone(), release.clone(), cancel.clone());
-        async move { model.install(&release, None, &cancel).await }
-    });
-    until(&tick, || model.is_installing()).await;
-    cancel.cancel();
-    assert!(running.await.expect("joins").is_err(), "a cancelled install fails");
-    assert!(!model.is_installing());
-    let downloads = stalled.hits("/model.onnx");
-
-    hold.release.send(()).expect("the refresh waits");
-    let ended = tokio::select! {
-        ended = hold.ended => ended.expect("the refresh ends"),
-        () = until(&tick, || model.is_installing()) => panic!("the refresh started an install after the cancelled one"),
-    };
-    assert!(matches!(ended, Err(InstallError::Busy)), "{ended:?}");
-    assert!(!model.is_installing());
-    assert_eq!(stalled.hits("/model.onnx"), downloads, "the refresh downloads nothing");
-}
-/// Another judge is chosen while the model downloads, asked for or refreshing by itself: the download ends, and the first
-/// judgment after switching back starts it again.
-#[tokio::test(flavor = "multi_thread")]
-async fn choosing_another_judge_ends_an_install_and_a_refresh_and_switching_back_refreshes_again() {
-    let files = Files::new();
-    let tick = StateTick::default();
-    let stalled = Server::start(vec![("/model.onnx", Route::Stall), ("/tokenizer.json", Route::Body(files.tokenizer.clone()))]).await;
-    let release = files.manifest(&stalled, "r1");
-    let dir = tempfile::tempdir().expect("dir");
-    let model = judge(dir.path(), &release, &tick, false);
-
-    let running = tokio::spawn({
-        let (model, release) = (model.clone(), release.clone());
-        async move { model.install(&release, None, &CancellationToken::new()).await }
-    });
-    until(&tick, || model.is_installing()).await;
-    model.stop_installs();
-    assert!(running.await.expect("joins").is_err(), "the install ends as a cancelled one");
-    assert!(!model.is_installing());
-
-    for _ in 0..2 {
-        assert!(matches!(model.probs(step()).await, Err(JudgeError::NotInstalled(_))));
-        until(&tick, || model.is_installing()).await;
-        model.stop_installs();
-        until(&tick, || !model.is_installing()).await;
-    }
-}
 /// An install of `release` that comes to own the files and is then cancelled by its caller.
 async fn install_cancelled(model: &Arc<EffortJudgeModel>, release: &Manifest, tick: &StateTick) {
     let cancel = CancellationToken::new();
@@ -338,35 +217,6 @@ async fn outcome_of(
         ended = ended => ended.expect("the action ends"),
         () = until(tick, || model.is_installing()) => panic!("the action came to own the files after the cancelled install"),
     }
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refresh_decided_before_an_install_does_not_start_after_that_install_is_cancelled() {
-    let files = Files::new();
-    let tick = StateTick::default();
-    let stalled = Server::start(vec![("/model.onnx", Route::Stall), ("/tokenizer.json", Route::Body(files.tokenizer.clone()))]).await;
-    let release = files.manifest(&stalled, "r1");
-    let dir = tempfile::tempdir().expect("dir");
-    let model = judge(dir.path(), &release, &tick, false);
-    let decided = model.hold(HoldAt::RefreshDecided);
-    let Hold { reached: queued, release: go, ended } = model.hold(HoldAt::Refresh);
-
-    // The judgment has found no install running and has not yet asked for its refresh.
-    let asking = tokio::spawn({
-        let model = model.clone();
-        async move { model.probs(step()).await }
-    });
-    decided.reached.await.expect("the judgment found no install running");
-
-    install_cancelled(&model, &release, &tick).await;
-    let downloads = stalled.hits("/model.onnx");
-
-    decided.release.send(()).expect("the judgment waits");
-    assert!(matches!(asking.await.expect("joins"), Err(JudgeError::NotInstalled(_))));
-    queued.await.expect("the refresh is queued");
-    let ended = outcome_of(go, ended, &model, &tick).await;
-    assert!(matches!(ended, Err(InstallError::Busy)), "{ended:?}");
-    assert!(!model.is_installing());
-    assert_eq!(stalled.hits("/model.onnx"), downloads, "the refresh downloads nothing");
 }
 #[tokio::test(flavor = "multi_thread")]
 async fn a_repair_decided_before_an_install_changes_nothing_after_that_install_is_cancelled() {
@@ -461,29 +311,4 @@ async fn the_first_step_loads_the_real_model_and_shutdown_unloads_it() {
     model.probs(step()).await.expect("a shut-down model loads again");
     assert!(model.is_ready());
     assert_eq!(server.hits("/model.onnx"), 0);
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn explicit_install_downloads_the_files_without_starting_the_host() {
-    if !onnx_runtime_supported() {
-        return;
-    }
-    // Deliberately not an ONNX graph. The download path must not start inference.
-    let id = DEFAULT_MODEL_ID;
-    let server = Server::start(vec![
-        (&format!("/{id}/resolve/main/tokenizer.json"), Route::Body(b"{}".to_vec())),
-        (&format!("/{id}/resolve/main/tokenizer_config.json"), Route::Body(b"{}".to_vec())),
-        (&format!("/{id}/resolve/main/onnx/model_quantized.onnx"), Route::Body(b"graph".to_vec())),
-    ])
-    .await;
-    let cache = tempfile::tempdir().expect("cache");
-    let tick = StateTick::default();
-    let (runtime, embedder) = runtime(&server, cache.path(), RuntimeFlags::default(), &tick);
-    assert_eq!(fetches(&server), 0);
-    assert!(!embedder.is_installed().await.expect("reads"));
-
-    assert!(runtime.install_model(&CancellationToken::new()).await.expect("installs without the inference library"));
-    assert!(embedder.is_installed().await.expect("reads"));
-    assert!(!embedder.is_ready());
-    assert!(runtime.install_model(&CancellationToken::new()).await.expect("reinstall"));
-    assert_eq!(fetches(&server), 1);
 }

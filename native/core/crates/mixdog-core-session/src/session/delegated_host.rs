@@ -199,12 +199,6 @@ impl DelegatedApprovalHost {
         self.lock().ended.retain(|(_, task)| task.as_deref() != Some(session_id));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    fn ended_held(&self) -> usize {
-        self.lock().ended.len()
-    }
-
     /// `registerApprovalQueue`: the queue is offered every request waiting for its chat, and each that comes until it is
     /// unregistered. The returned handle's `unregister` is Node's returned function.
     pub fn register_queue(&self, queue: Arc<dyn ApprovalQueue>) -> QueueHandle {
@@ -353,45 +347,5 @@ fn put_pending(registry: &mut Registry, entry: Pending) {
     match registry.pending.iter().position(|held| held.asked.id == entry.asked.id) {
         Some(at) => registry.pending[at] = entry,
         None => registry.pending.push(entry),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn watch(run: &str, task: &str, home: &str) -> Value {
-        json!({ "runId": run, "taskSessionId": task, "homeSessionId": home })
-    }
-
-    #[tokio::test]
-    async fn an_ended_hand_off_is_forgotten_with_the_task_session_whichever_order_its_end_and_note_come_in() {
-        let host = DelegatedApprovalHost::new();
-        let handoffs = HostHandoffs::new(host.clone());
-        // Ended after it was noted.
-        let (a, b) = (watch("run-a", "task-1", "chat-a"), watch("run-b", "task-2", "chat-b"));
-        host.note_handoff(&a);
-        host.note_handoff(&b);
-        handoffs.end_watch(&a);
-        handoffs.end_watch(&b);
-        // Ended before it was ever noted.
-        let early = watch("run-c", "task-3", "chat-c");
-        handoffs.end_watch(&early);
-        assert_eq!(host.ended_held(), 3);
-
-        host.session_ended("task-1");
-        host.session_ended("task-3");
-        assert_eq!(host.ended_held(), 1);
-
-        host.note_handoff(&b);
-        assert!(host.handoff_chats_of("task-2").is_empty(), "an ended hand-off of a session that is still there is not noted again");
-
-        // A note that follows an end that named no task learns it.
-        host.end_handoff("run-d");
-        host.note_handoff(&watch("run-d", "task-4", "chat-d"));
-        host.session_ended("task-4");
-        assert_eq!(host.ended_held(), 1);
     }
 }

@@ -325,10 +325,6 @@ impl PromptEditor {
         &self.draft.value
     }
 
-    pub fn undo_stack(&self) -> &UndoStack {
-        &self.undo
-    }
-
     pub fn escape_clear_armed_at(&self) -> u64 {
         self.escape_clear_at
     }

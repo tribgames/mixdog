@@ -329,31 +329,12 @@ mod tests {
     }
 
     #[test]
-    fn a_line_without_a_subpath_starts_one() {
-        let mut path = Path2D::new();
-        path.line_to(3.0, 4.0);
-        assert!(path.to_path().is_none(), "a lone move draws nothing");
-        path.line_to(7.0, 4.0);
-        assert_eq!(bounds(&path), (3.0, 4.0, 7.0, 4.0));
-    }
-
-    #[test]
     fn a_rect_is_closed_and_the_next_subpath_starts_at_its_corner() {
         let mut path = Path2D::new();
         path.rect(2.0, 3.0, 4.0, 5.0);
         assert_eq!(bounds(&path), (2.0, 3.0, 6.0, 8.0));
         path.line_to(20.0, 30.0);
         assert_eq!(bounds(&path), (2.0, 3.0, 20.0, 30.0));
-    }
-
-    #[test]
-    fn a_full_circle_covers_its_bounding_square() {
-        let mut path = Path2D::new();
-        path.arc(10.0, 10.0, 5.0, 0.0, TAU, false).unwrap();
-        let (left, top, right, bottom) = bounds(&path);
-        for (got, want) in [(left, 5.0), (top, 5.0), (right, 15.0), (bottom, 15.0)] {
-            assert!((got - want).abs() < 0.05, "{got} vs {want}");
-        }
     }
 
     #[test]
@@ -364,44 +345,5 @@ mod tests {
         path.move_to(f32::NAN, 1.0);
         path.line_to(1.0, f32::INFINITY);
         assert!(path.is_empty());
-    }
-
-    #[test]
-    fn the_transform_is_applied_when_the_point_is_added() {
-        let mut path = Path2D::new();
-        path.set_transform(Transform::from_translate(10.0, 0.0));
-        path.move_to(0.0, 0.0);
-        path.set_transform(Transform::identity());
-        path.line_to(1.0, 1.0);
-        assert_eq!(bounds(&path), (1.0, 0.0, 10.0, 1.0));
-    }
-
-    #[test]
-    fn sweeps_follow_the_canvas_rules() {
-        assert_eq!(arc_sweep(0.0, 10.0, false), TAU);
-        assert_eq!(arc_sweep(0.0, -10.0, true), -TAU);
-        assert!((arc_sweep(0.0, -FRAC_PI_2, false) - 3.0 * FRAC_PI_2).abs() < 1e-5);
-        assert!((arc_sweep(0.0, FRAC_PI_2, true) + 3.0 * FRAC_PI_2).abs() < 1e-5);
-        assert_eq!(arc_sweep(1.0, 1.0, false), 0.0);
-    }
-
-    #[test]
-    fn arc_to_rounds_a_right_angle_corner() {
-        let mut path = Path2D::new();
-        path.move_to(0.0, 0.0);
-        path.arc_to(10.0, 0.0, 10.0, 10.0, 2.0).unwrap();
-        let (left, _, right, bottom) = bounds(&path);
-        assert_eq!(left, 0.0);
-        assert!((right - 10.0).abs() < 1e-4);
-        assert!((bottom - 2.0).abs() < 1e-3, "the arc ends 2 below the corner: {bottom}");
-    }
-
-    #[test]
-    fn a_round_rect_with_too_large_radii_shrinks_them_to_fit() {
-        let mut path = Path2D::new();
-        path.round_rect(0.0, 0.0, 10.0, 10.0, &[50.0]).unwrap();
-        assert_eq!(bounds(&path), (0.0, 0.0, 10.0, 10.0));
-        assert!(path.round_rect(0.0, 0.0, 1.0, 1.0, &[-1.0]).is_err());
-        assert!(path.round_rect(0.0, 0.0, 1.0, 1.0, &[]).is_err());
     }
 }

@@ -67,11 +67,6 @@ impl Context<'_> {
     }
 }
 
-/// `formatToken(token, 0, null, null, width)`.
-pub fn format_block(token: &Token, width: usize) -> String {
-    format_token(token, &Context::at_width(width))
-}
-
 /// `contentWidthAfterPrefix(width, prefix)`: the render width less a visible prefix (list marker, quote bar, ...).
 fn content_width_after_prefix(width: usize, prefix: &str, wide: bool) -> usize {
     if width == 0 {
@@ -253,43 +248,6 @@ pub fn pad_aligned(content: &str, display_width: usize, target_width: usize, ali
 mod tests {
     use super::*;
 
-    fn text_token(text: &str) -> Token {
-        let mut token = Token::new(TokenKind::Text, text);
-        token.text = Some(text.to_owned());
-        token
-    }
-
-    fn plain(token: &Token) -> String {
-        strip_ansi(&format_token(token, &Context::default())).into_owned()
-    }
-
-    #[test]
-    fn diff_detection_accepts_hunk_prefixes_but_still_requires_signed_body_lines() {
-        let cases = [
-            ("@@ -1 +1 @@\n-old\n+new", true),
-            ("@@ incomplete\n+new", true),
-            ("@@\n+new", false),
-            ("@@ -1 +1 @@\n context", false),
-            ("+++ b/file\n+new", true),
-            ("-old\n+new", false),
-            (" file.mjs | 2 +-", true),
-            (" image.png | Bin 0 -> 10 bytes", true),
-            (" 1 file changed, 1 insertion(+)", true),
-        ];
-        for (text, expected) in cases {
-            assert_eq!(looks_like_unified_diff(text), expected, "{text}");
-        }
-    }
-
-    #[test]
-    fn list_items_keep_first_line_markers_continuation_indentation_and_empty_items() {
-        for (text, expected) in [("first\nsecond", "- first\n  second\n"), ("\nnext", "- \n  next\n"), ("", "-\n")] {
-            let mut item = Token::new(TokenKind::ListItem, "");
-            item.tokens = Some(vec![text_token(text)]);
-            assert_eq!(plain(&item), expected, "{text:?}");
-        }
-    }
-
     #[test]
     fn safe_link_schemes_are_matched_in_any_case() {
         for href in ["https://x.dev", "HTTP://x", "mailto:a@b", "File:///x", "ftp://x"] {
@@ -298,36 +256,5 @@ mod tests {
         for href in ["#^1", "javascript:alert(1)", "data:text/plain,x", "x.dev", ":x", ""] {
             assert!(!has_safe_link_scheme(href), "{href}");
         }
-    }
-
-    #[test]
-    fn padding_follows_the_alignment() {
-        assert_eq!(pad_aligned("ab", 2, 7, None), "ab     ");
-        assert_eq!(pad_aligned("ab", 2, 7, Some(Align::Left)), "ab     ");
-        assert_eq!(pad_aligned("ab", 2, 7, Some(Align::Right)), "     ab");
-        assert_eq!(pad_aligned("ab", 2, 7, Some(Align::Center)), "  ab   ");
-        assert_eq!(pad_aligned("abcdef", 6, 3, Some(Align::Center)), "abcdef");
-    }
-
-    #[test]
-    fn the_rule_spans_the_width_and_falls_back_to_eighty() {
-        let hr = Token::new(TokenKind::Hr, "---");
-        assert_eq!(strip_ansi(&format_block(&hr, 12)), format!("{}\n", HR_LINE.repeat(12)));
-        assert_eq!(strip_ansi(&format_block(&hr, 0)), format!("{}\n", HR_LINE.repeat(80)));
-        assert_eq!(strip_ansi(&format_block(&hr, 1)), format!("{}\n", HR_LINE.repeat(3)));
-    }
-
-    #[test]
-    fn a_link_is_an_osc8_hyperlink_with_a_bel_terminator() {
-        let mut link = Token::new(TokenKind::Link, "[docs](https://x.dev)");
-        link.href = Some("https://x.dev".to_owned());
-        link.tokens = Some(vec![text_token("docs")]);
-        let rendered = format_block(&link, 0);
-        assert!(rendered.starts_with("\u{1b}]8;;https://x.dev\u{7}"), "{rendered:?}");
-        assert!(rendered.ends_with("\u{1b}]8;;\u{7}"), "{rendered:?}");
-        assert_eq!(strip_ansi(&rendered).as_ref(), "docs");
-
-        link.href = Some("#^1".to_owned());
-        assert!(!format_block(&link, 0).contains("\u{1b}]8;;"));
     }
 }

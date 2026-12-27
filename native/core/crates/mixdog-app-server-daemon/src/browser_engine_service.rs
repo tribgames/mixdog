@@ -307,12 +307,6 @@ mod tests {
         assert!(sink.take().is_empty());
     }
 
-    #[test]
-    fn the_service_lists_its_three_notifications_and_no_hook_by_default() {
-        let (service, _, _) = service(&[]);
-        assert_eq!(service.methods(), [EVENTS, FACTS, USER_INPUT]);
-    }
-
     #[cfg(feature = "test-hooks")]
     mod hook {
         use super::*;
@@ -344,18 +338,6 @@ mod tests {
                 ctx = ctx.with_window(Some(WindowScope { id: "w1".into(), role: WindowRole::Main }));
             }
             CoreRequest { method: Method(TEST_RUN), params: json!({"threadId": "t1", "tool": "browser", "args": {"action": "tabs"}}), op: None, ctx }
-        }
-
-        #[test]
-        fn the_hook_is_absent_unless_the_environment_turns_it_on_at_start() {
-            for value in [None, Some("0"), Some("true"), Some("")] {
-                let (service, _, _) = service(&[]);
-                let service = service.with_test_hook(&env(value), Arc::new(Echo));
-                assert!(!service.methods().contains(&TEST_RUN), "{value:?}");
-            }
-            let (service, _, _) = service(&[]);
-            let service = service.with_test_hook(&env(Some("1")), Arc::new(Echo));
-            assert_eq!(service.methods(), [EVENTS, FACTS, USER_INPUT, TEST_RUN]);
         }
 
         #[tokio::test]

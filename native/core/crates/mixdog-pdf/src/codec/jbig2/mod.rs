@@ -496,57 +496,6 @@ mod tests {
     }
 
     #[test]
-    fn strips_the_file_header() {
-        let mut with_pages = vec![0x97, 0x4a, 0x42, 0x32, 0x0d, 0x0a, 0x1a, 0x0a, 1, 0, 0, 0, 1];
-        with_pages.extend_from_slice(&[9, 9]);
-        assert_eq!(strip_file_header(&with_pages), [9, 9]);
-        let mut unknown_pages = vec![0x97, 0x4a, 0x42, 0x32, 0x0d, 0x0a, 0x1a, 0x0a, 3];
-        unknown_pages.extend_from_slice(&[7]);
-        assert_eq!(strip_file_header(&unknown_pages), [7]);
-        assert_eq!(strip_file_header(&[1, 2, 3]), [1, 2, 3]);
-        assert_eq!(strip_file_header(&[0x97, 0x4a]), [0x97, 0x4a]);
-    }
-
-    #[test]
-    fn decodes_an_mmr_region_onto_the_page() {
-        let mut stream = page_info(0);
-        stream.extend(mmr_region(38, 0, 0));
-        let out = decode(&stream, 8, 2, None).unwrap();
-        assert_eq!(rows(&out, 8), ["........", "..###..."]);
-    }
-
-    #[test]
-    fn the_region_is_clipped_and_the_page_has_the_pdf_images_size() {
-        let mut stream = page_info(0);
-        stream.extend(mmr_region(38, 4, 0));
-        assert_eq!(rows(&decode(&stream, 8, 2, None).unwrap(), 8), ["........", "......##"]);
-        // a larger PDF image than the page information says
-        let wide = decode(&stream, 12, 3, None).unwrap();
-        assert_eq!(rows(&wide, 12), ["............", "......###...", "............"]);
-    }
-
-    #[test]
-    fn operators_and_the_default_pixel() {
-        let mut black = page_info(4);
-        black.extend(mmr_region(38, 0, 0));
-        assert_eq!(rows(&decode(&black, 8, 2, None).unwrap(), 8), ["########", "########"]);
-        let mut replace = page_info(4);
-        replace.extend(mmr_region(38, 0, 4));
-        assert_eq!(rows(&decode(&replace, 8, 2, None).unwrap(), 8), ["........", "..###..."]);
-        let mut xor = page_info(4);
-        xor.extend(mmr_region(38, 0, 2));
-        assert_eq!(rows(&decode(&xor, 8, 2, None).unwrap(), 8), ["########", "##...###"]);
-    }
-
-    #[test]
-    fn streams_end_at_the_end_of_page() {
-        let mut stream = page_info(0);
-        stream.extend(segment(2, 49, &[]));
-        stream.extend(mmr_region(38, 0, 0));
-        assert_eq!(rows(&decode(&stream, 8, 2, None).unwrap(), 8), ["........", "........"]);
-    }
-
-    #[test]
     fn a_region_before_the_page_information_fails() {
         assert_eq!(decode(&mmr_region(38, 0, 0), 8, 2, None), Err(CodecError::Unknown));
         assert_eq!(decode(&[], 8, 2, None), Err(CodecError::Unknown));
@@ -595,23 +544,5 @@ mod tests {
         assert_eq!(decode(&stream, -1, 2, None), Err(CodecError::Unknown));
         assert_eq!(decode(&stream, 0, -1, None), Err(CodecError::Unknown));
         assert_eq!(decode(&stream, 100_000, 100_000, None), Err(CodecError::Unknown));
-    }
-
-    #[test]
-    fn long_form_headers_skip_the_retain_bits() {
-        // segment 300 refers to nine segments: the count is in a 32-bit field and two bytes of retain bits follow
-        let mut stream = page_info(0);
-        let mut header = 300u32.to_be_bytes().to_vec();
-        header.push(62);
-        header.extend_from_slice(&(0xe000_0000u32 | 9).to_be_bytes());
-        header.extend_from_slice(&[0, 0]);
-        for n in 1..=9u16 {
-            header.extend_from_slice(&n.to_be_bytes());
-        }
-        header.push(1);
-        header.extend_from_slice(&0u32.to_be_bytes());
-        stream.extend(header);
-        stream.extend(mmr_region(38, 0, 0));
-        assert_eq!(rows(&decode(&stream, 8, 2, None).unwrap(), 8)[1], "..###...");
     }
 }

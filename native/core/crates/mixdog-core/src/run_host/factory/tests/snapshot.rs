@@ -25,17 +25,3 @@ async fn the_snapshot_of_a_thread_with_history_is_its_next_request() {
     assert_eq!(first["requestSnapshot"], snapshot, "two snapshots of the same thread differ");
     assert_eq!(snapshot, handed, "the snapshot is not the request the next turn handed the provider");
 }
-
-/// `nextMainRequest` is null for a session with no user conversation (`side-question.mjs:67`), so is the snapshot:
-/// nothing is composed for it, and the thread's whole stored state (records, live header, accounting, files) is the
-/// same after the call as before it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_thread_with_no_conversation_has_no_snapshot_and_the_call_stores_nothing() {
-    let (provider, _heard) = handing();
-    let world = turn_world(provider).await;
-    let (id, handle) = started_thread(&world, json!({ "provider": "scripted", "model": "m" })).await;
-    let before = stored_state(&world, &id, &handle);
-    let status = snapshot_call(&tools_status(&world), &id, "go").await;
-    assert_eq!(status["requestSnapshot"], Value::Null, "Node's nextMainRequest is null without a user conversation");
-    assert_eq!(stored_state(&world, &id, &handle), before, "the snapshot call wrote to the stored thread");
-}

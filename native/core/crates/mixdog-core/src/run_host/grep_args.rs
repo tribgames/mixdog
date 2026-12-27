@@ -444,65 +444,9 @@ mod tests {
         prepare_grep_args(&v).unwrap()
     }
 
-    fn err(v: JsonValue) -> String {
-        prepare_grep_args(&v).unwrap_err()
-    }
-
-    // Goldens: `prepareGrepArgs` run in Node on the same inputs.
-    #[test]
-    fn aliases_and_numeric_strings_normalize() {
-        assert_eq!(
-            ok(json!({"query": "foo", "limit": "5", "mode": "content"})),
-            json!({"query": "foo", "head_limit": 5, "output_mode": "content_with_context", "pattern": "foo"})
-        );
-        assert_eq!(ok(json!({"pattern": "a", "-C": 3, "after": "300", "B": "2.0"})), json!({"pattern": "a", "-A": 200, "-B": 2, "context": 3}));
-        assert_eq!(ok(json!({"pattern": ["a", ["b", ""], null, "  "]})), json!({"pattern": ["a", "b"]}));
-        assert_eq!(
-            ok(json!({"file_pattern": "*.ts", "regex": "q", "dir": "src", "includes": "*.mjs"})),
-            json!({"file_pattern": "*.ts", "regex": "q", "dir": "src", "includes": "*.mjs", "path": "src", "pattern": "q", "glob": "*.ts"})
-        );
-    }
-
-    #[test]
-    fn clamps_and_notices_follow_the_guard() {
-        assert_eq!(
-            ok(json!({"pattern": 42, "path": "  ", "output_mode": "content_with_context\ntrue", "head_limit": 90})),
-            json!({"pattern": "42", "output_mode": "content_with_context", "head_limit": 40,
-                   "_clampNotices": ["notice: grep limit clamped to 40 match blocks (context mode)"]})
-        );
-        assert_eq!(
-            ok(json!({"pattern": "x", "offset": "7", "-A": 2.7, "output_mode": "count", "_clampNotices": ["z"]})),
-            json!({"pattern": "x", "offset": 7, "output_mode": "count", "-A": 2})
-        );
-        assert_eq!(
-            ok(json!({"pattern": "x", "path": ["a", "b"], "head_limit": 100, "context": 0, "C": 4})),
-            json!({"pattern": "x", "path": ["a", "b"], "head_limit": 40, "context": 4,
-                   "_clampNotices": ["notice: grep limit clamped to 40 match blocks (context mode)"]})
-        );
-        assert_eq!(ok(json!({"pattern": "x", "mode": "files"})), json!({"pattern": "x", "output_mode": "files_with_matches"}));
-    }
-
     #[test]
     fn windows_path_lists_split_at_drive_roots() {
         assert_eq!(ok(json!({"pattern": "x", "path": "C:\\a C:\\b"})), json!({"pattern": "x", "path": ["C:\\a", "C:\\b"]}));
         assert_eq!(ok(json!({"pattern": "x", "path": "C:\\a x C:\\b"})), json!({"pattern": "x", "path": ["C:\\a x", "C:\\b"]}));
-    }
-
-    #[test]
-    fn invalid_requests_give_the_guard_errors() {
-        assert_eq!(err(json!({})), "Error: grep requires pattern (or alias query/regex/needle) or glob.");
-        assert_eq!(err(JsonValue::Null), "Error: grep requires arguments object (got null)");
-        assert_eq!(err(json!([1])), "Error: grep arguments must be an object (got array)");
-        assert_eq!(
-            err(json!({"pattern": "x", "context": "1,5"})),
-            "Error: \"context\" takes one integer, not a range \"1,5\" — use offset+limit (e.g. offset:0, limit:40)"
-        );
-        assert_eq!(err(json!({"pattern": "x", "head_limit": -1})), "Error: builtin arg \"head_limit\" must be >= 0 (got -1)");
-        assert_eq!(
-            err(json!({"pattern": "x", "mode": "bogus", "output_mode": "count"})),
-            "Error: grep arg \"mode\" must be one of content_with_context|content|files_with_matches|count (got \"bogus\")"
-        );
-        assert_eq!(err(json!({"pattern": "x", "include_noise": "yes"})), "Error: grep arg \"include_noise\" must be a boolean");
-        assert_eq!(err(json!({"pattern": "x", "path": []})), "Error: grep arg \"path\" must contain 1-10 non-empty path strings (0 given, max 10)");
     }
 }

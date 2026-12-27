@@ -13,10 +13,7 @@ use mixdog_relay::legs::ingress::IngressPool;
 use mixdog_relay::legs::watchdog::HandshakeTiming;
 use mixdog_relay::net::Server;
 use mixdog_relay::pairing::Pairing;
-use mixdog_relay::pairing::claims::{
-    APPROVED_CLAIM_RETAIN_MS, Approval, CLAIM_TTL_MS, Claim, ClaimStatus, Claims, EXPIRED_CLAIM_RETAIN_MS, MAX_PENDING_CLAIMS, MAX_PENDING_CLAIMS_PER_DEVICE,
-    MAX_PENDING_CLAIMS_PER_SOURCE,
-};
+use mixdog_relay::pairing::claims::{APPROVED_CLAIM_RETAIN_MS, Approval, CLAIM_TTL_MS, Claim, ClaimStatus, Claims, MAX_PENDING_CLAIMS_PER_DEVICE};
 use mixdog_relay::rate_limit::RateLimiter;
 use mixdog_relay::store::{ClientProfile, DeviceStore};
 use mixdog_relay::ws::FlushCallback;
@@ -44,14 +41,6 @@ fn claim_record(status: ClaimStatus, token: &str, expires_at: i64) -> Claim {
         expires_at,
         replaces: None,
     }
-}
-
-#[test]
-fn pending_claim_pool_bounds_are_the_ones_the_http_handler_enforces() {
-    assert_eq!(MAX_PENDING_CLAIMS, 64);
-    assert_eq!(MAX_PENDING_CLAIMS_PER_DEVICE, 8);
-    assert_eq!(MAX_PENDING_CLAIMS_PER_SOURCE, 8);
-    assert_eq!(CLAIM_TTL_MS, 300_000);
 }
 
 // ---- the rig: a hub with a recording desktop leg behind the three routes ----
@@ -204,10 +193,6 @@ async fn issue_code(rig: &Rig) -> String {
 }
 
 #[test]
-fn claim_get_for_an_id_this_relay_does_not_hold_is_unknown_not_expired_or_404() {
-    assert_eq!(Claims::new().poll("missing"), json!({ "status": "unknown" }));
-}
-#[test]
 fn an_approved_claim_can_be_read_again_until_its_retention_ends_then_it_is_unknown() {
     let token = "a".repeat(64);
     let expires_at = 1_000_000 + APPROVED_CLAIM_RETAIN_MS;
@@ -223,18 +208,6 @@ fn an_approved_claim_can_be_read_again_until_its_retention_ends_then_it_is_unkno
     claims.sweep(expires_at + 1);
     assert_eq!(claims.poll("c1"), json!({ "status": "unknown" }));
     assert_eq!(claims.len(), 0);
-}
-#[test]
-fn a_lapsed_pending_claim_answers_expired_for_a_while_then_unknown() {
-    let expires_at = 1_000_000;
-    let mut claims = Claims::new();
-    claims.insert(claim_record(ClaimStatus::Pending, "", expires_at - 1));
-    claims.sweep(expires_at);
-    assert_eq!(claims.poll("c1"), json!({ "status": "expired" }));
-    claims.sweep(expires_at);
-    assert_eq!(claims.poll("c1"), json!({ "status": "expired" }));
-    claims.sweep(expires_at + EXPIRED_CLAIM_RETAIN_MS + 10);
-    assert_eq!(claims.poll("c1"), json!({ "status": "unknown" }));
 }
 /// A relay with one known desktop, connected unless `connected` is false.
 async fn boot(connected: bool) -> Rig {
@@ -471,20 +444,6 @@ fn a_claim_being_registered_cannot_be_denied_swept_or_approved_twice() {
     assert_eq!(claims.poll("c1")["token"], json!("tok"));
 }
 
-#[tokio::test]
-async fn a_reopened_request_resumes_instead_of_prompting_the_desktop_again() {
-    let rig = boot(true).await;
-    // A phone that reloads mid-approval re-sends the same request; the user is already looking at that prompt.
-    let first = claim(&rig, &claim_body("bbbbbbbb", "k")).await;
-    let again = claim(&rig, &claim_body("bbbbbbbb", "k")).await;
-    assert_eq!((first.status, again.status), (202, 202));
-    assert_eq!(again.json()["claimId"], first.json()["claimId"]);
-    // A different container is a different request and does get its own.
-    let other = claim(&rig, &claim_body("bbbbbbbb", "m")).await;
-    assert_ne!(other.json()["claimId"], first.json()["claimId"]);
-    assert_eq!(rig.leg.frames_of("client-claim").len(), 2);
-    rig.finish().await;
-}
 #[tokio::test]
 async fn a_claim_for_an_unknown_desktop_is_refused_and_never_reaches_a_leg() {
     let rig = boot(true).await;

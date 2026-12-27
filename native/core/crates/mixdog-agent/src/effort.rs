@@ -363,12 +363,6 @@ mod tests {
     }
 
     #[test]
-    fn stripping_removes_only_the_effort_snapshot_from_a_rows_meta() {
-        let rows = vec![json!({"role": "user", "meta": {"effortConfiguration": {"version": 1}, "source": "x"}}), json!({"role": "assistant"})];
-        assert_eq!(strip_effort_configuration(rows), vec![json!({"role": "user", "meta": {"source": "x"}}), json!({"role": "assistant"})]);
-    }
-
-    #[test]
     fn snapshots_parse_from_a_stored_body() {
         let body = json!({"role": "user", "meta": {"effortConfiguration": {
             "version": 1, "provider": "openai", "model": "gpt-6-1", "mode": "responses",

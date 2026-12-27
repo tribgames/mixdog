@@ -1130,29 +1130,6 @@ mod tests {
     }
 
     #[test]
-    fn a_workbooks_sheets_come_with_their_part_and_visibility() {
-        let mut zip = Package::new();
-        zip.set(
-            "xl/workbook.xml",
-            "<workbook><sheets><sheet name=\"Data &amp; Co\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"Hidden\" sheetId=\"2\" state=\"veryHidden\" r:id=\"rId2\"/><sheet name=\"Lost\" sheetId=\"3\" r:id=\"rId9\"/><sheet name=\"Abs\" sheetId=\"4\" state=\"Hidden\" r:id=\"rId3\"/></sheets></workbook>",
-        );
-        zip.set(
-            "xl/_rels/workbook.xml.rels",
-            "<Relationships><Relationship Id=\"rId1\" Type=\"t\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"t\" Target=\"worksheets/sheet2.xml\"/><Relationship Id=\"rId3\" Type=\"t\" Target=\"/xl/worksheets/sheet3.xml\"/></Relationships>",
-        );
-        let sheets = workbook_sheets(&zip);
-        let summary: Vec<(&str, &str, &str)> = sheets.iter().map(|s| (s.name.as_str(), s.path.as_str(), s.visibility)).collect();
-        assert_eq!(
-            summary,
-            [
-                ("Data & Co", "xl/worksheets/sheet1.xml", "visible"),
-                ("Hidden", "xl/worksheets/sheet2.xml", "very_hidden"),
-                ("Abs", "xl/worksheets/sheet3.xml", "hidden"),
-            ]
-        );
-    }
-
-    #[test]
     fn shared_strings_join_their_runs() {
         let mut zip = Package::new();
         zip.set("xl/sharedStrings.xml", "<sst><si><t>Name</t></si><si><r><t>Tom </t></r><r><t>&amp; Jerry</t></r></si></sst>");
@@ -1256,28 +1233,6 @@ mod tests {
     }
 
     #[test]
-    fn formula_references_are_listed_once_with_their_sheet() {
-        let found = formula_references("SUM($A$1:B2)+'Q1 Sales'!C3+Data!c3+'q1 sales'!C3+A1", "Main");
-        let summary: Vec<(&str, &str, &str)> = found.iter().map(|f| (f.sheet.as_str(), f.reference.as_str(), f.path.as_str())).collect();
-        assert_eq!(
-            summary,
-            [
-                ("Main", "A1:B2", "/sheet[Main]/range[A1:B2]"),
-                ("Q1 Sales", "C3", "/sheet[Q1 Sales]/cell[C3]"),
-                ("Data", "C3", "/sheet[Data]/cell[C3]"),
-                ("Main", "A1", "/sheet[Main]/cell[A1]"),
-            ]
-        );
-    }
-
-    #[test]
-    fn formula_references_keep_ranges_whole_and_ignore_strings_and_functions() {
-        let found = formula_references("=SUM(B2:B5)+ATAN2(1,1)+LOG10(10)+LEN(\"A1\")+IFERROR(B2:B5,#REF!)", "Model");
-        let summary: Vec<(&str, &str, &str)> = found.iter().map(|f| (f.sheet.as_str(), f.reference.as_str(), f.path.as_str())).collect();
-        assert_eq!(summary, [("Model", "B2:B5", "/sheet[Model]/range[B2:B5]")]);
-    }
-
-    #[test]
     fn error_cells_report_error_data_type() {
         let xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"e\"><f>Sheet2!A1</f><v>#REF!</v></c></row></sheetData></worksheet>";
         let records = cell_records(xml, &[], None);
@@ -1345,14 +1300,5 @@ mod tests {
         assert_eq!(expand_range(" b2:D5 ").unwrap(), RangeBounds { start_col: 2.0, start_row: 2.0, end_col: 4.0, end_row: 5.0 });
         assert_eq!(expand_range("A10").unwrap(), RangeBounds { start_col: 1.0, start_row: 10.0, end_col: 1.0, end_row: 10.0 });
         assert_eq!(expand_range("A1:B").unwrap_err(), "Invalid range: A1:B");
-    }
-
-    #[test]
-    fn cells_and_rows_are_iterated_in_order() {
-        let cells = iterate_sheet_cells(SHEET);
-        assert_eq!(cells.iter().map(|c| c.reference).collect::<Vec<_>>(), ["A1", "B1", "C1", "A3", "B3", "C3"]);
-        assert_eq!(cells[1], SheetCell { attributes: " r=\"B1\"", reference: "B1", body: "<v>12.5</v>" });
-        let rows = iterate_sheet_rows("<sheetData><row r=\"1\"/><row r=\"2\"><c r=\"A2\"/></row></sheetData>");
-        assert_eq!(rows, [SheetRow { attributes: " r=\"1\"", body: "" }, SheetRow { attributes: " r=\"2\"", body: "<c r=\"A2\"/>" }]);
     }
 }

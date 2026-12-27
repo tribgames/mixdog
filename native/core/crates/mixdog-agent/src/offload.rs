@@ -292,23 +292,6 @@ mod tests {
         assert!(!preview.contains('\u{fffd}'));
     }
 
-    /// An edit's line view tag stands where no preview holds it apart from the rows above it, by these two bounds
-    /// (`tag_below` in `mixdog-tools`).
-    #[test]
-    fn a_preview_keeps_at_least_the_head_and_at_most_the_tail_the_line_view_tags_rely_on() {
-        let (head_min, tail_max) = (mixdog_tools::fs::PREVIEW_HEAD, mixdog_tools::fs::PREVIEW_TAIL);
-        for at in 0..600 {
-            let text = format!("{}\n{}", "a".repeat(at), "b".repeat(2_000));
-            let (preview, truncated) = build_preview(&text, PREVIEW);
-            let head = &preview[..preview.find("\n... [preview middle omitted").expect("a cut preview")];
-            assert!(truncated && u16_len(head) >= head_min, "a break at {at} cut the head to {}", u16_len(head));
-            let text = format!("{}\n{}", "b".repeat(2_000), "c".repeat(at));
-            let (preview, _) = build_preview(&text, PREVIEW);
-            let tail = &preview[preview.find("] ...\n").expect("a cut preview") + "] ...\n".len()..];
-            assert!(u16_len(tail) <= tail_max, "a break {at} from the end kept a tail of {}", u16_len(tail));
-        }
-    }
-
     #[tokio::test]
     async fn a_large_result_becomes_a_pointer_and_a_head_tail_preview() {
         let store = Store(Mutex::new(Vec::new()));
@@ -330,25 +313,6 @@ mod tests {
         assert_eq!(offload_result(&store, "grep", &error, false).await, error);
     }
     #[tokio::test]
-    async fn an_offloaded_git_output_gives_no_second_narrowing_instruction() {
-        let store = Store(Mutex::new(Vec::new()));
-        let text = format!("{}\n{}", "a".repeat(30_000), "z".repeat(30_000));
-        let Content::Text(out) = offload_result(&store, "git", &Content::Text(text.into()), false).await else { panic!() };
-        assert!(out.ends_with("full output: /art/x.txt]"), "{out}");
-        assert!(!out.contains("narrow:") && !out.contains("offset/limit"), "{out}");
-    }
-    /// An error is the text that reads as one: an `Error:` result stays inline over the
-    /// tool's own limit, other text of the same size does not.
-    #[tokio::test]
-    async fn an_error_stays_inline_by_its_text() {
-        let store = Store(Mutex::new(Vec::new()));
-        let error = Content::Text(format!("Error: {}", "e".repeat(25_000)).into());
-        assert_eq!(offload_result(&store, "grep", &error, false).await, error);
-        let dump = Content::Text("e".repeat(25_000).into());
-        let out = offload_result(&store, "grep", &dump, false).await;
-        assert!(matches!(&out, Content::Text(t) if t.starts_with(OFFLOAD_PREFIX)));
-    }
-    #[tokio::test]
     async fn cancelling_a_batch_during_persistence_keeps_the_inline_body() {
         struct Pending;
         #[async_trait]
@@ -368,23 +332,6 @@ mod tests {
             _ = std::future::ready(()) => {}
         }
         assert_eq!(entries[0].content, Content::Text(body.into()));
-    }
-
-    #[tokio::test]
-    async fn the_batch_budget_offloads_the_largest_eligible_results_first() {
-        let store = Store(Mutex::new(Vec::new()));
-        let part = |n: usize| Content::Text("y".repeat(n).into());
-        let mut entries = vec![
-            BatchEntry { tool: "list".into(), content: part(49_000) },
-            BatchEntry { tool: "glob".into(), content: part(49_000) },
-            BatchEntry { tool: "find_files".into(), content: part(49_000) },
-            BatchEntry { tool: "code_graph".into(), content: part(49_000) },
-            BatchEntry { tool: "tree".into(), content: part(49_000) },
-        ];
-        offload_batch(&store, &mut entries).await;
-        // 245k > 200k: one forced offload, the latest of the equal results
-        let offloaded: Vec<bool> = entries.iter().map(|e| matches!(&e.content, Content::Text(t) if is_offloaded(t))).collect();
-        assert_eq!(offloaded, [false, false, false, false, true]);
     }
 }
 

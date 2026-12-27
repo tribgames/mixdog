@@ -122,50 +122,7 @@ pub fn hidden_agent(name: &str) -> Option<Value> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{hidden_agent_stall_cap_idle_seconds, hidden_agent_traits, hidden_agents};
-
-    #[test]
-    fn the_traits_of_an_internal_agent_are_its_kind_and_profile() {
-        assert_eq!(hidden_agent_traits("title-agent"), Some((Some("maintenance".into()), Some("none".into()))));
-        assert_eq!(hidden_agent_traits("worker"), None);
-    }
-
-    #[test]
-    fn the_shipped_internal_agents_are_hidden() {
-        let hidden = hidden_agents();
-        for name in ["explore-agent", "cycle1-agent", "title-agent"] {
-            assert!(hidden.contains(name), "{name}");
-        }
-        assert!(!hidden.contains("worker"));
-    }
-
-    #[test]
-    fn every_system_file_of_the_asset_is_embedded() {
-        let raw: serde_json::Value = serde_json::from_str(super::AGENTS).unwrap();
-        for entry in raw["agents"].as_array().unwrap() {
-            if let Some(file) = entry.get("systemFile").and_then(serde_json::Value::as_str) {
-                assert!(super::SYSTEM_FILES.iter().any(|(path, _)| *path == file), "{file} is not embedded");
-            }
-        }
-    }
-
-    #[test]
-    fn frontmatter_reads_keys_unquotes_values_and_ignores_the_rest() {
-        let meta = super::frontmatter("---\npermission: \"read\"  \nkind: 'maintenance'\nnot a pair\nx-y_1: a: b\n---\nbody: no\n");
-        assert_eq!(meta, [("permission".into(), "read".into()), ("kind".into(), "maintenance".into()), ("x-y_1".into(), "a: b".into())]);
-        assert!(super::frontmatter("no fence\n---\nkind: x\n---\n").is_empty());
-        assert_eq!(super::permission("Read-Only"), Some("read"));
-        assert_eq!(super::permission("bogus"), Some("none"));
-        assert_eq!(super::permission("  "), None);
-    }
-
-    #[test]
-    fn an_internal_agent_may_carry_its_own_idle_budget_in_seconds() {
-        assert_eq!(hidden_agent_stall_cap_idle_seconds("cycle1-agent"), Some(300));
-        assert_eq!(hidden_agent_stall_cap_idle_seconds("title-agent"), Some(90));
-        assert_eq!(hidden_agent_stall_cap_idle_seconds("explore-agent"), None, "no cap named");
-        assert_eq!(hidden_agent_stall_cap_idle_seconds("not-an-agent"), None);
-    }
+    use super::hidden_agents;
 
     #[test]
     fn a_hidden_agent_is_its_asset_entry_and_an_unknown_name_is_none() {
@@ -176,5 +133,6 @@ mod tests {
         assert!(super::hidden_agent("").is_none());
         let names = hidden_agents();
         assert!(["explore-agent", "cycle1-agent", "title-agent"].iter().all(|name| names.contains(*name)));
+        assert!(!names.contains("worker"));
     }
 }

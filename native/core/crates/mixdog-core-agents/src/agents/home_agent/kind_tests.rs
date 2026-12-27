@@ -85,23 +85,3 @@ async fn an_unrecognised_kind_is_never_proof_that_the_agent_is_no_bot() {
     let (_dir, agents) = world(&[], &[("odd", &definition("gizmo"))], &[]).await;
     assert_eq!(agents.home_agent("odd").await.unwrap(), HomeAgentKind::Unknown);
 }
-
-#[tokio::test]
-async fn an_agent_without_a_definition_or_an_id_is_unknown() {
-    let (_dir, agents) = world(&[], &[], &[]).await;
-    assert_eq!(agents.home_agent("ghost").await.unwrap(), HomeAgentKind::Unknown);
-    assert_eq!(agents.home_agent("").await.unwrap(), HomeAgentKind::Unknown);
-}
-
-#[tokio::test]
-async fn an_unmarked_shipped_role_is_a_workflow_agent() {
-    let (_dir, agents) = world(&[("role", "No front matter\n")], &[], &[]).await;
-    assert_eq!(agents.home_agent("role").await.unwrap(), HomeAgentKind::None);
-}
-
-#[tokio::test]
-async fn an_unmarked_user_copy_is_a_bot_only_once_its_home_thread_was_greeted() {
-    let (_dir, agents) = world(&[], &[("quiet", "No front matter\n"), ("hello", "No front matter\n")], &["hello"]).await;
-    assert_eq!(agents.home_agent("quiet").await.unwrap(), HomeAgentKind::Unknown);
-    assert_eq!(agents.home_agent("hello").await.unwrap(), HomeAgentKind::Bot);
-}

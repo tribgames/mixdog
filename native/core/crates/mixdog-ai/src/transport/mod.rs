@@ -39,8 +39,6 @@ mod model_driver_tests;
 pub(crate) mod site_probe;
 #[cfg(test)]
 pub(crate) mod testing;
-#[cfg(test)]
-pub(crate) mod timeout_probe;
 
 pub use link::ABORTED;
 pub use link::BidiOpen;

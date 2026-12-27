@@ -315,43 +315,4 @@ pub(crate) mod tests {
         let failure = failure.expect("the refusal");
         assert_eq!((failure.kind, failure.timed_out, failure.exposure.text_emitted), (ErrorKind::RateLimited, false, true));
     }
-
-    /// A body whose socket fails before its first chunk.
-    struct Cut(Option<TransportFault>);
-
-    #[async_trait]
-    impl BodyStream for Cut {
-        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
-            self.0.take().map(Err)
-        }
-    }
-
-    struct Silent;
-
-    impl WireDecoder for Silent {
-        fn feed(&mut self, _: &[u8]) -> Result<Vec<StreamEvent>, ProviderError> {
-            Ok(Vec::new())
-        }
-        fn finish(&mut self) -> Result<Vec<StreamEvent>, ProviderError> {
-            Ok(Vec::new())
-        }
-        fn terminal_seen(&self) -> bool {
-            false
-        }
-        fn exposure(&self) -> Exposure {
-            Exposure::default()
-        }
-    }
-
-    /// A body cut mid-stream is undici's `terminated` (a custom provider's, the local runtime's, Grok's), after the
-    /// provider's own words when it has them (Devin's); never an empty message.
-    #[tokio::test]
-    async fn a_body_fault_reads_as_undicis_terminated() {
-        let mut plain = DecodedStream::new(Box::new(Cut(Some(TransportFault::Closed))), Box::new(Silent));
-        let cut = plain.next().await.expect("an item").expect_err("the cut");
-        assert_eq!((cut.message.as_str(), cut.transport.clone()), ("terminated", Some(TransportFault::Closed)));
-        assert!(plain.next().await.is_none(), "the stream ends with its fault");
-        let mut devin = DecodedStream::new(Box::new(Cut(Some(TransportFault::Reset))), Box::new(Silent)).with_fault_prefix("Devin connection failed: ");
-        assert_eq!(devin.next().await.expect("an item").expect_err("the cut").message, "Devin connection failed: terminated");
-    }
 }

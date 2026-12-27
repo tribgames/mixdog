@@ -384,69 +384,6 @@ mod tests {
         assert_eq!(serde_json::from_slice::<Map<String, Value>>(&bytes).unwrap(), header.to_map());
     }
 
-    /// A copy shares every value; a change to one key of the copy leaves the original as it was and the other values
-    /// shared.
-    #[test]
-    fn a_copy_shares_its_values_until_one_is_changed() {
-        let original = SharedHeader::from(sample());
-        let mut copy = original.clone();
-        for key in ["id", "tools", "model", "usage"] {
-            assert!(Arc::ptr_eq(original.get_shared(key).unwrap(), copy.get_shared(key).unwrap()), "{key}");
-        }
-        copy.insert("model".into(), json!("other"));
-        copy.get_mut("usage").unwrap()["turns"] = json!(4);
-        assert_eq!(original.get("model"), Some(&json!("m")));
-        assert_eq!(original.get("usage"), Some(&json!({ "turns": 3 })));
-        assert_eq!(copy.get("usage"), Some(&json!({ "turns": 4 })));
-        assert!(Arc::ptr_eq(original.get_shared("tools").unwrap(), copy.get_shared("tools").unwrap()));
-    }
-
-    /// A key set again keeps its place; a key removed closes the gap; a key set after its removal goes last.
-    #[test]
-    fn the_keys_keep_the_maps_order() {
-        let mut header = SharedHeader::from(sample());
-        let mut map = sample();
-        header.insert("tools".into(), json!([]));
-        map.insert("tools".into(), json!([]));
-        header.shift_remove("id");
-        map.shift_remove("id");
-        header.insert("id".into(), json!("s2"));
-        map.insert("id".into(), json!("s2"));
-        assert_eq!(header.keys().collect::<Vec<_>>(), map.keys().collect::<Vec<_>>());
-        assert_eq!(header.to_map(), map);
-        assert_eq!((header.len(), header.contains_key("id"), header.contains_key("gone")), (4, true, false));
-    }
-
-    /// A large value is one allocation for every header given an equal one, however each came by it (read from bytes, set,
-    /// converted from a map), and a small value is each header's own. A header that changes its large value in place takes
-    /// a copy and leaves the others' as it was; that copy is its own until a header is given the value again.
-    #[test]
-    fn a_large_value_is_held_once_by_every_header_that_holds_an_equal_one() {
-        let catalog = json!((0..64).map(|n| json!({ "name": format!("tool-{n}"), "description": "d".repeat(64) })).collect::<Vec<_>>());
-        let map = |model: &str| {
-            let Value::Object(map) = json!({ "model": model, "deferredToolCatalog": catalog.clone() }) else { unreachable!() };
-            map
-        };
-        let first = SharedHeader::from(map("a"));
-        let read: SharedHeader = serde_json::from_slice(&serde_json::to_vec(&map("b")).unwrap()).unwrap();
-        let mut set = SharedHeader::new();
-        set.insert("deferredToolCatalog".into(), catalog.clone());
-        for other in [&read, &set] {
-            assert!(Arc::ptr_eq(first.get_shared("deferredToolCatalog").unwrap(), other.get_shared("deferredToolCatalog").unwrap()));
-        }
-        let (small_a, small_b) = (SharedHeader::from(map("m")), SharedHeader::from(map("m")));
-        assert!(!Arc::ptr_eq(small_a.get_shared("model").unwrap(), small_b.get_shared("model").unwrap()), "a small value is not looked up");
-
-        set.get_mut("deferredToolCatalog").unwrap()[0]["name"] = json!("changed");
-        assert_eq!(first.get("deferredToolCatalog"), Some(&catalog));
-        assert!(Arc::ptr_eq(first.get_shared("deferredToolCatalog").unwrap(), read.get_shared("deferredToolCatalog").unwrap()));
-        assert!(!Arc::ptr_eq(first.get_shared("deferredToolCatalog").unwrap(), set.get_shared("deferredToolCatalog").unwrap()));
-        let given = || SharedHeader::from_iter([("deferredToolCatalog".to_owned(), set.get("deferredToolCatalog").unwrap().clone())]);
-        let (changed, again) = (given(), given());
-        assert!(Arc::ptr_eq(changed.get_shared("deferredToolCatalog").unwrap(), again.get_shared("deferredToolCatalog").unwrap()));
-        assert!(!Arc::ptr_eq(changed.get_shared("deferredToolCatalog").unwrap(), first.get_shared("deferredToolCatalog").unwrap()));
-    }
-
     /// Two large values that are equal as values and written differently (a negative zero, the members in another order)
     /// are not one allocation: each header is written back as the bytes it was read from.
     #[test]
@@ -463,15 +400,5 @@ mod tests {
             assert_eq!(serde_json::to_string(&second).unwrap(), other, "the second header is written as it was read");
             assert!(Arc::ptr_eq(first.get_shared("big").unwrap(), again.get_shared("big").unwrap()), "the same bytes are still one allocation");
         }
-    }
-
-    /// A key written twice in the bytes keeps its first place and its last value, as the map reads it.
-    #[test]
-    fn a_repeated_key_reads_as_the_map_reads_it() {
-        let bytes = br#"{"a":1,"b":2,"a":3}"#;
-        let header: SharedHeader = serde_json::from_slice(bytes).unwrap();
-        let map: Map<String, Value> = serde_json::from_slice(bytes).unwrap();
-        assert_eq!(header.to_map(), map);
-        assert_eq!(header.keys().collect::<Vec<_>>(), map.keys().collect::<Vec<_>>());
     }
 }

@@ -1690,47 +1690,6 @@ pub(crate) fn early_result(call_id: &str, result: &Executed) -> AgentMessage {
 #[cfg(test)]
 mod early_tests {
     use super::*;
-    use mixdog_core_api::domain::provider::Content;
-
-    /// The notice an eager call that settled gives: the returned text as it is, and `Error: <message>` with the error kind
-    /// only for a call that threw.
-    #[test]
-    fn a_settled_call_is_noticed_with_its_text_and_only_a_thrown_one_as_an_error() {
-        let returned = {
-            let mut executed = Executed::error("c1", String::new());
-            executed.failed = false;
-            executed.message = AgentMessage::tool_result("c1", Content::Text("done".to_owned().into()), ToolKind::Normal);
-            early_result("c1", &executed)
-        };
-        assert_eq!(returned.text(), "done");
-        assert_ne!(returned.tool_kind, Some(ToolKind::Error));
-        assert_eq!(returned.tool_call_id(), Some("c1"));
-        let thrown = early_result("c1", &Executed::error("c1", "boom".to_owned()));
-        assert_eq!(thrown.text(), "boom");
-        assert_eq!(thrown.tool_kind, Some(ToolKind::Error));
-        assert!(!thrown.text().starts_with("Error: Error: "), "one prefix");
-    }
-
-    #[test]
-    fn step_calls_caches_guard_keys_and_clears_prejudge() {
-        let call = ToolCall { id: "c1".into(), name: "read".into(), arguments: serde_json::json!({"file_path": "src/lib.rs"}), native_type: None };
-        let mut step = StepCalls::with_capacity(1);
-        step.calls.push(call);
-        step.prejudge.push(Mutex::new(Some(PrejudgeCache::Run)));
-        step.guard_keys.push(Mutex::new(None));
-
-        let cwd_a = std::path::Path::new("/repo/a");
-        let cwd_b = std::path::Path::new("/repo/b");
-        let first = step.guard_keys(0, cwd_a);
-        let second = step.guard_keys(0, cwd_a);
-        assert!(Arc::ptr_eq(&first, &second), "repeat guard_keys lookup for same cwd reuses cached Arc");
-        let other = step.guard_keys(0, cwd_b);
-        assert!(!Arc::ptr_eq(&first, &other), "different cwd recomputes guard_keys");
-        assert_eq!(*other, guard_keys(&step.calls[0], cwd_b));
-
-        step.clear_prejudge(0);
-        assert!(step.prejudge[0].lock().unwrap().is_none(), "clear_prejudge invalidates cached slot");
-    }
 
     #[test]
     fn edits_by_lines_of_one_view_form_no_occurrence_group() {

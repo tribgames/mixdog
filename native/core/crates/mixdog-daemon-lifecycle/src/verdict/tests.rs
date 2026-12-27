@@ -304,16 +304,16 @@ fn claim_lock_of_a_dead_holder_is_taken_by_reclaim() {
     assert_eq!(claim(held(&text), &FakeTable::default()), ClaimJudgement::Free(Take::DeadHolder(text.into_bytes())));
 }
 
+// ---------------------------------------------------------------------------
+// The OS tables and waits
+// ---------------------------------------------------------------------------
+
 #[test]
 fn legacy_lock_directories() {
     let table = FakeTable::default();
     assert_eq!(claim(ClaimLock::Dir { empty: true }, &table), ClaimJudgement::Free(Take::EmptyDir));
     assert_eq!(claim(ClaimLock::Dir { empty: false }, &table), ClaimJudgement::Blocked(Verdict::Unusable));
 }
-
-// ---------------------------------------------------------------------------
-// The OS tables and waits
-// ---------------------------------------------------------------------------
 
 #[test]
 fn os_table_reports_this_process_and_its_listen_socket() {

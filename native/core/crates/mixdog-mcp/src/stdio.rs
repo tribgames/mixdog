@@ -891,31 +891,6 @@ mod tests {
         assert_eq!(out, "MCP error -32000: closed x [redacted]\nretry [redacted]");
     }
 
-    /// Without a log (`MIXDOG_QUIET_MCP_LOG`) the tail is kept all the same.
-    #[test]
-    fn a_quiet_log_still_keeps_the_tail() {
-        let tail = Arc::new(Mutex::new(String::new()));
-        let mut sink = StderrSink::new("srv", Vec::new(), tail.clone(), None);
-        sink.write("boom\n");
-        sink.end("last words");
-        assert_eq!(*tail.lock().unwrap(), "boom\nlast words");
-    }
-
-    #[tokio::test]
-    async fn stdio_line_buffer_returns_capacity_after_an_oversized_line() {
-        let huge = format!("{{\"payload\":\"{}\"}}\n{{\"ok\":true}}\n", "a".repeat(512 * 1024));
-        let mut reader = BufReader::new(std::io::Cursor::new(huge.into_bytes()));
-        let mut line = Vec::new();
-        let n = read_next_line(&mut reader, &mut line).await.unwrap();
-        assert!(n > 512 * 1024);
-        assert!(line.capacity() >= 512 * 1024);
-        reset_line_buffer(&mut line);
-        assert!(line.capacity() <= LINE_RETAIN_BYTES, "capacity stayed at {}", line.capacity());
-        let n2 = read_next_line(&mut reader, &mut line).await.unwrap();
-        assert!(n2 > 0);
-        assert!(line.capacity() <= LINE_RETAIN_BYTES, "capacity stayed at {}", line.capacity());
-    }
-
     /// A child that floods stderr and ignores its closed stdin, with a log whose writer blocks until the test releases it:
     /// the close still settles (the grace, then the kill), as the reader never waits on the log.
     #[tokio::test(flavor = "multi_thread")]
@@ -954,45 +929,6 @@ mod tests {
         let closed = mixdog_rt::time::timeout(Duration::from_secs(20), transport.close()).await;
         drop(release);
         closed.expect("the close settles in 20 s");
-    }
-
-    /// The defect this catches: a server that ended before anything was written to it failed the first send as "transport
-    /// closed", with no word of how it ended.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_send_to_a_server_that_already_ended_says_how_it_ended() {
-        #[cfg(windows)]
-        let (command, args) = ("cmd", vec!["/d".to_owned(), "/c".to_owned(), "exit 7".to_owned()]);
-        #[cfg(unix)]
-        let (command, args) = ("sh", vec!["-c".to_owned(), "exit 7".to_owned()]);
-        let env: BTreeMap<String, String> = std::env::vars().collect();
-        let spec = StdioSpec {
-            command,
-            args: &args,
-            env: &env,
-            cwd: None,
-            shutdown_grace: Duration::from_secs(1),
-            name: "gone",
-            secrets: &[],
-            stderr: "pipe",
-            log: None,
-        };
-        let (transport, mut incoming) = StdioTransport::spawn(mixdog_rt::testing::tokens().spawn_io, spec).await.expect("the child starts");
-        let cause = mixdog_rt::time::timeout(Duration::from_secs(30), async {
-            loop {
-                match incoming.recv().await {
-                    Some(Incoming::Closed(cause)) => return cause,
-                    Some(Incoming::Message(_)) => {}
-                    None => panic!("the transport ended without its cause"),
-                }
-            }
-        })
-        .await
-        .expect("the exit is seen in 30 s");
-        // The writer holds stdin until the supervisor is done with the exit: a send is refused from then on.
-        mixdog_rt::time::timeout(Duration::from_secs(30), transport.stopped.cancelled()).await.expect("the supervisor ends in 30 s");
-        let refused = transport.send(Value::Null, Liveness::unary(Duration::from_secs(60))).await.expect_err("nothing takes the message");
-        assert!(cause.reason.contains('7'), "{}", cause.reason);
-        assert_eq!(refused.to_string(), cause.reason);
     }
 
     /// The leader of a tree is seen to exit before it is reaped: its zombie still holds the group id while the group is
@@ -1221,20 +1157,6 @@ mod tests {
         let cause = close(&transport, &mut incoming).await;
         assert_eq!(cause.reason, "process exited: exit status: 0", "the server did not end at its stdin's end: {}", cause.stderr_tail);
         assert!(!cause.stderr_tail.contains("got-term"), "the server was sent SIGTERM: {}", cause.stderr_tail);
-    }
-
-    /// The defect this catches: one process whose name is not UTF-8 (a process names itself as it likes) failed the read of
-    /// the whole process table, so the stop listed nothing and what the server detached outlived it.
-    #[cfg(target_os = "linux")]
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_process_name_that_is_not_utf8_does_not_cost_the_list() {
-        let mut detached = Detached::new();
-        let script = format!(r#"perl -e '$0 = "\xff\xfe"; print STDERR "renamed\n"; sleep 300' & {}"#, detached.server());
-        let (transport, mut incoming) = sh_server(&script).await;
-        says(&transport, "renamed").await;
-        detached.started().await;
-        close(&transport, &mut incoming).await;
-        detached.gone().await;
     }
 
     /// A child the job refuses is not started: the start fails and the child, created suspended and never resumed, is

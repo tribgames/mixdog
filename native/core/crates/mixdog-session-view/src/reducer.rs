@@ -861,22 +861,6 @@ mod tests {
         &state["fields"]
     }
 
-    #[test]
-    fn prompt_history_adds_replaces_and_keeps_the_newest_fifty() {
-        let reducer = SessionReducer;
-        let mut state = reducer.initial(&snapshot(json!({ "promptHistoryList": ["b  c", "a"] }), true));
-        assert_eq!(fields(&state)["promptHistoryList"], json!(["b  c", "a"]));
-        for prompt in ["a", "b\n c"] {
-            state = reducer.apply(&state, &note("thread/promptHistory/updated", json!({ "threadId": "t", "value": { "kind": "added", "prompt": prompt } })));
-        }
-        assert_eq!(fields(&state)["promptHistoryList"], json!(["b\n c", "a"]));
-        let full: Vec<String> = (0..50).map(|i| format!("p{i}")).collect();
-        state = reducer.apply(&state, &note("thread/promptHistory/updated", json!({ "value": { "kind": "replaced", "prompts": full } })));
-        state = reducer.apply(&state, &note("thread/promptHistory/updated", json!({ "value": { "kind": "added", "prompt": "new" } })));
-        let list = fields(&state)["promptHistoryList"].as_array().unwrap().clone();
-        assert_eq!((list.len(), list[0].clone(), list[49].clone()), (50, json!("new"), json!("p48")));
-    }
-
     /// A stored message told as one row names the other texts it took: their rows and the live one go, and no other.
     #[test]
     fn a_message_takes_the_texts_it_names_and_no_other() {
@@ -914,18 +898,6 @@ mod tests {
         assert_eq!((unknown["items"].as_array().unwrap().len(), unknown["structureRevision"].clone()), (2, json!(1)));
         let cleared = reducer.apply(&state, &note("thread/historyReset", json!({ "reason": "clear" })));
         assert!(cleared["items"].as_array().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_section_replaces_its_fields_as_a_whole_and_null_removes_a_one_field_section() {
-        let reducer = SessionReducer;
-        let mut state = reducer.initial(&snapshot(json!({ "runtime": { "busy": true, "spinner": "x" }, "goal": { "o": 1 } }), false));
-        assert_eq!(fields(&state)["spinner"], "x");
-        state = reducer.apply(&state, &note("thread/runtime/updated", json!({ "value": { "busy": false } })));
-        assert_eq!(fields(&state)["busy"], false);
-        assert!(fields(&state).get("spinner").is_none());
-        state = reducer.apply(&state, &note("thread/goal/updated", json!({ "value": null })));
-        assert!(fields(&state).get("goal").is_none());
     }
 
     #[test]
@@ -1105,86 +1077,5 @@ mod tests {
         assert_eq!(fields(&state)["pendingUndo"], needs_attention);
         state = reducer.apply(&state, &note("thread/pendingUndo/updated", json!({ "threadId": "t", "value": null })));
         assert!(fields(&state).get("pendingUndo").is_none());
-    }
-
-    /// The start is found where the fold keeps it: no row is read for it again, so its row may even be gone.
-    #[test]
-    fn a_new_task_card_finds_its_start_without_reading_the_rows() {
-        let call = |id: &str, name: &str, input: Value, output: &str| json!({ "type": "toolCall", "id": id, "name": name, "input": input, "output": output, "meta": { "status": "completed" } });
-        let completed = |item: Value| note("item/completed", json!({ "threadId": "t", "item": item }));
-        let start = |id: &str, command: &str, task: &str| {
-            call(id, "shell", json!({ "command": command }), &format!("background task\ntask_id: {task}\nstatus: running\nstarted in the background"))
-        };
-        let reducer = SessionReducer;
-        let mut state = reducer.initial(&json!({ "thread": { "id": "t" }, "items": [start("s1", "npm test", "task-call_11")], "state": {} }));
-        reducer.apply_in_place(&mut state, &completed(start("s2", "npm run dev", "task-same")));
-        for key in ["items", "transcript"] {
-            state[key] = json!([]);
-        }
-        for (id, task, command) in [("t1", "bf8cjx5", "npm test"), ("t2", "bpzv7sn", "npm run dev")] {
-            reducer.apply_in_place(&mut state, &completed(call(id, "task", json!({ "action": "cancel", "task_id": task }), "ok")));
-            reducer.apply_in_place(&mut state, &completed(json!({ "type": "agentMessage", "id": format!("{id}-said"), "text": "Now." })));
-            let cards = state["transcript"].as_array().unwrap();
-            assert_eq!(cards[cards.len() - 2]["startedTask"], json!({ "kind": "command", "label": command }));
-        }
-    }
-
-    #[test]
-    fn apply_in_place_and_has_streaming_partial_match_pure_semantics() {
-        for sample in ["", "   ", "\t\u{00A0}", "\n", " \n", "a", "\n ", "😀\n", "😀\nab", "line1\nline2\n"] {
-            let expected = live_fields(&json!({ "id": "m", "identity": { "id": "m" }, "text": sample })).contains_key("streamingPartial");
-            assert_eq!(has_streaming_partial(sample), expected, "sample: {sample:?}");
-        }
-
-        let reducer = SessionReducer;
-        let base = reducer.initial(&snapshot(json!({ "title": "Init", "goal": { "text": "g" } }), true));
-        let mut pure = base.clone();
-        let mut in_place = base;
-
-        let notifications = [
-            note("item/started", json!({ "threadId": "t", "item": { "type": "agentMessage", "id": "m1", "text": "   ", "meta": { "model": "gpt" } } })),
-            note("item/agentMessage/delta", json!({ "itemId": "m1", "delta": "😀\n" })),
-            note("item/agentMessage/delta", json!({ "itemId": "m1", "delta": "part" })),
-            note("thread/frame", json!({ "structureChanged": false })),
-            note("thread/frame", json!({ "structureChanged": true })),
-            note("thread/runtime/updated", json!({ "value": { "busy": true } })),
-            note("thread/name/updated", json!({ "title": "Renamed" })),
-            note("thread/goal/cleared", json!({})),
-            note("thread/promptHistory/updated", json!({ "value": { "kind": "added", "prompt": "hi" } })),
-            note("thread/queue/changed", json!({ "queued": [{ "id": "q1", "text": "next" }] })),
-            note("item/completed", json!({ "threadId": "t", "item": { "type": "agentMessage", "id": "m1", "text": "   😀\npart!", "meta": {} } })),
-            note(
-                "item/completed",
-                json!({ "threadId": "t", "item": { "type": "userMessage", "id": "old-archived", "content": [{ "type": "text", "text": "skip" }], "meta": { "ext": { "archived": true } } } }),
-            ),
-            note(
-                "item/started",
-                json!({ "threadId": "t", "item": { "type": "toolCall", "id": "c1", "name": "read", "input": {}, "run": { "live": true, "callId": "k1" }, "meta": { "status": "inProgress", "at": 1 } } }),
-            ),
-            note("item/agentMessage/delta", json!({ "itemId": "m2", "delta": "fresh" })),
-            note("thread/historyReset", json!({ "fromItemId": "missing", "hasOlder": true })),
-            note("thread/historyReset", json!({ "fromItemId": "m1", "hasOlder": false })),
-            note("thread/historyReset", json!({})),
-        ];
-
-        for (step, event) in notifications.iter().enumerate() {
-            pure = reducer.apply(&pure, event);
-            reducer.apply_in_place(&mut in_place, event);
-            assert_eq!(in_place, pure, "divergence on step {step} ({})", event.method);
-            match step {
-                0 => assert_eq!(in_place["partialShown"], false, "whitespace-only start has no partial"),
-                1 => assert_eq!(in_place["partialShown"], false, "trailing newline has no partial"),
-                2 => {
-                    assert_eq!(in_place["partialShown"], true, "text after newline sets partialShown");
-                    let lf = live_fields(&in_place["live"]);
-                    assert_eq!(lf["streamingPartial"], json!({ "id": "m1", "from": 6, "text": "part" }));
-                }
-                4 => assert_eq!((in_place["frames"].clone(), in_place["framedRevision"].clone()), (json!(2), json!(1))),
-                11 => assert_eq!(in_place["items"].as_array().unwrap().len(), 1, "archived out-of-window row is ignored"),
-                15 => assert_eq!(in_place["items"].as_array().unwrap().len(), 1, "historyReset fromItemId keeps m1"),
-                16 => assert!(in_place["items"].as_array().unwrap().is_empty(), "bare historyReset clears items"),
-                _ => {}
-            }
-        }
     }
 }

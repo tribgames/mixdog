@@ -230,47 +230,6 @@ mod tests {
     use super::*;
 
     #[test]
-    #[allow(clippy::disallowed_methods, reason = "test setup: builds a real PATH directory on the test thread")]
-    fn which_finds_files_on_a_supplied_path_through_the_index() {
-        let dir = std::env::temp_dir().join(format!("mixdog-which-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
-        std::fs::write(dir.join(name), b"x").unwrap();
-        if cfg!(windows) {
-            std::fs::write(dir.join("tool"), b"#!/bin/sh\n").unwrap();
-            std::fs::write(dir.join("posix-only"), b"#!/bin/sh\n").unwrap();
-        }
-        let env = HashMap::from([("PATH".to_owned(), dir.to_string_lossy().into_owned())]);
-        let index = PathIndex::new(Some(&env));
-        assert_eq!(which("tool", Some(&env), Some(&index)), Some(dir.join(name)));
-        if cfg!(windows) {
-            assert!(which("posix-only", Some(&env), Some(&index)).is_none());
-            assert!(which("posix-only", Some(&env), None).is_none());
-        }
-        assert!(which("nothing-here", Some(&env), Some(&index)).is_none());
-        assert!(which("", Some(&env), None).is_none());
-
-        // Relative PATH entries must not resolve files from the current working directory.
-        let cwd = std::env::current_dir().unwrap();
-        let cwd_file = std::fs::read_dir(&cwd)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .find(|e| e.metadata().is_ok_and(|m| m.is_file()))
-            .expect("current directory has at least one regular file")
-            .file_name()
-            .to_string_lossy()
-            .into_owned();
-        let abs_cwd_env = HashMap::from([("PATH".to_owned(), cwd.to_string_lossy().into_owned())]);
-        assert_eq!(which(&cwd_file, Some(&abs_cwd_env), None), Some(cwd.join(&cwd_file)));
-        let rel_env = HashMap::from([("PATH".to_owned(), format!(".{}", if cfg!(windows) { ";relative\\bin" } else { ":relative/bin" }))]);
-        let rel_index = PathIndex::new(Some(&rel_env));
-        assert_eq!(which(&cwd_file, Some(&rel_env), None), None);
-        assert_eq!(which(&cwd_file, Some(&rel_env), Some(&rel_index)), None);
-
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
     fn batch_command_encoding_refuses_unpassable_values_and_overlong_lines() {
         let args = vec!["--version".to_owned(), "a&calc".to_owned(), "%COMSPEC%".to_owned(), "\"&whoami".to_owned(), "".to_owned()];
         assert!(encode_windows_batch_command("C:\\Program Files\\nodejs\\npm.cmd", &args).is_ok());

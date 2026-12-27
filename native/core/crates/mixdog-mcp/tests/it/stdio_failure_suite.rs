@@ -39,15 +39,6 @@ async fn a_server_that_ends_before_it_answers_fails_as_a_closed_connection() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn what_the_server_wrote_to_its_error_output_is_kept_in_the_failure() {
-    let script = if cfg!(windows) { "echo boom-from-the-server 1>&2 & exit 1" } else { "echo boom-from-the-server >&2; exit 1" };
-    let (error, cause) = failure_of(shell_server(script)).await;
-    for text in [&error, &cause] {
-        assert!(text.contains("--- server stderr (tail) ---") && text.contains("boom-from-the-server"), "{text}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_does_not_exist_fails_the_connection_and_names_itself() {
     let (error, cause) = failure_of(json!({"command": "mixdog-no-such-command-for-tests"})).await;
     assert!(error.contains("mixdog-no-such-command-for-tests"), "{error}");

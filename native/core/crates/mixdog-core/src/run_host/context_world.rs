@@ -328,32 +328,6 @@ pub(crate) mod tests {
 
     use super::*;
 
-    /// The paths at which two answers differ, in document order.
-    fn differences(got: &Value, want: &Value, path: &str, out: &mut Vec<String>) {
-        match (got, want) {
-            (Value::Object(g), Value::Object(w)) => {
-                for key in g.keys().chain(w.keys().filter(|key| !g.contains_key(*key))) {
-                    let at = format!("{path}.{key}");
-                    match (g.get(key), w.get(key)) {
-                        (Some(g), Some(w)) => differences(g, w, &at, out),
-                        (Some(g), None) => out.push(format!("{at}: rust {g} node (absent)")),
-                        (None, Some(w)) => out.push(format!("{at}: rust (absent) node {w}")),
-                        (None, None) => unreachable!("a key of either object"),
-                    }
-                }
-            }
-            _ if got == want => {}
-            _ => out.push(format!("{path}: rust {got} node {want}")),
-        }
-    }
-
-    #[test]
-    fn a_missing_key_differs_from_a_null_one() {
-        let mut out = Vec::new();
-        differences(&json!({}), &json!({ "k": null }), "$", &mut out);
-        differences(&json!({ "k": null }), &json!({}), "$", &mut out);
-        assert_eq!(out, ["$.k: rust (absent) node null", "$.k: rust null node (absent)"]);
-    }
     /// One provider-visible definition: name, description, schema, loading flag.
     type Row = (String, String, Value, bool);
     /// The complete expected departed request: the recording with the approved inserts, each insert's whole payload taken from

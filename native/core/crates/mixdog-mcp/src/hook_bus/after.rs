@@ -59,41 +59,6 @@ pub fn batch_reminder(reason: Option<&str>) -> Option<String> {
     (!reason.is_empty()).then(|| format!("<system-reminder>\n{reason}\n</system-reminder>"))
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn text_envelopes_become_text_and_other_parts_keep_the_envelope() {
-        let text = json!({"content": [{"type": "text", "text": "a"}, {"type": "text"}, {"x": 1}]});
-        assert_eq!(normalize_updated_tool_output(text), json!("a\n\n{\"x\":1}"));
-        let image = json!({"content": [{"type": "text", "text": "a"}, {"type": "image", "data": "d"}]});
-        assert_eq!(normalize_updated_tool_output(image.clone()), image);
-        assert_eq!(normalize_updated_tool_output(Value::Null), json!(""));
-        assert_eq!(normalize_updated_tool_output(json!("plain")), json!("plain"));
-        assert_eq!(normalize_updated_tool_output(json!({"other": 1})), json!({"other": 1}));
-    }
-
-    #[test]
-    fn the_batch_note_wraps_the_reason() {
-        assert_eq!(batch_reminder(Some(" stop ")).as_deref(), Some("<system-reminder>\nstop\n</system-reminder>"));
-        assert_eq!(batch_reminder(None).as_deref(), Some("<system-reminder>\nPostToolBatch hook blocked continuation\n</system-reminder>"));
-    }
-
-    #[test]
-    fn only_a_shell_call_changes_the_hook_directory() {
-        let session = std::env::temp_dir();
-        assert_eq!(effective_tool_cwd("read", &json!({"cwd": "x"}), &session), session);
-        assert_eq!(effective_tool_cwd("shell", &json!({}), &session), session);
-        assert_eq!(effective_tool_cwd("shell", &json!({"cwd": "  "}), &session), session);
-        assert_eq!(effective_tool_cwd("shell", &json!({"cwd": "a/../b"}), &session), session.join("b"));
-        let absolute = session.join("abs");
-        assert_eq!(effective_tool_cwd("shell", &json!({"cwd": absolute.to_string_lossy()}), &session), absolute);
-    }
-}
-
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
 }

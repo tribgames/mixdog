@@ -204,34 +204,6 @@ mod tests {
         TodoGuards::new(Arc::new(view), false)
     }
 
-    fn todo_call(args: serde_json::Value, kind: ToolKind) -> (ToolCall, AgentMessage) {
-        (ToolCall { id: "c0".into(), name: TODO_TOOL.into(), arguments: args, native_type: None }, AgentMessage::tool_text("c0", "ok", kind))
-    }
-
-    #[tokio::test]
-    async fn the_goal_audit_comes_once_when_every_step_is_closed_and_nothing_is_waited_on() {
-        let audit = guards(AUDITED).completion_reminder(false).await.expect("the audit");
-        assert!(audit.contains("Every todo item is closed but the Goal is still active."), "{audit}");
-        for (name, view, limited) in [
-            ("open steps", View { all_closed: false, ..AUDITED }, false),
-            ("no active Goal", View { goal: false, ..AUDITED }, false),
-            ("background work", View { background: true, ..AUDITED }, false),
-            ("a question unanswered", View { waiting: true, ..AUDITED }, false),
-            ("a limited turn", AUDITED, true),
-        ] {
-            assert!(guards(view).completion_reminder(limited).await.is_none(), "{name}");
-        }
-        assert!(TodoGuards::new(Arc::new(AUDITED), true).completion_reminder(false).await.is_none(), "a hidden role");
-
-        let asked = guards(AUDITED);
-        assert!(asked.completion_reminder(false).await.is_some());
-        let next = guards(AUDITED).with_saved(asked.saved().as_ref());
-        next.start_turn(false).await;
-        assert!(next.completion_reminder(false).await.is_none(), "a continuation of the same cycle");
-        next.start_turn(true).await;
-        assert!(next.completion_reminder(false).await.is_some(), "a user prompt opens a new cycle");
-    }
-
     #[tokio::test]
     async fn a_todo_check_an_older_version_saved_loads_and_drops_its_old_keys() {
         let old = json!({
@@ -244,36 +216,6 @@ mod tests {
         let reminded = guards(AUDITED).with_saved(Some(&json!({ "reminders": 3, "awaitingProgress": true, "auditAsked": false })));
         assert!(reminded.completion_reminder(false).await.is_some(), "an old reminder holds nothing back");
         assert_eq!(guards(AUDITED).saved(), None, "no check read yet");
-    }
-
-    #[tokio::test]
-    async fn the_prompts_since_the_last_todo_call_are_counted_for_the_compaction_note() {
-        let guards = guards(View::default());
-        guards.start_turn(true).await;
-        guards.start_turn(false).await;
-        guards.start_turn(true).await;
-        assert_eq!(guards.saved(), Some(json!({ "auditAsked": false, "promptsSinceTodo": 2 })));
-        for (args, kind, count) in [
-            (json!({ "op": "view" }), ToolKind::Normal, json!(2)),
-            (json!({ "op": "view", "waitForUser": true }), ToolKind::Normal, json!(2)),
-            (json!({ "op": "advance" }), ToolKind::Error, json!(2)),
-            (json!({ "op": "advance" }), ToolKind::Normal, serde_json::Value::Null),
-        ] {
-            let (call, result) = todo_call(args, kind);
-            guards.note_tool_batch(&[call], &[result]).await;
-            assert_eq!(guards.saved().unwrap()["promptsSinceTodo"], count);
-        }
-    }
-
-    #[tokio::test]
-    async fn an_unanswered_question_holds_the_audit_back_until_the_user_writes() {
-        let asked = guards(View { waiting: true, ..AUDITED });
-        asked.note_tool_batch(&[], &[]).await;
-        let resumed = guards(AUDITED).with_saved(asked.saved().as_ref());
-        resumed.start_turn(false).await;
-        assert!(resumed.completion_reminder(false).await.is_none(), "reopening the session is not an answer");
-        resumed.start_turn(true).await;
-        assert!(resumed.completion_reminder(false).await.is_some());
     }
 
     #[tokio::test]

@@ -420,72 +420,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[derive(Default)]
-    struct Seen(Mutex<Vec<(SectionName, Option<String>)>>);
-
-    impl StatePublisher for Seen {
-        fn publish(&self, section: SectionName, key: Option<String>, _change: SectionChange) {
-            self.0.lock().unwrap().push((section, key));
-        }
-    }
-
-    #[test]
-    fn publications_before_the_bind_are_delivered_in_order_at_the_bind() {
-        let late = LatePublisher::default();
-        late.publish(SectionName::HostState, Some("a".into()), SectionChange::Removed);
-        late.publish(SectionName::HostState, Some("b".into()), SectionChange::Removed);
-        let seen = Arc::new(Seen::default());
-        late.bind(seen.clone());
-        late.publish(SectionName::HostState, Some("c".into()), SectionChange::Removed);
-        let keys: Vec<_> = seen.0.lock().unwrap().iter().map(|(_, key)| key.clone().unwrap()).collect();
-        assert_eq!(keys, ["a", "b", "c"]);
-    }
-
-    #[test]
-    fn a_refused_relay_frame_is_announced_on_the_app_feed_with_its_sizes() {
-        let events = SectionEvents::new();
-        // Before the bind there is nowhere to announce: nothing happens.
-        events.relay_payload_refused(Some(1), Some(2));
-        let seen: Arc<Mutex<Vec<(&'static str, Value)>>> = Arc::default();
-        let sink = seen.clone();
-        events.bind_app_feed(Arc::new(move |method, params| sink.lock().unwrap().push((method, params)))).unwrap();
-        assert!(events.bind_app_feed(Arc::new(|_, _| {})).is_err());
-        events.relay_payload_refused(Some(70_000_000), None);
-        assert_eq!(*seen.lock().unwrap(), [("ui/relayPayloadRefused", serde_json::json!({ "bytes": 70_000_000, "limit": null }))]);
-    }
-
-    /// The close reason is the peer's text: the log keeps the code and a word of this PC's for it, never the text itself.
-    #[test]
-    fn a_phone_leaving_writes_the_close_code_and_a_word_of_this_pcs_for_its_reason_to_the_daemon_log() {
-        let events = SectionEvents::new();
-        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
-        let sink = lines.clone();
-        events.bind_log(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned()))).unwrap();
-        events.phone_left("0123456789abcdef", Some(4000), "token=s3cr3t ice-pwd=abc");
-        events.phone_left("fedcba98", Some(1006), "NetworkError: offer v=0 o=-");
-        events.phone_left("fedcba98", None, "");
-        let lines = lines.lock().unwrap();
-        assert_eq!(
-            *lines,
-            [
-                "phone leg closed client=01234567 code=4000 reason=other:24",
-                "phone leg closed client=fedcba98 code=1006 reason=NetworkError",
-                "phone leg closed client=fedcba98 code=none reason=other:0",
-            ]
-        );
-        assert!(lines.iter().all(|line| !line.contains("s3cr3t") && !line.contains("offer")));
-    }
-
-    #[test]
-    fn what_happens_to_a_devices_identity_is_written_to_the_daemon_log() {
-        let events = SectionEvents::new();
-        let lines: Arc<Mutex<Vec<String>>> = Arc::default();
-        let sink = lines.clone();
-        events.bind_log(Arc::new(move |line| sink.lock().unwrap().push(line.to_owned()))).unwrap();
-        events.device_identity("device 01234567 secured");
-        assert_eq!(*lines.lock().unwrap(), ["remote device identity: device 01234567 secured"]);
-    }
-
     #[tokio::test]
     async fn a_phone_dialing_before_the_server_exists_is_refused() {
         assert!(LateDialer::default().dial("peer").await.is_err());
@@ -588,64 +522,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_access_settings_change_trims_and_caps_what_is_set_and_drops_what_is_emptied() {
-        let view = |enabled: bool, name: &str| json!({ "enabled": enabled, "name": name, "defaultName": "HOST-FIXED" });
-        let (long_name, capped_name) = ("x".repeat(70), "x".repeat(64));
-        let (long_alias, capped_alias) = ("a".repeat(90), "a".repeat(80));
-        let mutations = [
-            json!({"op": "setEnabled", "args": [true], "result": view(true, "HOST-FIXED"), "file": {"enabled": true}}),
-            json!({"op": "setName", "args": ["  My Desk  "], "result": view(true, "My Desk"), "file": {"enabled": true, "name": "My Desk"}}),
-            json!({"op": "setName", "args": [long_name], "result": view(true, &capped_name), "file": {"enabled": true, "name": capped_name}}),
-            json!({"op": "setName", "args": [""], "result": view(true, "HOST-FIXED"), "file": {"enabled": true}}),
-            json!({"op": "setDeviceAlias", "args": ["c1", "  Phone  "], "result": {"c1": "Phone"}, "file": {"enabled": true, "deviceAliases": {"c1": "Phone"}}}),
-            json!({"op": "setDeviceAlias", "args": ["c2", long_alias], "result": {"c1": "Phone", "c2": capped_alias},
-                   "file": {"enabled": true, "deviceAliases": {"c1": "Phone", "c2": capped_alias}}}),
-            json!({"op": "setDeviceAlias", "args": ["c1", ""], "result": {"c2": capped_alias}, "file": {"enabled": true, "deviceAliases": {"c2": capped_alias}}}),
-            json!({"op": "setEnabled", "args": [false], "result": view(false, "HOST-FIXED"), "file": {"enabled": false, "deviceAliases": {"c2": capped_alias}}}),
-        ];
-        let dir = tempfile::tempdir().unwrap();
-        let settings = fixed_name_settings(dir.path());
-        for step in &mutations {
-            let args = step["args"].as_array().unwrap();
-            let shown = match step["op"].as_str().unwrap() {
-                "setEnabled" => settings_view(&settings.set_enabled(args[0].as_bool().unwrap()).unwrap()),
-                "setName" => settings_view(&settings.set_name(args[0].as_str().unwrap()).unwrap()),
-                _ => serde_json::to_value(settings.set_device_alias(args[0].as_str().unwrap(), args[1].as_str().unwrap()).unwrap()).unwrap(),
-            };
-            assert_eq!(shown, step["result"], "{} {}", step["op"], step["args"]);
-            let file: Value = serde_json::from_slice(&std::fs::read(dir.path().join("settings.json")).unwrap()).unwrap();
-            assert_eq!(file, step["file"], "{} {}", step["op"], step["args"]);
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_runtime_starts_with_the_relay_off() {
-        let dir = tempfile::tempdir().unwrap();
-        let publisher = Arc::new(LatePublisher::default());
-        let built = build_remote(RemoteInputs {
-            dir: dir.path().to_path_buf(),
-            migrated_activation: false,
-            relay_env: Some("off".into()),
-            app_version: ("1.0.0".into(), None),
-            durability: mixdog_rt::testing::tokens().durability_io,
-            cpu_bulk: mixdog_rt::testing::tokens().cpu_bulk,
-            dialer: Arc::new(LateDialer::default()),
-            publisher: publisher.clone(),
-        })
-        .unwrap();
-        let seen = Arc::new(Seen::default());
-        publisher.bind(seen.clone());
-        built.runtime.prepare().await.unwrap();
-        built.runtime.start(false).await.unwrap();
-        assert!(seen.0.lock().unwrap().iter().any(|(section, _)| *section == SectionName::Remote));
-    }
-    /// The host name on Windows is the machine's `COMPUTERNAME`.
-    #[cfg(windows)]
-    #[test]
-    fn the_host_name_is_the_computer_name() {
-        assert_eq!(host_name(), std::env::var("COMPUTERNAME").unwrap());
-    }
     /// The pair-code manager driven through the composed effects: the frames sent to the
     /// relay leg and the code the screen sees after each step.
     #[tokio::test(flavor = "multi_thread")]

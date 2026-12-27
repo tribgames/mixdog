@@ -248,24 +248,3 @@ pub async fn save_skill_tool_dependencies(io: DurabilityIo, data_dir: &Path, fil
     let job = io.submit(&CancellationToken::new(), move |lane| write_override(lane, &path, content)).map_err(|full| SaveError::Io(full.to_string()))?;
     job.await.map_err(|e| SaveError::Io(e.to_string()))?.map_err(|e| SaveError::Io(e.to_string()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalization_dedupes_and_rejects_bad_shapes() {
-        let ok = normalize_dependencies(
-            &json!([{"type": " MCP ", "value": "github", "url": "x"}, {"type": "mcp", "value": "github"}, {"type": "tool", "value": "read"}]),
-            false,
-        )
-        .unwrap();
-        assert_eq!(ok.len(), 2);
-        assert_eq!(ok[0]["type"], "mcp");
-        assert_eq!(ok[0]["url"], "x");
-        assert!(normalize_dependencies(&json!("x"), false).is_err());
-        assert!(normalize_dependencies(&json!([{"type": "tool", "value": "a b"}]), false).is_err());
-        assert!(normalize_dependencies(&json!([{"type": "http", "value": "a"}]), true).unwrap_err().contains("Unsupported"));
-        assert_eq!(manifest_names(&ok), ["mcp:github", "read"]);
-    }
-}

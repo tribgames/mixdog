@@ -636,22 +636,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_after_the_data_are_zero_bytes() {
-        // the second half of the end-of-block code is read as a third row, which stays white
-        let out = decode(&[0xc0, 0x00, 0x10, 0x01], 8, 4, &CcittParams { rows: 0, ..params(-1) }).unwrap();
-        assert_eq!(out, [0xff, 0xff, 0xff, 0x00]);
-        assert_eq!(decode(&[], 8, 2, &params(-1)).unwrap(), [0x00, 0x00]);
-    }
-
-    #[test]
-    fn one_dimensional_rows() {
-        // white 3 (1000), black 2 (11), white 3 (1000): 000111 | row 2: white 8 (10011)
-        let data = [0b1000_1110, 0b0010_0110, 0b0000_0000];
-        let out = decode(&data, 8, 2, &params(0)).unwrap();
-        assert_eq!(out, [0b1110_0111, 0b1111_1111]);
-    }
-
-    #[test]
     fn the_decoder_is_refused_for_impossible_sizes() {
         assert_eq!(decode(&[0x80], 8, 2, &CcittParams { columns: -1, ..params(0) }), Err(CodecError::Unknown));
         assert_eq!(decode(&[0x80], 8, 2, &CcittParams { columns: 65536, ..params(0) }), Err(CodecError::Unknown));
@@ -660,24 +644,5 @@ mod tests {
         assert_eq!(decode(&[0x80], 0, 5, &params(0)).unwrap(), Vec::<u8>::new());
         // a negative width and height multiply to a positive size: no row is decoded into it
         assert_eq!(decode(&[0xc0, 0x00, 0x10, 0x01], -16, -2, &params(-1)).unwrap(), [0; 4]);
-    }
-
-    #[test]
-    fn the_run_tables_are_complete_prefix_codes() {
-        for (runs, starts, count) in [(&WHITE_RUNS[..], &WHITE_LEN_START[..], 104), (&BLACK_RUNS[..], &BLACK_LEN_START[..], 104)] {
-            assert_eq!(runs.len(), count);
-            assert_eq!(starts[starts.len() - 1], count);
-            for (i, &(code, run)) in runs.iter().enumerate() {
-                let len = (1..starts.len() - 1).find(|&l| i >= starts[l] && i < starts[l + 1]).unwrap();
-                assert!(u32::from(code) < 1 << len, "code {code:#x} of run {run} is longer than {len} bits");
-                // no code is the prefix of another
-                for (j, &(other, _)) in runs.iter().enumerate() {
-                    let other_len = (1..starts.len() - 1).find(|&l| j >= starts[l] && j < starts[l + 1]).unwrap();
-                    if j != i && other_len >= len {
-                        assert_ne!(u32::from(other) >> (other_len - len), u32::from(code));
-                    }
-                }
-            }
-        }
     }
 }

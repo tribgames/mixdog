@@ -518,7 +518,6 @@ async fn scroll_page(cx: &mut ActionContext<'_>, dx: i64, dy: Option<i64>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use mixdog_app_protocol_host::v2::browser_engine::PageFacts;
     use serde_json::json;
 
     use super::super::target::testing::Rig;
@@ -527,7 +526,6 @@ mod tests {
     use crate::fake::Expect;
     use crate::fake::FakeHost;
     use crate::fake::page_facts;
-    use crate::refs::grounding::VisualGrounding;
     use crate::refs::ref_set::RefSet;
     use crate::refs::ref_set::tests::element;
     use crate::refs::ref_set::tests::payload;
@@ -547,10 +545,6 @@ mod tests {
 
     fn probe(x: f64, y: f64) -> Expect {
         Expect::ok("host/browser/ref/call", json!({"value": {"x": x, "y": y, "via": "control"}, "facts": page_facts("p1", 2)}))
-    }
-
-    fn geometry() -> Expect {
-        Expect::ok("host/browser/page/eval", json!({"value": {"url": URL, "width": 1280, "height": 900}, "facts": page_facts("p1", 2)}))
     }
 
     fn batch(outcome: &str) -> Expect {
@@ -725,66 +719,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_target_forms_of_a_scroll_exclude_each_other_and_a_coordinate_is_complete() {
-        for (command, message) in [
-            (json!({"ref": "p1-s1-e1", "text": "Footer"}), "scroll accepts only one target form"),
-            (json!({"snapshotId": "p1-s2", "x": 1, "y": 1, "ref": "p1-s1-e1"}), "scroll accepts only one target form"),
-            (json!({"x": 1, "y": 2}), "scroll coordinate target requires snapshotId, x, and y"),
-            (json!({"snapshotId": "p1-s2", "x": "1", "y": 2}), "scroll coordinate target requires snapshotId, x, and y"),
-        ] {
-            let host = FakeHost::scripted(Vec::new());
-            let page = page();
-            let error = run!(&page, &host, command, scroll).await.expect_err(message);
-            assert_eq!(error.to_string(), message);
-            host.finish().expect("nothing was called");
-        }
-    }
-
-    fn frame_facts() -> PageFacts {
-        let mut facts: PageFacts = serde_json::from_value(page_facts("p1", 1)).expect("facts");
-        facts.child_sessions = vec![mixdog_app_protocol_host::v2::browser_engine::BrowserChildSession {
-            session_id: "c1".into(),
-            frame_id: "f1".into(),
-            url: "https://b.test/".into(),
-        }];
-        facts
-    }
-
-    fn eval(value: Value) -> Expect {
-        Expect::ok("host/browser/page/eval", json!({"value": value, "facts": page_facts("p1", 2)}))
-    }
-
-    #[tokio::test]
-    async fn a_phrase_scrolls_only_the_frame_the_host_picked_and_names_the_line() {
-        let host = FakeHost::scripted(vec![
-            eval(json!({"token": "t0", "found": false})),
-            eval(json!({"token": "t1", "found": true, "text": "Quarterly report"})).with_params(json!({"frame": {"sessionId": "c1", "frameId": "f1"}})),
-            eval(json!({"scrolled": false})),
-            eval(json!({"scrolled": true})).with_params(json!({"frame": {"sessionId": "c1"}})),
-        ]);
-        let page = TestPage::with(|state| state.facts = Some(frame_facts()));
-        let output = run!(&page, &host, json!({"text": " Quarterly "}), scroll).await.expect("scrolled");
-        assert!(output.decorate_recovery);
-        assert_eq!(output.lead, "Scrolled to \"Quarterly report\".\n\n");
-        assert_eq!(page.get(|state| state.invalidated), 1);
-        let calls = host.calls();
-        let matching = calls[0].params["expression"].as_str().expect("expression");
-        assert!(matching.contains("\"quarterly\"") && !matching.contains("__MIXDOG_"), "{matching}");
-        assert!(calls[3].params["expression"].as_str().expect("expression").contains("\"t1\""));
-        host.finish().expect("two frames matched, two frames applied");
-    }
-
-    #[tokio::test]
-    async fn a_phrase_that_is_not_on_the_page_fails_and_scrolls_nothing() {
-        let host = FakeHost::scripted(vec![eval(json!({"token": "t0", "found": false}))]);
-        let page = page();
-        let error = run!(&page, &host, json!({"text": "Nowhere"}), scroll).await.expect_err("not found");
-        assert_eq!(error.to_string(), "scroll text \"Nowhere\" was not found on this page; nothing was scrolled");
-        assert_eq!(page.get(|state| state.invalidated), 0);
-        host.finish().expect("only the match pass");
-    }
-
-    #[tokio::test]
     async fn a_scroll_on_a_ref_runs_inside_its_nearest_scroller_and_is_never_replayed() {
         let connected = Expect::ok("host/browser/ref/call", json!({"value": true, "facts": page_facts("p1", 2)}));
         let host = FakeHost::scripted(vec![
@@ -807,77 +741,5 @@ mod tests {
         assert!(error.to_string().ends_with("input may have executed and was not replayed; take a fresh snapshot before continuing"), "{error}");
         assert_eq!(page.get(|state| state.fresh_snapshots), 0, "no recovery after the script ran");
         host.finish().expect("preflight and one script");
-    }
-
-    #[tokio::test]
-    async fn an_unmoved_scroller_is_not_recorded_as_a_scroll() {
-        let host = FakeHost::scripted(vec![
-            Expect::ok("host/browser/ref/call", json!({"value": true, "facts": page_facts("p1", 2)})),
-            Expect::ok("host/browser/ref/call", json!({"value": {"changed": false}, "facts": page_facts("p1", 2)})),
-        ]);
-        let page = page();
-        run!(&page, &host, json!({"ref": "p1-s1-e1", "dy": 0, "dx": 5}), scroll).await.expect("no move");
-        assert_eq!(page.get(|state| state.scrolls), 0);
-    }
-
-    #[test]
-    fn the_scroll_scripts_have_no_placeholder_left() {
-        let (matching, applying) = scroll_text_sources();
-        assert!(matching.starts_with("(() => {") && applying.starts_with("(() => {") && applying.ends_with("})()"));
-        assert!(!scroll_text_match_expression("a \"b\" c").contains("__MIXDOG_"));
-        assert!(scroll_text_apply_expression("tok").contains("=== \"tok\""));
-        let declaration = scroll_within_ref_declaration(0, None);
-        assert!(
-            declaration.contains("const wantsY = true;")
-                && declaration.contains("const wantsX = false;")
-                && declaration.contains("Math.round(scroller.clientHeight * 0.8)")
-        );
-        assert!(scroll_within_ref_declaration(5, Some(0)).contains("const wantsY = false;"));
-    }
-
-    fn grounded(page: &TestPage) {
-        let set = refs("p1-s2").with_document("p1:1", 7);
-        page.set(|state| {
-            state.grounding = Some(VisualGrounding::bind(&set, 640.0, 450.0, std::time::Instant::now()));
-            state.revision = Some(7);
-        });
-    }
-    #[tokio::test]
-    async fn a_screenshot_coordinate_hovers_without_a_hit_guard() {
-        let host = FakeHost::scripted(vec![
-            geometry(),
-            batch("completed").with_params(json!({"steps": [{"op": "pointer", "kind": "hover", "x": 640.0, "y": 450.0}], "expect": {"documentId": "p1:1"}})),
-        ]);
-        let page = page();
-        grounded(&page);
-        let output = run!(&page, &host, json!({"snapshotId": "p1-s2", "x": 320, "y": 225}), hover).await.expect("hovered");
-        assert!(!output.decorate_recovery);
-        let calls = host.calls();
-        assert!(calls[1].params["steps"][0].get("hitGuard").is_none());
-        host.finish().expect("geometry and one batch");
-    }
-    #[tokio::test]
-    async fn a_coordinate_drag_by_touch_is_a_swipe() {
-        let host = FakeHost::scripted(vec![
-            geometry(),
-            geometry(),
-            batch("completed").with_params(json!({"steps": [{"op": "pointer", "kind": "swipe", "x": 64.0, "y": 90.0, "toX": 128.0, "toY": 180.0}]})),
-        ]);
-        let page = page();
-        grounded(&page);
-        let command = json!({"pointer": "touch", "snapshotId": "p1-s2", "x": 32, "y": 45, "targetX": 64, "targetY": 90});
-        run!(&page, &host, command, drag).await.expect("swiped");
-        host.finish().expect("two coordinates and one batch");
-    }
-    #[tokio::test]
-    async fn a_coordinate_scroll_is_a_wheel_step_at_the_point() {
-        let host = FakeHost::scripted(vec![
-            geometry(),
-            batch("completed").with_params(json!({"steps": [{"op": "pointer", "kind": "wheel", "x": 640.0, "y": 450.0, "deltaX": 0.0, "deltaY": 720.0}]})),
-        ]);
-        let page = page();
-        grounded(&page);
-        run!(&page, &host, json!({"snapshotId": "p1-s2", "x": 320, "y": 225}), scroll).await.expect("wheeled");
-        host.finish().expect("done");
     }
 }

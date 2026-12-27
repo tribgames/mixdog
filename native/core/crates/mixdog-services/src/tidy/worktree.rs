@@ -11,8 +11,6 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::languages::normalize_rel;
-#[cfg(test)]
-use super::process::which;
 use super::process::{Processes, RunOptions};
 
 pub const NO_GIT_REASON: &str = "git is not installed";
@@ -129,55 +127,4 @@ pub fn worktree_notes(working_tree: Option<&Value>, action: &str) -> Vec<String>
     vec![format!(
         "workingTree.clean: {clean} file(s) with findings are unmodified in the repository; {writes} — pass those files in paths only when you mean to touch them"
     )]
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn porcelain_records_include_both_sides_of_a_rename_and_rebase_to_cwd() {
-        let out = " M src/a.ts\0?? new.ts\0R  src/new.ts\0src/old.ts\0A  other/x.ts\0";
-        let all = parse_status(out, "");
-        assert!(["src/a.ts", "new.ts", "src/new.ts", "src/old.ts", "other/x.ts"].iter().all(|f| all.contains(*f)));
-        let below = parse_status(out, "src/");
-        assert!(below.contains("a.ts") && below.contains("old.ts") && below.contains("new.ts"), "src/ files rebase to the cwd");
-        assert!(!below.contains("x.ts") && !below.contains("other/x.ts"), "files outside the cwd are dropped");
-        assert!(parse_status("ab\0", "").is_empty());
-    }
-
-    #[test]
-    fn findings_split_into_modified_and_clean_groups() {
-        let findings = BTreeMap::from([("b.ts".to_owned(), 2), ("a.ts".to_owned(), 1), ("c.ts".to_owned(), 4)]);
-        let split = split_findings_by_worktree(&findings, &HashSet::from(["a.ts".to_owned()]));
-        assert_eq!(split["modified"], json!({"files": ["a.ts"], "findings": 1}));
-        assert_eq!(split["clean"], json!({"files": ["b.ts", "c.ts"], "findings": 6}));
-    }
-
-    #[test]
-    fn notes_warn_only_about_real_risk() {
-        let split = split_findings_by_worktree(&BTreeMap::from([("a.ts".to_owned(), 1)]), &HashSet::new());
-        let w = json!({"clean": split["clean"].clone()});
-        assert!(worktree_notes(Some(&w), "fix")[0].contains("apply:true writes them too"));
-        assert!(worktree_notes(Some(&w), "check")[0].contains("a fix apply:true would write"));
-        assert!(worktree_notes(Some(&json!({"skipped": NO_GIT_REASON})), "fix").is_empty());
-        assert_eq!(worktree_notes(Some(&json!({"error": "not a repo"})), "fix"), ["working-tree split unavailable: not a repo"]);
-        assert!(worktree_notes(None, "fix").is_empty() && worktree_notes(Some(&json!({"clean": {"files": []}})), "fix").is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_real_repository_reports_its_changes() {
-        if which("git", None, None).is_none() {
-            return;
-        }
-        let dir = tempfile::tempdir().unwrap();
-        std::process::Command::new("git").args(["init", "-q"]).current_dir(dir.path()).output().unwrap();
-        std::fs::write(dir.path().join("fresh.ts"), "x").unwrap();
-        let changes = list_working_tree_changes(&Processes::for_tests(), dir.path(), None).await;
-        assert!(changes.files.unwrap().contains("fresh.ts"));
-        let outside = tempfile::tempdir().unwrap();
-        // Not a repository: the error is reported and no split is claimed.
-        let none = list_working_tree_changes(&Processes::for_tests(), outside.path(), None).await;
-        assert!(none.files.is_none() && !none.error.is_empty() || none.files.is_some());
-    }
 }

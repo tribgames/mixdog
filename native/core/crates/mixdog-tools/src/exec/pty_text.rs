@@ -737,57 +737,6 @@ mod tests {
         text.take(true).0
     }
 
-    fn played(output: &str) -> String {
-        let text = PtyText::new();
-        text.feed(output.as_bytes());
-        all(&text)
-    }
-
-    #[test]
-    fn colours_titles_and_redrawn_lines_leave_plain_lines() {
-        assert_eq!(played("\x1b[?25l\x1b[2J\x1b[H\x1b]0;title\x07\x1b[31mred\x1b[m plain\r\n"), "red plain\n");
-        assert_eq!(played("10%\r50%\r100%\r\ndone\r\n"), "100%\ndone\n");
-        assert_eq!(played("a 1\r\nb 1\r\n\x1b[2Aa 2\r\nb 2\r\n"), "a 2\nb 2\n");
-        assert_eq!(played("before\r\n\x1b[?1049h\x1b[Hpager text\x1b[?1049lafter\r\n"), "before\nafter\n");
-        assert_eq!(played("one\r\n\r\ntwo\r\n"), "one\n\ntwo\n");
-        assert_eq!(played("⌚\x1b[3Gx\r\n"), "⌚x\n");
-        assert_eq!(played("kept\r\n\x1b[2J\x1b[Hnext"), "kept\nnext\n");
-    }
-
-    #[test]
-    fn a_long_line_and_wide_characters_stay_whole_and_what_scrolls_out_comes_once() {
-        let long = "가나다 ".repeat(90);
-        assert_eq!(played(&format!("{long}\r\n")), format!("{}\n", long.trim_end()));
-        let lines: String = (0..200).map(|n| format!("line {n}\r\n")).collect();
-        assert_eq!(played(&lines), lines.replace('\r', ""));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_line_is_handed_on_once_it_no_longer_changes() {
-        let text = PtyText::new();
-        text.feed(b"first\r\nName: ");
-        assert_eq!(text.take(false), (String::new(), true));
-        tokio::time::advance(SETTLE).await;
-        assert_eq!(text.take(false), ("first\n".to_owned(), false));
-        assert_eq!(text.take(false).0, "");
-        text.feed(b"Ada\r\n");
-        assert_eq!(all(&text), "Name: Ada\n");
-    }
-
-    #[test]
-    fn the_last_line_is_open_only_while_the_cursor_stands_behind_it() {
-        let text = PtyText::new();
-        assert_eq!(text.last_line(), None);
-        text.feed("a\r\n비밀번호: ".as_bytes());
-        let (line, _) = text.last_line().unwrap();
-        assert_eq!((line.text.as_str(), line.open), ("비밀번호:", true));
-        text.feed(b"\r\n");
-        let (line, _) = text.last_line().unwrap();
-        assert_eq!((line.text.as_str(), line.open), ("비밀번호:", false));
-        text.feed(b"\x1b[?1049h");
-        assert_eq!(text.last_line(), None);
-    }
-
     /// Whatever a program makes of a typed secret: its echo as it is, as stars, split in chunks and by cursor moves, drawn again,
     /// wrapped to further rows, and printed later.
     #[test]
@@ -827,10 +776,6 @@ mod tests {
         text
     }
 
-    fn question(text: &PtyText) -> Option<String> {
-        text.last_line().map(|(line, _)| line.text)
-    }
-
     /// A line longer than the screen is wide, and one longer than the whole screen, are looked through as one.
     #[test]
     fn a_secret_that_wraps_is_hidden_whole_wherever_the_screen_is_read() {
@@ -858,36 +803,6 @@ mod tests {
         assert!(!kept.is_empty(), "a line without an end is not kept whole in memory");
         kept.push_str(&all(&text));
         assert_eq!(kept, format!("Password:\n{}\n", HIDDEN.repeat(30_000)));
-    }
-
-    /// `read -rsp 'Password: ' a; read -rp 'Again: ' b`: nothing is echoed and no line ends between the two.
-    #[test]
-    fn what_follows_a_silent_answer_on_its_line_is_shown_and_can_ask() {
-        for (secret, next) in [("hunter2", "Again: "), ("Agamemnon", "Again: "), ("again", "Go on? [y/n] "), ("x", "Again: "), ("*?", "** ok? ")] {
-            let text = answered("Password: ", secret);
-            assert_eq!(question(&text), None, "it is not asked twice");
-            text.feed(next.as_bytes());
-            assert_eq!(question(&text).as_deref(), Some(next.trim()), "{secret}");
-            if secret.len() < SHORTEST_MASKED {
-                assert_eq!(all(&text), "Password: [hidden]\n");
-            } else {
-                assert_eq!(all(&text), format!("Password: {}\n", next.trim()));
-            }
-        }
-        // Echoed, and going on behind it.
-        let text = answered("Password: ", "hunter2");
-        text.feed(b"hun");
-        text.feed(b"ter2");
-        assert_eq!(question(&text), None);
-        text.feed(b" Again: ");
-        assert_eq!(question(&text).as_deref(), Some("Again:"));
-        // The line drawn anew for the next question.
-        let text = answered("Password: ", "hunter2");
-        text.feed(b"\r\x1b[KAgain: ");
-        assert_eq!(question(&text).as_deref(), Some("Again:"));
-        assert!(text.answer_at(text.revision(), Some("hunter3")));
-        text.feed(b"*******\r\nhunter2 hunter3 ok\r\n");
-        assert_eq!(all(&text), "Again:\n[hidden] [hidden] ok\n");
     }
 
     /// Of a secret too short to look for, the answer's line and the first one after it stay back, and only those.

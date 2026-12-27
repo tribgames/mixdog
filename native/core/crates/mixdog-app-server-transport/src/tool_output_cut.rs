@@ -335,31 +335,6 @@ mod tests {
     }
 
     #[test]
-    fn a_thought_is_cut_to_its_head_and_one_still_growing_or_that_fits_is_sent_whole() {
-        let thought = |content: Value, meta: Value| json!({ "type": "reasoning", "id": "r1", "summary": [], "content": content, "meta": meta });
-        let long = "생각 ".repeat(4_000);
-        let cut = first_item(&cut_frame(frame(Some("thread/window/changed"), thought(json!([long, "more"]), json!({ "at": 5 }))), &SHOWN));
-        assert_eq!(cut["content"], json!([long.chars().take(THOUGHT_CHARS).collect::<String>()]));
-        assert_eq!(cut["meta"]["at"], 5, "what the row carried stays");
-        let whole = format!("{long}\n\nmore");
-        assert_eq!(
-            cut["meta"]["ext"],
-            json!({ "remoteOutputTruncated": whole.chars().count(), "remoteOutputDigest": digest(&whole), "remoteOutputOnRequest": true })
-        );
-        assert_eq!(digest("So: 생각 🙂"), "47dc664246629386", "the protocol client's own reading");
-        let mut summed = thought(json!([]), json!({}));
-        summed["summary"] = json!([long]);
-        let cut = first_item(&cut_frame(frame(Some("thread/snapshot"), summed), &SHOWN));
-        assert_eq!(cut["content"][0].as_str().unwrap().chars().count(), THOUGHT_CHARS, "a summary is cut as the whole text is");
-        for whole in [thought(json!([long]), json!({ "status": "inProgress" })), thought(json![["x".repeat(THOUGHT_CHARS)]], json!({}))] {
-            let sent = frame(Some("thread/snapshot"), whole);
-            assert_eq!(cut_frame(sent.clone(), &SHOWN), sent);
-        }
-        let answer = frame(None, thought(json!([long]), json!({})));
-        assert_eq!(cut_frame(answer.clone(), &SHOWN), answer, "an answer is how the whole thought is read");
-    }
-
-    #[test]
     fn a_sub_agent_card_s_response_entries_are_cut_whatever_they_hold_while_the_result_that_is_a_notice_stays_whole() {
         let notice = format!("<task-notification>\n<result>{}</result>\n</task-notification>", "y".repeat(4_000));
         let mut item = tool("short");

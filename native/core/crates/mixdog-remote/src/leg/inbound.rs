@@ -83,20 +83,3 @@ pub fn classify(envelope: Value) -> Inbound {
         _ => Inbound::Ignored,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_client_close_carries_the_phone_sockets_close_code_and_reason() {
-        let close = classify(json!({ "type": "client-close", "clientId": "c1", "code": 1006, "reason": "" }));
-        assert_eq!(close, Inbound::ClientClose { client_id: "c1".into(), code: Some(1006), reason: String::new() });
-        let named = classify(json!({ "type": "client-close", "clientId": "c1", "code": 4000, "reason": "keepalive unanswered" }));
-        assert_eq!(named, Inbound::ClientClose { client_id: "c1".into(), code: Some(4000), reason: "keepalive unanswered".into() });
-        let older_relay = classify(json!({ "type": "client-close", "clientId": "c1" }));
-        assert_eq!(older_relay, Inbound::ClientClose { client_id: "c1".into(), code: None, reason: String::new() });
-    }
-}

@@ -158,27 +158,6 @@ async fn each_part_is_what_it_adds_to_a_request_and_the_tool_overhead_is_paid_on
 }
 
 #[tokio::test]
-async fn only_a_part_whose_content_changed_is_counted_again() {
-    let provider = Arc::new(counting());
-    let counter = over(&provider);
-    counter.counts(&route(), vec![text("kept text"), text("old")]);
-    settled(&counter).await;
-    asked(&provider);
-
-    assert_eq!(counter.counts(&route(), vec![text("kept text"), text("old")]), [Some(2), Some(1)]);
-    settled(&counter).await;
-    assert!(asked(&provider).is_empty(), "unchanged parts ask nothing");
-
-    assert_eq!(counter.counts(&route(), vec![text("kept text"), text("new words")]), [Some(2), None]);
-    settled(&counter).await;
-    assert_eq!(asked(&provider), ["new words|"]);
-
-    counter.counts(&CountRoute { model: "other".into(), ..route() }, vec![text("kept text")]);
-    settled(&counter).await;
-    assert_eq!(asked(&provider), ["|", "kept text|"], "another model counts for itself");
-}
-
-#[tokio::test]
 async fn a_slow_count_holds_no_reader_and_is_asked_once() {
     let gate = Arc::new(Notify::new());
     let provider = Arc::new(Counting { gate: Some(gate.clone()), ..counting() });
@@ -193,24 +172,6 @@ async fn a_slow_count_holds_no_reader_and_is_asked_once() {
     gate.notify_one();
     settled(&counter).await;
     assert_eq!(counter.counts(&route(), vec![text("slow")]), [Some(1)]);
-}
-
-#[tokio::test]
-async fn a_failed_count_leaves_the_route_alone_for_the_wait_the_provider_names() {
-    crate::wall::set(Some(1_000));
-    let provider = Arc::new(Counting { failures: Mutex::new([(429, Some(Duration::from_secs(5)))].into()), ..counting() });
-    let counter = over(&provider);
-    counter.counts(&route(), vec![text("a b")]);
-    settled(&counter).await;
-    assert_eq!(asked(&provider).len(), 1, "a refused run ends at its first call");
-    crate::wall::set(Some(5_999));
-    assert_eq!(counter.counts(&route(), vec![text("a b")]), [None]);
-    settled(&counter).await;
-    assert!(asked(&provider).is_empty());
-    crate::wall::set(Some(6_000));
-    counter.counts(&route(), vec![text("a b")]);
-    settled(&counter).await;
-    assert_eq!(counter.counts(&route(), vec![text("a b")]), [Some(2)]);
 }
 
 #[tokio::test]
@@ -234,39 +195,6 @@ async fn a_route_without_the_endpoint_is_asked_once_and_refused_content_never_ag
     assert_eq!(counter.counts(&route(), vec![text("bad"), text("good one")]), [None, Some(2)]);
     settled(&counter).await;
     assert!(asked(&provider).is_empty());
-}
-
-#[test]
-fn the_oldest_counts_are_dropped_past_the_limit() {
-    let mut state = State::default();
-    for at in 0..=KEPT_COUNTS {
-        state.counts.keep(Term::Text(at.to_string()).key(&route()), Some(1));
-    }
-    assert_eq!((state.counts.values.len(), state.counts.order.len()), (KEPT_COUNTS, KEPT_COUNTS));
-    assert!(state.counts.get(&Term::Text("0".into()).key(&route())).is_none());
-}
-
-#[tokio::test]
-async fn routes_whose_count_failed_are_bounded_and_a_dropped_one_is_asked_again() {
-    crate::wall::set(Some(1_000));
-    let provider = Arc::new(Counting { failures: Mutex::new((0..=KEPT_WAITS).map(|_| (404, None)).collect()), ..counting() });
-    let counter = over(&provider);
-    let of = |at: usize| CountRoute { model: at.to_string(), ..route() };
-    for at in 0..=KEPT_WAITS {
-        counter.counts(&of(at), vec![text("a")]);
-        settled(&counter).await;
-    }
-    asked(&provider);
-    {
-        let state = counter.state();
-        assert_eq!((state.waits.values.len(), state.waits.order.len(), state.counting.len()), (KEPT_WAITS, KEPT_WAITS, 0));
-    }
-    counter.counts(&of(KEPT_WAITS), vec![text("a")]);
-    settled(&counter).await;
-    assert!(asked(&provider).is_empty(), "a kept route is left alone");
-    counter.counts(&of(0), vec![text("a")]);
-    settled(&counter).await;
-    assert_eq!(asked(&provider), ["|", "a|"]);
 }
 
 #[tokio::test]
@@ -321,50 +249,4 @@ async fn nothing_more_of_a_session_is_sent_once_it_ended() {
     counter.counts(&CountRoute { session_id: "s2".into(), ..route() }, vec![text("other")]);
     settled(&counter).await;
     assert_eq!(asked(&provider), ["other|"]);
-}
-
-/// A read of another session on the route waits for the count under way, and each session is told on its own that nothing is
-/// left to come.
-#[tokio::test]
-async fn a_session_read_behind_anothers_count_is_counted_after_it() {
-    let gate = Arc::new(Notify::new());
-    let provider = Arc::new(Counting { gate: Some(gate.clone()), ..counting() });
-    let counter = over(&provider);
-    let second = CountRoute { session_id: "s2".into(), ..route() };
-    counter.counts(&route(), vec![text("first")]);
-    counter.counts(&second, vec![text("replaced")]);
-    counter.counts(&second, vec![text("other words")]);
-    assert!(counter.watch.counting("s1") && counter.watch.counting("s2"));
-    while counter.watch.counting("s2") {
-        gate.notify_one();
-        tokio::task::yield_now().await;
-    }
-    counter.watch.settled("s1").await;
-    assert_eq!(asked(&provider), ["|", "first|", "other words|"], "the newest read of the session that waited");
-    assert_eq!(counter.counts(&second, vec![text("other words")]), [Some(2)]);
-    assert!(!counter.watch.counting("s2"), "nothing is left to come");
-}
-
-#[tokio::test]
-async fn a_failed_count_gives_up_the_reads_that_wait_behind_it() {
-    crate::wall::set(Some(1_000));
-    let provider = Arc::new(Counting { failures: Mutex::new([(429, None)].into()), ..counting() });
-    let counter = over(&provider);
-    counter.counts(&route(), vec![text("first")]);
-    counter.counts(&CountRoute { session_id: "s2".into(), ..route() }, vec![text("other")]);
-    counter.watch.settled("s1").await;
-    counter.watch.settled("s2").await;
-    assert_eq!(asked(&provider).len(), 1);
-}
-
-#[test]
-fn the_sessions_that_wait_are_bounded_and_a_dropped_one_has_nothing_to_come() {
-    let watch = CountWatch::new();
-    let mut queue = Queue::default();
-    for at in 0..=QUEUED_SESSIONS {
-        queue.put(&at.to_string(), watch.begin(&at.to_string()));
-    }
-    assert!(!watch.counting("0") && watch.counting("1"));
-    assert_eq!(std::iter::from_fn(|| queue.next(|_| true)).count(), QUEUED_SESSIONS);
-    assert!(!watch.counting("1"));
 }

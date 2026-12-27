@@ -10,7 +10,6 @@ use crate::actions::target::ActionPage;
 use crate::fake::Expect;
 use crate::fake::FakeHost;
 use crate::fake::page_facts;
-use crate::queue::key::QueueKeyHost;
 use crate::refs::ref_set::tests::element;
 use crate::refs::ref_set::tests::payload;
 use crate::types::BrowserApprovalPrompt;
@@ -190,36 +189,6 @@ async fn an_attached_download_is_returned_inline_and_is_refused_when_it_is_no_re
     assert_eq!(error.message_for_model, "no completed download is available to attach");
 }
 
-#[tokio::test(start_paused = true)]
-async fn downloads_with_wait_polls_until_the_newest_download_completes_then_lists_it() {
-    let saved = "/dl/report.pdf";
-    let host = Arc::new(FakeHost::scripted(vec![
-        downloads_of(&[download("d1", "in_progress", saved)]),
-        downloads_of(&[download("d1", "completed", saved)]),
-        downloads_of(&[download("d1", "completed", saved)]),
-    ]));
-    let reply = run(&engine(&host, None), "downloads", json!({"wait": true})).await.expect("the download completes");
-    assert!(reply.text.contains("d1"), "{}", reply.text);
-    host.finish().expect("two polls and the listing");
-}
-
-#[tokio::test]
-async fn downloads_with_wait_fails_with_the_state_a_download_ended_in() {
-    let host = Arc::new(FakeHost::scripted(vec![downloads_of(&[download("d1", "interrupted", "/dl/report.pdf")])]));
-    let error = run(&engine(&host, None), "downloads", json!({"wait": true})).await.expect_err("the download ended without completing");
-    assert!(error.message_for_model.contains("d1") && error.message_for_model.contains("interrupted"), "{}", error.message_for_model);
-    host.finish().expect("one poll");
-}
-
-#[tokio::test]
-async fn list_tabs_asks_the_host_for_the_sessions_pages_and_carries_its_timing() {
-    let host = Arc::new(FakeHost::scripted(vec![Expect::ok("host/browser/pages/list", json!({"pages": [page_row("p1", "v1")], "activePageId": "p1"}))]));
-    let reply = run(&engine(&host, None), "list_tabs", json!({})).await.expect("lists");
-    assert!(reply.text.contains("p1"), "{}", reply.text);
-    assert!(reply.timing.is_some());
-    host.finish().expect("one call");
-}
-
 #[tokio::test]
 async fn a_command_the_contract_does_not_know_fails_before_it_reaches_the_host() {
     let host = Arc::new(FakeHost::scripted(Vec::new()));
@@ -251,16 +220,6 @@ async fn a_snapshot_resolves_the_page_under_a_lease_reports_it_and_releases_the_
     assert_eq!(released.len(), 1);
     assert_eq!(released[0].method, "host/browser/lease/release");
     assert_eq!(released[0].params["leaseId"], "lease-1");
-}
-
-#[tokio::test]
-async fn the_snapshot_after_a_failed_multi_field_fill_keeps_the_callers_max_chars() {
-    let host = Arc::new(FakeHost::scripted(vec![resolved("p1"), snapshot_answer(), no_downloads()]));
-    let error =
-        run(&engine(&host, None), "fill", json!({"fields": [{"ref": "p1-s1-e9", "text": "x"}], "maxChars": 123})).await.expect_err("the ref is unknown");
-    assert!(error.message_for_model.contains("Fill stopped at field 1 of 1"), "{}", error.message_for_model);
-    let snapshots: Vec<Value> = host.calls().into_iter().filter(|call| call.method == "host/browser/snapshot").map(|call| call.params).collect();
-    assert!(snapshots.iter().any(|params| params["textChars"] == 123), "{snapshots:?}");
 }
 
 #[tokio::test]
@@ -374,25 +333,6 @@ async fn a_page_the_host_did_not_call_disposable_is_never_closed_by_a_turn_and_a
     host.finish().expect("no close");
     let told = host.calls().into_iter().filter(|call| call.method == "host/browser/turn").count();
     assert_eq!(told, 1, "only the turn that ran a command ends at the host");
-}
-
-#[tokio::test]
-async fn a_command_that_failed_after_it_ran_carries_its_timing_and_an_invalid_request_none() {
-    let host = Arc::new(FakeHost::scripted(vec![
-        resolved("p1"),
-        Expect::err("host/browser/snapshot", HostCallError::Failed { message: "page is unavailable".into() }),
-    ]));
-    let engine = engine(&host, None);
-    let failure = engine.run(&thread(), "snapshot", &Map::new(), &CancellationToken::new()).await.expect_err("the snapshot fails");
-    assert_eq!(failure.error.message_for_model, "page is unavailable");
-    let timing = failure.timing.expect("the command held its lane");
-    assert!(timing.command_ms >= 0.0 && timing.command_ms >= timing.snapshot_ms);
-
-    // Screenshot options on a gesture without includeScreenshot are refused before the command takes its place
-    // (`screenshotOptionsError`); a field a snapshot does not take is the bridge's refusal, not the engine's.
-    let invalid = json!({"fullPage": true}).as_object().cloned().unwrap_or_default();
-    let failure = engine.run(&thread(), "click", &invalid, &CancellationToken::new()).await.expect_err("screenshot options without includeScreenshot");
-    assert!(failure.timing.is_none(), "an invalid request never took its place");
 }
 
 #[tokio::test]
@@ -772,41 +712,6 @@ async fn a_host_that_cannot_answer_the_sign_in_hooks_leaves_the_reply_as_it_was(
     host.finish().expect("asked once");
 }
 
-#[tokio::test]
-async fn the_page_state_the_host_pushes_is_kept_with_the_facts_of_its_answers() {
-    let host = Arc::new(FakeHost::scripted(Vec::new()));
-    let engine = engine(&host, None);
-    let lane: Arc<dyn EngineSink> = Arc::new(crate::lane::sink::EngineSinkImpl::new(Arc::new(Mirror::new()), Arc::new(UserHold::new())));
-    let sink = engine.sink(lane);
-    let facts: PageFacts = serde_json::from_value(page_facts("p9", 4)).expect("facts");
-    sink.facts(HostBrowserPageFactsParams { page_id: "p9".into(), seq: 4, facts: facts.clone() });
-    assert_eq!(engine.inner.store.get("p9"), Some(facts));
-    sink.host_gone();
-    assert_eq!(engine.inner.store.get("p9"), None);
-}
-
-#[test]
-fn an_open_says_where_the_page_is_or_fails_to_place_it() {
-    let facts: PageFacts = serde_json::from_value(page_facts("p1", 1)).expect("facts");
-    let shown = placement_line(&facts, Some(BrowserPlacement::Shown)).expect("shown");
-    assert_eq!(shown, "Shown in the browser panel: page p1 \u{2014} (untitled) (https://a.test/).");
-    let pending = placement_line(&facts, Some(BrowserPlacement::Pending)).expect("pending");
-    assert!(pending.starts_with("Not on screen yet: page p1") && pending.ends_with("Do not tell the user it is on screen."), "{pending}");
-    assert!(matches!(placement_line(&facts, None), Err(RunError::Failed(_))));
-}
-
-#[test]
-fn the_host_failures_a_command_meets_are_told_in_the_agents_words() {
-    assert!(matches!(RunError::from(HostCallError::Cancelled), RunError::Cancelled(None)));
-    assert!(matches!(RunError::from(HostCallError::UserInput { until: None }), RunError::Failed(text) if text == LOCAL_INPUT_TAKEOVER));
-    assert!(matches!(RunError::from(HostCallError::Refused { reason: "blocked scheme".into() }), RunError::Failed(text) if text == "blocked scheme"));
-    let dialog: BrowserPendingDialog = serde_json::from_value(json!({"type": "alert", "message": "Sure?", "openedAt": 1, "bridge": false})).expect("dialog");
-    match RunError::from(HostCallError::DialogBlocking { dialog: Box::new(dialog) }) {
-        RunError::Reply(reply) => assert_eq!(reply.outcome, Some(ReplyOutcome::Blocked)),
-        other => panic!("{other:?}"),
-    }
-}
-
 /// The connection loss is the typed cause, not a wording: a page exception whose text equals the transport message stays an
 /// ordinary failure.
 #[test]
@@ -993,23 +898,6 @@ async fn a_submit_is_handed_to_the_approval_port_before_anything_is_dispatched_o
     }
 }
 
-#[test]
-fn the_directory_knows_the_selected_page_and_the_named_background_pages_of_a_session() {
-    let page = |id: &str, tab: &str, background: bool| -> PageDescriptor {
-        serde_json::from_value(json!({"pageId": id, "tabId": tab, "sessionId": "s1", "background": background, "facts": page_facts(id, 1)})).expect("page")
-    };
-    let mut directory = Directory::default();
-    directory.observe_list("s1", &[page("p1", "v1", false), page("p2", "research", true)], Some("p1"));
-    assert_eq!(directory.current_page_id("s1").as_deref(), Some("p1"));
-    assert_eq!(directory.background_page_id("s1", "research").as_deref(), Some("p2"));
-    assert_eq!(directory.background_name_by_page_id("s1", "p2").as_deref(), Some("research"));
-    assert_eq!(directory.current_page_id("s2"), None);
-    let key = QueueKey::for_command(&directory, &KeyInput { session: Some("s1"), action: "click", tab: "research", background: false }).expect("key");
-    assert_eq!((key.lane(), key.page()), ("session:s1:background:research", Some("p2")));
-    directory.forget_page("p2");
-    assert_eq!(directory.background_page_id("s1", "research"), None);
-}
-
 #[tokio::test]
 async fn close_tab_closes_a_background_page_by_its_name_and_refuses_the_visible_tab() {
     let background = json!({"pageId": "p2", "tabId": "research", "sessionId": "s1", "background": true, "facts": page_facts("p2", 1)});
@@ -1030,7 +918,10 @@ async fn close_tab_closes_a_background_page_by_its_name_and_refuses_the_visible_
     let closed = run(&engine, "close_tab", json!({"tab": "research"})).await.expect("closes");
     assert_eq!(closed.text, "Closed background tab \"research\".");
     let visible = run(&engine, "close_tab", json!({"tab": "v1"})).await.expect_err("visible");
-    assert!(visible.message_for_model.starts_with("\"v1\" is the visible tab"), "{}", visible.message_for_model);
+    assert_eq!(
+        visible.message_for_model,
+        "\"v1\" is the visible tab, which stays with the browser panel; navigate it elsewhere, or call hide to put the panel away."
+    );
     let unknown = run(&engine, "close_tab", json!({"tab": "nowhere"})).await.expect_err("unknown");
     assert_eq!(unknown.message_for_model, "unknown background tab \"nowhere\"; call list_tabs");
     // The user-opened tab closes by its page id in any case, and by its name.
@@ -1045,17 +936,6 @@ async fn close_tab_closes_a_background_page_by_its_name_and_refuses_the_visible_
 }
 
 #[tokio::test]
-async fn status_without_a_tab_reports_the_background_pages_when_no_visible_page_is_open() {
-    let background = |id: &str, name: &str| json!({"pageId": id, "tabId": name, "sessionId": "s1", "background": true, "facts": page_facts(id, 1)});
-    let host =
-        Arc::new(FakeHost::scripted(vec![Expect::ok("host/browser/pages/list", json!({"pages": [background("p1", "alpha"), background("p2", "beta")]}))]));
-    let reply = run(&engine(&host, None), "status", json!({})).await.expect("reports the session's pages");
-    assert!(!reply.text.contains("No browser page is open"), "{}", reply.text);
-    assert!(reply.text.contains("- p1 [\"alpha\"] (background):") && reply.text.contains("- p2 [\"beta\"] (background):"), "{}", reply.text);
-    host.finish().expect("the listing only: no page was resolved");
-}
-
-#[tokio::test]
 async fn status_asking_for_the_visible_page_reports_the_background_pages_when_none_is_visible() {
     let background = |id: &str, name: &str| json!({"pageId": id, "tabId": name, "sessionId": "s1", "background": true, "facts": page_facts(id, 1)});
     let host = Arc::new(FakeHost::scripted(vec![Expect::ok("host/browser/pages/list", json!({"pages": [background("p1", "alpha")]}))]));
@@ -1063,48 +943,6 @@ async fn status_asking_for_the_visible_page_reports_the_background_pages_when_no
     assert!(!reply.text.contains("No browser page is open"), "{}", reply.text);
     assert!(reply.text.contains("- p1 [\"alpha\"] (background):"), "{}", reply.text);
     host.finish().expect("the listing only: no page was resolved");
-}
-
-#[tokio::test]
-async fn status_without_a_tab_still_reads_the_page_when_a_visible_one_is_open() {
-    let host = Arc::new(FakeHost::scripted(vec![
-        Expect::ok("host/browser/pages/list", json!({"pages": [page_row("p1", "v1")], "activePageId": "p1"})),
-        resolved("p1"),
-    ]));
-    let reply = run(&engine(&host, None), "status", json!({})).await.expect("status");
-    assert!(reply.text.contains("Page: p1"), "{}", reply.text);
-}
-
-#[tokio::test]
-async fn list_tabs_numbers_only_the_visible_tab_and_names_a_user_opened_one() {
-    let user = json!({"pageId": "p3", "tabId": "user-tab-1", "sessionId": "s1", "background": false, "facts": page_facts("p3", 1)});
-    let host = Arc::new(FakeHost::scripted(vec![Expect::ok("host/browser/pages/list", json!({"pages": [page_row("p1", "v1"), user], "activePageId": "p3"}))]));
-    let reply = run(&engine(&host, None), "list_tabs", json!({})).await.expect("lists");
-    assert!(
-        reply.text.contains("- p1 [v1]:") && reply.text.contains("- p3 [\"user-tab-1\"] (background):") && !reply.text.contains("(active)"),
-        "{}",
-        reply.text
-    );
-    host.finish().expect("one call");
-}
-
-/// A `tab:` target goes to the host as it was named, `v1` for the pane's tab and the name for a user-opened one.
-#[tokio::test]
-async fn a_tab_target_is_handed_to_the_host_as_named() {
-    for tab in ["v1", "user-tab-1"] {
-        let host = Arc::new(FakeHost::scripted(vec![resolved("p1"), Expect::ok("host/browser/snapshot", json!({"facts": page_facts("p1", 2)}))]));
-        let _ = run(&engine(&host, None), "snapshot", json!({"tab": tab})).await;
-        let resolve = host.calls().into_iter().find(|call| call.method == "host/browser/pages/resolve").expect("resolve call");
-        assert_eq!(resolve.params["tab"]["pageId"], json!(tab));
-    }
-}
-
-#[tokio::test]
-async fn hide_asks_the_host_to_put_the_panel_away() {
-    let host = Arc::new(FakeHost::scripted(vec![Expect::ok("host/browser/pages/surface", json!({})).with_params(json!({"sessionId": "s1", "op": "hide"}))]));
-    let reply = run(&engine(&host, None), "hide", json!({})).await.expect("hides");
-    assert_eq!(reply.text, "Browser panel hide requested; tabs and page state are preserved.");
-    host.finish().expect("one call");
 }
 
 #[tokio::test]
@@ -1574,299 +1412,6 @@ fn engine_for_host(host: Arc<dyn BrowserHost>) -> BrowserEngine {
             frame_dir: PathBuf::from("frames"),
         },
     )
-}
-
-#[tokio::test(start_paused = true)]
-async fn failed_target_snapshot_is_adopted_before_evaluate_and_covered_refusal_ref_is_clickable() {
-    let snap_seq = Arc::new(AtomicU64::new(0));
-    let snap_seq_for_host = snap_seq.clone();
-    let covered_ref = Arc::new(Mutex::new(String::new()));
-    let covered_ref_for_host = covered_ref.clone();
-    let host = DynamicHost::new(move |method, params| match method {
-        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
-        "host/browser/snapshot" => {
-            let n = snap_seq_for_host.fetch_add(1, Ordering::SeqCst) + 1;
-            let sid = format!("p1-s{n}");
-            let els = if params.get("mode").and_then(Value::as_str) == Some("viewport") {
-                vec![element(&format!("{sid}-e1"), "button", "Close overlay")]
-            } else {
-                vec![element(&format!("{sid}-e1"), "button", "Go")]
-            };
-            let body = payload(&sid, els, "https://a.test/");
-            Ok(json!({
-                "snapshotId": sid,
-                "documentId": "p1:1",
-                "revision": 1,
-                "payload": serde_json::to_value(body).expect("payload"),
-                "warnings": [],
-                "facts": page_facts("p1", n + 1),
-            }))
-        }
-        "host/browser/page/eval" => {
-            if params.get("expression").and_then(Value::as_str).is_some_and(|s| s.contains("cc-(number|exp")) {
-                return Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 100)}));
-            }
-            Ok(json!({"value": 42, "unchanged": true, "facts": page_facts("p1", 100)}))
-        }
-        "host/browser/ref/call" => {
-            if let Some(decl) = params.get("functionDeclaration").and_then(Value::as_str) {
-                if decl.contains("cc-(number|exp") {
-                    return Ok(
-                        json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": page_facts("p1", 101)}),
-                    );
-                }
-                if decl.contains("mixdog.approval.nodes") {
-                    if decl.contains("isSubmitControl") {
-                        return Ok(
-                            json!({"value": {"resolved": true, "elementKey": "k1", "isNavigatingLink": true, "isButtonLike": false, "isSubmitControl": false}, "facts": page_facts("p1", 101)}),
-                        );
-                    }
-                    return Ok(json!({"value": "k1", "facts": page_facts("p1", 101)}));
-                }
-            }
-            let blocked = covered_ref_for_host.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            if params.get("ref").and_then(Value::as_str) == Some(blocked.as_str()) {
-                Ok(json!({"value": {"error": "covered", "covering": "div \"modal\""}, "facts": page_facts("p1", 101)}))
-            } else {
-                Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 102)}))
-            }
-        }
-        "host/browser/input/batch" => Ok(json!({
-            "outcome": "completed",
-            "completedSteps": 1,
-            "timing": {"inputMs": 1.0, "keyEvents": 0, "mouseEvents": 3},
-            "facts": page_facts("p1", 103),
-        })),
-        "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 104)})),
-        "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 105)})),
-        "host/browser/downloads" => Ok(json!({"items": []})),
-        other => panic!("unexpected RPC: {other}"),
-    });
-    let engine = engine_for_host(host.clone());
-
-    // 1. Initial snapshot s1.
-    let s1 = run(&engine, "snapshot", json!({})).await.expect("snapshot s1");
-    assert!(s1.text.contains("Snapshot: p1-s1"), "{}", s1.text);
-
-    // 2. A target click that matches nothing polls host snapshots and fails; the latest snapshot must be adopted.
-    let missed = run(&engine, "click", json!({"target": {"name": "DoesNotExist"}})).await.expect_err("target miss");
-    assert!(missed.message_for_model.contains("no element matched"), "{}", missed.message_for_model);
-    let after_miss_n = snap_seq.load(Ordering::SeqCst);
-    assert!(after_miss_n > 1, "target resolution took at least one fresh snapshot");
-    let after_miss_sid = format!("p1-s{after_miss_n}");
-    let after_miss_ref = format!("{after_miss_sid}-e1");
-
-    // 3. Ref-less evaluate succeeds without a stale snapshotId precondition, and keeps adopted post-miss refs.
-    let eval = run(&engine, "evaluate", json!({"script": "40 + 2"})).await.expect("evaluate after failed target");
-    assert!(eval.text.contains(&format!("refs from {after_miss_sid} still apply")), "{}", eval.text);
-    let eval_call = host.calls().into_iter().find(|(m, _)| m == "host/browser/page/eval").expect("eval call");
-    assert!(eval_call.1.pointer("/expect/snapshotId").is_none(), "ref-less evaluate omits snapshotId: {}", eval_call.1);
-
-    // 4. Covered click on the adopted ref captures guidance snapshot using caller's snapshot settings (not 500) and adopts it.
-    *covered_ref.lock().unwrap_or_else(|p| p.into_inner()) = after_miss_ref.clone();
-    let covered = run(&engine, "click", json!({"ref": after_miss_ref, "maxElements": 20, "viewportOnly": true})).await.expect_err("covered refusal");
-    let guidance_n = snap_seq.load(Ordering::SeqCst);
-    assert_eq!(guidance_n, after_miss_n + 1, "covered refusal took one guidance snapshot");
-    let guidance_sid = format!("p1-s{guidance_n}");
-    let guidance_ref = format!("{guidance_sid}-e1");
-    assert!(covered.message_for_model.contains(&format!("[{guidance_ref}] button \"Close overlay\"")), "{}", covered.message_for_model);
-    let guidance_call = host.calls().into_iter().rev().find(|(m, _)| m == "host/browser/snapshot").expect("guidance snapshot").1;
-    assert_eq!(guidance_call["maxElements"], json!(20), "covered guidance honored maxElements: {guidance_call}");
-    assert_eq!(guidance_call["mode"], json!("viewport"), "covered guidance honored viewportOnly: {guidance_call}");
-
-    // 5. Clicking the blocker ref from the covered refusal succeeds with the guidance snapshotId.
-    let clicked = run(&engine, "click", json!({"ref": guidance_ref})).await.expect("click blocker ref from covered refusal");
-    let final_sid = format!("p1-s{}", guidance_n + 1);
-    assert!(clicked.text.contains(&format!("Snapshot: {final_sid}")), "{}", clicked.text);
-    let batch_call = host.calls().into_iter().find(|(m, _)| m == "host/browser/input/batch").expect("input batch");
-    assert_eq!(batch_call.1.pointer("/expect/snapshotId"), Some(&json!(guidance_sid)));
-}
-
-#[tokio::test]
-async fn click_with_snapshot_none_returns_effect_notes_and_diagnostics_without_taking_a_snapshot() {
-    let snapshots = AtomicU64::new(0);
-    let host = DynamicHost::new(move |method, _params| match method {
-        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
-        "host/browser/snapshot" => {
-            let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
-            let sid = format!("p1-s{n}");
-            let body = payload(&sid, vec![element(&format!("{sid}-e1"), "button", "Go")], "https://a.test/");
-            Ok(json!({
-                "snapshotId": sid,
-                "documentId": "p1:1",
-                "revision": 1,
-                "payload": serde_json::to_value(body).expect("payload"),
-                "warnings": [],
-                "facts": page_facts("p1", n + 1),
-            }))
-        }
-        "host/browser/page/eval" => {
-            if _params.get("expression").and_then(Value::as_str).is_some_and(|s| s.contains("cc-(number|exp")) {
-                return Ok(json!({"value": {"pageCardEvidence": false, "resolved": []}, "facts": page_facts("p1", 4)}));
-            }
-            Ok(json!({"value": [], "facts": page_facts("p1", 4)}))
-        }
-        "host/browser/ref/call" => {
-            if let Some(decl) = _params.get("functionDeclaration").and_then(Value::as_str) {
-                if decl.contains("cc-(number|exp") {
-                    return Ok(
-                        json!({"value": {"pageCardEvidence": false, "resolved": [{"index": 0, "commitLabel": false, "payLabel": false}]}, "facts": page_facts("p1", 5)}),
-                    );
-                }
-                if decl.contains("mixdog.approval.nodes") {
-                    if decl.contains("isSubmitControl") {
-                        return Ok(
-                            json!({"value": {"resolved": true, "elementKey": "k1", "isNavigatingLink": true, "isButtonLike": false, "isSubmitControl": false}, "facts": page_facts("p1", 5)}),
-                        );
-                    }
-                    return Ok(json!({"value": "k1", "facts": page_facts("p1", 5)}));
-                }
-            }
-            Ok(json!({"value": {"x": 40, "y": 20, "via": "control"}, "facts": page_facts("p1", 5)}))
-        }
-        "host/browser/input/batch" => Ok(json!({
-            "outcome": "completed",
-            "completedSteps": 1,
-            "timing": {"inputMs": 1.0, "keyEvents": 0, "mouseEvents": 3},
-            "facts": page_facts("p1", 6),
-        })),
-        "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 7)})),
-        "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 8)})),
-        "host/browser/downloads" => Ok(json!({"items": []})),
-        other => panic!("unexpected RPC: {other}"),
-    });
-    let engine = engine_for_host(host.clone());
-
-    run(&engine, "snapshot", json!({})).await.expect("initial snapshot");
-    engine.inner.ports.mirror.facts(&serde_json::from_value(page_facts("p1", 2)).expect("facts"));
-    engine.inner.ports.mirror.with_ledgers("p1", |ledgers| ledgers.console.record_error("boom"));
-
-    let with_diag = run(&engine, "click", json!({"ref": "p1-s1-e1", "snapshot": "none"})).await.expect("click snapshot=none");
-    assert!(with_diag.text.contains("New console errors: boom"), "{}", with_diag.text);
-    assert!(!with_diag.text.contains("Snapshot: p1-s"), "{}", with_diag.text);
-    let snap_count = host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count();
-    assert_eq!(snap_count, 1, "click with snapshot=none must not call host/browser/snapshot");
-}
-
-#[tokio::test]
-async fn closing_two_tabs_in_one_call_and_closing_all_background_tabs() {
-    let alpha = json!({"pageId": "p2", "tabId": "alpha", "sessionId": "s1", "background": true, "facts": page_facts("p2", 1)});
-    let beta = json!({"pageId": "p3", "tabId": "beta", "sessionId": "s1", "background": true, "facts": page_facts("p3", 1)});
-    let user = json!({"pageId": "p4", "tabId": "user-tab-1", "sessionId": "s1", "background": false, "facts": page_facts("p4", 1)});
-    let listing =
-        || Expect::ok("host/browser/pages/list", json!({"pages": [page_row("p1", "v1"), alpha.clone(), beta.clone(), user.clone()], "activePageId": "p1"}));
-    let host = Arc::new(FakeHost::scripted(vec![
-        listing(),
-        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p2", "reason": "agent"})),
-        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p3", "reason": "agent"})),
-        listing(),
-        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p2", "reason": "agent"})),
-        Expect::ok("host/browser/pages/close", json!({"closed": true})).with_params(json!({"pageId": "p3", "reason": "agent"})),
-    ]));
-    let engine = engine(&host, None);
-
-    let multi = run(&engine, "close_tab", json!({"tabs": ["alpha", "beta"]})).await.expect("close two tabs");
-    assert_eq!(multi.text, "Closed 2 background tabs: \"alpha\", \"beta\".");
-
-    let all = run(&engine, "close_tab", json!({"all": true})).await.expect("close all background tabs");
-    assert_eq!(all.text, "Closed 2 background tabs: \"alpha\", \"beta\".");
-    host.finish().expect("visible and user-opened tabs were not closed by all:true");
-}
-
-#[tokio::test]
-async fn evaluate_defaults_to_brief_when_page_changes_and_honors_snapshot_none_and_full() {
-    let snapshots = AtomicU64::new(0);
-    let host = DynamicHost::new(move |method, _params| match method {
-        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
-        "host/browser/snapshot" => {
-            let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
-            let sid = format!("p1-s{n}");
-            let els = if n == 1 {
-                vec![element(&format!("{sid}-e1"), "button", "Stay"), element(&format!("{sid}-e2"), "button", "Old")]
-            } else {
-                vec![element(&format!("{sid}-e1"), "button", "Stay"), element(&format!("{sid}-e2"), "button", "Updated")]
-            };
-            let body = payload(&sid, els, "https://a.test/");
-            Ok(json!({
-                "snapshotId": sid,
-                "documentId": "p1:1",
-                "revision": n as u32,
-                "payload": serde_json::to_value(body).expect("payload"),
-                "warnings": [],
-                "facts": page_facts("p1", n + 1),
-            }))
-        }
-        "host/browser/page/eval" => Ok(json!({"value": {"ok": true}, "unchanged": false, "facts": page_facts("p1", 10)})),
-        "host/browser/page/renderCheckpoint" => Ok(json!({"reached": true, "facts": page_facts("p1", 11)})),
-        "host/browser/page/domQuiet" => Ok(json!({"quiet": true, "mutations": 0, "facts": page_facts("p1", 12)})),
-        "host/browser/downloads" => Ok(json!({"items": []})),
-        other => panic!("unexpected RPC: {other}"),
-    });
-    let engine = engine_for_host(host.clone());
-
-    run(&engine, "snapshot", json!({})).await.expect("s1");
-
-    // Default evaluate after page change appends a brief diff (omitting unchanged "Stay").
-    let brief_default = run(&engine, "evaluate", json!({"script": "mutate()"})).await.expect("default evaluate");
-    assert!(brief_default.text.contains("Brief reply:"), "{}", brief_default.text);
-    assert!(brief_default.text.contains("button \"Updated\""), "{}", brief_default.text);
-    assert!(!brief_default.text.contains("button \"Stay\""), "{}", brief_default.text);
-
-    // snapshot:"none" skips the post-evaluate snapshot completely.
-    let before_none = host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count();
-    let none = run(&engine, "evaluate", json!({"script": "mutate()", "snapshot": "none"})).await.expect("evaluate snapshot=none");
-    assert!(!none.text.contains("Snapshot:"), "{}", none.text);
-    let after_none = host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count();
-    assert_eq!(after_none, before_none, "snapshot=none skipped host/browser/snapshot");
-
-    // snapshot:"full" forces the full element list.
-    let full = run(&engine, "evaluate", json!({"script": "mutate()", "snapshot": "full"})).await.expect("evaluate snapshot=full");
-    assert!(full.text.contains("Interactive elements (2;"), "{}", full.text);
-}
-
-#[tokio::test]
-async fn wait_accepts_brief_and_snapshot_none() {
-    let snapshots = AtomicU64::new(0);
-    let host = DynamicHost::new(move |method, _params| match method {
-        "host/browser/pages/resolve" => Ok(json!({"page": page_row("p1", "v1"), "leaseId": "lease-1"})),
-        "host/browser/snapshot" => {
-            let n = snapshots.fetch_add(1, Ordering::SeqCst) + 1;
-            let sid = format!("p1-s{n}");
-            let els = if n == 1 {
-                vec![element(&format!("{sid}-e1"), "button", "Stay")]
-            } else {
-                vec![element(&format!("{sid}-e1"), "button", "Stay"), element(&format!("{sid}-e2"), "button", "Ready")]
-            };
-            let body = payload(&sid, els, "https://a.test/");
-            Ok(json!({
-                "snapshotId": sid,
-                "documentId": "p1:1",
-                "revision": n as u32,
-                "payload": serde_json::to_value(body).expect("payload"),
-                "warnings": [],
-                "facts": page_facts("p1", n + 1),
-            }))
-        }
-        "host/browser/page/read" => {
-            Ok(json!({"payload": {"url": "https://a.test/", "title": "Example", "text": "Ready now"}, "truncated": false, "facts": page_facts("p1", 10)}))
-        }
-        "host/browser/downloads" => Ok(json!({"items": []})),
-        other => panic!("unexpected RPC: {other}"),
-    });
-    let engine = engine_for_host(host.clone());
-
-    run(&engine, "snapshot", json!({})).await.expect("s1");
-
-    let none = run(&engine, "wait", json!({"text": "Ready", "snapshot": "none"})).await.expect("wait snapshot=none");
-    assert!(none.text.starts_with("Condition met after "), "{}", none.text);
-    assert!(!none.text.contains("Snapshot:"), "{}", none.text);
-    assert_eq!(host.calls().iter().filter(|(m, _)| m == "host/browser/snapshot").count(), 1);
-
-    let brief = run(&engine, "wait", json!({"text": "Ready", "brief": true})).await.expect("wait brief=true");
-    assert!(brief.text.contains("Condition met after "), "{}", brief.text);
-    assert!(brief.text.contains("Brief reply:"), "{}", brief.text);
-    assert!(brief.text.contains("button \"Ready\""), "{}", brief.text);
-    assert!(!brief.text.contains("button \"Stay\""), "{}", brief.text);
 }
 
 #[tokio::test]

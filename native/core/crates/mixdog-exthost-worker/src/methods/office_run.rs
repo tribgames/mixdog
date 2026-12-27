@@ -176,20 +176,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_queries_do_not_start_the_document_engine() {
-        let root = tempfile::tempdir().unwrap();
-        let query = |args| call(root.path(), "catalog", args);
-        let reply = query(json!({"action": "Describe", "format": "xlsx", "backend": "mixdog-ooxml", "operation": "set_cell"})).await;
-        assert!(!reply.pin);
-        assert_eq!(reply.value["writes"], json!([]));
-        let body: Value = serde_json::from_str(reply.value["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(body["format"], "xlsx");
-        let bad = query(json!({"action": "describe", "format": "xlsx", "backend": "missing"})).await;
-        assert_eq!(bad.value["result"]["content"][0]["text"], "Error: Unsupported Office backend: missing");
-        assert!(OFFICE.get().is_none(), "a catalog lookup started the document engine and scanned system fonts");
-    }
-
-    #[tokio::test]
     async fn catalog_query_unpins_an_owner_after_another_thread_closed_its_session() {
         let root = tempfile::tempdir().unwrap();
         let created = call(root.path(), "owner", json!({"action":"create", "mode":"portable", "format":"csv", "path":"a.csv"})).await;

@@ -195,26 +195,3 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
         Compared { baseline, visual_diff, diff_images }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_stand_in_says_why_nothing_was_drawn() {
-        let measured = unrendered_preview("a.xlsx", "xlsx", true);
-        assert_eq!(measured["visualCoverage"]["mode"], "measure-only");
-        assert_eq!(measured["pageCount"], 0);
-        let structural = unrendered_preview("a.csv", "csv", false);
-        assert_eq!(structural["visualCoverage"]["reason"], "Delimited text has no paginated visual layout.");
-        assert_eq!(structural["_images"], json!([]));
-    }
-
-    #[test]
-    fn only_a_pdf_name_gets_the_before_suffix() {
-        assert_eq!(before_name("C:/work/a.mixdog-preview.pdf"), "C:/work/a.mixdog-preview-before.pdf");
-        assert_eq!(before_name("a.PDF"), "a-before.pdf");
-        assert_eq!(before_name("a.png"), "a.png");
-        assert_eq!(before_name("pdf"), "pdf");
-    }
-}

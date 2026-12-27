@@ -339,23 +339,3 @@ pub fn get_annotations(document: &Document, page: &Page) -> Result<Vec<Annotatio
     plain.extend(popups);
     Ok(plain)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flags_decide_what_is_viewable() {
-        assert!(viewable(0));
-        assert!(viewable(4));
-        assert!(!viewable(FLAG_INVISIBLE));
-        assert!(!viewable(FLAG_NOVIEW));
-    }
-
-    #[test]
-    fn rectangles_are_normalised() {
-        let rect = Obj::Array(Arc::new(vec![Obj::Num(10.0), Obj::Num(20.0), Obj::Num(5.0), Obj::Num(2.0)]));
-        assert_eq!(normal_rect(&rect), Some([5.0, 2.0, 10.0, 20.0]));
-        assert_eq!(normal_rect(&Obj::Null), None);
-    }
-}

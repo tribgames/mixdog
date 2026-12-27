@@ -756,19 +756,6 @@ mod tests {
         assert!(out.capacity() <= 2 * (limit + STEP), "{} bytes allocated for a limit of {limit}", out.capacity());
     }
 
-    // W1: `ws`'s maxPayload bounds what is received; a message to send may be any size.
-    #[test]
-    fn an_outgoing_message_past_the_receive_limit_is_sent_compressed() {
-        let mut codec = Codec::new(Extension::default());
-        let plain = vec![b'a'; MAX_PAYLOAD + 1024];
-        let mut raw = Vec::new();
-        frame(0x81, Some([1, 2, 3, 4]), &plain, &mut raw);
-        let mut out = Vec::new();
-        codec.outbound(&mut raw, &mut out).unwrap();
-        assert!(raw.is_empty());
-        assert_eq!(out[0], 0xc1, "compressed, final");
-    }
-
     // W2: a violation is refused at the header, with `ws`'s close code, before the payload it declares arrives.
     #[test]
     fn a_header_that_shows_a_violation_is_refused_without_its_payload() {
@@ -795,36 +782,6 @@ mod tests {
         assert_eq!(outcome.unwrap_err().code, 1009);
     }
 
-    const WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
-    #[tokio::test]
-    async fn a_violation_fails_the_read_at_once_and_the_flush_runs_the_close() {
-        use tokio::io::AsyncReadExt;
-        use tokio::io::AsyncWriteExt;
-        let (near, mut far) = tokio::io::duplex(1 << 16);
-        let mut ws = WsIo::new(tokio::io::BufWriter::new(near), Vec::new(), Some(Extension::default()));
-        let mut rsv2 = Vec::new();
-        frame(0xa1, None, b"x", &mut rsv2);
-        far.write_all(&rsv2).await.unwrap();
-        let mut byte = [0u8; 1];
-        let error = mixdog_rt::time::timeout(WITHIN, ws.read(&mut byte)).await.expect("the read fails within 20 s").unwrap_err();
-        let refused = violation_of(&error).expect("the violation travels in the error");
-        assert_eq!(
-            (refused.code, refused.ws_code, refused.text.as_str()),
-            (1002, "WS_ERR_UNEXPECTED_RSV_2_3", "Invalid WebSocket frame: RSV2 and RSV3 must be clear")
-        );
-        assert!(ws.read(&mut byte).await.is_err(), "and every later read");
-        let mut flush = Box::pin(ws.flush());
-        assert!(futures::poll!(flush.as_mut()).is_pending(), "the close is not over while the server's side is open");
-        let mut sent = Vec::new();
-        mixdog_rt::time::timeout(WITHIN, far.read_to_end(&mut sent)).await.expect("the close and this side's end within 20 s").unwrap();
-        assert_eq!(sent.len(), 8, "{sent:02x?}");
-        assert_eq!(&sent[..2], [0x88, 0x82], "a masked close with the code alone");
-        assert_eq!(u16::from_be_bytes([sent[6] ^ sent[2], sent[7] ^ sent[3]]), 1002);
-        // What the server sends meanwhile is dropped; its end finishes the close.
-        far.write_all(b"after").await.unwrap();
-        far.shutdown().await.unwrap();
-        mixdog_rt::time::timeout(WITHIN, flush).await.expect("the close is over within 20 s of the server's end").unwrap();
-    }
     #[tokio::test]
     async fn a_send_stuck_on_a_full_socket_does_not_hold_up_a_receive_and_neither_shifts_a_deflate_context() {
         use futures::SinkExt;

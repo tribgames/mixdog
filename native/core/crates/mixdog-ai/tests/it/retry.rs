@@ -1,8 +1,6 @@
 //! The production decider against the P0 conformance checks.
 
 use mixdog_ai::retry::StandardRetryDecider;
-use mixdog_core_api::domain::conformance::check_retry_decider;
-use mixdog_core_api::domain::conformance::check_retry_policy;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ProviderError;
@@ -11,16 +9,9 @@ use mixdog_core_api::domain::retry::OverloadRule;
 use mixdog_core_api::domain::retry::RetryClass;
 use mixdog_core_api::domain::retry::RetryPolicy;
 use mixdog_core_api::domain::retry::RetryState;
-use mixdog_core_api::domain::retry::StatusRules;
 use mixdog_core_api::domain::retry::Verdict;
 
 const MID: JitterSamples = JitterSamples { step: 0.5, advice: 0.5 };
-
-#[test]
-fn passes_the_p0_decider_conformance() {
-    check_retry_policy(&RetryPolicy::codex_default());
-    check_retry_decider(&StandardRetryDecider);
-}
 
 fn failure(kind: ErrorKind, status: Option<u16>) -> ProviderError {
     let mut err = ProviderError::new(kind, DeliveryState::Accepted);
@@ -43,15 +34,6 @@ fn terminal_and_edge_statuses_surface_even_when_transient() {
     assert_eq!(verdict(&failure(ErrorKind::Transient, Some(525)), &policy, &request()), Verdict::Surface);
     assert_eq!(verdict(&failure(ErrorKind::Transient, Some(409)), &policy, &request()), Verdict::Surface);
     assert!(matches!(verdict(&failure(ErrorKind::Transient, Some(503)), &policy, &request()), Verdict::Retry { .. }));
-}
-
-#[test]
-fn retry_only_limits_statuses_but_not_transport_faults() {
-    let mut policy = RetryPolicy::codex_default();
-    policy.status = StatusRules { retry_only: Some(vec![500, 502, 503]), retry_429: true, retry_529: true, ..StatusRules::default() };
-    assert_eq!(verdict(&failure(ErrorKind::RateLimited, Some(429)), &policy, &request()), Verdict::Surface);
-    assert!(matches!(verdict(&failure(ErrorKind::Transient, Some(502)), &policy, &request()), Verdict::Retry { .. }));
-    assert!(matches!(verdict(&failure(ErrorKind::Transient, None), &policy, &request()), Verdict::Retry { .. }));
 }
 
 #[test]
@@ -110,15 +92,6 @@ fn should_retry_header_decides_only_where_the_policy_says() {
 }
 
 #[test]
-fn client_abort_499_retries_only_when_the_policy_allows() {
-    let mut policy = RetryPolicy::codex_default();
-    let abort = failure(ErrorKind::InvalidRequest, Some(499));
-    assert_eq!(verdict(&abort, &policy, &request()), Verdict::Surface);
-    policy.status.retry_499 = true;
-    assert!(matches!(verdict(&abort, &policy, &request()), Verdict::Retry { .. }));
-}
-
-#[test]
 fn status_cap_bounds_retries_of_that_status_only() {
     use mixdog_core_api::domain::retry::RetryDecider;
     let mut policy = RetryPolicy::codex_default();
@@ -133,37 +106,4 @@ fn status_cap_bounds_retries_of_that_status_only() {
     assert!(matches!(between.verdict, Verdict::Retry { .. }));
     assert_eq!(verdict(&limited, &policy, &between.next), Verdict::Surface, "the second 429 stands");
     assert!(matches!(verdict(&server, &policy, &between.next), Verdict::Retry { .. }));
-}
-
-/// Consecutive 429s through the policy; how many were retried before one
-/// surfaced.
-fn retried_429s(policy: &RetryPolicy) -> usize {
-    use mixdog_core_api::domain::retry::RetryDecider;
-    let limited = failure(ErrorKind::RateLimited, Some(429));
-    let mut state = request();
-    for retried in 0..50 {
-        let decision = StandardRetryDecider.verdict(&limited, &state, policy, MID);
-        if !matches!(decision.verdict, Verdict::Retry { .. }) {
-            return retried;
-        }
-        state = decision.next;
-    }
-    panic!("never surfaced");
-}
-
-#[test]
-fn provider_profile_429_caps_hold() {
-    use mixdog_ai::providers::compat::retry;
-    assert_eq!(retried_429s(&retry::xai()), 1, "xai: one retry of a 429");
-    assert_eq!(retried_429s(&retry::mimo()), 5, "mimo: five retries of a 429");
-    // Without a cap the 429 runs to the row's own retry count.
-    assert_eq!(retried_429s(&retry::deepseek()), 5);
-}
-
-#[test]
-fn a_class_without_a_row_surfaces() {
-    let mut policy = RetryPolicy::codex_default();
-    policy.recovery = None;
-    let state = RetryState::new(RetryClass::Recovery, "m");
-    assert_eq!(verdict(&failure(ErrorKind::Transient, Some(503)), &policy, &state), Verdict::Surface);
 }

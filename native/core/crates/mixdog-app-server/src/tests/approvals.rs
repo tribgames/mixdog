@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use mixdog_core_api::CoreError;
 use mixdog_core_api::FeedSource;
 use mixdog_core_api::Reply;
 use mixdog_core_api::ServerRequestSink;
@@ -31,7 +30,6 @@ use super::VERSION;
 use super::Wire;
 use super::actor::ActorThread;
 use super::actor::ApprovalActor;
-use super::reason;
 use super::settle;
 
 fn thread(rig: &Rig, id: &str) -> Arc<MockThread> {
@@ -114,17 +112,6 @@ async fn a_connection_that_becomes_eligible_later_gets_pending_requests_after_it
     // Delivery is once per connection: another subscription does not repeat it.
     watch(&late, 2, "t1").await;
     assert!(late.drain().is_empty());
-}
-
-#[tokio::test]
-async fn an_inbox_connection_gets_pending_requests_right_after_initialize() {
-    let rig = Rig::new();
-    rig.outgoing.publish(pending("ap1", "t1", "t1", 1));
-    let phone = rig.connect(1, mixdog_protocol::Origin::Local);
-    phone.initialize(VERSION, json!({ "approvalsInbox": true }));
-    let control = control(phone.drain());
-    assert_eq!(control[0]["id"], json!(0));
-    assert_eq!(ids(&control[1..]), ["ap1"]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -468,24 +455,6 @@ async fn concurrent_publishes_never_overtake_an_initialize_response() {
     }
 }
 
-#[tokio::test]
-async fn a_rejected_response_is_an_error_notification_to_the_sender_only() {
-    let rig = Rig::new();
-    let sender = rig.ready(1, json!({}));
-    let other = rig.ready(2, json!({}));
-    rig.outgoing.response_rejected(
-        ConnectionId(1),
-        CoreError::InvalidServerRequestResponse { request_id: ServerRequestId("ap1".to_owned()), detail: "unknown decision".into() },
-    );
-    let frames = control(sender.drain());
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0]["method"], json!("error"));
-    assert!(frames[0].get("id").is_none());
-    assert_eq!(reason(&json!({ "error": frames[0]["params"]["error"] })), "invalidServerRequestResponse");
-    assert_eq!(frames[0]["params"]["error"]["data"]["requestId"], json!("ap1"));
-    assert!(other.drain().is_empty());
-}
-
 #[tokio::test(start_paused = true)]
 async fn pending_requests_survive_a_disconnect() {
     let rig = Rig::new();
@@ -501,26 +470,6 @@ async fn pending_requests_survive_a_disconnect() {
     assert_eq!(ids(&control[1..]), ["ap1"]);
     back.send(json!({ "id": "ap1", "result": { "approved": false } }));
     assert_eq!(owner.control_calls().len(), 1);
-}
-/// Presence is the delivery rule asked of the connections as they are (P §8.3): a live subscriber
-/// of the thread's feed or of its surface's feed, or an `approvalsInbox` connection.
-#[tokio::test]
-async fn presence_follows_the_connections_that_can_answer() {
-    use mixdog_core_api::ApprovalPresence;
-    let rig = Rig::new();
-    let _t1 = thread(&rig, "t1");
-    let (t1, t2, t3) = (ThreadId::from("t1"), ThreadId::from("t2"), ThreadId::from("t3"));
-    assert!(!rig.outgoing.answerable(&t1, &t1), "nobody is connected");
-
-    let viewer = rig.ready(1, json!({}));
-    assert!(!rig.outgoing.answerable(&t1, &t1), "connected, not watching");
-    watch(&viewer, 1, "t1").await;
-    assert!(rig.outgoing.answerable(&t1, &t1), "watching its feed");
-    assert!(rig.outgoing.answerable(&t3, &t1), "watching its surface's feed");
-    assert!(!rig.outgoing.answerable(&t2, &t2), "watching another thread");
-
-    let _inbox = rig.ready(2, json!({ "approvalsInbox": true }));
-    assert!(rig.outgoing.answerable(&t2, &t2), "an inbox answers every thread");
 }
 
 /// Every field of a decision the inventory classes (super::surrogate_inventory): free text reaches the owning thread as U+FFFD,

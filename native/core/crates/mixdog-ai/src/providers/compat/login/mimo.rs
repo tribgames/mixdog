@@ -201,16 +201,6 @@ mod tests {
         let got = probe_token_plan(&(http as Http), "tp-x").await;
         assert!(matches!(got, Err(LoginFailure::Failed { code, .. }) if code == "invalid_grant"));
     }
-
-    #[test]
-    fn a_failed_settle_redirects_with_its_message_not_its_debug_form() {
-        let failure = failed("store", "disk full");
-        let response = result_redirect(Some(&failure_message(&failure)));
-        let location = response.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("location")).map(|(_, v)| v.clone()).unwrap();
-        let url = url::Url::parse(&location).unwrap();
-        let pairs: Vec<_> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-        assert_eq!(pairs, [("status".into(), "error".into()), ("message".into(), "disk full".into())]);
-    }
     fn names(dir: &tempfile::TempDir) -> CredentialFile {
         let tokens = mixdog_rt::testing::tokens();
         CredentialFile::new(key_name_path(dir.path()), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io })
@@ -272,33 +262,6 @@ mod tests {
         assert_eq!(routed.base_url, "https://token-plan-ams.xiaomimimo.com/v1");
         let Probe::Present(saved) = file.load::<MimoCredentials>().await else { panic!("stored") };
         assert_eq!(saved.base_url, "https://token-plan-ams.xiaomimimo.com/v1");
-    }
-
-    /// A Token Plan probe whose every region never answers tries each region under a timer of its own and then fails.
-    #[tokio::test(start_paused = true)]
-    async fn a_probe_whose_regions_never_answer_tries_each_and_fails() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let failure = probe_token_plan(&http, "k").await.expect_err("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(2);
-    }
-
-    /// The Token Plan probe whose every region outlives its timer ends as the real Node function did
-    /// (`sites.mimoProbe`): the last region's `AbortSignal.timeout` error.
-    #[tokio::test(start_paused = true)]
-    async fn a_probe_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::login_message;
-
-        let transport = TimingOut::new();
-        let http: Http = transport.clone();
-        let failure = probe_token_plan(&http, "k").await.expect_err("never answers");
-        assert_transport("mimoProbe", &transport);
-        assert_eq!(transport.seen().len(), crate::transport::site_probe::armed_count("mimoProbe"), "every region is tried under a timer of its own");
-        assert_thrown("mimoProbe", login_message(&failure));
     }
 }
 

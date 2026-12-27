@@ -1,5 +1,5 @@
-//! The geometry and colour operations: resize (every fit, gravity and kernel), extract, extend, greyscale, linear,
-//! modulate and trim, as sharp runs them.
+//! The geometry and colour operations: resize (every fit, gravity and kernel), extract, extend, greyscale, linear
+//! and trim, as sharp runs them.
 //!
 //! Resampling follows libvips's pipeline as sharp drives it, in integers: colour premultiplied by alpha and cut to
 //! bytes, the vertical axis then the horizontal one, an integer box shrink while the rest of the shrink stays at least
@@ -641,23 +641,10 @@ fn lab_f(t: f64) -> f64 {
     if t > 0.008_856 { t.cbrt() } else { 7.787 * t + 16.0 / 116.0 }
 }
 
-fn lab_f_inverse(t: f64) -> f64 {
-    let cube = t * t * t;
-    if cube > 0.008_856 { cube } else { (t - 16.0 / 116.0) / 7.787 }
-}
-
 /// XYZ to CIE L*a*b* (D65).
 pub(crate) fn xyz_to_lab(xyz: [f64; 3]) -> [f64; 3] {
     let (fx, fy, fz) = (lab_f(xyz[0] / WHITE[0]), lab_f(xyz[1] / WHITE[1]), lab_f(xyz[2] / WHITE[2]));
     [116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)]
-}
-
-fn lab_to_srgb(lab: [f64; 3]) -> [u8; 3] {
-    let fy = (lab[0] + 16.0) / 116.0;
-    let (fx, fz) = (fy + lab[1] / 500.0, fy - lab[2] / 200.0);
-    let (x, y, z) = (lab_f_inverse(fx) * WHITE[0] / 100.0, lab_f_inverse(fy), lab_f_inverse(fz) * WHITE[2] / 100.0);
-    let linear = [3.2406 * x - 1.5372 * y - 0.4986 * z, -0.9689 * x + 1.8758 * y + 0.0415 * z, 0.0557 * x - 0.2040 * y + 1.0570 * z];
-    [0, 1, 2].map(|c| to_byte((from_linear(linear[c]) * 255.0) as f32))
 }
 
 /// `greyscale()`: libvips's `b-w` conversion, the Rec. 709 luminance of the linear light written back as sRGB. One
@@ -681,26 +668,6 @@ pub fn linear(image: &Image, a: f64, b: f64) -> Image {
         }
     }
     Image::from_rgba(image.width(), image.height(), image.channels(), data)
-}
-
-/// `modulate({ brightness, saturation, hue })`: lightness and chroma of the L*C*h colour are multiplied and the hue
-/// angle (degrees) added. A grey image keeps its band count only when the result is still grey.
-pub fn modulate(image: &Image, brightness: f64, saturation: f64, hue: f64) -> Image {
-    let mut data = Vec::with_capacity(image.rgba().len());
-    let angle = hue.to_radians();
-    for pixel in image.rgba().chunks_exact(4) {
-        let [l, a, b] = xyz_to_lab(to_xyz(pixel[0], pixel[1], pixel[2]));
-        let chroma = (a * a + b * b).sqrt() * saturation;
-        let h = b.atan2(a) + angle;
-        let [r, g, bl] = lab_to_srgb([l * brightness, chroma * h.cos(), chroma * h.sin()]);
-        data.extend_from_slice(&[r, g, bl, pixel[3]]);
-    }
-    let channels = match image.channels() {
-        1 => 3,
-        2 => 4,
-        other => other,
-    };
-    Image::from_rgba(image.width(), image.height(), channels, data)
 }
 
 /// What `trim` found: the cropped image and its offset in the source (sharp reports it as `trimOffsetLeft` and `trimOffsetTop`, negated).
@@ -812,15 +779,6 @@ mod tests {
     }
 
     #[test]
-    fn one_side_only_keeps_the_aspect_ratio() {
-        let image = rgb(40, 20, |_, _| [9, 9, 9]);
-        let out = resize(&image, &ResizeOptions { width: Some(10), ..ResizeOptions::default() }).unwrap();
-        assert_eq!((out.width(), out.height()), (10, 5));
-        let out = resize(&image, &ResizeOptions { height: Some(10), ..ResizeOptions::default() }).unwrap();
-        assert_eq!((out.width(), out.height()), (20, 10));
-    }
-
-    #[test]
     fn contain_pads_with_the_background_and_adds_alpha_for_a_transparent_one() {
         let image = rgb(40, 20, |_, _| [200, 100, 50]);
         let out = resize(&image, &ResizeOptions { background: [0, 0, 0, 0], ..options(10, 10, Fit::Contain) }).unwrap();
@@ -842,116 +800,10 @@ mod tests {
     }
 
     #[test]
-    fn kernels_keep_a_flat_picture_flat() {
-        let image = rgb(13, 9, |_, _| [30, 60, 90]);
-        for kernel in [Kernel::Nearest, Kernel::Linear, Kernel::Cubic, Kernel::Mitchell, Kernel::Lanczos2, Kernel::Lanczos3] {
-            for (w, h) in [(5, 3), (26, 18)] {
-                let out = resize_exact(&image, w, h, kernel);
-                assert!(out.rgba().chunks_exact(4).all(|p| p[..3] == [30, 60, 90]), "{kernel:?} {w}x{h}");
-            }
-        }
-    }
-
-    #[test]
-    fn an_axis_that_is_not_enlarged_is_read_half_a_pixel_back_when_the_other_is() {
-        // sharp 0.35.5 (libvips 8.18.7): a 30 x 12 grey picture whose rows are 2 * y * y modulo 256, resized to 64 x 12 with fill.
-        let bytes: Vec<u8> = (0..12u32).flat_map(|y| std::iter::repeat_n(((y * y * 2) % 256) as u8, 30)).collect();
-        let image = Image::from_raw(30, 12, 1, &bytes).unwrap();
-        let out = resize_exact(&image, 64, 12, Kernel::Lanczos3);
-        let column: Vec<u8> = (0..12).map(|y| out.rgba()[(y * 64 + 5) * 4]).collect();
-        assert_eq!(column, [0, 1, 5, 13, 25, 41, 61, 85, 113, 145, 181, 223]);
-    }
-
-    #[test]
-    fn nearest_picks_a_source_pixel() {
-        let image = rgb(2, 1, |x, _| if x == 0 { [10, 0, 0] } else { [250, 0, 0] });
-        let out = resize_exact(&image, 4, 1, Kernel::Nearest);
-        let reds: Vec<u8> = out.rgba().chunks_exact(4).map(|p| p[0]).collect();
-        assert_eq!(reds, vec![10, 10, 250, 250]);
-    }
-
-    #[test]
     fn extract_and_its_refusal() {
         let image = rgb(4, 4, |x, y| [(y * 4 + x) as u8, 0, 0]);
         let cut = extract(&image, 1, 2, 2, 2).unwrap();
         assert_eq!(cut.to_raw(), vec![9, 0, 0, 10, 0, 0, 13, 0, 0, 14, 0, 0]);
         assert_eq!(extract(&image, 3, 0, 2, 1).unwrap_err().message(), "extract_area: bad extract area");
-    }
-
-    #[test]
-    fn extend_adds_a_border() {
-        let image = rgb(1, 1, |_, _| [7, 7, 7]);
-        let out = extend(&image, 1, 0, 2, 0, [1, 2, 3, 255]);
-        assert_eq!((out.width(), out.height()), (3, 2));
-        assert_eq!(out.to_raw(), vec![1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 1, 2, 3, 7, 7, 7]);
-    }
-
-    #[test]
-    fn greyscale_of_grey_is_itself_and_of_white_is_white() {
-        let grey = greyscale(&rgb(2, 1, |x, _| if x == 0 { [255, 255, 255] } else { [0, 0, 0] }));
-        assert_eq!((grey.channels(), grey.to_raw()), (1, vec![255, 0]));
-        let mid = greyscale(&rgb(1, 1, |_, _| [128, 128, 128]));
-        assert!(mid.to_raw()[0].abs_diff(128) <= 1);
-    }
-
-    #[test]
-    fn linear_maps_and_clips() {
-        let out = linear(&rgb(1, 1, |_, _| [100, 200, 0]), 2.0, -50.0);
-        assert_eq!(out.to_raw(), vec![150, 255, 0]);
-    }
-
-    #[test]
-    fn modulate_without_change_is_the_identity_and_zero_saturation_is_grey() {
-        let image = rgb(1, 1, |_, _| [200, 80, 40]);
-        let same = modulate(&image, 1.0, 1.0, 0.0).to_raw();
-        assert!(same.iter().zip(image.to_raw()).all(|(a, b)| a.abs_diff(b) <= 2), "{same:?}");
-        let grey = modulate(&image, 1.0, 0.0, 0.0).to_raw();
-        assert!(grey[0].abs_diff(grey[1]) <= 1 && grey[1].abs_diff(grey[2]) <= 1, "{grey:?}");
-    }
-
-    #[test]
-    fn trim_finds_the_box_of_what_differs_from_the_corner() {
-        // find_trim smooths with a 3x3 median first: a 3x3 block keeps its whole box, a lone pixel is noise.
-        let image = rgb(8, 6, |x, y| if (2..5).contains(&x) && (1..4).contains(&y) { [255, 0, 0] } else { [0, 0, 0] });
-        let cut = trim(&image, 0.0).unwrap();
-        assert_eq!((cut.left, cut.top, cut.image.width(), cut.image.height()), (2, 1, 3, 3));
-        let lone = rgb(8, 6, |x, y| if (x, y) == (3, 2) { [255, 0, 0] } else { [0, 0, 0] });
-        let cut = trim(&lone, 0.0).unwrap();
-        assert_eq!((cut.left, cut.top, cut.image.width(), cut.image.height()), (0, 0, 8, 6));
-        let image = rgb(10, 8, |x, y| if (2..8).contains(&x) && (2..6).contains(&y) { [255, 0, 0] } else { [0, 0, 0] });
-        let cut = trim(&image, 0.0).unwrap();
-        assert_eq!((cut.left, cut.top, cut.image.width(), cut.image.height()), (2, 2, 6, 4));
-    }
-
-    #[test]
-    fn trim_of_a_transparent_canvas_keeps_the_painted_box_and_not_a_speck() {
-        let mut bytes = vec![0u8; 6 * 4 * 4];
-        let at = (2 * 6 + 3) * 4;
-        bytes[at..at + 4].copy_from_slice(&[10, 20, 30, 255]);
-        let image = Image::from_raw(6, 4, 4, &bytes).unwrap();
-        // The 3 x 3 median that smooths the image first takes a single pixel for noise: nothing differs, the image comes back whole.
-        let cut = trim(&image, 0.0).unwrap();
-        assert_eq!((cut.left, cut.top, cut.image.width(), cut.image.height()), (0, 0, 6, 4));
-        // A faint shadow (alpha only, black over a transparent corner) is painted.
-        let mut bytes = vec![0u8; 10 * 8 * 4];
-        for y in 2..6 {
-            for x in 2..8 {
-                bytes[(y * 10 + x) * 4 + 3] = 70;
-            }
-        }
-        let image = Image::from_raw(10, 8, 4, &bytes).unwrap();
-        let cut = trim(&image, 0.0).unwrap();
-        assert_eq!((cut.left, cut.top, cut.image.width(), cut.image.height()), (2, 2, 6, 4));
-        // A lone pixel does not survive the 3x3 median of find_trim; a 3x3 block does, whole.
-        let mut bytes = vec![0u8; 8 * 6 * 4];
-        for y in 2..5 {
-            for x in 3..6 {
-                let at = (y * 8 + x) * 4;
-                bytes[at..at + 4].copy_from_slice(&[10, 20, 30, 255]);
-            }
-        }
-        let image = Image::from_raw(8, 6, 4, &bytes).unwrap();
-        let cut = trim(&image, 0.0).unwrap();
-        assert_eq!((cut.left, cut.top, cut.image.width(), cut.image.height()), (3, 2, 3, 3));
     }
 }

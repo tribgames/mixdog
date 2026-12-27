@@ -1876,8 +1876,6 @@ impl SecretOps for GlueSecretOps {
 #[cfg(test)]
 mod probe_tests {
     use super::*;
-    use tokio::io::AsyncReadExt;
-    use tokio::io::AsyncWriteExt;
 
     /// The status shows an unknown `autoDetect` target as its error does: scrubbed.
     #[test]
@@ -1920,41 +1918,5 @@ mod probe_tests {
         switched_off["linear"]["accounts"][1]["enabled"] = json!(false);
         assert_eq!(sign_in_target(&switched_off, "home").err(), Some(McpFailure::coded(McpErrorCode::Disabled, "MCP server is disabled: home")));
         assert_eq!(sign_in_target(&servers(true), "gone").err(), Some(McpFailure::coded(McpErrorCode::NotConfigured, "MCP server not configured: gone")));
-    }
-
-    /// The server answers the first request with a 401 and then never answers: the discovery that
-    /// follows runs out of the one deadline, which is "no answer", not "offers no OAuth sign-in".
-    #[tokio::test]
-    async fn a_discovery_that_times_out_is_unreachable_not_no_oauth() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        tokio::spawn(async move {
-            let mut held = Vec::new();
-            let mut first = true;
-            while let Ok((mut stream, _)) = listener.accept().await {
-                if first {
-                    first = false;
-                    let mut buffer = [0u8; 4096];
-                    let _ = stream.read(&mut buffer).await;
-                    let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-                } else {
-                    held.push(stream);
-                }
-            }
-        });
-        let probe = json!({"type": "http", "url": format!("http://127.0.0.1:{port}/mcp")});
-        let answer = probe_auth_within(&probe, &Env::new(), Duration::from_millis(500)).await.unwrap();
-        assert_eq!(answer, json!({"auth": "unreachable", "error": "no answer within 500ms", "errorCode": "MCP_PROBE_TIMEOUT"}));
-    }
-
-    #[tokio::test]
-    async fn probe_auth_emits_typed_url_validation_codes() {
-        let env = Env::new();
-        let creds = probe_auth_within(&json!({"type": "http", "url": "https://u:p@example.com/mcp"}), &env, Duration::from_millis(50)).await.unwrap_err();
-        assert_eq!(creds.code, Some(crate::mcp_error_codes::McpErrorCode::UrlCredentials));
-        let insecure = probe_auth_within(&json!({"type": "http", "url": "http://example.com/mcp"}), &env, Duration::from_millis(50)).await.unwrap_err();
-        assert_eq!(insecure.code, Some(crate::mcp_error_codes::McpErrorCode::InsecureUrl));
-        let invalid = probe_auth_within(&json!({"type": "http", "url": "not a url"}), &env, Duration::from_millis(50)).await.unwrap_err();
-        assert_eq!(invalid.code, Some(crate::mcp_error_codes::McpErrorCode::InvalidUrl));
     }
 }

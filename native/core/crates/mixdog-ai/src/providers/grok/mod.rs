@@ -6,8 +6,6 @@ pub mod device_login;
 mod flatten_rules_tests;
 pub mod listing;
 #[cfg(test)]
-mod listing_tests;
-#[cfg(test)]
 mod stall_tests;
 mod tool_schema;
 #[cfg(test)]

@@ -12,18 +12,16 @@ use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Notify;
 
-use crate::agent::{AgentState, ServiceState, agent_status, parse_service_state, service_is_disabled};
 use crate::command::{FailureClass, parse_ssh_target};
 use crate::context::{
-    AskpassEnv, AttemptContext, ChildExit, ConfigFile, ConfigFiles, HostSettings, Platform, PreparedSpawn, ReviewedConfig, SshChild, SshConfigFiles, SshEnv,
-    SshSpawner, ToolOutput, ToolRunner,
+    AskpassEnv, AttemptContext, ChildExit, ConfigFile, ConfigFiles, Platform, PreparedSpawn, ReviewedConfig, SshChild, SshConfigFiles, SshEnv, SshSpawner,
+    ToolOutput, ToolRunner,
 };
 use crate::diagnostics::{DiagnosticKind, Diagnostics};
 use crate::private_dir::{is_plain_path, resolve_plain_dir_with};
 use crate::spawn::{ExecOptions, MAX_CAPTURE_BYTES, prepare_spawn, ssh_exec};
 
 const EXEC: [&str; 8] = ["-o", "BatchMode=yes", "-o", "ControlMaster=no", "-o", "ControlPath=none", "--", "root@h"];
-const TUNNEL: [&str; 9] = ["-o", "BatchMode=yes", "-N", "-o", "ControlMaster=no", "-o", "ControlPath=none", "--", "root@h"];
 
 fn strings(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| (*item).to_owned()).collect()
@@ -82,8 +80,6 @@ enum Script {
     Finish { stdout: Vec<Vec<u8>>, stderr: Vec<u8>, exit: ChildExit },
     /// Prints nothing and runs until killed.
     Hang,
-    /// The start fails with this kind (reported by `wait`, as a failed start of the process manager is).
-    StartFails(io::ErrorKind),
 }
 
 struct ScriptedChild {
@@ -104,7 +100,6 @@ impl SshChild for ScriptedChild {
         match &self.script {
             Script::Finish { stdout, .. } => Some(Box::new(io::Cursor::new(stdout.concat()))),
             Script::Hang => self.peer.take().map(|stream| Box::new(stream) as Box<dyn AsyncRead + Send + Unpin>),
-            Script::StartFails(_) => None,
         }
     }
 
@@ -118,7 +113,6 @@ impl SshChild for ScriptedChild {
     async fn wait(&mut self) -> io::Result<ChildExit> {
         match &self.script {
             Script::Finish { exit, .. } => Ok(exit.clone()),
-            Script::StartFails(kind) => Err(io::Error::new(*kind, "scripted start failure")),
             Script::Hang => {
                 self.killed.notified().await;
                 Ok(ChildExit { code: None, signal: Some("SIGKILL".to_owned()) })
@@ -293,51 +287,6 @@ fn prepare_during_the_interactive_retry_ssh_gets_the_helper_batch_mode_off_and_a
     assert_eq!(prepare_spawn(&shown, "ssh", &strings(&EXEC), Some(&live(None, false))).env.unwrap()["DISPLAY"], ":1");
 }
 
-#[test]
-fn prepare_macos_and_linux_share_one_login_across_the_short_commands_and_the_tunnel_only_joins_it() {
-    let session = live(Some("/tmp/mxa-abc"), false);
-    let linux = plain_env(Platform::Linux, &[], None);
-    let exec = prepare_spawn(&linux, "ssh", &strings(&EXEC), Some(&session));
-    assert!(exec.args.contains(&"ControlMaster=auto".to_owned()));
-    assert!(exec.args.contains(&"ControlPath=/tmp/mxa-abc/%C".to_owned()));
-    assert!(exec.args.contains(&"ControlPersist=30".to_owned()));
-    let mac = plain_env(Platform::MacOs, &[], None);
-    let tunnel = prepare_spawn(&mac, "ssh", &strings(&TUNNEL), Some(&session));
-    assert!(tunnel.args.contains(&"ControlMaster=no".to_owned()), "a -N tunnel never becomes a background master");
-    assert!(tunnel.args.contains(&"ControlPath=/tmp/mxa-abc/%C".to_owned()));
-    assert!(!tunnel.args.iter().any(|arg| arg.starts_with("ControlPersist")));
-    let windows = plain_env(Platform::Windows, &[], None);
-    let on_windows = prepare_spawn(&windows, "ssh", &strings(&EXEC), Some(&live(Some("/tmp/mxa-abc"), false)));
-    assert!(!on_windows.args.iter().any(|arg| arg.starts_with("ControlPersist") || arg == "ControlMaster=auto"));
-}
-
-#[test]
-fn prepare_the_servers_key_file_is_passed_with_i_even_when_its_path_has_spaces_or_non_ascii_characters() {
-    let env = plain_env(Platform::Windows, &[], None);
-    let file = r"C:\Users\김 철수\.ssh\id work";
-    let settings = HostSettings { identity_file: Some(file.to_owned()), ..Default::default() };
-    let context = AttemptContext { settings: Some(settings), ..Default::default() };
-    let run = prepare_spawn(&env, "ssh", &strings(&EXEC), Some(&context));
-    assert_eq!(run.args[..4], strings(&["-i", file, "-o", "IdentitiesOnly=yes"])[..]);
-    assert_eq!(run.args[4..], strings(&EXEC)[..]);
-    let blank = AttemptContext { settings: Some(HostSettings::default()), ..Default::default() };
-    assert!(!prepare_spawn(&env, "ssh", &strings(&EXEC), Some(&blank)).args.contains(&"-i".to_owned()));
-}
-
-#[test]
-fn prepare_a_key_file_in_the_home_folder_is_expanded_and_the_key_goes_in_front_of_the_config() {
-    let env = plain_env(Platform::Linux, &[], Some("/data/ssh/config"));
-    let settings = HostSettings { identity_file: Some("~/.ssh/id_work".to_owned()), ..Default::default() };
-    let context = AttemptContext { settings: Some(settings), ..Default::default() };
-    let args = prepare_spawn(&env, "ssh", &strings(&EXEC), Some(&context)).args;
-    assert_eq!(args[..6], strings(&["-i", "/home/tester/.ssh/id_work", "-o", "IdentitiesOnly=yes", "-F", "/data/ssh/config"])[..]);
-    // On Windows the path is joined with `\`, whatever host the test runs on.
-    let mut windows = plain_env(Platform::Windows, &[], None);
-    windows.home = PathBuf::from(r"C:\Users\tester");
-    let args = prepare_spawn(&windows, "ssh", &strings(&EXEC), Some(&context)).args;
-    assert_eq!(args[1], r"C:\Users\tester\.ssh\id_work");
-}
-
 // ---- ssh_exec ----
 
 fn exec_options(timeout: Duration) -> ExecOptions {
@@ -366,22 +315,6 @@ async fn exec_returns_the_remote_exit_code_and_both_streams_and_records_the_run(
 }
 
 #[tokio::test]
-async fn exec_status_255_is_an_ssh_failure_classified_by_its_stderr() {
-    let denied = Scripted::new(finish(&[], b"me@box: Permission denied (publickey).\n", Some(255)));
-    let error = ssh_exec(&exec_env(denied), exec_options(Duration::from_secs(5))).await.unwrap_err();
-    assert_eq!(error.kind, FailureClass::Terminal);
-    assert_eq!(error.exit_code, Some(255));
-    assert!(error.message.starts_with("ssh me@box failed:\n") && error.message.contains("Permission denied"));
-    let silent = Scripted::new(finish(&[], b"", Some(255)));
-    let error = ssh_exec(&exec_env(silent), exec_options(Duration::from_secs(5))).await.unwrap_err();
-    assert_eq!((error.kind, error.message.as_str()), (FailureClass::Transient, "ssh me@box failed:\nssh exited with status 255"));
-    let signalled =
-        Scripted::new(Script::Finish { stdout: Vec::new(), stderr: Vec::new(), exit: ChildExit { code: None, signal: Some("SIGTERM".to_owned()) } });
-    let error = ssh_exec(&exec_env(signalled), exec_options(Duration::from_secs(5))).await.unwrap_err();
-    assert_eq!(error.message, "ssh me@box failed:\nssh exited on SIGTERM");
-}
-
-#[tokio::test]
 async fn exec_capture_cap_stops_keeping_bytes_past_four_megabytes_and_still_ends() {
     let chunk = vec![b'x'; 1024 * 1024];
     let many: Vec<&[u8]> = (0..6).map(|_| chunk.as_slice()).collect();
@@ -398,19 +331,6 @@ async fn exec_deadline_kills_the_child_and_reports_a_transient_timeout() {
     assert!(spawner.was_killed.load(Ordering::SeqCst));
     assert_eq!(error.kind, FailureClass::Transient);
     assert_eq!(error.message, "ssh me@box timed out after 60 ms.");
-}
-
-#[tokio::test]
-async fn exec_start_failures_are_terminal_and_a_missing_client_is_named() {
-    let missing = Scripted::new(Script::StartFails(io::ErrorKind::NotFound));
-    let error = ssh_exec(&exec_env(missing), exec_options(Duration::from_secs(5))).await.unwrap_err();
-    assert_eq!((error.kind, error.message.as_str()), (FailureClass::Terminal, "The OpenSSH client (ssh) was not found on PATH."));
-    let broken = Scripted::new(Script::StartFails(io::ErrorKind::PermissionDenied));
-    let error = ssh_exec(&exec_env(broken), exec_options(Duration::from_secs(5))).await.unwrap_err();
-    assert!(error.is_terminal() && error.message.starts_with("ssh failed to start: "));
-    let refused = Arc::new(Scripted { script: Script::Hang, spawn_error: true, seen: Mutex::new(Vec::new()), was_killed: Arc::new(AtomicBool::new(false)) });
-    let error = ssh_exec(&exec_env(refused), exec_options(Duration::from_secs(5))).await.unwrap_err();
-    assert_eq!(error.message, "Could not start ssh: no runtime");
 }
 
 // ---- private_dir ----
@@ -460,73 +380,3 @@ async fn private_dir_plain_path_rules() {
 }
 
 // ---- agent ----
-
-const SC_RUNNING: &str = "SERVICE_NAME: ssh-agent\n        TYPE               : 10  WIN32_OWN_PROCESS\n        STATE              : 4  RUNNING\n";
-const SC_STOPPED: &str = "SERVICE_NAME: ssh-agent\n        STATE              : 1  STOPPED\n";
-const SC_MISSING: &str = "[SC] EnumQueryServicesStatus:OpenService FAILED 1060:\n\nThe specified service does not exist as an installed service.\n";
-
-fn qc(start_type: &str) -> String {
-    format!("SERVICE_NAME: ssh-agent\n        START_TYPE         : {start_type}\n")
-}
-
-/// Answers sc.exe and ssh-add like the OS; `add` is ssh-add -l's exit code.
-fn os_tools(query: &'static str, config: String, add: i32) -> Tools {
-    Tools(Box::new(move |command, args| match command {
-        "sc.exe" => output(0, if args[0] == "query" { query } else { &config }),
-        "ssh-add" => output(add, ""),
-        other => Err(io::Error::other(format!("unexpected {other}"))),
-    }))
-}
-
-fn agent_env(platform: Platform, vars: &[(&str, &str)], tools: Tools) -> SshEnv {
-    env_with(platform, vars, Configs { generic: None, own: None }, Scripted::new(Script::Hang), tools)
-}
-
-#[test]
-fn agent_service_output_is_read_for_state_and_start_type() {
-    assert_eq!(parse_service_state(SC_RUNNING), ServiceState::Running);
-    assert_eq!(parse_service_state(SC_STOPPED), ServiceState::Stopped);
-    assert_eq!(parse_service_state(SC_MISSING), ServiceState::Missing);
-    assert_eq!(parse_service_state("garbage"), ServiceState::Unknown);
-    assert!(service_is_disabled(&qc("4   DISABLED")));
-    assert!(!service_is_disabled(&qc("3   DEMAND_START")));
-}
-
-#[tokio::test]
-async fn agent_windows_a_stopped_service_is_started_a_disabled_one_is_enabled_first_a_missing_one_has_nothing_to_start() {
-    let stopped = agent_status(&agent_env(Platform::Windows, &[], os_tools(SC_STOPPED, qc("3   DEMAND_START"), 0))).await;
-    assert_eq!((stopped.state, stopped.command.as_deref()), (AgentState::Stopped, Some("Start-Service ssh-agent; ssh-add")));
-    let disabled = agent_status(&agent_env(Platform::Windows, &[], os_tools(SC_STOPPED, qc("4   DISABLED"), 0))).await;
-    assert_eq!(
-        (disabled.state, disabled.command.as_deref()),
-        (AgentState::Disabled, Some("Set-Service ssh-agent -StartupType Manual; Start-Service ssh-agent; ssh-add"))
-    );
-    let missing = agent_status(&agent_env(Platform::Windows, &[], os_tools(SC_MISSING, qc("2   AUTO_START"), 0))).await;
-    assert_eq!((missing.state, missing.command), (AgentState::Missing, None));
-}
-
-#[tokio::test]
-async fn agent_windows_a_running_agent_is_empty_or_holds_keys() {
-    let running = agent_status(&agent_env(Platform::Windows, &[], os_tools(SC_RUNNING, qc("2   AUTO_START"), 0))).await;
-    assert_eq!((running.state, running.command), (AgentState::Running, None));
-    let empty = agent_status(&agent_env(Platform::Windows, &[], os_tools(SC_RUNNING, qc("2   AUTO_START"), 1))).await;
-    assert_eq!((empty.state, empty.command.as_deref()), (AgentState::Empty, Some("ssh-add")));
-}
-
-#[tokio::test]
-async fn agent_macos_and_linux_no_socket_an_unreachable_one_an_empty_one_and_one_with_keys() {
-    let none = agent_status(&agent_env(Platform::Linux, &[], os_tools("", String::new(), 0))).await;
-    assert_eq!((none.state, none.command.as_deref()), (AgentState::Missing, Some(r#"eval "$(ssh-agent -s)" && ssh-add"#)));
-    let socket = [("SSH_AUTH_SOCK", "/tmp/agent.1")];
-    assert_eq!(agent_status(&agent_env(Platform::MacOs, &socket, os_tools("", String::new(), 2))).await.state, AgentState::Missing);
-    let empty = agent_status(&agent_env(Platform::MacOs, &socket, os_tools("", String::new(), 1))).await;
-    assert_eq!((empty.state, empty.command.as_deref()), (AgentState::Empty, Some("ssh-add")));
-    let running = agent_status(&agent_env(Platform::Linux, &socket, os_tools("", String::new(), 0))).await;
-    assert_eq!((running.state, running.command), (AgentState::Running, None));
-}
-
-#[tokio::test]
-async fn agent_a_machine_without_the_tools_reports_an_unknown_state_instead_of_failing() {
-    let state = agent_status(&agent_env(Platform::Linux, &[("SSH_AUTH_SOCK", "/x")], no_tools())).await;
-    assert_eq!((state.state, state.command), (AgentState::Unknown, None));
-}

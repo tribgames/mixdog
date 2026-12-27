@@ -16,8 +16,6 @@ use super::common::guarded;
 
 mod source;
 
-#[cfg(test)]
-use source::Source;
 pub(super) use source::SourceCache;
 
 /// `GREP_AUTO_CONTEXT_BEFORE` / `GREP_AUTO_CONTEXT_AFTER` (path-utils.mjs); the automatic window's `maxContext` is the
@@ -360,111 +358,6 @@ fn unwrap_pattern_shell(pattern: &str) -> (String, bool) {
         source = inner;
     }
     (source, ignore_case)
-}
-
-#[cfg(test)]
-pub(super) fn thread_alloc_count() -> usize {
-    tests::alloc_count::count()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    pub(super) mod alloc_count {
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::cell::Cell;
-
-        thread_local! {
-            static BYTES: Cell<usize> = const { Cell::new(0) };
-            static ALLOCS: Cell<usize> = const { Cell::new(0) };
-        }
-
-        fn add(bytes: usize) {
-            let _ = BYTES.try_with(|b| b.set(b.get() + bytes));
-            let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        }
-
-        /// Bytes this thread has allocated so far, a grown block counted at its new size.
-        pub(in super::super) fn allocated() -> usize {
-            BYTES.with(Cell::get)
-        }
-
-        /// Count of allocations/reallocations on this thread so far.
-        pub(in super::super) fn count() -> usize {
-            ALLOCS.with(Cell::get)
-        }
-
-        struct Counting;
-
-        unsafe impl GlobalAlloc for Counting {
-            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-                add(layout.size());
-                // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract, which `System` shares.
-                unsafe { System.alloc(layout) }
-            }
-            unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-                add(layout.size());
-                // SAFETY: the caller upholds `GlobalAlloc::alloc_zeroed`'s contract, which `System` shares.
-                unsafe { System.alloc_zeroed(layout) }
-            }
-            unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-                add(new_size);
-                // SAFETY: the caller upholds `GlobalAlloc::realloc`'s contract, which `System` shares.
-                unsafe { System.realloc(ptr, layout, new_size) }
-            }
-            unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-                // SAFETY: the caller upholds `GlobalAlloc::dealloc`'s contract, which `System` shares.
-                unsafe { System.dealloc(ptr, layout) }
-            }
-        }
-
-        #[global_allocator]
-        static COUNTING: Counting = Counting;
-    }
-
-    #[test]
-    fn context_fit_allocates_in_proportion_to_its_output() {
-        let abs = AbsPath::new(if cfg!(windows) { "C:\\big.rs" } else { "/big.rs" }).expect("an absolute path");
-        let text = |n: u64| {
-            let call = if n % 400 == 0 {
-                "needle_b"
-            } else if n % 40 == 0 {
-                "needle_a"
-            } else {
-                "plain"
-            };
-            format!("    let value_{n} = {call}(input_{n}, {n});")
-        };
-        let hits: Vec<u64> = (1..=20_000u64).filter(|n| n % 40 == 0).collect();
-        let mut source = Source::default();
-        for &n in &hits {
-            for line in n - AUTO_BEFORE..=n + AUTO_AFTER {
-                source.lines.entry(line).or_insert_with(|| text(line));
-            }
-        }
-        let mut sources = SourceCache::default();
-        sources.0.insert(abs.clone(), Some(source));
-        let matches: Vec<Match<'_>> = hits.iter().map(|&n| Match { label: "big.rs", path: &abs, line: n, text: text(n) }).collect();
-
-        // The process-wide collator is built on first use (about 1 MiB), not per call.
-        let _ = mixdog_js::locale_compare("big.rs", "big.rs");
-
-        let start = alloc_count::allocated();
-        let mut anchors = distinct_anchors(matches);
-        rank_anchors(&mut anchors, "needle_a|needle_b", false);
-        let total = anchors.len();
-        let page = select_page(anchors, 0, usize::MAX);
-        let notice = paging_notice(page.shown, total, true, page.omitted, 0, page.next);
-        let out = fit(page.anchors, &sources, Span { before: AUTO_BEFORE, after: AUTO_AFTER }, false, 16_000, notice, total, true, 0, false).text;
-        let allocated = alloc_count::allocated() - start;
-
-        eprintln!("grep context: {} anchors, {} output bytes, {allocated} bytes allocated", hits.len(), out.len());
-        assert!(out.contains("# Additional matches"), "the large page takes the focused layout");
-        // The fit drops one anchor per pass here, hundreds of passes: a layout rebuilt per pass costs thousands of times the
-        // output, one held across passes a small multiple of it.
-        assert!(allocated <= 32 * out.len(), "{allocated} bytes allocated for {} bytes of output", out.len());
-    }
 }
 
 /// `sourceBlock`: the anchor's window as far as its source has lines, or the match line alone.

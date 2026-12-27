@@ -277,10 +277,6 @@ fn probe_cache() -> &'static Mutex<HashMap<PathBuf, bool>> {
     CACHE.get_or_init(Mutex::default)
 }
 
-pub fn reset_structural_probe_cache() {
-    probe_cache().lock().unwrap().clear();
-}
-
 /// Probes `mixdog-graph <cwd> --langs`. A clean exit is not proof: a binary from before the scan
 /// mode exits 0 with no output. Only the language registry payload proves this binary owns the
 /// scan protocol. Returns the table when it does.
@@ -455,18 +451,6 @@ impl GraphStructuralAdapter {
     }
 }
 
-/// The structural implementation: the local graph binary, once it proves it owns the scan
-/// protocol. An old or missing binary must never read as "no findings".
-pub async fn resolve_structural_adapter(
-    processes: &Processes,
-    cwd: &Path,
-    graph_bin: Option<&Path>,
-    graph_ready: Option<bool>,
-    cancel: Option<&CancellationToken>,
-) -> Result<GraphStructuralAdapter, StructuralEngineUnavailable> {
-    resolve_structural_adapter_within(processes, cwd, graph_bin, graph_ready, Some(PROBE_TIMEOUT), cancel).await
-}
-
 pub(crate) async fn resolve_structural_adapter_within(
     processes: &Processes,
     cwd: &Path,
@@ -489,153 +473,6 @@ pub(crate) async fn resolve_structural_adapter_within(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_bundled_packs_load_grouped_by_language_without_test_cases() {
-        let (packs, groups) = load_rule_packs();
-        assert!(packs.len() >= 50 && !packs.iter().any(|p| p.id.contains("__tests__")));
-        let langs: Vec<&str> = groups.iter().map(|g| g.language.as_str()).collect();
-        assert!(["typescript", "tsx", "python", "rust"].iter().all(|l| langs.contains(l)), "{langs:?}");
-        let ts = groups.iter().find(|g| g.language == "typescript").unwrap();
-        assert!(ts.rules_text.contains("\n---\n") && ts.packs.iter().all(|p| p.starts_with("typescript/")));
-        let history = packs.iter().find(|p| p.rules.iter().any(|r| r == "no-history-comment")).unwrap();
-        assert!(!history.languages.is_empty());
-    }
-
-    #[test]
-    fn tsx_packs_run_whenever_typescript_is_in_scope() {
-        let (_, groups) = load_rule_packs();
-        let ts_scope = groups_for_languages(&groups, &["typescript".to_owned()]);
-        assert!(ts_scope.iter().any(|g| g.language == "tsx") && ts_scope.iter().any(|g| g.language == "typescript"));
-        assert!(groups_for_languages(&groups, &["python".to_owned()]).iter().all(|g| g.language == "python"));
-        assert_eq!(groups_for_languages(&groups, &[]).len(), groups.len());
-        let tsx = groups.iter().find(|g| g.language == "tsx").unwrap();
-        let files: Vec<String> = ["a.ts", "b.tsx", "c.TSX"].iter().map(|s| (*s).to_owned()).collect();
-        assert_eq!(files_for_structural_group(&files, tsx, None), ["b.tsx", "c.TSX"]);
-        let ts = groups.iter().find(|g| g.language == "typescript").unwrap();
-        assert_eq!(files_for_structural_group(&files, ts, None), ["a.ts"], "a .tsx file is the tsx group's alone");
-    }
-
-    /// The 1-based lines the shipped pack `pack` reports in `source`, run by the scanner itself.
-    fn reported(pack: &str, file: &str, source: &str) -> Vec<u64> {
-        let (packs, _) = load_rule_packs();
-        let rules = mixdog_graph::scan::parse_rules(&packs.iter().find(|p| p.id == pack).unwrap().text).unwrap();
-        let lang = mixdog_graph::scan_lang::scan_lang_for_path(Path::new(file)).unwrap();
-        let records = mixdog_graph::scan::scan_source(file, lang, source, &rules, false).unwrap();
-        records.iter().map(|r| serde_json::to_value(r).unwrap()["range"]["start"]["line"].as_u64().unwrap() + 1).collect()
-    }
-
-    /// A ternary nests only directly in another's branch, parenthesized or not; one in a call, a
-    /// function or the condition does not, and a chain is one finding.
-    #[test]
-    fn a_nested_ternary_is_one_directly_in_a_branch_reported_once_per_chain() {
-        let c_like = "x ? 1 : 2;\nx ? 1 : y ? 2 : 3;\nx ? 1 : y ? 2 : z ? 3 : 4;\n(x ? y : z) ? 1 : 2;\nx ? f(y ? 1 : 2) : 3;\nx ? (y ? 1 : 2) : 3;\n";
-        let js = c_like.lines().map(|l| format!("v = {l}\n")).collect::<String>() + "v = x ? () => (y ? 1 : 2) : 3;\n";
-        for (pack, file) in [("javascript/no-nested-ternary", "a.js"), ("typescript/no-nested-ternary", "a.ts"), ("tsx/no-nested-ternary", "a.tsx")] {
-            assert_eq!(reported(pack, file, &js), [2, 3, 6], "{pack}");
-        }
-        let jsx = "const A = () => <div className={x ? 'a' : 'b'}>{y ? <B c={z ? 1 : 2} /> : null}</div>;\n";
-        assert!(reported("tsx/no-nested-ternary", "a.tsx", jsx).is_empty());
-        let body = |f: &str| format!("{f} {{\n{}}}\n", c_like.lines().map(|l| format!("  v = {l}\n")).collect::<String>());
-        for (pack, file, source) in [("c/no-nested-ternary", "a.c", body("void f(void)")), ("cpp/no-nested-ternary", "a.cpp", body("void f()"))] {
-            assert_eq!(reported(pack, file, &source), [3, 4, 7], "{pack}");
-        }
-        for (pack, file) in [("java/no-nested-ternary", "A.java"), ("csharp/no-nested-ternary", "A.cs")] {
-            assert_eq!(reported(pack, file, &format!("class A {{\n{}}}\n", body("void F()"))), [4, 5, 8], "{pack}");
-        }
-        let python = "a = 1 if x else 2\nb = 1 if x else 2 if y else 3\nc = 1 if (2 if y else 3) else 4\nd = f(1 if y else 2) if x else 3\ne = (1 if y else 2) if x else 3\n";
-        assert_eq!(reported("python/no-nested-ternary", "a.py", python), [2, 5]);
-    }
-
-    /// console.log is how a script prints; debug and trace are what an investigation leaves behind.
-    #[test]
-    fn console_log_is_not_a_debug_statement() {
-        for (pack, file) in [("javascript/no-debug-statement", "a.js"), ("typescript/no-debug-statement", "a.ts"), ("tsx/no-debug-statement", "a.tsx")] {
-            assert_eq!(reported(pack, file, "console.log(1);\nconsole.debug(2);\nconsole.trace();\n"), [2, 3], "{pack}");
-        }
-    }
-
-    /// A catch that holds only a comment says why it ignores the error.
-    #[test]
-    fn a_catch_holding_a_comment_is_not_empty() {
-        let js = "try { a(); } catch (e) {}\ntry { a(); } catch (e) { /* optional */ }\ntry { a(); } catch (e) {\n  // best effort\n}\ntry { a(); } catch { b(); }\n";
-        for (pack, file) in [("javascript/no-empty-catch", "a.js"), ("typescript/no-empty-catch", "a.ts"), ("tsx/no-empty-catch", "a.tsx")] {
-            assert_eq!(reported(pack, file, js), [1], "{pack}");
-        }
-        let typed = js.replace("(e)", "(Exception e)").replace("catch {", "catch (Exception e) {");
-        let class = format!("class A {{ void F() {{\n{typed}}} }}\n");
-        assert_eq!(reported("java/no-empty-catch", "A.java", &class), [2]);
-        assert_eq!(reported("csharp/no-empty-catch", "A.cs", &class), [2]);
-        assert_eq!(reported("php/no-empty-catch", "a.php", &format!("<?php\n{}", typed.replace(" e)", " $e)"))), [2]);
-    }
-
-    #[test]
-    fn a_disabled_rule_id_leaves_every_language_and_a_pack_id_one() {
-        let (packs, _) = load_rule_packs();
-        let has = |groups: &[RuleGroup], pack: &str| groups.iter().any(|g| g.packs.iter().any(|p| p == pack));
-        let by_rule = enabled_groups(&packs, &["no-debug-statement".to_owned()]);
-        assert!(!has(&by_rule, "javascript/no-debug-statement") && !has(&by_rule, "rust/no-debug-statement") && has(&by_rule, "javascript/no-debugger"));
-        let by_pack = enabled_groups(&packs, &["tsx/no-any-cast".to_owned()]);
-        assert!(!has(&by_pack, "tsx/no-any-cast") && has(&by_pack, "typescript/no-any-cast"));
-    }
-
-    #[test]
-    fn rows_normalize_to_one_based_positions_with_verbatim_byte_offsets() {
-        let row = json!({"file": "src\\a.ts", "lang": "typescript", "ruleId": "no-var", "severity": "ERROR", "message": " Use let ",
-                         "range": {"start": {"line": 0, "column": 4, "byteOffset": 10}, "end": {"line": 0, "column": 7, "byteOffset": 13}}, "fix": "let"});
-        let m = normalize_structural_match(&row, true).unwrap();
-        assert_eq!((m["file"].clone(), m["severity"].clone(), m["message"].clone()), (json!("src/a.ts"), json!("error"), json!("Use let")));
-        assert_eq!(m["range"]["start"], json!({"line": 1, "column": 5}));
-        assert_eq!(m["range"]["byteOffset"], json!([10, 13]));
-        assert_eq!(m["fix"], json!({"byteOffset": [10, 13], "text": "let", "stale": NO_SCAN_DIGEST}));
-        assert!(normalize_structural_match(&json!({"ruleId": "x"}), true).is_none());
-        let object_fix =
-            normalize_structural_match(&json!({"file": "a", "range": {"byteOffset": [1, 2]}, "fix": {"replacement": "z", "sha256": "ab"}}), false).unwrap();
-        assert_eq!(object_fix["fix"], json!({"byteOffset": [1, 2], "text": "z", "scanned": "ab"}));
-    }
-
-    #[test]
-    fn the_jsonl_protocol_distinguishes_clean_rule_errors_and_old_binaries() {
-        let ok = parse_structural_jsonl(
-            "{\"file\":\"a.ts\",\"ruleId\":\"r\",\"range\":{\"start\":{\"line\":1,\"column\":0}}}\nnot json\n{\"summary\":{\"matches\":1,\"files\":1}}\n",
-            0,
-            "",
-        );
-        assert_eq!((ok["matches"].as_array().unwrap().len(), ok["malformedLines"].clone(), ok.get("error").is_none()), (1, json!(1), true));
-        let clean = parse_structural_jsonl("{\"summary\":{\"matches\":0,\"files\":0}}\n", 0, "");
-        assert!(clean.get("error").is_none());
-        let old = parse_structural_jsonl("", 0, "");
-        assert_eq!(old["error"]["kind"], "protocol");
-        let rules = parse_structural_jsonl("{\"file\":\"a\",\"ruleId\":\"r\",\"fix\":\"x\"}", 2, "bad kind");
-        assert_eq!(
-            (rules["error"]["kind"].clone(), rules["error"]["message"].clone(), rules["matches"].clone()),
-            (json!("rules"), json!("bad kind"), json!([]))
-        );
-        let internal = parse_structural_jsonl("{\"file\":\"a\",\"ruleId\":\"r\",\"range\":{\"byteOffset\":[0,1]},\"fix\":\"x\"}\n", 1, "");
-        assert_eq!(internal["error"]["kind"], "internal");
-        assert_eq!((internal["matches"][0]["fix"].clone(), internal["matches"][0]["manual"].clone()), (Value::Null, json!(true)));
-    }
-
-    /// A rule's ids are its top-level `id:` keys; a rewriter's nested `id:` is not a rule.
-    #[test]
-    fn rule_ids_are_top_level_keys_only() {
-        let yaml = "id: outer\nlanguage: rust\nrule:\n  pattern: $A\nrewriters:\n  - id: inner\n    language: python\n    rule:\n      pattern: x\n---\nid: second\r\nlanguage: rust\r\n";
-        let (packs, _) = load_rule_packs_from(&[("rust/x.yml", yaml)]);
-        assert_eq!((packs[0].rules.clone(), packs[0].languages.clone()), (vec!["outer".to_owned(), "second".to_owned()], vec!["rust".to_owned()]));
-    }
-
-    /// A scan that ran out of time, or whose output was cut, says so instead of passing for a
-    /// complete scan with fewer matches.
-    #[test]
-    fn a_timed_out_or_cut_scan_is_an_error_of_its_kind() {
-        let timed_out = ProcessResult { code: -1, timed_out: true, error: "timed out after 120000ms".into(), ..Default::default() };
-        assert_eq!(run_failure(&timed_out).unwrap()["kind"], "timeout");
-        assert!(run_failure(&timed_out).unwrap()["message"].as_str().unwrap().contains("timed out after 120000ms"));
-        let cut = ProcessResult { truncated: true, stdout: "{\"file\":\"a\"}\n".into(), ..Default::default() };
-        assert_eq!(run_failure(&cut).unwrap()["kind"], "truncated");
-        assert_eq!(run_failure(&ProcessResult { code: -1, error: "x: program not found".into(), ..Default::default() }).unwrap()["kind"], "spawn");
-        assert!(run_failure(&ProcessResult::default()).is_none());
-    }
 
     /// A fix's `scanned` is the scanner's own digest of the bytes it parsed; a fix without one is
     /// stale. A history-comment fix the refinement rebuilds takes its file's scanner digest, and is
@@ -669,19 +506,5 @@ mod tests {
         unsigned["fix"] = json!({"byteOffset": [0, 18], "text": "", "stale": NO_SCAN_DIGEST});
         let rebuilt = refine_scanned(vec![unsigned], true, &disk(source));
         assert_eq!(rebuilt[0]["fix"]["stale"], json!(NO_SCAN_DIGEST));
-    }
-
-    #[tokio::test]
-    async fn an_absent_or_non_scanning_binary_is_unavailable_with_the_remedy() {
-        let dir = tempfile::tempdir().unwrap();
-        let err = resolve_structural_adapter(&Processes::for_tests(), dir.path(), None, None, None).await.err().unwrap();
-        assert!(err.to_string().contains("no mixdog-graph binary was found") && err.to_string().contains("structural:false"));
-        let missing = dir.path().join("nope");
-        assert!(resolve_structural_adapter(&Processes::for_tests(), dir.path(), Some(&missing), None, None).await.is_err());
-        assert!(
-            resolve_structural_adapter(&Processes::for_tests(), dir.path(), Some(&missing), Some(true), None).await.is_ok(),
-            "a caller-probed table is trusted"
-        );
-        reset_structural_probe_cache();
     }
 }

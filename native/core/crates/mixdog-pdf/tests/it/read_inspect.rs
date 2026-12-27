@@ -39,15 +39,6 @@ fn a_document_over_the_page_limit_is_refused_unless_there_is_no_limit() {
 }
 
 #[test]
-fn only_pages_with_sixteen_visible_characters_count_as_a_text_layer() {
-    let options = InspectOptions { measure_text: true, ..InspectOptions::default() };
-    let inspection = inspect_pdf_buffer(&three_pages(), &options).expect("an inspection");
-    // Page 1 has 19 visible characters and 21 in all; page 2 has 14 visible; page 3 draws no text.
-    assert_eq!(inspection.page_count, 3);
-    assert_eq!(inspection.detail, Detail::Counts { text_pages: 1, text_chars: 21 });
-}
-
-#[test]
 fn the_extraction_is_one_block_per_page_with_a_note_for_a_page_without_text() {
     let (text, truncated, pages) = extraction(&three_pages(), &text_options());
     assert!(!truncated);

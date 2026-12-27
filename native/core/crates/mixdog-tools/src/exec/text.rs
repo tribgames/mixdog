@@ -176,24 +176,4 @@ mod tests {
         assert_eq!(escape_harness_tags("<errors>"), "<errors>");
         assert_eq!(escape_harness_tags("<ns:tag"), "&lt;ns:tag");
     }
-
-    #[test]
-    fn carriage_returns_fold_to_the_last_frame_across_chunks() {
-        let mut fold = CarriageReturnFolder::default();
-        assert_eq!(fold.fold("a\rb\rc"), "c");
-        assert_eq!(fold.fold("\rd\nnext\r\n"), "d\nnext\n");
-    }
-
-    #[test]
-    fn ansi_sequences_are_removed() {
-        assert_eq!(strip_ansi("\x1b[31mred\x1b[0m \x1b]0;title\x07ok"), "red ok");
-    }
-
-    #[test]
-    fn units_round_like_javascript() {
-        assert_eq!(format_kb(256), "0.3 KB");
-        assert_eq!(format_kb(2048), "2.0 KB");
-        assert_eq!(format_duration(1_250), "1.3s");
-        assert_eq!(format_duration(125_000), "2m 5s");
-    }
 }

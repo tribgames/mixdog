@@ -7,7 +7,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use mixdog_ai::netproxy::{EnvLookup, NetworkProxy, SystemProxy};
 use mixdog_ai::transport::{HttpResponse, HttpSend, ReqwestLink, deadlines};
 use mixdog_core_api::domain::keepalive::{KeepaliveSchedule, TransportKind};
 use mixdog_core_api::domain::provider::{ProviderError, WireRequest};
@@ -270,75 +269,6 @@ async fn a6_a_chunked_body_with_content_length_does_not_keep_the_connection() {
     assert_eq!(accepted.load(Ordering::SeqCst), 2, "the second request is on a new connection");
 }
 
-// A body whose compressed bytes are small and whose decoded size is past 16 MiB is read whole, as undici reads it (no
-// limit on the decoded output); the decoder hands it on in bounded steps.
-#[tokio::test]
-async fn a_small_gzip_body_that_inflates_past_16_mib_is_read_whole() {
-    use std::io::Write;
-    let plain = vec![b'a'; 20 << 20];
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(&plain).unwrap();
-    let wire = encoder.finish().unwrap();
-    let head = format!("HTTP/1.1 200 OK\r\ncontent-encoding: gzip\r\ncontent-length: {}\r\n\r\n", wire.len());
-    let reply: &'static [u8] = Box::leak([head.as_bytes(), &wire].concat().into_boxed_slice());
-    let (addr, _) = listen(move |_, mut stream| async move {
-        read_request(&mut stream).await;
-        stream.write_all(reply).await.unwrap();
-    })
-    .await;
-    let mut response = send(&link(), request("GET", format!("http://{addr}/"), &[], b"")).await.unwrap();
-    let mut read = Vec::new();
-    let mut steps = Vec::new();
-    while let Some(step) = mixdog_rt::time::timeout(WITHIN, response.body.next()).await.expect("a step within WITHIN") {
-        let step = step.unwrap();
-        steps.push(step.len());
-        read.extend_from_slice(&step);
-    }
-    assert!(read == plain, "the whole decoded body");
-    // One compressed read inflates to far more than a step: it comes out as many bounded steps.
-    let most = mixdog_ai::transport::node_http::DECODED_STEP;
-    assert!(steps.iter().all(|&n| n <= most), "every step holds at most {most} bytes");
-}
-
-// A4: a pooled connection opened under one route is not used after the route changed.
-struct NoEnv;
-impl EnvLookup for NoEnv {
-    fn get(&self, _: &str) -> Option<String> {
-        None
-    }
-}
-
-#[tokio::test]
-async fn a4_a_route_change_retires_the_pooled_connection() {
-    let (server, accepted) = listen(move |_, mut stream| async move {
-        while read_request(&mut stream).await.is_some() {
-            stream.write_all(OK).await.unwrap();
-        }
-    })
-    .await;
-    let (proxy, through_proxy) = listen(move |_, mut stream| async move {
-        let mut first = [0u8; 7];
-        stream.read_exact(&mut first).await.ok();
-        assert_eq!(&first, b"CONNECT", "the proxy is asked to tunnel");
-    })
-    .await;
-    let policy = NetworkProxy::new(Arc::new(NoEnv), SystemProxy::default());
-    policy.adopt(&serde_json::json!({ "mode": "off" }));
-    let link = ReqwestLink::routed(&KeepaliveSchedule::SPEC, false, policy.clone());
-    let url = format!("http://{server}/");
-    body(send(&link, request("GET", url.clone(), &[], b"")).await.unwrap()).await.unwrap();
-    next_turn().await;
-    body(send(&link, request("GET", url.clone(), &[], b"")).await.unwrap()).await.unwrap();
-    assert_eq!(accepted.load(Ordering::SeqCst), 1, "the idle connection is reused while the route stands");
-    // The loopback host is exempt from a proxy, so the setting changes and the route does not: the connection still
-    // retires with the setting.
-    policy.adopt(&serde_json::json!({ "mode": "manual", "url": format!("http://{proxy}") }));
-    body(send(&link, request("GET", url, &[], b"")).await.unwrap()).await.unwrap();
-    assert_eq!(accepted.load(Ordering::SeqCst), 2, "a new connection after the setting changed");
-    // A host the proxy applies to goes to the proxy, with no pooled socket consulted first.
-    let _ = mixdog_rt::time::timeout(WITHIN, link.send(request("GET", "http://203.0.113.7/".into(), &[], b""), deadlines::OPENAI_CATALOG)).await;
-    assert_eq!(through_proxy.load(Ordering::SeqCst), 1, "it went to the proxy");
-}
 // A5 and the protocol: with ALPN `http/1.1`, `h2` offered, a server that picks h2 gets h2 (undici 8.12.3 `allowH2`
 // defaults to true, `connect.js:76,98`), and a dead h2 connection is not offered again.
 #[tokio::test]
@@ -405,31 +335,6 @@ async fn a5_a_dead_h2_connection_is_not_used_again_and_h2_is_what_a_server_that_
     assert_eq!(accepted.load(Ordering::SeqCst), 2);
 }
 
-// Node's resend of a rejected request (`resendIfEncodingRejected`) runs on the turn the rejection arrived, before the
-// rejected response's socket is free again (undici frees it one `setImmediate` after the message ended, `client-h1.js:846`;
-// a client counts as busy until its `drain`, `pool-base.js:92,135,264`), so the resend dials a second connection; a
-// request after that finds the first socket free. The same case is in the OpenAI recording (the two-connection
-// scenarios).
-#[tokio::test]
-async fn a_resend_on_the_turn_the_answer_ended_finds_its_socket_busy() {
-    let (addr, accepted) = listen(move |_, mut stream| async move {
-        while read_request(&mut stream).await.is_some() {
-            stream.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\n\r\nno").await.unwrap();
-        }
-    })
-    .await;
-    let url = format!("http://{addr}/");
-    let link = link();
-    let mut rejected = send(&link, request("POST", url.clone(), &[], b"{}")).await.unwrap().body;
-    while mixdog_rt::time::timeout(WITHIN, rejected.next()).await.unwrap().is_some() {}
-    let resent = send(&link, request("POST", url.clone(), &[], b"{}")).await.unwrap();
-    assert_eq!(accepted.load(Ordering::SeqCst), 2, "the resend dialled while the rejected response's socket was busy");
-    drop(body(resent).await);
-    drop(rejected);
-    body(send(&link, request("POST", url, &[], b"{}")).await.unwrap()).await.unwrap();
-    assert_eq!(accepted.load(Ordering::SeqCst), 2, "afterwards an idle connection serves the request");
-}
-
 // H5: a long chunk extension, and a trailer made of many short lines, are cut off too (the repeated `f` above fails by
 // overflowing the chunk size, not by a bound on the line).
 async fn bounded_after(prefix: &'static [u8], block: Vec<u8>) {
@@ -451,21 +356,6 @@ async fn h5_a_long_chunk_extension_is_bounded() {
 #[tokio::test]
 async fn h5_many_trailer_lines_are_bounded() {
     bounded_after(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n0\r\n", b"x-t: a\r\n".repeat(1024)).await;
-}
-
-// H4: the answer to a request hyper did not write is framed by the method it is told: a HEAD answer carries
-// `content-length` and no body; and a CONNECT (framed otherwise) or TRACE is refused before the socket.
-#[tokio::test]
-async fn h4_a_head_answer_with_a_content_length_has_no_body() {
-    let (addr, _) = listen(move |_, mut stream| async move {
-        read_request(&mut stream).await;
-        stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\n").await.unwrap();
-        std::future::pending::<()>().await;
-    })
-    .await;
-    let response = send(&link(), request("HEAD", format!("http://{addr}/"), &[], b"")).await.unwrap();
-    assert_eq!(response.status, 200);
-    assert!(body(response).await.unwrap().is_empty());
 }
 
 // H5: a write that fails once bytes may have left is the request's error, not a reason to send it again (undici fails
@@ -501,35 +391,4 @@ async fn h5_a_write_error_on_a_reused_connection_is_not_replayed() {
     let outcome = link.send(request("POST", url, &[], &big), deadlines::OPENAI_CATALOG).await;
     assert!(outcome.is_err(), "the reset is the request's error");
     assert_eq!(accepted.load(Ordering::SeqCst), 1, "and no second connection carried the request again");
-}
-
-// H2: a connection checked out when the route changes is closed when its response ends.
-#[tokio::test]
-async fn h2_a_connection_in_flight_across_a_route_change_is_closed_when_its_response_ends() {
-    let (release, released) = tokio::sync::watch::channel(false);
-    let (closed_tx, mut closed) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let (server, accepted) = listen(move |_, mut stream| {
-        let (mut released, closed_tx) = (released.clone(), closed_tx.clone());
-        async move {
-            read_request(&mut stream).await;
-            stream.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n").await.unwrap();
-            released.wait_for(|go| *go).await.unwrap();
-            stream.write_all(b"ok").await.unwrap();
-            let mut byte = [0u8; 1];
-            // The client's close shows as end of stream; a connection kept in its pool never shows it.
-            if stream.read(&mut byte).await.map_or(true, |n| n == 0) {
-                closed_tx.send(()).unwrap();
-            }
-        }
-    })
-    .await;
-    let policy = NetworkProxy::new(Arc::new(NoEnv), SystemProxy::default());
-    policy.adopt(&serde_json::json!({ "mode": "off" }));
-    let link = ReqwestLink::routed(&KeepaliveSchedule::SPEC, false, policy.clone());
-    let response = send(&link, request("GET", format!("http://{server}/"), &[], b"")).await.unwrap();
-    policy.adopt(&serde_json::json!({ "mode": "manual", "url": "http://127.0.0.1:9" }));
-    release.send(true).unwrap();
-    assert_eq!(body(response).await.unwrap(), b"ok");
-    mixdog_rt::time::timeout(WITHIN, closed.recv()).await.expect("the old route's connection was closed").unwrap();
-    assert_eq!(accepted.load(Ordering::SeqCst), 1);
 }

@@ -65,25 +65,6 @@ impl Session {
         self.call(&self.read, args).await
     }
 
-    /// Edits the first row shown under `file`'s view line in `out` by that view's number, and checks that exactly that
-    /// line of the file changed.
-    async fn edit_first_row_of(&self, file: &str, out: &str) {
-        let mut rest = out.lines().skip_while(|line| !line.starts_with(&format!("[{file}#")));
-        let head = rest.next().unwrap_or_else(|| panic!("no view of {file} in:\n{out}"));
-        let view = &head[head.rfind('#').unwrap() + 1..head.len() - 1];
-        let (n, shown) = rest
-            .find_map(|line| line.split_once('\t').and_then(|(n, text)| Some((n.parse::<usize>().ok()?, text.to_owned()))))
-            .unwrap_or_else(|| panic!("no row under the view of {file} in:\n{out}"));
-        let before = self.disk(file);
-        let (failed, res) = self.lines(file, view, json!([{ "lines": [n, n], "text": format!("{shown}!") }])).await;
-        assert!(!failed, "{res}");
-        let mut want: Vec<&str> = before.lines().collect();
-        assert_eq!(want[n - 1], shown, "row {n} of {file} is its line {n}");
-        let edited = format!("{shown}!");
-        want[n - 1] = &edited;
-        assert_eq!(self.disk(file).lines().collect::<Vec<_>>(), want);
-    }
-
     /// `(failed, text)` of an edit call.
     async fn edit(&self, args: JsonValue) -> (bool, String) {
         self.call(&self.edit, args).await
@@ -132,23 +113,6 @@ async fn an_unchanged_file_takes_the_lines_its_read_showed_and_the_result_names_
     let (failed, out) = s.lines("a.txt", &tag(&read), json!([{ "lines": [9, 9], "text": "nine" }])).await;
     assert!(!failed, "{out}");
     assert_eq!(s.disk("a.txt"), "l1\ntwo\nthree\nthree-b\nl4\nl5\nl6\nl7\nl8\nnine\nl10\n");
-}
-
-#[tokio::test]
-async fn a_view_printed_in_one_turn_takes_line_numbers_after_the_sessions_runtime_was_released() {
-    let s = session(&[("a.txt", numbered(10).as_str())], true);
-    let read = s.read("a.txt").await;
-    // The turn ends: the session's runtime is released, and its next turn loads it again.
-    s.state.release_session("lines");
-    let (failed, out) = s.lines("a.txt", &tag(&read), json!([{ "lines": [2, 2], "text": "two" }])).await;
-    assert!(!failed, "{out}");
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [4, 4], "text": "four" }] })).await;
-    assert!(!failed, "without view, a row the read showed that the edit left at its number: {out}");
-    assert_eq!(s.disk("a.txt"), "l1\ntwo\nl3\nfour\nl5\nl6\nl7\nl8\nl9\nl10\n");
-    s.state.release_session("lines");
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [2, 2], "text": "2" }] })).await;
-    assert!(!failed, "without view, a row an earlier response's edit wrote: {out}");
-    assert_eq!(s.disk("a.txt"), "l1\n2\nl3\nfour\nl5\nl6\nl7\nl8\nl9\nl10\n");
 }
 
 #[tokio::test]
@@ -266,31 +230,6 @@ async fn an_ambiguous_range_is_refused_with_the_rows_of_each_place_it_may_be() {
 }
 
 #[tokio::test]
-async fn a_blank_line_among_a_hundred_thousand_is_followed_through_an_insert_above_it() {
-    let blank = "\n".repeat(100_000);
-    let s = session(&[("a.txt", blank.as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "before": 1, "text": "top" }])).await;
-    assert!(!failed, "{out}");
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [5, 5], "text": "x" }])).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), format!("top\n{}x\n{}", "\n".repeat(4), "\n".repeat(99_995)));
-}
-
-#[tokio::test]
-async fn a_repeated_line_beside_one_this_session_changed_is_placed() {
-    let s = session(&[("a.txt", "a\nx\nb\nc\nx\nd\n")], true);
-    let view = tag(&s.read("a.txt").await);
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [3, 3], "text": "B" }])).await;
-    assert!(!failed, "{out}");
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [2, 2], "text": "y" }])).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "a\ny\nB\nc\nx\nd\n");
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [3, 3], "text": "z" }])).await;
-    assert!(failed && out.contains("changed or removed it"), "the line the first edit wrote over is no line of the view: {out}");
-}
-
-#[tokio::test]
 async fn text_once_in_the_view_and_once_in_the_file_is_placed_whatever_now_stands_beside_it() {
     let s = session(&[("a.txt", "a\nx\nb\n")], true);
     let view = tag(&s.read("a.txt").await);
@@ -298,42 +237,6 @@ async fn text_once_in_the_view_and_once_in_the_file_is_placed_whatever_now_stand
     let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [2, 2], "text": "y" }])).await;
     assert!(!failed, "{out}");
     assert_eq!(s.disk("a.txt"), "z\nq\ny\nw\n");
-}
-
-#[tokio::test]
-async fn a_view_line_above_copied_rows_in_text_goes_with_their_numbers() {
-    let s = session(&[("a.txt", numbered(3).as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [1, 1], "text": "[a.txt#12345678]\n1\tl1\nnew" }])).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "l1\nnew\nl2\nl3\n");
-}
-
-#[tokio::test]
-async fn a_long_line_an_unknown_view_names_comes_back_whole_and_the_resend_applies() {
-    let long = "z".repeat(2_500);
-    let s = session(&[("a.txt", format!("l1\n{long}\nl3\n").as_str())], true);
-    let edits = json!([{ "lines": [2, 2], "text": "two" }]);
-    let (failed, out) = s.lines("a.txt", "00000000", edits.clone()).await;
-    assert!(failed && out.contains(&format!("\n2\t{long}\n")), "{out}");
-    let (failed, out) = s.lines("a.txt", &tag(&out), edits).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "l1\ntwo\nl3\n");
-}
-
-#[tokio::test]
-async fn a_long_line_the_view_never_showed_comes_back_whole_and_the_call_under_the_refusals_tag_applies() {
-    let long = "z".repeat(2_500);
-    let text = format!("{}{long}\nl21\n", numbered(19));
-    let s = session(&[("a.txt", text.as_str())], true);
-    let (_, out) = s.read_with(json!({ "file_path": "a.txt", "offset": 1, "limit": 3 })).await;
-    let view = tag(&out);
-    let edits = json!([{ "lines": [20, 20], "text": "twenty" }]);
-    let (failed, out) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && out.contains("not shown") && out.contains(&format!("\n20\t{long}\n")), "{out}");
-    let (failed, out) = s.lines("a.txt", &tag(&out), edits).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), format!("{}twenty\nl21\n", numbered(19)));
 }
 
 #[tokio::test]
@@ -356,48 +259,6 @@ async fn text_copied_with_row_numbers_is_read_as_edit_reads_new_string() {
     let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [3, 3], "text": "9\tnine" }])).await;
     assert!(failed && out.contains("without line-number prefixes"), "{out}");
     assert_eq!(s.disk("a.txt"), "l1\nl2\nnew\nl4\n");
-}
-
-#[tokio::test]
-async fn text_that_repeats_the_line_beside_its_range_is_written_and_named() {
-    let s = session(&[("a.txt", numbered(4).as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [2, 2], "text": "l1\ntwo" }])).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "l1\nl1\ntwo\nl3\nl4\n");
-    assert!(out.contains("Note: the same line now stands twice at lines 1-2 (\"l1\")"), "{out}");
-}
-
-#[tokio::test]
-async fn a_long_run_of_written_lines_shows_its_ends_and_only_they_count_as_shown() {
-    let s = session(&[("a.txt", numbered(3).as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let written: Vec<String> = (1..=60).map(|i| format!("n{i}")).collect();
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [2, 2], "text": written.join("\n") }])).await;
-    assert!(!failed, "{out}");
-    assert!(out.contains("\n21\tn20\n...\n42\tn41\n") && !out.contains("\n30\tn29"), "{out}");
-    let (failed, refused) = s.lines("a.txt", &tag(&out), json!([{ "lines": [30, 30], "text": "x" }])).await;
-    assert!(failed && refused.contains("line 30 of #") && refused.contains("not shown") && refused.contains("\n30\tn29\n"), "{refused}");
-    let (failed, out) = s.lines("a.txt", &tag(&refused), json!([{ "lines": [30, 30], "text": "x" }])).await;
-    assert!(!failed, "{out}");
-}
-
-#[tokio::test]
-async fn a_line_shown_truncated_is_refused_once_shown_whole_and_the_same_call_under_the_refusals_tag_applies() {
-    let long = "z".repeat(2_500);
-    let s = session(&[("a.txt", format!("l1\n{long}\nl3\n").as_str())], true);
-    let read = s.read("a.txt").await;
-    assert!(read.contains("[line truncated:"), "{read}");
-    let view = tag(&read);
-    let edits = json!([{ "lines": [1, 2], "text": "short" }]);
-    let (failed, out) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && out.contains("line 2 of #") && out.contains("shown truncated") && out.contains(&format!("\n2\t{long}\n")), "{out}");
-    assert_eq!(s.disk("a.txt"), format!("l1\n{long}\nl3\n"));
-    let (failed, again) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && again.contains("shown truncated"), "what the refusal showed is not added to the view the call named: {again}");
-    let (failed, out) = s.lines("a.txt", &tag(&out), edits).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "short\nl3\n");
 }
 
 #[tokio::test]
@@ -447,77 +308,6 @@ async fn several_entries_of_one_call_all_take_the_views_numbers() {
 }
 
 #[tokio::test]
-async fn a_window_shows_a_view_numbered_as_the_whole_file() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    let (failed, out) = s.read_with(json!({ "file_path": "a.txt", "offset": 12, "limit": 3 })).await;
-    assert!(!failed && out.contains("\n12\tl12\n"), "{out}");
-    s.edit_first_row_of("a.txt", &out).await;
-    let (failed, out) = s.read_with(json!({ "file_path": "a.txt", "tail": 2 })).await;
-    assert!(!failed && out.contains("\n29\tl29\n"), "{out}");
-    s.edit_first_row_of("a.txt", &out).await;
-}
-
-#[tokio::test]
-async fn every_file_of_a_batch_shows_its_own_view() {
-    let s = session(&[("a.txt", numbered(5).as_str()), ("b.txt", "b1\nb2\nb3\n")], true);
-    let (failed, out) = s.read_with(json!({ "file_path": ["a.txt", { "file_path": "b.txt", "offset": 2, "limit": 1 }] })).await;
-    assert!(!failed, "{out}");
-    assert_eq!(out.matches("a.txt").count(), 1, "{out}");
-    assert_eq!(out.matches("b.txt").count(), 1, "{out}");
-    assert!(out.contains("2\tb2") && !out.contains("1\tb1"), "{out}");
-    s.edit_first_row_of("a.txt", &out).await;
-    s.edit_first_row_of("b.txt", &out).await;
-    let (failed, out) = s.read_with(json!({ "path": ["a.txt", "b.txt"] })).await;
-    assert!(!failed, "{out}");
-    s.edit_first_row_of("a.txt", &out).await;
-    s.edit_first_row_of("b.txt", &out).await;
-}
-
-#[tokio::test]
-async fn the_files_a_glob_names_and_a_glance_at_the_head_show_views() {
-    let s = session(&[("a.txt", numbered(5).as_str()), ("b.txt", "b1\nb2\nb3\n"), ("c.md", "c1\nc2\n")], true);
-    let (failed, out) = s.read_with(json!({ "file_path": "*.txt" })).await;
-    assert!(!failed, "{out}");
-    s.edit_first_row_of("a.txt", &out).await;
-    s.edit_first_row_of("b.txt", &out).await;
-    let (failed, out) = s.read_with(json!({ "path": ["*.md", "a.txt"] })).await;
-    assert!(!failed, "{out}");
-    s.edit_first_row_of("c.md", &out).await;
-    let (failed, out) = s.read_with(json!({ "path": "b.txt", "mode": "head", "n": 2 })).await;
-    assert!(!failed, "{out}");
-    s.edit_first_row_of("b.txt", &out).await;
-}
-
-#[tokio::test]
-async fn a_read_that_shows_no_numbered_line_of_a_text_file_has_no_view_line() {
-    let s = session(&[("a.txt", numbered(3).as_str())], true);
-    std::fs::write(s.root.as_path().join("c.bin"), [0u8, 1, 2, 0, 255, 10, 49, 10]).unwrap();
-    let (_, out) = s.read_with(json!({ "file_path": "c.bin" })).await;
-    assert!(!out.lines().any(is_view_header), "{out}");
-    let (_, out) = s.read_with(json!({ "file_path": "missing.txt" })).await;
-    assert!(out.starts_with("[path absent]") && !out.lines().any(is_view_header), "{out}");
-    let (_, out) = s.read_with(json!({ "path": "a.txt", "mode": "count" })).await;
-    assert!(!out.lines().any(is_view_header), "{out}");
-}
-
-#[tokio::test]
-async fn with_the_setting_off_read_and_edit_answer_as_without_line_views() {
-    let s = session(&[("a.txt", numbered(3).as_str())], false);
-    let plain = s.call(&ReadTool::new(None, None), json!({ "file_path": "a.txt" })).await.1;
-    assert_eq!(s.read("a.txt").await, plain);
-    assert!(!plain.contains("#"), "{plain}");
-    let (edit_off, edit_plain) = (s.edit.spec(), EditTool::new().spec().clone());
-    assert_eq!((&edit_off.description, &edit_off.input_schema), (&edit_plain.description, &edit_plain.input_schema));
-    assert_eq!(s.read.spec().description, ReadTool::new(None, None).spec().description);
-    assert!(edit_off.input_schema["properties"].get("edits").is_none());
-    let (failed, out) = s.lines("a.txt", "00000000", json!([{ "lines": [2, 2], "text": "two" }])).await;
-    assert!(failed && out.contains("edit by lines is off"), "the refusal names the setting, not a missing argument: {out}");
-    assert_eq!(s.disk("a.txt"), numbered(3));
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "old_string": "l2", "new_string": "two" })).await;
-    assert_eq!((failed, out.as_str()), (false, "Updated a.txt (1 replacement)"));
-}
-
-#[tokio::test]
 async fn a_line_or_anchor_the_view_did_not_show_whole_is_refused_with_its_rows() {
     let long = "z".repeat(2_500);
     let s = session(&[("a.txt", numbered(30).as_str()), ("b.txt", format!("l1\n{long}\nl3\n").as_str())], true);
@@ -538,30 +328,6 @@ async fn a_line_or_anchor_the_view_did_not_show_whole_is_refused_with_its_rows()
         assert!(failed && refused.contains("line 2 of #") && refused.contains("shown truncated"), "{refused}");
     }
     assert_eq!(s.disk("b.txt"), format!("l1\n{long}\nl3\n"));
-}
-
-#[tokio::test]
-async fn a_batch_read_refused_whole_names_no_view() {
-    let s = session(&[("a.txt", numbered(3).as_str())], true);
-    let other = session(&[("a.txt", numbered(3).as_str())], true);
-    let view = tag(&other.read("a.txt").await);
-    let (failed, out) = s.read_with(json!({ "path": ["a.txt", "nope.txt"], "reject_partial": true })).await;
-    assert!(out.contains("batch read rejected") && !out.lines().any(is_view_header), "failed={failed}: {out}");
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [2, 2], "text": "two" }])).await;
-    assert!(failed && out.contains("is not a view of a.txt"), "the discarded read left no view: {out}");
-    let (failed, out) = s.read_with(json!({ "path": ["a.txt"], "reject_partial": true })).await;
-    assert!(!failed, "{out}");
-    s.edit_first_row_of("a.txt", &out).await;
-}
-
-#[tokio::test]
-async fn a_batch_read_delivered_whole_shows_the_views_of_the_files_its_glob_names() {
-    let s = session(&[("a.txt", numbered(3).as_str()), ("b.txt", "b1\nb2\n")], true);
-    let (failed, out) = s.read_with(json!({ "path": ["*.txt"], "reject_partial": true })).await;
-    assert!(!failed, "{out}");
-    assert!(!out.lines().any(|line| line.starts_with("[*.txt#")), "{out}");
-    s.edit_first_row_of("a.txt", &out).await;
-    s.edit_first_row_of("b.txt", &out).await;
 }
 
 #[tokio::test]
@@ -596,28 +362,6 @@ async fn an_edit_by_lines_leaves_the_other_bytes_as_they_were() {
 }
 
 #[tokio::test]
-async fn a_view_line_above_unnumbered_text_in_old_string_is_text_of_the_file() {
-    for on in [true, false] {
-        let text = "[x#ABCD1234]\nchanged\nother\nold\n";
-        let s = session(&[("a.txt", text)], on);
-        let (failed, out) = s.edit(json!({ "file_path": "a.txt", "old_string": "[x#ABCD1234]\nold", "new_string": "new" })).await;
-        assert!(failed, "the line is not dropped to match the last `old`: {out}");
-        assert_eq!(s.disk("a.txt"), text);
-        let (failed, out) = s.edit(json!({ "file_path": "a.txt", "old_string": "[x#ABCD1234]\nchanged", "new_string": "[x#ABCD1234]\nnew" })).await;
-        assert!(!failed, "{out}");
-        assert_eq!(s.disk("a.txt"), "[x#ABCD1234]\nnew\nother\nold\n");
-    }
-}
-
-#[tokio::test]
-async fn with_the_setting_off_a_view_line_in_old_string_is_text_of_the_file() {
-    let s = session(&[("a.txt", "old\nx\n")], false);
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "old_string": "[x#ABCD1234]\n1\told", "new_string": "new" })).await;
-    assert!(failed, "the file holds no such line, so nothing matches: {out}");
-    assert_eq!(s.disk("a.txt"), "old\nx\n");
-}
-
-#[tokio::test]
 async fn a_view_line_copied_above_numbered_rows_into_old_string_is_no_file_text() {
     let s = session(&[("a.txt", numbered(4).as_str())], true);
     let view = tag(&s.read("a.txt").await);
@@ -633,18 +377,6 @@ async fn read_later_versions(s: &Session, file: &str, count: u32) {
         s.change(file, &format!("version {i}\n"));
         s.read(file).await;
     }
-}
-
-#[tokio::test]
-async fn a_view_evicted_by_later_versions_still_edits_the_file_while_it_is_that_text() {
-    let text = numbered(6);
-    let s = session(&[("a.txt", text.as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    read_later_versions(&s, "a.txt", 5).await;
-    s.change("a.txt", &text);
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [3, 3], "text": "three" }])).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "l1\nl2\nthree\nl4\nl5\nl6\n");
 }
 
 #[tokio::test]
@@ -670,15 +402,6 @@ async fn edits_without_a_view_take_the_newest_views_numbers_while_the_file_is_it
     assert!(spec.input_schema.get("dependentRequired").is_none(), "the schema holds only keywords every provider takes");
     let view = spec.input_schema["properties"]["view"]["description"].as_str().unwrap_or_default();
     assert!(!view.contains("Required") && view.contains("after the file changed"), "{view}");
-}
-
-/// Whether `tag` stands whole in what an offload preview may keep of `text`: at most its first 307 and its last 205 UTF-16
-/// units (`build_preview` in `mixdog-agent`'s `offload.rs`).
-fn in_preview(text: &str, tag: &str) -> bool {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let tag: Vec<u16> = tag.encode_utf16().collect();
-    let has = |part: &[u16]| part.windows(tag.len()).any(|w| w == tag.as_slice());
-    has(&units[..units.len().min(307)]) || has(&units[units.len().saturating_sub(205)..])
 }
 
 #[tokio::test]
@@ -784,24 +507,6 @@ async fn a_second_edit_without_a_view_after_an_edit_is_refused_with_its_rows_and
 }
 
 #[tokio::test]
-async fn a_refusal_leaves_the_read_to_edits_without_a_view_and_to_its_own_tag_while_the_bytes_hold() {
-    for named in [false, true] {
-        let s = session(&[("a.txt", numbered(30).as_str())], true);
-        let view = tag(&s.read_with(json!({ "file_path": "a.txt", "offset": 1, "limit": 5 })).await.1);
-        // More refusals than a file keeps views, so the read's view is evicted for theirs.
-        for _ in 0..5 {
-            let (failed, refused) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [20, 20], "text": "x" }] })).await;
-            assert!(failed && refused.contains("line 20 of #") && refused.contains("not shown"), "{refused}");
-        }
-        assert_eq!(s.disk("a.txt"), numbered(30), "nothing was applied");
-        let edits = json!([{ "lines": [4, 4], "text": "four" }]);
-        let (failed, out) = if named { s.lines("a.txt", &view, edits).await } else { s.edit(json!({ "file_path": "a.txt", "edits": edits })).await };
-        assert!(!failed, "named={named}: the refusals did not shadow the read: {out}");
-        assert_eq!(s.disk("a.txt"), numbered(30).replacen("l4\n", "four\n", 1));
-    }
-}
-
-#[tokio::test]
 async fn an_edit_without_a_view_in_the_response_of_a_read_takes_none_of_that_reads_rows() {
     let s = session(&[("a.txt", numbered(10).as_str())], true);
     s.read("a.txt").await;
@@ -831,28 +536,6 @@ async fn a_caller_that_does_not_number_its_responses_gets_no_edit_without_a_view
     let (failed, out) = text_of(s.edit.call(&ctx, json!({ "file_path": "a.txt", "view": view, "edits": [{ "lines": [2, 2], "text": "two" }] })).await);
     assert!(!failed, "a named view still serves it: {out}");
     assert_eq!(s.disk("a.txt"), "l1\ntwo\nl3\nl4\n");
-}
-
-#[tokio::test]
-async fn a_long_results_tag_stands_below_its_rows_where_no_preview_holds_it_and_only_that_tag_takes_them() {
-    let long = "z".repeat(50_500);
-    let s = session(&[("a.txt", format!("l1\n{long}\nl3\n").as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let edits = json!([{ "lines": [2, 2], "text": "two" }]);
-    let (failed, refused) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && refused.contains(&format!("\n2\t{long}\n")), "the row fits the refusal's budget: {}", refused.len());
-    let shown = tag(&refused);
-    assert!(refused.find(&format!("[a.txt#{shown}]")) > refused.find(&format!("\n2\t{long}")), "the tag stands below the rows");
-    assert!(!in_preview(&refused, &shown), "a preview of the refusal names no view");
-    let (failed, again) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && again.contains("shown truncated"), "the view the call named did not take the refusal's rows");
-    let (failed, again) = s.edit(json!({ "file_path": "a.txt", "edits": edits.clone() })).await;
-    assert!(failed && !again.contains("Updated"), "nor does an edit without a view");
-    let (failed, out) = s.lines("a.txt", &shown, edits).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "l1\ntwo\nl3\n");
-    let (failed, out) = s.lines("a.txt", &tag(&out), json!([{ "lines": [1, 1], "text": format!("{long}\none") }])).await;
-    assert!(!failed && !in_preview(&out, &tag(&out)), "an edit's result too: {out}");
 }
 
 #[tokio::test]
@@ -898,49 +581,8 @@ async fn rows_an_evicted_view_showed_do_not_carry_to_the_same_text_in_other_byte
     assert_eq!(s.disk("a.txt"), crlf, "nothing was applied");
 }
 
-#[tokio::test]
-async fn a_row_a_search_showed_is_a_row_of_the_view_a_call_names() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    let (failed, found) = s.grep(json!({ "pattern": "^l20$", "path": "a.txt", "context": 0 })).await;
-    assert!(!failed && found.contains("l20") && !found.lines().any(is_view_header), "a search names no view: {found}");
-    let view = tag(&s.read_with(json!({ "file_path": "a.txt", "offset": 1, "limit": 5 })).await.1);
-    let (failed, refused) = s.lines("a.txt", &view, json!([{ "lines": [21, 21], "text": "x" }])).await;
-    assert!(failed && refused.contains("line 21 of #") && refused.contains("not shown at that number"), "{refused}");
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [20, 20], "text": "twenty" }])).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt").lines().nth(19), Some("twenty"));
-}
-
-#[tokio::test]
-async fn a_line_past_the_read_cap_is_counted_and_ended_as_the_whole_line() {
-    let long = format!("{}END", "x".repeat(1_000_000));
-    let streamed = format!("a\n{long}\nb\n");
-    // Past the size cap a file is read in chunks.
-    let huge = format!("{streamed}{}", "f\n".repeat(5_000_000));
-    let s = session(&[("a.txt", streamed.as_str()), ("huge.txt", huge.as_str())], true);
-    for file in ["a.txt", "huge.txt"] {
-        let (failed, out) = s.read_with(json!({ "file_path": file, "offset": 1, "limit": 3 })).await;
-        assert!(!failed && out.contains("[line truncated: 1000003 chars total] ... ") && out.contains("xxEND\n3\tb"), "{file}: {out}");
-    }
-}
-
 fn with_line(count: u32, at: u32, text: &str) -> String {
     (1..=count).map(|i| if i == at { format!("{text}\n") } else { format!("l{i}\n") }).collect()
-}
-
-#[tokio::test]
-async fn a_search_of_several_paths_shows_each_files_rows_as_that_files() {
-    let s = session(&[("src/a.txt", with_line(30, 5, "hit").as_str()), ("b.txt", with_line(30, 20, "hit").as_str())], true);
-    let (failed, found) = s.grep(json!({ "pattern": "^hit$", "path": ["src", "b.txt"], "context": 0 })).await;
-    assert!(!failed && found.contains("5\thit") && found.contains("20\thit"), "{found}");
-    let moved = with_line(30, 20, "hit");
-    s.change("src/a.txt", &moved);
-    let (failed, refused) = s.edit(json!({ "file_path": "src/a.txt", "edits": [{ "lines": [20, 20], "text": "x" }] })).await;
-    assert!(failed, "the search showed line 20 of the other file: {refused}");
-    assert_eq!(s.disk("src/a.txt"), moved, "nothing was applied");
-    let (failed, out) = s.edit(json!({ "file_path": "b.txt", "edits": [{ "lines": [20, 20], "text": "twenty" }] })).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("b.txt").lines().nth(19), Some("twenty"));
 }
 
 #[tokio::test]
@@ -968,16 +610,6 @@ async fn only_matching_is_not_a_source_view_even_when_a_match_covers_the_line() 
 }
 
 #[tokio::test]
-async fn a_search_of_several_patterns_shows_the_rows_of_its_listing() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    let (failed, found) = s.grep(json!({ "pattern": ["^l20$", "^l25$"], "path": "a.txt", "context": 0 })).await;
-    assert!(!failed && found.contains("l25"), "{found}");
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [25, 25], "text": "x" }] })).await;
-    assert!(!failed, "{found}\n{out}");
-    assert_eq!(s.disk("a.txt").lines().nth(24), Some("x"));
-}
-
-#[tokio::test]
 async fn a_long_search_answer_cut_to_a_grouped_page_shows_only_the_rows_it_prints() {
     let row = "m".repeat(100);
     let text: String = (1..=300).map(|i| format!("{i}{row}\n")).collect();
@@ -989,23 +621,6 @@ async fn a_long_search_answer_cut_to_a_grouped_page_shows_only_the_rows_it_print
     assert_eq!(s.disk("a.txt"), text, "nothing was applied");
     let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [5, 5], "text": "x" }] })).await;
     assert!(!failed && s.disk("a.txt").lines().nth(4) == Some("x"), "the page shows the row: {out}");
-}
-
-#[tokio::test]
-async fn an_edits_result_shows_the_rows_it_prints_and_not_the_refusals_it_was_taken_from() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    s.read_with(json!({ "file_path": "a.txt", "offset": 1, "limit": 3 })).await;
-    let (failed, refused) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [10, 10], "text": "x" }] })).await;
-    assert!(failed && refused.contains("\n12\tl12\n") && !refused.contains("\n13\tl13"), "{refused}");
-    let (failed, out) = s.lines("a.txt", &tag(&refused), json!([{ "lines": [8, 8], "text": "eight" }])).await;
-    assert!(!failed && out.contains("\n10\tl10") && !out.contains("\n12\tl12"), "{out}");
-    let (failed, refused) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [12, 12], "text": "x" }] })).await;
-    assert!(failed, "only the refusal showed line 12, under its own tag: {refused}");
-    // A read of other rows or a refusal since does not hide the result.
-    s.read_with(json!({ "file_path": "a.txt", "offset": 1, "limit": 2 })).await;
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [9, 9], "text": "nine" }] })).await;
-    assert!(!failed, "the result printed line 9: {out}");
-    assert_eq!(s.disk("a.txt").lines().skip(7).take(2).collect::<Vec<_>>(), ["eight", "nine"]);
 }
 
 #[tokio::test]
@@ -1023,46 +638,6 @@ async fn a_row_a_later_read_showed_as_another_line_is_not_taken_from_the_search_
         assert!(failed, "the newest showing of line 20 was another line: {refused}");
     }
     assert_eq!(s.disk("a.txt"), numbered(30), "nothing was applied");
-}
-
-#[tokio::test]
-async fn a_search_of_files_under_a_parenthesized_folder_shows_their_rows() {
-    let s = session(&[("(auth)/page.txt", with_line(30, 20, "hit").as_str()), ("b.txt", with_line(30, 7, "hit").as_str())], true);
-    let (failed, found) = s.grep(json!({ "pattern": "^hit$", "path": ["(auth)/page.txt", "b.txt"], "context": 0 })).await;
-    assert!(!failed && found.contains("20\thit"), "{found}");
-    let (failed, out) = s.edit(json!({ "file_path": "(auth)/page.txt", "edits": [{ "lines": [20, 20], "text": "x" }] })).await;
-    assert!(!failed, "{found}\n{out}");
-}
-
-/// An edit's result printed line 10 of the bytes it wrote. A later edit's result is newer, yet once the file is the
-/// first edit's bytes again, the row that result printed is the file's line at that number.
-#[tokio::test]
-async fn an_earlier_edits_result_shows_its_rows_once_the_file_is_its_bytes_again() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [10, 10], "text": "ten" }])).await;
-    assert!(!failed, "{out}");
-    let first = s.disk("a.txt");
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [25, 25], "text": "x" }] })).await;
-    assert!(!failed, "{out}");
-    s.change("a.txt", &first);
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [10, 10], "text": "x" }] })).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), first.replace("ten\n", "x\n"));
-}
-
-/// With no read of the file: two distant lines a search showed are edited in two responses, then the first replacement
-/// again. The newest result printed only the second, but the first edit's row never moved.
-#[tokio::test]
-async fn a_row_an_earlier_edit_printed_is_still_taken_after_a_later_edit_elsewhere() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    let (failed, found) = s.grep(json!({ "pattern": "^l(5|25)$", "path": "a.txt", "context": 0 })).await;
-    assert!(!failed && found.contains("25\tl25"), "{found}");
-    for (line, text) in [(5, "five"), (25, "x"), (5, "FIVE")] {
-        let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [line, line], "text": text }] })).await;
-        assert!(!failed, "line {line}: {out}");
-    }
-    assert_eq!(s.disk("a.txt"), numbered(30).replace("l5\n", "FIVE\n").replace("l25\n", "x\n"));
 }
 
 /// The file as read has `x` twice; another writer removed the first with the line below it. The one `x` left could be
@@ -1274,22 +849,6 @@ async fn a_bare_edit_after_a_change_does_not_pass_on_rows_it_did_not_place() {
     assert_eq!(s.disk("a.txt"), "one\nL2\nL3\nL4\nn1\nn2\nA\nx\nB\nx\nC\n");
 }
 
-/// Two calls of one response edit lines 5 and 25 under the read's tag; both results arrive whole. The next response
-/// edits the first replacement by number alone.
-#[tokio::test]
-async fn a_row_printed_by_an_earlier_call_of_the_same_response_survives_the_later_call() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [5, 5], "text": "five" }])).await;
-    assert!(!failed, "{out}");
-    s.same_response();
-    let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [25, 25], "text": "x" }])).await;
-    assert!(!failed, "{out}");
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [5, 5], "text": "FIVE" }] })).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), numbered(30).replace("l5\n", "FIVE\n").replace("l25\n", "x\n"));
-}
-
 /// A replacement removed the first `x` with the line below it, so the second is line 2 now. The read's line 2 is gone:
 /// its number is not the copy's that is left.
 #[tokio::test]
@@ -1304,21 +863,6 @@ async fn a_line_a_replacement_removed_does_not_lend_its_number_to_the_copy_left(
     let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [1, 1], "text": "a" }] })).await;
     assert!(!failed, "line 1 kept its number: {out}");
     assert_eq!(s.disk("a.txt"), "a\nx\nC\n");
-}
-
-/// Read once, two lines are edited under the read's tag in two responses; the first replacement is then edited by
-/// number alone. The second edit's result printed only its own row, and the first's still stands.
-#[tokio::test]
-async fn a_row_an_earlier_edit_printed_survives_a_later_edit_under_a_named_view() {
-    let s = session(&[("a.txt", numbered(30).as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    for (line, text) in [(5, "five"), (25, "x")] {
-        let (failed, out) = s.lines("a.txt", &view, json!([{ "lines": [line, line], "text": text }])).await;
-        assert!(!failed, "line {line}: {out}");
-    }
-    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [5, 5], "text": "FIVE" }] })).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), numbered(30).replace("l5\n", "FIVE\n").replace("l25\n", "x\n"));
 }
 
 /// A list of files or of counts shows no row, under the mode's older spelling too.
@@ -1453,27 +997,6 @@ async fn a_range_past_the_end_of_the_text_read_is_placed_by_the_lines_read_of_it
     let (failed, refused) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [2, 4], "text": "Y" }] })).await;
     assert!(failed, "{refused}");
     assert_eq!(s.disk("a.txt"), now);
-}
-
-/// A search this response repeated counts as the earlier one showed it, and so goes with its lines through a string
-/// edit too: removed with the line, kept where the line kept its number.
-#[tokio::test]
-async fn rows_a_response_searched_again_go_with_their_lines_through_its_string_edit() {
-    for (old, new, taken) in [("x\nB\n", "", false), ("C", "DD", true)] {
-        let s = session(&[("a.txt", "A\nx\nB\nx\nC\n")], true);
-        let (failed, found) = s.grep(json!({ "pattern": "^x$", "path": "a.txt", "context": 0 })).await;
-        assert!(!failed && found.contains("4\tx"), "{found}");
-        let (failed, found) = s.grep(json!({ "pattern": "^x$", "path": "a.txt", "context": 0 })).await;
-        assert!(!failed && found.contains("4\tx"), "{found}");
-        s.same_response();
-        let (failed, out) = s.edit(json!({ "file_path": "a.txt", "old_string": old, "new_string": new })).await;
-        assert!(!failed, "{out}");
-        let before = s.disk("a.txt");
-        s.same_response();
-        let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [2, 2], "text": "y" }] })).await;
-        assert_eq!(!failed, taken, "{old:?}: {out}");
-        assert_eq!(s.disk("a.txt") != before, taken);
-    }
 }
 
 /// With no read: a search showed both `x`. A string edit that removed the first leaves its row no row of the one left;

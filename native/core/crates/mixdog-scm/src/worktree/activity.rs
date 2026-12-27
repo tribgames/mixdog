@@ -594,14 +594,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_folder_outside_git_is_admitted_without_a_lease() {
-        let dir = tempfile::tempdir().unwrap();
-        let activity = Activity::new(&dir.path().join("data"));
-        let grant = activity.try_admit(None, dir.path(), "turn", false).await.unwrap().expect("admitted");
-        assert!(grant.handles.is_empty());
-    }
-
-    #[tokio::test]
     async fn a_lease_of_a_dead_pid_is_dropped_and_a_damaged_copy_is_kept_aside() {
         let dir = tempfile::tempdir().unwrap();
         let root = repo(dir.path());

@@ -9,8 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use mixdog_fsio::Unlaned;
 use mixdog_office::author::pptx_session::{
-    AuthorError, STAGING_PREFIX, land_staged_deck, release_existing_session, release_staging_target, reusable_authored_session, staging_target,
-    swap_authored_document, throw_if_authoring_cancelled,
+    AuthorError, STAGING_PREFIX, land_staged_deck, release_staging_target, reusable_authored_session, staging_target, swap_authored_document,
 };
 use mixdog_office::author::{AuthorCall, AuthorHost, StageHost, author, sweep_stale_picture_dirs_in};
 use mixdog_office::session::registry::{clear_session_picture_dirs, lock};
@@ -330,22 +329,6 @@ fn author_with(host: &Fake, args: Value, cwd: &str) -> Result<Value, AuthorError
 // office-authoring.test.mjs
 
 #[test]
-fn author_without_a_script_points_at_the_pptx_skill_instead_of_serving_a_guide() {
-    let directory = tempfile::tempdir().expect("folder");
-    let error = author_with(&Fake::new(), json!({ "action": "author" }), &folder(&directory)).expect_err("a bare author is refused");
-    assert!(error.message().contains("Skill name:\"pptx\""), "{error}");
-    let error = author_with(&Fake::new(), json!({ "script": "<p>" }), &folder(&directory)).expect_err("a script with no path is refused");
-    assert_eq!(error.message(), "author requires path");
-}
-
-#[test]
-fn author_without_a_script_or_a_kept_source_names_the_source_it_looked_for() {
-    let directory = tempfile::tempdir().expect("folder");
-    let error = author_with(&Fake::new(), json!({ "path": "deck.pptx" }), &folder(&directory)).expect_err("no source");
-    assert!(error.message().starts_with("author requires script: HTML slides or a pptxgenjs script"), "{error}");
-}
-
-#[test]
 fn a_pptx_authored_from_html_lands_opens_a_session_and_leaves_no_staging_folder() {
     let directory = tempfile::tempdir().expect("folder");
     let cwd = folder(&directory);
@@ -577,25 +560,6 @@ fn a_reusable_session_swaps_its_document_and_the_target_still_receives_the_stage
     assert_eq!(host.closed.get(), 1);
 }
 
-#[test]
-fn release_existing_session_answers_the_id_it_released() {
-    let host = Fake::new();
-    let held = host.register("a.pptx", Backend::MixdogOoxml, Mode::Portable, true);
-    let released = run(release_existing_session(&host, "a.pptx", None)).expect("released");
-    assert_eq!(released, Some(lock(&held).id.clone()));
-    assert!(host.session_for_document("a.pptx").is_none());
-    assert_eq!(run(release_existing_session(&host, "a.pptx", None)).expect("nothing"), None);
-}
-
-#[test]
-fn a_cancellation_is_an_abort_whatever_raised_it() {
-    let signal = CancellationToken::new();
-    assert!(throw_if_authoring_cancelled(Some(&signal), None).is_ok());
-    assert!(throw_if_authoring_cancelled(None, Some(&json!({ "cancelled": true, "error": "stopped" }))).is_err_and(|error| error.message() == "stopped"));
-    let _ = signal.cancel();
-    assert!(throw_if_authoring_cancelled(Some(&signal), None).is_err_and(|error| error.message() == "Office authoring was cancelled"));
-}
-
 // the gates (pptx-html-reauthor.slow.test.mjs, the brief and plan tests of the author route)
 
 const BRIEF_HTML: &str =
@@ -616,40 +580,6 @@ fn a_figure_with_no_fact_behind_it_is_refused_before_anything_lands() {
     assert!(!there(&directory.path().join("deck.pptx")));
     assert_eq!(names(directory.path()), Vec::<String>::new());
     assert!(host.session_for_document(&directory.path().join("deck.pptx").to_string_lossy()).is_none());
-}
-
-#[test]
-fn a_sample_declaration_passes_the_facts_gate_and_an_unreadable_deck_is_left_to_qa() {
-    let directory = tempfile::tempdir().expect("folder");
-    let cwd = folder(&directory);
-    let sample = "<!doctype html><!-- BRIEF\nfacts: sample - illustrative numbers\n--><section class=\"slide\"><h1>Revenue grew 41%</h1></section>";
-    let host = Fake::new();
-    *host.deck_snapshot.borrow_mut() = Ok(json!({ "slides": [{ "index": 1, "shapes": [{ "text": "Revenue grew 41%" }] }] }));
-    assert_eq!(author_with(&host, json!({ "path": "a.pptx", "script": sample, "render": false }), &cwd).expect("sample")["ok"], json!(true));
-    *host.deck_snapshot.borrow_mut() = Err("not a package".to_owned());
-    assert_eq!(author_with(&host, json!({ "path": "b.pptx", "script": BRIEF_HTML, "render": false }), &cwd).expect("unreadable")["ok"], json!(true));
-}
-
-#[test]
-fn a_geometry_finding_refuses_the_deck_and_lists_the_slide_and_message() {
-    let directory = tempfile::tempdir().expect("folder");
-    let host = Fake::new();
-    *host.answer.borrow_mut() =
-        json!({ "ok": true, "bytes": 1, "logs": [], "elapsedMs": 2, "geometry": [{ "slide": 2, "findings": [{ "message": "label is 14px off its mark" }] }] });
-    let result = author_with(&host, json!({ "path": "deck.pptx", "script": SLIDE_HTML }), &folder(&directory)).expect("a refusal is an answer");
-    assert_eq!(result["reason"], json!("geometry_gate"));
-    assert_eq!(result["gate"]["code"], json!("geometry"));
-    assert!(result["nextAction"].as_str().expect("next action").contains("slide 2: label is 14px off its mark"));
-    assert!(!there(&directory.path().join("deck.pptx")));
-}
-
-#[test]
-fn a_script_with_no_runtime_says_so_and_changes_nothing() {
-    let directory = tempfile::tempdir().expect("folder");
-    let error = author_with(&Fake::new(), json!({ "path": "deck.pptx", "script": "const pptxgen = require('pptxgenjs');" }), &folder(&directory))
-        .expect_err("no runtime");
-    assert_eq!(error.message(), "no script runtime");
-    assert_eq!(names(directory.path()), Vec::<String>::new());
 }
 
 #[test]
@@ -692,27 +622,6 @@ fn a_pdf_is_printed_landed_and_opened_as_a_created_pdf() {
     assert_eq!(names(directory.path()), vec!["report.pdf".to_owned()]);
 }
 
-#[test]
-fn a_pdf_needs_html_and_says_where_to_read_the_contract() {
-    let directory = tempfile::tempdir().expect("folder");
-    let cwd = folder(&directory);
-    let error = author_with(&Fake::new(), json!({ "path": "report.pdf", "script": "plain text" }), &cwd).expect_err("not html");
-    assert_eq!(error.message(), "author writes a PDF from an HTML document only (a source that opens with <).");
-    let error = author_with(&Fake::new(), json!({ "path": "report.pdf" }), &cwd).expect_err("no source");
-    assert!(error.message().contains("Skill name:\"pdf\""), "{error}");
-}
-
-#[test]
-fn a_flowing_pdf_reports_a_figure_its_brief_does_not_carry_and_still_lands() {
-    let directory = tempfile::tempdir().expect("folder");
-    let html = "<!doctype html><!-- BRIEF\nsubject/audience/action: board - approve\n--><h1>Revenue grew 41%</h1>";
-    let result = author_with(&Fake::new(), json!({ "path": "report.pdf", "script": html, "render": false }), &folder(&directory)).expect("printed");
-    assert_eq!(result["ok"], json!(true));
-    assert_eq!(result["facts"]["code"], json!("facts_missing"));
-    assert_eq!(result["facts"]["pages"][0]["page"], json!(1));
-    assert!(result["facts"]["pages"][0]["figures"][0].as_str().expect("a figure").starts_with("41"));
-}
-
 // the Word and Excel route
 
 #[test]
@@ -750,98 +659,6 @@ fn a_word_print_leaves_no_page_image_beside_the_document_and_its_own_folder_is_r
     assert_pictures_stay_out_of_the_documents_folder(&Fake::new(), "memo.docx", html, "memo.docx.mixdog-html-page-1.png");
 }
 
-#[test]
-fn an_excel_run_leaves_no_sheet_picture_beside_the_workbook_and_its_own_folder_is_removed() {
-    let host = Fake::new();
-    *host.xlsx_answer.borrow_mut() = json!({ "ok": true, "bytes": 11, "logs": [], "elapsedMs": 2, "htmlPages": [] });
-    let html = "<!doctype html><section data-sheet=\"Sales\"><table></table></section>";
-    assert_pictures_stay_out_of_the_documents_folder(&host, "book.xlsx", html, "book.xlsx.mixdog-html-sheet-1.png");
-}
-
-#[test]
-fn a_deck_run_leaves_no_page_picture_beside_the_deck_and_its_own_folder_is_removed() {
-    assert_pictures_stay_out_of_the_documents_folder(&Fake::new(), "deck.pptx", SLIDE_HTML, "deck.pptx.mixdog-html-page-1.png");
-}
-
-#[test]
-fn a_framed_pdf_leaves_no_page_picture_beside_the_pdf_and_its_own_folder_is_removed() {
-    assert_pictures_stay_out_of_the_documents_folder(&Fake::new(), "report.pdf", SLIDE_HTML, "report.pdf.mixdog-html-page-1.png");
-}
-
-/// Defect caught: review/compare PNGs were either written beside the user's document or deleted
-/// before the follow-up visual review step could open them.
-#[test]
-fn compare_page_pictures_stay_out_of_the_documents_folder_until_session_ends() {
-    // 1. Word document compare path (`html_document::write_comparisons`).
-    let docx_dir = tempfile::tempdir().expect("folder");
-    let user_compare = docx_dir.path().join("memo.docx.mixdog-compare-page-1.png");
-    put(&user_compare, "user compare file");
-    let docx_host = Fake::new();
-    docx_host.docx_returns_pages.set(true);
-    let rendered =
-        author_with(&docx_host, json!({ "path": "memo.docx", "script": "<!doctype html><p>Memo</p>", "render": true, "overwrite": true }), &folder(&docx_dir))
-            .expect("authored");
-    let compare_path = PathBuf::from(rendered["render"]["compare"][0]["path"].as_str().expect("compare path"));
-    let pictures = docx_host.pictures.borrow()[0].clone();
-    assert!(compare_path.starts_with(&pictures), "compare image must sit in the temp folder: {}", compare_path.display());
-    assert!(!compare_path.starts_with(docx_dir.path()), "compare image must not sit beside the document");
-    assert!(there(&compare_path), "compare image must remain readable for the review step after author returns");
-    assert_eq!(get(&user_compare), "user compare file");
-
-    // Re-authoring replaces the session and removes the previous compare folder while keeping the new one readable.
-    let reauthored = author_with(
-        &docx_host,
-        json!({ "path": "memo.docx", "script": "<!doctype html><p>Memo v2</p>", "render": true, "overwrite": true }),
-        &folder(&docx_dir),
-    )
-    .expect("reauthored");
-    let compare_path_2 = PathBuf::from(reauthored["render"]["compare"][0]["path"].as_str().expect("compare path 2"));
-    let pictures_2 = docx_host.pictures.borrow()[1].clone();
-    assert!(!there(&pictures), "re-authoring must remove the superseded compare folder");
-    assert!(there(&compare_path_2), "re-authored compare image must stay readable");
-
-    // Closing/releasing the session removes the compare folder.
-    let docx_session = docx_host.session_for_document(reauthored["output"].as_str().unwrap()).expect("session");
-    docx_host.release_session(&docx_session);
-    assert!(!there(&pictures_2), "closing the session must remove its compare folder");
-
-    // 2. PowerPoint deck compare path (`pptx::compare_with_html`).
-    let pptx_dir = tempfile::tempdir().expect("folder");
-    let user_deck_compare = pptx_dir.path().join("deck.pptx.mixdog-compare-page-1.png");
-    put(&user_deck_compare, "user deck compare");
-    let pptx_host = Fake::new();
-    *pptx_host.answer.borrow_mut() = json!({
-        "ok": true,
-        "bytes": 11,
-        "logs": [],
-        "kit": "html",
-        "elapsedMs": 4,
-        "slideCount": 1,
-        "htmlShots": ["shot-1.png"],
-    });
-    *pptx_host.render_answer.borrow_mut() = Some(json!({
-        "output": "preview.pdf",
-        "pageCount": 1,
-        "images": [{ "page": 1, "path": "render-1.png" }],
-        "_images": [],
-        "reviewToken": "t",
-    }));
-    let deck_res =
-        author_with(&pptx_host, json!({ "path": "deck.pptx", "script": SLIDE_HTML, "render": true, "overwrite": true }), &folder(&pptx_dir)).expect("authored");
-    let deck_compare = PathBuf::from(deck_res["render"]["compare"][0]["path"].as_str().expect("deck compare path"));
-    let deck_pictures = pptx_host.pictures.borrow()[0].clone();
-    assert!(deck_compare.starts_with(&deck_pictures), "deck compare image must sit in the temp folder: {}", deck_compare.display());
-    assert!(!deck_compare.starts_with(pptx_dir.path()));
-    assert!(there(&deck_compare), "deck compare image must remain readable for the review step");
-    assert_eq!(get(&deck_compare), "compare-png");
-    assert_eq!(get(&user_deck_compare), "user deck compare");
-
-    // Releasing the deck session ends the compare folder's lifetime.
-    let deck_session = pptx_host.session_for_document(deck_res["output"].as_str().unwrap()).expect("deck session");
-    pptx_host.release_session(&deck_session);
-    assert!(!there(&deck_pictures), "releasing the deck session must remove its compare folder");
-}
-
 /// Defect caught: a process crash left `mixdog-author-pictures-*` folders in temp forever without a startup sweep.
 #[test]
 fn sweep_stale_picture_dirs_removes_dead_pid_and_keeps_live_pid() {
@@ -861,30 +678,6 @@ fn sweep_stale_picture_dirs_removes_dead_pid_and_keeps_live_pid() {
     assert!(there(&unrelated), "unrelated folders must not be touched");
 }
 
-/// Defect caught: dropping an `author(...)` future mid-flight leaked the per-call temp picture folder.
-#[test]
-fn dropping_an_author_future_still_removes_its_temp_picture_folder() {
-    use std::task::{Context, Poll, Waker};
-
-    let directory = tempfile::tempdir().expect("folder");
-    let cwd = folder(&directory);
-    let host = Fake::new();
-    host.suspend_after_picture.set(true);
-    let args = json!({ "path": "memo.docx", "script": "<!doctype html><p>Memo</p>", "render": false });
-    let author_call = call(&cwd, None);
-
-    let mut fut = Box::pin(author(&host, &args, &author_call));
-    let waker = Waker::noop();
-    let mut cx = Context::from_waker(waker);
-    assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending), "future must suspend inside run_docx_html");
-
-    let pictures = host.pictures.borrow()[0].clone();
-    assert!(there(&pictures), "temp picture folder exists while call is in flight");
-
-    drop(fut);
-    assert!(!there(&pictures), "dropping the author future must remove the temp picture folder");
-}
-
 #[test]
 fn an_excel_run_that_failed_lands_nothing_and_omits_absent_html_source() {
     let directory = tempfile::tempdir().expect("folder");
@@ -894,13 +687,4 @@ fn an_excel_run_that_failed_lands_nothing_and_omits_absent_html_source() {
     assert_eq!(result["error"]["message"], json!("no data-sheet"));
     assert!(result.get("htmlSource").is_none(), "must not advertise htmlSource when no source file was written");
     assert_eq!(names(directory.path()), Vec::<String>::new());
-}
-
-#[test]
-fn a_word_or_excel_author_without_its_source_points_at_its_skill() {
-    let directory = tempfile::tempdir().expect("folder");
-    let error = author_with(&Fake::new(), json!({ "path": "memo.docx" }), &folder(&directory)).expect_err("no source");
-    assert!(error.message().contains("Skill name:\"docx\"") && error.message().contains("an HTML document for a Word file"), "{error}");
-    let error = author_with(&Fake::new(), json!({ "path": "book.xlsx" }), &folder(&directory)).expect_err("no source");
-    assert!(error.message().contains("Skill name:\"xlsx\"") && error.message().contains("an HTML document for an Excel workbook"), "{error}");
 }

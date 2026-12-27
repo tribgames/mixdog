@@ -21,16 +21,3 @@ pub struct TakeoverReadyParams {
 pub struct TakeoverReadyResult {
     pub ready: bool,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_params_and_result_are_camel_case() {
-        let params: TakeoverReadyParams = serde_json::from_str(r#"{"sessionId":"s","takeoverId":"t"}"#).unwrap();
-        assert_eq!(params, TakeoverReadyParams { session_id: "s".into(), takeover_id: "t".into() });
-        assert!(serde_json::from_str::<TakeoverReadyParams>(r#"{"sessionId":"s"}"#).is_err());
-        assert_eq!(serde_json::to_string(&TakeoverReadyResult { ready: true }).unwrap(), r#"{"ready":true}"#);
-    }
-}

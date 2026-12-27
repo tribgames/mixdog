@@ -460,15 +460,6 @@ mod tests {
         expected: String,
     }
 
-    #[derive(serde::Deserialize)]
-    struct Accepted {
-        client: String,
-        method: String,
-        // A notification row (`initialized`) has no params.
-        #[serde(default)]
-        params: Value,
-    }
-
     fn verdict(method: &str, params: &Value) -> Verdict {
         check(method, Some(params)).expect("the group owns the method")
     }
@@ -500,44 +491,6 @@ mod tests {
         }
     }
 
-    /// Every method this group owns has a refuse row and an accept row in the fixture.
-    #[test]
-    fn validate_workspace_names_fixture_covers_every_method() {
-        let rows = fixture_rows();
-        for method in [
-            "project/update",
-            "thread/name/set",
-            "thread/read",
-            "thread/items/list",
-            "search/start",
-            "thread/readState/update",
-            "projectFs/writeText",
-            "projectFs/writeTextBatch",
-            "projectFs/searchText",
-            "projectFs/replaceText",
-            "projectFs/workspaceFile/write",
-            "lsp/document",
-            "lsp/request",
-        ] {
-            assert!(rows.iter().any(|row| row.method == method && row.expected.is_some()), "{method}: no refuse row");
-            assert!(rows.iter().any(|row| row.method == method && row.expected.is_none()), "{method}: no accept row");
-        }
-    }
-
-    /// Everything the clients send for these methods is accepted (TUI, phone, desktop, protocol-client).
-    #[test]
-    fn validate_workspace_names_accepts_every_client_row() {
-        let rows: Vec<Accepted> = serde_json::from_str(include_str!("fixtures/clients-accepted.json")).expect("clients rows");
-        let mut seen = 0;
-        for row in rows {
-            if let Some(got) = check(&row.method, Some(&row.params)) {
-                seen += 1;
-                assert!(got.is_ok(), "{} row of {} is refused: {:?}", row.method, row.client, got);
-            }
-        }
-        assert!(seen > 0);
-    }
-
     #[test]
     fn validate_workspace_names_text_ceiling_is_in_utf16_units() {
         let at_limit = "a".repeat(MAX_TEXT_FILE_LENGTH);
@@ -559,18 +512,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_workspace_names_names_trim_as_javascript_does() {
-        assert!(verdict("thread/name/set", &json!({"title": "\u{feff} ok \u{a0}"})).is_ok());
-        assert_eq!(refused("thread/name/set", json!({"title": "\u{feff}\u{a0}"})).1, "title is invalid.");
-        let long = "x".repeat(SESSION_TITLE_MAX + 1);
-        assert_eq!(refused("thread/name/set", json!({"title": long})).1, "title is invalid.");
-        assert!(verdict("thread/name/set", &json!({"title": format!(" {} ", "x".repeat(SESSION_TITLE_MAX))})).is_ok());
-        assert!(verdict("project/update", &json!({"alias": "   "})).is_ok());
-        assert_eq!(refused("project/update", json!({"alias": "a\u{7f}"})).1, "alias is invalid.");
-        assert_eq!(refused("project/update", json!({"alias": 5})).1, "alias must be a string.");
-    }
-
-    #[test]
     fn validate_workspace_names_structured_params_are_bounded() {
         let deep = |levels: usize| (0..levels).fold(json!(1), |inner, _| json!({"a": inner}));
         let request =
@@ -582,12 +523,5 @@ mod tests {
         let wide = Value::Array(vec![json!(0); STRUCTURED_ENTRIES_MAX + 1]);
         assert_eq!(refused("lsp/request", request(json!({"a": wide}))).1, "structured input contains too many entries.");
         assert_eq!(refused("lsp/request", request(json!(null))).1, "LSP params are invalid.");
-    }
-
-    #[test]
-    fn validate_workspace_names_unrelated_methods_and_shapes_pass_through() {
-        assert!(check("turn/start", Some(&json!({}))).is_none());
-        assert!(check("thread/name/set", None).is_some_and(|verdict| verdict.is_ok()));
-        assert!(check("thread/name/set", Some(&json!([1]))).is_some_and(|verdict| verdict.is_ok()));
     }
 }

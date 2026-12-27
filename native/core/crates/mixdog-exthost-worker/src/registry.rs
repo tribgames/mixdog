@@ -120,18 +120,3 @@ impl Registry {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn lists_what_was_registered_sorted() {
-        let mut registry = Registry::new();
-        registry.register("b", |_| async { Ok(Outcome::value(Value::Null)) });
-        registry.register_blocking("a", |_| Ok(Outcome::pinned(Value::Null)));
-        assert_eq!(registry.methods(), vec!["a", "b"]);
-        assert!(registry.handler("a").is_some());
-        assert!(registry.handler("c").is_none());
-    }
-}

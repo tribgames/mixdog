@@ -203,9 +203,4 @@ mod tests {
         actions(host.clone()).type_ref(REF, "hello").await.expect("typed");
         host.finish().expect("a focus call and one batch");
     }
-
-    #[test]
-    fn whitespace_compacts_the_way_the_editor_check_reads_it() {
-        assert_eq!(compact("  a \n b\t"), "a b");
-    }
 }

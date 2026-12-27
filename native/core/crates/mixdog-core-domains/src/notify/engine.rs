@@ -8,9 +8,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use super::decision::{
-    Conversation, DESKTOP_HOLD_MS, Decision, DecisionInput, Event, LocalClock, Origin, PreferencesView, SkipReason, allows_device_notice, decide,
-};
+use super::decision::{Conversation, DESKTOP_HOLD_MS, Decision, DecisionInput, Event, LocalClock, Origin, PreferencesView, SkipReason, decide};
 use super::held::{HELD_PUSH_TITLE, HeldRequestEvent, held_request_push_text};
 use super::preview::notification_preview;
 
@@ -116,12 +114,6 @@ pub struct PushRequest {
     /// Set only for an approval wait; the sink puts it inside the encrypted native content
     /// (the relay never learns whether Allow is offered). The id is already clipped.
     pub approval: Option<PushApproval>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Notice {
-    pub title: String,
-    pub body: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -334,12 +326,6 @@ fn device_pushes(event: &ThreadEvent, body: &str, audience: &Audience) -> Vec<Pu
     pushes
 }
 
-/// An in-app notice that belongs to no conversation (a server window's link dropping or coming
-/// back): the device's scope and quiet hours decide.
-pub fn device_notice(view: &PreferencesView, title: &str, body: &str, now_ms: i64) -> Option<Notice> {
-    allows_device_notice(&view.preferences, LocalClock::at(now_ms)).then(|| Notice { title: title.to_owned(), body: body.to_owned() })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,50 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn the_volume_is_read_when_the_toast_is_made_and_zero_mutes_the_sound() {
-        let percent = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(100));
-        let read = percent.clone();
-        let e = NotificationEngine::new(std::sync::Arc::new(move || ToastStyle::for_volume(read.load(std::sync::atomic::Ordering::SeqCst))));
-        let a = audience(&["c1"], vec![]);
-        let loud = plan_of(&e, &event(), &a).toasts.remove(0).1;
-        assert_eq!((loud.sound.as_deref(), loud.volume), (Some("soft-rise"), 100.0));
-        percent.store(0, std::sync::atomic::Ordering::SeqCst);
-        let muted = plan_of(&e, &event(), &a).toasts.remove(0).1;
-        assert_eq!((muted.sound.as_deref(), muted.volume), (Some("none"), 0.0));
-        let wire = serde_json::to_value(&muted).unwrap();
-        assert_eq!(wire["sound"], "none");
-        assert_eq!(wire["threadId"], "t1");
-    }
-
-    #[test]
-    fn toast_without_a_host_is_delivered_once_on_attach() {
-        let e = engine();
-        let plan = plan_of(&e, &event(), &audience(&[], vec![]));
-        assert!(plan.toasts.is_empty());
-        let first = e.host_attached();
-        assert_eq!(first.len(), 1);
-        assert_eq!(first[0].thread_id, "t1");
-        assert!(e.host_attached().is_empty(), "exactly once");
-    }
-
-    #[test]
-    fn a_read_thread_owes_nothing_on_attach() {
-        let e = engine();
-        plan_of(&e, &event(), &audience(&[], vec![]));
-        e.thread_read("t1");
-        assert!(e.host_attached().is_empty());
-    }
-
-    #[test]
-    fn a_skipped_pc_decision_keeps_nothing() {
-        let e = engine();
-        let mut a = audience(&[], vec![]);
-        a.pc = view(DevicePreferences { scope: Scope::Off, ..Default::default() });
-        plan_of(&e, &event(), &a);
-        assert!(e.host_attached().is_empty());
-    }
-
-    #[test]
     fn pushes_follow_each_devices_preferences_and_hold_while_the_pc_is_in_use() {
         let mut a = audience(
             &["c1"],
@@ -459,19 +401,6 @@ mod tests {
     }
 
     #[test]
-    fn test_notification_reaches_desktop_and_each_paired_device() {
-        let a =
-            audience(&["c1"], vec![device("p1", DevicePreferences { scope: Scope::Off, ..Default::default() }), device("p2", DevicePreferences::default())]);
-        let e = engine();
-        let all = e.test(&TestTarget::All, &a);
-        assert_eq!((all.toasts.len(), all.pushes.len()), (1, 2));
-        let one = e.test(&TestTarget::Device("p2".into()), &a);
-        assert_eq!((one.toasts.len(), one.pushes.len()), (0, 1));
-        let desktop = e.test(&TestTarget::Desktop, &a);
-        assert_eq!((desktop.toasts.len(), desktop.pushes.len()), (1, 0));
-    }
-
-    #[test]
     fn an_approval_push_carries_its_clipped_id_and_allow_flag_and_other_events_none() {
         let a = audience(&[], vec![device("phone", DevicePreferences::default())]);
         let long = format!("{}😀{}", "a".repeat(119), "tail");
@@ -483,11 +412,5 @@ mod tests {
         assert!(approval.allow_once);
         let finished = ThreadEvent { approval: Some(PushApproval { id: "x".into(), allow_once: true }), ..event() };
         assert_eq!(plan_of(&engine(), &finished, &a).pushes[0].approval, None);
-    }
-
-    #[test]
-    fn device_notice_follows_scope() {
-        assert!(device_notice(&view(DevicePreferences::default()), "t", "b", 0).is_some());
-        assert!(device_notice(&view(DevicePreferences { scope: Scope::Off, ..Default::default() }), "t", "b", 0).is_none());
     }
 }

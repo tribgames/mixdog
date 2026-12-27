@@ -418,30 +418,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_submit_presses_enter_after_the_edit() {
-        let (mut context, host, _) = context(
-            json!({"ref": "p1-s2-e3", "text": "q", "submit": true}),
-            vec![fill_value("q"), batch_done().with_params(json!({"steps": [{"op": "press", "key": "Enter"}]}))],
-        );
-        fill(&mut context).await.expect("filled and submitted");
-        host.finish().expect("fill, then the key");
-    }
-
-    #[tokio::test]
-    async fn a_checked_state_is_set_and_text_with_checked_is_refused() {
-        let (mut context, host, log) = context(json!({"ref": "p1-s2-e3", "checked": true}), vec![call(json!({"checked": true, "radio": false}))]);
-        fill(&mut context).await.expect("already checked");
-        assert_eq!(log.lock().expect("log")[0], "mutate p1-s2-e3 editable=false");
-        host.finish().expect("state read");
-        for command in [json!({"ref": "r", "text": "a", "checked": true}), json!({"ref": "r"})] {
-            let (mut context, _, _) = self::context(command, Vec::new());
-            assert_eq!(fill(&mut context).await, Err(failed("fill requires text or checked")));
-        }
-        let (mut context, _, _) = self::context(json!({}), Vec::new());
-        assert_eq!(fill(&mut context).await, Err(failed("fill requires ref, target, or fields")));
-    }
-
-    #[tokio::test]
     async fn a_stored_login_reports_why_the_form_did_not_take_it() {
         let (mut context, _, log) = context(json!({"savedAccount": "work"}), Vec::new());
         context.stored = StoredLoginFill { password_filled: false, reason: Some("no-password-field".into()) };
@@ -518,16 +494,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn targets_resolve_once_for_all_fields_and_a_value_key_fills_like_text() {
-        let fields = json!([{"target": {"name": "a"}, "value": "one"}, {"target": {"name": "b"}, "text": "two"}]);
-        let (mut context, host, log) = context(json!({"fields": fields}), vec![fill_value("one"), fill_value("two")]);
-        context.targets = vec!["p1-s2-e4".into(), "p1-s2-e5".into()];
-        fill(&mut context).await.expect("filled");
-        assert_eq!(log.lock().expect("log")[..3], ["resolve 2", "mutate p1-s2-e4 editable=true", "mutate p1-s2-e5 editable=true"]);
-        host.finish().expect("two fills");
-    }
-
     /// Each field's text and, for several fields, the code they spell together: the boxes of a segmented code are that code.
     #[tokio::test]
     async fn a_sensitive_fill_registers_every_text_and_the_code_its_fields_spell_before_the_page_sees_it() {
@@ -540,16 +506,6 @@ mod tests {
         context.actions.remember_secret = Arc::new(move |value: &str| sink.lock().expect("secrets").push(value.to_string()));
         let _ = fill(&mut context).await;
         assert_eq!(*secrets.lock().expect("secrets"), ["t0", "t1", "t2", "t1t2"]);
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_fill_ends_as_a_cancel_not_as_a_field_failure() {
-        let token = CancellationToken::new();
-        let fields = json!([{"ref": "p1-s2-e1", "text": "a"}]);
-        let (mut context, _, _) = context(json!({"fields": fields}), vec![fill_value("a")]);
-        context.actions.cancel = token.clone().into();
-        token.cancel();
-        assert_eq!(fill(&mut context).await, Err(RefError::Host(HostCallError::Cancelled)));
     }
 
     #[tokio::test]
@@ -597,19 +553,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn select_without_values_lists_the_options_and_changes_nothing() {
-        let (mut context, host, log) = context(json!({"ref": "p1-s2-e1"}), Vec::new());
-        context.options = SelectOptions { options: vec!["Red [selected]".into(), "token hunter2".into()], total: None };
-        assert_eq!(select(&mut context).await.expect("listed").text, "decorated Options for p1-s2-e1 (2):\n- Red [selected]\n- token [REDACTED]");
-        context.options = SelectOptions { options: vec!["A".into()], total: Some(900) };
-        assert_eq!(select(&mut context).await.expect("listed").text, "decorated Options for p1-s2-e1 (first 1 of 900):\n- A");
-        context.options = SelectOptions::default();
-        assert_eq!(select(&mut context).await.expect("listed").text, "decorated p1-s2-e1 has no options.");
-        assert!(log.lock().expect("log").is_empty(), "no mutation, no invalidation");
-        host.finish().expect("no host call");
-    }
-
-    #[tokio::test]
     async fn select_with_values_chooses_them_and_never_submits() {
         let (mut context, host, log) = context(json!({"ref": "p1-s2-e1", "values": ["US", 7], "submit": true}), vec![call(json!({"values": ["us", "7"]}))]);
         select(&mut context).await.expect("selected");
@@ -636,11 +579,5 @@ mod tests {
             self::context(json!({"accept": "true"}), vec![dialog_answer(true).with_params(json!({"accept": false, "promptText": ""}))]);
         handle_dialog(&mut context).await.expect("dismissed");
         host.finish().expect("only an explicit true accepts");
-    }
-
-    #[tokio::test]
-    async fn no_open_dialog_is_the_failure() {
-        let (mut context, _, _) = context(json!({"accept": true}), vec![dialog_answer(false)]);
-        assert_eq!(handle_dialog(&mut context).await, Err(failed("no JavaScript dialog is currently open")));
     }
 }

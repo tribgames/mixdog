@@ -78,31 +78,6 @@ impl Tool for Hang {
     }
 }
 
-/// Reports `text` as its stage, then holds until the test lets every probe go or the turn's token ends it.
-pub(super) struct Probe {
-    pub(super) spec: ToolSpec,
-    pub(super) reported: tokio::sync::watch::Sender<Vec<String>>,
-    pub(super) release: tokio::sync::watch::Receiver<bool>,
-}
-
-#[async_trait]
-impl Tool for Probe {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-    async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        let text = args["text"].as_str().unwrap_or_default().to_owned();
-        ctx.progress.progress(ToolProgress::Stage(text.clone()));
-        self.reported.send_modify(|reported| reported.push(text.clone()));
-        let mut release = self.release.clone();
-        tokio::select! {
-            _ = release.wait_for(|go| *go) => {}
-            () = ctx.cancel.cancelled() => {}
-        }
-        Ok(ToolOutput { parts: vec![ToolPart::Text(format!("probed:{text}"))], ..ToolOutput::default() })
-    }
-}
-
 pub(super) struct Boom(pub(super) ToolSpec);
 
 impl Boom {

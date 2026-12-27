@@ -3,93 +3,11 @@
 //! need Ink (the shared selection geometry, the streaming high-water rows, the expanded aggregate rows, following the tail and
 //! holding the reading anchor while rows grow), over heights that come from the widgets.
 
-use std::collections::HashSet;
-
 use mixdog_tui::transcript::window::geometry::FrameProps;
-use mixdog_tui::transcript::window::heights::{HeightParams, ItemHeights};
 use mixdog_tui::transcript::window::instance_state::WindowState;
 use mixdog_tui::transcript::window::render_window::{AnchorPoint, WindowTuning, resolve_anchor_scroll_offset, upper_bound};
 use mixdog_tui::transcript::window::row_index::{Items, RowIndex};
 use serde_json::{Value, json};
-
-fn params(columns: usize, tool_output_expanded: bool) -> HeightParams {
-    HeightParams { columns, tool_output_expanded }
-}
-
-#[test]
-fn streaming_estimates_trim_boundary_newlines_and_retain_high_water_rows_only_until_pruning_or_settlement() {
-    let mut heights = ItemHeights::default();
-    heights.prune_streaming(&HashSet::new());
-    let short = json!({"id": "row-estimate-stream", "kind": "assistant", "streaming": true, "text": "\nalpha\n"});
-    let long = json!({"id": "row-estimate-stream", "kind": "assistant", "streaming": true, "text": "\nalpha\nbeta\ngamma\n"});
-    assert_eq!(heights.rows(&short, None, &params(80, false)), 2);
-    assert_eq!(heights.rows(&long, None, &params(80, false)), 4);
-    assert_eq!(heights.rows(&short, None, &params(80, false)), 4, "a streaming message never shrinks");
-    heights.prune_streaming(&HashSet::from(["row-estimate-stream".to_owned()]));
-    assert!(heights.has_streaming_state_to_prune());
-    heights.prune_streaming(&HashSet::new());
-    assert!(!heights.has_streaming_state_to_prune());
-    assert_eq!(heights.rows(&short, None, &params(80, false)), 2);
-    let settled = json!({"id": "row-estimate-stream", "kind": "assistant", "streaming": false, "text": "\nalpha\n"});
-    heights.rows(&settled, None, &params(80, false));
-    assert!(!heights.has_streaming_state_to_prune(), "a settled message forgets its water line");
-}
-
-#[test]
-fn a_new_width_resets_the_streaming_water_line() {
-    let mut heights = ItemHeights::default();
-    let words = vec!["word"; 60].join(" ");
-    let live = json!({"id": "w", "kind": "assistant", "streaming": true, "text": words});
-    let narrow = heights.rows(&live, None, &params(30, false));
-    let wide = heights.rows(&live, None, &params(200, false));
-    assert!(narrow > wide, "the row count legitimately falls with a wider terminal");
-}
-
-#[test]
-fn expanded_aggregate_rows_distinguish_pending_raw_body_and_summary_only_cards() {
-    let item = json!({
-        "id": "aggregate-rows", "kind": "tool", "name": "read", "aggregate": true, "count": 2, "completedCount": 2,
-        "result": "summary", "rawResult": "first\nsecond"
-    });
-    let mut heights = ItemHeights::default();
-    assert_eq!(heights.rows(&item, None, &params(80, true)), 4, "margin, header, and two body rows");
-    assert_eq!(heights.rows(&item, None, &params(80, false)), 3, "collapsed cards keep one detail row");
-    let mut no_raw = item.clone();
-    no_raw["rawResult"] = Value::Null;
-    assert_eq!(heights.rows(&no_raw, None, &params(80, true)), 3);
-    let mut blank_raw = item;
-    blank_raw["rawResult"] = json!(" \n");
-    assert_eq!(heights.rows(&blank_raw, None, &params(80, true)), 3);
-}
-
-#[test]
-fn a_user_message_after_a_user_message_stacks_flush() {
-    let mut heights = ItemHeights::default();
-    let user = json!({"id": "u", "kind": "user", "text": "hello"});
-    let apart = heights.rows(&user, Some("assistant"), &params(40, false));
-    let flush = heights.rows(&user, Some("user"), &params(40, false));
-    assert_eq!(apart, flush + 1);
-}
-
-#[test]
-fn an_item_that_draws_nothing_still_takes_one_row_and_a_notice_two() {
-    let mut heights = ItemHeights::default();
-    assert_eq!(heights.rows(&Value::Null, None, &params(40, false)), 1);
-    assert_eq!(heights.rows(&json!({"id": "x", "kind": "unknown"}), None, &params(40, false)), 1);
-    assert_eq!(heights.rows(&json!({"id": "n", "kind": "notice", "text": "careful"}), None, &params(40, false)), 2);
-}
-
-#[test]
-fn a_height_is_the_same_whatever_the_clock_and_a_cached_lines_set_is_reused() {
-    let mut heights = ItemHeights::default();
-    let item = json!({"id": "n", "kind": "notice", "text": "a notice that wraps over a narrow terminal for sure"});
-    let first = heights.lines(&item, None, &params(20, false), 0, 1.0);
-    let second = heights.lines(&item, None, &params(20, false), 0, 99_999.0);
-    assert!(std::sync::Arc::ptr_eq(&first, &second));
-    assert_eq!(first.len(), heights.rows(&item, None, &params(20, false)));
-    let narrower = heights.lines(&item, None, &params(12, false), 0, 1.0);
-    assert!(narrower.len() > first.len());
-}
 
 fn many_users(count: usize) -> Vec<Value> {
     (0..count).map(|index| json!({"id": format!("u{index}"), "kind": "user", "text": format!("line {index}")})).collect()

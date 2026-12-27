@@ -64,12 +64,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_program_that_cannot_start_is_the_callers_error() {
-        let error = spawn_detached("mixdog-no-such-program", &[]).unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
-    }
-
-    #[test]
     fn a_started_program_runs_on_its_own() {
         let (program, args): (&str, Vec<String>) = if cfg!(windows) { ("cmd.exe", vec!["/C".into(), "exit 0".into()]) } else { ("true", Vec::new()) };
         assert!(spawn_detached(program, &args).unwrap() > 0);

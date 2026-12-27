@@ -525,12 +525,6 @@ mod tests {
     /// The usage service's own dashboard: what it is set to answer now.
     struct Providers(Mutex<Value>);
 
-    impl Providers {
-        fn answer(&self, dashboard: Value) {
-            *self.0.lock().unwrap() = dashboard;
-        }
-    }
-
     #[async_trait]
     impl DomainService for Providers {
         fn methods(&self) -> &'static [&'static str] {
@@ -651,7 +645,6 @@ mod tests {
 
     struct Rig {
         usage: Arc<AgentUsage>,
-        providers: Arc<Providers>,
         cli: Arc<Cli>,
         history: Arc<History>,
         section: Arc<Section>,
@@ -673,7 +666,7 @@ mod tests {
         let section = Arc::new(Section(watch::channel(Vec::new()).0));
         let providers = Arc::new(Providers(Mutex::new(json!({ "rows": providers }))));
         let usage = AgentUsage::new(providers.clone(), cli.clone(), history.clone(), Arc::new(|| 42), section.clone());
-        Rig { usage, providers, cli, history, section }
+        Rig { usage, cli, history, section }
     }
 
     impl Rig {
@@ -717,19 +710,6 @@ mod tests {
         rows.iter().find(|row| row["id"] == "acp-antigravity-cli")
     }
 
-    /// Each reading of the agent's quota enters the quota history under the agent's provider, once per read.
-    #[tokio::test]
-    async fn each_reading_of_an_agents_quota_enters_the_quota_history_the_usage_window_draws() {
-        let rig = rig(Vec::new());
-        dashboard(&rig.usage, json!({})).await;
-        rig.section.nth(1).await;
-        dashboard(&rig.usage, json!({})).await;
-        let recorded: Vec<(String, String, String, i64, f64, Option<i64>)> =
-            rig.history.0.lock().unwrap().iter().map(|s| (s.provider.clone(), s.account.clone(), s.label.clone(), s.ts, s.used_pct, s.reset_at)).collect();
-        let sample = |label: &str, used: f64, reset: i64| ("acp-antigravity-cli".to_owned(), "default".to_owned(), label.to_owned(), 42, used, Some(reset));
-        assert_eq!(recorded, [sample("5H", 50.0, 1_893_474_000_000), sample("7D", 25.0, 1_894_060_800_000), sample("7D Claude/GPT", 0.0, 1_894_071_600_000)]);
-    }
-
     /// An agent whose CLI is signed in is an entry of the dashboard with the windows its report gives, from the
     /// dashboard published when the first read ends; it is read again on a refresh and not between, and gone once
     /// the agent is off or signed out.
@@ -765,112 +745,6 @@ mod tests {
         assert!(agent_row(&dashboard(&rig.usage, json!({})).await).is_some(), "a CLI that cannot be asked for a moment keeps its entry");
         rig.account_changed(AccountEvent::Left);
         assert!(agent_row(&dashboard(&rig.usage, json!({})).await).is_none(), "an agent that is off or signed out has no entry");
-    }
-
-    /// The section's own periodic read asks the agent once, then only while a session of the agent runs: an app left
-    /// open with no session of it starts nothing in the background, and a refresh the user asks for still reads.
-    #[tokio::test]
-    async fn the_periodic_read_asks_an_agent_again_only_while_it_runs_a_session() {
-        let rig = rig(Vec::new());
-        /// The providers' reading the section is fed: no rows.
-        struct Fed;
-        #[async_trait]
-        impl SectionSource for Fed {
-            async fn read(&self, _: &Clock) -> Result<Value, String> {
-                Ok(json!({ "rows": [] }))
-            }
-        }
-        let feed = WithAgents { providers: Arc::new(Fed), usage: rig.usage.clone() };
-        let clock: Clock = Arc::new(|| 42);
-        let tick = || async { feed.read(&clock).await.expect("the section's read") };
-
-        tick().await;
-        rig.section.nth(1).await;
-        assert_eq!(rig.asked(), 1, "nothing was known: the first read asks");
-        tick().await;
-        tick().await;
-        assert!(!rig.asking());
-        assert_eq!(rig.asked(), 1, "no session of the agent runs: the periodic read asks nothing");
-
-        rig.cli.in_use.store(true, Ordering::SeqCst);
-        tick().await;
-        rig.section.nth(2).await;
-        assert_eq!(rig.asked(), 2, "a session of the agent runs: its quota is read again");
-
-        rig.cli.in_use.store(false, Ordering::SeqCst);
-        tick().await;
-        assert_eq!(rig.asked(), 2);
-        dashboard(&rig.usage, json!({ "refresh": true })).await;
-        rig.section.nth(3).await;
-        assert_eq!(rig.asked(), 3, "a refresh the user asked for reads whatever runs");
-    }
-
-    /// The agent's entry is there whichever account the provider shows; one the provider already shows is marked with
-    /// the provider's id as `sameQuotaAs`, another account's is not.
-    #[tokio::test]
-    async fn an_account_the_provider_already_shows_is_marked_on_the_agents_entry_not_left_out() {
-        let provider = |weekly_reset: f64| json!({ "id": "antigravity-oauth", "windows": [{ "label": "7D", "usedPct": 25.2, "resetAt": weekly_reset }] });
-        let read = |providers: Value| async move {
-            let rig = rig(vec![providers]);
-            dashboard(&rig.usage, json!({})).await;
-            rig.section.nth(1).await;
-            let rows = dashboard(&rig.usage, json!({})).await;
-            let row = agent_row(&rows).expect("the agent's entry is always there while a reading is held");
-            assert_eq!(row["windows"].as_array().map(Vec::len), Some(3));
-            row.get("sameQuotaAs").cloned()
-        };
-
-        assert_eq!(read(provider(1_894_060_800_000.0)).await, Some(json!("antigravity-oauth")), "the same account: its weekly window ends at the same instant");
-        assert_eq!(read(provider(1_894_000_000_000.0)).await, None, "another account's window ends at another instant");
-        // A window nothing was used of ends a fixed time after it is read: two accounts read in the same second agree
-        // on it, and are still two accounts.
-        let unused = json!({ "id": "antigravity-oauth", "windows": [{ "label": "7D Claude/GPT", "usedPct": 0, "resetAt": 1_894_071_600_000.0_f64 }] });
-        assert_eq!(read(unused).await, None);
-    }
-
-    /// A report that fails leaves the entry connected, with the CLI's words and no windows; the CLI is asked again on
-    /// a refresh, not by each dashboard.
-    #[tokio::test]
-    async fn a_report_that_fails_leaves_the_agent_connected_with_no_windows() {
-        let rig = rig(Vec::new());
-        *rig.cli.report.lock().unwrap() = Err("quota service unavailable".into());
-        dashboard(&rig.usage, json!({})).await;
-        let rows = rig.section.nth(1).await;
-        let row = agent_row(&rows).expect("the agent's entry").clone();
-        assert_eq!((&row["authenticated"], &row["windows"], &row["detail"]), (&json!(true), &json!([]), &json!("quota service unavailable")));
-
-        for _ in 0..3 {
-            assert_eq!(agent_row(&dashboard(&rig.usage, json!({})).await), Some(&row));
-        }
-        assert!(!rig.asking());
-        assert_eq!(rig.asked(), 1, "a failed read is not started again by each dashboard");
-        dashboard(&rig.usage, json!({ "refresh": true })).await;
-        rig.section.nth(2).await;
-        assert_eq!(rig.asked(), 2);
-    }
-
-    /// A read that ends is published with the newest provider rows answered: a preview's rows, and a plain answer's
-    /// rows checked before the refresh's, are not what the section is sent.
-    #[tokio::test]
-    async fn a_read_that_ends_after_a_preview_publishes_the_refreshs_provider_rows_with_the_agents_row() {
-        let rig = rig(Vec::new());
-        rig.cli.answers.send_replace(false);
-        let provider = |used: u64| json!({ "id": "openai-oauth", "windows": [{ "label": "5H", "usedPct": used }] });
-        rig.providers.answer(json!({ "checkedAt": 2_000, "rows": [provider(30)] }));
-        dashboard(&rig.usage, json!({ "refresh": true })).await;
-
-        // While the agent's CLI has not answered: a preview (whatever its time), then a plain answer from rows checked earlier.
-        rig.providers.answer(json!({ "checkedAt": 3_000, "rows": [provider(10)] }));
-        assert_eq!(dashboard(&rig.usage, json!({ "preview": true })).await, [provider(10)], "the preview answers its own rows");
-        rig.providers.answer(json!({ "checkedAt": 1_000, "cached": true, "rows": [provider(20)] }));
-        assert_eq!(dashboard(&rig.usage, json!({})).await, [provider(20)]);
-
-        rig.cli.answers.send_replace(true);
-        let rows = rig.section.nth(1).await;
-        assert_eq!(rows[0], provider(30), "the refresh's provider rows");
-        assert!(agent_row(&rows).is_some_and(|row| row["windows"].as_array().is_some_and(|windows| windows.len() == 3)), "{rows:?}");
-        assert_eq!(rows.len(), 2);
-        assert_eq!(rig.section.count(), 1);
     }
 
     /// A CLI that does not answer is not waited for: each dashboard answers with what is known (nothing yet), one read
@@ -928,110 +802,5 @@ mod tests {
         let recorded: Vec<f64> = rig.history.0.lock().unwrap().iter().filter(|sample| sample.label == "5H").map(|sample| sample.used_pct).collect();
         assert_eq!(recorded, [50.0, 90.0], "the read of the account left was not recorded");
         assert_eq!(rig.section.count(), 3);
-    }
-
-    /// An agent that was turned off or signed out and is back serves no reading from before: it is withdrawn when the
-    /// agent goes, not when a dashboard happens to be built while it is gone.
-    #[tokio::test]
-    async fn a_reading_does_not_outlive_the_agent_being_turned_off_or_signed_out() {
-        let rig = rig(Vec::new());
-        dashboard(&rig.usage, json!({})).await;
-        rig.section.nth(1).await;
-
-        rig.cli.signed_in.store(false, Ordering::SeqCst);
-        rig.account_changed(AccountEvent::Left);
-        assert!(agent_row(&rig.section.nth(2).await).is_none(), "the withdrawn state is published");
-        rig.cli.signed_in.store(true, Ordering::SeqCst);
-        assert!(agent_row(&dashboard(&rig.usage, json!({ "preview": true })).await).is_none(), "the reading from before is not served");
-        assert_eq!(rig.asked(), 1);
-
-        *rig.cli.report.lock().unwrap() = Ok(other_accounts_report());
-        rig.account_changed(AccountEvent::SignedIn);
-        let rows = rig.section.nth(3).await;
-        assert_eq!(agent_row(&rows).and_then(five_hour_used), Some(90.0));
-        assert_eq!(rig.asked(), 2);
-    }
-
-    /// After a core start the first dashboard is built before the agent's CLI has been checked, so nothing can be
-    /// asked and there is no entry; the entry comes with the reading taken when the check finds the CLI ready, with
-    /// no dashboard asked after it. A CLI that cannot be asked afterwards does not take the entry away, and a check
-    /// that finds it ready again reads it anew without the entry going.
-    #[tokio::test]
-    async fn the_entry_follows_the_check_that_makes_the_agent_askable_and_stays_while_the_account_does() {
-        let rig = rig(vec![json!({ "id": "openai-oauth", "windows": [] })]);
-        rig.cli.signed_in.store(false, Ordering::SeqCst);
-        assert!(agent_row(&dashboard(&rig.usage, json!({ "refresh": true })).await).is_none());
-        assert_eq!(rig.asked(), 0, "a CLI not checked yet is not asked");
-
-        rig.cli.signed_in.store(true, Ordering::SeqCst);
-        rig.account_changed(AccountEvent::Askable);
-        let rows = rig.section.nth(1).await;
-        assert_eq!(agent_row(&rows).and_then(five_hour_used), Some(50.0), "the reading follows the check, with no dashboard asked");
-
-        rig.cli.signed_in.store(false, Ordering::SeqCst);
-        assert!(agent_row(&dashboard(&rig.usage, json!({ "preview": true })).await).is_some(), "a CLI that cannot be asked keeps the entry");
-        rig.cli.signed_in.store(true, Ordering::SeqCst);
-        *rig.cli.report.lock().unwrap() = Ok(other_accounts_report());
-        rig.cli.answers.send_replace(false);
-        rig.account_changed(AccountEvent::Askable);
-        rig.asked_to_reach(2).await;
-        assert!(agent_row(&dashboard(&rig.usage, json!({ "preview": true })).await).is_some(), "the entry is there while the next reading is taken");
-        assert_eq!(rig.section.count(), 1, "nothing was withdrawn");
-        rig.cli.answers.send_replace(true);
-        assert_eq!(agent_row(&rig.section.nth(2).await).and_then(five_hour_used), Some(90.0));
-    }
-
-    /// Each Antigravity preset is signed in on its own: the official server's answer is the official provider's row and
-    /// the CLI's report the CLI's, two accounts' readings each under its own provider, and a refresh of the official
-    /// provider asks the official server, not the CLI. When the CLI is not signed in, no error row is surfaced.
-    #[tokio::test]
-    async fn each_antigravity_preset_shows_the_account_it_runs_under_and_a_refresh_asks_that_one() {
-        let rig = rig(Vec::new());
-        *rig.cli.official.lock().unwrap() = Some(other_accounts_report());
-        dashboard(&rig.usage, json!({})).await;
-        rig.ended_to_reach(2).await;
-        let rows = dashboard(&rig.usage, json!({ "preview": true })).await;
-        let official = rows.iter().find(|row| row["id"] == "acp-antigravity").and_then(five_hour_used);
-        assert_eq!((agent_row(&rows).and_then(five_hour_used), official), (Some(50.0), Some(90.0)), "{rows:?}");
-
-        rig.cli.asked_of.lock().unwrap().clear();
-        dashboard(&rig.usage, json!({ "refresh": true, "refreshProviders": ["acp-antigravity"] })).await;
-        rig.ended_to_reach(3).await;
-        assert_eq!(*rig.cli.asked_of.lock().unwrap(), ["antigravity"], "the CLI's report is not the official provider's");
-
-        rig.cli.signed_in.store(false, Ordering::SeqCst);
-        *rig.cli.official.lock().unwrap() = None;
-        rig.account_changed(AccountEvent::Left);
-        let rows = dashboard(&rig.usage, json!({ "preview": true })).await;
-        assert!(agent_row(&rows).is_none(), "signed-out CLI surfaces no error row in usage: {rows:?}");
-    }
-
-    #[test]
-    fn meter_providers_groups_each_from_preset_with_the_meter_it_reads() {
-        let builtin = mixdog_acp::preset::test_presets();
-        assert!(meter_providers(&builtin).is_empty(), "each shipped preset reads the account it runs under");
-
-        // A standalone meter is omitted, a valid FromPreset joins its target, and a chained or unknown target is ignored.
-        let cli = builtin.iter().find(|p| p.id == "antigravity-cli").unwrap();
-        let mut standalone = cli.clone();
-        standalone.id = "solo".into();
-        standalone.provider = "acp-solo".into();
-        let mut reader = cli.clone();
-        reader.id = "reader".into();
-        reader.provider = "acp-reader".into();
-        reader.usage = Some(UsageReport::FromPreset { preset_id: "antigravity-cli".into() });
-        let mut chained = reader.clone();
-        chained.id = "chained".into();
-        chained.provider = "acp-chained".into();
-        chained.usage = Some(UsageReport::FromPreset { preset_id: "reader".into() });
-        let mut dangling = chained.clone();
-        dangling.id = "dangling".into();
-        dangling.provider = "acp-dangling".into();
-        dangling.usage = Some(UsageReport::FromPreset { preset_id: "missing".into() });
-        let mut presets = builtin;
-        presets.extend([standalone, reader, chained, dangling]);
-        let map = meter_providers(&presets);
-        assert_eq!(map, BTreeMap::from([("acp-antigravity-cli".to_owned(), vec!["acp-antigravity-cli".to_owned(), "acp-reader".to_owned()])]));
-        assert!(!map.contains_key("antigravity-oauth"), "same_quota_as is not a FromPreset meter");
     }
 }

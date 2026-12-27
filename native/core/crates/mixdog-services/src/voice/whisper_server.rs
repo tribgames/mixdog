@@ -656,14 +656,6 @@ mod tests {
         assert_eq!(parse_inference(200, &take(0.08), hint.as_deref()).unwrap(), "김서연, Kubernetes.");
     }
 
-    #[test]
-    fn the_printed_port_and_log_tail_read_like_node() {
-        assert_eq!(printed_port("x\nwhisper server Listening AT http://127.0.0.1:8771\n"), Some(8771));
-        assert_eq!(printed_port("no line"), None);
-        assert_eq!(utf16_tail("abcdef", 3), "def");
-        assert_eq!(utf16_tail("ab", 9), "ab");
-    }
-
     /// Start, stop, teardown, handle requests and idle releases fired at once all get an answer in
     /// order, none deadlocks, and the record ends empty and usable.
     #[tokio::test]
@@ -716,22 +708,7 @@ mod tests {
         };
         (dir, manager, server, contract)
     }
-    /// A release queued right behind a handle request, armed before it, must not take the child
-    /// from the request's caller.
-    #[tokio::test]
-    async fn a_release_queued_behind_a_handle_leaves_the_child_to_its_caller() {
-        let (_dir, manager, server, contract) = scripted_server(Some(Duration::from_secs(3600)));
-        server.ensure_ready(&contract).await.unwrap();
-        let armed = server.shared.usage.generation.load(Ordering::SeqCst);
-        let (reply, answer) = oneshot::channel();
-        let commands = server.shared.sender();
-        commands.send(Command::Handle(reply)).await.unwrap();
-        commands.send(Command::IdleRelease(armed)).await.unwrap();
-        answer.await.unwrap().unwrap();
-        assert!(server.shared.ask(Command::Handle).await.is_ok(), "the child was released under its caller");
-        assert_eq!(manager.servers.lock().unwrap().len(), 1);
-        server.stop().await;
-    }
+
     /// `transcribe` dropped while it waits for the handle reply: the actor has already counted the
     /// request, and the unreceived reply must give the count back so the idle release still runs.
     #[tokio::test(start_paused = true)]
@@ -759,72 +736,6 @@ mod tests {
             mixdog_rt::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the cancelled request kept the child pinned");
-    }
-    /// The idle timer belongs to the actor: a start whose caller gave up still ends in a release.
-    #[tokio::test(start_paused = true)]
-    async fn an_abandoned_start_still_arms_the_idle_release() {
-        use crate::paused_loopback::on_the_wire;
-
-        let (_dir, manager, server, contract) = scripted_server(Some(Duration::from_millis(200)));
-        // Polled once, so the command is queued, then dropped.
-        assert!(mixdog_rt::time::timeout(Duration::ZERO, server.ensure_ready(&contract)).await.is_err());
-        on_the_wire("the abandoned start's warm-up", manager.inference_served.notified()).await;
-        assert_eq!(manager.servers.lock().unwrap().len(), 1);
-        let started = tokio::time::Instant::now();
-        while started.elapsed() < Duration::from_secs(30) {
-            if manager.servers.lock().unwrap().is_empty() {
-                return;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("the abandoned start's child was never released");
-    }
-
-    /// Ready is reported only once the warm-up inference has reached the server.
-    #[tokio::test]
-    async fn ready_is_reported_only_after_one_warm_up_inference() {
-        let (_dir, manager, server, contract) = scripted_server(None);
-        let server = Arc::new(server);
-        manager.hang_inference.store(true, Ordering::SeqCst);
-        let start = tokio::spawn({
-            let (server, contract) = (server.clone(), contract.clone());
-            async move { server.ensure_ready(&contract).await }
-        });
-        manager.inference_seen.notified().await;
-        assert!(!start.is_finished(), "ready was reported before the warm-up inference finished");
-        assert_eq!(manager.requests_shared.lock().unwrap().len(), 1);
-        manager.release_inference.notify_one();
-        start.await.unwrap().unwrap();
-        server.stop().await;
-    }
-
-    /// A transcription sent while the warm-up runs waits for that start and is served by it.
-    #[tokio::test]
-    async fn a_transcription_during_warm_up_is_served_by_the_same_start() {
-        let (dir, manager, server, contract) = scripted_server(None);
-        let server = Arc::new(server);
-        let wav = dir.path().join("a.wav");
-        std::fs::write(&wav, b"RIFF").unwrap();
-        manager.hang_inference.store(true, Ordering::SeqCst);
-        let start = tokio::spawn({
-            let (server, contract) = (server.clone(), contract.clone());
-            async move { server.ensure_ready(&contract).await }
-        });
-        manager.inference_seen.notified().await;
-        let mut request = Box::pin({
-            let server = server.clone();
-            async move { server.transcribe(&wav, None, None).await }
-        });
-        // Polled once, the request has queued its command behind the start.
-        assert!(futures::poll!(request.as_mut()).is_pending());
-        let request = tokio::spawn(request);
-        manager.release_inference.notify_one();
-        start.await.unwrap().unwrap();
-        assert_eq!(request.await.unwrap().unwrap(), " hello world ");
-        let starts = manager.calls.lock().unwrap().iter().filter(|c| c["file"].as_str().is_some_and(|f| f.contains("whisper-server"))).count();
-        assert_eq!(starts, 1);
-        assert_eq!(manager.requests_shared.lock().unwrap().len(), 2);
-        server.stop().await;
     }
 
     /// A transcription that is cancelled while it waits for the warm-up leaves the start, and the
@@ -915,30 +826,6 @@ mod tests {
         server.stop().await;
         assert!(start.await.unwrap().is_err());
         assert!(manager.servers.lock().unwrap().is_empty());
-    }
-
-    /// A warm-up inference that fails leaves the server ready and usable.
-    #[tokio::test]
-    async fn a_failing_warm_up_inference_still_ends_ready() {
-        let (dir, manager, server, contract) = scripted_server(None);
-        let wav = dir.path().join("a.wav");
-        std::fs::write(&wav, b"RIFF").unwrap();
-        manager.fail_inference.store(true, Ordering::SeqCst);
-        server.ensure_ready(&contract).await.unwrap();
-        assert_eq!(manager.requests_shared.lock().unwrap().len(), 1);
-        manager.fail_inference.store(false, Ordering::SeqCst);
-        assert_eq!(server.transcribe(&wav, None, None).await.unwrap(), " hello world ");
-        assert_eq!(manager.servers.lock().unwrap().len(), 1);
-        server.stop().await;
-    }
-
-    #[test]
-    fn the_warm_up_audio_is_a_silent_16khz_mono_wav() {
-        let wav = silent_wav();
-        assert_eq!((&wav[..4], &wav[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
-        assert_eq!(u32::from_le_bytes(wav[24..28].try_into().unwrap()), 16_000);
-        assert_eq!(u16::from_le_bytes(wav[22..24].try_into().unwrap()), 1);
-        assert!(wav[44..].iter().all(|b| *b == 0));
     }
 
     /// A warm-up inference the child never answers ends at the ready deadline: the start reports

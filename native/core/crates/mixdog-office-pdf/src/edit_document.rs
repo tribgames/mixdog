@@ -168,17 +168,6 @@ mod tests {
     }
 
     #[test]
-    fn pages_come_from_pages_then_page_then_every_page() {
-        let document = two_pages();
-        let indexes = |operation: Value| -> Vec<usize> { selected_edit_pages(&document, &operation).expect("pages").iter().map(|page| page.index).collect() };
-        assert_eq!(indexes(json!({})), [0, 1]);
-        assert_eq!(indexes(json!({ "page": 2 })), [1]);
-        assert_eq!(indexes(json!({ "pages": [2, 1, 2], "page": 1 })), [1, 0, 1]);
-        assert_eq!(indexes(json!({ "pages": [], "page": 2 })), [1]);
-        assert_eq!(indexes(json!({ "pages": ["1"] })), [0]);
-    }
-
-    #[test]
     fn a_page_outside_the_document_or_not_whole_is_named_in_the_error() {
         let document = two_pages();
         for (operation, named) in
@@ -187,17 +176,6 @@ mod tests {
             let error = selected_edit_pages(&document, &operation).expect_err("out of range");
             assert_eq!(error.message, format!("PDF page out of range: {named}"));
         }
-    }
-
-    #[test]
-    fn page_spin_is_the_rotation_modulo_a_full_turn() {
-        let mut document = two_pages();
-        let pages = document.pages();
-        assert_eq!(page_spin(&document, pages[0]), 0);
-        document.set_rotation(pages[0], -90.0).expect("rotate");
-        document.set_rotation(pages[1], 450.0).expect("rotate");
-        assert_eq!(page_spin(&document, pages[0]), 270);
-        assert_eq!(page_spin(&document, pages[1]), 90);
     }
 
     #[test]

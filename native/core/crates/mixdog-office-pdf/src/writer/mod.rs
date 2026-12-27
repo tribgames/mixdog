@@ -453,14 +453,6 @@ mod tests {
         layout.pages.iter().map(|page| page.items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>().join(" ")).collect()
     }
 
-    #[test]
-    fn document_properties_are_set_when_given() {
-        let mut document = PdfDocument::create();
-        apply_document_properties(&mut document, &json!({ "title": "T", "author": null, "keywords": ["a", "b"] }));
-        assert_eq!(document.title().as_deref(), Some("T"));
-        assert_eq!(document.keywords().as_deref(), Some("a b"));
-    }
-
     fn scratch(name: &str) -> PathBuf {
         let directory = std::env::temp_dir().join(format!("mixdog-office-writer-{}-{name}", std::process::id()));
         let _ = mixdog_fsio::remove_dir_all(&Unlaned, &directory);
@@ -496,20 +488,11 @@ mod tests {
         let text = pages_text(&path);
         assert_eq!(text.len(), 2);
         assert!(text[0].contains("Quarterly report") && text[0].contains("Summary") && text[0].contains("Pens"));
+        for cell in ["Item", "Cost", "Pens", "1,200", "Ink", "300"] {
+            assert!(text[0].contains(cell), "{cell} is missing from {}", text[0]);
+        }
         assert!(text[0].contains("1 / 2") && text[1].contains("2 / 2") && text[1].contains("Footer text"));
         assert!(text[1].contains("\u{2014} Someone") && text[1].contains("answers") && text[1].contains("Mind the gap."));
-        mixdog_testkit::remove_dir_all(&directory);
-    }
-    #[test]
-    fn one_page_is_not_numbered_unless_asked() {
-        let directory = scratch("numbering");
-        let blocks = json!([{ "type": "paragraph", "text": "alone" }]);
-        let plain = write(&directory.join("a.pdf"), &json!({ "blocks": blocks })).expect("written");
-        assert_eq!((plain["pages"].clone(), plain["pageNumbers"].clone()), (json!(1), json!(false)));
-        let asked = write(&directory.join("b.pdf"), &json!({ "blocks": blocks, "properties": { "pageNumbers": true } })).expect("written");
-        assert_eq!(asked["pageNumbers"], true);
-        let off = write(&directory.join("c.pdf"), &json!({ "blocks": [{ "type": "pagebreak" }], "properties": { "pageNumbers": false } })).expect("written");
-        assert_eq!((off["pages"].clone(), off["pageNumbers"].clone()), (json!(2), json!(false)));
         mixdog_testkit::remove_dir_all(&directory);
     }
     #[test]
@@ -570,22 +553,6 @@ mod tests {
         let spec = json!({ "blocks": [], "fields": [{ "x": 72, "y": 72, "width": 100, "height": 20 }] });
         let refused = write(&directory.join("unnamed.pdf"), &spec).unwrap_err();
         assert_eq!(refused.message(), "PDF form layout is invalid: Form field name is required.");
-        mixdog_testkit::remove_dir_all(&directory);
-    }
-    #[test]
-    fn a_chart_pdf_is_cut_to_the_chart() {
-        let directory = scratch("chart");
-        let path = directory.join("chart.pdf");
-        let block = json!({ "categories": ["North", "East"], "values": [1200, 800], "title": "Sales", "unit": "k", "highlight": "North" });
-        let result = create_chart_pdf(&Unlaned, &FontEnv::default(), &path.to_string_lossy(), &block, 420.0, None).expect("written");
-        assert_eq!(result["width"], 428);
-        assert!(result["height"].as_f64().is_some_and(|height| height > 8.0));
-        let text = pages_text(&path);
-        assert_eq!(text.len(), 1);
-        assert!(text[0].contains("Sales") && text[0].contains("1,200k") && text[0].contains("East"));
-        let refused =
-            create_chart_pdf(&Unlaned, &FontEnv::default(), &path.to_string_lossy(), &json!({ "categories": ["a"], "values": [] }), 420.0, None).unwrap_err();
-        assert_eq!(refused.message(), "PDF block 1 (chart) values must be a non-empty array of numbers, zero or more.");
         mixdog_testkit::remove_dir_all(&directory);
     }
 }

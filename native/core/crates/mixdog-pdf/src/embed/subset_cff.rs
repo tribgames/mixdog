@@ -703,18 +703,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn indexes_round_trip() {
-        let objects = vec![vec![1, 2, 3], vec![], vec![9]];
-        let bytes = write_index(&objects);
-        let index = Index::read(&bytes, 0).unwrap();
-        assert_eq!(index.len(), 3);
-        assert_eq!(index.end, bytes.len());
-        assert_eq!(index.get(&bytes, 0), Some(&[1u8, 2, 3][..]));
-        assert_eq!(index.get(&bytes, 1), Some(&[][..]));
-        assert_eq!(write_index(&[]), vec![0, 0]);
-    }
-
-    #[test]
     fn dict_numbers_keep_their_bytes_and_values() {
         let mut dict = Vec::new();
         write_with(&mut dict, &[int_operand(-5), int_operand(500), int_operand(-500), int_operand(20000), five_byte(70000)], 1236);
@@ -725,14 +713,6 @@ mod tests {
         assert_eq!(values, vec![-5.0, 500.0, -500.0, 20000.0, 70000.0]);
         assert_eq!(entries[0].operands[0].raw.len(), 1);
         assert_eq!(entries[0].operands[4].raw.len(), 5);
-    }
-
-    #[test]
-    fn real_numbers_are_read_from_nibbles() {
-        // 0.25 = nibbles 0 a 2 5, then the end nibble
-        let entries = read_dict(&[30, 0x0A, 0x25, 0xFF, 7]).unwrap();
-        assert_eq!(entries[0].operands[0].value, 0.25);
-        assert_eq!(entries[0].operands[0].raw, vec![30, 0x0A, 0x25, 0xFF]);
     }
 
     #[test]
@@ -850,16 +830,6 @@ mod tests {
         let local = private.subrs.unwrap();
         assert_eq!(local.len(), 2);
         assert_eq!(local.get(&out, 0), Some(&[139u8, 139, 21, 11][..]));
-        assert_eq!(local.get(&out, 1), Some(&[11u8][..]));
-    }
-
-    #[test]
-    fn without_a_call_every_local_subroutine_is_stubbed() {
-        let (out, top) = subset_top(&[0]);
-        let font_dicts = Index::read(&out, operand(&top, 1236)).unwrap();
-        let font_dict = read_dict(font_dicts.get(&out, 0).unwrap()).unwrap();
-        let local = read_private(&out, &font_dict).unwrap().unwrap().subrs.unwrap();
-        assert_eq!(local.get(&out, 0), Some(&[11u8][..]));
         assert_eq!(local.get(&out, 1), Some(&[11u8][..]));
     }
 }

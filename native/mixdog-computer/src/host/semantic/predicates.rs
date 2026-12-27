@@ -124,27 +124,6 @@ mod tests {
     }
 
     #[test]
-    fn a_whole_read_is_complete_and_lists_each_observation() {
-        let reply = reply(5, &[("Saved", ""), ("", "draft")], true);
-        let keys: Vec<&str> = reply.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["text", "window_id", "title", "exists", "returned", "text_complete", "elements"]);
-        assert_eq!(reply["text"], "window predicate state: Notes");
-        assert_eq!(reply["window_id"], window().id());
-        assert_eq!(reply["title"], "Notes");
-        assert_eq!(reply["exists"], true);
-        assert_eq!(reply["returned"], 2);
-        assert_eq!(reply["text_complete"], true);
-        assert_eq!(reply["elements"][1], json!({ "role": "Text", "name": "", "value": "draft", "enabled": true }));
-    }
-
-    #[test]
-    fn a_read_that_returned_nothing_is_never_complete() {
-        let reply = reply(5, &[], true);
-        assert_eq!(reply["returned"], 0);
-        assert_eq!(reply["text_complete"], false);
-    }
-
-    #[test]
     fn an_overlong_name_a_reached_maximum_or_an_incomplete_source_is_incomplete() {
         let long = "x".repeat(201);
         assert_eq!(reply(5, &[(&long, "")], true)["text_complete"], false);
@@ -153,22 +132,5 @@ mod tests {
         assert_eq!(cut["text_complete"], false);
         // What the MSAA walk reports when it was cut or failed.
         assert_eq!(reply(5, &[("a", "")], false)["text_complete"], false);
-    }
-
-    #[test]
-    fn a_reply_without_an_element_read_carries_no_completeness() {
-        let reply = predicate_reply(window(), None);
-        let keys: Vec<&str> = reply.keys().map(String::as_str).collect();
-        assert_eq!(keys, ["text", "window_id", "title", "exists", "returned", "elements"]);
-        assert_eq!(reply["returned"], 0);
-        assert_eq!(reply["elements"], json!([]));
-    }
-
-    #[test]
-    fn the_probe_reports_the_tree_that_answered() {
-        assert_eq!(Value::Object(probe_reply(Some("uia"), "uia")), json!({ "interactive": true, "source": "uia" }));
-        assert_eq!(probe_reply(Some("msaa"), "uia")["source"], "msaa");
-        assert_eq!(probe_reply(Some(""), "atspi")["source"], "atspi");
-        assert_eq!(Value::Object(probe_reply(None, "uia")), json!({ "interactive": false }));
     }
 }

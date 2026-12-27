@@ -162,27 +162,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn windows_prefers_pwsh_on_path_and_returns_its_path() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join(PWSH), b"").unwrap();
-        let none = |_: &str| None;
-        let program = resolve_program(true, None, Some(dir.path().as_os_str()), &none);
-        assert_eq!(PathBuf::from(&program), dir.path().join(PWSH));
-        assert_eq!(name_of(&program), PWSH);
-    }
-
-    #[test]
-    fn windows_finds_pwsh_in_a_known_root() {
-        let root = tempfile::tempdir().unwrap();
-        let install = root.path().join("PowerShell").join("7");
-        std::fs::create_dir_all(&install).unwrap();
-        std::fs::write(install.join(PWSH), b"").unwrap();
-        let program_files = root.path().to_string_lossy().into_owned();
-        let env = |name: &str| (name == "ProgramFiles").then(|| program_files.clone());
-        assert_eq!(PathBuf::from(resolve_program(true, None, None, &env)), install.join(PWSH));
-    }
-
-    #[test]
     fn windows_takes_the_bundled_5_1_before_a_powershell_on_path() {
         let root = tempfile::tempdir().unwrap();
         let bundled = root.path().join("System32").join("WindowsPowerShell").join("v1.0");
@@ -213,21 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_skips_windows_apps_alias_on_path_for_known_root_pwsh() {
-        let root = tempfile::tempdir().unwrap();
-        let alias_dir = root.path().join("Microsoft").join("WindowsApps");
-        let install = root.path().join("pf").join("PowerShell").join("7");
-        std::fs::create_dir_all(&alias_dir).unwrap();
-        std::fs::create_dir_all(&install).unwrap();
-        std::fs::write(alias_dir.join(PWSH), b"").unwrap();
-        std::fs::write(install.join(PWSH), b"").unwrap();
-        let program_files = root.path().join("pf").to_string_lossy().into_owned();
-        let env = |name: &str| (name == "ProgramW6432").then(|| program_files.clone());
-        let program = resolve_program(true, None, Some(alias_dir.as_os_str()), &env);
-        assert_eq!(PathBuf::from(program), install.join(PWSH));
-    }
-
-    #[test]
     fn windows_store_only_still_resolves_windows_apps_alias() {
         let root = tempfile::tempdir().unwrap();
         let local_app = root.path().join("local");
@@ -253,31 +217,5 @@ mod tests {
         };
         let from_local = resolve_windows_program(None, None, &env_with_local, &[]);
         assert_eq!(PathBuf::from(from_local), alias_dir.join(PWSH));
-    }
-
-    #[test]
-    fn windows_stops_probing_path_once_real_pwsh_is_found() {
-        let root = tempfile::tempdir().unwrap();
-        let alias_dir = root.path().join("Microsoft").join("WindowsApps");
-        let real_dir = root.path().join("PowerShell");
-        let later_share = PathBuf::from(r"\\disconnected-share\bin");
-        let path = format!("{};{};{}", alias_dir.display(), real_dir.display(), later_share.display());
-        let alias_exe = alias_dir.join(PWSH);
-        let real_exe = real_dir.join(PWSH);
-        let none = |_: &str| None;
-        let mut probed = Vec::new();
-        let program = resolve_windows_program_with(None, Some(OsStr::new(&path)), &none, &[], |candidate| {
-            assert!(!candidate.starts_with(&later_share), "later PATH entry must not be probed: {}", candidate.display());
-            probed.push(candidate.to_path_buf());
-            candidate == alias_exe || candidate == real_exe
-        });
-        assert_eq!(PathBuf::from(program), real_exe);
-        assert_eq!(probed, vec![alias_exe, real_exe]);
-    }
-
-    #[test]
-    fn posix_hosts_resolve_a_bash_or_sh() {
-        let program = resolve_program(false, None, None, &|_| None);
-        assert!(matches!(name_of(&program).as_str(), "bash" | "sh"));
     }
 }

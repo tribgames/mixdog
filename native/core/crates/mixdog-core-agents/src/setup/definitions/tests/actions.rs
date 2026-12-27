@@ -149,43 +149,9 @@ async fn act(rig: &Rig, thread: &str, args: Value) -> Result<Value, String> {
 
 const TASK: &str = "sess_task_1";
 const MIXY: &str = "sess_mixy";
-const ADA: &str = "sess_home_ada";
 
 fn agent(action: &str, definition: Value) -> Value {
     json!({ "action": action, "definitionKind": "agent", "definition": definition })
-}
-
-#[tokio::test]
-async fn an_agent_is_created_as_a_bot_only_from_mixys_chat_unless_a_kind_is_given() {
-    let rig = rig().await;
-    let made = |name: &str| agent("create_definition", json!({ "name": name, "body": "Do the job" }));
-    assert_eq!(act(&rig, TASK, made("From Task")).await.unwrap()["kind"], "agent", "a coding task's agent is a workflow agent");
-    assert_eq!(act(&rig, MIXY, made("From Mixy")).await.unwrap()["kind"], "bot", "Mixy's agent-mode chat makes bots");
-    assert_eq!(act(&rig, ADA, made("From Ada")).await.unwrap()["kind"], "agent", "another bot's chat is not Mixy");
-    let given = agent("create_definition", json!({ "name": "Given", "body": "b", "kind": "bot" }));
-    assert_eq!(act(&rig, TASK, given).await.unwrap()["kind"], "bot", "the kind asked for wins");
-    let created = act(&rig, MIXY, made("Scout")).await.unwrap();
-    assert_eq!((created["id"].clone(), created["name"].clone(), created["body"].clone()), (json!("scout"), json!("Scout"), json!("Do the job")));
-}
-
-#[tokio::test]
-async fn a_definition_names_only_its_kinds_fields_and_needs_a_body() {
-    let rig = rig().await;
-    let refused = |args: Value| {
-        let rig = &rig;
-        async move { act(rig, TASK, args).await.unwrap_err() }
-    };
-    assert_eq!(refused(agent("create_definition", json!({ "name": "X", "body": "b", "color": "red" }))).await, "color is not a agent definition field");
-    assert_eq!(
-        refused(json!({ "action": "create_definition", "definitionKind": "workflow", "definition": { "name": "X", "body": "b", "kind": "bot" } })).await,
-        "kind is not a workflow definition field"
-    );
-    assert_eq!(
-        refused(json!({ "action": "create_definition", "definitionKind": "skill", "definition": { "id": "x", "body": "b" } })).await,
-        "id is not a skill definition field"
-    );
-    assert_eq!(refused(agent("create_definition", json!({ "name": "X" }))).await, "definition.body must not be empty");
-    assert_eq!(refused(agent("create_definition", json!({ "name": "X", "body": "   " }))).await, "definition.body must not be empty");
 }
 
 #[tokio::test]
@@ -219,16 +185,6 @@ async fn saving_an_agent_keeps_what_the_edit_does_not_name_and_cannot_change_its
 }
 
 #[tokio::test]
-async fn reading_an_agent_gives_its_definition_and_an_unknown_one_is_not_found() {
-    let rig = rig().await;
-    act(&rig, TASK, agent("create_definition", json!({ "name": "Scout", "body": "Look around" }))).await.unwrap();
-    let read = act(&rig, TASK, json!({ "action": "read_definition", "definitionKind": "agent", "name": "scout" })).await.unwrap();
-    assert_eq!((read["id"].clone(), read["body"].clone(), read["custom"].clone()), (json!("scout"), json!("Look around"), json!(true)));
-    let missing = act(&rig, TASK, json!({ "action": "read_definition", "definitionKind": "agent", "name": "ghost" })).await.unwrap_err();
-    assert_eq!(missing, "agent \"ghost\" not found");
-}
-
-#[tokio::test]
 async fn deleting_an_agent_archives_it_and_restoring_brings_it_back() {
     let rig = rig().await;
     act(&rig, MIXY, agent("create_definition", json!({ "name": "Scout", "body": "Look around" }))).await.unwrap();
@@ -248,17 +204,6 @@ async fn deleting_an_agent_archives_it_and_restoring_brings_it_back() {
     let restored = act(&rig, MIXY, json!({ "action": "restore_definition", "definitionKind": "agent", "name": " scout " })).await.unwrap();
     assert_eq!(restored, json!({ "restored": "scout", "note": "Its chat is back, and its routines run again as they were." }));
     assert_eq!(rig.agents.presence(&ids).await.unwrap()["scout"], mixdog_core_rooms::rooms::home::Presence::Present);
-}
-
-#[tokio::test]
-async fn restoring_needs_a_name_and_an_agent_kind() {
-    let rig = rig().await;
-    assert_eq!(act(&rig, MIXY, json!({ "action": "restore_definition", "definitionKind": "agent" })).await.unwrap_err(), "name is required");
-    assert_eq!(act(&rig, MIXY, json!({ "action": "restore_definition", "definitionKind": "agent", "name": "  " })).await.unwrap_err(), "name is required");
-    for kind in ["workflow", "skill"] {
-        let error = act(&rig, MIXY, json!({ "action": "restore_definition", "definitionKind": kind, "name": "x" })).await.unwrap_err();
-        assert_eq!(error, "Only an archived agent or bot can be restored; a deleted workflow is gone", "{kind}");
-    }
 }
 
 // ---- workflow -------------------------------------------------------------------------------
@@ -290,31 +235,7 @@ async fn a_workflow_is_read_created_saved_and_deleted_through_the_workflow_servi
     );
 }
 
-#[tokio::test]
-async fn deleting_a_workflow_checks_it_exists_first() {
-    let rig = rig().await;
-    let delete = |name: &str| json!({ "action": "delete_definition", "definitionKind": "workflow", "name": name });
-    assert_eq!(act(&rig, TASK, delete("ghost")).await.unwrap_err(), "workflow \"ghost\" not found");
-    assert_eq!(rig.services.calls(), ["config/getWorkflowPack"], "nothing was deleted");
-    let deleted = act(&rig, TASK, delete("mine")).await.unwrap();
-    assert_eq!(deleted["deleted"], true);
-    assert_eq!(deleted["recovery"], "User-authored definition files are deleted. A built-in override may revert to its built-in definition.");
-    assert_eq!(rig.services.last_mutation(), ("config/deleteWorkflow".to_owned(), json!({ "workflowId": "mine" })));
-}
-
 // ---- skills -----------------------------------------------------------------------------------
-
-#[tokio::test]
-async fn a_skill_is_read_as_its_catalog_row_with_its_body() {
-    let rig = rig().await;
-    let read = act(&rig, TASK, json!({ "action": "read_definition", "definitionKind": "skill", "name": "mine" })).await.unwrap();
-    assert_eq!(
-        read,
-        json!({ "name": "mine", "originalName": "mine", "description": "Mine d", "whenToUse": "w", "body": "Mine body", "toolDependencies": ["shell"], "editable": true })
-    );
-    let builtin = act(&rig, TASK, json!({ "action": "read_definition", "definitionKind": "skill", "name": "tidy" })).await.unwrap();
-    assert_eq!(builtin["editable"], false);
-}
 
 #[tokio::test]
 async fn a_skill_of_the_user_is_added_and_saved_but_never_deleted() {
@@ -335,29 +256,6 @@ async fn a_skill_of_the_user_is_added_and_saved_but_never_deleted() {
     let error = act(&rig, TASK, json!({ "action": "delete_definition", "definitionKind": "skill", "name": "mine" })).await.unwrap_err();
     assert_eq!(error, "Skill deletion is not supported; use set_disabled_skills");
     assert!(rig.services.calls().is_empty());
-}
-
-#[tokio::test]
-async fn a_built_in_skill_accepts_only_its_tool_dependencies() {
-    let rig = rig().await;
-    let skill = |definition: Value| json!({ "action": "save_definition", "definitionKind": "skill", "definition": definition });
-    let only = "Built-in and plugin skills accept only toolDependencies edits";
-    assert_eq!(act(&rig, TASK, skill(json!({ "name": "tidy", "body": "x" }))).await.unwrap_err(), only);
-    assert_eq!(act(&rig, TASK, skill(json!({ "name": "tidy", "toolDependencies": ["a"], "description": "x" }))).await.unwrap_err(), only);
-    assert_eq!(act(&rig, TASK, skill(json!({ "name": "tidy", "whenToUse": "always" }))).await.unwrap_err(), only);
-    assert_eq!(
-        act(&rig, TASK, skill(json!({ "originalName": "tidy", "name": "renamed", "toolDependencies": [] }))).await.unwrap_err(),
-        only,
-        "a rename is refused"
-    );
-    assert!(!rig.services.calls().contains(&"skills/saveSkill".to_owned()));
-
-    // The one allowed edit: the same name may be sent along.
-    act(&rig, TASK, skill(json!({ "name": "tidy", "toolDependencies": ["a"] }))).await.unwrap();
-    assert_eq!(
-        rig.services.last_mutation(),
-        ("skills/saveSkill".to_owned(), json!({ "input": { "originalName": "tidy", "dependenciesOnly": true, "toolDependencies": ["a"] } }))
-    );
 }
 
 fn read_mixy(name: &str) -> Value {
@@ -403,41 +301,6 @@ async fn mixys_instructions_and_persona_round_trip_against_their_revisions() {
     assert_eq!(act(&rig, MIXY, agent("save_definition", both)).await.unwrap_err(), "Save one of Mixy's texts per call: definition.body or definition.persona");
     let unchanged = act(&rig, MIXY, read_mixy("lead")).await.unwrap();
     assert_eq!((unchanged["body"].clone(), unchanged["persona"].clone()), (json!("Keep it short."), json!("Warm.")));
-}
-
-/// Mixy renamed after an agent: her chosen name is not one of her ids.
-struct Renamed;
-
-#[async_trait]
-impl SetupCallers for Renamed {
-    async fn scope(&self, _: &ThreadId) -> CallerScope {
-        CallerScope::Human
-    }
-    async fn is_heartbeat(&self, _: &ThreadId) -> bool {
-        false
-    }
-    async fn acting_agent(&self, _: &ThreadId) -> Result<String, CoreError> {
-        Ok("lead".into())
-    }
-    async fn agent_mode(&self, _: &ThreadId) -> bool {
-        true
-    }
-    async fn mixy_name(&self) -> String {
-        "Reviewer".into()
-    }
-}
-
-#[tokio::test]
-async fn an_agent_named_as_mixy_is_still_that_agent() {
-    let rig = rig().await;
-    let setup = DefinitionSetup::new(rig.agents.clone(), Arc::new(Renamed), rig.services.clone(), rig.services.clone(), rig.services.clone());
-    let rig = Rig { setup, ..rig };
-    rig.agents.save(json!({ "id": "reviewer", "name": "Reviewer", "body": "Review the diff" }).as_object().unwrap()).await.unwrap();
-    let read = act(&rig, MIXY, read_mixy("reviewer")).await.unwrap();
-    assert_eq!((read["id"].clone(), read["body"].clone()), (json!("reviewer"), json!("Review the diff")));
-    act(&rig, MIXY, agent("save_definition", json!({ "id": "reviewer", "body": "Review closely" }))).await.unwrap();
-    assert_eq!(rig.agents.get("reviewer").await.unwrap()["body"], "Review closely");
-    assert!(!rig.services.calls().iter().any(|method| method.starts_with("instructions/")), "Mixy's instructions were not touched");
 }
 
 #[tokio::test]

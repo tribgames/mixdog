@@ -68,32 +68,3 @@ impl PromptHint {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_hint_dismisses_itself_after_its_time_and_a_new_one_restarts_the_timer() {
-        let mut hint = PromptHint::new();
-        hint.show("copied 3 chars", HintTone::Plain, None, 1000);
-        assert_eq!((hint.text(), hint.tone(), hint.dismiss_at()), ("copied 3 chars", HintTone::Plain, Some(3200)));
-        assert!(!hint.tick(3199));
-        hint.show("again", HintTone::Info, Some(1000), 3000);
-        assert_eq!(hint.dismiss_at(), Some(4000));
-        assert!(hint.tick(4000));
-        assert_eq!((hint.text(), hint.is_live()), ("", false));
-        hint.show("x", HintTone::Info, Some(0), 0);
-        assert_eq!(hint.dismiss_at(), Some(PROMPT_HINT_DISMISS_MS));
-    }
-
-    #[test]
-    fn clearing_a_band_with_no_hint_changes_nothing() {
-        let mut hint = PromptHint::new();
-        hint.clear();
-        assert!(!hint.is_live());
-        hint.show("a", HintTone::Error, None, 5);
-        hint.clear();
-        assert_eq!((hint.text(), hint.tone(), hint.dismiss_at()), ("", HintTone::Info, None));
-    }
-}

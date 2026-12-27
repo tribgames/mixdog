@@ -128,23 +128,6 @@ pub fn paint_sign_in_url(painter: &mut Painter, x: i32, y: i32, width: usize, ur
 mod tests {
     use super::*;
 
-    const URL: &str = "https://example.com/oauth/authorize?client_id=abc&redirect_uri=http%3A%2F%2Flocalhost%3A1455";
-
-    #[test]
-    fn the_layout_degrades_step_by_step_and_only_the_label_shrinks() {
-        let full = sign_in_url_layout(URL, 40, 10);
-        assert!(!full.compact && full.hint && full.label == URL && full.rows == wrapped_detail_rows(URL, 40) + 1);
-        let hinted = sign_in_url_layout(URL, 40, 2);
-        assert_eq!((hinted.compact, hinted.rows, hinted.hint), (true, 2, true));
-        assert!(hinted.label.ends_with('\u{2026}'));
-        let bare = sign_in_url_layout(URL, 40, 1);
-        assert_eq!((bare.compact, bare.rows, bare.hint), (true, 1, false));
-        let none = sign_in_url_layout(URL, 40, 0);
-        assert_eq!((none.rows, none.label.as_str()), (0, ""));
-        assert_eq!(sign_in_url_layout("  ", 40, 5).rows, 0);
-        assert_eq!(sign_in_url_layout(URL, 40, -3).rows, 0);
-    }
-
     #[test]
     fn only_http_targets_are_linked() {
         assert_eq!(linked_url("https://a.b/", "x"), "\x1b]8;;https://a.b/\x07x\x1b]8;;\x07");

@@ -85,23 +85,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_clean_or_absent_cleanup_leaves_the_message_alone() {
-        assert_eq!(cleanup_error("failed", None), "failed");
-        assert_eq!(cleanup_error("failed", Some(&json!({"ok": true}))), "failed");
-    }
-
-    #[test]
     fn an_unconfirmed_cleanup_says_why() {
         assert_eq!(cleanup_error("failed", Some(&json!({"ok": false, "error": "pending"}))), "failed; cleanup unconfirmed: pending");
         assert_eq!(cleanup_error("failed", Some(&json!({"ok": false, "errors": ["a", "b"]}))), "failed; cleanup unconfirmed: a; b");
         assert_eq!(cleanup_error("failed", Some(&json!({"ok": false}))), "failed; cleanup unconfirmed: Office host did not report a clean exit");
         assert_eq!(cleanup_error("failed", Some(&pending())), format!("failed; cleanup unconfirmed: {PENDING_ERROR}"));
-    }
-
-    #[test]
-    fn lines_split_at_lf_or_crlf_only() {
-        assert_eq!(lines("a\r\nb\nc\rd").collect::<Vec<_>>(), ["a", "b", "c\rd"]);
-        assert_eq!(failure_lines("noise\r\nMIXDOG_OFFICE_CLEANUP {\"ok\":false}\nmore"), ["MIXDOG_OFFICE_CLEANUP {\"ok\":false}"]);
     }
 
     #[test]

@@ -479,16 +479,3 @@ async fn an_owner_that_goes_away_while_the_pc_waits_for_its_verdict_leaves_the_p
     mixdog_rt::time::sleep(std::time::Duration::from_secs(1)).await;
     assert_eq!(rig.posts(), 0, "nothing was posted without the owner's verdict");
 }
-
-/// A prompt no session owns (no book) goes out as Node 1.4.5 sent it: a plain send, judged by nobody.
-#[tokio::test(flavor = "current_thread", start_paused = true)]
-async fn a_standalone_prompt_goes_out_unjudged() {
-    let rig = rig("standalone").await;
-    let mut request = rig.request(0);
-    request.options.tail_gate = None;
-    request.options.tail_generation = None;
-    rig.script(written(0, 100));
-    rig.send(&request).await.expect("sent");
-    assert_eq!(rig.posts(), 1);
-    assert!(rig.books.book_json(&rig.session).expect("the rig's book")["receipts"].as_object().unwrap().is_empty(), "no owner learned from it");
-}

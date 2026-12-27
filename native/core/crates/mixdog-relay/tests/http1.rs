@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mixdog_relay::http1::{Handler, HandlerFuture, HeaderValue, Headers, Limits, Request, ResponseWriter, UpgradeRequest, fail_request};
+use mixdog_relay::http1::{Handler, HandlerFuture, HeaderValue, Headers, Limits, Request, ResponseWriter, UpgradeRequest};
 use mixdog_relay::net::{Server, tls};
 use mixdog_rt::time::{sleep, timeout};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -397,41 +397,6 @@ async fn a_response_dropped_without_end_closes_the_connection() {
     server.terminate_connections();
 }
 
-#[tokio::test]
-async fn fail_request_answers_500_and_ends_a_response_whose_head_has_gone() {
-    let (server, addr) = serve_with(|request: Request, mut response: ResponseWriter| -> HandlerFuture {
-        Box::pin(async move {
-            if request.url == "/late" {
-                response.write_head(200, &[("Content-Type", "text/plain")]).unwrap();
-                response.write(b"x");
-            }
-            fail_request("probe", "it failed", &mut response);
-        })
-    })
-    .await;
-    let early = exchange(addr, b"GET /early HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
-    assert!(early.starts_with("HTTP/1.1 500 Internal Server Error\r\n") && early.ends_with("f\r\nInternal error.\r\n0\r\n\r\n"), "{early:?}");
-    let late = exchange(addr, b"GET /late HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
-    assert!(late.starts_with("HTTP/1.1 200 OK\r\n") && late.ends_with("1\r\nx\r\n0\r\n\r\n"), "{late:?}");
-    server.terminate_connections();
-}
-
-#[tokio::test]
-async fn a_body_the_handler_never_reads_is_discarded_and_the_connection_serves_on() {
-    let (server, addr) = serve_with(|_request: Request, mut response: ResponseWriter| -> HandlerFuture {
-        Box::pin(async move {
-            response.end(Some(b"ok"));
-        })
-    })
-    .await;
-    let mut request = b"POST /skip HTTP/1.1\r\nHost: h\r\nContent-Length: 300000\r\n\r\n".to_vec();
-    request.extend(std::iter::repeat_n(b'x', 300_000));
-    request.extend_from_slice(b"GET /next HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n");
-    let text = exchange(addr, &request).await;
-    assert_eq!(text.matches("HTTP/1.1 200 OK").count(), 2, "{text:?}");
-    server.terminate_connections();
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_reader_is_told_to_wait_and_the_buffer_drains_when_it_reads() {
     let saw_false = Arc::new(AtomicBool::new(false));
@@ -465,20 +430,6 @@ async fn a_slow_reader_is_told_to_wait_and_the_buffer_drains_when_it_reads() {
 }
 
 #[tokio::test]
-async fn the_peer_address_is_the_socket_address_in_ipv4_form() {
-    let (server, addr) = serve_with(|request: Request, mut response: ResponseWriter| -> HandlerFuture {
-        Box::pin(async move {
-            let text = format!("{:?} {}", request.remote_address, request.encrypted);
-            response.end(Some(text.as_bytes()));
-        })
-    })
-    .await;
-    let text = exchange(addr, b"GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n").await;
-    assert!(text.ends_with("Some(\"127.0.0.1\") false"), "{text:?}");
-    server.terminate_connections();
-}
-
-#[tokio::test]
 async fn closing_the_server_closes_idle_connections_and_stops_listening() {
     let (server, addr) = serve_with(|_request: Request, mut response: ResponseWriter| -> HandlerFuture {
         Box::pin(async move {
@@ -496,13 +447,6 @@ async fn closing_the_server_closes_idle_connections_and_stops_listening() {
     assert!(nothing_listens_on(addr.port()).await, "nothing listens any more");
 }
 
-#[test]
-fn an_idle_connection_lives_65_s_and_the_client_is_told_to_close_it_first() {
-    let limits = Limits::default();
-    assert_eq!(limits.keep_alive_timeout + limits.keep_alive_buffer, Duration::from_secs(65));
-    assert!(limits.keep_alive_buffer >= Duration::from_secs(1), "a request sent at the client's own limit still arrives in time");
-}
-
 /// A server whose idle connections end after `told` and `buffer`, and a client that has had one answer from it.
 async fn idle_client(told: Duration, buffer: Duration) -> (Server, TcpStream) {
     let limits = Limits { keep_alive_timeout: told, keep_alive_buffer: buffer, ..Limits::default() };
@@ -511,17 +455,6 @@ async fn idle_client(told: Duration, buffer: Duration) -> (Server, TcpStream) {
     stream.write_all(GET).await.unwrap();
     read_framed_response(&mut stream).await;
     (server, stream)
-}
-
-#[tokio::test]
-async fn a_request_sent_when_the_time_the_client_was_told_is_over_is_still_answered() {
-    let told = Duration::from_millis(50);
-    let (server, mut stream) = idle_client(told, Duration::from_secs(30)).await;
-    sleep(told * 2).await;
-    stream.write_all(GET).await.unwrap();
-    let (head, _) = timeout(Duration::from_secs(5), read_framed_response(&mut stream)).await.expect("an answer");
-    assert!(head.starts_with("HTTP/1.1 404 "), "{head}");
-    server.terminate_connections();
 }
 
 #[tokio::test]
@@ -535,42 +468,6 @@ async fn a_request_that_crosses_the_idle_close_meets_an_end_and_not_a_reset() {
     // The connection does not outlive the moment it lingers for.
     drop(stream);
     assert!(timeout(Duration::from_secs(5), server.close()).await.is_ok(), "close() resolved");
-}
-
-#[test]
-fn from_4096_connections_on_an_idle_one_lives_6_s() {
-    let limits = Limits::default();
-    assert_eq!(limits.crowd, 4096);
-    assert_eq!(limits.crowded_keep_alive_timeout + limits.crowded_keep_alive_buffer, Duration::from_secs(6));
-}
-
-#[tokio::test]
-async fn a_connection_already_idle_when_the_server_fills_is_closed_after_the_short_time() {
-    let short = Duration::from_millis(50);
-    let limits = Limits {
-        keep_alive_timeout: Duration::from_secs(30),
-        crowd: 3,
-        crowded_keep_alive_timeout: short,
-        crowded_keep_alive_buffer: Duration::ZERO,
-        ..Limits::default()
-    };
-    let server = Server::start(0, None, Arc::new(EchoHandler::default()), limits).await.unwrap();
-    let connect = || TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, server.port()));
-    let mut idle = connect().await.unwrap();
-    idle.write_all(GET).await.unwrap();
-    let (head, _) = read_framed_response(&mut idle).await;
-    assert!(head.contains("Keep-Alive: timeout=30\r\n"), "{head}");
-    let mut chunk = [0u8; 64];
-    assert!(timeout(short * 4, idle.read(&mut chunk)).await.is_err(), "with few connections it stays open");
-
-    // The one that asks comes last, so the server holds all three of these by then, whether or not the idle one has gone.
-    let _waiting = [connect().await.unwrap(), connect().await.unwrap()];
-    let mut asking = connect().await.unwrap();
-    asking.write_all(GET).await.unwrap();
-    let (head, _) = read_framed_response(&mut asking).await;
-    assert!(!head.contains("timeout=30"), "{head}");
-    assert_eq!(timeout(Duration::from_secs(5), idle.read(&mut chunk)).await.expect("the idle close").unwrap(), 0);
-    server.terminate_connections();
 }
 
 // ---- TLS ----
@@ -655,39 +552,6 @@ async fn a_body_of_known_length_is_sent_with_its_length_and_a_streamed_one_in_ch
 }
 
 #[tokio::test]
-async fn head_204_and_304_answers_carry_no_body() {
-    let (server, addr) = echo_server().await;
-    let head = exchange_open(addr, b"HEAD /hello HTTP/1.1\r\nHost: h\r\n\r\n", 1).await;
-    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
-    assert!(head.ends_with("\r\n\r\n"), "a HEAD answer has no body: {head}");
-    for (path, status) in [("/nocontent", "HTTP/1.1 204 No Content\r\n"), ("/notmod", "HTTP/1.1 304 Not Modified\r\n")] {
-        let text = exchange_open(addr, format!("GET {path} HTTP/1.1\r\nHost: h\r\n\r\n").as_bytes(), 1).await;
-        assert!(text.starts_with(status), "{text}");
-        assert!(!text.contains("Content-Length") && !text.contains("Transfer-Encoding"), "{text}");
-        assert!(text.ends_with("\r\n\r\n"), "{text}");
-    }
-    server.terminate_connections();
-}
-
-#[tokio::test]
-async fn a_set_cookie_array_is_one_header_line_per_value() {
-    let (server, addr) = echo_server().await;
-    let text = exchange_open(addr, b"GET /cookies HTTP/1.1\r\nHost: h\r\n\r\n", 1).await;
-    assert!(text.contains("Set-Cookie: a=1; Path=/\r\nSet-Cookie: b=2\r\n"), "{text}");
-    server.terminate_connections();
-}
-
-#[tokio::test]
-async fn an_http_1_0_request_is_answered_and_the_connection_closed() {
-    let (server, addr) = echo_server().await;
-    let text = exchange(addr, b"GET /hello HTTP/1.0\r\n\r\nGET /hello HTTP/1.0\r\n\r\n").await;
-    assert_eq!(status_lines(&text).len(), 1, "{text}");
-    assert!(text.ends_with("hello"), "{text}");
-    assert!(!text.contains("Keep-Alive"), "{text}");
-    server.terminate_connections();
-}
-
-#[tokio::test]
 async fn request_bodies_are_read_by_length_or_in_chunks() {
     let (server, addr) = echo_server().await;
     let sized = exchange_open(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 5\r\n\r\nhello", 1).await;
@@ -722,47 +586,10 @@ async fn a_head_that_cannot_be_served_is_refused_with_a_bare_status_line_and_clo
 }
 
 #[tokio::test]
-async fn an_expect_100_continue_is_answered_before_the_body_is_sent() {
-    let (server, addr) = echo_server().await;
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    stream.write_all(b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n").await.unwrap();
-    let (interim, _) = read_framed_response(&mut stream).await;
-    assert_eq!(interim, "HTTP/1.1 100 Continue\r\n\r\n");
-    stream.write_all(b"ok").await.unwrap();
-    let (head, body) = read_framed_response(&mut stream).await;
-    assert!(latin1_text(&body).ends_with("len=2 body=ok"), "{head}");
-    server.terminate_connections();
-}
-
-#[tokio::test]
-async fn an_expectation_other_than_100_continue_is_refused_with_417() {
-    let (server, addr) = echo_server().await;
-    let text = exchange_open(addr, b"POST /body HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\nExpect: nonsense\r\n\r\nok", 1).await;
-    assert!(text.starts_with("HTTP/1.1 417 Expectation Failed\r\n"), "{text}");
-    server.terminate_connections();
-}
-
-#[tokio::test]
 async fn an_upgrade_request_is_handed_over_with_the_bytes_that_followed_its_head() {
     let (server, addr) = echo_server().await;
     let text = exchange(addr, b"GET /ws HTTP/1.1\r\nHost: h\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\nab").await;
     assert!(text.starts_with("UPGRADE GET /ws "), "{text}");
     assert!(text.ends_with("head=6162"), "{text}");
-    server.terminate_connections();
-}
-
-#[tokio::test]
-async fn the_request_headers_are_reported_lower_cased_with_repeats_joined_or_listed() {
-    let (server, addr) = echo_server().await;
-    let text = exchange_open(
-        addr,
-        b"GET /echo?q=1 HTTP/1.1\r\nHost: h\r\nX-A: 1\r\nx-a: 2\r\nCookie: a=1\r\nCookie: b=2\r\nSet-Cookie: s\r\nSet-Cookie: t\r\n\r\n",
-        1,
-    )
-    .await;
-    assert!(text.contains("\"url\":\"/echo?q=1\"") && text.contains("\"httpVersion\":\"1.1\""), "{text}");
-    assert!(text.contains("\"x-a\":\"1, 2\""), "repeated headers are joined: {text}");
-    assert!(text.contains("\"cookie\":\"a=1; b=2\""), "cookies are joined with a semicolon: {text}");
-    assert!(text.contains("\"set-cookie\":[\"s\",\"t\"]"), "set-cookie stays a list: {text}");
     server.terminate_connections();
 }

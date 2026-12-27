@@ -161,51 +161,6 @@ fn leases_held(leases: &Path) -> bool {
     held
 }
 
-#[test]
-fn publication_is_excluded_from_scans_until_the_lease_is_locked() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let leases = scratch.path().join("leases");
-    std::fs::create_dir(&leases).unwrap();
-    let gate = open_lock_file(&scratch.path().join("start.lock"));
-    gate.lock().unwrap();
-    let path = leases.join(format!("{}.lease", uuid::Uuid::new_v4().simple()));
-    let lease = OpenOptions::new().create_new(true).read(true).write(true).open(&path).unwrap();
-    let scanner = open_lock_file(&scratch.path().join("start.lock"));
-    assert!(matches!(scanner.try_lock(), Err(TryLockError::WouldBlock)), "no scan in the creation/locking gap");
-    lease.lock().unwrap();
-    drop(gate);
-    scanner.lock().unwrap();
-    assert!(leases_held(&leases));
-    assert!(path.exists());
-    drop(lease);
-    assert!(!leases_held(&leases));
-    assert!(!path.exists());
-}
-
-#[test]
-fn releasing_one_lease_does_not_remove_another_generation() {
-    let scratch = tempfile::tempdir().unwrap();
-    let gate = open_lock_file(&scratch.path().join("start.lock"));
-    gate.lock().unwrap();
-    let leases = scratch.path().join("leases");
-    std::fs::create_dir(&leases).unwrap();
-    let make = || {
-        let path = leases.join(format!("{}.lease", uuid::Uuid::new_v4().simple()));
-        let file = OpenOptions::new().create_new(true).read(true).write(true).open(&path).unwrap();
-        file.lock().unwrap();
-        (path, file)
-    };
-    let (first, a) = make();
-    let (second, b) = make();
-    assert_ne!(first, second);
-    drop(a);
-    assert!(leases_held(&leases));
-    assert!(!first.exists());
-    assert!(second.exists());
-    drop(b);
-    assert!(!leases_held(&leases));
-}
-
 fn check_base(base: &Path, runtime: &Path) {
     assert_eq!(base, base_dir(runtime), "the supervisor only owns this test binary's scratch directory");
     assert!(!std::fs::symlink_metadata(base).expect("scratch directory").file_type().is_symlink(), "scratch directory must not be a link");

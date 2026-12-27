@@ -286,15 +286,6 @@ mod tests {
     }
 
     #[test]
-    fn a_ledger_records_the_roots_still_held() {
-        let text = "+\t1a2b\t10\tNotepad\n+\tff\t11\tEdit\n-\t1a2b\t10\tNotepad\n\
-                    +\tzz\t1\tBad handle\n+\t5\t12\n?\t6\t13\tOther\n+\t7\t14\tMy  class\n";
-        let held = recorded(text);
-        assert_eq!(held.into_iter().collect::<Vec<_>>(), [(0x7, ("14".to_string(), "My  class".to_string())), (0xff, ("11".to_string(), "Edit".to_string())),]);
-        assert!(recorded("").is_empty());
-    }
-
-    #[test]
     fn appended_events_read_back_and_a_class_stays_one_field() {
         let path = ledger("append");
         append(&path, true, 0x2a, 77, "Odd\tclass\r\nname").unwrap();

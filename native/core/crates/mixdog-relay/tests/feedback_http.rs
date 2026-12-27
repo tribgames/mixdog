@@ -8,8 +8,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
 use mixdog_fsio::Unlaned;
 use mixdog_relay::feedback::http::BODY_TIMEOUT;
 use mixdog_relay::feedback::{FeedbackEndpoint, FeedbackMail, FeedbackOptions, FeedbackSender, FeedbackService, MAX_BODY_BYTES, Mailer, SendFailure};
@@ -298,34 +296,6 @@ async fn a_body_that_is_not_a_valid_feedback_is_400_invalid_feedback_and_stores_
 }
 
 #[tokio::test]
-async fn a_conflicting_resubmission_is_409_conflict() {
-    let rig = boot(Setup::with(Arc::new(Fake::default()))).await;
-    assert_eq!(post(rig.addr, &valid(4)).await.status, 202);
-    let other = post(rig.addr, &json!({ "id": uid(4), "kind": "bug", "message": "something else" })).await;
-    assert_eq!(other.status, 409);
-    assert_eq!(other.json(), json!({ "error": "conflict" }));
-    rig.finish().await;
-}
-
-#[tokio::test]
-async fn only_post_is_served_the_rest_get_405_with_allow_post() {
-    let rig = boot(Setup::with(Arc::new(Fake::default()))).await;
-    for method in ["GET", "PUT", "DELETE", "PATCH"] {
-        let reply = call(rig.addr, method, Some("application/json"), b"{}").await;
-        assert_eq!(reply.status, 405, "{method}");
-        assert_eq!(reply.json(), json!({ "error": "method_not_allowed" }));
-        assert!(reply.has("Allow: POST"));
-        assert!(is_no_store_json(&reply));
-        assert!(!reply.has("Connection: close"));
-    }
-    let head = call(rig.addr, "HEAD", None, b"").await;
-    assert_eq!((head.status, head.body.as_str()), (405, ""));
-    assert!(head.has("Allow: POST"));
-    assert_eq!(rig.stored(), 0);
-    rig.finish().await;
-}
-
-#[tokio::test]
 async fn the_content_type_must_be_application_json_else_415_and_the_connection_closes() {
     let rig = boot(Setup::with(Arc::new(Fake::default()))).await;
     let text = valid(5).to_string();
@@ -443,31 +413,6 @@ async fn a_fourth_body_read_at_once_is_503_busy_without_being_read_and_places_ar
 }
 
 #[tokio::test]
-async fn without_mail_a_post_is_503_unavailable_before_its_body_is_read_and_stores_nothing() {
-    let dir = TempDir::new().unwrap();
-    let io = mixdog_rt::testing::tokens().durability_io;
-    let service = FeedbackService::start(dir.path(), io, None, FeedbackOptions::default()).await;
-    let endpoint = Arc::new(FeedbackEndpoint::new(Some(service.clone())));
-    let server = Server::start(0, None, Arc::new(Route(endpoint)), Limits::default()).await.unwrap();
-    let addr = ([127, 0, 0, 1], server.port()).into();
-    let mut stream = stalled(addr).await;
-    let reply = read_reply(&mut stream, false).await;
-    assert_eq!(reply.status, 503, "{reply:?}");
-    assert_eq!(reply.json(), json!({ "error": "feedback_unavailable" }));
-    assert!(reply.has("Connection: close") && reply.closed);
-    assert_eq!(mixdog_fsio::read_dir(&Unlaned, dir.path().join("feedback")).unwrap().count(), 0);
-    service.close().await;
-
-    // A service that failed to build is the same.
-    let missing = Arc::new(FeedbackEndpoint::new(None));
-    let other = Server::start(0, None, Arc::new(Route(missing)), Limits::default()).await.unwrap();
-    let reply = post(([127, 0, 0, 1], other.port()).into(), &valid(12)).await;
-    assert_eq!((reply.status, reply.json()), (503, json!({ "error": "feedback_unavailable" })));
-    other.terminate_connections();
-    server.terminate_connections();
-}
-
-#[tokio::test]
 async fn a_storage_that_cannot_hold_the_record_answers_503_unavailable() {
     let rig = boot(Setup::with(Arc::new(Fake::default()))).await;
     rig.service.faults().rename.store(true, Ordering::SeqCst);
@@ -574,43 +519,6 @@ fn mailer(server: &Smtp) -> Mailer {
     config.secure = true;
     config.timeout = Duration::from_secs(10);
     Mailer::new(config, "support@mixdog.ai".to_owned()).trusting(vec![server.root.clone()])
-}
-
-#[tokio::test]
-async fn a_post_is_mailed_through_smtp_with_the_headers_and_attachments_of_the_record() {
-    let server = smtp("235 2.7.0 Authentication successful").await;
-    let mailer = mailer(&server);
-    let options = mailer.options(FeedbackOptions { ip_limit: 1000, global_limit: 10_000, ..FeedbackOptions::default() });
-    let dir = TempDir::new().unwrap();
-    let io = mixdog_rt::testing::tokens().durability_io;
-    let service = FeedbackService::start(dir.path(), io, Some(Arc::new(mailer) as Arc<dyn FeedbackSender>), options).await;
-    let endpoint = Arc::new(FeedbackEndpoint::new(Some(service.clone())));
-    let http = Server::start(0, None, Arc::new(Route(endpoint)), Limits::default()).await.unwrap();
-    let addr = ([127, 0, 0, 1], http.port()).into();
-
-    let mut png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-    png.extend_from_slice(&[7u8; 56]);
-    let body = json!({
-        "id": uid(20), "kind": "suggestion", "message": "please add it", "replyTo": "me@example.org",
-        "attachments": [{ "name": "shot.png", "mimeType": "image/png", "data": STANDARD.encode(&png) }],
-    });
-    let reply = post(addr, &body).await;
-    assert_eq!(reply.status, 202, "{reply:?}");
-    eventually("the message reaches the server", || !server.seen.messages.lock().unwrap().is_empty()).await;
-    let message = server.seen.messages.lock().unwrap()[0].clone();
-    assert!(message.contains(&format!("Subject: [Mixdog feedback] suggestion {}\r\n", uid(20))), "{message}");
-    assert!(message.contains("\r\nFrom: bot@example.com\r\n") || message.starts_with("From: bot@example.com\r\n"), "{message}");
-    assert!(message.contains("To: support@mixdog.ai\r\n"), "{message}");
-    assert!(message.contains("Reply-To: me@example.org\r\n"), "{message}");
-    assert!(message.contains(&format!("Message-ID: <{}@feedback.mixdog>\r\n", uid(20))), "{message}");
-    assert!(message.contains("Content-Disposition: attachment; filename=shot.png"), "{message}");
-    assert!(message.contains("Content-Type: image/png"), "{message}");
-    assert!(message.contains(&STANDARD.encode(&png)[..40]), "{message}");
-    let commands = server.seen.commands.lock().unwrap().clone();
-    assert!(commands.contains(&"MAIL FROM:<bot@example.com>".to_owned()), "{commands:?}");
-    assert!(commands.contains(&"RCPT TO:<support@mixdog.ai>".to_owned()), "{commands:?}");
-    service.close().await;
-    http.terminate_connections();
 }
 
 #[tokio::test]

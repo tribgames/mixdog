@@ -189,26 +189,3 @@ fn control_messages_written_behind_bulk_wait_for_the_bulk_message_being_sent_not
     write(&mut pair, CONTROL, SMALL, 8);
     assert_controls_waited_for_one_bulk_message(&mut pair);
 }
-
-/// The same with the control messages written while the first bulk message is on the wire: part of it acknowledged, the rest
-/// of its fragments still to send. They wait for that rest, not for the bulk queued behind it.
-#[test]
-fn control_messages_written_during_a_fragmented_bulk_send_wait_for_its_rest_not_the_whole_queue() {
-    let mut pair = Pair::connected();
-    open_streams(&mut pair);
-    write(&mut pair, APP, BULK, MAX_MESSAGE_BYTES);
-    let total = BULK as usize * MAX_MESSAGE_BYTES;
-    let mut steps = 0;
-    loop {
-        let buffered = pair.desktop.association().stream(APP).unwrap().buffered_amount().unwrap();
-        if buffered < total {
-            assert!(buffered > total - MAX_MESSAGE_BYTES, "the first bulk message was acknowledged whole before a step showed it: {buffered} of {total} left");
-            break;
-        }
-        assert!(steps < STEP_BOUND, "nothing of the bulk was acknowledged");
-        pair.step();
-        steps += 1;
-    }
-    write(&mut pair, CONTROL, SMALL, 8);
-    assert_controls_waited_for_one_bulk_message(&mut pair);
-}

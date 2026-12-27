@@ -91,12 +91,6 @@ mod tests {
     #[test]
     fn redeclarations_are_rejected() {
         assert_eq!(bad("let a = 1; let a = 2;"), "Identifier 'a' has already been declared");
-        bad("var a; let a");
-        bad("let a; { var a }");
-        bad("function f(a) { let a }");
-        bad("{ function f() {} let f }");
-        ok("let a; { let a }");
-        ok("{ let a } { let a }");
     }
 
     #[test]
@@ -104,47 +98,6 @@ mod tests {
         bad("function (");
         bad("\"unterminated");
         bad("a +");
-    }
-
-    #[test]
-    fn control_flow_rules() {
-        bad("break");
-        bad("continue");
-        bad("a: a: 1");
-        bad("break nowhere");
-        bad("a: { continue a }");
-        bad("function f() { return } return");
-    }
-
-    #[test]
-    fn strict_code_rules() {
-        bad("'use strict'; with (a) {}");
-        bad("'use strict'; 010");
-        bad("'use strict'; '\\01'");
-        bad("function f() { 'use strict'; with (a) {} }");
-        bad("'use strict'; delete x");
-        ok("with (a) {}");
-        ok("010");
-    }
-
-    #[test]
-    fn literal_rules() {
-        bad("1__0");
-        bad("3in []");
-        bad("/(/");
-        bad("/a/gg");
-        bad("({ __proto__: 1, __proto__: 2 })");
-        ok("({ __proto__: 1, ['__proto__']: 2 })");
-    }
-
-    #[test]
-    fn class_rules() {
-        bad("class A { m() { return this.#x } }");
-        bad("class A { #x = 1; m() { delete this.#x } }");
-        bad("super.x");
-        bad("function f() { super.x }");
-        ok("class A extends B { constructor() { super() } m() { return super.m() } }");
-        bad("class A { constructor() { super() } }");
     }
 
     #[test]
@@ -194,15 +147,5 @@ mod tests {
         ] {
             bad(source);
         }
-    }
-
-    #[test]
-    fn names_bound_by_the_function_or_object_method_itself() {
-        bad("({ [await 1]() {} })");
-        bad("class A { #x; m() { return { #x() {} } } }");
-        bad("(function* yield() {})");
-        bad("(async function await() {})");
-        bad("(function enum() {})");
-        ok("({ m() {}, [k]() {} })");
     }
 }

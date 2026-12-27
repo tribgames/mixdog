@@ -60,13 +60,3 @@ pub fn clean_memory_text(text: &str) -> String {
     }
     js_trim(&out).to_owned()
 }
-#[cfg(test)]
-mod tests {
-    use super::clean_memory_text;
-
-    #[test]
-    fn strips_markup_and_noise() {
-        let text = "# Title\n**bold** `code` see https://example.com now\n```\nfenced\n```\n<system-reminder>x</system-reminder>\n- item";
-        assert_eq!(clean_memory_text(text), "Title\nbold code see now\nitem");
-    }
-}

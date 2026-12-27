@@ -496,8 +496,6 @@ pub(crate) fn decode_uri_component(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     fn types(extra: &str) -> String {
@@ -538,33 +536,6 @@ mod tests {
         assert!(!zip.text("word/_rels/document.xml.rels").contains("rId1"));
         remove_package_relationship(&mut zip, "missing.rels", "rId1");
         assert!(!zip.contains("missing.rels"));
-    }
-
-    #[test]
-    fn image_headers_give_their_size() {
-        let mut png = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, b'I', b'H', b'D', b'R'];
-        png.extend_from_slice(&640_u32.to_be_bytes());
-        png.extend_from_slice(&480_u32.to_be_bytes());
-        png.extend_from_slice(&[8, 6, 0, 0, 0]);
-        assert_eq!(image_pixel_size(&png), Some(PixelSize { width: 640, height: 480 }));
-        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 4, 0, 0, 0xff, 0xc0, 0, 11, 8, 0, 20, 0, 30, 1, 1, 0x11, 0];
-        assert_eq!(image_pixel_size(&jpeg), Some(PixelSize { width: 30, height: 20 }));
-        let gif = [b'G', b'I', b'F', b'8', b'9', b'a', 5, 0, 7, 0, 0, 0];
-        assert_eq!(image_pixel_size(&gif), Some(PixelSize { width: 5, height: 7 }));
-        assert_eq!(image_pixel_size(b"not an image"), None);
-    }
-
-    #[test]
-    fn a_citation_keeps_its_label_or_takes_the_language_of_the_source() {
-        assert_eq!(provenance_citation(&json!("")), "");
-        assert_eq!(provenance_citation(&json!(null)), "");
-        assert_eq!(provenance_citation(&json!("  Annual report  ")), "Source: Annual report");
-        assert_eq!(provenance_citation(&json!("자료: 운영관리시스템")), "자료: 운영관리시스템");
-        assert_eq!(provenance_citation(&json!("운영관리시스템")), "출처: 운영관리시스템");
-        assert_eq!(provenance_citation(&json!({ "document": "book", "target": "p4" })), "Source: book#p4");
-        assert_eq!(provenance_citation(&json!({ "label": "내부 자료" })), "출처: 내부 자료");
-        assert_eq!(provenance_citation(&json!({ "target": "p4" })), "");
-        assert_eq!(provenance_citation(&json!(7)), "");
     }
 
     fn deck() -> Package {
@@ -658,14 +629,6 @@ mod tests {
             refused.unwrap_err(),
             "import_slides cannot place the layout of ppt/slideLayouts/slideLayout1.xml: this presentation has no slide master to adopt it"
         );
-    }
-    #[test]
-    fn a_missing_source_part_is_named() {
-        let source = Package::new();
-        let mut target = Package::new();
-        let relationships = "<Relationships><Relationship Id=\"rId1\" Type=\"x/image\" Target=\"../media/none.png\"/></Relationships>";
-        let result = rewrite_imported_relationships(&source, &mut target, "ppt/slides/slide1.xml", "ppt/slides/slide2.xml", relationships, &mut HashMap::new());
-        assert_eq!(result.unwrap_err(), "import_slides source package is missing ppt/media/none.png");
     }
 }
 

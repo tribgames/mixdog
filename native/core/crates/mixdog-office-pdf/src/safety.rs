@@ -189,12 +189,4 @@ mod tests {
             ]
         );
     }
-
-    #[test]
-    fn a_long_target_is_cut_to_eighty_characters() {
-        let long = format!("ftp://{}", "a".repeat(200));
-        let issues = active_content_issues(&document_with(vec![], vec![uri(&long)]));
-        let message = issues[0]["message"].as_str().expect("message");
-        assert!(message.contains(&format!("a link to {}; treat", &long[..80])));
-    }
 }

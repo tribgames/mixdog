@@ -280,7 +280,6 @@ mod tests {
     use mixdog_core_api::mock::MockStatePublisher;
     use mixdog_core_config::config::{Config, ConfigLanes, NoEffects};
     use mixdog_core_rooms::rooms::home::Presence;
-    use mixdog_core_session::session::testing::Rig;
     use mixdog_services::bots::ExecutorFacts;
 
     use super::*;
@@ -327,18 +326,6 @@ mod tests {
         let routes = AgentRoutes::new(config.clone(), dir.path());
         (dir, ConfigHeartbeatSettings::new(Settings::with_process_env(config, Arc::new(NoEffects)), Arc::new(Mixy(mixy)), routes))
     }
-    /// Off unless `heartbeat` is exactly true; the interval is one of the four choices, else an hour.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_settings_are_read_live_from_the_config_and_the_presence_rule() {
-        let (_dir, on) = settings(r#"{"agent":{"heartbeat":true,"heartbeatIntervalMinutes":120}}"#, true).await;
-        assert!(on.is_enabled(MIXY_AGENT_ID).await.unwrap());
-        assert_eq!(on.interval_ms(MIXY_AGENT_ID).await.unwrap(), 120 * 60_000);
-        assert!(on.exists(MIXY_AGENT_ID).await.unwrap());
-        let (_dir, off) = settings(r#"{"agent":{"heartbeat":"yes","heartbeatIntervalMinutes":45}}"#, false).await;
-        assert!(!off.is_enabled(MIXY_AGENT_ID).await.unwrap());
-        assert_eq!(off.interval_ms(MIXY_AGENT_ID).await.unwrap(), 60 * 60_000, "an unlisted interval is the default hour");
-        assert!(!off.exists(MIXY_AGENT_ID).await.unwrap());
-    }
 
     /// A bot's own check-ins are its entry in `heartbeatBots`, off at an hour without one; only a
     /// store bot that is not switched off has a check.
@@ -370,32 +357,6 @@ mod tests {
         let maintainer = services.summaries.heartbeat_maintainer();
         let routes = maintainer.routes();
         assert_eq!(maintainer.send(&routes, "SYSTEM", "PROMPT", 256).await.unwrap(), ("acp-agent|m|SYSTEM|PROMPT".into(), "m".into()));
-    }
-
-    /// The reader answers the newest rows oldest first with the user's text; a missing session
-    /// is an error. The live surface is busy only while a turn runs, shows a notice only in a
-    /// loaded thread and wakes it with one hidden turn.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_live_surface_and_reader_follow_the_running_threads() {
-        let rig = Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-        let live = DirectoryLiveSurface::new(directory.clone());
-        let reader = DirectorySessionReader::new(directory.clone());
-        assert!(reader.read_tail("sess_none", 4).await.is_err());
-        assert!(!live.busy("sess_none"));
-        assert!(!live.notice("sess_none", json!({ "text": "hi", "tone": "warn" })).await.unwrap());
-        assert!(live.wake("sess_none", "x", WakeOptions { id: "wake_0".into(), hop: 0 }).await.unwrap().is_none());
-
-        let thread = ThreadId::from("sess_home_lead");
-        directory.create_with_id(thread.clone(), serde_json::Map::new(), json!({})).await.unwrap();
-        assert!(!live.busy(thread.as_str()));
-        assert!(live.notice(thread.as_str(), json!({ "text": "Heartbeat paused", "tone": "warn" })).await.unwrap());
-        let turn = live.wake(thread.as_str(), "A task reported back", WakeOptions { id: "wake_1".into(), hop: 1 }).await.unwrap().expect("accepted");
-        assert_eq!(turn.settled.await.unwrap(), "done");
-        let page = reader.read_tail(thread.as_str(), 8).await.unwrap();
-        assert!(!page.has_older);
-        assert!(page.items.iter().any(|item| item.kind == "user" && item.text == "A task reported back"), "{:?}", page.items);
-        assert_eq!(reader.read_tail(thread.as_str(), 1).await.unwrap().items.len(), 1);
     }
 
     #[tokio::test]

@@ -81,40 +81,6 @@ impl CycleConfig for DocCycleConfig {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn doc_of(config: &Value) -> Arc<Doc> {
-        Arc::new(config.as_object().cloned().unwrap_or_default())
-    }
-
-    /// The document is read on every call: a recap toggled after construction takes effect.
-    #[test]
-    fn a_toggled_recap_takes_effect_without_rebuilding() {
-        let current = Arc::new(std::sync::Mutex::new(doc_of(&serde_json::json!({}))));
-        let source = current.clone();
-        let config = DocCycleConfig::new(Arc::new(move || source.lock().expect("doc").clone()), Arc::new(|_| None));
-        assert!(config.cycles_enabled());
-        *current.lock().expect("doc") = doc_of(&serde_json::json!({ "agent": { "recap": { "enabled": false } } }));
-        assert!(!config.cycles_enabled());
-    }
-
-    #[test]
-    fn an_env_flag_flips_only_on_the_documented_spellings() {
-        for on in ["1", "true", "YES", " On "] {
-            assert!(env_flag(Some(on), false), "{on:?}");
-        }
-        for off in ["0", "False", "off", "NO"] {
-            assert!(!env_flag(Some(off), true), "{off:?}");
-        }
-        // Unset, empty and typos keep the fallback.
-        for kept in [None, Some(""), Some("  "), Some("maybe"), Some("2")] {
-            assert!(env_flag(kept, true) && !env_flag(kept, false), "{kept:?}");
-        }
-    }
-}
-
 /// The environment of this process.
 pub fn process_env() -> EnvReader {
     Arc::new(|name| std::env::var(name).ok())

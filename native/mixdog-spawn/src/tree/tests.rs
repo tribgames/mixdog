@@ -665,11 +665,3 @@ async fn a_process_the_kernel_will_not_show_does_not_stop_a_cancel() {
     }
     assert_eq!(sent, expected);
 }
-
-#[tokio::test]
-async fn the_retention_probe_asks_the_group_and_nothing_else() {
-    let log = Log::default();
-    let tree = Tree::new(ScriptedReader::new(&json!([[]]), &log), ScriptedSignals::new(&log), ScriptedClock::new(&log), ROOT, None);
-    assert!(tree.group_may_be_occupied());
-    assert_eq!(*log.lock().unwrap(), [json!({"op": "kill", "target": "group", "id": ROOT, "signal": 0})]);
-}

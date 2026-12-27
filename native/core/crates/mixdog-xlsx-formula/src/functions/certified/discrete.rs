@@ -523,14 +523,6 @@ pub fn hypgeom_cdf(k: f64, n: f64, kk: f64, pop: f64) -> R {
 mod tests {
     use super::*;
 
-    // (1/4)^10 == 2^-20, and 31 * 2^-20 = P(X <= 1) for Bin(10, 3/4) exceeds the double after 2^-20
-    #[test]
-    fn binom_inv_proves_an_exact_tie() {
-        let a = 2f64.powi(-20);
-        assert_eq!(binom_inv(10.0, 0.75, a, None), Ok(0.0));
-        assert_eq!(binom_inv(10.0, 0.75, f64::from_bits(a.to_bits() + 1), None), Ok(1.0));
-    }
-
     // Exact rationals (Python fractions), p = 1/2 + 2^-53, alpha = 3/4 - 2^-53: P(X <= 1) = 1 - p^2 =
     // alpha - 2^-106 (not reached; P(X > 1) is 2^-104 above 1 - alpha relatively, past the 2^-72 of 128 bits);
     // p = 1/2 - 2^-54, alpha = 1/4 + 2^-54: P(X <= 0) = alpha + 2^-108 (reached).

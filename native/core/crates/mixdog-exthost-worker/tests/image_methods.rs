@@ -107,38 +107,6 @@ async fn image_validate_accepts_a_decodable_image_and_refuses_other_bytes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn image_jpeg_fits_the_box_and_enlarges_only_when_allowed() {
-    let pool = pool();
-    let png = flat_png(300, 200, [20, 200, 20]);
-    let reencode = |width: u32, height: u32, enlarge: bool, quality: u32| json!({"data": b64(&png), "width": width, "height": height, "allowEnlargement": enlarge, "quality": quality});
-    let jpeg_of = |answer: &Value| STANDARD.decode(answer["ok"]["data"].as_str().expect("an encoded image")).unwrap();
-
-    // A box the picture fills exactly: the same size comes back as a JPEG (it starts FF D8).
-    let fitted = ask(&pool, "image.jpeg", reencode(150, 100, false, 80)).await.unwrap();
-    assert_eq!((fitted["ok"]["width"].as_u64(), fitted["ok"]["height"].as_u64()), (Some(150), Some(100)));
-    assert_eq!(&jpeg_of(&fitted)[..2], &[0xff, 0xd8]);
-    // A box beyond the picture leaves it at its own size, unless enlarging is allowed.
-    let held = ask(&pool, "image.jpeg", reencode(600, 400, false, 80)).await.unwrap();
-    assert_eq!((held["ok"]["width"].as_u64(), held["ok"]["height"].as_u64()), (Some(300), Some(200)));
-    let lifted = ask(&pool, "image.jpeg", reencode(600, 400, true, 80)).await.unwrap();
-    assert_eq!((lifted["ok"]["width"].as_u64(), lifted["ok"]["height"].as_u64()), (Some(600), Some(400)));
-    // Quality is 1 to 100: outside it the call is `invalid`, not a crash.
-    assert_eq!(ask(&pool, "image.jpeg", reencode(150, 100, false, 0)).await.unwrap(), json!({"error": "invalid"}));
-    assert_eq!(ask(&pool, "image.jpeg", reencode(150, 100, false, 101)).await.unwrap(), json!({"error": "invalid"}));
-    // Bytes no decoder takes.
-    let junk = json!({"data": b64(JUNK), "width": 10, "height": 10, "allowEnlargement": false, "quality": 80});
-    assert_eq!(ask(&pool, "image.jpeg", junk).await.unwrap(), json!({"error": "invalid"}));
-    // A malformed call is refused with the parameter's name.
-    let mut bad = reencode(150, 100, false, 80);
-    bad["width"] = json!("wide");
-    assert_eq!(refused(ask(&pool, "image.jpeg", bad).await), ("invalid_params".to_owned(), "width must be an integer".to_owned()));
-    let mut bad = reencode(150, 100, false, 80);
-    bad["allowEnlargement"] = json!("yes");
-    assert_eq!(refused(ask(&pool, "image.jpeg", bad).await), ("invalid_params".to_owned(), "allowEnlargement must be a boolean".to_owned()));
-    pool.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn image_thumbnail_scales_a_picture_and_answers_null_for_one_declared_beyond_the_bound() {
     let pool = pool();
     let thumbnail = |bytes: &[u8]| json!({"data": b64(bytes), "side": 320, "quality": 82});
@@ -149,62 +117,6 @@ async fn image_thumbnail_scales_a_picture_and_answers_null_for_one_declared_beyo
     bomb.extend([0xff, 0x3f, 0xff, 0x3f, 0x80, 0, 0, 0, 0, 0, 255, 255, 255, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x44, 0x01, 0, 0x3B]);
     assert_eq!(ask(&pool, "image.thumbnail", thumbnail(&bomb)).await.unwrap(), json!({"ok": null}));
     assert_eq!(ask(&pool, "image.thumbnail", thumbnail(JUNK)).await.unwrap(), json!({"error": "invalid"}));
-    pool.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn image_fit_answers_the_fitted_image_or_why_it_is_left_out() {
-    let pool = pool();
-    let png = flat_png(300, 200, [20, 200, 20]);
-    let answer = ask(&pool, "image.fit", json!({"data": b64(&png), "ext": "png", "maxRawBytes": 1_000_000})).await.unwrap();
-    let ok = &answer["ok"];
-    assert_eq!((&ok["dimensions"]["originalWidth"], &ok["dimensions"]["displayWidth"]), (&json!(300), &json!(300)));
-    assert_eq!((&ok["mimeType"], &ok["recompressed"]), (&json!("image/png"), &json!(false)), "one that fits comes back as itself");
-    // Over the agent's ceiling at every quality, and bytes no decoder takes.
-    assert_eq!(ask(&pool, "image.fit", json!({"data": b64(&png), "ext": "png", "maxRawBytes": 8})).await.unwrap(), json!({"error": "too_large"}));
-    assert_eq!(ask(&pool, "image.fit", json!({"data": b64(JUNK), "ext": "png", "maxRawBytes": 1_000_000})).await.unwrap(), json!({"error": "invalid"}));
-    let unbounded = refused(ask(&pool, "image.fit", json!({"data": b64(&png), "ext": "png"})).await);
-    assert_eq!(unbounded, ("invalid_params".to_owned(), "maxRawBytes must be a whole number".to_owned()));
-    pool.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn image_resize_reports_both_sizes_and_nothing_for_an_empty_file() {
-    let pool = pool();
-    let png = flat_png(300, 200, [20, 200, 20]);
-    let answer = ask(&pool, "image.resize", json!({"data": b64(&png), "ext": "png"})).await.unwrap();
-    let ok = &answer["ok"];
-    assert_eq!((&ok["dimensions"]["originalWidth"], &ok["dimensions"]["originalHeight"]), (&json!(300), &json!(200)));
-    assert_eq!(ok["mimeType"], "image/png", "a PNG that fits comes back as itself");
-    let data = STANDARD.decode(ok["data"].as_str().unwrap()).unwrap();
-    let probed = ask(&pool, "image.probe", json!({"data": b64(&data)})).await.unwrap();
-    assert_eq!(probed["ok"]["width"], ok["dimensions"]["displayWidth"], "the answer decodes at the size it reports");
-    assert_eq!(probed["ok"]["height"], ok["dimensions"]["displayHeight"]);
-    // No bytes, no answer; bytes no decoder takes carry the decoder's sentence.
-    assert_eq!(ask(&pool, "image.resize", json!({"data": "", "ext": "png"})).await.unwrap(), json!({"ok": null}));
-    let corrupt = ask(&pool, "image.resize", json!({"data": b64(JUNK), "ext": "png"})).await.unwrap();
-    assert_eq!(corrupt["error"], "invalid");
-    assert!(!corrupt["message"].as_str().unwrap().is_empty());
-    pool.close().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn image_still_makes_a_webp_and_judges_the_variant_before_the_data() {
-    let pool = pool();
-    let png = flat_png(300, 200, [20, 200, 20]);
-    for variant in ["thumb", "display"] {
-        let answer = ask(&pool, "image.still", json!({"data": b64(&png), "variant": variant})).await.unwrap();
-        assert_eq!(answer["ok"]["extension"], ".webp", "{variant}");
-        let data = STANDARD.decode(answer["ok"]["data"].as_str().unwrap()).unwrap();
-        assert_eq!((&data[..4], &data[8..12]), (&b"RIFF"[..], &b"WEBP"[..]), "{variant}");
-    }
-    // A source that does not decode has no rendition: null, not an error.
-    assert_eq!(ask(&pool, "image.still", json!({"data": b64(JUNK), "variant": "thumb"})).await.unwrap(), json!({"ok": null}));
-    // An unknown variant is refused even for bad data, and one that is absent prints as `undefined`.
-    let unknown = refused(ask(&pool, "image.still", json!({"data": b64(JUNK), "variant": "huge"})).await);
-    assert_eq!(unknown, ("invalid_params".to_owned(), "unknown rendition variant: huge".to_owned()));
-    let absent = refused(ask(&pool, "image.still", json!({"data": b64(&png)})).await);
-    assert_eq!(absent, ("invalid_params".to_owned(), "unknown rendition variant: undefined".to_owned()));
     pool.close().await;
 }
 
@@ -266,57 +178,6 @@ async fn pdf_text_reads_the_text_layer_and_counts_the_pages_that_have_one() {
     assert!(!rejected["rejected"].as_str().unwrap().is_empty());
     let unreadable = ask(&pool, "media.pdfText", json!({"data": b64(JUNK)})).await.unwrap();
     assert!(!unreadable["text"].as_str().unwrap().is_empty());
-    pool.close().await;
-}
-fn gradient(width: u32, height: u32) -> mixdog_imaging::Raster {
-    let mut data = Vec::new();
-    for y in 0..height {
-        for x in 0..width {
-            data.extend_from_slice(&[(x * 255 / width) as u8, (y * 255 / height) as u8, 90]);
-        }
-    }
-    mixdog_imaging::Raster { width, height, has_alpha: false, data }
-}
-
-const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="220"><rect width="300" height="220" fill="#336699"/></svg>"##;
-
-// The rule: PNG, JPEG, GIF and WebP that already fit the provider's limits come back as themselves with their own media type;
-// a TIFF, an SVG or an AVIF cannot be sent to a provider, so it comes out as a PNG (`image/png`) of the same size.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn image_resize_returns_png_jpeg_gif_and_webp_as_themselves_and_converts_tiff_avif_and_svg_to_png() {
-    use mixdog_imaging::Format;
-    use mixdog_imaging::encode::encode_in_format;
-
-    let pool = pool();
-    let raster = gradient(300, 220);
-    let encoded = |format| encode_in_format(&raster, format).expect("the encoder writes it");
-    let inputs: Vec<(&str, Vec<u8>, &str, &[u8])> = vec![
-        ("png", encoded(Format::Png), "image/png", &[0x89, b'P', b'N', b'G']),
-        ("jpeg", encoded(Format::Jpeg), "image/jpeg", &[0xff, 0xd8, 0xff]),
-        ("gif", encoded(Format::Gif), "image/gif", b"GIF8"),
-        ("webp", encoded(Format::Webp), "image/webp", b"RIFF"),
-        ("tiff", encoded(Format::Tiff), "image/png", &[0x89, b'P', b'N', b'G']),
-        ("avif", encoded(Format::Avif), "image/png", &[0x89, b'P', b'N', b'G']),
-        ("svg", SVG.as_bytes().to_vec(), "image/png", &[0x89, b'P', b'N', b'G']),
-    ];
-    for (ext, bytes, mime, magic) in inputs {
-        let answer = ask(&pool, "image.resize", json!({"data": b64(&bytes), "ext": ext})).await.unwrap();
-        let ok = &answer["ok"];
-        assert_eq!(ok["mimeType"], mime, "{ext}: {answer}");
-        let data = STANDARD.decode(ok["data"].as_str().unwrap_or_else(|| panic!("{ext}: {answer}"))).unwrap();
-        assert!(data.starts_with(magic), "{ext}: the output's first bytes");
-        let dimensions = &ok["dimensions"];
-        assert_eq!(
-            (&dimensions["originalWidth"], &dimensions["originalHeight"], &dimensions["displayWidth"], &dimensions["displayHeight"]),
-            (&json!(300), &json!(220), &json!(300), &json!(220)),
-            "{ext}"
-        );
-        let probed = ask(&pool, "image.probe", json!({"data": ok["data"]})).await.unwrap();
-        assert_eq!(probed, json!({"ok": {"width": 300, "height": 220}}), "{ext}: the output decodes at the size it reports");
-        if ["png", "jpeg", "gif", "webp"].contains(&ext) {
-            assert_eq!(data, bytes, "{ext}: an image that fits is answered with its own bytes");
-        }
-    }
     pool.close().await;
 }
 

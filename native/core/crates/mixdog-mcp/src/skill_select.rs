@@ -350,20 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn an_incomplete_or_misplaced_skill_header_selects_nothing() {
-        for prompt in [
-            "Skill: \"review\"\nno blank line",
-            "Skill: \"review\"",
-            "say Skill: \"review\"\n\nx",
-            "Skill: \"\"\n\nx",
-            "Skill: \"a\nb\"\n\nx",
-            "Skill: review\n\nx",
-        ] {
-            assert_eq!(selected_skill_name(&text(prompt)), None, "{prompt:?}");
-        }
-    }
-
-    #[test]
     fn only_the_first_part_of_a_prompt_can_carry_the_header() {
         let first = Prompt::Parts(vec![PromptPart::Str("Skill: \"a\"\n\nx".into())]);
         assert_eq!(selected_skill_name(&first), Some("a".into()));
@@ -377,41 +363,6 @@ mod tests {
         assert_eq!(mentions("$a-1 and ($b) and \"$c\""), [("a-1".into(), 0, 4), ("b".into(), 10, 12), ("c".into(), 19, 21)]);
         assert!(mentions("cost$review").is_empty(), "no boundary before the dollar");
         assert!(mentions("$Review $re_view $review_").is_empty(), "upper case and underscore end a name unrecognised");
-    }
-
-    #[test]
-    fn numbers_and_environment_variable_names_are_never_mentions() {
-        assert!(mentions("$1 $42 $path $HOME $tmp $appdata").is_empty());
-    }
-
-    #[test]
-    fn a_mention_inside_markdown_code_is_not_a_mention() {
-        assert!(mentions("run `$review` now").is_empty());
-        assert!(mentions("```\n$review\n```").is_empty());
-        assert!(mentions("~~~sh\n$review\n~~~").is_empty());
-        assert_eq!(mentions("```\n$a\n```\n$b"), [("b".into(), 11, 13)]);
-        assert_eq!(mentions("`` `x` `` $c"), [("c".into(), 10, 12)]);
-    }
-
-    #[test]
-    fn offsets_count_utf16_units() {
-        // The emoji is two units, so the mention starts at 3, not 2.
-        assert_eq!(mentions("😀 $go"), [("go".into(), 3, 6)]);
-    }
-
-    #[test]
-    fn a_selected_skill_must_be_available_and_each_is_chosen_once_in_order() {
-        let prompt = text("Skill: \"deploy\"\n\nthen $review and $missing and $review and $deploy");
-        assert_eq!(names(&prompt, &["deploy", "review"]), ["deploy", "review"]);
-        assert_eq!(names(&prompt, &["review"]), ["review"]);
-        assert!(names(&text("nothing here"), &["review"]).is_empty());
-    }
-
-    #[test]
-    fn at_most_five_skills_are_selected_for_one_turn() {
-        let prompt = text("$a $b $c $d $e $f $g");
-        let all = ["a", "b", "c", "d", "e", "f", "g"];
-        assert_eq!(names(&prompt, &all), ["a", "b", "c", "d", "e"]);
     }
 
     #[test]

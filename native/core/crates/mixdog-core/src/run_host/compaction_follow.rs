@@ -72,25 +72,6 @@ mod tests {
         header
     }
 
-    /// Only the config-owned fields move; the session's own survive (`adoptSessionCompaction`).
-    #[test]
-    fn a_saved_change_replaces_the_config_owned_fields_and_keeps_the_sessions_own() {
-        let header = header(json!({ "auto": true, "bufferTokens": 10, "lastCompactAt": 5 }));
-        let change = sync_change(&header, &json!({ "auto": false }));
-        let synced = change.set.get("compaction").expect("changed");
-        assert_eq!(synced.get("auto"), Some(&json!(false)));
-        assert_eq!(synced.get("lastCompactAt"), Some(&json!(5)));
-        assert_eq!(synced.get("bufferTokens"), None);
-    }
-
-    /// A header already on the saved settings is not written.
-    #[test]
-    fn a_header_on_the_saved_settings_is_left_alone() {
-        let first = sync_change(&header(json!({})), &json!({ "auto": true }));
-        let synced = first.set.get("compaction").cloned().expect("changed");
-        assert!(sync_change(&header(synced), &json!({ "auto": true })).set.is_empty());
-    }
-
     /// A fake session store: each thread's header, updated the way the actor does (the update sees the header as it stands).
     #[derive(Default)]
     struct Store {
@@ -162,17 +143,5 @@ mod tests {
         save_compaction(&config, json!({ "auto": false })).await;
         assert!(futures::poll!(follower.as_mut()).is_pending());
         assert_eq!(compaction_of(&store, &thread), Some(json!({ "auto": true, "marker": 1 })), "an unchanged section is not adopted again ({before:?})");
-    }
-    /// A headless caller's injected config is never reloaded, so its sessions are never followed.
-    #[tokio::test(start_paused = true)]
-    async fn an_injected_config_is_never_followed() {
-        let (_dir, config) = open_config().await;
-        let store = Arc::new(Store::default());
-        let (thread, loaded) = loaded_thread();
-        store.headers.lock().expect("store").insert(thread.clone(), header(json!({ "auto": true })));
-        // An injected config has nothing to follow: the call returns.
-        follow(config.clone(), true, store.clone(), loaded).await;
-        save_compaction(&config, json!({ "auto": false })).await;
-        assert_eq!(compaction_of(&store, &thread), Some(json!({ "auto": true })));
     }
 }

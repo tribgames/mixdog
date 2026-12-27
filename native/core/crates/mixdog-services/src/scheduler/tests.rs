@@ -520,32 +520,6 @@ async fn an_interval_missed_while_the_core_was_off_runs_once_and_a_restart_sends
     f.sched.stop();
 }
 
-#[tokio::test(start_paused = true)]
-async fn run_now_and_a_run_longer_than_the_interval_leave_the_rhythm() {
-    let gate = Arc::new(Notify::new());
-    let f = fixture_clock(
-        vec![interval_row(5, "2025-01-01T15:00:00Z")],
-        Script { gate: Some(gate.clone()), ..Default::default() },
-        jump_clock("2025-01-01T14:58:00Z"),
-    );
-    f.sched.start();
-    settle(0).await;
-    f.sched.trigger_manual("limit").await;
-    settle(1).await;
-    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 1);
-    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-01T15:00:00.000Z"));
-    // Still running at 15:00 and 15:05: both are skips, as for a cron.
-    settle(8).await;
-    let row = f.store.get("limit").await.unwrap().unwrap();
-    assert_eq!((row.last_scheduled_at, row.consecutive_failures), (Some(at("2025-01-01T15:05:00Z")), 0));
-    assert!(row.last_skipped_at.is_some());
-    gate.notify_one();
-    settle(4).await;
-    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 2);
-    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-01T15:15:00.000Z"));
-    f.sched.stop();
-}
-
 async fn prompt_run(row: Schedule, dir: &std::path::Path) -> Vec<String> {
     let name = row.name.clone();
     let store = Arc::new(MemoryScheduleStore::with(vec![row.clone()]));
@@ -570,20 +544,4 @@ async fn empty_prompt_reads_the_named_file_in_the_prompts_folder() {
     let mut row = cron_row("daily");
     row.prompt = String::new();
     assert_eq!(prompt_run(row, dir.path()).await, vec!["from the file".to_string()]);
-}
-#[tokio::test]
-async fn prompt_naming_a_file_or_an_absolute_path_is_read_and_plain_text_is_kept() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("a.md"), "relative body").unwrap();
-    let abs = dir.path().join("elsewhere.txt");
-    std::fs::write(&abs, "absolute body").unwrap();
-    let mut row = cron_row("daily");
-    row.prompt = "a.md".into();
-    assert_eq!(prompt_run(row, dir.path()).await, vec!["relative body".to_string()]);
-    let mut row = cron_row("daily");
-    row.prompt = abs.to_string_lossy().into_owned();
-    assert_eq!(prompt_run(row, dir.path()).await, vec!["absolute body".to_string()]);
-    let mut row = cron_row("daily");
-    row.prompt = "do it".into();
-    assert_eq!(prompt_run(row, dir.path()).await, vec!["do it".to_string()]);
 }

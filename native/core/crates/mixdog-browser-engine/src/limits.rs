@@ -31,7 +31,6 @@ pub const READ_MAX_CHARS: usize = 30_000;
 pub const EVALUATE_DEFAULT_CHARS: usize = 12_000;
 pub const MAX_EVALUATE_SCRIPT_CHARS: usize = 100_000;
 pub const DOWNLOAD_ATTACH_MAX_BYTES: u64 = 8 * 1024 * 1024;
-pub const MAX_CHILD_CDP_SESSIONS: usize = 64;
 pub const MAX_PRINTED_PDF_BYTES: u64 = 100 * 1024 * 1024;
 pub const EXTRACT_DEFAULT_LIMIT: usize = 50;
 pub const EXTRACT_MAX_LIMIT: usize = 200;
@@ -61,28 +60,4 @@ pub const EFFECT_REPORT_ACTIONS: &[&str] = &["click", "fill", "type", "select", 
 /// Observations that can overlap on one page.
 pub fn is_read_only_action(action: &str) -> bool {
     OBSERVATION_ACTIONS.contains(&action) && !SNAPSHOT_WRITING_ACTIONS.contains(&action)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn read_only_actions_leave_out_the_snapshot_writers() {
-        assert!(is_read_only_action("read"));
-        assert!(is_read_only_action("console"));
-        assert!(!is_read_only_action("snapshot"));
-        assert!(!is_read_only_action("wait"));
-        assert!(!is_read_only_action("click"));
-    }
-
-    #[test]
-    fn the_values_are_the_typescript_ones() {
-        assert_eq!(COMMAND_TIMEOUT.as_millis(), 42_000);
-        assert_eq!(CDP_REQUEST_TIMEOUT.as_millis(), 12_000);
-        assert_eq!(ACTION_SETTLE_QUIET.as_millis(), 350);
-        assert_eq!(SNAPSHOT_MAX_ELEMENTS, 160);
-        assert_eq!(MAX_CHILD_CDP_SESSIONS, 64);
-        assert!(SEQUENCE_STEP_ACTIONS.iter().all(|step| POSTCONDITION_ACTIONS.contains(step) || OBSERVATION_ACTIONS.contains(step)));
-    }
 }

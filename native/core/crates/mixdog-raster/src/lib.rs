@@ -5,7 +5,7 @@
 //! JPEG is decoded by [`jpeg`] with libjpeg-turbo's own arithmetic, the samples libvips resizes. This crate adds what the office code calls on top of it: the
 //! fits `cover`, `contain`, `fill`, `inside` and `outside` with every kernel and gravity (and libvips's entropy and
 //! attention crops), `extract`, `extend`, `composite` with `over`, `dest-in` and `multiply`, `flatten`, `greyscale`,
-//! `linear`, `modulate`, `trim`, EXIF auto-orientation, raw access and the per-channel `stats`.
+//! `linear`, `trim`, EXIF auto-orientation, raw access and the per-channel `stats`.
 //!
 //! Every operation is a plain function over an [`Image`]. The blocking ones are offered as async wrappers that run as a job
 //! on a `mixdog-rt` lane ([`on_lane`], [`decode_on`], [`resize_on`], [`png_on`], [`stats_on`], [`composite_on`]): the

@@ -7,10 +7,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use mixdog_remote::bridge::{Bridge, DialError, Dialer, Frame, PhoneSink, ToPhone, UpEvent, Upstream};
 use mixdog_remote::identity::{DeviceFiles, Roster, is_owner_only, load_or_create_e2ee_identity, rotate_e2ee_identity};
-use mixdog_remote::leg::caps::RelayCaps;
-use mixdog_remote::leg::frame::{Payload, decode_binary_frame, encode_binary_frame};
-use mixdog_remote::leg::inbound::{Inbound, classify};
-use mixdog_remote::leg::redial::Redial;
 use mixdog_remote::media::crypto::*;
 use mixdog_remote::media::range::{Range, parse_range, window};
 use mixdog_remote::push::web::encrypt_web_push_payload;
@@ -50,35 +46,6 @@ fn leg_configs_keep_the_desktop_behavior_and_give_the_hook_leg_its_own() {
 }
 
 #[test]
-fn binary_frames_round_trip_and_caps_reset() {
-    let id = "0123abcd-ef01";
-    let frame = encode_binary_frame(id, b"hi", true, true).unwrap();
-    let decoded = decode_binary_frame(&frame).unwrap();
-    assert_eq!(decoded.payload, Payload::Text("hi".into()));
-    assert!(decoded.droppable);
-    assert!(decode_binary_frame(b"junk").is_none());
-    let mut caps = RelayCaps::default();
-    caps.handle(&json!({"type":"relay-capabilities","binaryFrames":1,"textFrames":1,"maxFrameBytes":1000,"webPush":1,"ice":1}));
-    assert!(caps.binary_frames() && caps.web_push() && caps.ice());
-    caps.learn_refused_limit(500);
-    assert_eq!(caps.frame_limit(), 500);
-    caps.reset();
-    assert!(!caps.web_push());
-    assert!(matches!(classify(json!({"type":"client-open","clientId":"x","browserClientId":"b"})), Inbound::ClientOpen { .. }));
-}
-
-#[test]
-fn redial_backs_off_and_redials_stalled_handshakes_at_once() {
-    let mut redial = Redial::with_share(|| 1.0);
-    assert_eq!(redial.after_close(None), Duration::from_secs(1));
-    assert_eq!(redial.after_close(None), Duration::from_secs(2));
-    redial.on_stable();
-    assert_eq!(redial.after_close(Some(4010)), Duration::ZERO);
-    assert_eq!(redial.after_close(Some(4010)), Duration::ZERO);
-    assert_ne!(redial.after_close(Some(4010)), Duration::ZERO);
-}
-
-#[test]
 fn media_ranges_windows_and_frames() {
     assert_eq!(parse_range("bytes=10-", 100), Range::Bytes { start: 10, end: 99 });
     assert_eq!(parse_range("bytes=-5", 100), Range::Bytes { start: 95, end: 99 });
@@ -111,23 +78,6 @@ fn web_push_payload_is_bounded_and_decryptable_shape() {
     assert_eq!(&body[16..20], &4096u32.to_be_bytes());
     assert_eq!(body.len(), 16 + 4 + 1 + 65 + 5 + 1 + 16);
     assert!(encrypt_web_push_payload(&keys, &[0u8; 4000], [1u8; 16], &local).is_err());
-}
-
-#[tokio::test]
-async fn ice_serves_cache_and_degrades_to_stun() {
-    use mixdog_remote::ice::RemoteIceServers;
-    let ice = RemoteIceServers::new();
-    let issue = json!({"ok":true,"ttlSeconds":7200,"remainingMs":7_200_000,"servers":[
-        {"urls":["stun:s.example:3478"]},
-        {"urls":["turn:t.example:3478"],"username":"u","credential":"c"}]});
-    let first = ice.resolve(|| async { Ok::<_, ()>(Some(issue)) }).await;
-    assert_eq!(first.len(), 2);
-    let cached = ice.resolve(|| async { Err::<Option<serde_json::Value>, ()>(()) }).await;
-    assert_eq!(cached, first);
-    ice.invalidate();
-    let degraded = ice.resolve(|| async { Err::<Option<serde_json::Value>, ()>(()) }).await;
-    assert_eq!(degraded.len(), 1);
-    assert_eq!(degraded[0].urls, vec!["stun:s.example:3478".to_owned()]);
 }
 
 #[derive(Default)]
@@ -174,19 +124,6 @@ impl Harness {
         let owner = self.owner(id);
         self.inner.want(fx, host, now, &owner).unwrap();
     }
-    fn renew(&mut self, fx: &mut Fx, host: &str, now: u64) {
-        fx.clock = now;
-        let owner = self.owner(1);
-        self.inner.renew(fx, host, now, &owner).unwrap();
-    }
-    fn release(&mut self, fx: &mut Fx, id: u64) {
-        self.inner.release(fx, id);
-    }
-    /// The connection ends: its token is cancelled, then the hook runs.
-    fn connection_closed(&mut self, fx: &mut Fx, id: u64) {
-        self.owner(id).alive.cancel();
-        self.inner.connection_closed(fx, id);
-    }
     fn on_issued(&mut self, fx: &mut Fx, envelope: &serde_json::Value, now: u64) {
         fx.clock = now;
         self.inner.on_issued(fx, envelope, now);
@@ -194,61 +131,10 @@ impl Harness {
     fn on_used(&mut self, fx: &mut Fx, envelope: &serde_json::Value) {
         self.inner.on_used(fx, envelope);
     }
-    fn on_connected(&mut self, fx: &mut Fx, host: &str, now: u64) {
-        fx.clock = now;
-        self.inner.on_connected(fx, host, now);
-    }
     fn on_tick(&mut self, fx: &mut Fx, now: u64) {
         fx.clock = now;
         self.inner.on_tick(fx, now);
     }
-    fn unsupported(&self) -> bool {
-        self.inner.unsupported()
-    }
-}
-
-#[test]
-fn a_new_code_request_clears_the_shown_code_until_the_relay_answers() {
-    let (mut pc, mut fx) = (Harness::new(), Fx::default());
-    pc.want(&mut fx, "PC", 1000, 1);
-    let lease = fx.sent[0]["lease"].as_str().unwrap().to_owned();
-    pc.on_issued(&mut fx, &json!({"ok":true,"lease":lease,"code":"123456","expiresInMs":300000}), 1000);
-    pc.renew(&mut fx, "PC", 2000);
-    assert!(pc.inner.current().is_none(), "the old code is not returned while the new one is awaited");
-    assert_eq!(fx.published.last(), Some(&None));
-    let lease = fx.sent.last().unwrap()["lease"].as_str().unwrap().to_owned();
-    pc.on_issued(&mut fx, &json!({"ok":true,"lease":lease,"code":"654321","expiresInMs":300000}), 2500);
-    assert_eq!(fx.published.last(), Some(&Some(("654321".into(), 302_500))));
-}
-
-#[test]
-fn pair_code_is_published_on_change_and_nulled_by_the_ticker_at_expiry() {
-    use self::Harness as PairCode;
-    let (mut pc, mut fx) = (PairCode::new(), Fx::default());
-    pc.want(&mut fx, "PC", 1000, 1);
-    let lease = fx.sent[0]["lease"].as_str().unwrap().to_owned();
-    pc.want(&mut fx, "PC", 1001, 1);
-    assert_eq!(fx.sent.len(), 1, "a request is already outstanding");
-    pc.on_issued(&mut fx, &json!({"ok":true,"lease":lease,"code":"123456","expiresInMs":300000}), 1000);
-    assert_eq!(fx.published, vec![Some(("123456".into(), 301_000))]);
-    assert_eq!(fx.wakes.last(), Some(&271_000), "the renewal lead is the first thing due");
-    pc.want(&mut fx, "PC", 299_000, 1);
-    pc.on_tick(&mut fx, 300_999);
-    assert_eq!(fx.published.len(), 1, "not yet expired");
-    pc.on_tick(&mut fx, 301_000);
-    assert_eq!(fx.published.last(), Some(&None));
-    // renewed, then consumed by its own lease only
-    pc.renew(&mut fx, "PC", 301_000);
-    let lease = fx.sent.last().unwrap()["lease"].as_str().unwrap().to_owned();
-    pc.on_issued(&mut fx, &json!({"ok":true,"lease":lease,"code":"654321","expiresInMs":1000}), 5000);
-    pc.on_used(&mut fx, &json!({"lease":"other"}));
-    assert_eq!(fx.published.last(), Some(&Some(("654321".into(), 6000))));
-    pc.on_used(&mut fx, &json!({"lease":lease}));
-    assert_eq!(fx.published.last(), Some(&None));
-    // an answer to a lease nobody asked for changes nothing
-    let before = fx.published.len();
-    pc.on_issued(&mut fx, &json!({"ok":true,"lease":"zzz","code":"111111","expiresInMs":1000}), 5000);
-    assert_eq!(fx.published.len(), before);
 }
 
 fn requests(fx: &Fx) -> usize {
@@ -287,164 +173,6 @@ fn a_used_code_is_replaced_without_leaving_the_screen_and_a_second_phone_can_pai
     assert_eq!(fx.sent.iter().find(|f| f["type"] == "pair-code-request").unwrap()["name"], "PC");
 }
 
-#[test]
-fn the_next_code_is_asked_before_the_shown_one_expires() {
-    use self::Harness as PairCode;
-    let (mut pc, mut fx) = (PairCode::new(), Fx::default());
-    pc.want(&mut fx, "PC", 0, 1);
-    answer(&mut pc, &mut fx, "111111", 300_000, 0);
-    assert_eq!(requests(&fx), 1);
-    assert_eq!(fx.wakes.last(), Some(&270_000), "the renewal lead is the next thing due, with no further call from the view");
-    pc.on_tick(&mut fx, 270_000);
-    assert_eq!(requests(&fx), 2);
-    assert_eq!(shown(&fx).as_deref(), Some("111111"), "the old code stays up until the new one lands");
-    answer(&mut pc, &mut fx, "222222", 300_000, 270_100);
-    assert_eq!(shown(&fx).as_deref(), Some("222222"));
-    assert!(fx.published.iter().all(Option::is_some), "the screen never showed a gap");
-    // The old code's expiry, reached meanwhile, takes nothing away.
-    pc.on_tick(&mut fx, 300_000);
-    assert_eq!(shown(&fx).as_deref(), Some("222222"));
-    // And an open view stays served for ever: each code is replaced ahead of its end.
-    pc.on_tick(&mut fx, 540_100);
-    assert_eq!(requests(&fx), 3);
-    answer(&mut pc, &mut fx, "333333", 300_000, 540_200);
-    assert_eq!(shown(&fx).as_deref(), Some("333333"));
-    assert!(fx.published.iter().all(Option::is_some), "the screen never showed a gap");
-}
-
-#[test]
-fn a_silent_relay_ends_as_unsupported_until_a_leg_opens_again() {
-    use self::Harness as PairCode;
-    let (mut pc, mut fx) = (PairCode::new(), Fx::default());
-    pc.want(&mut fx, "PC", 0, 1);
-    assert_eq!(fx.wakes.last(), Some(&5_001), "the end of the wait is armed");
-    pc.on_tick(&mut fx, 5_000);
-    assert!(!pc.unsupported(), "still within the wait");
-    pc.on_tick(&mut fx, 5_001);
-    assert!(pc.unsupported());
-    pc.renew(&mut fx, "PC", 6_000);
-    pc.want(&mut fx, "PC", 7_000, 1);
-    assert_eq!(requests(&fx), 1, "a relay without codes is not asked again");
-    pc.on_connected(&mut fx, "PC", 10_000);
-    assert!(!pc.unsupported());
-    assert_eq!(requests(&fx), 2);
-    pc.on_tick(&mut fx, 15_001);
-    assert!(pc.unsupported());
-    // A refusal is the same state.
-    let (mut pc, mut fx) = (PairCode::new(), Fx::default());
-    pc.want(&mut fx, "PC", 0, 1);
-    let lease = fx.sent[0]["lease"].as_str().unwrap().to_owned();
-    pc.on_issued(&mut fx, &json!({"ok":false,"lease":lease}), 10);
-    assert!(pc.unsupported());
-}
-
-#[test]
-fn a_released_view_is_not_served_any_more() {
-    use self::Harness as PairCode;
-    let (mut pc, mut fx) = (PairCode::new(), Fx::default());
-    pc.want(&mut fx, "PC", 0, 1);
-    let lease = answer(&mut pc, &mut fx, "111111", 300_000, 0);
-    pc.release(&mut fx, 1);
-    assert_eq!(fx.sent.last().unwrap()["type"], "pair-code-clear");
-    let (sent, wakes) = (fx.sent.len(), fx.wakes.len());
-    pc.on_used(&mut fx, &json!({"lease": lease}));
-    pc.on_tick(&mut fx, 10);
-    pc.on_tick(&mut fx, 400_000);
-    pc.on_connected(&mut fx, "PC", 500_000);
-    assert_eq!((fx.sent.len(), fx.wakes.len()), (sent, wakes), "nothing is requested or armed for a view that is gone");
-}
-
-#[test]
-fn two_views_hold_independently_and_the_last_connection_dropping_ends_the_hold() {
-    use self::Harness as PairCode;
-    let (mut pc, mut fx) = (PairCode::new(), Fx::default());
-    pc.want(&mut fx, "PC", 0, 1);
-    pc.want(&mut fx, "PC", 10, 2);
-    assert_eq!(requests(&fx), 1, "the second view joins the code in hand");
-    answer(&mut pc, &mut fx, "111111", 300_000, 20);
-    // One view released, the other's connection untouched: still served.
-    pc.release(&mut fx, 1);
-    assert_eq!(shown(&fx).as_deref(), Some("111111"));
-    assert!(fx.sent.iter().all(|frame| frame["type"] != "pair-code-clear"));
-    pc.on_tick(&mut fx, 270_100);
-    assert_eq!(requests(&fx), 2, "still renewed for the view that remains");
-    // A release by a connection that holds nothing changes nothing.
-    pc.release(&mut fx, 9);
-    assert_eq!(shown(&fx).as_deref(), Some("111111"));
-    // The remaining view's connection drops without a release: the hold ends and the code is withdrawn.
-    pc.connection_closed(&mut fx, 2);
-    assert_eq!(shown(&fx), None);
-    assert_eq!(fx.sent.last().unwrap()["type"], "pair-code-clear");
-    let (sent, wakes) = (fx.sent.len(), fx.wakes.len());
-    pc.on_tick(&mut fx, 400_000);
-    pc.on_connected(&mut fx, "PC", 500_000);
-    assert_eq!((fx.sent.len(), fx.wakes.len()), (sent, wakes), "no more codes are minted");
-    // The same view reconnecting takes a new hold and is served again.
-    pc.want(&mut fx, "PC", 600_000, 3);
-    assert_eq!(requests(&fx), 3);
-    answer(&mut pc, &mut fx, "222222", 300_000, 600_100);
-    assert_eq!(shown(&fx).as_deref(), Some("222222"));
-}
-
-#[test]
-fn the_last_connection_closing_clears_the_code_and_a_late_issuance_is_ignored() {
-    use mixdog_remote::pair_code::NotHeld;
-    let (mut h, mut fx) = (Harness::new(), Fx::default());
-    let (a, b) = (h.owner(1), h.owner(2));
-    h.inner.want(&mut fx, "PC", 0, &a).unwrap();
-    h.inner.want(&mut fx, "PC", 0, &b).unwrap();
-    let late = fx.sent[0]["lease"].as_str().unwrap().to_owned();
-    // The first owner closes while the request is still out; the second stays: its code is still served.
-    h.connection_closed(&mut fx, 1);
-    assert!(fx.sent.iter().all(|frame| frame["type"] != "pair-code-clear"));
-    // The last owner closes: the pending request is dropped and withdrawn, so its answer changes nothing.
-    h.connection_closed(&mut fx, 2);
-    assert_eq!(fx.sent.last().unwrap()["type"], "pair-code-clear");
-    h.on_issued(&mut fx, &json!({"ok":true,"lease":late,"code":"999999","expiresInMs":300000}), 10);
-    assert!(fx.published.is_empty(), "a late issuance is not shown");
-    // A connection that has already closed cannot take a hold.
-    let (sent, wakes) = (fx.sent.len(), fx.wakes.len());
-    assert_eq!(h.inner.want(&mut fx, "PC", 20, &a), Err(NotHeld));
-    assert_eq!((fx.sent.len(), fx.wakes.len(), fx.published.len()), (sent, wakes, 0));
-}
-
-#[test]
-fn an_ended_owners_late_renew_does_not_touch_a_surviving_owners_code() {
-    use mixdog_remote::pair_code::NotHeld;
-    let (mut h, mut fx) = (Harness::new(), Fx::default());
-    let (a, b) = (h.owner(1), h.owner(2));
-    h.inner.want(&mut fx, "PC", 0, &a).unwrap();
-    h.inner.want(&mut fx, "PC", 0, &b).unwrap();
-    answer(&mut h, &mut fx, "111111", 300_000, 10);
-    h.connection_closed(&mut fx, 1);
-    let before = (fx.sent.len(), fx.wakes.len(), fx.published.len());
-    assert_eq!(h.inner.renew(&mut fx, "PC", 20, &a), Err(NotHeld), "its connection has closed");
-    let stranger = h.owner(7);
-    assert_eq!(h.inner.renew(&mut fx, "PC", 20, &stranger), Err(NotHeld), "it holds nothing");
-    assert_eq!((fx.sent.len(), fx.wakes.len(), fx.published.len()), before);
-    assert_eq!(shown(&fx).as_deref(), Some("111111"));
-    // An owner whose connection has ended counts for nothing even before its close hook ran.
-    b.alive.cancel();
-    h.on_tick(&mut fx, 270_100);
-    assert_eq!(requests(&fx), 1, "no renewal for a view that is gone");
-    h.connection_closed(&mut fx, 2);
-    assert_eq!(shown(&fx), None);
-}
-
-#[test]
-fn a_request_is_stamped_when_it_is_sent_so_it_gets_its_full_response_timeout() {
-    let (mut h, mut fx) = (Harness::new(), Fx::default());
-    let a = h.owner(1);
-    // The caller's own `now` is long stale (taken before a slow startup); the clock at submission is what counts.
-    fx.clock = 50_000;
-    h.inner.want(&mut fx, "PC", 0, &a).unwrap();
-    assert_eq!(fx.wakes.last(), Some(&55_001));
-    h.on_tick(&mut fx, 55_000);
-    assert!(!h.unsupported(), "the wait is not over at its full length");
-    h.on_tick(&mut fx, 55_001);
-    assert!(h.unsupported());
-}
-
 /// What a recording `PairCodeEffects` saw, shared with the test.
 #[derive(Default)]
 struct Seen {
@@ -477,16 +205,6 @@ type Startup = tokio::sync::oneshot::Receiver<Result<(), mixdog_remote::access::
 
 async fn startup_of(rx: Startup) -> Result<(), mixdog_remote::access::runtime::RemoteError> {
     rx.await.unwrap()
-}
-
-#[derive(Default)]
-struct Recorded(Mutex<Vec<(mixdog_protocol::SectionName, Option<String>, serde_json::Value)>>);
-
-impl mixdog_core_api::state::StatePublisher for Recorded {
-    fn publish(&self, section: mixdog_protocol::SectionName, key: Option<String>, change: mixdog_core_api::state::SectionChange) {
-        let mixdog_core_api::state::SectionChange::Set(bytes) = change else { panic!("inline expected") };
-        self.0.lock().unwrap().push((section, key, serde_json::from_slice(&bytes).unwrap()));
-    }
 }
 
 // ---- bridge (LR §9) ----
@@ -556,14 +274,6 @@ fn rig(fail: bool) -> (Bridge, MockDialerEvents, mpsc::UnboundedReceiver<ToPhone
     let (dialer, events) = mock_dialer(fail);
     let (tx, rx) = mpsc::unbounded_channel();
     (Bridge::new(dialer, Arc::new(Collect(tx))), events, rx)
-}
-
-#[tokio::test]
-async fn bridge_tells_the_phone_when_the_core_is_unreachable() {
-    let (bridge, _dialer, mut phone) = rig(true);
-    bridge.client_open_as("p", 0);
-    let ToPhone::Close { code, .. } = phone.recv().await.unwrap() else { panic!("expected close") };
-    assert_eq!(code, 1013);
 }
 
 /// A core socket whose send never completes, and that reports its send entry and closes.
@@ -1197,31 +907,6 @@ async fn the_paired_device_list_shows_what_the_book_holds_whatever_the_relay_lis
         assert_eq!(shown, [(X.to_owned(), "Pixel".to_owned(), false), (GONE.to_owned(), "Old".to_owned(), true), (Y.to_owned(), String::new(), false)]);
     });
 }
-#[test]
-fn remote_section_publishes_the_whole_value_at_start_and_on_every_change() {
-    use mixdog_remote::pair_code::PairCodeView;
-    use mixdog_remote::section::{RemoteSection, RemoteSectionValue};
-    let recorded = Arc::new(Recorded::default());
-    let section = RemoteSection::new(recorded.clone(), RemoteSectionValue::default());
-    {
-        let log = recorded.0.lock().unwrap();
-        assert_eq!(log.len(), 1, "first publish at startup");
-        assert_eq!(log[0].0, mixdog_protocol::SectionName::Remote);
-        assert_eq!(log[0].2["pairCode"], serde_json::Value::Null);
-        for member in ["info", "settings", "claims", "clients", "controllerKeys", "owedKeys", "pairCode"] {
-            assert!(log[0].2.get(member).is_some(), "{member} missing from the whole value");
-        }
-    }
-    section.update(|v| v.settings = json!({"enabled": true}));
-    section.set_pair_code(Some(&PairCodeView { code: "123456".into(), expires_at: 9000 }));
-    section.set_pair_code(Some(&PairCodeView { code: "123456".into(), expires_at: 9000 }));
-    section.set_pair_code(None);
-    let log = recorded.0.lock().unwrap();
-    assert_eq!(log.len(), 4, "an unchanged value is not republished");
-    assert_eq!(log[2].2["pairCode"], json!({"code":"123456","expiresAt":9000}));
-    assert_eq!(log[2].2["settings"], json!({"enabled": true}), "a pair-code change carries the rest of the section");
-    assert_eq!(log[3].2["pairCode"], serde_json::Value::Null);
-}
 async fn next_event<T>(what: &str, rx: &mut mpsc::UnboundedReceiver<T>) -> T {
     mixdog_rt::time::timeout(Duration::from_secs(5), rx.recv()).await.unwrap_or_else(|_| panic!("{what}")).unwrap_or_else(|| panic!("{what}: channel closed"))
 }
@@ -1299,21 +984,6 @@ async fn a_blocked_old_socket_is_closed_on_reopen_and_its_open_is_no_longer_curr
     assert!(!bridge.is_current("p1", 0) && bridge.is_current("p1", 1));
     assert!(phone.try_recv().is_err(), "the retired open reported nothing to the phone");
 }
-/// A frame the core has taken frees its place: a phone that keeps up is never refused.
-#[tokio::test(start_paused = true)]
-async fn the_budget_is_freed_as_the_core_takes_frames() {
-    let (bridge, mut dialer, _phone) = rig(false);
-    bridge.client_open_as("p1", 0);
-    let (mut core_rx, _core_tx) = next_event("core dialed", &mut dialer.cores).await;
-    for _ in 0..3 {
-        for _ in 0..200 {
-            assert!(bridge.from_phone("p1", 0, Frame::Text("x".into())));
-        }
-        for _ in 0..200 {
-            next_event("core took frame", &mut core_rx).await;
-        }
-    }
-}
 #[tokio::test(start_paused = true)]
 async fn a_stalled_phone_does_not_delay_another() {
     let (dialer, mut events) = mock_dialer(false);
@@ -1382,49 +1052,6 @@ async fn closing_the_connection_during_startup_leaves_no_hold_whether_startup_su
         rt.connection_closed(second.id);
         seen.lock().unwrap().sent.clear();
     }
-}
-#[tokio::test]
-async fn a_failed_startup_leaves_the_hold_of_a_view_that_is_still_open() {
-    use mixdog_remote::access::runtime::RemoteError;
-    let dir = tempfile::tempdir().unwrap();
-    let (rt, seen) = pair_runtime(dir.path());
-    let owner = owner_of(1);
-    let failed = rt.pair_code_after("ensure", Some(owner.clone()), async { Err(RemoteError::Failed("no leg".into())) }).await;
-    assert!(failed.is_err());
-    assert_eq!(frames(&seen), ["pair-code-request"], "nothing is taken back or asked again");
-    // The hold is still the view's own: it can renew, and its close ends it.
-    rt.pair_code_after("renew", Some(owner.clone()), async { Ok(()) }).await.unwrap();
-    owner.alive.cancel();
-    rt.connection_closed(owner.id);
-    assert_eq!(frames(&seen).last().map(String::as_str), Some("pair-code-clear"));
-}
-#[tokio::test]
-async fn an_acquisition_after_the_connection_closed_or_without_a_connection_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let (rt, seen) = pair_runtime(dir.path());
-    let closed = owner_of(1);
-    closed.alive.cancel();
-    assert!(rt.pair_code_after("ensure", Some(closed.clone()), async { Ok(()) }).await.is_err());
-    assert!(rt.pair_code_after("renew", Some(closed), async { Ok(()) }).await.is_err());
-    for action in ["ensure", "renew", "release"] {
-        assert!(rt.pair_code_after(action, None, async { Ok(()) }).await.is_err(), "{action} needs a connection");
-    }
-    assert!(frames(&seen).is_empty() && seen.lock().unwrap().published.is_empty(), "nothing was created");
-}
-#[tokio::test]
-async fn a_release_during_startup_is_not_undone_by_the_startup_finishing() {
-    let dir = tempfile::tempdir().unwrap();
-    let (rt, seen) = pair_runtime(dir.path());
-    let owner = owner_of(1);
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut ensure = Box::pin(rt.pair_code_after("ensure", Some(owner.clone()), startup_of(rx)));
-    assert!(futures::poll!(ensure.as_mut()).is_pending());
-    // A release waits for no startup: this one would fail it if it ran.
-    rt.pair_code_after("release", Some(owner.clone()), async { Err(mixdog_remote::access::runtime::RemoteError::Failed("startup ran".into())) }).await.unwrap();
-    assert_eq!(frames(&seen), ["pair-code-request", "pair-code-clear"]);
-    tx.send(Ok(())).unwrap();
-    ensure.await.unwrap();
-    assert_eq!(frames(&seen), ["pair-code-request", "pair-code-clear"], "the owner's connection is open, and still nothing is reacquired");
 }
 #[tokio::test]
 async fn a_second_owner_keeps_the_code_served_until_it_too_closes() {

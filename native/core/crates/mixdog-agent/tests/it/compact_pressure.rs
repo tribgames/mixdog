@@ -34,8 +34,6 @@ impl MediaMeter for TextOnly {
 /// Node's image descriptors of the messages that carry images, by message id.
 struct GoldenImages(HashMap<String, Vec<ImageDescriptor>>);
 
-impl GoldenImages {}
-
 impl ImageIdentities for GoldenImages {
     fn images(&self, message: &AgentMessage) -> Vec<ImageDescriptor> {
         message.message_id.as_ref().and_then(|id| self.0.get(id)).cloned().unwrap_or_default()

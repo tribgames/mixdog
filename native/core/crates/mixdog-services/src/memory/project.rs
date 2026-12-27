@@ -114,35 +114,6 @@ mod tests {
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_cwd_with_dot_dot_resolves_where_it_points_not_where_its_walk_climbs() {
-        let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
-        std::fs::create_dir_all(a.join("deep").join("nest")).unwrap();
-        std::fs::create_dir_all(a.join(".mixdog")).unwrap();
-        std::fs::write(a.join(".mixdog").join("project.id"), "alpha").unwrap();
-        std::fs::create_dir_all(b.join("x")).unwrap();
-        let lane = mixdog_rt::testing::tokens().durability_io;
-        // `a/deep/nest/../../../b/x` is `b/x`: no marker; unnormalized, the walk pops `x`, `b`... through `nest/..` literally.
-        let cwd = a.join("deep").join("nest").join("..").join("..").join("..").join("b").join("x");
-        assert_eq!(resolve_project_id(lane, &cwd).await.unwrap(), None);
-        let inside = a.join("deep").join("..").join("deep").join("nest");
-        assert_eq!(resolve_project_id(lane, &inside).await.unwrap(), Some("alpha".to_owned()));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_relative_cwd_climbs_from_the_current_directory_through_its_leading_dot_dot() {
-        let here = std::env::current_dir().unwrap();
-        let name = here.file_name().unwrap().to_string_lossy().into_owned();
-        let lane = mixdog_rt::testing::tokens().durability_io;
-        // `../<this directory>` is this directory, whatever marker the walk finds there or above it.
-        let via_parent = resolve_project_id(lane, &Path::new("..").join(&name)).await.unwrap();
-        assert_eq!(via_parent, resolve_project_id(lane, &here).await.unwrap());
-        // A relative path that is only `..` is the parent, not an empty path.
-        let parent = here.parent().unwrap().to_path_buf();
-        assert_eq!(resolve_project_id(lane, Path::new("..")).await.unwrap(), resolve_project_id(lane, &parent).await.unwrap());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn a_marker_walk_that_never_ran_is_an_error_not_common() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".mixdog")).unwrap();

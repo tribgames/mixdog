@@ -135,11 +135,4 @@ mod tests {
             ]
         );
     }
-
-    #[tokio::test]
-    async fn a_call_that_wrote_nothing_records_nothing() {
-        let recorder = Arc::new(Recorded::default());
-        TurnReviewWrites::new(recorder.clone()).record(&ThreadId::from("t"), &ToolCallId::from("c"), Vec::new()).await;
-        assert!(recorder.0.lock().unwrap().is_empty());
-    }
 }

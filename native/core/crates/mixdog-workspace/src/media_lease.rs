@@ -927,28 +927,6 @@ mod tests {
         assert!(leases.open(&id, "phone-1").await.is_none());
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_open_project_stream_stops_when_its_permission_ends() {
-        use std::sync::atomic::AtomicBool;
-
-        let (_dir, root) = project();
-        std::fs::write(root.join("a.webm"), b"abcdef").unwrap();
-        let leases = ProjectFileLeases::new(lanes());
-        let permission = Arc::new(AtomicBool::new(true));
-        let check: Authorize = {
-            let permission = permission.clone();
-            Arc::new(move || {
-                let permission = permission.clone();
-                Box::pin(async move { permission.load(Ordering::Acquire) })
-            })
-        };
-        let asset = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-1".into(), check).unwrap();
-        let opened = leases.open(&asset, "phone-1").await.unwrap();
-        assert_eq!(opened.read(0, 3).await.unwrap(), b"abc");
-        permission.store(false, Ordering::Release);
-        assert_eq!(opened.read(3, 3).await.unwrap_err().kind(), std::io::ErrorKind::NotFound);
-    }
-
     /// A lease answers to the grant that minted it alone: the same file for the same device under two grants is two leases, each
     /// asked only its own grant, whichever was minted last; the same grant again renews its own.
     #[tokio::test(flavor = "multi_thread")]
@@ -970,7 +948,10 @@ mod tests {
         let b = leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-b".into(), grant(&second)).unwrap();
         assert_ne!(a, b, "a lease per grant");
         assert_eq!(leases.mint_with_authority(&root, "a.webm", "video/webm", "phone-1", "grant-a".into(), grant(&first)).unwrap(), a);
+        let open_a = leases.open(&a, "phone-1").await.unwrap();
+        assert_eq!(open_a.read(0, 3).await.unwrap(), b"abc");
         first.store(false, Ordering::Release);
+        assert_eq!(open_a.read(3, 3).await.unwrap_err().kind(), std::io::ErrorKind::NotFound, "an open stream stops when its permission ends");
         assert!(leases.open(&a, "phone-1").await.is_none(), "its own grant ended");
         assert!(leases.open(&b, "phone-1").await.is_some(), "the other grant's lease");
         (first, second) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
@@ -996,30 +977,6 @@ mod tests {
         let elsewhere = root.join("sub");
         std::fs::create_dir_all(&elsewhere).unwrap();
         assert!(open_within(lanes(), path, elsewhere, "image/png".into()).await.is_none());
-    }
-
-    /// The cap is each device's own: another device's leases never push one out, the device's least recently used goes first, and an
-    /// unpair ends the device's.
-    #[test]
-    fn the_devices_least_recently_used_lease_goes_past_the_cap_and_an_unpair_ends_the_devices() {
-        let (_dir, root) = project();
-        std::fs::write(root.join("a.png"), b"x").unwrap();
-        let leases = ProjectFileLeases::new(lanes());
-        let first = leases.mint(&root, "a.png", "image/png", "phone-1").unwrap();
-        let names = others(&root, MAX_LEASES);
-        for rel in &names {
-            leases.mint(&root, rel, "image/png", "phone-2").unwrap();
-        }
-        assert_eq!(leases.len(), MAX_LEASES + 1);
-        assert!(leases.leases().iter().any(|(id, _)| *id == first), "another device's leases evict none of this one's");
-        for rel in &names {
-            leases.mint(&root, rel, "image/png", "phone-1").unwrap();
-        }
-        assert!(leases.leases().iter().all(|(id, _)| *id != first), "the device's own least recently used went");
-        leases.revoke_device("phone-2");
-        assert_eq!(leases.len(), MAX_LEASES);
-        leases.revoke_device("phone-1");
-        assert!(leases.is_empty());
     }
 
     fn manual_leases(clock: &Arc<AtomicU64>) -> Arc<ProjectFileLeases> {
@@ -1051,30 +1008,6 @@ mod tests {
         assert!(leases.open(&id, "phone-1").await.is_some(), "renewed by the resolve");
         clock.store(at + LEASE_TTL_MS, Ordering::SeqCst);
         assert!(leases.open(&id, "phone-1").await.is_none(), "an hour unused");
-    }
-
-    /// A preview resolved again (each reconnect, each reload) holds the device's one lease of that file, not one more per resolve:
-    /// the same id, renewed. The same file for another device, or a file now replaced under the name, is another lease.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn resolving_a_file_again_renews_the_devices_lease_of_it() {
-        let (_dir, root) = project();
-        std::fs::write(root.join("a.mp4"), b"0123456789").unwrap();
-        let clock = Arc::new(AtomicU64::new(1_000));
-        let leases = manual_leases(&clock);
-        let id = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
-        for _ in 0..MAX_LEASES + 1 {
-            assert_eq!(leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap(), id);
-        }
-        assert_eq!(leases.len(), 1);
-        let theirs = leases.mint(&root, "a.mp4", "video/mp4", "phone-2").unwrap();
-        assert_ne!(theirs, id, "another device's lease of the same file");
-        let ended = leases.open(&id, "phone-1").await.unwrap().lease().unwrap().ended;
-        std::fs::write(root.join("b.mp4"), b"swapped in").unwrap();
-        std::fs::rename(root.join("b.mp4"), root.join("a.mp4")).unwrap();
-        let replaced = leases.mint(&root, "a.mp4", "video/mp4", "phone-1").unwrap();
-        assert_ne!(replaced, id, "a replaced file is a new lease");
-        assert!(ended.is_cancelled() && leases.open(&id, "phone-1").await.is_none(), "and the old one ended");
-        assert_eq!(leases.len(), 2);
     }
 
     /// Two panes of one device showing the same file hold a lease each, apart from a preview's of it: one pane resolving the file

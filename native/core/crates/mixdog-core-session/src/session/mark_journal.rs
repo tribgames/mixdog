@@ -1258,9 +1258,8 @@ impl mixdog_services::memory::sensitive::MarkJournal for MarksOnDisk {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_services::memory::sensitive::MarkJournal;
-
     use super::*;
+    use mixdog_services::memory::sensitive::MarkJournal;
 
     #[test]
     fn forget_session_clears_applied_collapses_carries_and_updates_pending() {

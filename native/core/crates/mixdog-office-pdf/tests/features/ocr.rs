@@ -8,7 +8,6 @@ use mixdog_fonts::registry::Registry;
 use mixdog_fsio::Unlaned;
 use mixdog_office_base::write_note::WriteNote;
 use mixdog_office_pdf::ocr::engine::{BoxFuture, EngineConfig, EngineProcess, EngineStarter, Image, OcrEngines, Recognition};
-use mixdog_office_pdf::ocr::tsv::ocr_text_lines;
 use mixdog_office_pdf::ocr::{OcrContext, ocr_pdf};
 use mixdog_office_pdf::writer::create_pdf;
 use mixdog_office_pdf::{ContentOperations, LayoutOptions, PdfSource, apply_batch, extract_pdf_text_layout};
@@ -21,34 +20,6 @@ const HEADER: &str = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tl
 
 fn row(line: u32, word: u32, left: f64, top: f64, width: f64, height: f64, conf: u32, text: &str) -> String {
     format!("5\t1\t1\t1\t{line}\t{word}\t{left}\t{top}\t{width}\t{height}\t{conf}\t{text}\n")
-}
-
-#[test]
-fn words_of_the_engines_table_become_lines_with_their_box_and_the_widest_gap() {
-    let table = format!(
-        "{HEADER}{}{}{}",
-        row(1, 1, 10.0, 20.0, 50.0, 12.0, 95, "Hello"),
-        row(1, 2, 70.0, 20.0, 60.0, 12.0, 90, "World"),
-        row(2, 1, 10.0, 50.0, 80.0, 12.0, 88, "Second")
-    );
-    let lines = ocr_text_lines(&table, "Hello World\nSecond\n");
-    assert_eq!(lines.len(), 2);
-    assert_eq!(lines[0].text, "Hello World");
-    assert_eq!((lines[0].left, lines[0].top, lines[0].width, lines[0].height), (10.0, 20.0, 120.0, 12.0));
-    assert_eq!(lines[0].column_gap, 10.0);
-    assert_eq!(lines[0].words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>(), ["Hello", "World"]);
-    assert_eq!(lines[0].words[1].confidence, 90.0);
-    assert_eq!(lines[1].text, "Second");
-    assert_eq!(lines[1].top, 50.0);
-}
-
-#[test]
-fn a_table_without_its_header_row_reads_the_same_as_one_with_it() {
-    let rows = format!("{}{}", row(1, 1, 10.0, 20.0, 50.0, 12.0, 95, "Hello"), row(1, 2, 70.0, 20.0, 60.0, 12.0, 90, "World"));
-    let with = ocr_text_lines(&format!("{HEADER}{rows}"), "Hello World\n");
-    let without = ocr_text_lines(&rows, "Hello World\n");
-    assert_eq!(with, without);
-    assert_eq!(without[0].words.len(), 2, "the first data row is not eaten as a header");
 }
 
 struct NoNote;

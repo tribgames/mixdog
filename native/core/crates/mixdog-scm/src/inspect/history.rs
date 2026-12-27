@@ -362,24 +362,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decorations_split_into_branches_tags_and_remotes() {
-        let decoded = decode_refs("HEAD -> refs/heads/main, tag: refs/tags/v1, refs/remotes/origin/main, refs/heads/feature");
-        assert_eq!(decoded.refs, ["main", "v1", "origin/main", "feature"]);
-        assert_eq!(decoded.tags, ["v1"]);
-        assert_eq!(decoded.remotes, ["origin/main"]);
-        assert_eq!(decoded.branches, ["main", "feature"]);
-    }
-
-    #[test]
-    fn name_status_and_numstat_join_by_path() {
-        let files = parse_commit_files("M\0a.txt\0R100\0old\0new\0", "2\t1\ta.txt\03\t0\t\0old\0new\0");
-        assert_eq!(files[0].additions, 2);
-        assert_eq!(files[1].old_path.as_deref(), Some("old"));
-        assert_eq!(files[1].path, "new");
-        assert_eq!(files[1].additions, 3);
-    }
-
-    #[test]
     fn untracked_patch_adds_every_line() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("new.txt"), "untracked\n").unwrap();

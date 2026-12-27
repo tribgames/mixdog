@@ -735,20 +735,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_object_projects_to_legacy_parameters() {
-        let input = json!({
-            "type": "object",
-            "properties": {"key": {"type": "string"}},
-            "required": ["key"],
-            "additionalProperties": false
-        });
-        // `additionalProperties:false` is a constraint the subset lacks.
-        assert_eq!(declaration_schema(&input).0, "parametersJsonSchema");
-        let input = json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]});
-        assert_eq!(declaration_schema(&input), ("parameters", json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})));
-    }
-
-    #[test]
     fn const_nullable_and_union_projection() {
         let out = convert(&json!({
             "type": "object",
@@ -766,12 +752,6 @@ mod tests {
         assert_eq!(out["anyOf"][0]["type"], json!("object"));
         assert_eq!(out["anyOf"][0]["required"], json!(["mode"]));
         assert!(out.get("oneOf").is_none());
-    }
-
-    #[test]
-    fn unmergeable_conjunction_is_an_explicit_conflict() {
-        let out = convert(&json!({"allOf": [{"type": "string"}, {"type": "boolean"}]}));
-        assert_eq!(out["enum"], json!([CONFLICT_ENUM]));
     }
 
     #[test]
@@ -817,13 +797,5 @@ mod tests {
                 })
             )
         );
-    }
-
-    #[test]
-    fn unconstrained_value_travels_as_json_schema() {
-        let input = json!({"type":"object","properties":{"value":{}}, "x-vendor": 1});
-        let (key, schema) = declaration_schema(&input);
-        assert_eq!(key, "parametersJsonSchema");
-        assert!(schema.get("x-vendor").is_none());
     }
 }

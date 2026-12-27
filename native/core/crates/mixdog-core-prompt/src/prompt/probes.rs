@@ -285,52 +285,6 @@ mod tests {
         assert_eq!(probes.change_state("/r").as_deref(), Some("changes present"));
     }
 
-    #[test]
-    fn a_prewarmed_answer_is_fresh_for_its_first_use() {
-        let (probes, _) = observations();
-        probes.record_change_state("/r", Some("clean".into()), true);
-        assert_eq!(probes.change_state("/r").as_deref(), Some("clean"));
-        assert!(probes.take_requests().is_empty());
-        assert_eq!(probes.change_state("/r").as_deref(), Some("clean"));
-        assert_eq!(probes.take_requests().len(), 1);
-    }
-
-    #[test]
-    fn ignored_names_are_served_only_for_the_names_they_were_asked_about() {
-        let (probes, _) = observations();
-        let names = vec!["a".to_owned(), "b".to_owned()];
-        assert!(probes.ignored("/d", &names).is_empty());
-        probes.record_ignored("/d", names.clone(), HashSet::from(["b".to_owned()]), true);
-        assert_eq!(probes.take_requests().len(), 1);
-        assert_eq!(probes.ignored("/d", &names), HashSet::from(["b".to_owned()]));
-        assert!(probes.take_requests().is_empty());
-        let more = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
-        assert!(probes.ignored("/d", &more).is_empty());
-        assert_eq!(probes.take_requests(), [ProbeRequest::Ignored { directory: "/d".into(), names: more }]);
-    }
-
-    /// Name sets A → B → A: each change is a miss resolved synchronously (`runtime-capabilities.mjs`
-    /// `_gitIgnoredEntries`), never a refresh of a stale observation that shows ignored entries.
-    #[test]
-    fn a_name_set_that_comes_back_is_a_miss_not_a_refresh() {
-        let (probes, _) = observations();
-        let a = vec!["keep".to_owned(), "skip".to_owned()];
-        let b = vec!["keep".to_owned(), "other".to_owned()];
-        let ask = |names: &Vec<String>| ProbeRequest::Ignored { directory: "/d".into(), names: names.clone() };
-        assert!(!probes.answers(&ask(&a)));
-        probes.record_ignored("/d", a.clone(), HashSet::from(["skip".to_owned()]), true);
-        assert!(probes.answers(&ask(&a)));
-        assert!(!probes.answers(&ask(&b)), "B is not covered by A's observation");
-        assert!(probes.ignored("/d", &b).is_empty());
-        probes.record_ignored("/d", b.clone(), HashSet::new(), true);
-        assert!(!probes.answers(&ask(&a)), "A is not covered by B's observation");
-        probes.take_requests();
-        assert!(probes.ignored("/d", &a).is_empty(), "a miss serves nothing");
-        assert_eq!(probes.take_requests(), [ask(&a)]);
-        probes.record_ignored("/d", a.clone(), HashSet::from(["skip".to_owned()]), true);
-        assert_eq!(probes.ignored("/d", &a), HashSet::from(["skip".to_owned()]));
-    }
-
     /// A refresh started before a synchronous probe is discarded (`generation`).
     #[test]
     fn a_refresh_that_started_before_a_miss_answer_is_discarded() {

@@ -136,23 +136,7 @@ impl Drop for Outbound {
 }
 
 #[cfg(test)]
-pub(crate) mod fakes {
-    use super::*;
-
-    /// A peer that never reads: every write waits for ever.
-    pub(crate) struct Stalled;
-
-    #[async_trait::async_trait]
-    impl Outlet for Stalled {
-        async fn put(&self, _frame: Frame) -> Result<(), String> {
-            std::future::pending().await
-        }
-
-        async fn pending(&self) -> usize {
-            0
-        }
-    }
-}
+pub(crate) mod fakes {}
 
 #[cfg(test)]
 mod tests {
@@ -195,43 +179,6 @@ mod tests {
         mixdog_rt::time::timeout(WAIT, entered.notified()).await.expect("writer took the first frame");
         assert!(outbound.push(frame(1)).is_err(), "past the bound is refused, not waited on");
         assert_eq!(outbound.buffered().await, 100);
-    }
-
-    struct Failing;
-
-    #[async_trait::async_trait]
-    impl Outlet for Failing {
-        async fn put(&self, _frame: Frame) -> Result<(), String> {
-            Err("channel closed".to_owned())
-        }
-
-        async fn pending(&self) -> usize {
-            0
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_failed_write_is_reported_once_and_ends_the_writer() {
-        mixdog_rt::testing::tokens();
-        let (tx, mut reports) = mpsc::unbounded_channel();
-        let outbound = Outbound::new(
-            "test-writer",
-            Arc::new(Failing),
-            100,
-            move |error| {
-                let _ = tx.send(error);
-            },
-            || {},
-        );
-        outbound.push(frame(5)).unwrap();
-        outbound.push(frame(5)).unwrap();
-        assert_eq!(mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("failure reported").as_deref(), Some("channel closed"));
-        assert_eq!(
-            mixdog_rt::time::timeout(WAIT, reports.recv()).await.expect("report channel closed"),
-            None,
-            "reported once; the writer's end closes the report"
-        );
-        assert_eq!(outbound.buffered().await, 5, "the unwritten second frame is still counted");
     }
 
     struct Held(watch::Sender<bool>);

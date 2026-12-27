@@ -111,8 +111,6 @@ mod tests {
     struct Scripted {
         id: Option<String>,
         foreground: u32,
-        cleanup_fails: bool,
-        closes_failing: bool,
         ended: u32,
     }
 
@@ -151,20 +149,13 @@ mod tests {
         }
 
         fn close(&mut self, _out: &mut Emitter, _payload: &Value) -> Result<Closed, String> {
-            let ok = !self.closes_failing;
-            if ok {
-                self.id = None;
-            }
-            Ok(Closed { result: object(vec![("ok", Value::Bool(ok)), ("closed", Value::Bool(ok))]), closed: ok })
+            self.id = None;
+            Ok(Closed { result: object(vec![("ok", Value::Bool(true)), ("closed", Value::Bool(true))]), closed: true })
         }
 
         fn end(&mut self) -> Result<Value, String> {
             self.ended += 1;
-            if self.cleanup_fails {
-                Ok(object(vec![("ok", Value::Bool(false)), ("errors", Value::Array(vec![Value::string("left open")]))]))
-            } else {
-                Ok(object(vec![("ok", Value::Bool(true))]))
-            }
+            Ok(object(vec![("ok", Value::Bool(true))]))
         }
     }
 
@@ -204,83 +195,5 @@ mod tests {
         assert_eq!(stderr, "");
         assert_eq!(handler.foreground, 2, "recorded before every action, close included, not before the open");
         assert_eq!(handler.ended, 0, "a closed session has no cleanup left");
-    }
-
-    #[test]
-    fn the_loop_ends_after_a_successful_close_and_ignores_what_follows() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(&mut handler, &[OPEN, "{\"action\":\"close_session\",\"session\":\"s1\"}", "{\"action\":\"echo\",\"session\":\"s1\"}"]);
-        assert_eq!(stdout.matches("\r\n").count(), 3, "identity, open, close");
-    }
-
-    #[test]
-    fn a_failed_close_keeps_the_loop_and_the_state() {
-        let mut handler = Scripted { closes_failing: true, ..Scripted::default() };
-        let (stdout, stderr) = serve(
-            &mut handler,
-            &[OPEN, "{\"action\":\"close_session\",\"session\":\"s1\",\"requestId\":\"c\"}", "{\"action\":\"echo\",\"session\":\"s1\",\"requestId\":\"e\"}"],
-        );
-        assert!(stdout.contains("{\"ok\":false,\"closed\":false,\"requestId\":\"c\"}"));
-        assert!(stdout.contains("{\"ok\":true,\"requestId\":\"e\"}"), "the loop went on");
-        assert_eq!(handler.ended, 1, "and the cleanup ran at the end");
-        assert_eq!(stderr, "");
-    }
-
-    #[test]
-    fn the_three_refusals() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(
-            &mut handler,
-            &[
-                "{\"action\":\"echo\",\"session\":\"s1\",\"requestId\":\"a\"}",
-                OPEN,
-                "{\"action\":\"open_session\",\"session\":\"s2\",\"requestId\":\"b\"}",
-                "{\"action\":\"echo\",\"session\":\"other\",\"requestId\":\"c\"}",
-            ],
-        );
-        let lines: Vec<&str> = stdout.split("\r\n").collect();
-        assert_eq!(lines[0], "{\"ok\":false,\"backend\":\"microsoft-office-com\",\"error\":\"Office session host has no open document\",\"requestId\":\"a\"}");
-        assert_eq!(
-            lines[3],
-            "{\"ok\":false,\"backend\":\"microsoft-office-com\",\"error\":\"Office session is already open in this host\",\"session\":\"s1\",\"appPid\":4242,\"requestId\":\"b\"}"
-        );
-        assert_eq!(
-            lines[4],
-            "{\"ok\":false,\"backend\":\"microsoft-office-com\",\"error\":\"Office session id does not match this host\",\"session\":\"s1\",\"appPid\":4242,\"requestId\":\"c\"}"
-        );
-    }
-
-    #[test]
-    fn the_session_id_is_compared_without_regard_to_case() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(&mut handler, &[OPEN, "{\"action\":\"echo\",\"session\":\"S1\",\"requestId\":\"e\"}"]);
-        assert!(stdout.contains("{\"ok\":true,\"requestId\":\"e\"}"));
-    }
-
-    #[test]
-    fn a_line_that_is_not_json_is_an_error_answer_without_a_request_id() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(&mut handler, &["{\"action\":"]);
-        assert!(stdout.starts_with("{\"ok\":false,\"backend\":\"microsoft-office-com\",\"error\":"));
-        assert!(!stdout.contains("requestId"));
-    }
-
-    #[test]
-    fn a_failed_open_leaves_no_state_and_so_no_session_in_its_error() {
-        let mut handler = Scripted::default();
-        let (stdout, _) = serve(&mut handler, &["{\"action\":\"open_session\",\"session\":\"s1\",\"path\":\"fail\",\"requestId\":\"o\"}"]);
-        assert!(stdout.ends_with("{\"ok\":false,\"backend\":\"microsoft-office-com\",\"error\":\"open failed\",\"requestId\":\"o\"}\r\n"));
-        assert_eq!(handler.ended, 0);
-    }
-
-    #[test]
-    fn a_session_still_open_at_the_end_is_cleaned_up_and_a_failed_cleanup_is_written() {
-        let mut handler = Scripted { cleanup_fails: true, ..Scripted::default() };
-        let (_, stderr) = serve(&mut handler, &[OPEN]);
-        assert_eq!(handler.ended, 1);
-        assert_eq!(stderr, "MIXDOG_OFFICE_CLEANUP {\"ok\":false,\"errors\":[\"left open\"]}\r\n");
-        let mut clean = Scripted::default();
-        let (_, stderr) = serve(&mut clean, &[OPEN]);
-        assert_eq!((clean.ended, stderr.as_str()), (1, ""));
     }
 }

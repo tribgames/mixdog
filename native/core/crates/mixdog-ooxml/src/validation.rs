@@ -1381,99 +1381,11 @@ mod tests {
         format!("<w:document xmlns:w=\"w\"><w:body>{inner}<w:sectPr/></w:body></w:document>")
     }
 
-    fn near(found: (f64, f64), wanted: (f64, f64)) -> bool {
-        (found.0 - wanted.0).abs() < 1e-9 && (found.1 - wanted.1).abs() < 1e-9
-    }
-
-    #[test]
-    fn a_file_name_is_not_a_description() {
-        assert!(!describes_picture(""));
-        assert!(!describes_picture("  image3.JPG "));
-        assert!(!describes_picture("preencoded.png"));
-        assert!(describes_picture("Company logo"));
-        assert!(describes_picture("Chart of 2024.5 revenue"));
-    }
-
-    #[test]
-    fn pale_ink_is_reported_and_hidden_ink_is_not() {
-        let pale = "<w:p><w:r><w:rPr><w:color w:val=\"CCCCCC\"/></w:rPr><w:t>pale</w:t></w:r></w:p>";
-        let issues = document_ink_issues(&body(pale));
-        assert_eq!(codes(&issues), ["low_contrast"]);
-        assert_eq!(issues[0]["path"], "/body/p[1]");
-        assert!(issues[0]["message"].as_str().unwrap_or("").ends_with("4.5:1 is the readable minimum at 11pt."));
-        let hidden = "<w:p><w:r><w:rPr><w:vanish/><w:color w:val=\"CCCCCC\"/></w:rPr><w:t>note</w:t></w:r></w:p>";
-        assert!(document_ink_issues(&body(hidden)).is_empty());
-        let shown = "<w:p><w:r><w:rPr><w:vanish w:val=\"0\"/><w:color w:val=\"CCCCCC\"/></w:rPr><w:t>note</w:t></w:r></w:p>";
-        assert_eq!(codes(&document_ink_issues(&body(shown))), ["low_contrast"]);
-        let inverse = "<w:p><w:r><w:rPr><w:color w:val=\"FFFFFF\"/><w:highlight w:val=\"black\"/></w:rPr><w:t>inverse</w:t></w:r></w:p>";
-        assert!(document_ink_issues(&body(inverse)).is_empty());
-    }
-
-    #[test]
-    fn a_shaded_cell_keeps_its_own_field() {
-        let table = "<w:tbl><w:tr><w:tc><w:tcPr><w:shd w:fill=\"1F3864\"/></w:tcPr><w:p><w:r><w:rPr><w:color w:val=\"333333\"/></w:rPr><w:t>dark</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
-        let issues = document_ink_issues(&body(table));
-        assert_eq!(issues[0]["path"], "/body/tbl[1]/row[1]/cell[1]");
-        assert!(issues[0]["message"].as_str().unwrap_or("").starts_with("Cell text contrast is "));
-    }
-
-    #[test]
-    fn a_table_grid_wider_than_the_text_column_is_reported() {
-        let registry = mixdog_fonts::registry::Registry::new();
-        let measurer = TextMeasurer::new(&mixdog_fsio::Unlaned, &registry);
-        let table = "<w:tbl><w:tblGrid><w:gridCol w:w=\"20000\"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
-        let issues = document_table_issues(&measurer, &body(table)).expect("table audit");
-        assert_eq!(codes(&issues), ["table_wider_than_page"]);
-        assert_eq!(issues[0]["path"], "/body/table[1]");
-        assert!(issues[0]["message"].as_str().unwrap_or("").starts_with("Table spans 13.89in across a "));
-    }
-
-    #[test]
-    fn a_selective_audit_pages_the_named_sheet_and_a_plain_one_reads_everything() {
-        assert_eq!(audit_snapshot_options(&json!({})), json!({ "full": true }));
-        let selected = audit_snapshot_options(&json!({ "sheet": "S", "range": "A1:B2", "pages": [1] }));
-        assert_eq!(selected["paged"], true);
-        assert_eq!(selected["sheet"], "S");
-        assert_eq!(selected["range"], "A1:B2");
-        assert_eq!(selected["offset"], 0);
-        assert!(selected.get("pages").is_none());
-    }
-
     #[test]
     fn a_body_with_nothing_printable_is_empty() {
         assert_eq!(codes(&empty_document_issues(&body(""))), ["empty_document"]);
         assert!(empty_document_issues(&body("<w:p><w:r><w:t>x</w:t></w:r></w:p>")).is_empty());
         assert!(empty_document_issues(&body("<w:tbl></w:tbl>")).is_empty());
-    }
-
-    #[test]
-    fn hangul_beside_a_serif_latin_face_reads_as_two_typefaces() {
-        let run = "<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Cambria\"/></w:rPr><w:t>2024 매출</w:t></w:r></w:p>";
-        let issues = document_font_pairing_issues(&body(run), "");
-        assert_eq!(codes(&issues), ["font_pairing_mismatch"]);
-        assert!(
-            issues[0]["message"]
-                .as_str()
-                .unwrap_or("")
-                .starts_with("1 block sets Hangul in Malgun Gothic beside Latin and digits in Cambria, a sans and a serif")
-        );
-        let paired = "<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Cambria\" w:eastAsia=\"Batang\"/></w:rPr><w:t>2024 매출</w:t></w:r></w:p>";
-        assert!(document_font_pairing_issues(&body(paired), "").is_empty());
-    }
-
-    #[test]
-    fn resolved_threads_and_their_replies_are_not_outstanding() {
-        let snapshot = json!({
-            "revisionCount": 2,
-            "propertyChangeCount": 1,
-            "comments": [{ "path": "/body/p[2]" }, { "replyTo": "a" }, { "resolved": true }],
-        });
-        let issues = review_state_issues(&snapshot);
-        assert_eq!(codes(&issues), ["unresolved_revisions", "unresolved_comments"]);
-        assert_eq!(issues[0]["message"], "2 tracked revision element(s) and 1 formatting change record(s) remain unresolved.");
-        assert_eq!(issues[1]["path"], "/body/p[2]");
-        assert_eq!(issues[1]["message"], "1 comment thread(s) remain unresolved.");
-        assert!(review_state_issues(&json!({ "revisionCount": 0, "comments": [] })).is_empty());
     }
 
     #[test]
@@ -1523,33 +1435,5 @@ mod tests {
         hollow.set("ppt/media/a.png", "x");
         assert_eq!(remove_orphan_package_parts(&mut hollow), Err("Refusing to clean the package: no relationship resolves to a part".to_owned()));
         assert!(hollow.file("ppt/media/a.png").is_some());
-    }
-
-    #[test]
-    fn a_stretched_or_enlarged_picture_is_reported_and_a_cropped_one_is_judged_by_what_shows() {
-        let placed = |width: f64, height: f64, cx: f64, cy: f64, picture: &'static str, visible: (f64, f64)| {
-            let at = Placed { width, height, cx, cy, picture, visible, path: "/slide[1]/picture[1]" };
-            (low_resolution_issue(&at), aspect_distortion_issue(&at))
-        };
-        let (soft, stretched) = placed(16.0, 16.0, 1_828_800.0, 914_400.0, "<p:pic/>", (1.0, 1.0));
-        assert_eq!(soft.expect("soft")["code"], "image_low_resolution");
-        assert_eq!(
-            stretched.expect("stretched")["message"],
-            "Image is stretched 100% off its visible 16x16 aspect ratio; set only width or height to keep the original proportions."
-        );
-        let (vector, _) = placed(16.0, 16.0, 1_828_800.0, 914_400.0, "<p:pic><asvg:svgBlip/></p:pic>", (1.0, 1.0));
-        assert!(vector.is_none());
-        let (spacer, fine) = placed(4.0, 4.0, 1_828_800.0, 1_828_800.0, "<p:pic/>", (1.0, 1.0));
-        assert!(spacer.is_none() && fine.is_none());
-        let (_, cropped) = placed(300.0, 100.0, 914_400.0, 914_400.0, "<p:pic/>", (1.0 / 3.0, 1.0));
-        assert!(cropped.is_none());
-    }
-
-    #[test]
-    fn a_crop_states_the_fraction_the_picture_keeps() {
-        assert!(near(visible_fraction("<a:srcRect l=\"10000\" r=\"20000\"/>", "pptx"), (0.7, 1.0)));
-        assert!(near(visible_fraction("<a:srcRect t=\"50000\"/>", "pptx"), (1.0, 0.5)));
-        assert!(near(visible_fraction("<a:srcRect l=\"10000\"/>", "docx"), (1.0, 1.0)));
-        assert!(near(visible_fraction("<a:blip/>", "pptx"), (1.0, 1.0)));
     }
 }

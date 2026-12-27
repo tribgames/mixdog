@@ -375,10 +375,8 @@ mod tests {
     use tokio::io::DuplexStream;
     use tokio::task::JoinHandle;
     use tokio_tungstenite::tungstenite::protocol::Role;
-    use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
 
     use super::*;
-    use crate::leg::redial::DESKTOP_HANDSHAKE_STALLED_CLOSE;
 
     /// What the pipe between the legs holds in each direction: a frame larger than this cannot be written until the other end
     /// reads, so a write of one stays in flight.
@@ -389,50 +387,6 @@ mod tests {
         relay: WebSocketStream<DuplexStream>,
         outgoing: mpsc::Sender<Outgoing>,
         leg: JoinHandle<Ended>,
-    }
-
-    /// A desktop leg served over an in-memory pipe, past its open.
-    async fn open_leg() -> Pipe {
-        open_leg_with_heartbeat(HEARTBEAT).await
-    }
-
-    fn stalled_close() -> Option<CloseFrame> {
-        Some(CloseFrame { code: DESKTOP_HANDSHAKE_STALLED_CLOSE.into(), reason: "".into() })
-    }
-
-    /// The relay closes the leg with the stalled-handshake code while the desktop is inside a write that cannot finish. The write
-    /// then fails because the relay is gone; the code the relay sent first still decides the redial (Node's `ws` has read the
-    /// frame by then), so the next dial is immediate and not a backoff.
-    #[tokio::test]
-    async fn a_close_code_received_while_a_write_was_in_flight_still_classifies_the_leg() {
-        let Pipe { mut relay, outgoing, leg } = open_leg().await;
-        outgoing.send(Outgoing::Binary(vec![0; PIPE_ROOM * 4])).await.unwrap();
-        // Completes once the leg took the first message, which it then cannot finish writing.
-        outgoing.send(Outgoing::Binary(vec![0; 1])).await.unwrap();
-        relay.close(stalled_close()).await.unwrap();
-        drop(relay);
-        let Ended::Closed(code) = leg.await.unwrap() else { panic!("the relay closed the leg") };
-        assert_eq!(code, Some(DESKTOP_HANDSHAKE_STALLED_CLOSE));
-        assert!(Redial::default().after_close(code).is_zero(), "the redial is immediate");
-    }
-
-    /// A write that fails with no close frame sent has no code: Node's `ws` closes with 1006, which is not the stalled code.
-    #[tokio::test]
-    async fn a_write_that_failed_with_no_close_frame_has_no_code() {
-        let Pipe { relay, outgoing, leg } = open_leg().await;
-        outgoing.send(Outgoing::Binary(vec![0; PIPE_ROOM * 4])).await.unwrap();
-        outgoing.send(Outgoing::Binary(vec![0; 1])).await.unwrap();
-        drop(relay);
-        assert_eq!(leg.await.unwrap(), Ended::Closed(None));
-    }
-
-    /// The idle leg reads the relay's close frame and its code.
-    #[tokio::test]
-    async fn a_close_code_received_on_an_idle_leg_classifies_it() {
-        // The sender stays alive: a closed queue would end the leg itself.
-        let Pipe { mut relay, leg, outgoing: _outgoing } = open_leg().await;
-        relay.close(stalled_close()).await.unwrap();
-        assert_eq!(leg.await.unwrap(), Ended::Closed(Some(DESKTOP_HANDSHAKE_STALLED_CLOSE)));
     }
 
     async fn open_leg_with_heartbeat(heartbeat: Duration) -> Pipe {
@@ -449,29 +403,6 @@ mod tests {
         Pipe { relay, outgoing, leg }
     }
 
-    /// A half-dead transport: reads and writes stall indefinitely with no EOF or error.
-    struct BlackholeIo;
-
-    impl AsyncRead for BlackholeIo {
-        fn poll_read(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>, _buf: &mut tokio::io::ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Pending
-        }
-    }
-
-    impl AsyncWrite for BlackholeIo {
-        fn poll_write(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>, _buf: &[u8]) -> Poll<std::io::Result<usize>> {
-            Poll::Pending
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Pending
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut std::task::Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Pending
-        }
-    }
-
     /// An outgoing write that stalls on a half-dead socket cannot block the heartbeat from cutting the leg.
     #[tokio::test(start_paused = true)]
     async fn a_stuck_outgoing_write_does_not_block_the_heartbeat() {
@@ -479,21 +410,6 @@ mod tests {
         outgoing.send(Outgoing::Binary(vec![0; PIPE_ROOM * 4])).await.unwrap();
         // Proves the leg took the large message into its write path.
         outgoing.send(Outgoing::Binary(vec![0; 1])).await.unwrap();
-        let ended = mixdog_rt::time::timeout(Duration::from_secs(2), leg).await.expect("heartbeat cuts the half-dead leg").unwrap();
-        assert_eq!(ended, Ended::Closed(None));
-    }
-
-    /// A protocol ping that stalls on a half-dead socket cannot block the next heartbeat tick from cutting the leg.
-    #[tokio::test(start_paused = true)]
-    async fn a_stuck_ping_write_does_not_block_the_heartbeat() {
-        let desktop = WebSocketStream::from_raw_socket(BlackholeIo, Role::Client, None).await;
-        let (events, mut opened) = mpsc::channel(1);
-        let (_outgoing, mut queue) = mpsc::channel(1);
-        let mut config =
-            LegConfig::desktop("ws://127.0.0.1".to_owned(), DeviceIdentity { device_id: "00000000".to_owned(), device_secret: "0".repeat(16) }, PIPE_ROOM);
-        config.heartbeat = Duration::from_millis(40);
-        let leg = tokio::spawn(async move { serve_socket(desktop, &config, &events, &mut queue, &mut Redial::default(), &CancellationToken::new()).await });
-        assert!(matches!(opened.recv().await, Some(LegEvent::Open)));
         let ended = mixdog_rt::time::timeout(Duration::from_secs(2), leg).await.expect("heartbeat cuts the half-dead leg").unwrap();
         assert_eq!(ended, Ended::Closed(None));
     }

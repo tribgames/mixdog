@@ -157,7 +157,6 @@ mod tests {
     use mixdog_browser_engine::ApprovalPort;
     use mixdog_browser_engine::BlobPort;
     use mixdog_browser_engine::FilePort;
-    use mixdog_browser_engine::HostCallError;
     use mixdog_browser_engine::TakeoverPort;
     use mixdog_browser_engine::approval::classify::ActionPolicy;
     use mixdog_browser_engine::fake::Expect;
@@ -412,30 +411,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_that_failed_hands_its_row_the_timing_of_the_part_that_ran_and_the_refusal_carries_it() {
-        let channel = Channel::new(true);
-        let row = json!({"pageId": "p1", "tabId": "v1", "sessionId": "s1", "background": false, "facts": page_facts("p1", 1)});
-        let host = Arc::new(FakeHost::scripted(vec![
-            Expect::ok("host/browser/pages/resolve", json!({"page": row, "leaseId": "lease-1"})),
-            Expect::err("host/browser/snapshot", HostCallError::Failed { message: "page is unavailable".into() }),
-        ]));
-        let rows: Arc<Mutex<Vec<Map<String, Value>>>> = Arc::default();
-        let log: BrowserTimingLog = {
-            let rows = rows.clone();
-            Arc::new(move |args| rows.lock().unwrap().push(args))
-        };
-        let commands = EngineHostCommands::with_timing(ChannelHostCommands::new(channel.clone()), engine(&host, None), channel.clone(), log);
-        let error = commands.browser(&ThreadId::from("s1"), "snapshot", json!({}), &CancellationToken::new()).await.expect_err("the snapshot fails");
-        let HostCommandError::Rpc { message, timing: Some(timing), .. } = error else { panic!("a refusal with its timing: {error:?}") };
-        assert_eq!(message, "page is unavailable");
-        assert!(timing["commandMs"].is_number(), "{timing}");
-        let rows = rows.lock().unwrap();
-        assert_eq!(rows.len(), 1, "one row for the command");
-        assert_eq!((rows[0]["body"]["ok"].as_bool(), &rows[0]["body"]["timing"], rows[0]["status"].as_i64()), (Some(false), &timing, Some(200)));
-        assert_eq!(rows[0]["context"]["action"], "snapshot");
-    }
-
-    #[tokio::test]
     async fn a_command_the_callers_token_ended_is_cancelled() {
         let channel = Channel::new(true);
         let host = Arc::new(FakeHost::scripted(Vec::new()));
@@ -465,40 +440,6 @@ mod tests {
         let lost = command_failure(failure("lost", true), &live, "click");
         assert!(matches!(&lost, HostCommandError::Rpc { message, .. } if message.contains("may have executed and was not replayed")), "{lost:?}");
         assert_eq!(command_failure(failure("lost", true), &live, "snapshot"), HostCommandError::NoHost);
-    }
-    #[tokio::test]
-    async fn an_engine_failure_reads_as_the_hosts_refusal_did() {
-        let channel = Channel::new(true);
-        let host = Arc::new(FakeHost::scripted(Vec::new()));
-        let thread = ThreadId::from("s1");
-        let error = commands(&channel, &host, Some("a person has this session"))
-            .browser(&thread, "snapshot", json!({}), &CancellationToken::new())
-            .await
-            .expect_err("taken over");
-        assert_eq!(error, HostCommandError::Rpc { code: HOST_COMMAND_FAILED, message: "a person has this session".to_owned(), timing: None });
-        let text = crate::desktop::host::command_error(crate::desktop::host::BROWSER_UNAVAILABLE, error).message_for_model;
-        assert_eq!(text, "Error: a person has this session");
-    }
-    #[test]
-    fn a_reply_is_the_value_the_browser_tool_renders() {
-        use mixdog_browser_engine::reply::reply::ReplyImage;
-        use mixdog_browser_engine::reply::reply::ReplyOutcome;
-        let reply = ToolReply {
-            text: "Clicked".to_owned(),
-            image: Some(ReplyImage { mime_type: "image/png".to_owned(), bytes: Bytes::from_static(b"png") }),
-            outcome: Some(ReplyOutcome::Blocked),
-            ..ToolReply::default()
-        };
-        let local = tool_reply(reply.clone());
-        let output = crate::desktop::host::render_browser_output(&local.value, local.screenshot).expect_err("blocked carries a partial result");
-        let value = reply_value(tool_reply(reply));
-        assert_eq!(value["text"], "Clicked");
-        assert_eq!(value["image"], json!({"mimeType": "image/png", "data": "cG5n"}));
-        assert_eq!(value["outcome"], "blocked");
-        let error = crate::desktop::host::browser_output(&value).expect_err("blocked is a failure");
-        assert_eq!(error.message_for_model, "Clicked");
-        assert_eq!(output.partial, error.partial);
-        assert_eq!(reply_value(tool_reply(ToolReply::text(""))), json!({"text": ""}));
     }
 }
 

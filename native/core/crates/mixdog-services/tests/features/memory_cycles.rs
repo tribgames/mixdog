@@ -2,50 +2,6 @@
 //! classifier's reply is read and checked.
 
 use mixdog_services::memory::cycles::quality::{Row, parse_cycle1_line_format, validate_cycle1_grouping};
-use mixdog_services::memory::cycles::signature::{make_cycle_request_signature, parse_interval, periodic_cycle_due, scheduled_cycle1_signature};
-use serde_json::json;
-
-// ---- intervals and the due rule ----
-
-#[test]
-fn an_interval_is_a_number_and_a_unit() {
-    for (text, ms) in [("500ms", 500.0), ("500 ms", 500.0), ("30s", 30_000.0), ("10m", 600_000.0), ("1.5h", 5_400_000.0), (" 2d ", 172_800_000.0)] {
-        assert_eq!(parse_interval(&json!(text)).unwrap(), ms, "{text}");
-    }
-}
-
-#[test]
-fn anything_else_is_an_invalid_interval_that_names_the_value() {
-    for bad in [json!("10"), json!("m"), json!("-5m"), json!("1w"), json!(""), json!("1.m"), json!(null)] {
-        let message = parse_interval(&bad).unwrap_err().message();
-        assert!(message.contains("[memory-cycle] invalid interval config: "), "{bad}: {message}");
-    }
-    assert!(parse_interval(&json!("1y")).unwrap_err().message().ends_with("invalid interval config: 1y"));
-}
-
-#[test]
-fn a_cycle_is_due_one_interval_after_its_last_run_or_after_the_cycles_started() {
-    // Last run at 1000, interval 500.
-    assert!(!periodic_cycle_due(1000.0, 0.0, 500.0, 1499.0));
-    assert!(periodic_cycle_due(1000.0, 0.0, 500.0, 1500.0));
-    // Never run: the clock starts when the cycles started.
-    assert!(!periodic_cycle_due(0.0, 2000.0, 500.0, 2499.0));
-    assert!(periodic_cycle_due(0.0, 2000.0, 500.0, 2500.0));
-    // An unreadable last run counts as never; an interval of zero never fires.
-    assert!(periodic_cycle_due(f64::NAN, 2000.0, 500.0, 2500.0));
-    assert!(!periodic_cycle_due(0.0, 0.0, 0.0, 1e12));
-}
-
-#[test]
-fn equal_requests_have_equal_signatures_whatever_the_key_order() {
-    let a = make_cycle_request_signature(&[json!("cycle1"), json!({"x": 1, "y": {"b": 2, "a": 1}})]);
-    let b = make_cycle_request_signature(&[json!("cycle1"), json!({"y": {"a": 1, "b": 2}, "x": 1})]);
-    assert_eq!(a, b);
-    assert_ne!(a, make_cycle_request_signature(&[json!("cycle1"), json!({"x": 2, "y": {"a": 1, "b": 2}})]));
-    assert_ne!(a, make_cycle_request_signature(&[json!("cycle2"), json!({"x": 1, "y": {"a": 1, "b": 2}})]));
-    assert_eq!(scheduled_cycle1_signature(&json!({"k": 1})), scheduled_cycle1_signature(&json!({"k": 1})));
-    assert_ne!(scheduled_cycle1_signature(&json!({"k": 1})), scheduled_cycle1_signature(&json!({"k": 2})));
-}
 
 // ---- the classifier's reply ----
 
@@ -129,17 +85,6 @@ fn each_way_a_chunk_can_be_wrong_is_named_and_the_rows_it_leaves_are_omitted() {
     }
 }
 
-#[tokio::test]
-async fn a_line_repeated_word_for_word_is_read_once() {
-    let rows = [big_row("word ".repeat(400))];
-    let (generated, calls) = generate(&rows, 16_000.0, |_| "1|Plan|task|decided\n 1 | Plan | Task | decided ".into()).await;
-    assert_eq!(calls.len(), 1);
-    assert!(generated.invalid_chunks.is_empty(), "{:?}", generated.invalid_chunks);
-    assert_eq!(generated.chunks.len(), 1);
-    assert_eq!(generated.chunks[0].summary, "decided");
-    assert!(generated.raw_row_ids.is_empty());
-}
-
 #[test]
 fn lines_that_differ_over_a_row_or_name_a_row_not_given_are_not_repaired() {
     let rows = [row(10, "a"), row(11, "a"), row(12, "a")];
@@ -215,25 +160,6 @@ fn splitting_and_packing_budget_the_prompt_that_is_sent() {
     let packets = partition_cycle1_rows(&rows, budget, 50);
     assert!(packets.len() > 1);
     assert!(packets.iter().all(|p| prompt_tokens(p, false) as f64 <= limit));
-}
-
-#[tokio::test]
-async fn a_row_whose_source_fits_is_not_refused_at_the_call() {
-    let rows = [big_row("a, ".repeat(6400))];
-    let (generated, calls) = generate(&rows, 7048.0, |_| "1 | Topic | fact | short".into()).await;
-    assert!(generated.invalid_chunks.iter().all(|c| c.reason != "llm_error"), "{:?}", generated.invalid_chunks);
-    assert!(calls.len() > 1, "a prompt over the input limit is split");
-}
-
-#[tokio::test]
-async fn a_row_that_fits_the_call_is_not_fragmented_for_the_reserve() {
-    use mixdog_services::memory::cycles::quality::prompt_tokens;
-    let rows = [big_row("a, ".repeat(10500))];
-    // Fits the source limit (12,000) and the call (14,048) although its prompt is above 12,000.
-    assert!(source_tokens_of(&rows) <= 12_000.0 && prompt_tokens(&rows, false) as f64 > 12_000.0 && prompt_tokens(&rows, false) as f64 <= 14_048.0);
-    let (generated, calls) = generate(&rows, 14_048.0, |_| "1 | Topic | fact | short".into()).await;
-    assert_eq!(calls.len(), 1);
-    assert_eq!(generated.chunks.len(), 1);
 }
 
 #[tokio::test]

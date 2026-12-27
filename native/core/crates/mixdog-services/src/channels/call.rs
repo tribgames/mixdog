@@ -358,10 +358,6 @@ impl CallDispatch {
         self.cancel.cancel();
     }
 
-    pub fn cached_calls(&self) -> usize {
-        self.cache.lock().unwrap().len()
-    }
-
     pub async fn dispatch(self: &Arc<Self>, client: ChannelClient, req: CallRequest) -> CallResult {
         let Some(call_id) = req.call_id.clone().filter(|c| !c.is_empty()) else {
             return self.run_counted(client, req).await;

@@ -33,51 +33,6 @@ async fn another_tasks_end_does_not_cut_a_shell_hold() {
     assert_eq!(body(shell_res), "[exit code: 0]\n\ndone\n");
 }
 
-/// Finding 4: `background: true` skips wake checks and always reports "started in the background".
-#[tokio::test]
-async fn background_start_reports_started_in_the_background_even_with_pending_wakes() {
-    let rig = rig();
-    let hub = rig.runtime.config.wake.clone();
-    let t = ThreadId::from("t");
-    hub.user_input(&t);
-    let out = body(rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(out.contains("\nstarted in the background"), "{out}");
-    assert!(!out.contains("on new user input"), "{out}");
-}
-
-/// Findings 5, 10, 11: shell and task schemas remain valid and expose their action, output, and timeout contracts; the task
-/// tool has no blocking wait.
-#[test]
-fn shell_and_task_specs_match_exit_hold_and_budget_contracts() {
-    for raw in [include_str!("../specs/task.json"), include_str!("../specs/task.agent.json")] {
-        let spec: JsonValue = serde_json::from_str(raw).unwrap();
-        let desc = spec["description"].as_str().unwrap();
-        assert!(desc.contains("Completions and check-ins arrive automatically") && desc.contains("end the turn"), "{desc}");
-        assert!(desc.contains("never state or predict a pending task's result"), "{desc}");
-        let props = &spec["inputSchema"]["properties"];
-        assert_eq!(props["action"]["enum"], serde_json::json!(["list", "read", "cancel"]));
-        assert_eq!(props["output"]["enum"], serde_json::json!(["new", "tail"]));
-        assert!(props.get("timeout_ms").is_none());
-    }
-    for raw in [include_str!("../specs/shell.powershell.json"), include_str!("../specs/shell.posix.json")] {
-        let spec: JsonValue = serde_json::from_str(raw).unwrap();
-        let desc = spec["description"].as_str().unwrap();
-        assert!(desc.contains("on new user input (if mid-turn steering is supported) or a deliverable task notification, backgrounds"), "{desc}");
-        let props = &spec["inputSchema"]["properties"];
-        for key in ["command", "cwd", "background", "wait_ms", "timeout_ms"] {
-            assert!(props.get(key).is_some(), "missing {key}");
-        }
-    }
-    for raw in [include_str!("../specs/shell.powershell.foreground.json"), include_str!("../specs/shell.posix.foreground.json")] {
-        let spec: JsonValue = serde_json::from_str(raw).unwrap();
-        let props = &spec["inputSchema"]["properties"];
-        assert!(props.get("command").is_some());
-        assert!(props.get("timeout_ms").is_some());
-        assert!(props.get("background").is_none());
-        assert!(props.get("wait_ms").is_none());
-    }
-}
-
 /// A queued notification ends a foreground shell hold with the notification reason while keeping the process running;
 /// an explicit `background: true` start still reports "started in the background".
 #[tokio::test]

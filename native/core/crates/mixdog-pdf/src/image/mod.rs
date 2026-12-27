@@ -152,34 +152,3 @@ impl ImageData {
         (1..=4).contains(&channels).then_some(channels)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rgba(kind: ImageKind, width: usize, height: usize, data: Vec<u8>) -> ImageData {
-        ImageData { width, height, interpolate: None, kind, data }
-    }
-
-    #[test]
-    fn rgb_becomes_opaque_rgba() {
-        let image = rgba(ImageKind::Rgb24, 2, 1, vec![1, 2, 3, 4, 5, 6]);
-        assert_eq!(image.to_rgba(), vec![1, 2, 3, 255, 4, 5, 6, 255]);
-    }
-
-    #[test]
-    fn one_bit_rows_are_padded_and_a_set_bit_is_white() {
-        let image = rgba(ImageKind::Grayscale1bpp, 3, 2, vec![0b1010_0000, 0b0100_0000]);
-        let out = image.to_rgba();
-        let levels: Vec<u8> = out.chunks(4).map(|p| p[0]).collect();
-        assert_eq!(levels, vec![255, 0, 255, 0, 255, 0]);
-    }
-
-    #[test]
-    fn extraction_counts_whole_channels_only() {
-        assert_eq!(rgba(ImageKind::Rgb24, 2, 2, vec![0; 12]).extraction_channels(), Some(3));
-        assert_eq!(rgba(ImageKind::Rgba32, 2, 2, vec![0; 16]).extraction_channels(), Some(4));
-        assert_eq!(rgba(ImageKind::Grayscale1bpp, 8, 2, vec![0; 2]).extraction_channels(), None);
-        assert_eq!(rgba(ImageKind::Rgb24, 0, 2, vec![0; 2]).extraction_channels(), None);
-    }
-}

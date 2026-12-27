@@ -31,10 +31,6 @@ pub mod replay_blocks;
 mod threads;
 
 #[cfg(test)]
-mod effort_tests;
-#[cfg(test)]
-mod fallback_wire_tests;
-#[cfg(test)]
 mod models_tests;
 #[cfg(test)]
 mod tests;

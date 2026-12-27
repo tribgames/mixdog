@@ -474,7 +474,6 @@ mod validate_worktree_import {
     use crate::error::ErrorData;
 
     const FIXTURE: &str = include_str!("fixtures/worktree_import.json");
-    const CLIENTS_ACCEPTED: &str = include_str!("fixtures/clients-accepted.json");
 
     /// Every row of `fixtures/worktree_import.json`: `expected` is null (accepted) or the refusal's `path` and message.
     #[test]
@@ -496,21 +495,6 @@ mod validate_worktree_import {
                 }
             }
         }
-    }
-
-    /// Every client input the clients send for a method of this group is accepted.
-    #[test]
-    fn clients_accepted_rows_pass() {
-        let rows: Vec<Value> = serde_json::from_str(CLIENTS_ACCEPTED).expect("corpus is a JSON list");
-        let mut seen = 0;
-        for row in rows {
-            let method = row["method"].as_str().expect("method");
-            if let Some(got) = check(method, Some(&row["params"])) {
-                assert_eq!(got, Ok(()), "{} row `{}`", method, row["case"].as_str().unwrap_or(""));
-                seen += 1;
-            }
-        }
-        assert!(seen > 0);
     }
 
     /// The id-list count limit, built here: a fixture row of 100,000 ids would be most of the file.

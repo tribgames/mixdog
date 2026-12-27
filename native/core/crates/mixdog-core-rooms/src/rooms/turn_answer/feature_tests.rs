@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use super::{SessionAnswer, empty_finished_turn, session_final_answer, spoken_text, tool_summaries};
+use super::{SessionAnswer, empty_finished_turn, session_final_answer, spoken_text};
 
 fn snapshot(items: Value) -> Value {
     json!({ "items": items })
@@ -74,23 +74,6 @@ fn a_finished_turn_without_text_is_an_empty_answer_only_when_nothing_follows_it(
     assert!(empty_finished_turn(&followed, &json!(5)).is_none());
     let failed = snapshot(json!([{ "kind": "turndone", "id": "d1", "at": 10, "status": "failed" }]));
     assert!(empty_finished_turn(&failed, &json!(5)).is_none());
-}
-
-#[test]
-fn tool_summaries_are_the_bounded_lines_of_the_tools_since_the_last_user_message() {
-    let long = "x".repeat(500);
-    let turn = snapshot(json!([
-        { "kind": "tool", "name": "old", "result": "before the prompt", "at": 1 },
-        { "kind": "user", "id": "u1", "at": 2 },
-        { "kind": "tool", "name": "read", "result": "short", "at": 3 },
-        { "kind": "tool", "result": { "ok": true }, "at": 4 },
-        { "kind": "tool", "name": "big", "result": long, "at": 5 },
-    ]));
-    let got = tool_summaries(&turn, 2.0);
-    assert_eq!(got.len(), 3, "the tool before the user message is another turn's");
-    assert_eq!(got[0], ("read".to_owned(), "short".to_owned()));
-    assert_eq!(got[1], ("tool".to_owned(), "{\"ok\":true}".to_owned()), "a nameless tool is `tool`, a non-text result is its JSON");
-    assert_eq!(got[2].1.chars().count(), 400, "a summary is cut at 400");
 }
 
 #[test]

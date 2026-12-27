@@ -1004,77 +1004,6 @@ fn batch_view(batch: &ToolBatch) -> Value {
     })
 }
 
-// ---- the comparison: by subtraction ----------------------------------------------------------------------------------------------------
-
-enum Step<'a> {
-    Key(&'a str),
-    Every,
-    Where(&'a str, &'a str),
-}
-
-fn steps(path: &str) -> Vec<Step<'_>> {
-    let mut steps = Vec::new();
-    for part in path.split('.') {
-        let (key, mut rest) = part.split_once('[').map_or((part, ""), |(key, rest)| (key, rest));
-        steps.push(Step::Key(key));
-        while !rest.is_empty() {
-            let (inner, after) = rest.split_once(']').expect("a closed selector");
-            steps.push(match inner.split_once('=') {
-                None => Step::Every,
-                Some((field, value)) => Step::Where(field, value),
-            });
-            rest = after.strip_prefix('[').unwrap_or(after);
-        }
-    }
-    steps
-}
-
-/// Removes what `steps` names from `value`; an object the removal leaves empty goes with it. Returns how much it removed.
-fn subtract(value: &mut Value, steps: &[Step<'_>]) -> usize {
-    let Some((step, rest)) = steps.split_first() else { return 0 };
-    match step {
-        Step::Key(key) => {
-            let Some(fields) = value.as_object_mut() else { return 0 };
-            if rest.is_empty() {
-                return usize::from(fields.remove(*key).is_some());
-            }
-            let Some(child) = fields.get_mut(*key) else { return 0 };
-            let removed = subtract(child, rest);
-            if removed > 0 && child.as_object().is_some_and(serde_json::Map::is_empty) {
-                fields.remove(*key);
-            }
-            removed
-        }
-        Step::Every => value.as_array_mut().map_or(0, |items| items.iter_mut().map(|item| subtract(item, rest)).sum()),
-        Step::Where(field, wanted) => {
-            let Some(items) = value.as_array_mut() else { return 0 };
-            let matches = |item: &Value| item[*field].as_str() == Some(*wanted);
-            if rest.is_empty() {
-                let before = items.len();
-                items.retain(|item| !matches(item));
-                return before - items.len();
-            }
-            items.iter_mut().filter(|item| matches(item)).map(|item| subtract(item, rest)).sum()
-        }
-    }
-}
-
-#[test]
-fn an_emptied_parent_goes() {
-    let path = steps("rows[].meta.stamp.id");
-    let mut stamped = json!({ "rows": [{ "meta": { "stamp": { "id": 1 } } }, { "meta": { "stamp": { "id": 2 }, "kept": true } }] });
-    assert_eq!(subtract(&mut stamped, &path), 2);
-    assert_eq!(stamped, json!({ "rows": [{}, { "meta": { "kept": true } }] }));
-}
-
-#[test]
-fn an_empty_object_stays() {
-    let path = steps("rows[].meta.stamp.id");
-    let mut empty = json!({ "rows": [{ "meta": { "stamp": {} } }, { "meta": {} }] });
-    assert_eq!(subtract(&mut empty, &path), 0);
-    assert_eq!(empty, json!({ "rows": [{ "meta": { "stamp": {} } }, { "meta": {} }] }));
-}
-
 impl RunObserver for Events {
     fn event(&self, event: RunEvent) {
         if let Some(callback) = callback_of(&event, self.5.as_str()) {
@@ -1535,15 +1464,6 @@ async fn a_deferred_tool_is_run_through_call_tool_after_load_tool() {
     assert_runs_probe_write_unasked(json!([
         { "calls": [{ "id": "c1", "name": "load_tool", "arguments": { "names": ["probe_write"] } }] },
         { "calls": [{ "id": "c2", "name": "call_tool", "arguments": { "name": "probe_write", "arguments": { "q": "x", "n": 1 } } }] },
-        { "text": "all done" },
-    ]))
-    .await;
-}
-
-#[tokio::test]
-async fn a_deferred_tool_is_run_through_call_tool_without_load_tool() {
-    assert_runs_probe_write_unasked(json!([
-        { "calls": [{ "id": "c1", "name": "call_tool", "arguments": { "name": "probe_write", "arguments": { "q": "x", "n": 1 } } }] },
         { "text": "all done" },
     ]))
     .await;

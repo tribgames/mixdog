@@ -12,7 +12,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mixdog_acp::agents::AccountEvent;
 use mixdog_acp::agents::Agents;
 use mixdog_acp::agents::AgentsParts;
 use mixdog_acp::agents::Readiness;
@@ -74,7 +73,6 @@ use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_core_domains::domains::ai_admin::chain::RouteFacts;
 use mixdog_core_ports::ports::route::Route;
-use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAskError, RouteSender};
 use mixdog_core_ports::ports::route_write::RouteWriter;
 use mixdog_core_session::session::ItemCommit;
 use mixdog_core_session::session::run::RunError;
@@ -374,11 +372,6 @@ struct Recorded {
 struct Surface(Arc<Recorded>, bool);
 
 impl Surface {
-    /// Each row the surface commits takes `commit_ms` of `clock`, and each text delta `delta_ms`.
-    fn takes(&self, clock: &Arc<std::sync::atomic::AtomicI64>, commit_ms: i64, delta_ms: i64) {
-        *self.0.takes.lock().unwrap() = Some((clock.clone(), commit_ms, delta_ms));
-    }
-
     fn take(&self, of: impl Fn(&(Arc<std::sync::atomic::AtomicI64>, i64, i64)) -> i64) {
         if let Some(takes) = self.0.takes.lock().unwrap().as_ref() {
             takes.0.fetch_add(of(takes), Ordering::SeqCst);
@@ -1288,23 +1281,6 @@ impl World {
     async fn opened_beside(&self, opener: Opener) -> String {
         match opener {
             Opener::Chat => Box::pin(self.answer_in(&ThreadId::from("sess_b"), &self.folder("b"), "whoami")).await,
-            Opener::Search => {
-                let request = whoami_search("acp-antigravity".into());
-                let search = mixdog_acp::search::AgentWebSearch::new(self.agents.clone());
-                let reply = within("the search", mixdog_tools::web::AcpSearchBackend::search(search.as_ref(), request, &CancellationToken::new())).await;
-                reply.expect("the search's answer").answer
-            }
-            Opener::Image => {
-                let request = mixdog_acp::image::AcpImageRequest {
-                    provider: "acp-antigravity".into(),
-                    prompt: "a sunset over mountains".into(),
-                    aspect_ratio: Some("16:9".into()),
-                    references: Vec::new(),
-                };
-                let image = mixdog_acp::image::AgentImageGen::new(self.agents.clone());
-                let generated = within("the image", Box::pin(image.generate(request, &CancellationToken::new()))).await.expect("the image");
-                generated.revised_prompt.unwrap_or_default()
-            }
         }
     }
 
@@ -1890,11 +1866,6 @@ impl Tools {
         self.calls_with_gate_and_artifacts(surface, Arc::new(Witness(self.seen.clone())), None)
     }
 
-    /// The calls of one turn with an artifact store for oversized-result offloading.
-    fn calls_with_artifacts(&self, surface: &Surface, artifacts: Arc<dyn mixdog_agent::offload::ArtifactStore>) -> Arc<HandedCalls> {
-        self.calls_with_gate_and_artifacts(surface, Arc::new(Witness(self.seen.clone())), Some(artifacts))
-    }
-
     /// The calls of one turn with a custom `ToolGate`.
     fn calls_with_gate(&self, surface: &Surface, gate: Arc<dyn ToolGate>) -> Arc<HandedCalls> {
         self.calls_with_gate_and_artifacts(surface, gate, None)
@@ -2074,8 +2045,6 @@ async fn remembered(world: &World, tools: &Tools) {
 #[derive(Clone, Copy, Debug)]
 enum Opener {
     Chat,
-    Search,
-    Image,
 }
 
 /// The folder of the official server's builds in the world's folder.

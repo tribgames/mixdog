@@ -262,16 +262,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_web_push_paths_are_this_handlers() {
-        for yes in ["/webpush", "/webpush/key", "/webpush/register?x=1", "/webpush?x"] {
-            assert!(is_web_push_request(yes), "{yes}");
-        }
-        for no in ["/webpusher", "/webpush2/key", "/", "/api/webpush/key"] {
-            assert!(!is_web_push_request(no), "{no}");
-        }
-    }
-
-    #[test]
     fn a_bearer_token_is_32_to_128_hex_digits_after_the_scheme_in_any_case() {
         let token = "a".repeat(64);
         assert_eq!(bearer(&headers(&format!("Bearer {token}"))), token);

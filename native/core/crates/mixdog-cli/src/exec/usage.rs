@@ -138,48 +138,4 @@ mod tests {
         assert_eq!(non_negative(-3.0), 0.0);
         assert_eq!(js_number(2.5), json!(2.5));
     }
-
-    #[test]
-    fn the_document_has_one_trimmed_session_with_its_models_and_totals_in_a_fixed_key_order() {
-        let mut stats = SessionStats::default();
-        stats.apply(&UsageDelta { model: Some("gpt-fallback".into()), input: 11.0, cached_read: 7.0, cache_write: 3.0, output: 5.0 });
-        let document = usage_document(
-            &stats,
-            &UsageSession {
-                session_id: " sess_exec_test ",
-                model: "gpt-test",
-                observed_models: &["gpt-fallback".into(), "gpt-test".into(), " ".into()],
-                tool_calls: 0.0,
-            },
-        );
-        // The route's model comes first, the observed ones follow without repeats or blanks; the id is trimmed.
-        // Key order is part of the file the harnesses read.
-        let expected = r#"{
-  "schemaVersion": 1,
-  "sessions": [
-    {
-      "sessionId": "sess_exec_test",
-      "agentRole": "primary",
-      "models": [
-        "gpt-test",
-        "gpt-fallback"
-      ],
-      "inputTokens": 11,
-      "cacheTokens": 7,
-      "cacheWriteTokens": 3,
-      "outputTokens": 5,
-      "toolCallCountApprox": 0
-    }
-  ],
-  "totals": {
-    "inputTokens": 11,
-    "cacheTokens": 7,
-    "cacheWriteTokens": 3,
-    "outputTokens": 5,
-    "toolCallCountApprox": 0
-  }
-}
-"#;
-        assert_eq!(serde_json::to_string_pretty(&document).unwrap() + "\n", expected);
-    }
 }

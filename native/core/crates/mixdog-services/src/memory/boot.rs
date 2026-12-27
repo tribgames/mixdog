@@ -1084,11 +1084,6 @@ impl MemoryStack {
         self.memory.clone()
     }
 
-    #[cfg(test)]
-    pub(crate) fn local_memory(&self) -> Arc<LocalMemory> {
-        self.memory.clone()
-    }
-
     /// The `memory` and `recall` tools, in that order (`TOOL_DEFS` of the memory runtime).
     pub fn tools(&self, callers: Arc<dyn MemoryCallers>) -> Vec<Arc<dyn Tool>> {
         crate::memory::tool::tools(self.memory.clone(), callers)

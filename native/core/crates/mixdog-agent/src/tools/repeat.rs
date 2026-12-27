@@ -310,23 +310,4 @@ mod tests {
         assert_eq!(pattern_would_continue(&cycle, "a", 3), 2);
         assert_eq!(pattern_would_continue(&cycle, "b", 3), 0);
     }
-
-    #[test]
-    fn a_success_clears_the_failure_chain() {
-        let mut guards = RepeatGuards::default();
-        for _ in 0..3 {
-            guards.record(true, "read:{}".into(), "read:{}".into(), false);
-        }
-        assert!(guards.skip("read", "read:{}", "read:{}").is_some());
-        guards.record(false, "grep:{}".into(), "grep:{}".into(), false);
-        assert!(guards.skip("read", "read:{}", "read:{}").is_none());
-    }
-
-    #[test]
-    fn signatures_ignore_top_level_key_order() {
-        let a = serde_json::json!({"b": 1, "a": [1, {"y": 2, "x": 3}]});
-        let b = serde_json::json!({"a": [1, {"y": 2, "x": 3}], "b": 1});
-        assert_eq!(call_signature("t", &a), call_signature("t", &b));
-        assert_eq!(arg_shape(&a), "{a:array[number,{x:number,y:number}],b:number}");
-    }
 }

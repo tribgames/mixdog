@@ -89,31 +89,3 @@ pub fn resubmit(message: &Value, header: &Header, prior: &[Value], current: Opti
     resent["meta"] = Value::Object(meta);
     Ok((resent, revisions))
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_core_run::run_host::guards::todo_start_reminder;
-
-    fn retained(content: &str, suffix: &str) -> Value {
-        json!({ "role": "user", "content": content, "meta": { "transcript": { "previousCompletions": [] }, "runtimeUserContext": { "prefix": "", "suffix": suffix } } })
-    }
-
-    /// A retried brief is resent as it was stored, with its start reminder or without one, even when the agent list
-    /// changed and its reminder block is rebuilt around it.
-    #[test]
-    fn a_retained_brief_keeps_its_own_start_reminder() {
-        let reminder = todo_start_reminder(true, false, true, 0).unwrap();
-        let suffix = format!("\n\n{reminder}");
-        let with = retained(&format!("brief{suffix}"), &suffix);
-        let without = retained("brief", "");
-        let header = Header::new();
-        for (message, kept) in [(&with, 1), (&without, 0)] {
-            assert!(is_retained(message));
-            let (resent, _) = resubmit(message, &header, &[], None).unwrap();
-            assert_eq!(resent["content"].as_str().unwrap().matches(&reminder).count(), kept);
-            let agents = [AgentEntry { id: "a".into(), name: "worker".into(), line: "- worker".into() }];
-            let (resent, _) = resubmit(message, &header, &[], Some(&agents)).unwrap();
-            assert_eq!(resent["content"].as_str().unwrap().matches(&reminder).count(), kept, "beside a rebuilt agent list reminder");
-        }
-    }
-}

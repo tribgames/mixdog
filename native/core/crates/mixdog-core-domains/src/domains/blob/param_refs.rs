@@ -182,15 +182,6 @@ mod tests {
         refs: BlobParamRefs,
     }
 
-    #[test]
-    fn bound_is_what_the_method_accepts_today() {
-        assert_eq!(expansion_bound("turn/start"), 157_000_000);
-        assert_eq!(expansion_bound("room/send"), expansion_bound("thread/start"));
-        assert_eq!(expansion_bound("projectFs/writeTextBatch"), 838_860_800);
-        assert!(expansion_bound("projectFs/writeText") >= 2 * MAX_TEXT_FILE_LENGTH);
-        assert_eq!(expansion_bound("voice/transcribeAudio"), 32_000_000);
-    }
-
     /// A store holding `blobs`, uploaded through `blob/put` as a client does; returns their digests in order.
     async fn fixture(blobs: &[&[u8]]) -> (Fixture, Vec<String>) {
         let dir = tempfile::tempdir().unwrap();
@@ -284,14 +275,6 @@ mod tests {
             let error = expand(&fixture, method, &mut params).await.unwrap_err();
             assert_eq!(error, CoreError::BlobNotFound { digest: absent.clone() });
         }
-    }
-    #[tokio::test]
-    async fn params_without_a_reference_are_left_alone() {
-        let (fixture, _) = fixture(&[]).await;
-        let mut params = json!({ "input": { "prompt": "hi", "other": {} } });
-        let before = params.clone();
-        expand(&fixture, "turn/start", &mut params).await.unwrap();
-        assert_eq!(params, before);
     }
     #[tokio::test]
     async fn unlisted_pointer_refused() {

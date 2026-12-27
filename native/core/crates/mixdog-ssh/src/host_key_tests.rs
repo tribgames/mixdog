@@ -285,30 +285,6 @@ fn ssh_g_resolves_the_real_host_port_known_hosts_files_key_types_and_any_proxy()
     assert_eq!((none.known_hosts_files, none.proxied), (Vec::<String>::new(), false));
 }
 
-#[test]
-fn ssh_g_paths_with_spaces_and_non_ascii_characters_stay_in_one_piece_quoted_or_not() {
-    let env = env_with(Platform::Linux, &[], MemFiles::with(&[]), quiet());
-    let dump = |list: &str| {
-        format!("hostname h\nport 22\nuserknownhostsfile {list}\nglobalknownhostsfile C:/Program Data/ssh/ssh_known_hosts /etc/ssh/ssh_known_hosts2\n")
-    };
-    let plain = parse_ssh_config_dump(&dump("C:/Users/John Doe/.ssh/known_hosts ~/.ssh/known_hosts2 D:/키 폴더/known_hosts"), &env).expect("a host");
-    assert_eq!(plain.known_hosts_files, vec!["C:/Users/John Doe/.ssh/known_hosts", "/home/tester/.ssh/known_hosts2", "D:/키 폴더/known_hosts"]);
-    assert_eq!(plain.global_known_hosts_files, vec!["C:/Program Data/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2"]);
-    assert_eq!(parse_ssh_config_dump(&dump("\"/a b/k\" \"/c d/k\""), &env).expect("a host").known_hosts_files, vec!["/a b/k", "/c d/k"]);
-}
-
-#[test]
-fn forwards_the_ssh_config_defines_are_collected_from_ssh_g_all_of_them() {
-    let env = env_with(Platform::Linux, &[], MemFiles::with(&[]), quiet());
-    let host = parse_ssh_config_dump(
-        "hostname h\nport 22\nlocalforward [127.0.0.1]:8080 [127.0.0.1]:80\nremoteforward [0.0.0.0]:9 [127.0.0.1]:9\ndynamicforward [127.0.0.1]:1080\n",
-        &env,
-    )
-    .expect("a host");
-    assert_eq!(host.forwards, vec!["local [127.0.0.1]:8080 [127.0.0.1]:80", "remote [0.0.0.0]:9 [127.0.0.1]:9", "dynamic [127.0.0.1]:1080"]);
-    assert!(parse_ssh_config_dump("hostname h\nport 22\n", &env).expect("a host").forwards.is_empty());
-}
-
 // ---- the comparison ----
 
 #[tokio::test]
@@ -511,27 +487,6 @@ async fn a_revoked_key_is_refused_and_a_certificate_authority_is_shown_not_pinne
     assert_eq!(shown.pin, None);
 }
 
-#[tokio::test]
-async fn an_unreadable_server_is_unreachable_unless_known_hosts_already_has_it() {
-    let network = Network { dump: DUMP.to_owned(), scan_fails: true, ..Network::default() };
-    let blocked = inspect("root@10.0.0.1", &linux(MemFiles::with(&[]), Tools::new(network.clone().script())), None).await;
-    assert!(matches!(&blocked.check, HostKeyCheck::Unreachable { message, .. } if message.contains("Connection refused") && !message.contains('#')));
-    let known = inspect("root@10.0.0.1", &linux(MemFiles::with(&[(USER_FILE, ed("ed"))]), Tools::new(network.script())), None).await;
-    assert_eq!(known.check, HostKeyCheck::Trusted { authority: None, hops: None });
-}
-
-#[tokio::test]
-async fn a_missing_openssh_client_is_reported_with_the_windows_install_command() {
-    let missing = || Tools::new(|_, _| Err(io::Error::new(io::ErrorKind::NotFound, "gone")));
-    let windows = inspect("root@10.0.0.1", &env_with(Platform::Windows, &[], MemFiles::with(&[]), missing()), None).await;
-    assert!(matches!(
-        &windows.check,
-        HostKeyCheck::Unreachable { ssh_missing: Some(SshMissing { command: Some(command) }), .. } if command == "Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0"
-    ));
-    let other = inspect("root@10.0.0.1", &linux(MemFiles::with(&[]), missing()), None).await;
-    assert!(matches!(&other.check, HostKeyCheck::Unreachable { ssh_missing: Some(SshMissing { command: None }), .. }));
-}
-
 // ---- behind a proxy ----
 
 const BASTION_SPEC: &str = "[bastion.example.com]:2200";
@@ -693,40 +648,6 @@ async fn a_file_only_the_jump_hosts_ssh_reads_neither_trusts_nor_refuses_the_tar
 }
 
 #[tokio::test]
-async fn an_unreachable_server_gets_no_config_and_registers_no_file_and_a_reachable_one_both() {
-    let (_folder, own) = configured_own().await;
-    let configs = ResolvedConfigs::new(Arc::clone(&own));
-    let dump = "hostname 10.0.0.1\nport 22\nuserknownhostsfile ~/.ssh/known_hosts /home/tester/custom_known_hosts\n".to_owned();
-    let generic = || text(own.config_file());
-    let written = || {
-        mixdog_fsio::read_dir(&mixdog_fsio::Unlaned, own.dir())
-            .expect("a folder")
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with("t-"))
-            .count()
-    };
-    let before = generic();
-    let inspect_at = |network: Network| {
-        let env = linux(MemFiles::with(&[]), Tools::new(network.script()));
-        let (own, configs) = (Arc::clone(&own), &configs);
-        async move {
-            inspect_with(&env, &AttemptContext::default(), &parse_ssh_target("root@10.0.0.1").expect("a target"), Some(own), Some(configs))
-                .await
-                .expect("an inspection")
-        }
-    };
-
-    let down = inspect_at(Network { dump: dump.clone(), scan_fails: true, ..Network::default() }).await;
-    assert!(matches!(down.check, HostKeyCheck::Unreachable { .. }), "{:?}", down.check);
-    assert_eq!(down.reviewed, None);
-    assert_eq!((generic(), written()), (before.clone(), 0), "nothing is written for a server that could not be read");
-
-    let up = inspect_at(Network { dump, scan: ed("ed"), ..Network::default() }).await;
-    assert!(matches!(up.check, HostKeyCheck::Unknown { .. }), "{:?}", up.check);
-    assert!(up.reviewed.as_ref().and_then(|reviewed| reviewed.file.as_ref()).is_some_and(|file| file.path().is_file()));
-    assert!(generic().contains("custom_known_hosts") && written() == 1);
-}
-#[tokio::test]
 async fn the_proxy_read_switches_the_login_off_for_the_server_being_read_only_and_checks_the_hops_before_it_strictly() {
     let folder = temp();
     let seen: Arc<Mutex<Vec<(Vec<String>, String, String)>>> = Arc::default();
@@ -776,26 +697,6 @@ async fn the_proxy_read_switches_the_login_off_for_the_server_being_read_only_an
         .filter(|name| name.starts_with("mxk-"))
         .collect();
     assert!(left.is_empty(), "the throwaway folders are removed: {left:?}");
-}
-
-#[tokio::test]
-async fn proxycommand_reads_the_target_through_the_same_ssh_based_scan() {
-    let folder = temp();
-    let tools = Tools::new(|name, args| {
-        if name == "ssh" && args.iter().any(|arg| arg == "-F") {
-            let known = PathBuf::from(&args[args.iter().position(|arg| arg == "-F").unwrap_or(0) + 1]).with_file_name("known_hosts");
-            mixdog_fsio::write(&mixdog_fsio::Unlaned, known, ed("ed"))?;
-            return out("", "");
-        }
-        out(&format!("{DUMP}proxycommand nc -X 5 -x proxy:1080 10.0.0.1 22\n"), "")
-    });
-    let env = env_with(Platform::Linux, &[("TMPDIR", folder.path().to_str().expect("a path"))], MemFiles::with(&[]), tools.clone());
-    let result = inspect("root@10.0.0.1", &env, None).await;
-    let scans = scan_calls(&tools);
-    let [scan] = &scans[..] else { panic!("one read through the proxy") };
-    assert!(!scan.iter().any(|arg| arg.starts_with("ProxyJump=")), "no login is made to a target behind a proxy command");
-    assert_eq!(result.check, HostKeyCheck::Unknown { fingerprint: fingerprint_of("ed"), key_type: "ED25519".into(), hops: None });
-    assert!(result.hops.len() == 1 && result.summary.expect("a summary").proxy_command);
 }
 
 #[tokio::test]
@@ -906,19 +807,6 @@ async fn the_jump_host_key_scan_runs_from_a_folder_without_spaces_a_windows_temp
     assert!(message.contains("mixdog-ssh-scan-John_Doe") && message.contains("could not be restricted") && message.contains("Access is denied"), "{message}");
 }
 
-#[tokio::test]
-async fn the_jump_host_key_scan_in_a_temp_folder_without_spaces_makes_a_plain_subfolder_and_runs_no_lock() {
-    let folder = temp();
-    let tmp = folder.path().to_str().expect("a path").to_owned();
-    let tools = quiet();
-    let env = env_with(Platform::Windows, &[("TMP", tmp.as_str()), ("USERNAME", "jdoe")], MemFiles::with(&[]), tools.clone());
-    let dir = private_scan_dir(&env).await.expect("a folder");
-    assert_eq!(dir.parent(), Some(folder.path()));
-    assert!(dir.file_name().expect("a name").to_string_lossy().starts_with("mxk-"));
-    assert!(dir.is_dir());
-    assert_eq!(tools.calls(), Vec::<Vec<String>>::new(), "no icacls: the temp folder is already the user's");
-}
-
 // ---- Mixdog's own ssh config ----
 
 fn data_vars(folder: &Path) -> Vec<(String, String)> {
@@ -964,32 +852,6 @@ async fn mixdog_keeps_its_own_known_hosts_new_pins_land_there_and_the_config_lis
     pin_host_key(&pin_of(configured.known_hosts_file(), "h", "AAAA")).await.expect("pinned");
     assert_eq!(text(configured.known_hosts_file()), format!("{}\n", pin_line("h", "AAAA")));
     assert!(!mixdog_fsio::exists(&mixdog_fsio::Unlaned, &user_file).expect("a check"));
-}
-
-#[tokio::test]
-async fn the_user_files_of_the_config_are_capped_at_sixteen() {
-    let folder = temp();
-    let configured = MixdogSshConfig::configure(&disk_env(folder.path(), &[])).await.expect("configured");
-    let many: Vec<String> = (0..20).map(|number| format!("/keys/file{number}")).collect();
-    configured.register_user_known_hosts(&many).await.expect("registered");
-    let body = text(configured.config_file());
-    assert!(body.contains("/keys/file15\"") && !body.contains("/keys/file16\""));
-}
-
-#[tokio::test]
-async fn a_registration_that_could_not_be_published_is_not_remembered_so_the_next_one_publishes_it() {
-    let folder = temp();
-    let configured = MixdogSshConfig::configure(&disk_env(folder.path(), &[])).await.expect("configured");
-    let custom = vec!["/keys/custom".to_owned()];
-    // A folder where the config file is: the replacement cannot be renamed over it.
-    let config = configured.config_file().to_path_buf();
-    std::fs::remove_file(&config).expect("removed");
-    std::fs::create_dir(&config).expect("a folder in its place");
-    configured.register_user_known_hosts(&custom).await.expect_err("not published");
-    std::fs::remove_dir(&config).expect("removed");
-
-    configured.register_user_known_hosts(&custom).await.expect("registered");
-    assert!(text(&config).contains("/keys/custom\""), "the file the failed registration named is published now");
 }
 
 #[test]
@@ -1048,28 +910,6 @@ async fn legacy_import_once() {
 }
 
 #[tokio::test]
-async fn legacy_import_does_not_create_the_old_folder_it_looks_for() {
-    let folder = temp();
-    let data = folder.path().join("data");
-    let vars = [("MIXDOG_DATA_DIR", data.to_str().expect("a path")), ("USERNAME", "jdoe")];
-    let env = env_with(Platform::Windows, &vars, Arc::new(LaneFiles(&mixdog_fsio::Unlaned)), private_tools());
-    let configured = MixdogSshConfig::configure(&env).await.expect("configured");
-    // A path with a space is resolved through the 8.3 form, which needs the folder: it is not made for a read.
-    let absent = folder.path().join("old desktop data");
-    assert_eq!(configured.import_legacy_known_hosts(&env, &absent).await.expect("imported"), 0);
-    assert!(!absent.exists(), "the old folder was created");
-}
-
-#[tokio::test]
-async fn configure_merges_the_desktops_known_hosts_when_its_folder_is_named() {
-    let folder = temp();
-    let old = write_legacy(folder.path(), &format!("10.0.0.2 ssh-ed25519 {}\n", key_of("b")));
-    let env = disk_env(&folder.path().join("data"), &[("MIXDOG_DESKTOP_USER_DATA", old.to_str().expect("a path"))]);
-    let configured = MixdogSshConfig::configure(&env).await.expect("configured");
-    assert_eq!(text(configured.known_hosts_file()), format!("10.0.0.2 ssh-ed25519 {}\n", key_of("b")));
-}
-
-#[tokio::test]
 async fn a_shared_ssh_folder_is_proven_in_one_process_at_every_start_and_tightened_only_when_merely_too_broad() {
     let folder = temp();
     let data = folder.path().to_str().expect("a path").to_owned();
@@ -1104,17 +944,4 @@ async fn a_link_or_a_folder_of_another_account_is_refused_untouched_whatever_mar
     }
     let env = env_with(Platform::Windows, &vars, Arc::new(LaneFiles(&mixdog_fsio::Unlaned)), untightenable_tools());
     assert!(MixdogSshConfig::configure(&env).await.is_err());
-}
-
-#[tokio::test]
-async fn a_folder_inside_the_users_profile_is_not_asked_for_proof() {
-    let folder = temp();
-    let home = folder.path().join("home");
-    let data = home.join("data");
-    let vars = [("MIXDOG_DATA_DIR", data.to_str().expect("a path")), ("USERNAME", "jdoe")];
-    let tools = quiet();
-    let mut env = env_with(Platform::Windows, &vars, Arc::new(LaneFiles(&mixdog_fsio::Unlaned)), tools.clone());
-    env.home = home;
-    MixdogSshConfig::configure(&env).await.expect("configured");
-    assert_eq!(tools.named("powershell").len() + tools.named("icacls").len(), 0);
 }

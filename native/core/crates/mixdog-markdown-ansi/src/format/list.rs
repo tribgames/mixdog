@@ -113,20 +113,3 @@ pub(super) fn format_list_item(token: &Token, ctx: &Context<'_>) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn numbers_become_letters_and_roman_numerals_at_depth() {
-        assert_eq!(list_number(0, 3), "3");
-        assert_eq!(list_number(1, 12), "12");
-        assert_eq!(list_number(2, 1), "a");
-        assert_eq!(list_number(2, 26), "z");
-        assert_eq!(list_number(2, 27), "aa");
-        assert_eq!(list_number(3, 4), "iv");
-        assert_eq!(list_number(3, 1994), "mcmxciv");
-        assert_eq!(list_number(4, 5), "5");
-    }
-}

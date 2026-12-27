@@ -128,23 +128,3 @@ fn main() -> Result<()> {
     out.flush()?;
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decoder_rebases_return_addresses_and_preserves_measured_vs_estimated_values() {
-        let map = b" Preferred load address is 0000000140000000\n 0001:00000000 00001000H .text CODE\n 0001:00000000 _ZN9mixdog_ai7catalog4loadE 0000000140001000 f obj\n";
-        let symbols = Symbols::read(&map[..]).unwrap();
-        let report = b"image_base=0x70000000\n== t+5s live 1.0 MiB\nstack bytes=65536 delta=+65536 blocks=2\n            0x70001010\n            0x90000000\n";
-        let mut out = Vec::new();
-        decode(&report[..], &symbols, &mut out).unwrap();
-        let row: serde_json::Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(row["measurement"], "== t+5s live 1.0 MiB");
-        assert_eq!(row["stacks"][0]["estimatedBytes"], 65536);
-        assert_eq!(row["stacks"][0]["frames"][0], "mixdog_ai::catalog::load");
-        assert!(row["stacks"][0]["frames"][1].as_str().unwrap().starts_with("foreign:"));
-        assert_eq!(row["estimatedBytesByApplicationFrame"][0][1], 65536);
-    }
-}

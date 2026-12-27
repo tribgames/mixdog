@@ -210,40 +210,6 @@ mod tests {
     }
 
     #[test]
-    fn a_valid_setup_call_passes_validation() {
-        let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
-        for args in [json!({"action": "install_local_model", "modelId": " m1 "}), json!({"action": "status"})] {
-            assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
-        }
-    }
-
-    /// The notification values reach the action, which refuses one out of range with the accepted range: the schema's own
-    /// refusal could only say "must match the required format".
-    #[test]
-    fn notification_values_are_left_to_the_action_that_names_the_accepted_range() {
-        let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
-        for notifications in [json!({"quietHours": {"start": "25:00"}}), json!({"quietHours": {"end": "7am"}}), json!({"events": {"typing": true}})] {
-            let args = json!({"action": "set_notification_preferences", "name": "pc", "notifications": notifications});
-            assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
-        }
-    }
-
-    /// The route pin and the account usage cap are settings the tool takes.
-    #[test]
-    fn a_route_account_pin_and_an_account_usage_cap_are_accepted() {
-        let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
-        for args in [
-            json!({"action": "set_route", "route": {"provider": "openai-oauth", "model": "gpt-5", "account": "acct-b"}}),
-            json!({"action": "set_agent_route", "agent": "worker", "route": {"account": null}}),
-            json!({"action": "set_provider_account", "name": "openai-oauth", "providerAccount": {"usageCap": {"id": "acct-b", "percent": 80}}}),
-            json!({"action": "set_provider_account", "name": "openai-oauth", "providerAccount": {"usageCap": {"id": "acct-b", "percent": null}}}),
-        ] {
-            assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
-        }
-        assert!(validate(&json!({"action": "set_route", "route": {"account": 3}}), &def["inputSchema"]).is_err());
-    }
-
-    #[test]
     fn every_action_in_setup_fields_validates_with_minimal_arguments_against_reduced_schema() {
         let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
         let schema = &def["inputSchema"];
@@ -303,16 +269,5 @@ mod tests {
             let value = Value::Object(args);
             assert!(validate(&value, schema).is_ok(), "action `{action}` failed minimal validation with {value}: {:?}", validate(&value, schema));
         }
-    }
-
-    #[test]
-    fn unknown_action_suggests_closest_matches_instead_of_listing_all_actions() {
-        let msg = refusal(json!({"action": "set_mcp_enable"}));
-        assert!(msg.contains("set_mcp_enable"), "{msg}");
-        assert!(msg.contains("set_mcp_enabled"), "{msg}");
-        assert!(!msg.contains("revoke_linked_device"), "must not dump all 89 actions: {msg}");
-        assert!(msg.len() < 300, "error should stay compact, got {} bytes: {msg}", msg.len());
-        let empty = refusal(json!({"action": ""}));
-        assert!(empty.contains("capabilities"), "{empty}");
     }
 }

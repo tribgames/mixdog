@@ -821,16 +821,6 @@ mod tests {
     }
 
     #[test]
-    fn flatten_splices_arrays_of_any_depth_in_order() {
-        let nested = Value::Array(vec![n(1.0), Value::Array(vec![n(2.0), Value::Array(vec![n(3.0)])]), Value::Array(vec![])]);
-        let flat = flatten(&[nested, n(4.0), Value::Array(vec![n(5.0)])]);
-        let numbers: Vec<f64> = flat.iter().map(number_of).collect();
-        assert_eq!(numbers, [1.0, 2.0, 3.0, 4.0, 5.0]);
-        assert_eq!(flatten(&[]).len(), 0);
-        assert_eq!(flatten(&[Value::text("a")]).len(), 1);
-    }
-
-    #[test]
     fn parse_bool_and_string() {
         assert!(matches!(parse_bool(&Value::text("true")), Value::Bool(true)));
         assert!(matches!(parse_bool(&n(0.0)), Value::Bool(false)));

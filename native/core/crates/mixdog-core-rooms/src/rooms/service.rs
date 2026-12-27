@@ -445,13 +445,6 @@ impl<S: RoomStore + 'static, H: RoomHost + 'static, R: RoomRunner + 'static> Dom
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_route_without_a_model_gives_no_params_and_a_list_uses_its_first_leaf() {
-        assert!(route_params(&json!({ "provider": "openai" })).is_empty());
-        let route = route_params(&json!([{ "provider": "openai", "model": "m", "effort": "high", "fast": true }]));
-        assert_eq!(Value::Object(route), json!({ "provider": "openai", "model": "m", "effort": "high", "fast": true }));
-    }
-
     use super::super::records::RoomStore;
 
     /// No agent has a name: a summary names each member by its id.

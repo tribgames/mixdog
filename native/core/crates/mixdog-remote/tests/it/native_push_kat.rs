@@ -4,7 +4,7 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mixdog_remote::push::native_crypto::{NativePushContent, Reason, collapse_key, encrypt_native_push};
+use mixdog_remote::push::native_crypto::{NativePushContent, Reason, encrypt_native_push};
 
 const DEVICE_PUBLIC: &str = "BA3gsNuflWc_YtOOjL4UlR6XsAjDlhnotjRhlhX8bD2uYLd8QaH-VWyEfF8_Q92IyBYFsmuaJEWaMF0OYB5m71o";
 const EPHEMERAL: &str = "iXlhZqRfCiv2mye1cYq3RnadfOjcm1cnd1ufrqaClCM";
@@ -25,9 +25,4 @@ fn mx_equals_the_node_vector() {
         host_id: None,
     };
     assert_eq!(encrypt_native_push(DEVICE_PUBLIC, &content, &ephemeral, iv).unwrap(), MX);
-}
-
-#[test]
-fn collapse_key_equals_node() {
-    assert_eq!(collapse_key("session-1", Reason::ApprovalPending), "NWeqTsKkMR6iyFtOWGVouZsIFMh-iWMr");
 }

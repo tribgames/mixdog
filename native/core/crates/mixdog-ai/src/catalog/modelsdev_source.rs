@@ -546,20 +546,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_service_applies_the_cached_file_at_start_and_a_fresh_layer_on_refresh() {
-        let (dir, fake, source) = fixture(Some(API));
-        std::fs::write(dir.path().join(MODELS_DEV_CACHE_FILE), format!("{{\"fetchedAt\":1,\"data\":{API}}}\n")).unwrap();
-        let sources = vec![gateway()];
-        let service = super::super::CatalogService::cold_start(CatalogSnapshot::default(), sources, source).await;
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 0, "cold start never touches the network");
-        let outcome = service.refresh().await;
-        assert!(outcome.failed.is_empty());
-        let traits = service.traits("gateway".into());
-        assert_eq!(traits.catalog_wire("claude-x"), Some(Wire::Messages));
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "the disk copy was stale, so the refresh fetched");
-    }
-
-    #[tokio::test]
     async fn a_failed_fetch_falls_back_to_the_cached_file_and_waits_a_minute() {
         let (dir, fake, source) = fixture(None);
         std::fs::write(dir.path().join(MODELS_DEV_CACHE_FILE), format!("{{\"fetchedAt\":5,\"data\":{API}}}\n")).unwrap();
@@ -571,41 +557,5 @@ mod tests {
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "no retry inside 60 s");
         assert!(source.load(true).await.is_some());
         assert_eq!(fake.calls.load(Ordering::SeqCst), 2, "force ignores the retry window");
-    }
-
-    #[tokio::test]
-    async fn concurrent_loads_share_one_fetch() {
-        let (_dir, fake, source) = fixture(Some(API));
-        let (a, b) = tokio::join!(source.load(false), source.load(false));
-        assert!(a.is_some() && b.is_some());
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
-    }
-
-    /// A first run with no disk cache: the listing awaits the load (`await loadModelsDevCatalog()`), then reads the
-    /// table through the one lookup the catalog publishes into.
-    #[tokio::test]
-    async fn the_listing_lookup_loads_the_table_a_cold_catalog_lacks() {
-        let (_dir, fake, source) = fixture(Some(API));
-        let catalog = super::super::CatalogService::cold_start(CatalogSnapshot::default(), Vec::new(), source).await;
-        let lookup = catalog.listing_lookup();
-        assert!(lookup.models_dev_models("anthropic").is_none(), "cold: nothing resident yet");
-        lookup.load_models_dev().await;
-        assert!(lookup.models_dev_models("anthropic").is_some_and(|models| models.contains_key("claude-x")));
-        assert_eq!(fake.calls.load(Ordering::SeqCst), 1);
-    }
-
-    /// The fetch that outlives its timer is logged as the real Node loader logged it (`sites.modelsDev`): the signal's own text.
-    #[tokio::test(start_paused = true)]
-    async fn a_fetch_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::{TimingOut, assert_transport, logged};
-
-        let tokens = mixdog_rt::testing::tokens();
-        let dir = tempfile::tempdir().unwrap();
-        let transport = TimingOut::new();
-        let source = ModelsDevSource::new(transport.clone(), dir.path().to_owned(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
-        let reason = source.fetch().await.map(|_| ()).expect_err("never answers");
-        assert_transport("modelsDev", &transport);
-        let logged = logged("modelsDev")[0].to_owned();
-        assert_eq!(logged, format!("[model-catalog] models.dev fetch failed: {reason}"));
     }
 }

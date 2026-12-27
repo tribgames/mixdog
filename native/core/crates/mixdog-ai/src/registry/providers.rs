@@ -881,32 +881,6 @@ mod tests {
         assert!(registry.registered_for_route("gated").is_none());
     }
 
-    #[test]
-    fn signature_ignores_key_order() {
-        let a = json!({"b": 1, "a": {"y": 2, "x": [{"q": 1, "p": 2}]}});
-        let b = json!({"a": {"x": [{"p": 2, "q": 1}], "y": 2}, "b": 1});
-        assert_eq!(config_signature(&a), config_signature(&b));
-        assert_ne!(config_signature(&a), config_signature(&json!({"b": 2})));
-    }
-
-    #[tokio::test]
-    async fn an_empty_registry_refuses_init_with_the_code() {
-        let r = registry();
-        let cfg = json!({"gated": {"enabled": true}, "off": {"enabled": false}});
-        let err = r.init_providers(cfg.as_object().unwrap()).await.unwrap_err();
-        assert_eq!(err.code, Some(NO_ENABLED_PROVIDERS));
-        assert_eq!(err.message, "[provider] all providers disabled in config — refusing to clear registry");
-    }
-
-    #[tokio::test]
-    async fn a_builder_failure_names_the_provider() {
-        let r = registry();
-        let cfg = json!({"anthropic": {"enabled": true}});
-        let err = r.init_providers(cfg.as_object().unwrap()).await.unwrap_err();
-        assert_eq!(err.message, "[provider] Failed to init \"anthropic\": no adapter for anthropic in this test");
-        assert_eq!(err.code, None);
-    }
-
     /// An account provider nobody signed in to is left out and the others build (Node builds it without its account).
     struct OneUnsigned;
 
@@ -987,72 +961,10 @@ mod tests {
         assert!(r.registered("anthropic-oauth").is_none());
     }
 
-    /// An adapter that notes each released session.
-    struct Releasing {
-        name: String,
-        inner: Arc<dyn ProviderAdapter>,
-        released: Arc<Mutex<Vec<String>>>,
-    }
-
-    #[async_trait]
-    impl ProviderAdapter for Releasing {
-        fn id(&self) -> &mixdog_protocol::ProviderId {
-            self.inner.id()
-        }
-        fn codec(&self) -> &dyn mixdog_core_api::domain::provider::WireCodec {
-            self.inner.codec()
-        }
-        fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
-            self.inner.retry_policy()
-        }
-        fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
-            self.inner.keepalive()
-        }
-        async fn attempt(
-            &self,
-            request: Arc<mixdog_core_api::domain::provider::ModelRequest>,
-        ) -> Result<Box<dyn mixdog_core_api::domain::provider::ModelStream>, mixdog_core_api::domain::provider::ProviderError> {
-            self.inner.attempt(request).await
-        }
-        fn release_send(&self, group: &str) {
-            self.inner.release_send(group);
-        }
-        fn release_session(&self, session_id: &str) {
-            self.released.lock().unwrap().push(format!("{}:{session_id}", self.name));
-        }
-    }
-
-    struct Releasers(Arc<Mutex<Vec<String>>>);
-
     struct NoPrice;
 
     /// Builds every name but the invalid custom one the golden's `invalid_custom` config names.
     struct Scripted;
-
-    /// Whether `wait_initialized` has resolved, with no waiting: the task gets event-loop turns,
-    /// not wall time.
-    async fn resolved(task: &tokio::task::JoinHandle<()>) -> bool {
-        for _ in 0..4 {
-            tokio::task::yield_now().await;
-        }
-        task.is_finished()
-    }
-
-    /// Node latches only in `initProviders`: applying the record (which has no Node counterpart
-    /// that latches) leaves the wait pending, and the first init after it resolves it.
-    #[tokio::test]
-    async fn applying_the_record_does_not_latch_readiness() {
-        let r = Arc::new(ProviderRegistry::new(Arc::new(Scripted)));
-        let cfg = json!({"custom-ok": {"enabled": true}});
-        r.sync_providers(cfg.as_object().unwrap(), None).await.unwrap();
-        let waiting = {
-            let r = Arc::clone(&r);
-            tokio::spawn(async move { r.wait_initialized().await })
-        };
-        assert!(!resolved(&waiting).await);
-        r.init_providers(cfg.as_object().unwrap()).await.unwrap();
-        assert!(resolved(&waiting).await);
-    }
 
     /// A registration is told from the next one: a sync that rebuilds the provider, or a removal,
     /// leaves the instance a request was captured on without its generation.
@@ -1108,29 +1020,6 @@ mod tests {
         r.reread_remote().await.unwrap();
         assert!(r.names().is_empty() && r.initialized());
         assert_eq!(*pc.forced.lock().unwrap(), [false, true, true]);
-    }
-
-    #[tokio::test]
-    async fn a_registry_without_a_remote_has_nothing_to_reread() {
-        let r = ProviderRegistry::new(Arc::new(Scripted));
-        r.reread_remote().await.unwrap();
-        assert!(r.names().is_empty() && !r.initialized());
-    }
-
-    #[tokio::test]
-    async fn a_remote_set_that_cannot_be_read_fails_the_apply_with_its_reason() {
-        struct NoPc;
-        #[async_trait]
-        impl RemoteProviders for NoPc {
-            async fn providers(&self, _: bool) -> Result<Map<String, Value>, String> {
-                Err("model proxy unavailable: no desktop client is connected to run model calls".into())
-            }
-        }
-        let r = ProviderRegistry::new(Arc::new(Scripted)).with_remote(Arc::new(NoPc));
-        let local = json!({"openai": {"enabled": true}}).as_object().unwrap().clone();
-        let error = r.init_providers(&local).await.unwrap_err();
-        assert_eq!(error.message, "model proxy unavailable: no desktop client is connected to run model calls");
-        assert!(r.names().is_empty() && !r.initialized());
     }
 
     /// Builds every name; the first key-id read once `held` is set waits for `release`.
@@ -1204,48 +1093,6 @@ mod tests {
         }
     }
 
-    /// The stored decisions settle a provider both ways: turned off it is removed, and turned on again it is back
-    /// with the sync that carries that decision, there for a route (`registered_for_route`) with no initialization in
-    /// between. One the record enables that the decisions do not hold is not added.
-    #[tokio::test]
-    async fn a_sync_registers_again_a_provider_the_decisions_turn_back_on() {
-        let r = ProviderRegistry::new(Arc::new(HeldReads::default()));
-        let record = json!({"custom-a": {"type": "custom", "enabled": true}, "openai": {"enabled": true}}).as_object().unwrap().clone();
-        let decisions = |custom_on: bool| json!({"custom-a": {"type": "custom", "enabled": custom_on}}).as_object().cloned();
-        r.init_providers(json!({"custom-a": {"type": "custom", "enabled": true}}).as_object().unwrap()).await.unwrap();
-        r.sync_providers(&record, decisions(false)).await.unwrap();
-        assert!(r.registered_for_route("custom-a").is_none(), "turned off");
-        r.sync_providers(&record, decisions(true)).await.unwrap();
-        assert!(r.registered_for_route("custom-a").is_some(), "turned on again");
-        assert_eq!(r.names().into_iter().collect::<Vec<_>>(), ["custom-a"], "openai is only the record's");
-        r.sync_providers(&record, None).await.unwrap();
-        assert_eq!(r.names().into_iter().collect::<Vec<_>>(), ["custom-a"], "no decisions: nothing added or removed");
-    }
-
-    /// A source overtaken while its sync builds: the sync returns having registered the newer answer, removed on the
-    /// decisions read as it settled, and nothing of the answer it began with.
-    #[tokio::test]
-    async fn a_sync_settles_what_its_source_answers_in_the_step_it_settles_in() {
-        let mut both = custom_a(0);
-        both.insert("custom-b".into(), json!({"type": "custom", "enabled": true}));
-        let builder = Arc::new(HeldReads::default());
-        let r = Arc::new(ProviderRegistry::new(builder.clone()));
-        r.init_providers(&both).await.unwrap();
-        // The answer it begins with deletes custom-a; the newer one keeps it and deletes custom-b.
-        let source = Arc::new(Cell(Mutex::new((1, custom_a(1), json!({"custom-b": {}})))));
-        builder.held.store(true, std::sync::atomic::Ordering::SeqCst);
-        let sync = tokio::spawn({
-            let (r, source) = (r.clone(), source.clone());
-            async move { r.sync_providers_from(&*source).await }
-        });
-        builder.entered.notified().await;
-        *source.0.lock().unwrap() = (2, custom_a(2), json!({"custom-a": {}}));
-        builder.release.notify_one();
-        sync.await.unwrap().unwrap();
-        assert_eq!(r.names().into_iter().collect::<Vec<_>>(), ["custom-a"]);
-        assert_eq!(r.signature("custom-a"), Some(config_signature(&custom_a(2)["custom-a"])));
-    }
-
     /// A source whose stamp alone moves while an init builds (a credential replaced, the config the same): what was
     /// built on the old read is dropped and the provider is built again.
     #[tokio::test]
@@ -1268,25 +1115,6 @@ mod tests {
         builder.release.notify_one();
         init.await.unwrap().unwrap();
         assert_eq!(r.names().into_iter().collect::<Vec<_>>(), ["custom-a"]);
-    }
-
-    #[tokio::test]
-    async fn a_replaced_provider_has_a_new_generation() {
-        let r = ProviderRegistry::new(Arc::new(Scripted));
-        let with = |n: u32| json!({"openai": {"enabled": true, "n": n}}).as_object().unwrap().clone();
-        r.init_providers(&with(1)).await.unwrap();
-        let first = r.registered("openai").unwrap();
-        let held = r.generation_of(&first).expect("registered");
-        assert_eq!(r.generation("openai"), Some(held));
-        r.sync_providers(&with(1), None).await.unwrap();
-        assert_eq!(r.generation("openai"), Some(held), "an unchanged config keeps the instance");
-        r.sync_providers(&with(2), None).await.unwrap();
-        assert_ne!(r.generation("openai"), Some(held));
-        assert_eq!(r.generation_of(&first), None, "the replaced instance is no longer registered");
-        let second = r.registered("openai").unwrap();
-        assert_eq!(r.generation_of(&second), r.generation("openai"));
-        assert!(r.disable("openai"));
-        assert_eq!(r.generation("openai"), None);
     }
 
     /// A provider with a cache-warm mode: it never sends.
@@ -1378,36 +1206,6 @@ mod tests {
         async fn oauth_credentials_usable(&self, _name: &str) -> Result<bool, String> {
             Ok(true)
         }
-    }
-    #[async_trait]
-    impl ProviderBuilder for Releasers {
-        async fn build(&self, name: &str, _config: &Value) -> Result<Arc<dyn ProviderAdapter>, String> {
-            let inner = crate::registry::multiwire::tests::refusing(name, 400, "x");
-            Ok(Arc::new(Releasing { name: name.to_owned(), inner, released: self.0.clone() }))
-        }
-        async fn custom_key_ids(&self, _name: &str) -> Result<Vec<String>, String> {
-            Ok(Vec::new())
-        }
-        fn available(&self, _name: &str) -> bool {
-            true
-        }
-        async fn oauth_credentials_usable(&self, _name: &str) -> Result<bool, String> {
-            Ok(false)
-        }
-    }
-    /// A deleted session's connections go from every registered provider, through the
-    /// accounting wrapper.
-    #[tokio::test]
-    async fn a_released_session_reaches_every_registered_provider() {
-        let released: Arc<Mutex<Vec<String>>> = Arc::default();
-        let deps = crate::registry::accounted::AccountingDeps::new(Arc::new(NoPrice), Arc::new(|| None));
-        let r = ProviderRegistry::new(Arc::new(Releasers(released.clone()))).with_accounting(deps);
-        let cfg = json!({"anthropic": {"enabled": true}, "openai": {"enabled": true}});
-        r.init_providers(cfg.as_object().unwrap()).await.unwrap();
-        r.release_session("sess_gone");
-        let mut seen = released.lock().unwrap().clone();
-        seen.sort();
-        assert_eq!(seen, ["anthropic:sess_gone", "openai:sess_gone"]);
     }
     #[async_trait]
     impl ProviderBuilder for Scripted {

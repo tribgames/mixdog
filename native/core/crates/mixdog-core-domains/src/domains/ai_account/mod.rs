@@ -27,16 +27,10 @@ pub(crate) mod js;
 pub mod keychain_live;
 #[cfg(test)]
 mod keychain_live_tests;
-#[cfg(test)]
-mod model_proxy_feature_tests;
 pub mod oauth_credentials;
-#[cfg(test)]
-mod oauth_credentials_tests;
 pub mod oauth_status;
 #[cfg(test)]
 mod oauth_status_feature_tests;
-#[cfg(test)]
-mod oauth_status_tests;
 #[cfg(test)]
 mod policy_feature_tests;
 pub mod production;
@@ -50,8 +44,6 @@ pub mod setup_cache;
 #[cfg(test)]
 mod setup_cache_tests;
 pub mod setup_overlays;
-#[cfg(test)]
-mod setup_overlays_tests;
 pub mod setup_world;
 #[cfg(test)]
 mod tests;

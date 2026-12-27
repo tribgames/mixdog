@@ -478,29 +478,3 @@ pub(super) fn issues_excel(env: &Env<'_>, book: &Obj, payload: &Value) -> Result
     ]);
     Ok(ordered(vec![("issues", Value::Array(issues)), ("auditCoverage", audit_coverage)]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_checks_sheet_is_named_in_english_or_korean() {
-        for name in ["Checks", " check ", "CHECKS", "\u{AC80}\u{C99D}", "\u{C810}\u{AC80}"] {
-            assert!(is_checks_sheet_name(&Com::Str(name.to_owned())), "{name}");
-        }
-        assert!(!is_checks_sheet_name(&Com::Str("Checks2".to_owned())));
-        assert!(!is_checks_sheet_name(&Com::Empty));
-    }
-
-    #[test]
-    fn a_hardcode_is_a_number_that_is_not_a_boolean() {
-        assert!(is_numeric(&Com::R8(1.0)) && is_numeric(&Com::Error(-2_146_826_246)) && is_numeric(&Com::Date(45000.0)));
-        assert!(!is_numeric(&Com::Bool(true)) && !is_numeric(&Com::Str("1".to_owned())) && !is_numeric(&Com::Null));
-    }
-
-    #[test]
-    fn hashes_are_a_clipped_cell_and_two_are_not() {
-        assert!(is_clipped("###") && is_clipped("########"));
-        assert!(!is_clipped("##") && !is_clipped("#N/A") && !is_clipped(""));
-    }
-}

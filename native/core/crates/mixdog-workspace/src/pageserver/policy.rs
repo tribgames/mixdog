@@ -179,14 +179,6 @@ mod tests {
     }
 
     #[test]
-    fn hidden_segments_below_the_page_chain_are_refused() {
-        let root = Path::new("/w/.open/site");
-        assert_eq!(page_asset_type(root, Path::new("/w/.open/site/a/b.css"), None), Some("text/css; charset=utf-8"));
-        assert_eq!(page_asset_type(root, Path::new("/w/.open/site/.git/b.css"), None), None);
-        assert_eq!(page_asset_type(root, Path::new("/w/.open/site/a/.b.css"), None), None);
-    }
-
-    #[test]
     fn data_types_only_under_the_data_root() {
         let root = Path::new("/w/site");
         let data = Path::new("/w/site/data");

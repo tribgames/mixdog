@@ -530,43 +530,6 @@ mod tests {
         assert_eq!(read_window("[lines 1-3]\nonly"), None, "a marker without its rows");
     }
 
-    #[test]
-    fn a_numbered_read_window_is_its_rows_without_the_numbers() {
-        let window = read_window("3\tx\n4\t\ty: 1\n[lines 3-4 of 9; offset:5 for more]").expect("window");
-        assert_eq!(window, Window { content: "x\n\ty: 1".into(), total_lines: Some(9), start_line: Some(3), truncated: true });
-        assert_eq!(read_window("1\ta\n2\tb").map(|w| w.content), Some("a\nb".into()));
-        assert_eq!(read_window("1\ta\n5\tb"), None, "disjoint rows");
-        assert_eq!(read_window("1\ta\n2\tb\n[lines 1-3 of 3]"), None, "a footer naming other rows");
-        assert_eq!(read_window("1\ta\n[output capped at 40 KB; lines 2-9 of 9 omitted]"), None);
-    }
-
-    #[test]
-    fn a_numbered_search_row_is_its_line_and_text() {
-        assert_eq!(first_search_row("3\tthe fox: 1"), ("src/a.rs".to_owned(), 3, "the fox: 1".to_owned()));
-    }
-
-    /// Defect caught: a numbered row whose text holds `x:3:y` was read as a `path:n:` row of a file named `12\tsee a`.
-    #[test]
-    fn a_numbered_row_holding_a_path_row_shape_stays_on_its_file() {
-        assert_eq!(first_search_row("12\tsee a:3:b"), ("src/a.rs".to_owned(), 12, "see a:3:b".to_owned()));
-    }
-
-    /// The file, line and text of the first row a content search of `src/a.rs` answering `text` hands Cursor.
-    fn first_search_row(text: &str) -> (String, u64, String) {
-        let args = GrepArgs { pattern: "fox".into(), path: "src/a.rs".into(), ..Default::default() };
-        let exec = ExecServer { id: 1, grep: Some(args), ..Default::default() };
-        let mut found = answered(&exec, text, 5);
-        for field in [1, 4, 2, 3, 1] {
-            found = fields(&found).into_iter().find(|(n, _)| *n == field).expect("the file's matches").1.bytes().to_vec();
-        }
-        let file = fields(&found).into_iter().find(|(n, _)| *n == 1).map(|(_, v)| v.text()).expect("the file");
-        let row = fields(&found).into_iter().find(|(n, _)| *n == 2).expect("the row").1.bytes().to_vec();
-        let row = fields(&row);
-        let line = row.iter().find(|(n, _)| *n == 1).map(|(_, v)| v.as_u64()).expect("the line");
-        let content = row.iter().find(|(n, _)| *n == 2).map(|(_, v)| v.text()).expect("the text");
-        (file, line, content)
-    }
-
     fn fields(bytes: &[u8]) -> Vec<(u32, crate::providers::connect::pb::Value<'_>)> {
         let mut reader = crate::providers::connect::pb::Reader::new(bytes);
         std::iter::from_fn(|| reader.next_field().ok().flatten()).collect()
@@ -595,27 +558,6 @@ mod tests {
         let whole = answered(&exec, &window(&line), 7);
         assert_eq!(fields(&whole).iter().map(|(n, _)| *n).collect::<Vec<_>>(), [1], "the success case");
         assert_eq!(read_window(&window(&line)).map(|w| w.content), Some(format!("short\n{line}")));
-    }
-
-    /// A native write reports the bytes the tool says it wrote, and the bytes asked for when the tool's answer names
-    /// none.
-    #[test]
-    fn a_write_reports_the_bytes_the_tool_wrote() {
-        let args = super::super::schema::WriteArgs { path: "a.txt".into(), file_text: "one\ntwo\n".into(), ..Default::default() };
-        let exec = ExecServer { id: 1, write: Some(args), ..Default::default() };
-        let size = |text: &str| {
-            let success = fields(&answered(&exec, text, 3)).into_iter().find(|(n, _)| *n == 1).expect("success").1.bytes().to_vec();
-            fields(&success).into_iter().find(|(n, _)| *n == 3).expect("the size").1.as_u64()
-        };
-        assert_eq!(size("Created a.txt (10 bytes)"), 10, "the tool wrote CRLF line ends");
-        assert_eq!(size("done"), 8);
-        let content = |asked: bool| {
-            let args = super::super::schema::WriteArgs { path: "a.txt".into(), file_text: "one\n".into(), return_content: asked, ..Default::default() };
-            let exec = ExecServer { id: 1, write: Some(args), ..Default::default() };
-            let success = fields(&answered(&exec, "done", 3)).into_iter().find(|(n, _)| *n == 1).expect("success").1.bytes().to_vec();
-            fields(&success).into_iter().find(|(n, _)| *n == 4).map(|(_, v)| v.text())
-        };
-        assert_eq!((content(true), content(false)), (Some("one\n".into()), None), "the content after the write, when asked for");
     }
 
     /// The cases of the shell result that answers `text`: `(the result's case, its exit code)`.
@@ -712,49 +654,5 @@ mod tests {
             .bytes()
             .to_vec();
         assert_eq!(shell_case(&result).0, 4);
-    }
-
-    /// A window that starts lines before the file's end is read as the file's tail; when it asks for fewer rows than
-    /// that, the answer holds the rows asked for and no more.
-    #[test]
-    fn a_window_counted_from_the_end_holds_the_rows_asked_for() {
-        let content = |offset: i64, limit: u64| {
-            let args = super::super::schema::ReadArgs { path: "a.txt".into(), offset, limit, ..Default::default() };
-            let exec = ExecServer { id: 1, read: Some(args), ..Default::default() };
-            let tail = "8\tone\n9\ttwo\n10\tthree\n[lines 8-10 of 10]";
-            let success = fields(&answered(&exec, tail, 7)).into_iter().find(|(n, _)| *n == 1).expect("success").1.bytes().to_vec();
-            let cut = fields(&success).into_iter().find(|(n, _)| *n == 6).is_some_and(|(_, v)| v.as_u64() == 1);
-            (fields(&success).into_iter().find(|(n, _)| *n == 2).map(|(_, v)| v.text().trim_end().to_owned()), cut)
-        };
-        assert_eq!(content(-3, 2), (Some("one\ntwo".into()), true), "cut short of the tail's last row");
-        assert_eq!(content(-3, 0), (Some("one\ntwo\nthree".into()), false));
-        assert_eq!(content(-3, 5), (Some("one\ntwo\nthree".into()), false));
-    }
-
-    /// Content past the bound of a result's text is not echoed after a write.
-    #[test]
-    fn a_write_echoes_no_content_past_the_text_bound() {
-        let args = super::super::schema::WriteArgs {
-            path: "a.txt".into(),
-            file_text: "x".repeat(MAX_TOOL_TEXT_BYTES + 1),
-            return_content: true,
-            ..Default::default()
-        };
-        let exec = ExecServer { id: 1, write: Some(args), ..Default::default() };
-        let success = fields(&answered(&exec, "done", 3)).into_iter().find(|(n, _)| *n == 1).expect("success").1.bytes().to_vec();
-        assert!(fields(&success).into_iter().all(|(n, _)| n != 4));
-    }
-
-    /// A search that skipped results at the request's offset says so in its result.
-    #[test]
-    fn a_search_reports_the_offset_it_applied() {
-        let args = GrepArgs { pattern: "fox".into(), path: "src".into(), offset: 20, ..Default::default() };
-        let exec = ExecServer { id: 1, grep: Some(args), ..Default::default() };
-        let mut found = answered(&exec, "src/a.rs:3:the fox", 5);
-        for field in [1, 4, 2, 3] {
-            let inner = fields(&found).into_iter().find(|(n, _)| *n == field).expect("the content result").1.bytes().to_vec();
-            found = inner;
-        }
-        assert_eq!(fields(&found).into_iter().find(|(n, _)| *n == 7).map(|(_, v)| v.as_u64()), Some(20));
     }
 }

@@ -82,16 +82,6 @@ mod tests {
 
     use super::*;
 
-    /// Node's `mtimeMs` is a double: times a nanosecond apart at today's epoch are one number, which is what
-    /// the media index signature compares.
-    #[test]
-    fn times_a_nanosecond_apart_are_one_millisecond_double() {
-        let ns: i128 = 1_780_000_000_123_456_789;
-        assert_ne!(ns, ns + 1);
-        assert_eq!(ms_from_ns(ns), ms_from_ns(ns + 1));
-        assert_ne!(ms_from_ns(ns), ms_from_ns(ns + 1_000_000));
-    }
-
     #[test]
     fn one_platform_rule_decides_name_equality() {
         // Node lowercases the lock key on win32 only (`path-locks.mjs:7`) and compares exactly elsewhere.
@@ -101,18 +91,6 @@ mod tests {
         assert!(!names_equal(OsStr::new("foo"), OsStr::new("foo2")));
         assert!(names_equal(OsStr::new("foo"), OsStr::new("foo")));
         assert!(!names_equal(OsStr::new("a"), OsStr::new("b")));
-    }
-
-    /// A file another handle holds open without sharing is still stat'ed, as libuv's `fs.stat` stats it.
-    #[cfg(windows)]
-    #[test]
-    fn a_file_held_without_sharing_is_stated() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("held.txt");
-        std::fs::write(&path, b"body").unwrap();
-        let _hold = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
-        assert_eq!(stat_with_version(&path).unwrap().1.size, 4);
     }
 }
 

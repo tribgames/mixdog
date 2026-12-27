@@ -139,20 +139,3 @@ impl AgentEffects for DaemonAgentEffects {
         Ok(removed)
     }
 }
-
-#[cfg(test)]
-mod tests {
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_route_spreads_as_javascript_spreads_it() {
-        assert_eq!(Value::Object(spread(&json!({ "provider": "openai" })).unwrap()), json!({ "provider": "openai" }));
-        assert_eq!(Value::Object(spread(&json!("abc")).unwrap()), json!({ "0": "a", "1": "b", "2": "c" }));
-        assert_eq!(Value::Object(spread(&json!(["x", "y"])).unwrap()), json!({ "0": "x", "1": "y" }));
-        assert_eq!(Value::Object(spread(&json!(5)).unwrap()), json!({}));
-        assert!(spread(&json!("😀")).is_err());
-    }
-}

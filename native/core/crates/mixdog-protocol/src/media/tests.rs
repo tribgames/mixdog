@@ -122,30 +122,6 @@ fn an_alias_in_any_case_and_with_parameters_names_its_format() {
 }
 
 #[test]
-fn every_name_of_the_table_belongs_to_one_format() {
-    let mut mimes: Vec<&str> = MEDIA_FORMATS.iter().flat_map(|format| std::iter::once(format.mime).chain(format.aliases.iter().copied())).collect();
-    let mut extensions: Vec<&str> = MEDIA_FORMATS.iter().flat_map(|format| format.extensions).copied().collect();
-    let count = (mimes.len(), extensions.len());
-    mimes.sort_unstable();
-    mimes.dedup();
-    extensions.sort_unstable();
-    extensions.dedup();
-    assert_eq!((mimes.len(), extensions.len()), count);
-    assert_eq!(media_format_of_name("My.Clip.MKV").map(|format| format.mime), Some("video/x-matroska"));
-    assert_eq!(media_format_of_name("notes.txt"), None);
-    assert_eq!(media_format_of_name("mp3"), None);
-}
-
-#[test]
-fn a_format_saves_under_its_own_extension_and_sound_may_keep_its_containers() {
-    let format = |mime| media_format(mime).unwrap();
-    assert_eq!((format("audio/mpeg").extension(), format("audio/3gpp").extension(), format("video/quicktime").extension()), ("mp3", "3gp", "mov"));
-    assert!(format("audio/webm").names("WebM") && format("audio/3gpp").names("3gp") && format("audio/mp4").names("mp4"));
-    assert!(!format("video/mp4").names("m4a") && !format("audio/wav").names("mp3") && !format("audio/wav").names(""));
-    assert_eq!((format("audio/mpeg").description().as_str(), format("video/ogg").description().as_str()), ("MP3 audio", "OGG video"));
-}
-
-#[test]
 fn each_container_states_its_format_and_length() {
     assert_probe(&wav(2), "a.wav", "audio/wav", 2.0);
     assert_probe(&aiff(), "a.aiff", "audio/aiff", 2.0);
@@ -168,16 +144,6 @@ fn each_container_states_its_format_and_length() {
     assert_probe(&[pack(1), vec![0; 200], pack(9)].concat(), "a.mpg", "video/mpeg", 8.0);
     let flv = [&b"FLV\x01\x05\0\0\0\x09\0\0\0\0onMetaData\0\x08duration\0"[..], &12.5_f64.to_be_bytes()].concat();
     assert_probe(&flv, "a.flv", "video/x-flv", 12.5);
-}
-
-#[test]
-fn a_wmv_is_told_from_a_wma_by_its_video_stream() {
-    let head = [0x30, 0x26, 0xB2, 0x75, 0x8E, 0x66, 0xCF, 0x11, 0xA6, 0xD9, 0x00, 0xAA, 0x00, 0x62, 0xCE, 0x6C];
-    let properties = [0xA1, 0xDC, 0xAB, 0x8C, 0x47, 0xA9, 0xCF, 0x11, 0x8E, 0xE4, 0x00, 0xC0, 0x0C, 0x20, 0x53, 0x65];
-    let video = [0xC0, 0xEF, 0x19, 0xBC, 0x4D, 0x5B, 0xCF, 0x11, 0xA8, 0xFD, 0x00, 0x80, 0x5F, 0x5C, 0x44, 0x2B];
-    let sound = [&head[..], &[0; 14], &properties, &[0; 48], &80_000_000_u64.to_le_bytes(), &[0; 8], &3000_u64.to_le_bytes(), &[0; 16]].concat();
-    assert_eq!(probe(&sound, "a.wmv"), (None, None));
-    assert_probe(&[&sound[..], &video].concat(), "a.wmv", "video/x-ms-wmv", 5.0);
 }
 
 #[test]

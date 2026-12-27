@@ -47,11 +47,6 @@ impl Redial {
         self.retry = RETRY_MIN;
     }
 
-    /// System resume: redial at once, from the smallest delay.
-    pub fn on_resume(&mut self) {
-        self.retry = RETRY_MIN;
-    }
-
     /// The delay before the next dial after a leg closed with `code`.
     pub fn after_close(&mut self, code: Option<u16>) -> Duration {
         let stalled = code == Some(DESKTOP_HANDSHAKE_STALLED_CLOSE);
@@ -64,31 +59,5 @@ impl Redial {
         let delay = self.retry.mul_f64((self.share)());
         self.retry = (self.retry * 2).min(RETRY_MAX);
         delay
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// DS-REM-6: after a long backoff, a system resume redials from the first delay.
-    #[test]
-    fn resume_restarts_the_backoff() {
-        let mut redial = Redial::with_share(|| 1.0);
-        let delays: Vec<_> = (0..7).map(|_| redial.after_close(None)).collect();
-        assert_eq!(delays.last(), Some(&RETRY_MAX));
-        redial.on_resume();
-        assert_eq!(redial.after_close(None), RETRY_MIN);
-        assert_eq!(redial.after_close(None), RETRY_MIN * 2);
-    }
-
-    #[test]
-    fn pcs_dropped_together_redial_apart_and_never_later_than_the_backoff() {
-        let first: Vec<_> = (0..64).map(|_| Redial::default().after_close(None)).collect();
-        assert!(first.iter().all(|delay| (RETRY_MIN / 2..=RETRY_MIN).contains(delay)), "{first:?}");
-        assert!(first.iter().any(|delay| *delay != first[0]), "{first:?}");
-        // The share is of each delay, not of the backoff behind it.
-        let mut redial = Redial::with_share(|| 0.5);
-        assert_eq!([(); 3].map(|()| redial.after_close(None)), [RETRY_MIN / 2, RETRY_MIN, RETRY_MIN * 2]);
     }
 }

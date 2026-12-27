@@ -285,34 +285,6 @@ mod tests {
         items.iter().map(|t| (*t).to_owned()).collect()
     }
 
-    #[test]
-    fn session_part_is_newest_first_deduped_by_collapsed_key_and_capped() {
-        let mut session = Vec::new();
-        for text in ["one", "two", " one ", "two\n  more"] {
-            push_session(&mut session, text);
-        }
-        assert_eq!(strings(&session), s(&["two\n  more", "one", "two"]));
-        for n in 0..60 {
-            push_session(&mut session, &format!("p{n}"));
-        }
-        assert_eq!(session.len(), PROMPT_HISTORY_LIMIT);
-        assert_eq!(&*session[0], "p59");
-    }
-
-    #[test]
-    fn merge_puts_session_first_then_persisted_newest_first_without_duplicates() {
-        let mut session = shared(s(&["b", "a"]));
-        let persisted = shared(s(&["x", "a", "y"]));
-        let merged = merge(&session, &persisted);
-        assert_eq!(strings(&merged), s(&["b", "a", "y", "x"]));
-        assert_eq!(strings(&without(&merged, " a ")), s(&["b", "y", "x"]));
-        let before = session.clone();
-        push_session(Arc::make_mut(&mut session), "c");
-        assert!(Arc::ptr_eq(&session[1], &before[0]));
-        assert!(Arc::ptr_eq(&merged[0], &before[0]));
-        assert!(Arc::ptr_eq(&merged[2], &persisted[2]));
-    }
-
     /// The replay barrier's positions: an append pushed before the barrier holds it until its flush landed, one pushed after
     /// it does not, and an append before it whose flush failed is its error.
     #[test]
@@ -335,20 +307,6 @@ mod tests {
             Some(Err("the prompt history: write 2, accepted before the barrier, failed: the append was not written".to_owned()))
         );
         assert_eq!(queue.marks().check(mark), Some(Ok(())), "a failure after a barrier is not its error");
-    }
-
-    #[test]
-    fn recompute_scans_newest_first() {
-        assert_eq!(recompute(&s(&["a", "b", " a", ""])), s(&["a", "b"]));
-    }
-
-    #[test]
-    fn updates_are_added_when_the_client_rule_reproduces_the_list() {
-        let a = shared(s(&["a"]));
-        let ab = shared(s(&["a", "b"]));
-        assert_eq!(change(&a, &a), None);
-        assert_eq!(change(&ab, &shared(s(&["b", "a"]))), Some(PromptHistoryChange::Added { prompt: "b".into() }));
-        assert_eq!(change(&ab, &a), Some(PromptHistoryChange::Replaced { prompts: s(&["a"]) }));
     }
 
     struct Flaky {

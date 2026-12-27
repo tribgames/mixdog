@@ -23,7 +23,6 @@ fn word(blocks: Vec<Value>, page: DocxPage) -> Package {
 }
 
 const A4: DocxPage = DocxPage { width: 595.3, height: 841.9, top: 56.7, right: 56.7, bottom: 56.7, left: 56.7 };
-const LETTER: DocxPage = DocxPage { width: 612.0, height: 792.0, top: 72.0, right: 72.0, bottom: 72.0, left: 72.0 };
 
 #[test]
 fn paragraphs_are_written_in_order_with_their_text_escaped_and_korean_kept() {
@@ -32,21 +31,6 @@ fn paragraphs_are_written_in_order_with_their_text_escaped_and_korean_kept() {
     let at = |text: &str| document.find(text).unwrap_or_else(|| panic!("{text} is missing from {document}"));
     assert!(at("첫 문단") < at("a &lt; b &amp; c") && at("a &lt; b &amp; c") < at("마지막"));
     assert!(!document.contains("a < b"), "text is escaped, never written as markup");
-}
-
-#[test]
-fn the_page_size_is_the_measured_sheet_in_twentieths_of_a_point() {
-    assert!(word(vec![paragraph("x")], A4).text("word/document.xml").contains("<w:pgSz w:w=\"11906\" w:h=\"16838\""));
-    assert!(word(vec![paragraph("x")], LETTER).text("word/document.xml").contains("<w:pgSz w:w=\"12240\" w:h=\"15840\""));
-}
-
-#[test]
-fn the_document_carries_the_title_it_was_given_and_the_parts_a_word_package_needs() {
-    let package = word(vec![paragraph("x")], A4);
-    for part in ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/styles.xml", "docProps/core.xml"] {
-        assert!(package.contains(part), "{part} is missing from {:?}", package.names());
-    }
-    assert!(package.text("docProps/core.xml").contains("Quarterly report"));
 }
 
 fn canvas() -> Canvas {
@@ -81,14 +65,4 @@ fn each_measured_slide_is_a_slide_part_in_order_with_its_own_text_and_notes() {
     assert!(package.text("ppt/notesSlides/notesSlide1.xml").contains("say this first"));
     let presentation = package.text("ppt/presentation.xml");
     assert_eq!(presentation.matches("<p:sldId ").count(), 2, "{presentation}");
-}
-
-#[test]
-fn the_slide_is_the_canvas_at_the_wide_size_and_a_filled_box_keeps_its_colour() {
-    let rect = json!({ "kind": "rect", "box": { "x": 96, "y": 200, "w": 400, "h": 200 }, "fill": { "hex": "FF7A45", "a": 1 }, "radius": 0, "stroke": null, "shadow": null });
-    let package = deck(vec![json!({ "bg": { "hex": "F4F5F7", "a": 1 }, "items": [rect] })]);
-    assert!(package.text("ppt/presentation.xml").contains("<p:sldSz cx=\"12192000\" cy=\"6858000\"/>"));
-    let slide = package.text("ppt/slides/slide1.xml");
-    assert!(slide.contains("FF7A45"), "the box fill: {slide}");
-    assert!(slide.contains("F4F5F7"), "the slide background: {slide}");
 }

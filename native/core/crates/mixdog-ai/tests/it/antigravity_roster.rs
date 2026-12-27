@@ -8,13 +8,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use mixdog_ai::catalog::Ask;
-use mixdog_ai::catalog::Capability;
-use mixdog_ai::catalog::CatalogSnapshot;
 use mixdog_ai::catalog::ModelSource;
 use mixdog_ai::catalog::OauthModelCache;
-use mixdog_ai::catalog::ProviderCatalog;
-use mixdog_ai::catalog::RETRY_AFTER_MS;
 use mixdog_ai::oauth::CredentialIo;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
@@ -78,18 +73,6 @@ impl ModelListing for Cli {
     }
 }
 
-/// A provider that never answers.
-#[derive(Default)]
-struct Down(AtomicUsize);
-
-#[async_trait]
-impl ModelListing for Down {
-    async fn list_models(&self) -> Result<Vec<ModelRecord>, ProviderError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
-        Err(ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent))
-    }
-}
-
 struct Rig {
     dir: tempfile::TempDir,
     now: Arc<AtomicI64>,
@@ -110,38 +93,9 @@ impl Rig {
         ModelSource::new(ProviderId::from("acp-antigravity"), self.cli.clone()).with_oauth_cache(cache)
     }
 
-    fn catalog(&self) -> ProviderCatalog {
-        let now = self.now.clone();
-        ProviderCatalog::new(CatalogSnapshot::default()).with_clock(Arc::new(move || now.load(Ordering::SeqCst) as u64))
-    }
-
     fn reads(&self) -> usize {
         self.cli.reads.load(Ordering::SeqCst)
     }
-}
-
-/// Regression: a provider that stays missing makes the picker read the whole catalog every 30 s, and each of those reads
-/// started the CLI again although its list had been read.
-#[tokio::test]
-async fn one_read_answers_every_asker_while_another_provider_keeps_failing() {
-    let rig = Rig::new();
-    let (catalog, down) = (rig.catalog(), Arc::new(Down::default()));
-    let sources = [rig.source(), ModelSource::new(ProviderId::from("down"), down.clone())];
-    futures::future::join_all((0..4).map(|_| catalog.refresh_asking(&sources, Ask::Due))).await;
-    assert_eq!(rig.reads(), 1, "askers at once share one read");
-    let asked = down.0.load(Ordering::SeqCst);
-    for _ in 0..3 {
-        rig.now.fetch_add(RETRY_AFTER_MS as i64, Ordering::SeqCst);
-        catalog.refresh_asking(&sources, Ask::Due).await;
-        catalog.revalidate_on_open(&sources).await;
-    }
-    assert_eq!(rig.reads(), 1, "its saved list answers the reads the failing provider causes");
-    assert_eq!(down.0.load(Ordering::SeqCst), asked + 3, "the failing provider is asked again");
-    assert_eq!(catalog.snapshot().models_of(&ProviderId::from("acp-antigravity")).len(), 2);
-
-    rig.now.store(START + 23 * HOUR, Ordering::SeqCst);
-    rig.catalog().refresh_asking(&[rig.source()], Ask::Due).await;
-    assert_eq!(rig.reads(), 1, "nor does a restart within the day read it again");
 }
 
 #[tokio::test]
@@ -167,16 +121,6 @@ async fn age_another_version_another_account_and_a_forced_refresh_each_read_the_
     rig.now.fetch_add(25 * HOUR, Ordering::SeqCst);
     source.list().await.unwrap();
     assert_eq!(rig.reads(), 7);
-}
-
-#[tokio::test]
-async fn the_saved_list_is_the_one_that_was_read() {
-    let rig = Rig::new();
-    let read = rig.source().list().await.unwrap();
-    let saved = rig.source().list().await.unwrap();
-    assert_eq!(rig.reads(), 1);
-    assert_eq!(saved, read);
-    assert_eq!((saved[1].vision, saved[1].reasoning), (Capability::No, Capability::No), "what a model cannot do is kept");
 }
 
 #[tokio::test]

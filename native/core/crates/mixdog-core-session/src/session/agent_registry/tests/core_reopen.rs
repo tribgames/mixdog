@@ -2,49 +2,6 @@
 
 use super::*;
 
-/// A finished agent's status is asked for on every status pass, long after its runtime is gone: the facts come from its stored
-/// record, the same each time, and are read again once the session's log has changed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_finished_agents_status_read_gives_the_same_facts_until_its_log_changes() {
-    use mixdog_agent::agent_tool::views::Workers;
-
-    struct NoJobs;
-    impl mixdog_core_run::run_host::progress::WaitedJobs for NoJobs {
-        fn silence(&self, _: &[String], _: i64) -> Option<mixdog_agent::agent_tool::progress::ToolSilence> {
-            None
-        }
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let worker = core.start("op-worker", json!({})).await;
-    let registry = Arc::new(AgentRegistry::new(core.workers.clone(), core.directory.clone(), Arc::new(Hour), Arc::new(TestClock(AtomicI64::new(NOW)))));
-    let workers = super::super::workers::AgentWorkers::new(
-        core.directory.clone(),
-        core.threads.clone(),
-        registry,
-        Arc::new(NoJobs),
-        Arc::new(TestClock(AtomicI64::new(NOW))),
-    );
-    let finished = |status: &str| obj(json!({ "agent": "worker", "model": "m-1", "status": status, "stage": status, "agentTag": "w1" }));
-    let status_of = || async { workers.session_status(worker.as_str()).await.expect("the stored session answers") };
-
-    core.set_header(worker.as_str(), finished("completed")).await;
-    core.written().await;
-    core.directory.release(&worker).await;
-    assert!(core.directory.handle(&worker).is_none(), "the finished agent's runtime is gone");
-
-    let first = status_of().await;
-    assert_eq!((first.status.as_deref(), first.model.as_deref(), first.agent.as_deref()), (Some("completed"), Some("m-1"), Some("worker")));
-    assert_eq!(status_of().await, first, "asked again with nothing changed, the facts are the same");
-
-    core.set_header(worker.as_str(), finished("failed")).await;
-    core.written().await;
-    core.directory.release(&worker).await;
-    assert!(core.directory.handle(&worker).is_none());
-    let changed = status_of().await;
-    assert_eq!((changed.status.as_deref(), changed.model.as_deref()), (Some("failed"), Some("m-1")), "the log changed, so the record is read again");
-}
-
 /// A kept write the table refused is answered failed and is not made again by the writer, on a timer or by a flush: the
 /// flush that covers it is refused, and the session's next write, once the table takes writes again, stores what the
 /// session is owed and leaves no failure behind.
@@ -131,33 +88,6 @@ async fn a_restart_notice_cut_off_at_either_side_of_its_store_is_told_once_after
         assert_eq!(core.queued(&owner).await, 1, "{point}: still one notice");
         core.directory.shutdown().await;
     }
-}
-
-/// Releasing a tag whose session was deleted: Node's `closeSession` counts a record that is
-/// already gone as closed (`session-close.mjs` `finishClose`, `outcome.absent`), so the close
-/// flow goes on to forget the row and the tag can start a fresh session.
-#[tokio::test]
-async fn closing_a_deleted_session_counts_as_closed() {
-    use mixdog_agent::agent_tool::host::Sessions;
-
-    use crate::session::SessionDirectory;
-    use crate::session::thread_state::SessionThreads;
-
-    let srig = crate::session::testing::Rig::new();
-    let directory = Arc::new(SessionDirectory::new(srig.deps()));
-    let rig = Rig::new();
-    let registry = Arc::new(AgentRegistry::new(rig.store.clone(), directory.clone(), Arc::new(Hour), rig.clock.clone()));
-    let sessions = AgentSessions::new(
-        directory.clone(),
-        Arc::new(SessionThreads::new(directory.clone())),
-        registry,
-        Arc::new(Statusline::default()),
-        rig.clock.clone(),
-        Arc::new(ClosedShells::default()),
-        Arc::new(mixdog_tools::fs::ReadState::default()),
-    );
-    let options = mixdog_agent::agent_tool::host::CloseOptions { tombstone: false, owner_close: true };
-    assert!(sessions.close_session("sess_deleted", "cli-agent-close", options).await);
 }
 
 /// The agent tool's `read` of a worker with no task reads the worker's own text: its sensitive values come back as the

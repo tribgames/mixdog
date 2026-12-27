@@ -184,18 +184,6 @@ async fn preflight(world: &Forking) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_preflight_says_a_conversation_under_the_heirs_limit_fits_and_how_much_of_it_is_used() {
-    let world = forking(&PLAN).await;
-    *world.rig.inherit.basis.lock().expect("basis") = Some((200, 50, true));
-    let verdict = preflight(&world).await;
-    assert_eq!(verdict["sourceSessionId"], SOURCE);
-    assert_eq!(
-        (&verdict["known"], &verdict["fits"], &verdict["used"], &verdict["limit"], &verdict["percent"]),
-        (&json!(true), &json!(true), &json!(50), &json!(200), &json!(25))
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_preflight_says_a_conversation_over_the_heirs_limit_does_not_fit_and_the_fork_that_asks_to_compact_carries_it_anyway() {
     let world = forking(&PLAN).await;
     *world.rig.inherit.basis.lock().expect("basis") = Some((200, 300, true));

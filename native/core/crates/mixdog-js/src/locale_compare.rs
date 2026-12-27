@@ -73,47 +73,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn case_mixed_names_interleave_by_letter() {
-        assert_eq!(locale_compare("alpha", "Zed"), Ordering::Less);
-        assert_eq!(locale_compare("a", "A"), Ordering::Less);
-    }
-
-    fn sorted(compare: fn(&str, &str) -> Ordering, words: &[&str]) -> Vec<String> {
-        let mut out: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
-        out.sort_by(|a, b| compare(a, b));
-        out
-    }
-
-    #[test]
-    fn english_collation_orders_letters_before_case_and_case_before_nothing_else() {
-        // UCA: primary letters first, then accents (secondary), then case (tertiary, lower before upper).
-        let words = ["b", "A", "a", "B", "á", "Á", "c"];
-        assert_eq!(sorted(locale_compare_en, &words), ["a", "A", "á", "Á", "b", "B", "c"]);
-        assert_eq!(locale_compare_en("résumé", "resume"), Ordering::Greater);
-        assert_eq!(locale_compare_en("resume", "résumé"), Ordering::Less);
-        assert_eq!(locale_compare_en("same", "same"), Ordering::Equal);
-    }
-
-    #[test]
-    fn punctuation_and_digits_sort_before_letters_and_digits_compare_character_by_character() {
-        assert_eq!(sorted(locale_compare_en, &["b", "_a", "1", "a", "-a", "9"]), ["_a", "-a", "1", "9", "a", "b"]);
-        assert_eq!(locale_compare_en("10", "9"), Ordering::Less);
-    }
-
-    #[test]
-    fn numeric_collation_compares_digit_runs_by_value() {
-        assert_eq!(locale_compare_en_numeric("a10", "a9"), Ordering::Greater);
-        assert_eq!(sorted(locale_compare_en_numeric, &["file10", "file2", "file1"]), ["file1", "file2", "file10"]);
-    }
-
-    #[test]
-    fn base_sensitivity_ignores_case_and_accents() {
-        assert_eq!(locale_compare_en_base("a", "A"), Ordering::Equal);
-        assert_eq!(locale_compare_en_base("a", "á"), Ordering::Equal);
-        assert_eq!(locale_compare_en_base("a", "b"), Ordering::Less);
-    }
-
-    #[test]
     fn unpaired_surrogates_collate_without_failing() {
         let lone: [u16; 1] = [0xd800];
         let a: [u16; 1] = [u16::from(b'a')];

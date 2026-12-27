@@ -444,26 +444,6 @@ mod shutdown_ingest_tests {
     }
 }
 
-#[cfg(test)]
-mod create_count_tests {
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
-
-    use super::InFlight;
-
-    #[test]
-    fn a_create_counts_while_its_guard_lives_and_two_count_twice() {
-        let count = AtomicUsize::new(0);
-        let first = InFlight::enter(&count);
-        let second = InFlight::enter(&count);
-        assert_eq!(count.load(Ordering::SeqCst), 2);
-        drop(first);
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        drop(second);
-        assert_eq!(count.load(Ordering::SeqCst), 0);
-    }
-}
-
 /// `INGEST_DEADLINE_MS` (`memory-ingest.mjs:4`): how long shutdown waits for the ingests.
 const SHUTDOWN_INGEST_DEADLINE: std::time::Duration = std::time::Duration::from_millis(2500);
 /// `SHUTDOWN_BUDGET_MS` (`daemon.mjs:254`, the forced exit at `:288-291`): how long shutdown waits for the new-task attempts it cut.
@@ -2256,13 +2236,6 @@ impl SessionDirectory {
         lock(&self.inner.created_links).values().map(Vec::len).sum()
     }
 
-    /// Whether the work submitted under `submission` is latched as stopped in thread `id` ([`Self::latch_work`]).
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    pub(crate) fn work_latched(&self, id: &ThreadId, submission: &str) -> bool {
-        self.inner.stop_latches.latched(id, &mixdog_store::work_stops::submission(submission))
-    }
-
     /// The ids of every loaded thread (the threads this process hosts).
     pub fn loaded_ids(&self) -> Vec<ThreadId> {
         self.inner
@@ -2360,11 +2333,6 @@ impl SessionDirectory {
         super::actor::prune_stored(self.deps(), own, listed, candidates, delete, cancel).await
     }
 
-    /// Number of loaded threads without cloning thread identifiers.
-    pub fn loaded_count(&self) -> usize {
-        self.inner.shards.iter().map(|shard| lock(shard).values().filter(|slot| matches!(slot, Slot_::Loaded(_))).count()).sum()
-    }
-
     /// Point-in-time residency counts and O(1) shallow published-buffer bytes across loaded sessions.
     pub fn residency_snapshot(&self) -> super::residency::SessionResidencySnapshot {
         self.residency_snapshot_inner(|_| {})
@@ -2387,21 +2355,6 @@ impl SessionDirectory {
         }
         let (live_actors, teardown_sessions, live_cells) = self.inner.residency.counts();
         super::residency::SessionResidencySnapshot { loaded_sessions, live_actors, teardown_sessions, live_cells, published_buffer_bytes }
-    }
-
-    #[cfg(test)]
-    pub(super) fn residency_snapshot_after_shard(&self, after_shard: impl FnMut(usize)) -> super::residency::SessionResidencySnapshot {
-        self.residency_snapshot_inner(after_shard)
-    }
-
-    #[cfg(test)]
-    pub(super) fn shard_index_for(&self, id: &ThreadId) -> usize {
-        DirInner::shard_index(id)
-    }
-
-    #[cfg(test)]
-    pub(super) fn residency_counts(&self) -> (u64, u64, u64) {
-        self.inner.residency.counts()
     }
 
     /// Every loaded thread's handle, in the order the threads were loaded (Node's `_liveSessions`

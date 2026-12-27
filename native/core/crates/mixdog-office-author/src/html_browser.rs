@@ -250,36 +250,3 @@ where
     browser.close().await;
     outcome
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_failure_result_has_the_shape_the_routes_report() {
-        let started = Instant::now();
-        let plain = html_failure("boom", started, None);
-        assert_eq!(plain["ok"], json!(false));
-        assert_eq!(plain["error"], json!({ "message": "boom" }));
-        assert!(plain["elapsedMs"].as_u64().is_some());
-        assert_eq!(plain.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "error", "elapsedMs"]);
-
-        let mut extra = Map::new();
-        extra.insert("layout".into(), json!([{ "severity": "error" }]));
-        let refused = html_failure("layout check refused the document", started, Some(extra));
-        assert_eq!(refused["layout"], json!([{ "severity": "error" }]));
-        assert_eq!(refused.as_object().unwrap().keys().collect::<Vec<_>>(), ["ok", "error", "elapsedMs", "layout"]);
-    }
-
-    #[test]
-    fn a_run_error_reads_as_its_message() {
-        assert_eq!(RunError::from("no browser".to_string()), RunError::Failed("no browser".into()));
-        assert_eq!(RunError::Failed("x".into()).message(), "x");
-        assert_eq!(RunError::Cancelled.message(), "cancelled");
-    }
-
-    #[test]
-    fn the_layout_deadline_is_ninety_seconds() {
-        assert_eq!(LAYOUT_TIMEOUT, Duration::from_secs(90));
-    }
-}

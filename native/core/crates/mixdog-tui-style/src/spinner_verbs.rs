@@ -274,14 +274,6 @@ pub fn spinner_verb_for(started_at: f64, now: f64) -> &'static str {
     SPINNER_VERBS[verb_index(started_at, now, SPINNER_VERBS.len())]
 }
 
-/// `spinnerVerbFor(startedAt, now, pool)`: the phrase of a caller's pool; an empty pool is the common one.
-pub fn spinner_verb_in<S: AsRef<str>>(started_at: f64, now: f64, pool: &[S]) -> String {
-    if pool.is_empty() {
-        return spinner_verb_for(started_at, now).to_owned();
-    }
-    pool[verb_index(started_at, now, pool.len())].as_ref().to_owned()
-}
-
 /// The phrase that replaces the pool phrase while a state mode lasts (`SPINNER_MODE_OVERRIDE_VERBS[mode]`).
 pub fn mode_override_verb(mode: &str) -> Option<&'static str> {
     SPINNER_MODE_OVERRIDE_VERBS.iter().find(|(name, _)| *name == mode).map(|(_, verb)| *verb)

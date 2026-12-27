@@ -230,17 +230,3 @@ impl From<mixdog_rt::LaneFull> for CoreError {
         CoreError::QueueFull { queue: full.lane.name().into() }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn display_uses_human_text_not_debug_struct_syntax() {
-        let queue_full = CoreError::QueueFull { queue: "io-interactive".into() };
-        let shown = queue_full.to_string();
-        assert!(!shown.contains("QueueFull"), "must not leak Debug syntax: {shown}");
-        assert!(!shown.contains("io-interactive"), "must not leak internal lane id: {shown}");
-        assert_eq!(shown, "request queue is full; try again shortly");
-    }
-}

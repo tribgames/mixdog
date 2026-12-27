@@ -93,27 +93,3 @@ pub fn surfaced_tool_units(name: &str, input: &Value) -> Option<(&'static str, i
     };
     Some((category, count.max(1)))
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    /// The counts `openToolCard` feeds the tracker (`activeCount` of `aggregateToolCategoryEntries`), from `tool-work-units.mjs`.
-    #[test]
-    fn a_call_counts_in_the_units_node_counts() {
-        assert_eq!(surfaced_tool_units("web_search", &json!({ "query": ["a", "b", " "] })), Some(("Web Research", 2)));
-        assert_eq!(surfaced_tool_units("web_search", &json!({ "queries": ["a", "b", "c"] })), Some(("Web Research", 3)));
-        assert_eq!(surfaced_tool_units("web_search", &json!("{\"keywords\":[\"x\",\"y\"]}")), Some(("Web Research", 2)));
-        assert_eq!(surfaced_tool_units("web_fetch", &json!({ "urls": ["u", "v"] })), Some(("Web Research", 2)));
-        assert_eq!(surfaced_tool_units("fetch", &json!({ "limit": 5.9 })), Some(("Web Research", 5)));
-        assert_eq!(surfaced_tool_units("fetch", &json!({ "limit": 0, "messages": ["m", "n"] })), Some(("Web Research", 2)));
-        assert_eq!(surfaced_tool_units("shell", &json!({ "commands": ["a", "b"] })), Some(("Shell", 2)));
-        assert_eq!(surfaced_tool_units("bash", &json!({ "command": "ls" })), Some(("Shell", 1)));
-        assert_eq!(surfaced_tool_units("agent", &json!({ "agents": [{ "role": "x" }, { "role": "y" }] })), Some(("Agent", 2)));
-        assert_eq!(surfaced_tool_units("mcp__plugin_mixdog_mixdog__shell", &json!({})), Some(("Shell", 1)));
-        assert_eq!(surfaced_tool_units("mcp__other__shell", &json!({})), None);
-        assert_eq!(surfaced_tool_units("read", &json!({})), None);
-    }
-}

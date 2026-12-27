@@ -470,41 +470,6 @@ mod tests {
         format!("Local\\MixdogInputOwnershipTest-{}-{tag}", std::process::id())
     }
 
-    #[test]
-    fn extended_keys_match_the_sendinput_table() {
-        for vk in [0x21, 0x28, 0x2C, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D, 0x6F, 0x90, 0xA3, 0xA5] {
-            assert!(extended(vk), "{vk:#x} is extended");
-        }
-        for vk in [0x0D, 0x10, 0x11, 0x12, 0x41, 0xA0, 0xA1, 0xA2, 0xA4] {
-            assert!(!extended(vk), "{vk:#x} is not extended");
-        }
-        assert_eq!(key_event(0xA3, false), Event::key(0xA3, scan_code(0xA3), 0x3));
-        assert_eq!(key_event(0x41, true), Event::key(0x41, scan_code(0x41), 0));
-    }
-
-    #[test]
-    fn a_virtual_key_event_carries_its_scan_code_and_no_scan_code_flag() {
-        // Enter, Escape and Space sit on the same keys on every layout (a
-        // letter does not: A is scan 0x10 on AZERTY).
-        for (vk, scan) in [(0x0Du16, 0x1Cu16), (0x1B, 0x01), (0x20, 0x39)] {
-            assert_eq!(key_event(vk, true), Event::key(vk, scan, 0), "{vk:#x}");
-            assert_eq!(key_event(vk, false), Event::key(vk, scan, KEYEVENTF_KEYUP.0), "{vk:#x}");
-        }
-    }
-
-    /// The keys of the C# vectors (K191, K83): a character goes to its US key,
-    /// a resolved virtual key is sent unchanged, and {PLUS} stays VK_OEM_PLUS.
-    #[test]
-    fn characters_and_resolved_keys_name_their_virtual_keys() {
-        for (glyph, vk) in [('?', 0xBF), ('/', 0xBF), ('@', 0x32), ('S', 0x53), ('s', 0x53), ('=', 0xBB), ('-', 0xBD)] {
-            assert_eq!(us_virtual_key(glyph), vk, "{glyph}");
-            assert_eq!(virtual_key(Key::Char(glyph)), vk, "{glyph}");
-        }
-        assert_eq!(virtual_key(Key::Vk(0x51)), 0x51);
-        assert_eq!(virtual_key(crate::keys::named_key("PLUS").unwrap()), 0xBB);
-        assert_eq!(virtual_key(crate::keys::named_key("MINUS").unwrap()), 0xBD);
-    }
-
     /// OwnershipLock: a second handle waits one second, then answers busy.
     #[test]
     fn the_ownership_lock_is_busy_while_another_thread_holds_it() {

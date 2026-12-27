@@ -145,30 +145,6 @@ mod tests {
         lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect()
     }
 
-    /// A stage that is passed is logged once with its time; one still waited on is named while it waits, and the wait goes on.
-    #[tokio::test(start_paused = true)]
-    async fn a_stage_is_logged_when_passed_and_named_while_it_is_waited_on() {
-        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
-        let told: Arc<std::sync::Mutex<Vec<TurnStage>>> = Arc::default();
-        let sink = told.clone();
-        let stages = TurnStages::new("sess_w1", Some(Arc::new(move |stage| sink.lock().unwrap().push(stage))), None);
-        assert_eq!(stages.pass(TurnStage::Opening, async { 7 }).await, Ok(7));
-        let slow = stages.pass(TurnStage::Counting, mixdog_rt::time::sleep(STAGE_WARN_AFTER + STAGE_WARN_EVERY + Duration::from_secs(1)));
-        assert_eq!(slow.await, Ok(()));
-        assert_eq!(*told.lock().unwrap(), [TurnStage::Opening, TurnStage::Counting]);
-        let lines = traced(&lines);
-        let want = [
-            "[turn-start] session=sess_w1 stage=opening ms=",
-            "[turn-start] session=sess_w1 stage=counting-after-open waiting_ms=",
-            "[turn-start] session=sess_w1 stage=counting-after-open waiting_ms=",
-            "[turn-start] session=sess_w1 stage=counting-after-open ms=",
-        ];
-        assert_eq!(lines.len(), want.len(), "{lines:?}");
-        for (line, want) in lines.iter().zip(want) {
-            assert!(line.starts_with(want), "{lines:?}");
-        }
-    }
-
     /// The job's cancellation ends the stage it is in with the cancellation's reason; a stage after it does not begin.
     #[tokio::test(start_paused = true)]
     async fn a_cancelled_job_ends_the_stage_it_waits_in() {

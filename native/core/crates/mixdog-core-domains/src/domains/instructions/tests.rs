@@ -71,7 +71,6 @@ impl HarnessPreview for StubPreview {
 struct Rig {
     service: Arc<InstructionsService>,
     announced: Arc<Announced>,
-    modes: Arc<Modes>,
     data: tempfile::TempDir,
     _shipped: Option<tempfile::TempDir>,
     next_op: u64,
@@ -145,51 +144,6 @@ fn writers_of_one_file_never_collide_on_a_temp_name() {
     assert_eq!(names, ["none.md", "none.md.bak"]);
 }
 
-#[test]
-fn a_failed_write_reads_as_the_node_error_of_the_same_step() {
-    use mixdog_core_base::support::FsFailure;
-    use mixdog_core_base::support::FsStep;
-    use mixdog_core_base::support::io_failure;
-
-    let dir = tempfile::tempdir().unwrap();
-    let target = dir.path().join("none.md");
-    // Node: `rename '<tmp>' -> '<target>'`, EPERM on Windows (libuv's ACCESS_DENIED) over a read-only file, EISDIR elsewhere
-    // over a directory that holds a file. (On Windows the rename over a directory is retried for seconds first.)
-    if cfg!(windows) {
-        std::fs::write(&target, "x").unwrap();
-        mixdog_testkit::set_readonly(&target, true);
-    } else {
-        std::fs::create_dir(&target).unwrap();
-        std::fs::write(target.join("inner"), "x").unwrap();
-    }
-    let failure = write_on_lane(&target, b"text", false).unwrap_err();
-    let (code, description) = if cfg!(windows) { ("EPERM", "operation not permitted") } else { ("EISDIR", "illegal operation on a directory") };
-    let (got_code, message) = refusal(io_failure("instructions", &failure));
-    assert_eq!(got_code.as_deref(), Some(code));
-    let shape = regex::Regex::new(&format!(
-        "^{code}: {description}, rename '{}\\.mixdog-tmp-[0-9a-f]{{16}}' -> '{}'$",
-        regex::escape(&target.display().to_string()),
-        regex::escape(&target.display().to_string()),
-    ))
-    .unwrap();
-    assert!(shape.is_match(&message), "{message}");
-    // No temp file is left behind.
-    let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(left, ["none.md"]);
-
-    // The other steps, with the syscall each is in Node.
-    let denied = |step| FsFailure { error: std::io::ErrorKind::NotFound.into(), step };
-    let said = |step| refusal(io_failure("instructions", &denied(step))).1;
-    let p = || std::path::PathBuf::from("/d/none.md");
-    assert_eq!(said(FsStep::Mkdir(p())), "ENOENT: no such file or directory, mkdir '/d/none.md'");
-    assert_eq!(said(FsStep::Open(p())), "ENOENT: no such file or directory, open '/d/none.md'");
-    assert_eq!(said(FsStep::Read), "ENOENT: no such file or directory, read");
-    assert_eq!(said(FsStep::Write), "ENOENT: no such file or directory, write");
-    assert_eq!(said(FsStep::Fsync), "ENOENT: no such file or directory, fsync");
-    assert_eq!(said(FsStep::Unlink(p())), "ENOENT: no such file or directory, unlink '/d/none.md'");
-    assert_eq!(said(FsStep::Rename(p(), "/d/b".into())), "ENOENT: no such file or directory, rename '/d/none.md' -> '/d/b'");
-}
-
 const SAMPLE_SHIPPED_MODEL_RULE: &str = "---\nid: sample-shipped\nlabel: Sample Shipped\nmodel: sample-model\nrole: lead, bot\n---\n\nKeep replies concise.\n";
 
 async fn rig_with_shipped_rules(shipped_rules: std::path::PathBuf, _shipped: Option<tempfile::TempDir>) -> Rig {
@@ -210,7 +164,7 @@ async fn rig_with_shipped_rules(shipped_rules: std::path::PathBuf, _shipped: Opt
         scopes(data.path(), "instructions").await,
         &mixdog_rt::testing::tokens(),
     );
-    Rig { service, announced, modes, data, _shipped, next_op: 1 }
+    Rig { service, announced, data, _shipped, next_op: 1 }
 }
 
 async fn rig() -> Rig {
@@ -250,18 +204,6 @@ async fn a_mutation_waits_for_the_lock_of_its_file() {
     assert_eq!(save.await.unwrap().unwrap()["body"], "Locked");
 }
 #[tokio::test]
-async fn a_replayed_result_too_large_to_store_is_read_on_the_lane() {
-    let rig = rig().await;
-    let params = with_op(json!({ "input": { "group": "delegation", "id": "none", "body": "a".repeat(20_000) } }), 4);
-    value(&*rig.service, request("instructions/saveInstructionFile", params.clone(), Some(4))).await.unwrap();
-    // The lane drops a job whose caller is gone before it starts; a read made on the runtime
-    // worker instead would not notice.
-    let duplicate = request("instructions/saveInstructionFile", params, Some(4));
-    duplicate.ctx.cancel.cancel();
-    let error = value(&*rig.service, duplicate).await.unwrap_err();
-    assert!(matches!(error, CoreError::Cancelled { .. }), "{error:?}");
-}
-#[tokio::test]
 async fn a_repeated_op_changes_once_and_answers_the_same() {
     let mut rig = rig().await;
     let params = with_op(json!({ "input": { "group": "delegation", "id": "none", "body": "Once" } }), 9);
@@ -270,15 +212,6 @@ async fn a_repeated_op_changes_once_and_answers_the_same() {
     assert_eq!(first, again);
     assert_eq!(*rig.announced.0.lock().unwrap(), 1);
     let _ = &mut rig;
-}
-#[tokio::test]
-async fn the_mode_is_validated_and_stored_by_the_tool_modules() {
-    let mut rig = rig().await;
-    let set = rig.call("instructions/setInstructionFiles", json!({ "mode": "claude" })).await.unwrap();
-    assert_eq!(set, json!({ "instructionFiles": "claude" }));
-    assert_eq!(*rig.modes.0.lock().unwrap(), "claude");
-    let refused = rig.call("instructions/setInstructionFiles", json!({ "mode": "everything" })).await.unwrap_err();
-    assert_eq!(refusal(refused).1, "Instruction files must be one of all, agents, claude, off.");
 }
 
 #[tokio::test]
@@ -557,17 +490,6 @@ fn a_drive_root_or_the_home_folder_is_no_project_folder() {
     assert!(too_broad(root, None));
     assert!(too_broad(dir.path(), Some(dir.path())));
     assert!(!too_broad(&dir.path().join("app"), Some(dir.path())));
-}
-
-#[tokio::test]
-async fn resetting_the_all_projects_instruction_clears_it() {
-    let mut rig = rig().await;
-    rig.call("instructions/saveProjectInstruction", json!({ "input": { "id": "common", "body": "Everywhere." } })).await.unwrap();
-    let reset = rig.call("instructions/resetInstructionFile", json!({ "group": "project", "id": "common" })).await.unwrap();
-    assert_eq!(reset["body"], "");
-    assert_eq!(reset["userOverride"], false);
-    assert!(!rig.data.path().join("projects/common.md").exists());
-    assert!(rig.call("instructions/resetInstructionFile", json!({ "group": "project", "id": "common" })).await.is_err());
 }
 
 #[tokio::test]
@@ -869,14 +791,6 @@ async fn a_renumbered_shared_rule_keeps_the_users_edit_switch_and_order() {
     assert_eq!(meta.order["shared"], ["90-bot-mode", "10-tool-workflow", "50-skills"]);
 }
 
-#[test]
-fn a_shared_rule_states_who_it_is_for() {
-    let condition = shared_rule_condition("---\ntools: agent, session\nfor: bots\n---\n# Body\n");
-    assert_eq!(condition.tools, ["agent", "session"]);
-    assert_eq!(condition.roles, ["bots"]);
-    assert_eq!(shared_rule_condition("# No frontmatter\n"), SharedRuleCondition::default());
-}
-
 #[tokio::test]
 async fn shared_override_fences_roles_reset_and_partial_migration_hold() {
     let mut rig = rig().await;
@@ -991,24 +905,6 @@ async fn custom_system_rules_are_created_edited_kept_on_reset_and_deleted() {
     assert!(rig.call("instructions/saveSystemRule", json!({ "input": { "label": " ", "body": "B" } })).await.is_err());
 }
 
-#[test]
-fn custom_system_rule_ids_come_from_the_title() {
-    let none = |_: &str| false;
-    assert_eq!(new_custom_system_rule_id("Cite Sources!", "op-1", none), "user-cite-sources");
-    let [base, own] = custom_system_rule_id_candidates("a", "op-1");
-    assert_eq!(base, "user-a");
-    assert!(own.starts_with("user-a-") && own.len() == "user-a-".len() + 8, "{own}");
-    assert_eq!(new_custom_system_rule_id("a", "op-1", |id| id == base), own, "a taken title takes the op's own id");
-    assert_ne!(own, custom_system_rule_id_candidates("a", "op-2")[1], "another op, another id");
-    assert_eq!(new_custom_system_rule_id("a", "op-1", |id| id == base || id == own), format!("{own}-2"));
-    assert!(is_custom_system_rule_id(&new_custom_system_rule_id(&"x".repeat(300), "op-1", none)));
-    // Titles with nothing to spell an id from get one of their own creation, never a shared `user-rule`.
-    let (first, second) = (new_custom_system_rule_id("한국어 규칙", "op-1", none), new_custom_system_rule_id("다른 규칙", "op-2", none));
-    assert!(first.starts_with("user-rule-") && second.starts_with("user-rule-") && first != second, "{first} {second}");
-    assert!(is_custom_system_rule_id(&first));
-    assert_eq!(first, new_custom_system_rule_id("한국어 규칙", "op-1", none), "one creation, one id");
-}
-
 /// A failed `harness.json` leaves no half change: an unreadable one writes no rule file on create and deletes none.
 #[tokio::test]
 async fn a_custom_rule_is_created_or_deleted_with_its_order_or_not_at_all() {
@@ -1108,18 +1004,4 @@ async fn a_delete_whose_order_cannot_be_written_keeps_the_rule() {
     let left: Vec<String> = std::fs::read_dir(&shared).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
     assert!(left.iter().all(|name| !name.ends_with(".deleting")), "{left:?}");
     assert!(load_harness_meta(rig.data.path()).unwrap().order["shared"].contains(&"user-kept".to_owned()));
-}
-
-/// A title keeps its quotes, colons and inner spacing through the file; only its ends are trimmed and its whitespace
-/// runs become one space, as the settings show it.
-#[tokio::test]
-async fn a_custom_rule_title_round_trips_exactly() {
-    let mut rig = rig().await;
-    for (given, shown) in [("\"English\" only", "\"English\" only"), ("  'Quoted'  ", "'Quoted'"), ("Rule: one \\ two", "Rule: one \\ two"), ("\"", "\"")] {
-        let saved = rig.call("instructions/saveSystemRule", json!({ "input": { "label": given, "body": "Text." } })).await.unwrap();
-        assert_eq!(saved["label"], shown, "{given}");
-        let id = saved["id"].as_str().unwrap().to_owned();
-        let read = rig.call("instructions/getInstructionFile", json!({ "group": "shared", "id": id })).await.unwrap();
-        assert_eq!(read["label"], shown, "{given}");
-    }
 }

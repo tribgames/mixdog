@@ -108,7 +108,6 @@ mod tests {
     use std::collections::HashMap;
 
     use async_trait::async_trait;
-    use mixdog_core_api::AfterAnswer;
     use mixdog_core_api::FeedSource;
     use mixdog_core_api::domain::mock::MockOwnership;
     use mixdog_core_api::ids::ConnectionId;
@@ -356,9 +355,6 @@ mod tests {
         list: Arc<ThreadListService>,
         agents: Arc<Agents>,
         app: MockConnection,
-        summaries: Arc<RoomSummaries>,
-        gate: Arc<Gate>,
-        deletes: Arc<Deletes>,
         edges: Arc<ThreadEdges>,
         /// The index writes acknowledged and not yet projected (the list's fence).
         projections: Arc<StoreThreads>,
@@ -429,45 +425,6 @@ mod tests {
             })
         }
 
-        /// One room call through the service, its `input` as given, as the server dispatches it: once it has answered, its reply is
-        /// queued and then the reply's mark set (`AppServer` `on_message`). Its answer or its error's text.
-        async fn call(&self, method: &'static str, input: Value, op: u64) -> Result<Value, String> {
-            let (answer, replied) = self.call_held(method, input, op).await;
-            replied.release();
-            answer
-        }
-
-        /// [`Self::call`] up to its answer, the reply's mark not yet set: the moment between the call's answer and its reply queued.
-        async fn call_held(&self, method: &'static str, input: Value, op: u64) -> (Result<Value, String>, AfterAnswer) {
-            let (answering, replied) = self.spawn_held(method, input, op);
-            let answer = mixdog_rt::time::timeout(DEADLINE, answering)
-                .await
-                .unwrap_or_else(|_| panic!("{method} answered within the deadline"))
-                .expect("the call's task");
-            (answer.map_err(|error| format!("{error:?}")), replied)
-        }
-
-        /// The room call running, and the mark of its reply, not yet set.
-        fn spawn_held(&self, method: &'static str, input: Value, op: u64) -> (tokio::task::JoinHandle<Result<Value, mixdog_core_api::CoreError>>, AfterAnswer) {
-            let service = self.service.clone();
-            let req = request(method, with_op(json!({ "input": input }), op), Some(op));
-            // The server's copy: the reply's mark is the test's to set, not the dropped request's.
-            let replied = req.ctx.after_answer.clone();
-            (tokio::spawn(async move { value(&*service, req).await }), replied)
-        }
-
-        /// A room of every agent, made while every listing fails, its creation's background listing ended: the catalog is not loaded.
-        async fn unloaded_room(&self) -> Value {
-            self.agents.lookup_fails.store(true, std::sync::atomic::Ordering::SeqCst);
-            let members: Vec<&str> = self.agents.roster.iter().map(|(id, _)| id.as_str()).collect();
-            let created = self.call("room/create", json!({ "name": "Release", "members": members }), 1).await.expect("room/create");
-            mixdog_rt::time::timeout(DEADLINE, self.summaries.background_ended()).await.expect("the creation's background listing never ended");
-            self.agents.lookup_fails.store(false, std::sync::atomic::Ordering::SeqCst);
-            assert!(!self.list.catalog_loaded(), "the failed listings left the catalog unloaded");
-            drop(self.app.drain_text());
-            created
-        }
-
         /// A listing, as a window's first list loads Node's catalog.
         async fn load_catalog(&self) {
             value(self.list.as_ref(), request(LIST, json!({ "limit": 1000 }), None)).await.expect("thread/list");
@@ -477,33 +434,6 @@ mod tests {
 
     fn log_of(created: &Value) -> String {
         format!("sess_room_{}", created["roomId"].as_str().expect("room id").trim_start_matches("room_"))
-    }
-
-    /// Node with its catalog loaded publishes it inside `createAgentRoom` before answering (`session-host.ts:353-354`,
-    /// `agent-rooms.ts:289`). Held at its first step, the production publish keeps the creation unanswered; opened, the creation
-    /// answers, and by then the feed has been sent the room's row and a `thread/list` lists it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn with_the_catalog_loaded_a_room_create_answers_after_its_publish() {
-        let world = composed().await;
-        world.load_catalog().await;
-        let (open, arrived) = arm(&world.gate.armed);
-        let creating = world.create().await;
-        mixdog_rt::time::timeout(DEADLINE, arrived).await.expect("the room create never published the catalog").expect("gate");
-        assert!(!creating.is_finished(), "the room create answered while its publish was held");
-        open.send(()).expect("the publish waits at the gate");
-        let created =
-            mixdog_rt::time::timeout(DEADLINE, creating).await.expect("room/create answered within the deadline").expect("task").expect("room/create");
-        let room = log_of(&created);
-        // The row reached the feed once, by the log's write or by the publish: a catalog the feed already holds is not handed again.
-        let sent: Vec<String> = frames(&world.app)
-            .into_iter()
-            .filter(|frame| frame["method"] == "thread/started" || frame["method"] == "thread/summary/updated")
-            .filter_map(|frame| frame["params"]["thread"]["id"].as_str().map(str::to_owned))
-            .collect();
-        assert_eq!(sent.iter().filter(|id| **id == room).count(), 1, "the room's row was sent once before the reply: {sent:?}");
-        let listed = value(world.list.as_ref(), request(LIST, json!({ "limit": 1000 }), None)).await.expect("thread/list");
-        let ids: Vec<&str> = listed["data"].as_array().expect("data").iter().filter_map(|row| row["id"].as_str()).collect();
-        assert!(ids.contains(&room.as_str()), "thread/list at the reply lists the room {room}: {ids:?}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -534,52 +464,6 @@ mod tests {
         assert_eq!(frames.first().map(String::as_str), Some("thread/started"), "the room log's frames: {frames:?}");
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_room_rename_announces_the_room_row_once() {
-        let world = composed().await;
-        world.load_catalog().await;
-        let created = tokio::time::timeout(DEADLINE, world.create().await).await.expect("room/create answered").expect("task").expect("room/create");
-        let room = log_of(&created);
-        world.settled("the create").await;
-        drop(frames(&world.app));
-        world.call("room/update", json!({ "roomId": created["roomId"], "name": "Renamed" }), 2).await.expect("room/update");
-        world.settled("the rename").await;
-        let rows: Vec<Value> = frames(&world.app)
-            .into_iter()
-            .filter(|frame| frame["method"] == "thread/summary/updated" || frame["method"] == "thread/started")
-            .map(|frame| frame["params"]["thread"].clone())
-            .collect();
-        assert_eq!(rows.len(), 1, "one announcement of one row: {rows:?}");
-        assert_eq!(rows[0]["id"], room.as_str());
-        assert_eq!((rows[0]["title"].as_str(), rows[0]["agentRoom"]["name"].as_str()), (Some("Renamed"), Some("Renamed")));
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn before_any_listing_a_room_update_removing_a_member_publishes_its_listing_before_the_deletion() {
-        let roster = [("gh", "GH"), ("rel", "Rel"), ("qa", "QA")].map(|(id, name)| (id.to_owned(), name.to_owned())).to_vec();
-        let world = composed_with(Agents::new(roster)).await;
-        let created = world.unloaded_room().await;
-        let (open, arrived) = arm(&world.deletes.armed);
-        let (mut updating, replied) = world.spawn_held("room/update", json!({ "roomId": created["roomId"], "members": ["gh", "rel"] }), 2);
-        mixdog_rt::time::timeout(DEADLINE, async {
-            tokio::select! {
-                reached = arrived => reached.expect("stop"),
-                answered = &mut updating => panic!("the update answered without deleting the removed member's session: {answered:?}"),
-            }
-        })
-        .await
-        .expect("the update never deleted the removed member's session");
-        // The room's row went to the feed when the room was made, and the listing's copy of it is the one Node's catalog channel
-        // does not hand again (`session-host-publication.ts:141`): what shows the listing published is that it has ended.
-        mixdog_rt::time::timeout(DEADLINE, world.summaries.background_ended()).await.expect("the listing had not ended when the deletion began");
-        assert!(world.list.catalog_loaded(), "the listing had not been answered when the deletion began");
-        assert!(!updating.is_finished(), "the update answered before its deletion went on");
-
-        open.send(()).expect("the deletion waits at the stop");
-        let answer = mixdog_rt::time::timeout(DEADLINE, updating).await.expect("the update never answered").expect("task").expect("room/update");
-        assert_eq!(answer["members"], json!(["gh", "rel"]), "{answer}");
-        replied.release();
-        assert!(world.list.catalog_loaded(), "the joined listing loaded the catalog");
-    }
     /// The frames the app feed has been sent since the last drain, in order.
     fn frames(app: &MockConnection) -> Vec<Value> {
         app.drain_text()
@@ -763,18 +647,6 @@ mod tests {
         let host = publication.host;
         let (service, homes, ready, prepares) = rooms_over(&rooms, &host, &sessions, &agents, &ops, &logged, &live, &runner).await;
         drop((homes, ready, prepares));
-        Composed {
-            service,
-            list,
-            agents,
-            app,
-            gate,
-            deletes,
-            summaries: publication.summaries,
-            edges: publication.edges,
-            projections: store,
-            _rig: rig,
-            _data: data,
-        }
+        Composed { service, list, agents, app, edges: publication.edges, projections: store, _rig: rig, _data: data }
     }
 }

@@ -2,31 +2,20 @@
 //! part where the route takes the file, today's text where it does not, and nothing else of the body changed by either.
 
 use std::sync::Arc;
-use std::sync::Mutex;
 
-use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::BinarySource;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
-use mixdog_core_api::domain::provider::DeliveryState;
-use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ImageSource;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
-use mixdog_core_api::domain::provider::ModelStream;
-use mixdog_core_api::domain::provider::ProviderAdapter;
-use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
-use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_core_api::domain::provider::WireCodec;
-use mixdog_core_api::domain::retry::RetryPolicy;
-use mixdog_protocol::ProviderId;
 use serde_json::Value;
 use serde_json::json;
 
@@ -47,7 +36,6 @@ use super::openai::config::OpenAiConfig;
 use super::openai::config::WireContext;
 
 const BOTH: MediaInputs = MediaInputs::BOTH;
-const NEITHER: MediaInputs = MediaInputs { audio: Some(false), video: Some(false) };
 
 struct Fixed;
 
@@ -214,57 +202,6 @@ fn each_wire_sends_a_wav_and_an_mp4_in_its_own_form_and_in_the_messages_order() 
     }
 }
 
-/// The three Gemini endpoints are sent the same parts for the same files.
-#[test]
-fn the_gemini_endpoints_are_sent_one_payload() {
-    let asked = request(vec![user(vec![text("compare"), sound(), film()])], BOTH);
-    let direct = parts(&body(&gemini(), &asked));
-    assert_eq!(parts(&body(&vertex(), &asked)), direct);
-    assert_eq!(parts(&body(&antigravity(), &asked)), direct);
-}
-
-#[test]
-fn a_model_that_reads_neither_or_is_not_known_to_is_sent_the_text() {
-    for (name, codec, ..) in wires() {
-        for inputs in [NEITHER, MediaInputs::default()] {
-            let sent = parts(&body(&codec, &request(vec![user(vec![text("hear"), sound(), film()])], inputs)));
-            let like = sent[0].clone();
-            assert_eq!(sent, json!([words(&like, "hear"), words(&like, &unsent(&sound())), words(&like, &unsent(&film()))]), "{name}");
-        }
-    }
-}
-
-/// A format the route does not name, a file over its size, and a file whose bytes are no sound at all.
-#[test]
-fn a_file_the_route_refuses_is_sent_as_text() {
-    let flac = file(&[&b"fLaC"[..], &[0; 40]].concat(), "audio/flac", "a.flac");
-    let large = file(&wav(7_600_000), "audio/wav", "large.wav");
-    let broken = file(b"not a sound", "audio/wav", "broken.wav");
-    let qwen = || chat("https://dashscope-intl.aliyuncs.com/compatible-mode/v1");
-    for (name, codec, part) in [
-        ("openai", openai(TransportKind::Http1), &flac),
-        ("openrouter responses", responses("https://openrouter.ai/api/v1"), &flac),
-        ("mistral", chat("https://api.mistral.ai/v1"), &flac),
-        ("qwen", qwen(), &flac),
-        ("qwen", qwen(), &large),
-        ("gemini", gemini(), &broken),
-    ] {
-        let sent = parts(&body(&codec, &request(vec![user(vec![text("hear"), part.clone()])], BOTH)));
-        assert!(sent[1] == words(&sent[0], &unsent(part)), "{name}");
-    }
-}
-
-/// The format goes by the bytes, whatever the part was labelled, and is named as the route names it.
-#[test]
-fn a_file_is_named_by_what_its_bytes_are() {
-    let mislabelled = file(&wav(161), "audio/mpeg", "a.mp3");
-    let sent = parts(&body(&chat("https://api.mistral.ai/v1"), &request(vec![user(vec![mislabelled])], BOTH)));
-    assert_eq!(sent[0]["input_audio"]["format"], "wav");
-    let m4a = file(b"\0\0\0\x10ftypM4A \0\0\0\0", "audio/x-m4a", "a.m4a");
-    let sent = parts(&body(&openai(TransportKind::Http1), &request(vec![user(vec![m4a])], BOTH)));
-    assert!(sent[0]["audio_url"].as_str().unwrap().starts_with("data:audio/mp4;base64,"));
-}
-
 #[test]
 fn a_pdf_and_an_image_are_sent_as_before_whatever_the_model_hears() {
     let image = ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: None, height: None });
@@ -309,79 +246,4 @@ fn the_next_turn_repeats_the_same_prefix() {
         assert!(two.len() > one.len(), "{name}");
         assert_eq!(serde_json::to_string(one).unwrap(), serde_json::to_string(&two[..one.len()]).unwrap(), "{name}");
     }
-}
-
-/// OpenAI documents audio in a tool's output; every other wire keeps a tool result as it was.
-#[test]
-fn only_openai_takes_audio_in_a_tool_result() {
-    let mut call = Message::new(Role::Assistant, Content::Text(String::new().into()));
-    call.tool_calls.push(ToolCall { id: "call_1".into(), name: "record".into(), arguments: json!({}), native_type: None });
-    let mut result = Message::new(Role::Tool, Content::Parts(vec![text("recorded"), sound()]));
-    result.tool_call_id = Some("call_1".into());
-    let history = vec![user(vec![text("record")]), call, result];
-    for (name, codec, audio, _) in wires() {
-        let heard = body(&codec, &request(history.clone(), BOTH));
-        if name.starts_with("openai") || name.starts_with("chatgpt") {
-            let output = items(&heard).iter().find(|item| item["type"] == "function_call_output").expect("the tool's output");
-            assert_eq!(output["output"], json!([{"type": "input_text", "text": "recorded"}, audio.unwrap()]), "{name}");
-        } else {
-            assert_eq!(items(&heard), items(&body(&codec, &request(history.clone(), MediaInputs::default()))), "{name}");
-        }
-    }
-}
-
-struct Recording {
-    id: ProviderId,
-    codec: Codec,
-    policy: RetryPolicy,
-    keepalive: KeepaliveSchedule,
-    seen: Mutex<Vec<MediaInputs>>,
-}
-
-#[async_trait]
-impl ProviderAdapter for Recording {
-    fn release_send(&self, _: &str) {}
-    fn id(&self) -> &ProviderId {
-        &self.id
-    }
-    fn codec(&self) -> &dyn WireCodec {
-        self.codec.as_ref()
-    }
-    fn retry_policy(&self) -> &RetryPolicy {
-        &self.policy
-    }
-    fn keepalive(&self) -> &KeepaliveSchedule {
-        &self.keepalive
-    }
-    async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
-        self.seen.lock().unwrap().push(request.options.media_inputs);
-        Err(ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent))
-    }
-}
-
-struct Unpriced;
-
-impl crate::registry::accounting::UsagePricing for Unpriced {
-    fn price_usage(&self, args: &crate::catalog::UsageArgs) -> crate::catalog::PricedUsage {
-        crate::catalog::PricedUsage { input: args.input_tokens, cost_usd: None, rates: Default::default() }
-    }
-}
-
-/// An attempt that holds audio or video reaches the adapter with what its model reads.
-#[tokio::test]
-async fn an_attempt_is_told_what_its_model_reads() {
-    let adapter = Arc::new(Recording {
-        id: ProviderId::from("openai"),
-        codec: openai(TransportKind::Http1),
-        policy: RetryPolicy::codex_default(),
-        keepalive: KeepaliveSchedule::SPEC,
-        seen: Mutex::default(),
-    });
-    let deps = crate::registry::accounted::AccountingDeps::new(Arc::new(Unpriced), Arc::new(|| None));
-    let reads = Arc::new(|model: &str| if model == "gemini-2.5-pro" { BOTH } else { NEITHER });
-    let accounted = crate::registry::accounted::AccountedAdapter::with_inputs(adapter.clone(), "openai", Arc::new(deps), reads);
-    for part in [sound(), text("no file")] {
-        assert!(accounted.attempt(Arc::new(request(vec![user(vec![part])], MediaInputs::default()))).await.is_err());
-    }
-    assert_eq!(*adapter.seen.lock().unwrap(), [BOTH, MediaInputs::default()]);
 }

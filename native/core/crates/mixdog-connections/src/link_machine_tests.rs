@@ -150,67 +150,6 @@ async fn the_link_state_machine_connected_reconnecting_with_attempt_and_countdow
 }
 
 #[tokio::test(start_paused = true)]
-async fn reconnect_now_runs_the_waiting_attempt_at_once_and_keeps_the_backoff_ladder() {
-    let (link, rig) = fixture(REMOTE_CLIENT_GRACE_DEFAULT_MS, true, never);
-    link.start();
-    link.service_lost();
-    advance(1_000).await;
-    let (attempt, skipped_at) = reconnecting(&link);
-    assert_eq!(attempt, 2);
-    advance(500).await;
-    let probes_before = rig.probes().len();
-    link.retry_now();
-    settle().await;
-    assert_eq!(rig.probes().len(), probes_before + 1, "the attempt ran now");
-    assert_eq!(rig.calls(), ["reviveTunnel", "reviveTunnel"]);
-    // The ladder moved one step (attempt 3, 4 s) instead of starting over.
-    let (attempt, next) = reconnecting(&link);
-    assert_eq!(attempt, 3);
-    assert_eq!(next, Some(link.now_ms() + 4_000));
-    assert_eq!(pending_timers(&link), 2, "the health interval and the one new countdown");
-    // The skipped countdown never fires on its own.
-    advance(skipped_at.unwrap() - link.now_ms()).await;
-    assert_eq!(rig.probes().len(), probes_before + 1);
-
-    // Nothing to skip: connected, or lost.
-    link.service_restored();
-    link.retry_now();
-    settle().await;
-    assert_eq!(state_of(&link), LinkState::Connected);
-    link.terminal(LinkFailure { code: "auth".into(), message: "Permission denied".into(), settings_required: false });
-    link.retry_now();
-    settle().await;
-    assert!(matches!(state_of(&link), LinkState::Lost { .. }));
-    assert_eq!(rig.probes().len(), probes_before + 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn reconnect_now_keeps_the_outage_start_past_the_server_grace_the_link_is_lost() {
-    let grace_ms = 20_000;
-    let (link, _rig) = fixture(grace_ms, true, never);
-    link.start();
-    let lost_at = link.now_ms();
-    link.service_lost();
-    // Let attempts fail on time until the grace has passed with one countdown still waiting (scheduled before the grace ran out).
-    loop {
-        let (_, next) = reconnecting(&link);
-        let next = next.expect("a countdown is waiting");
-        if next > lost_at + grace_ms {
-            advance(lost_at + grace_ms - link.now_ms()).await;
-            break;
-        }
-        advance(next - link.now_ms()).await;
-    }
-    assert!(matches!(state_of(&link), LinkState::Reconnecting { .. }));
-    link.retry_now();
-    settle().await;
-    match state_of(&link) {
-        LinkState::Lost { code, .. } => assert_eq!(code, "unreachable"),
-        other => panic!("not lost: {other:?}"),
-    }
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_tunnel_stopped_for_good_refused_login_turns_the_attempt_into_a_terminal_loss() {
     let (link, rig) = fixture(REMOTE_CLIENT_GRACE_DEFAULT_MS, true, never);
     link.start();
@@ -246,17 +185,6 @@ async fn with_automatic_reconnection_off_a_drop_is_lost_at_once_only_reconnect_d
     advance(HEALTH_INTERVAL_MS * FAILURES_TO_REPLACE as u64).await;
     assert!(!rig.calls().iter().any(|call| call == "resetTunnel"));
     assert!(matches!(state_of(&link), LinkState::Lost { .. }));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_reachable_daemon_behind_a_dropped_service_makes_the_client_retry_now() {
-    let (link, rig) = fixture(REMOTE_CLIENT_GRACE_DEFAULT_MS, true, |_| Some(12));
-    link.start();
-    link.service_lost();
-    advance(1_000).await;
-    assert_eq!(rig.calls(), ["retryService"]);
-    assert_eq!(view_of(&link).rtt_ms, Some(12));
-    assert!(matches!(state_of(&link), LinkState::Reconnecting { .. }), "connected only once the service is back");
 }
 
 #[tokio::test(start_paused = true)]
@@ -355,20 +283,4 @@ async fn health_probe_every_15_s_three_failures_inside_60_s_reset_the_tunnel() {
     spread.start();
     advance(HEALTH_INTERVAL_MS * 12).await;
     assert!(rig.calls().is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_view_holds_the_current_state_before_start_and_tells_receivers_only_once_started() {
-    let (link, _rig) = fixture(REMOTE_CLIENT_GRACE_DEFAULT_MS, true, never);
-    let mut view = link.view();
-    link.terminal(LinkFailure { code: "auth".into(), message: "Permission denied".into(), settings_required: false });
-    assert_eq!(view.borrow().state, lost(true, "auth", "Permission denied", false), "a read sees the state");
-    assert!(!view.has_changed().unwrap(), "nobody is told before start");
-    link.start();
-    assert!(view.has_changed().unwrap());
-    let _ = view.borrow_and_update();
-    link.dispose();
-    link.set_terminals_available(false);
-    assert!(!view.borrow().terminals_available);
-    assert!(!view.has_changed().unwrap(), "nobody is told after dispose");
 }

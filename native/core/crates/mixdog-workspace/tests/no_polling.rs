@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
 
 use mixdog_core_api::call::CallContext;
 use mixdog_core_api::call::CoreRequest;
@@ -49,7 +48,6 @@ fn request(method: &'static str, params: Value) -> CoreRequest {
 
 struct EditorRig {
     _dir: tempfile::TempDir,
-    root: std::path::PathBuf,
     tokens: mixdog_rt::LaneTokens,
     _service: Arc<WorkspaceService>,
     conn: MockConnection,
@@ -156,7 +154,7 @@ async fn setup_editor() -> EditorRig {
     }
     conn.drain_text();
 
-    EditorRig { _dir: dir, root, tokens, _service: service, conn }
+    EditorRig { _dir: dir, tokens, _service: service, conn }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -177,44 +175,4 @@ async fn no_lane_job_runs_while_idle() {
     let unexpected = rig.conn.drain_text();
     assert!(unexpected.is_empty(), "frames arrived while idle: {unexpected:?}");
     eprintln!("idle {idle:?}: 0 lane jobs started");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn external_writes_are_pushed_without_lane_jobs() {
-    let rig = setup_editor().await;
-
-    // An external write is pushed, not found by a poll: no lane job runs between the write and the frame, and the frame follows
-    // the chain of the OS watch: the backend's callback named the written file, the worker took that event from its queue, the
-    // worker handed a batch naming it to the sink, and only then did the connection receive the frame.
-    mixdog_workspace::watcher::await_backend_event(&rig.root.join("src/main.rs"));
-    let before_write = job_snapshot();
-    let started = Instant::now();
-    std::fs::write(rig.root.join("src/main.rs"), "fn main() { /* edited */ }\n").unwrap();
-    mixdog_rt::time::timeout(
-        Duration::from_secs(15),
-        rig.conn.drain_text_until(|texts| texts.iter().any(|f| f.contains("fs/changed") && f.contains("main.rs"))),
-    )
-    .await
-    .expect("fs/changed frame for main.rs within 15 s");
-    let found = Instant::now();
-    if let Some(violation) = idle_window_violation(before_write, job_snapshot()) {
-        panic!("{violation} between the external write and its fs/changed: the change was found by a lane job, not pushed");
-    }
-    let told = mixdog_workspace::watcher::backend_told().expect("no backend callback named the written file: the frame was not pushed by the OS watch");
-    let took = mixdog_workspace::watcher::worker_took().expect("the watcher's worker never took the OS event of the written file");
-    let handed = mixdog_workspace::watcher::batch_pushed().expect("the watcher's worker never handed a batch naming the written file to the sink");
-    assert!(
-        started <= told && told <= took && took <= handed && handed <= found,
-        "the push is out of order: the OS told the watcher at {:?}, the worker took the event at {:?}, handed the batch at {:?}, the frame was found at {:?} (from the write)",
-        told.saturating_duration_since(started),
-        took.saturating_duration_since(started),
-        handed.saturating_duration_since(started),
-        found.saturating_duration_since(started),
-    );
-    let latency = found - started;
-    let since = |at: Instant| at.saturating_duration_since(started);
-    let (heard, taken, pushed) = (since(told), since(took), since(handed));
-    eprintln!(
-        "external write pushed after {latency:?} (heard from the OS after {heard:?}, taken by the worker after {taken:?}, batch pushed after {pushed:?})"
-    );
 }

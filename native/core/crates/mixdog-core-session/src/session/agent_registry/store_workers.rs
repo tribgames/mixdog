@@ -188,11 +188,6 @@ impl KeptMemory {
         (self.revision, answer)
     }
 
-    #[cfg(test)]
-    pub(super) fn changed_counts(&self) -> (usize, usize) {
-        (self.changed.len(), self.changed_at.len())
-    }
-
     fn all(&self) -> Vec<(String, u64, Row)> {
         let mut all: Vec<(String, u64, Row)> = self.maps.iter().map(|(id, (at, map))| (id.clone(), *at, map.clone())).collect();
         all.sort_by_key(|(_, at, _)| *at);
@@ -1525,12 +1520,6 @@ impl StoreWorkers {
     #[cfg(test)]
     pub(crate) async fn idle(&self) {
         self.writers.queues_empty().await;
-    }
-
-    /// How many outcomes the flushes' ledger holds.
-    #[cfg(test)]
-    pub(crate) fn ledger_len(&self) -> usize {
-        self.writers.lanes().closed.values().map(Vec::len).sum()
     }
 
     /// The stop of the writer, once its producers have stopped: admission is sealed under the lock a write is accepted

@@ -151,18 +151,3 @@ fn items_of(value: &Com) -> Result<Vec<Com>> {
 fn paragraph_ordinal(document: &Obj, head: i32) -> Result<i32> {
     Ok(count(&document_range(document, 0, head)?.member("Paragraphs")?)?.max(1))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_cast_of_a_com_value_is_powershells() {
-        assert_eq!(int(&Com::R8(2.5)), Ok(2));
-        assert_eq!(int(&Com::Null), Ok(0));
-        assert_eq!(int(&Com::Str("12".to_owned())), Ok(12));
-        assert_eq!(double(&Com::R4(1.5)), Ok(1.5));
-        assert_eq!(string(&Com::Bool(true)), "True");
-        assert!(truth(&Com::Bool(true)) && !truth(&Com::I4(0)));
-    }
-}

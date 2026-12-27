@@ -90,17 +90,6 @@ impl StatusTracker {
         }
     }
 
-    /// `_noteSyncOutcome(error)`: the blocking calls feed the health on Linux only.
-    pub fn note_sync_outcome(&self, failure: Option<(&str, FailureCode)>) {
-        if !self.linux {
-            return;
-        }
-        match failure {
-            Some((message, code)) => self.note_failure(message, code),
-            None => self.note_ok(),
-        }
-    }
-
     /// `keychainStatus()` (the part that needs no file read).
     pub fn snapshot(&self) -> Snapshot {
         let raw = self.raw().clone();

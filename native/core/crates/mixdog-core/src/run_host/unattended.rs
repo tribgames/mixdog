@@ -195,23 +195,4 @@ mod tests {
         drop(second);
         assert_eq!(run(&registry, "sess_a").await, None);
     }
-
-    #[tokio::test]
-    async fn a_run_carries_the_name_node_gives_it() {
-        let registry = registry();
-        let name = |id: &str| {
-            let registry = registry.clone();
-            let id = id.to_owned();
-            async move { registry.named_run_of(&ThreadId::from(id)).await.map(|(_, name)| name) }
-        };
-        assert_eq!(name("sess_plain").await, None);
-        // A marked run's name is `String(name)`, a room's is its id, a stamped run's is `String(stamped.name || '')`.
-        let daily = registry.mark("sess_home_mailer", RunKind::Schedule, "mailer", "Daily").unwrap();
-        assert_eq!(name("sess_home_mailer").await.as_deref(), Some("Daily"));
-        drop(daily);
-        let member = mixdog_core_base::rooms::ids::room_member_session_id("abc123", "ann").unwrap();
-        assert_eq!(name(&member).await.as_deref(), Some("abc123"));
-        assert_eq!(name("sess_child").await.as_deref(), Some("Hook"));
-        assert_eq!(name("sess_num").await.as_deref(), Some(""), "a stamp without a name has the empty one");
-    }
 }

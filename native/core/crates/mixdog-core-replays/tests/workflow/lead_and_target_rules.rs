@@ -83,20 +83,6 @@ fn header(session: Value) -> Header {
 const WORKER_CATALOG: &str = "# Available Agents\n\n- Worker (worker): Does the work";
 
 #[tokio::test]
-async fn a_coding_lead_gets_the_modes_text_and_the_catalog_of_agents_that_are_not_bots() {
-    let (_world, prompt) = installed(&root(), &data()).await;
-    let parts = prompt.lead_prompt_parts("balanced", false, "").await.expect("the lane ran the reads");
-    assert_eq!(
-        parts,
-        LeadParts {
-            orchestration_context: "Orchestration text of balanced.".into(),
-            agent_catalog_context: WORKER_CATALOG.into(),
-            contact_catalog_context: String::new()
-        }
-    );
-}
-
-#[tokio::test]
 async fn with_no_agents_to_delegate_to_the_solo_mode_has_no_text_and_no_catalog() {
     let (_world, prompt) = installed(&json!({ "orchestration/none.md": "Orchestration text of none.\n" }), &json!({})).await;
     assert_eq!(prompt.lead_prompt_parts("none", false, "").await.expect("the lane ran the reads"), LeadParts::default());

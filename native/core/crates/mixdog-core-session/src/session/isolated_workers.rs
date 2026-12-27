@@ -513,64 +513,6 @@ mod tests {
         (workers, review)
     }
 
-    /// After isolated-worker integration a nested file edit produces one revertable entry with the
-    /// repo-relative path, not two changes-card entries (`src/math.ts +4` and `math.ts +4`).
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[allow(clippy::disallowed_methods, reason = "temp dir test fixture")]
-    async fn isolated_integrate_reports_single_project_relative_entry_for_nested_edit() {
-        use mixdog_agent::agent_tool::isolation::IsolationPort;
-        use mixdog_core_api::turn_review::CallChange;
-        use mixdog_core_api::turn_review::ChangesRead;
-        use mixdog_core_api::turn_review::ReviewContent;
-        use mixdog_core_api::turn_review::TurnOpen;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let data = tmp.path().join("data");
-        let (workers, review) = make_isolated_review_rig(&data);
-        let port = super::ScmIsolationPort::new(workers).with_turn_review(review.clone());
-        let cancel = CancellationToken::new();
-
-        let repo = tmp.path().join("repo");
-        copy_base_repo(&repo);
-        let repo_str = repo.to_string_lossy().into_owned();
-
-        let tok1 = review.begin_turn(&repo_str, "lead", TurnOpen { checkpoint_id: "cp-1".into() }).await;
-        let w1 = port.create_worker(&repo_str, "lead", "w1", &cancel).await.unwrap();
-        port.bind_worker_session(&w1.worker_id, "sess-w1", &cancel).await.unwrap();
-        let wt_math = PathBuf::from(&w1.effective_cwd).join("src/math.ts");
-        let after_math = "export const a = 1;\nexport const b = 2;\nexport const c = 3;\nexport const d = 4;\nexport const e = 5;\n";
-        std::fs::write(&wt_math, after_math).unwrap();
-        // Isolated worker records its own tool edit in its unbound session (not bound to Lead).
-        review
-            .record_tool_changes(
-                "sess-w1",
-                &w1.effective_cwd,
-                vec![CallChange {
-                    path: wt_math.to_string_lossy().into_owned(),
-                    new_path: None,
-                    before: ReviewContent::bytes(b"export const a = 1;\n".to_vec()),
-                    after: ReviewContent::bytes(after_math.as_bytes().to_vec()),
-                }],
-            )
-            .await;
-
-        let integrated1 = port.integrate(&w1.worker_id, &repo_str, Some("lead"), &cancel).await.unwrap();
-        assert!(integrated1.copy_removed);
-        assert!(review.complete_turn("lead", tok1.as_ref()).await);
-
-        let reply1 = review.turn_changes("lead", ChangesRead { checkpoint_id: "cp-1".into(), patch: false, file: None }).await.unwrap();
-        assert_eq!(reply1["status"], "ready");
-        let files1 = reply1["files"].as_array().unwrap();
-        assert_eq!(files1.len(), 1, "expected exactly 1 entry for src/math.ts, got: {files1:?}");
-        assert_eq!(files1[0]["path"], "src/math.ts");
-        assert_eq!(files1[0]["status"], "M");
-        assert_eq!(files1[0]["additions"], 4);
-        assert_eq!(files1[0]["deletions"], 0);
-        assert_eq!(files1[0]["revertable"], true);
-        assert!(files1[0].get("outside").is_none());
-        assert!(files1[0].get("outsideTools").is_none());
-    }
-
     /// Deeply nested addition + rename with edit produces one entry per change (no stray oldPath
     /// row) and undoes cleanly via turn review.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

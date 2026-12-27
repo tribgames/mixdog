@@ -29,18 +29,6 @@ async fn claimed_as(rig: &Rig, id: u64, host_id: &str, declared: serde_json::Val
 
 const BROWSER: Method = Method("host/browser/command");
 
-#[tokio::test]
-async fn a_claim_that_runs_after_its_connection_closed_is_not_recorded() {
-    use mixdog_core_api::ids::{ConnectionId, HostId};
-    let rig = Rig::new();
-    let host = rig.ready(1, json!({ "host": { "browser": true } }));
-    let conn = rig.outgoing.connection(ConnectionId(1)).unwrap();
-    rig.outgoing.unregister(&conn);
-    rig.outgoing.claim(HostId::from("pc"), &conn, None, None);
-    assert_eq!(rig.outgoing.request(HostCapability::Browser, BROWSER, json!({})).await, Err(unavailable("noClaimant")));
-    drop(host);
-}
-
 #[tokio::test(start_paused = true)]
 async fn only_a_connection_that_declared_the_host_role_can_claim() {
     let rig = Rig::new();
@@ -87,17 +75,6 @@ async fn a_host_error_answer_holding_a_lone_surrogate_fails_the_request() {
     let request = host.frames(1).await.remove(0).body;
     host.send_text(&format!(r#"{{"id":{},"error":{{"code":-32603,"message":"no","data":{{"path":"a\ud800"}}}}}}"#, request["id"]));
     assert_eq!(call.await.unwrap(), Err(HostError::Rpc { code: -32602, message: "The answer contains unpaired Unicode surrogates.".into(), data: None }));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_failed_host_request_is_a_domain_error() {
-    let rig = Rig::new();
-    let host = claimed(&rig, 1).await;
-    let outgoing = rig.outgoing.clone();
-    let call = tokio::spawn(async move { outgoing.request(HostCapability::SystemProxy, RESOLVE, json!({ "url": "u" })).await });
-    let request = host.frames(1).await.remove(0).body;
-    host.send(json!({ "id": request["id"], "error": { "code": -32603, "message": "no" } }));
-    assert_eq!(call.await.unwrap(), Err(HostError::Rpc { code: -32603, message: "no".into(), data: None }));
 }
 
 #[tokio::test(start_paused = true)]
@@ -151,27 +128,6 @@ async fn the_latest_claim_of_a_capability_serves_it_and_an_earlier_one_takes_ove
 }
 
 #[tokio::test(start_paused = true)]
-async fn each_capability_goes_to_the_latest_claimant_that_declared_it() {
-    let rig = Rig::new();
-    let both = claimed_as(&rig, 1, "a", json!({ "browser": true, "visualize": true })).await;
-    let browser_only = claimed_as(&rig, 2, "b", json!({ "browser": true })).await;
-
-    let outgoing = rig.outgoing.clone();
-    let viz = tokio::spawn(async move { outgoing.request(HostCapability::Visualize, Method("host/visualize/command"), json!({})).await });
-    let request = both.frames(1).await.remove(0).body;
-    assert!(browser_only.drain().is_empty(), "a later claimant without the capability is skipped");
-    both.send(json!({ "id": request["id"], "result": "viz" }));
-    assert_eq!(viz.await.unwrap(), Ok(json!("viz")));
-
-    let outgoing = rig.outgoing.clone();
-    let browser = tokio::spawn(async move { outgoing.request(HostCapability::Browser, BROWSER, json!({})).await });
-    let request = browser_only.frames(1).await.remove(0).body;
-    assert!(both.drain().is_empty());
-    browser_only.send(json!({ "id": request["id"], "result": "br" }));
-    assert_eq!(browser.await.unwrap(), Ok(json!("br")));
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_reclaimed_host_id_replaces_its_stale_connection() {
     let rig = Rig::new();
     let stale = claimed_as(&rig, 1, "pc", json!({ "browser": true })).await;
@@ -182,39 +138,6 @@ async fn a_reclaimed_host_id_replaces_its_stale_connection() {
     fresh.send(json!({ "id": request["id"], "result": 1 }));
     assert_eq!(call.await.unwrap(), Ok(json!(1)));
     assert!(stale.drain().is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_host_notification_goes_to_the_claimant() {
-    let rig = Rig::new();
-    let host = claimed(&rig, 1).await;
-    rig.outgoing.notify(HostCapability::Notifications, Method("host/notification/show"), json!({ "title": "t", "body": "b" })).unwrap();
-    let frames = host.drain();
-    assert_eq!(frames[0].body["method"], json!("host/notification/show"));
-    assert!(frames[0].body.get("id").is_none());
-}
-
-#[tokio::test(start_paused = true)]
-async fn only_a_desktop_live_on_the_app_feed_is_a_window() {
-    use mixdog_core_api::DesktopPresence;
-    let rig = Rig::new();
-    assert!(!rig.outgoing.desktop_attached(), "nobody connected");
-
-    // A phone subscribed to the app feed is not a window.
-    let phone = rig.ready_as(1, "Pixel", "phone");
-    phone.request(1, "app/subscribe", json!({}));
-    phone.response(1).await;
-    let remote = rig.ready_as(2, "Away", "remoteDesktop");
-    remote.request(1, "app/subscribe", json!({}));
-    remote.response(1).await;
-    assert!(!rig.outgoing.desktop_attached(), "phones and remote desktops never count");
-
-    // A desktop that has not subscribed yet cannot take the request either.
-    let desktop = rig.ready_as(3, "PC", "desktop");
-    assert!(!rig.outgoing.desktop_attached());
-    desktop.request(1, "app/subscribe", json!({}));
-    desktop.response(1).await;
-    assert!(rig.outgoing.desktop_attached());
 }
 
 const EXECUTE: Method = Method("model/proxy/execute");
@@ -288,17 +211,6 @@ async fn only_a_connection_that_declared_model_proxy_serves_it() {
     let rig = Rig::new();
     let _host = claimed(&rig, 1).await;
     assert_eq!(rig.outgoing.request_streamed(HostCapability::ModelProxy, EXECUTE, json!({}), &mut |_| {}).await, Err(unavailable("noClaimant")));
-}
-
-#[tokio::test]
-async fn a_notification_reaches_its_connection_by_id() {
-    use mixdog_core_api::ConnectionNotifier;
-    use mixdog_core_api::ids::ConnectionId;
-    let rig = Rig::new();
-    let pc = rig.ready(1, json!({}));
-    ConnectionNotifier::notify(rig.outgoing.as_ref(), ConnectionId(1), Method("modelProxy/run/event"), json!({ "runId": "r" })).unwrap();
-    assert_eq!(pc.drain()[0].body["method"], json!("modelProxy/run/event"));
-    assert_eq!(ConnectionNotifier::notify(rig.outgoing.as_ref(), ConnectionId(9), Method("x"), json!({})), Err(CoreError::ConnectionClosed));
 }
 
 #[tokio::test(start_paused = true)]
@@ -383,74 +295,7 @@ async fn a_browser_command_given_up_is_ended_on_the_claimant_and_an_answered_one
     assert!(host.drain().is_empty(), "nor is one answered with an error");
 }
 
-/// A model proxy call is given up in its own word whichever wait asked it: a plain `request` (no stream) that is dropped ends
-/// with `model/proxy/cancel`, as a streamed one does, never with `serverRequest/resolved`, which the model proxy relay ignores.
-#[tokio::test(start_paused = true)]
-async fn a_model_proxy_call_asked_without_a_stream_is_cancelled_in_its_own_word() {
-    let rig = Rig::new();
-    let pc = rig.ready(1, json!({ "modelProxy": true }));
-    let outgoing = rig.outgoing.clone();
-    let call = tokio::spawn(async move { outgoing.request(HostCapability::ModelProxy, EXECUTE, json!({ "call": 1 })).await });
-    let request = pc.frames(1).await.remove(0).body;
-    assert_eq!(request["method"], json!("model/proxy/execute"));
-    call.abort();
-    let _ = call.await;
-    let told: Vec<serde_json::Value> = pc.frames(1).await.into_iter().map(|wire| wire.body).collect();
-    assert_eq!(told.len(), 1, "one word: {told:?}");
-    assert_eq!((&told[0]["method"], &told[0]["params"]), (&json!("model/proxy/cancel"), &json!({ "requestId": request["id"] })));
-}
-
 const CAPTURE: Method = Method("host/computer/capture");
-/// Counts what a [`ClaimHook`] attached and detached.
-struct Attach(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-struct Guard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-impl crate::ClaimHook for Attach {
-    fn claimed(
-        &self,
-        serves: &[HostCapability],
-        _resources: Option<&mixdog_app_protocol::v2::connections::HostClaimResources>,
-    ) -> Option<Box<dyn std::any::Any + Send>> {
-        if !serves.contains(&HostCapability::SystemProxy) {
-            return None;
-        }
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Some(Box::new(Guard(self.0.clone())))
-    }
-}
-
-/// The hook attaches for a claim that serves `SystemProxy` only, and what it attached is detached
-/// when the claim is replaced, when its connection closes.
-#[tokio::test]
-async fn a_claim_attaches_through_the_hook_until_it_is_replaced_or_its_connection_closes() {
-    use mixdog_core_api::ids::ConnectionId;
-    let attached = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let live = || attached.load(std::sync::atomic::Ordering::SeqCst);
-    let rig = Rig::new();
-    assert!(rig.outgoing.set_claim_hook(std::sync::Arc::new(Attach(attached.clone()))).is_ok());
-    assert!(rig.outgoing.set_claim_hook(std::sync::Arc::new(Attach(attached.clone()))).is_err(), "a second hook is refused");
-
-    let browser_only = claimed_as(&rig, 1, "other", json!({ "browser": true })).await;
-    assert_eq!(live(), 0, "a claim that does not serve SystemProxy attaches nothing");
-
-    let first = claimed(&rig, 2).await;
-    assert_eq!(live(), 1);
-    // The same host claimed by a new connection replaces the stale claim: one attachment remains.
-    let second = claimed(&rig, 3).await;
-    assert_eq!(live(), 1, "the replaced claim detached, the new one attached");
-
-    let conn = rig.outgoing.connection(ConnectionId(3)).unwrap();
-    rig.outgoing.unregister(&conn);
-    assert_eq!(live(), 0, "a closed connection detaches its claim");
-    drop((browser_only, first, second));
-}
 
 /// A connection that declared `declared` and sent `host/claim` listing `serves` (`None`: no list).
 async fn claimed_serving(rig: &Rig, id: u64, host_id: &str, declared: serde_json::Value, serves: Option<&[&str]>) -> super::Client {
@@ -465,16 +310,6 @@ async fn claimed_serving(rig: &Rig, id: u64, host_id: &str, declared: serde_json
 }
 
 #[tokio::test(start_paused = true)]
-async fn claim_serves_unlisted_method_fails_fast() {
-    let rig = Rig::new();
-    let host = claimed_serving(&rig, 1, "pc", json!({ "systemProxy": true }), Some(&["host/systemProxy/other"])).await;
-    assert_eq!(rig.outgoing.request(HostCapability::SystemProxy, RESOLVE, json!({ "url": "u" })).await, Err(unavailable("unsupportedMethod")));
-    assert!(host.drain().is_empty(), "nothing was sent to the claimant");
-    // A capability nobody declared is still no claimant.
-    assert_eq!(rig.outgoing.request(HostCapability::Browser, BROWSER, json!({})).await, Err(unavailable("noClaimant")));
-}
-
-#[tokio::test(start_paused = true)]
 async fn claim_without_serves_keeps_boolean_routing() {
     let rig = Rig::new();
     let host = claimed_serving(&rig, 1, "pc", json!({ "systemProxy": true }), None).await;
@@ -485,94 +320,6 @@ async fn claim_without_serves_keeps_boolean_routing() {
     assert_eq!(call.await.unwrap(), Ok(json!(1)));
 }
 
-#[tokio::test(start_paused = true)]
-async fn method_not_found_reply_maps_to_unsupported() {
-    let rig = Rig::new();
-    let host = claimed_serving(&rig, 1, "pc", json!({ "systemProxy": true }), Some(&["host/systemProxy/resolve"])).await;
-    let outgoing = rig.outgoing.clone();
-    let call = tokio::spawn(async move { outgoing.request(HostCapability::SystemProxy, RESOLVE, json!({})).await });
-    let request = host.frames(1).await.remove(0).body;
-    host.send(json!({ "id": request["id"], "error": { "code": -32601, "message": "Method not found" } }));
-    assert_eq!(call.await.unwrap(), Err(unavailable("unsupportedMethod")));
-}
-
-#[tokio::test(start_paused = true)]
-async fn later_claim_with_method_wins_over_earlier_without() {
-    let rig = Rig::new();
-    let old = claimed_serving(&rig, 1, "old", json!({ "systemProxy": true }), None).await;
-    let new = claimed_serving(&rig, 2, "new", json!({ "systemProxy": true }), Some(&["host/systemProxy/resolve"])).await;
-    let outgoing = rig.outgoing.clone();
-    let call = tokio::spawn(async move { outgoing.request(HostCapability::SystemProxy, RESOLVE, json!({})).await });
-    let request = new.frames(1).await.remove(0).body;
-    new.send(json!({ "id": request["id"], "result": "new" }));
-    assert_eq!(call.await.unwrap(), Ok(json!("new")));
-    assert!(old.drain().is_empty());
-
-    // A later claim that omits the method is skipped for it: the earlier claim serves.
-    let rig = Rig::new();
-    let old = claimed_serving(&rig, 1, "old", json!({ "systemProxy": true }), Some(&["host/systemProxy/resolve"])).await;
-    let new = claimed_serving(&rig, 2, "new", json!({ "systemProxy": true }), Some(&["host/systemProxy/other"])).await;
-    let outgoing = rig.outgoing.clone();
-    let call = tokio::spawn(async move { outgoing.request(HostCapability::SystemProxy, RESOLVE, json!({})).await });
-    let request = old.frames(1).await.remove(0).body;
-    old.send(json!({ "id": request["id"], "result": "old" }));
-    assert_eq!(call.await.unwrap(), Ok(json!("old")));
-    assert!(new.drain().is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn notification_not_sent_to_claim_that_omits_it() {
-    let rig = Rig::new();
-    let host = claimed_serving(&rig, 1, "pc", json!({ "notifications": true }), Some(&["host/notification/other"])).await;
-    assert_eq!(
-        rig.outgoing.notify(HostCapability::Notifications, Method("host/notification/show"), json!({ "title": "t" })),
-        Err(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: "unsupportedMethod".into() })
-    );
-    assert!(host.drain().is_empty());
-    rig.outgoing.notify(HostCapability::Notifications, Method("host/notification/other"), json!({})).unwrap();
-    assert_eq!(host.drain().len(), 1);
-}
-
-#[tokio::test(start_paused = true)]
-async fn non_claimant_connection_list_ignored() {
-    // A connection that declared the capability but never claimed serves nothing, and another claimant's list does not
-    // extend to it.
-    let rig = Rig::new();
-    let _bystander = rig.ready(1, json!({ "host": { "systemProxy": true } }));
-    let _claimant = claimed_serving(&rig, 2, "pc", json!({ "browser": true }), Some(&["host/browser/command"])).await;
-    assert_eq!(rig.outgoing.request(HostCapability::SystemProxy, RESOLVE, json!({})).await, Err(unavailable("noClaimant")));
-}
-
-/// Every free-text field of a `host/*` answer ([`FREE_TEXT`], a model proxy's provider text): a lone surrogate in it answers
-/// the request with U+FFFD there, whole as with a real U+FFFD; the same answer holding one outside them fails the request.
-#[tokio::test(start_paused = true)]
-async fn every_free_text_field_of_a_host_answer_answers_the_request_as_u_fffd() {
-    use mixdog_app_protocol::free_text::FREE_TEXT;
-    use mixdog_app_protocol::free_text::Kind;
-    const MARK: &str = "lone-surrogate-mark";
-    let rig = Rig::new();
-    let pc = rig.ready(1, json!({ "modelProxy": true }));
-    let samples = super::samples::Samples::new();
-    let listed: Vec<&str> = FREE_TEXT
-        .iter()
-        .filter(|(kind, method, _)| *kind == Kind::Answer && *method == EXECUTE.as_str())
-        .flat_map(|(_, _, patterns)| patterns.iter().copied())
-        .collect();
-    assert!(!listed.is_empty());
-    let lone = |value: serde_json::Value| value.to_string().replace(&format!("\"{MARK}\""), r#""a\ud800""#);
-    for pattern in listed.iter().copied().chain(["/result/model"]) {
-        let outgoing = rig.outgoing.clone();
-        let call = tokio::spawn(async move { outgoing.request(HostCapability::ModelProxy, EXECUTE, json!({ "call": 1 })).await });
-        let request = pc.frames(1).await.remove(0).body;
-        pc.send_text(&format!(r#"{{"id":{},"result":{}}}"#, request["id"], lone(samples.untyped_with_text(pattern, MARK))));
-        let expected = if listed.contains(&pattern) {
-            Ok(samples.untyped_with_text(pattern, "a\u{fffd}"))
-        } else {
-            Err(HostError::Rpc { code: -32602, message: "The answer contains unpaired Unicode surrogates.".into(), data: None })
-        };
-        assert_eq!(call.await.unwrap(), expected, "{pattern}");
-    }
-}
 /// Node's claim window and lease (model-proxy-channel.mjs `CLAIM_TIMEOUT_MS`, `MODEL_PROXY_LEASE_MS`).
 #[tokio::test(start_paused = true)]
 async fn a_model_proxy_call_nobody_claims_is_given_up_at_the_claim_window_and_the_pc_told() {

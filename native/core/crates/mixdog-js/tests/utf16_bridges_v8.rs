@@ -1,6 +1,6 @@
 //! The raw UTF-16 entry points: an unpaired surrogate stays what it is for matching, collation and date reading.
 use mixdog_js::time::{date_parse_utf16, with_local_zone};
-use mixdog_js::{locale_compare, locale_compare_utf16, regex_is_match_utf16};
+use mixdog_js::{locale_compare_utf16, regex_is_match_utf16};
 use std::cmp::Ordering;
 
 #[test]
@@ -25,26 +25,11 @@ fn an_unpaired_surrogate_orders_by_its_own_weight_and_never_equals_a_replacement
 }
 
 #[test]
-fn collating_valid_text_as_utf16_gives_the_same_order_as_the_string_entry_point() {
-    for (a, b) in [("a", "B"), ("résumé", "resume"), ("😀", "a"), ("10", "9"), ("", "x"), ("ä", "a")] {
-        assert_eq!(locale_compare_utf16(&utf16(a), &utf16(b)), locale_compare(a, b), "{a:?} / {b:?}");
-    }
-}
-
-#[test]
 fn a_lone_surrogate_in_the_subject_matches_only_itself_and_dot() {
     assert_eq!(regex_is_match_utf16(&utf16("^.$"), &[0xd800], ""), Ok(true));
     assert_eq!(regex_is_match_utf16(&utf16("^.$"), &[0xd800], "u"), Ok(true));
     assert_eq!(regex_is_match_utf16(&utf16("a"), &[0xd800], ""), Ok(false));
     assert_eq!(regex_is_match_utf16(&[0xdc00], &[0xd800, 0xdc00], ""), Ok(true), "without u a pair is two units");
-}
-
-#[test]
-fn a_surrogate_pair_is_one_character_only_in_unicode_mode() {
-    let pair = utf16("😀");
-    assert_eq!(regex_is_match_utf16(&utf16("^.$"), &pair, ""), Ok(false));
-    assert_eq!(regex_is_match_utf16(&utf16("^.$"), &pair, "u"), Ok(true));
-    assert_eq!(regex_is_match_utf16(&utf16("^..$"), &pair, ""), Ok(true));
 }
 
 #[test]

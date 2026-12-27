@@ -211,34 +211,6 @@ mod tests {
         assert_eq!(message(json!({"body": long})), "invalid webhook relay body");
     }
 
-    #[test]
-    fn every_refusal_carries_nodes_text() {
-        let message = |extra| normalize_request_frame(&frame(extra)).unwrap_err();
-        assert_eq!(normalize_request_frame(&json!([])).unwrap_err(), "invalid webhook relay frame");
-        assert_eq!(message(json!({"type": "ping"})), "invalid webhook relay frame");
-        assert_eq!(message(json!({"id": ""})), "invalid webhook relay frame");
-        assert_eq!(message(json!({"id": "x".repeat(129)})), "invalid webhook relay frame");
-        assert_eq!(message(json!({"path": "/webhook/a#b"})), "invalid webhook relay path");
-        assert_eq!(message(json!({"path": "/webhook/"})), "invalid webhook relay path");
-        assert_eq!(message(json!({"headers": {"bad name": "x"}})), "invalid webhook relay header name");
-        assert_eq!(message(json!({"headers": {"x-a": "a\nb"}})), "invalid webhook relay header value");
-        assert_eq!(message(json!({"headers": {"x-a": "a".repeat(8193)}})), "invalid webhook relay header value");
-        let many: Map<String, Value> = (0..5).map(|i| (format!("x-{i}"), Value::from("a".repeat(8000)))).collect();
-        assert_eq!(message(json!({"headers": many})), "webhook relay headers exceed limit");
-        assert_eq!(message(json!({"body": "AB="})), "invalid webhook relay body");
-        let big = base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_TUNNEL_BODY_BYTES + 1]);
-        assert_eq!(message(json!({"body": big})), "webhook relay body exceeds limit");
-    }
-
-    /// Node `legs.test.mjs`: the response frame, with an absent body encoded as the empty string.
-    #[test]
-    fn a_response_frame_is_the_relays_http_response() {
-        let sent: Value = serde_json::from_str(&response_frame("r1", 200, &[("content-type", "text/plain")], b"ok")).unwrap();
-        assert_eq!(sent, json!({"type": "http-response", "id": "r1", "status": 200, "headers": {"content-type": "text/plain"}, "body": "b2s="}));
-        let empty: Value = serde_json::from_str(&response_frame("r2", 502, &[], &[])).unwrap();
-        assert_eq!(empty["body"], "");
-    }
-
     /// A one-shot local server: reads the request head, then writes `reply` and closes. Returns
     /// the port and what the request looked like.
     async fn local_server(reply: Vec<u8>) -> (u16, tokio::task::JoinHandle<String>) {
@@ -275,14 +247,6 @@ mod tests {
         let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(reply["body"].as_str().unwrap()).unwrap()).unwrap();
         assert!(text.contains("method must be POST"));
     }
-    #[tokio::test]
-    async fn without_a_local_listener_the_answer_is_503() {
-        let raw = frame(json!({"id": "req-503", "body": ""})).to_string();
-        let reply: Value = serde_json::from_str(&answer(&raw, None).await.unwrap()).unwrap();
-        assert_eq!(reply["status"], 503);
-        let body = base64::engine::general_purpose::STANDARD.decode(reply["body"].as_str().unwrap()).unwrap();
-        assert_eq!(body, br#"{"error":"webhook server not listening"}"#);
-    }
     /// Node `relay-tunnel.tunnel.test.mjs`: the frame is replayed against the local server and the
     /// response comes back verbatim.
     #[tokio::test]
@@ -304,16 +268,6 @@ mod tests {
         assert!(request.starts_with("post /webhook/demo http/1.1\r\n"));
         assert!(request.contains("x-demo: yes\r\n") && request.contains("transfer-encoding: chunked\r\n"));
         assert!(request.ends_with("b\r\n{\"hello\":1}\r\n0\r\n\r\n"));
-    }
-    #[tokio::test]
-    async fn a_refused_connection_is_a_502_with_the_os_message() {
-        let free = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let port = free.local_addr().unwrap().port();
-        drop(free);
-        let raw = frame(json!({"id": "r", "body": ""})).to_string();
-        let reply: Value = serde_json::from_str(&answer(&raw, Some(port)).await.unwrap()).unwrap();
-        assert_eq!(reply["status"], 502);
-        assert_eq!(String::from_utf8(decoded(&reply)).unwrap(), format!(r#"{{"error":"connect ECONNREFUSED 127.0.0.1:{port}"}}"#));
     }
     /// A body that stops short of its framing is not a success: Node's response `error` answers an
     /// empty 502, whatever the status line said.

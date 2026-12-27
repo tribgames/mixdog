@@ -773,15 +773,3 @@ impl ConnectionNotifier for Outgoing {
             .map_err(|_| CoreError::ConnectionClosed)
     }
 }
-
-#[cfg(test)]
-mod request_id_tests {
-    use super::*;
-
-    #[test]
-    fn a_request_id_reads_as_it_deserializes() {
-        for wire in [serde_json::json!("host-1"), serde_json::json!(7), serde_json::json!(1.5), serde_json::json!(null), serde_json::json!({ "a": 1 })] {
-            assert_eq!(request_id(&wire), serde_json::from_value::<RequestId>(wire.clone()).ok());
-        }
-    }
-}

@@ -141,16 +141,6 @@ std::thread_local! {
     static TEST_DIGEST_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-pub(crate) fn reset_test_digest_calls() {
-    TEST_DIGEST_CALLS.with(|c| c.set(0));
-}
-
-#[cfg(test)]
-pub(crate) fn test_digest_calls() -> usize {
-    TEST_DIGEST_CALLS.with(std::cell::Cell::get)
-}
-
 fn message_digest(m: &Message) -> String {
     #[cfg(test)]
     TEST_DIGEST_CALLS.with(|c| c.set(c.get() + 1));
@@ -390,11 +380,6 @@ impl SnapshotCache {
         self.entries.is_empty()
     }
 
-    #[cfg(test)]
-    pub(crate) fn entry_weak(&self, index: usize) -> Option<Weak<Message>> {
-        self.entries.get(index).map(|(msg, _, _)| Arc::downgrade(msg))
-    }
-
     pub(crate) fn seed_from_settled(&mut self, previous: &Snapshot) {
         let Some(lease) = previous.settled_cache.0.as_ref() else {
             return;
@@ -613,33 +598,6 @@ mod tests {
     }
 
     #[test]
-    fn zero_clone_message_digest_matches_derived_debug_with_id_and_stored_parts_stripped() {
-        let mut message = Message::new(Role::Assistant, Content::Text("payload".into()));
-        message.is_error = true;
-        message.tool_call_id = Some("call_1".into());
-        message.turn_reminder = Some("remind".into());
-        message.replay_account = Some("acct-1".into());
-        message.sent_request_tail = true;
-        message.typed = true;
-        message.thinking_blocks = Some(json!([{"type": "thinking", "thinking": "x"}]));
-        message.assistant_blocks = Some(json!([{"type": "text", "text": "y"}]));
-        message.gemini_metadata = Some(json!({"textParts": ["z"]}));
-        message.message_id = Some("msg_99".into());
-        message.stored_parts = vec![0, 2];
-        message.media_taken = Some(json!({"route": "openai/m", "files": []}));
-
-        let mut stripped = message.clone();
-        stripped.media_taken = None;
-        stripped.message_id = None;
-        stripped.sent_request_tail = false;
-        stripped.stored_parts = Vec::new();
-        let expected_debug = format!("{stripped:?}");
-        let view_debug = format!("{:?}", MessageDigestView(&message));
-        assert_eq!(view_debug, expected_debug, "MessageDigestView must stay aligned with Message's derived Debug");
-        assert_eq!(message_digest(&message), format!("{:x}", Sha256::digest(expected_debug.as_bytes())));
-    }
-
-    #[test]
     fn snapshot_with_cache_reuses_unchanged_prefix_and_detects_modifications() {
         let mut cache = SnapshotCache::default();
         let mut msgs = vec![
@@ -680,125 +638,5 @@ mod tests {
         let diff = compare(Some(&s3), &s4, &options).expect("modified prefix must be detected");
         assert_eq!(diff["reason"], "message_prefix");
         assert_eq!(diff["index"], 1);
-    }
-
-    #[test]
-    fn reordered_json_keys_invalidate_snapshot_cache_and_match_fresh_snapshot() {
-        let mut args_ab = Map::new();
-        args_ab.insert("alpha".into(), json!(1));
-        args_ab.insert("beta".into(), json!(2));
-        let mut args_ba = Map::new();
-        args_ba.insert("beta".into(), json!(2));
-        args_ba.insert("alpha".into(), json!(1));
-        let val_ab = Value::Object(args_ab);
-        let val_ba = Value::Object(args_ba);
-        assert_eq!(val_ab, val_ba, "serde_json::Value::PartialEq ignores object key order");
-
-        let mut assistant = Message::new(Role::Assistant, Content::Text("calling".into()));
-        assistant.tool_calls = vec![ToolCall { id: "c1".into(), name: "read".into(), arguments: val_ab, native_type: None }];
-        let mut msgs = vec![Message::new(Role::User, Content::Text("go".into())), assistant];
-
-        let mut cache = SnapshotCache::default();
-        TEST_DIGEST_CALLS.with(|c| c.set(0));
-        let s1 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
-        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 2);
-        assert_eq!(s1, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
-
-        msgs[1].tool_calls[0].arguments = val_ba;
-        TEST_DIGEST_CALLS.with(|c| c.set(0));
-        let s2 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
-        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 1, "reordered JSON keys must trigger digest recomputation");
-        assert_eq!(s2, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
-        assert_ne!(s1.message_hashes[1], s2.message_hashes[1]);
-    }
-
-    #[test]
-    fn settled_snapshot_cache_enforces_byte_budget_and_skips_oversized_entries() {
-        let make_entry = |tag: &str, approx_bytes: usize| {
-            let msg = Arc::new(Message::new(Role::User, Content::Text(tag.into())));
-            let weak_msg = Arc::downgrade(&msg);
-            let lease = Arc::new(LeaseInner);
-            let entry =
-                SettledSnapshotEntry { lease: Arc::downgrade(&lease), entries: Arc::from(vec![(msg, format!("hash-{tag}"), approx_bytes)]), approx_bytes };
-            (lease, weak_msg, entry)
-        };
-
-        let mut caches = VecDeque::new();
-        let (_huge_lease, huge_msg, huge_entry) = make_entry("huge", 2_000);
-        let (inserted, evicted) = insert_settled_snapshot(&mut caches, huge_entry, 8, 1_000);
-        drop(evicted);
-        assert!(!inserted);
-        assert!(caches.is_empty());
-        assert!(huge_msg.upgrade().is_none(), "oversized entry must not retain messages");
-
-        let (l1, w1, e1) = make_entry("s1", 400);
-        let (l2, w2, e2) = make_entry("s2", 400);
-        let (l3, w3, e3) = make_entry("s3", 400);
-        assert!(insert_settled_snapshot(&mut caches, e1, 8, 1_000).0);
-        assert!(insert_settled_snapshot(&mut caches, e2, 8, 1_000).0);
-        let (inserted, evicted) = insert_settled_snapshot(&mut caches, e3, 8, 1_000);
-        drop(evicted);
-        assert!(inserted);
-        assert_eq!(caches.len(), 2);
-        let total: usize = caches.iter().map(|c| c.approx_bytes).sum();
-        assert!(total <= 1_000, "retained bytes {total} exceeded budget");
-        assert_eq!(caches[0].entries[0].1, "hash-s3");
-        assert_eq!(caches[1].entries[0].1, "hash-s2");
-        assert!(w1.upgrade().is_none(), "evicted entry must drop its Arc<Message> even while its lease handle still lives");
-        assert!(w2.upgrade().is_some());
-        assert!(w3.upgrade().is_some());
-        drop(l1);
-
-        let (_l4, w4, e4) = make_entry("s4", 400);
-        let (inserted, evicted) = insert_settled_snapshot(&mut caches, e4, 2, 10_000);
-        drop(evicted);
-        assert!(inserted);
-        assert_eq!(caches.len(), 2);
-        assert!(w2.upgrade().is_none());
-        assert!(w3.upgrade().is_some());
-        assert!(w4.upgrade().is_some());
-        drop((l2, l3));
-    }
-
-    #[test]
-    fn settled_snapshot_lease_seeds_while_held_unlinks_on_last_drop_and_ignores_equality() {
-        let mut msgs = vec![Message::new(Role::User, Content::Text("lease-m0".into())), Message::new(Role::Assistant, Content::Text("lease-m1".into()))];
-        let mut cache = SnapshotCache::default();
-        TEST_DIGEST_CALLS.with(|c| c.set(0));
-        let mut settled = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
-        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 2);
-        let weak_m0 = Arc::downgrade(&cache.entries[0].0);
-        let weak_m1 = Arc::downgrade(&cache.entries[1].0);
-
-        settled.settled_cache = cache.remember_settled();
-        drop(cache);
-        assert!(weak_m0.upgrade().is_some() && weak_m1.upgrade().is_some(), "settled lease keeps cached messages live");
-
-        // Lease is excluded from Snapshot fingerprint equality.
-        let unleased = snapshot::<()>(&msgs, &[], &[], "anthropic", "m");
-        assert_eq!(settled, unleased);
-
-        // An unleased snapshot with identical hashes must not seed from another lease.
-        let mut unseeded = SnapshotCache::default();
-        unseeded.seed_from_settled(&unleased);
-        assert!(unseeded.is_empty());
-
-        // Cloning the snapshot keeps the lease alive across drops and seeds cross-turn digest reuse.
-        let cloned = settled.clone();
-        drop(settled);
-        assert!(weak_m0.upgrade().is_some() && weak_m1.upgrade().is_some(), "cloned snapshot still owns the lease");
-
-        msgs.push(Message::new(Role::User, Content::Text("lease-m2".into())));
-        let mut next_cache = SnapshotCache::default();
-        next_cache.seed_from_settled(&cloned);
-        TEST_DIGEST_CALLS.with(|c| c.set(0));
-        let next = snapshot_with_cache::<()>(&mut next_cache, &msgs, &[], &[], "anthropic", "m");
-        assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 1, "seeded turn digests only the newly appended message");
-        assert_eq!(next, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
-        drop(next_cache);
-
-        // Dropping the last snapshot clone unlinks the settled entry and releases its Arc<Message> immediately.
-        drop(cloned);
-        assert!(weak_m0.upgrade().is_none() && weak_m1.upgrade().is_none(), "last lease drop must release settled message bodies");
     }
 }

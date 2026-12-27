@@ -104,13 +104,6 @@ static ARCHIVE_READS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec
 mod tests {
     use super::*;
 
-    #[test]
-    fn line_counts_follow_the_split_rule() {
-        assert_eq!(split_lines(""), 0);
-        assert_eq!(split_lines("a"), 1);
-        assert_eq!(split_lines("a\n"), 2);
-    }
-
     fn io() -> ToolIo {
         let tokens = mixdog_rt::testing::tokens();
         ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io }

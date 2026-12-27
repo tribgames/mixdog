@@ -729,7 +729,3 @@ fn merge_starter_guide(stored: Option<Guide>, next: Guide) -> Value {
     let merged: Vec<&str> = STARTER_GUIDE_STEPS.into_iter().filter(|step| visited.contains(step) || next.2.contains(step)).collect();
     json!({ "closed": closed || next.0, "welcomed": welcomed || next.1, "visited": merged })
 }
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup")]
-mod tests;

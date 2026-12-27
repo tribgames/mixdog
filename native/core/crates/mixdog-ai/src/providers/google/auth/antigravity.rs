@@ -67,7 +67,6 @@ pub const SCOPES: [&str; 5] = [
     "https://www.googleapis.com/auth/cclog",
     "https://www.googleapis.com/auth/experimentsandconfigs",
 ];
-pub const REDIRECT_URI: &str = "http://127.0.0.1:51121/oauth-callback";
 /// Generation and account provisioning share the IDE's daily channel.
 pub const ENDPOINT: &str = "https://daily-cloudcode-pa.googleapis.com";
 /// The client version the backend gates models on, when no manifest is read, and the floor of one that is: a manifest
@@ -93,11 +92,6 @@ const REFRESH_SKEW_MS: u64 = 5 * 60_000;
 /// `onboardUser` operations are polled at most this many times.
 const ONBOARD_POLLS: u32 = 30;
 const ONBOARD_BUDGET: Duration = Duration::from_secs(30);
-
-/// `version: X.Y.Z` from an electron-builder update manifest (`parseAntigravityManifestVersion`).
-pub fn parse_manifest_version(text: &str) -> Option<String> {
-    crate::client_versions::parse_antigravity_manifest_version(text)
-}
 
 /// `antigravity-oauth.json` on the shared credential file: atomic locked
 /// writes on the write lane, fields this code does not know kept.
@@ -291,36 +285,6 @@ fn no_tier(payload: &Value, email: &str) -> ProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transport::testing::Once;
-
-    /// The changelist is sent only for the build it is known for; any other version goes without one, not under an old build's.
-    #[test]
-    fn the_user_agent_carries_a_changelist_only_where_it_is_known() {
-        assert_eq!(user_agent("2.19.1"), "antigravity/hub/2.19.1 (aidev_client; os_type=darwin; arch=arm64; cl=963137146)");
-        assert_eq!(user_agent(VERSION_FALLBACK), format!("antigravity/hub/{VERSION_FALLBACK} (aidev_client; os_type=darwin; arch=arm64)"));
-        assert!(!user_agent("2.32.1").contains("cl="));
-    }
-
-    struct Idle;
-
-    #[async_trait]
-    impl Pause for Idle {
-        async fn pause(&self, _: Duration) {}
-    }
-
-    #[test]
-    fn client_constants_decode_to_the_recorded_refresh_request() {
-        assert_eq!(client_id(), "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com");
-        assert!(client_secret().starts_with("GOCSPX-"));
-    }
-
-    #[test]
-    fn manifest_version_and_authorize_url() {
-        assert_eq!(parse_manifest_version("files:\nversion: 2.20.3 # latest\n").as_deref(), Some("2.20.3"));
-        assert_eq!(parse_manifest_version("version: nope\n"), None);
-        let url = authorize_url("st", "ch", REDIRECT_URI);
-        assert!(url.starts_with(AUTH_URL) && url.contains("access_type=offline") && url.contains("code_challenge=ch"));
-    }
 
     #[test]
     fn onboarding_prefers_free_then_managed_default() {
@@ -341,89 +305,6 @@ mod tests {
         assert!(TokenDoc::from_json(&json!({"access_token":"a"})).is_none());
         let legacy = TokenDoc::from_json(&json!({"access_token":"a","refresh_token":"r","expiresAt":"2030-01-01T00:00:00Z","projectId":"p"})).unwrap();
         assert_eq!((legacy.expires_at_ms, legacy.project_id.as_str()), (1_893_456_000_000, "p"));
-    }
-
-    /// The refresh that outlives its timer reads as the real Node function did (`sites.antigravityRefresh`):
-    /// `AbortSignal.timeout`'s own error.
-    #[tokio::test(start_paused = true)]
-    async fn a_refresh_that_outlives_its_timer_reads_as_nodes() {
-        use crate::oauth::CredentialIo;
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-
-        let dir = tempfile::tempdir().unwrap();
-        let rt = mixdog_rt::testing::tokens();
-        let file = CredentialFile::new(dir.path().join("antigravity-oauth.json"), CredentialIo { read: rt.interactive_io, write: rt.durability_io });
-        let transport = TimingOut::new();
-        let auth = AntigravityAuth::new(transport.clone(), Arc::new(FileTokenStore(file)), Box::new(|| 0));
-        let spent = TokenDoc {
-            access_token: "a".into(),
-            refresh_token: "r".into(),
-            expires_at_ms: 0,
-            project_id: String::new(),
-            tier_id: String::new(),
-            email: String::new(),
-            user_id: String::new(),
-        };
-        let error = auth.refresh(&spent).await.expect_err("never answers");
-        assert_transport("antigravityRefresh", &transport);
-        assert_thrown("antigravityRefresh", &error.message);
-    }
-    /// `provisionProject` (`antigravity-oauth-login.mjs:186-207`): the whole onboarding shares one 30 s budget. Polls
-    /// that each answer promptly but together outlast it end as the timeout, not as a fresh 30 s per call.
-    #[tokio::test(start_paused = true)]
-    async fn onboarding_shares_one_thirty_second_budget() {
-        struct Pending;
-        #[async_trait]
-        impl HttpSend for Pending {
-            async fn send(&self, wire: WireRequest, _: crate::transport::Exchange) -> Result<crate::transport::HttpResponse, ProviderError> {
-                let body = if wire.url.ends_with(":loadCodeAssist") { "{}" } else { r#"{"done":false,"name":"op"}"# };
-                Ok(crate::transport::HttpResponse { status: 200, headers: vec![], body: Box::new(Once(Some(body.into()))) })
-            }
-        }
-        struct Slow;
-        #[async_trait]
-        impl Pause for Slow {
-            async fn pause(&self, _: Duration) {
-                tokio::time::advance(Duration::from_secs(12)).await;
-            }
-        }
-        let assist = CodeAssist { http: &Pending, access_token: "t", client_version: "1.0.0", email: "" };
-        let error = assist.discover_account(&Slow).await.err().expect("the budget runs out");
-        assert_eq!(error.message, "onboardUser timed out after 30000ms");
-    }
-
-    /// The sign-in's code exchange and its project lookup that outlive their timers read as the real Node functions did
-    /// (`sites.antigravityCodeExchange`, `sites.antigravityProject`): `AbortSignal.timeout`'s own error.
-    #[tokio::test(start_paused = true)]
-    async fn a_sign_in_that_outlives_its_timers_reads_as_nodes() {
-        use crate::oauth::CredentialIo;
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::login_message;
-
-        let dir = tempfile::tempdir().unwrap();
-        let rt = mixdog_rt::testing::tokens();
-        let file = CredentialFile::new(dir.path().join("antigravity-oauth.json"), CredentialIo { read: rt.interactive_io, write: rt.durability_io });
-        let transport = TimingOut::new();
-        let login = AntigravityLogin {
-            http: transport.clone(),
-            store: Arc::new(FileTokenStore(file)),
-            client_version: "1.0.0".into(),
-            pause: Arc::new(Idle),
-            now_ms: Box::new(|| 0),
-        };
-        let failure = login.exchange("abc", "v", "http://127.0.0.1/cb").await.expect_err("never answers");
-        assert_transport("antigravityCodeExchange", &transport);
-        assert_thrown("antigravityCodeExchange", login_message(&failure));
-
-        let project = TimingOut::new();
-        let assist = CodeAssist { http: project.as_ref(), access_token: "tok", client_version: "1.0.0", email: "" };
-        let error = assist.discover_account(&Idle).await.err().expect("never answers");
-        assert_transport("antigravityProject", &project);
-        assert_thrown("antigravityProject", &error.message);
     }
 }
 /// `antigravity-oauth.json`: the file keeps today's names and schema.

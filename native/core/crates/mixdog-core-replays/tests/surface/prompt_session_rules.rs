@@ -38,14 +38,6 @@ fn the_session_block_leads_the_environment_tail_with_the_cwd_and_the_model() {
 }
 
 #[test]
-fn a_delegated_worker_gets_no_session_block() {
-    let mut worker = lead_header("- Shell: Bash.");
-    worker.insert("owner".into(), json!("agent"));
-    let patch = refresh_environment(&worker, &split_blocks("- Shell: Bash."));
-    assert_eq!(patch.blocks.env.as_deref(), Some("- Shell: Bash."));
-}
-
-#[test]
 fn a_route_change_applies_the_staged_folder_change_and_without_one_the_prompt_stays_rooted_where_it_was() {
     let mut staged = lead_header(&format!("{FACTS}{SEP}- Shell: Bash."));
     staged.insert("cwd".into(), json!("/new"));

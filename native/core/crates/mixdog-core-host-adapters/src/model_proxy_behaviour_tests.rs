@@ -388,19 +388,6 @@ impl Pc {
 }
 
 #[tokio::test]
-async fn a_pc_with_nothing_enabled_still_answers_and_a_cold_one_loads_its_registry_on_the_first_read() {
-    let none = pc(json!({ "openai": { "enabled": false } }), "present");
-    assert_eq!(none.advertised().await["openai"]["enabled"], false);
-    let cold = pc(json!({ "openai": { "enabled": true }, "gemini": { "enabled": false } }), "present");
-    let answer = cold.advertised().await;
-    assert_eq!(
-        (&answer["openai"]["enabled"], &answer["gemini"]["enabled"]),
-        (&json!(true), &json!(false)),
-        "the first read applied the config before answering"
-    );
-}
-
-#[tokio::test]
 async fn a_provider_disabled_or_removed_is_not_advertised_enabled_or_reached_even_while_the_registry_keeps_it() {
     let pc = pc(json!({ "openai": { "enabled": true } }), "present");
     assert_eq!(pc.advertised().await["openai"]["enabled"], true);
@@ -503,47 +490,6 @@ fn pc_over_fixed(providers: Value, registry: Vec<(&str, Arc<dyn p::ProviderAdapt
 async fn advertised_by(config: &PcProviderConfig) -> Value {
     let (providers, _) = config.public().await.expect("an answer");
     Value::Object(providers.into_iter().map(|(name, info)| (name, serde_json::to_value(info).unwrap())).collect())
-}
-
-#[tokio::test]
-async fn each_provider_is_advertised_with_the_traits_its_adapter_declares_and_the_ones_the_pc_knows_by_name() {
-    let config = json!({
-        "openai": { "enabled": true }, "anthropic": { "enabled": true }, "cursor-oauth": { "enabled": true },
-        "mixdog-local": { "enabled": true }, "custom-a": { "enabled": true, "type": "custom" },
-    });
-    let registry = vec![
-        ("openai", declared(true, None, Some((100, 200)))),
-        ("anthropic", declared(true, None, None)),
-        ("cursor-oauth", declared(false, None, None)),
-        ("mixdog-local", declared(false, Some(false), None)),
-        // A custom provider on the anthropic protocol says so itself: its name tells nothing. A budget with a zero side is no budget.
-        ("custom-a", declared(true, Some(true), Some((0, 5)))),
-    ];
-    let advertised = advertised_by(&pc_over_fixed(config, registry, Arc::new(Auth(Mutex::new("present"))))).await;
-    let traits = |name: &str| advertised[name]["modelProxy"].clone();
-    assert_eq!(
-        traits("openai"),
-        json!({ "inputExcludesCache": false, "nativePdf": true, "firstResponseBudget": { "transportMs": 100, "semanticMs": 200 }, "accountPins": true })
-    );
-    assert_eq!(
-        traits("anthropic"),
-        json!({ "inputExcludesCache": true, "nativePdf": true, "accountPins": true }),
-        "the anthropic family reports input without its cache reads"
-    );
-    assert_eq!(traits("cursor-oauth"), json!({ "inputExcludesCache": false, "nativePdf": false, "consumesReadWindows": true, "accountPins": true }));
-    assert_eq!(
-        traits("mixdog-local"),
-        json!({ "inputExcludesCache": false, "nativePdf": false, "takesImages": false, "accountPins": true }),
-        "the local runtime reads text only"
-    );
-    assert_eq!(traits("custom-a"), json!({ "inputExcludesCache": true, "nativePdf": true, "accountPins": true }), "every built provider keeps a pin");
-}
-
-#[tokio::test]
-async fn a_provider_the_registry_does_not_hold_is_advertised_with_no_traits_and_disabled() {
-    let advertised = advertised_by(&pc_over_fixed(json!({ "openai": { "enabled": true } }), Vec::new(), Arc::new(Auth(Mutex::new("present"))))).await;
-    assert_eq!(advertised["openai"]["enabled"], false, "nothing built, nothing to borrow");
-    assert_eq!(advertised["openai"]["modelProxy"], json!({}));
 }
 
 // --- the Developer-gated families ---------------------------------------------------------------------

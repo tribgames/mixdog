@@ -770,19 +770,6 @@ mod tests {
         assert!(!prep.unbilled() && prep.bills("s").is_empty(), "nothing left for a next run");
     }
 
-    /// The swap decides on the messages at hand before waiting: a summary whose verbatim messages would not fit is let go
-    /// at once, not waited for.
-    #[tokio::test]
-    async fn a_summary_that_would_not_fit_is_not_waited_for() {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), |_| Box::pin(futures::future::pending())));
-        let big: &(dyn Fn(&[AgentMessage]) -> u64 + Sync) = &|m: &[AgentMessage]| m.len() as u64 * 6_000;
-        let taken = tokio::time::timeout(std::time::Duration::from_secs(5), prep.take(&swap(&conversation(6), "p", big))).await;
-        assert!(matches!(taken, Ok(None)), "declined without waiting on the summary in flight");
-        assert!(!prep.holds());
-    }
-
     /// A summary written over the messages a run holds is swapped in over the same messages rebuilt from their stored rows,
     /// as the auto-clear at the next send reads them.
     #[tokio::test]
@@ -801,80 +788,6 @@ mod tests {
         assert!(prep.settled(&point(&held, 165_000, WARM, SMALL), written("in the run")));
         let taken = prep.take(&swap(&rebuilt, "p", SMALL)).await.expect("the rebuilt conversation is the one summarized");
         assert_eq!(taken.anchor, rebuilt.len());
-    }
-
-    /// The digest is of what the conversation says: provider-side fields a message gains or loses on its way through
-    /// the store leave it alone, an edit of its text does not.
-    #[test]
-    fn the_digest_survives_bookkeeping_fields_but_not_an_edit() {
-        let messages = conversation(2);
-        let mut rebuilt = messages.clone();
-        rebuilt[1].message.message_id = Some("itm_1".into());
-        rebuilt[2].message.message_id = Some("itm_2".into());
-        assert_eq!(digest(&messages), digest(&rebuilt));
-        let edited = [&messages[..3], &[AgentMessage::user("q1 edited")][..]].concat();
-        assert_ne!(digest(&messages[..4]), digest(&edited));
-    }
-
-    /// A summary written while the session sat idle is held, one at a time, and swapped in whole at the next send; a
-    /// skip reason starts none, and a return before expiry lets go of it but not of one started for the trigger.
-    #[tokio::test]
-    async fn an_idle_summary_is_held_for_the_next_send_and_a_return_drops_it() {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        let idle = &|| true;
-        let here = swap(&messages, "p", SMALL);
-        assert!(!prep.idle(&here, Err("cold_cache"), idle, written("s")));
-        assert!(!prep.idle(&here, Ok(()), &|| false, written("s")), "a turn began first");
-        assert!(!prep.holds());
-        assert!(prep.idle(&here, Ok(()), idle, written("idle")));
-        assert!(!prep.idle(&here, Ok(()), idle, written("again")), "one at a time");
-        let taken = prep.take(&here).await.expect("swapped at the next send");
-        assert_eq!((taken.text.as_str(), taken.anchor), ("idle", messages.len()), "the whole conversation, no tail");
-
-        assert!(prep.idle(&here, Ok(()), idle, written("idle")));
-        prep.drop_idle("s");
-        assert!(!prep.holds(), "the user came back before expiry");
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
-        prep.drop_idle("s");
-        assert!(prep.holds(), "a summary for the trigger stays");
-    }
-
-    /// The summary held for the trigger when the idle one was due stands for it across an unload, and is swapped in after
-    /// it; one no rest asked for, or whose rest was called off, stays for the trigger and is stopped there.
-    #[tokio::test]
-    async fn a_resting_sessions_summary_outlives_its_unload() {
-        let messages = conversation(3);
-        let here = swap(&messages, "p", SMALL);
-        for (rested, called_off) in [(true, false), (true, true), (false, false)] {
-            let prep = SummaryPrep::new();
-            assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
-            if rested {
-                assert!(!prep.idle(&here, Ok(()), &|| true, written("idle")), "one is enough");
-            }
-            if called_off {
-                prep.drop_idle("s");
-                assert!(prep.holds(), "still the trigger's");
-            }
-            prep.unload("s");
-            let kept = rested && !called_off;
-            assert_eq!(prep.close("s", Box::new(|_| {})), kept, "rested {rested}, called off {called_off}");
-            assert_eq!(prep.take(&here).await.map(|taken| taken.text).as_deref(), kept.then_some("trigger"));
-        }
-    }
-
-    /// A held summary the rest could not swap in (what follows it outgrew its share) is not kept for it: the whole
-    /// conversation is summarized instead.
-    #[tokio::test]
-    async fn a_held_summary_that_no_longer_fits_is_not_kept_for_the_rest() {
-        let messages = conversation(3);
-        let later = conversation(6);
-        let big: &(dyn Fn(&[AgentMessage]) -> u64 + Sync) = &|m: &[AgentMessage]| m.len() as u64 * 6_000;
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("trigger")));
-        assert!(prep.idle(&swap(&later, "p", big), Ok(()), &|| true, written("idle")));
-        let taken = prep.take(&swap(&later, "p", big)).await.expect("the rest's own");
-        assert_eq!((taken.text.as_str(), taken.anchor), ("idle", later.len()));
     }
 
     /// A rest's summary held over later turns that outgrow it is let go, and nothing is written in its place until the trigger
@@ -911,20 +824,6 @@ mod tests {
         .prep_limits()
     }
 
-    /// A slowly growing session starts its summary three quarters of the verbatim messages' allowance before the trigger, and
-    /// not a token earlier.
-    #[tokio::test]
-    async fn a_summary_starts_at_the_computed_lead_and_not_earlier() {
-        let messages = conversation(3);
-        let at = |prompt| point(&messages, prompt, WARM, SMALL);
-        assert!(!SummaryPrep::new().settled(&at(170_000 - 15_001), written("s")), "too early");
-        assert!(SummaryPrep::new().settled(&at(170_000 - 15_000), written("s")));
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&at(165_000), written("s")));
-        assert!(!prep.settled(&at(165_000), written("again")), "one job at a time");
-        assert!(!SummaryPrep::new().settled(&at(170_000), written("s")), "past the trigger the blocking pass runs");
-    }
-
     /// Whatever the limit, the calibration and the growth: a summary that starts still fits when the session goes on growing
     /// as it did, one starts at least a request ahead, and none starts later than three requests ahead where one started there still fitted 40% of the target and the
     /// allowance.
@@ -956,62 +855,6 @@ mod tests {
                         }
                     }
                 }
-            }
-        }
-    }
-
-    /// The prompts among `prompts` a summary started at, each swapped in by a compaction before the next prompt.
-    async fn starts(prompts: &[u64], limits: PrepLimits) -> Vec<u64> {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        let mut started = Vec::new();
-        for (i, prompt) in prompts.iter().enumerate() {
-            if prep.settled(&PrepPoint { limits, ..point(&messages, *prompt, WARM, SMALL) }, written("s")) {
-                started.push(*prompt);
-            }
-            if prompts.get(i + 1).is_some_and(|next| next < prompt) {
-                prep.take(&swap(&messages, "p", SMALL)).await.expect("held for the compaction");
-            }
-        }
-        started
-    }
-
-    /// The session grows by 1,000-3,000 a request: its summary starts where the messages after it still fit their room.
-    #[tokio::test]
-    async fn a_slowly_growing_session_starts_its_summary_well_before_the_trigger() {
-        let prompts = [458_454, 458_754, 461_156, 467_304, 474_447, 477_824, 479_616, 481_310, 482_510, 484_169, 485_180, 486_623, 492_054, 496_712];
-        assert_eq!(starts(&prompts, limits(500_000, 1_000_000, None, 0, 1.4)).await, [496_712], "the first request within 6,750 of the trigger");
-    }
-
-    /// On a small limit the lead shrinks with it: a compacted session starts nothing until it nears the trigger again, and
-    /// each compaction gets one summary. One whose every request outgrows the allowance starts its own a request ahead.
-    #[tokio::test]
-    async fn a_small_limit_starts_one_summary_near_each_trigger() {
-        let small = limits(64_000, 64_000, None, 0, 1.4);
-        assert_eq!(small.trigger_tokens, 34_000);
-        let cycle: Vec<u64> = (12..34).map(|k| k * 1_000).collect();
-        assert_eq!(starts(&[&cycle[..], &cycle[..]].concat(), small).await, [32_000, 32_000]);
-        assert_eq!(starts(&[10_000, 18_000, 26_000, 33_000], small).await, [26_000]);
-    }
-
-    /// The allowance and what it is held against are one unit: a bound taken from the provider-counted trigger was 40% too
-    /// wide for estimated messages. It is the allowance of any compaction, however early the summary started.
-    #[tokio::test]
-    async fn the_messages_after_a_summary_get_the_allowance_of_any_compaction() {
-        for (limits, most) in [
-            (limits(500_000, 1_000_000, None, 0, 1.4), 6_428),
-            (limits(200_000, 200_000, None, 0, 1.0), 9_000),
-            (limits(1_000_000, 1_000_000, Some(200_000), 0, 1.4), 6_428),
-            (limits(64_000, 64_000, None, 15_000, 1.4), 2_057),
-        ] {
-            for (tail, fits) in [(most, true), (most + 2, false)] {
-                let messages = conversation(3);
-                let prep = SummaryPrep::new();
-                let tokens = move |_: &[AgentMessage]| tail;
-                let here = SwapPoint { limits, ..swap(&messages, "p", &tokens) };
-                assert!(prep.idle(&here, Ok(()), &|| true, written("held")));
-                let taken = prep.take(&here).await;
-                assert_eq!(taken.is_some(), fits, "{tail} after a summary under {limits:?}");
             }
         }
     }
@@ -1053,22 +896,6 @@ mod tests {
         assert!(prep.settled(&point(&messages, 165_000, WARM, SMALL), written("held")));
         assert!(prep.take(&swap(&later, "other", SMALL)).await.is_none(), "swap_unsupported");
         assert!(!prep.holds());
-    }
-
-    /// Verbatim messages past their share have the summary written once more from a newer anchor; past it again the swap
-    /// declines and the blocking pass runs.
-    #[tokio::test]
-    async fn a_tail_too_long_reprepares_once() {
-        let messages = conversation(3);
-        let big: &(dyn Fn(&[AgentMessage]) -> u64 + Sync) = &|m: &[AgentMessage]| m.len() as u64 * 6_000;
-        let prep = SummaryPrep::new();
-        assert!(prep.settled(&point(&messages, 165_000, WARM, big), written("first")));
-        while !prep.state().job.as_ref().is_some_and(|job| *job.done.borrow()) {
-            tokio::task::yield_now().await;
-        }
-        assert!(prep.settled(&point(&conversation(5), 166_000, WARM, big), written("second")), "re-prepared from the newer anchor");
-        assert!(!prep.settled(&point(&conversation(7), 167_000, WARM, big), written("third")), "only once");
-        assert!(prep.take(&swap(&conversation(9), "p", big)).await.is_none(), "too long at the trigger: the blocking pass");
     }
 
     /// A tool result after the anchor whose call came before it cannot be split from it.

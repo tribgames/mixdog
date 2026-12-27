@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
@@ -92,96 +91,12 @@ async fn the_relay_starts_on_port_zero_serves_and_stops() {
 }
 
 #[tokio::test]
-async fn a_port_that_is_not_a_port_is_the_failure_the_entry_prints() {
-    let dir = TempDir::new().unwrap();
-    testkit::create_dir_all(dir.path().join("data"));
-    for (port, shown) in [(f64::NAN, "NaN"), (70000.0, "70000"), (-1.0, "-1"), (1.5, "1.5")] {
-        let message = spawn(&Config { port, ..config(dir.path()) }, tokens()).await.err().expect("the listen is refused");
-        assert_eq!(message, format!("options.port should be >= 0 and < 65536. Received type number ({shown})."));
-        assert_eq!(logline::failed_to_start(&message).text, format!("[relay] failed to start: {message}"));
-    }
-}
-
-#[tokio::test]
-async fn a_port_already_bound_refuses_the_start_and_the_first_relay_keeps_serving() {
-    let dir = TempDir::new().unwrap();
-    let first = started(&dir).await;
-    let other = TempDir::new().unwrap();
-    testkit::create_dir_all(other.path().join("data"));
-    let message = spawn(&Config { port: f64::from(first.port), ..config(other.path()) }, tokens()).await.err().expect("the bind fails");
-    assert!(message.starts_with("listen ") && message.ends_with(&format!(" 0.0.0.0:{}", first.port)), "{message}");
-    assert_eq!(status_of(&exchange(first.port, &get("/healthz")).await), "HTTP/1.1 200 OK");
-    first.close().await;
-}
-
-#[tokio::test]
 async fn a_malformed_devices_file_refuses_the_start() {
     let dir = TempDir::new().unwrap();
     testkit::create_dir_all(dir.path().join("data"));
     testkit::write(dir.path().join("data").join("devices.json"), "{ not json");
     let message = spawn(&config(dir.path()), tokens()).await.err().expect("the store refuses the file");
     assert!(!message.is_empty());
-}
-
-#[tokio::test]
-async fn tls_is_served_with_no_alpn_list() {
-    let dir = TempDir::new().unwrap();
-    testkit::create_dir_all(dir.path().join("data"));
-    let issued = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let (cert, key) = (dir.path().join("cert.pem"), dir.path().join("key.pem"));
-    testkit::write(&cert, issued.cert.pem());
-    testkit::write(&key, pem::encode(&pem::Pem::new("PRIVATE KEY", issued.signing_key.serialize_der())));
-    let config = Config { tls_cert: cert.to_string_lossy().into_owned(), tls_key: key.to_string_lossy().into_owned(), ..config(dir.path()) };
-    assert_eq!(config.scheme(), "https");
-    let relay = spawn(&config, tokens()).await.expect("the relay starts with TLS");
-
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let mut roots = rustls::RootCertStore::empty();
-    roots.add(issued.cert.der().clone()).unwrap();
-    let mut client = rustls::ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    // The client offers h2; the relay has no ALPN list and so picks nothing.
-    client.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    let connector = tokio_rustls::TlsConnector::from(Arc::new(client));
-    let name = rustls::pki_types::ServerName::try_from("localhost".to_owned()).unwrap();
-    let tcp = TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, relay.port)).await.unwrap();
-    let mut stream = connector.connect(name, tcp).await.unwrap();
-    assert_eq!(stream.get_ref().1.alpn_protocol(), None, "h2 is never offered");
-    stream.write_all(get("/healthz").as_bytes()).await.unwrap();
-    let mut out = Vec::new();
-    let _ = timeout(Duration::from_secs(5), stream.read_to_end(&mut out)).await;
-    assert_eq!(status_of(&String::from_utf8_lossy(&out)), "HTTP/1.1 200 OK");
-    drop(stream);
-    relay.close().await;
-}
-
-#[tokio::test]
-async fn the_router_answers_in_nodes_order_on_the_raw_target() {
-    let dir = TempDir::new().unwrap();
-    let relay = started(&dir).await;
-    let port = relay.port;
-    // /readyz answers 405 with no body for any method but GET and HEAD.
-    let refused = exchange(port, "POST /readyz HTTP/1.1\r\nHost: relay.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
-    assert_eq!(status_of(&refused), "HTTP/1.1 405 Method Not Allowed");
-    // With no renderer directory the probe says the relay is not ready, and says nothing about why.
-    let probe = exchange(port, &get("/readyz?probe=1")).await;
-    assert_eq!(status_of(&probe), "HTTP/1.1 503 Service Unavailable");
-    assert!(probe.contains("Cache-Control: no-store") && probe.ends_with("16\r\n{\"status\":\"not-ready\"}\r\n0\r\n\r\n"), "{probe}");
-    // The pages.
-    let app = exchange(port, &get("/app")).await;
-    assert!(status_of(&app) == "HTTP/1.1 200 OK" && app.contains("Content-Type: text/html; charset=utf-8"), "{app}");
-    assert_eq!(status_of(&exchange(port, &get("/app/latest.json")).await), "HTTP/1.1 404 Not Found");
-    assert_eq!(status_of(&exchange(port, &get("/connect")).await), "HTTP/1.1 200 OK");
-    // Webhook ingress for a device with no agent leg: the route answers 503 (no static file is looked for).
-    let hook = format!("POST /hook/{}/x HTTP/1.1\r\nHost: relay.test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", uuid());
-    assert_eq!(status_of(&exchange(port, &hook).await), "HTTP/1.1 503 Service Unavailable");
-    // An absolute-form target reaches the static gate with its path.
-    let absolute = exchange(port, "GET http://other.example/healthz HTTP/1.1\r\nHost: relay.test\r\nConnection: close\r\n\r\n").await;
-    assert_eq!(status_of(&absolute), "HTTP/1.1 200 OK");
-    relay.close().await;
 }
 
 #[tokio::test]

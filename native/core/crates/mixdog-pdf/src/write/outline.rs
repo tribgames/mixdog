@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::object::{Dict, Obj, Ref};
 use crate::write::pages::{assert_range, invalid, not_a};
-use crate::write::{PdfDocument, WriteError, decode_text_string, encode_text_string};
+use crate::write::{PdfDocument, WriteError, encode_text_string};
 
 /// A bookmark to add: the title and the zero-based index of the page it opens (`Fit`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -119,38 +119,5 @@ impl PdfDocument {
             root.set("Count", Obj::Num(total));
         });
         Ok(())
-    }
-
-    /// The top-level outline items in order, from `First` along `Next` (a list that loops ends where it loops).
-    pub fn outline_items(&self) -> Vec<OutlineItem> {
-        let mut items = Vec::new();
-        let pages = self.pages();
-        let Some(catalog) = self.store.trailer.root.and_then(|root| self.store.dict(root)) else {
-            return items;
-        };
-        let Some(Obj::Dict(root)) = self.store.lookup(catalog, "Outlines") else {
-            return items;
-        };
-        let mut current = root.get_raw("First").and_then(Obj::as_ref_value);
-        let mut seen = std::collections::HashSet::new();
-        while let Some(item_ref) = current {
-            if !seen.insert(item_ref) {
-                break;
-            }
-            let Some(item) = self.store.dict(item_ref) else {
-                break;
-            };
-            let title = match self.store.lookup(item, "Title") {
-                Some(Obj::Str(text)) => decode_text_string(text),
-                _ => String::new(),
-            };
-            let page_index = match self.store.lookup(item, "Dest") {
-                Some(Obj::Array(dest)) => dest.first().and_then(Obj::as_ref_value).and_then(|page| pages.iter().position(|candidate| *candidate == page)),
-                _ => None,
-            };
-            items.push(OutlineItem { title, page_index });
-            current = item.get_raw("Next").and_then(Obj::as_ref_value);
-        }
-        items
     }
 }

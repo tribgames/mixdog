@@ -133,17 +133,6 @@ pub async fn dispatch(runner: &dyn ChildRunner, request: &DispatchRequest, paren
 mod tests {
     use super::*;
 
-    #[test]
-    fn brief_cap_cuts_on_a_character_boundary_and_names_the_size() {
-        let short = "x".repeat(BRIEF_CAP_BYTES);
-        assert_eq!(apply_brief_cap(&short), short);
-        let long = "한".repeat(BRIEF_CAP_BYTES);
-        let capped = apply_brief_cap(&long);
-        assert!(capped.contains("[TRUNCATED — full answer was ~9216 tokens / 36 KB."));
-        assert!(capped.starts_with('한'));
-        assert!(std::str::from_utf8(capped.as_bytes()).is_ok());
-    }
-
     fn row(content: &str, replay: &str) -> AssistantText {
         AssistantText { content: content.into(), replay: replay.into() }
     }

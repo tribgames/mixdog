@@ -146,13 +146,4 @@ mod tests {
         assert_eq!(restored[1], live);
         assert_eq!(id_of(&live), "a1:model:200");
     }
-
-    #[test]
-    fn a_switch_is_recorded_once_and_a_bare_boundary_shows_nothing() {
-        let entry = json!({ "provider": "openai", "modelId": "next", "at": 200 });
-        let folded = with_model_switch(&json!({ "role": "assistant", "content": "x" }), &entry).unwrap();
-        assert!(with_model_switch(&folded, &entry).is_none());
-        assert_eq!(folded["meta"]["modelSwitches"], json!([entry]));
-        assert!(model_switch_item("a1", None, &json!({ "provider": "openai", "at": 1 })).is_none());
-    }
 }

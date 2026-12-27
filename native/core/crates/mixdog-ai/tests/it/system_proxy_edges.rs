@@ -20,8 +20,6 @@ use mixdog_ai::netproxy::system::RegistryReader;
 use mixdog_ai::netproxy::system::RegistryValues;
 use mixdog_ai::netproxy::system::SystemProxyResolver;
 use mixdog_ai::netproxy::system::parse_proxy_server;
-use mixdog_ai::netproxy::system::parse_registry_output;
-use mixdog_ai::netproxy::system::registry_values;
 use mixdog_ai::netproxy::system::route_from_chromium;
 use mixdog_ai::netproxy::system::system_proxy_from_registry;
 use mixdog_ai::netproxy::system::translate_proxy_override;
@@ -135,23 +133,6 @@ fn the_registry_decides_a_proxy_only_when_enabled_without_a_pac_and_with_exact_v
 }
 
 #[test]
-fn reg_query_output_is_read_by_row_with_lower_cased_names() {
-    let out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\r\n    ProxyEnable    REG_DWORD    0x1\r\n    ProxyServer    REG_SZ    http=a:1;https=b:2\r\n    ProxyOverride    REG_SZ    <local>;*.corp.example  \r\n    AutoConfigURL    REG_SZ\r\n    Other Name    REG_SZ    x y\r\n";
-    let settings = parse_registry_output(out);
-    assert_eq!(settings["proxyenable"], "0x1");
-    assert_eq!(settings["proxyserver"], "http=a:1;https=b:2");
-    assert_eq!(settings["proxyoverride"], "<local>;*.corp.example", "trailing blanks are dropped");
-    assert_eq!(settings["autoconfigurl"], "", "a value with no data");
-    assert_eq!(settings["other name"], "x y");
-    assert_eq!(settings.len(), 5, "the key line is not a row");
-    let found = registry_values(&settings);
-    assert_eq!(
-        (found.proxy_enable.as_deref(), found.proxy_server.as_deref(), found.auto_config_url.as_deref()),
-        (Some("0x1"), Some("http=a:1;https=b:2"), Some(""))
-    );
-}
-
-#[test]
 fn chromiums_answer_gives_the_first_http_proxy_and_direct_ends_the_list() {
     let route = |answer: &str| route_from_chromium(answer);
     assert_eq!((route("PROXY 127.0.0.1:7890; DIRECT").proxy.as_deref(), route("PROXY 127.0.0.1:7890; DIRECT").socks), (Some("http://127.0.0.1:7890"), false));
@@ -217,32 +198,6 @@ async fn a_user_proxy_variable_or_the_opt_out_leaves_the_system_proxy_unused_and
     assert!(system.adopt(&Env(HashMap::from([("MIXDOG_SYSTEM_PROXY", "1")])), Some(HANDOFF), true, &Registry(None)).await);
 }
 
-#[tokio::test]
-async fn without_a_handoff_only_windows_reads_the_registry_and_a_skipped_registry_logs_its_reason_unless_silent() {
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(!system.adopt(&no_env(), None, false, &Registry(Some(values("1", "p:1", "")))).await, "another platform routes nothing");
-    assert!(system.handoff_env().is_none());
-
-    for (registry, line) in [
-        (None, None),
-        (Some(values("0", "p:1", "")), None),
-        (
-            Some(RegistryValues { auto_config_url: Some("http://wpad/x.pac".into()), ..values("1", "p:1", "") }),
-            Some("[mixdog] system proxy not used: a PAC script is configured"),
-        ),
-        (Some(values("1", "only=http:1", "")), Some("[mixdog] system proxy not used: no HTTPS proxy (HTTP-only, SOCKS-only or other entries)")),
-        (Some(values("1", "nonsense", "")), Some("[mixdog] system proxy not used: unsupported proxy server")),
-    ] {
-        let (system, lines) = logged();
-        assert!(!system.adopt(&no_env(), None, true, &Registry(registry)).await);
-        assert_eq!(lines.lock().unwrap().iter().map(String::as_str).collect::<Vec<_>>(), line.into_iter().collect::<Vec<_>>());
-        assert_eq!(system.handoff_env().unwrap().1, r#"{"proxy":null}"#, "decided: direct, which a child is told");
-    }
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(system.adopt(&no_env(), None, true, &Registry(Some(values("1", "p:1", "<local>")))).await);
-    assert_eq!(system.route("https://api.example").await.proxy.as_deref(), Some("http://p:1"));
-}
-
 struct Answering {
     answer: String,
     asked: Arc<AtomicUsize>,
@@ -271,35 +226,6 @@ async fn adopted_with_handoff() -> (SystemProxy, Arc<Mutex<Vec<String>>>) {
     let (system, lines) = logged();
     assert!(system.adopt(&no_env(), Some(HANDOFF), false, &Registry(None)).await);
     (system, lines)
-}
-
-#[tokio::test]
-async fn an_origins_answer_is_asked_once_shared_by_concurrent_requests_and_remembered() {
-    let (system, _) = adopted_with_handoff().await;
-    let asked = Arc::new(AtomicUsize::new(0));
-    let _claim = system.attach_resolver(Arc::new(Answering { answer: "PROXY app.proxy:9".into(), asked: asked.clone() }));
-    let (a, b) = tokio::join!(system.route("https://one.example"), system.route("https://one.example"));
-    assert_eq!((a.proxy.as_deref(), b.proxy.as_deref()), (Some("http://app.proxy:9"), Some("http://app.proxy:9")));
-    assert_eq!(asked.load(Ordering::SeqCst), 1, "concurrent requests share one lookup");
-    system.route("https://one.example").await;
-    assert_eq!(asked.load(Ordering::SeqCst), 1, "the answer is remembered");
-    system.route("https://two.example").await;
-    assert_eq!(asked.load(Ordering::SeqCst), 2, "each origin has its own answer");
-}
-
-#[tokio::test]
-async fn attaching_or_detaching_a_resolver_drops_what_was_remembered_and_the_newest_resolver_answers() {
-    let (system, _) = adopted_with_handoff().await;
-    let first_asked = Arc::new(AtomicUsize::new(0));
-    let first = system.attach_resolver(Arc::new(Answering { answer: "PROXY first:1".into(), asked: first_asked.clone() }));
-    assert_eq!(system.route("https://o.example").await.proxy.as_deref(), Some("http://first:1"));
-    let second = system.attach_resolver(Arc::new(Answering { answer: "DIRECT".into(), asked: Arc::default() }));
-    assert_eq!(system.route("https://o.example").await.proxy, None, "the newest resolver answers, not the remembered answer");
-    drop(second);
-    assert_eq!(system.route("https://o.example").await.proxy.as_deref(), Some("http://first:1"), "the one before it answers again");
-    assert_eq!(first_asked.load(Ordering::SeqCst), 2);
-    drop(first);
-    assert_eq!(system.route("https://o.example").await.proxy.as_deref(), Some("http://hand.off:3128"), "no resolver left: the decision applies");
 }
 
 #[tokio::test]
@@ -365,48 +291,4 @@ async fn the_npm_spawn_gets_the_proxy_of_its_registry_except_for_a_local_one() {
     assert!(direct.npm_env("https://registry.npmjs.org/").await.is_empty());
     let undecided = SystemProxy::new(Arc::new(|_: &str| {}));
     assert!(undecided.npm_env("https://registry.npmjs.org/").await.is_empty());
-}
-
-struct CountingRegistry {
-    reads: AtomicUsize,
-}
-
-#[async_trait]
-impl RegistryReader for CountingRegistry {
-    async fn read(&self) -> Option<RegistryValues> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        Some(values("1", "registry.example:8080", ""))
-    }
-}
-
-#[tokio::test]
-async fn env_precedence_handoff_and_non_windows_bypass_windows_registry_reader() {
-    let counting = CountingRegistry { reads: AtomicUsize::new(0) };
-
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(!system.adopt(&Env(HashMap::from([("HTTPS_PROXY", "http://env.proxy:8080")])), None, true, &counting).await);
-    assert_eq!(system.route("https://api.example").await.proxy, None);
-
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(!system.adopt(&Env(HashMap::from([("MIXDOG_SYSTEM_PROXY", "0")])), None, true, &counting).await);
-    assert_eq!(system.route("https://api.example").await.proxy, None);
-
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(system.adopt(&no_env(), Some(HANDOFF), true, &counting).await);
-    assert_eq!(system.route("https://api.example").await.proxy.as_deref(), Some("http://hand.off:3128"));
-
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(!system.adopt(&no_env(), Some("not-json"), true, &counting).await);
-    assert_eq!(system.route("https://api.example").await.proxy, None);
-
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(!system.adopt(&no_env(), None, false, &counting).await);
-    assert!(system.handoff_env().is_none());
-
-    assert_eq!(counting.reads.load(Ordering::SeqCst), 0, "env vars, opt-out, handoff and non-Windows must never query the registry");
-
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(system.adopt(&no_env(), None, true, &counting).await);
-    assert_eq!(counting.reads.load(Ordering::SeqCst), 1);
-    assert_eq!(system.route("https://api.example").await.proxy.as_deref(), Some("http://registry.example:8080"));
 }

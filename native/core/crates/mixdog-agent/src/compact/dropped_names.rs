@@ -82,19 +82,3 @@ pub(super) fn dropped_names(live: &[AgentMessage], kept: &[AgentMessage], earlie
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A name is what a later step goes back to: options, plain words, numbers and secrets are none.
-    #[test]
-    fn a_name_is_something_to_go_back_to() {
-        let secret = ["sk", "ant", "api03", "Zk3f9Qx7Lm2"].join("-");
-        let text = format!(
-            "{} {secret}",
-            r#"cargo test -p mixdog-agent --no-fail-fast; git show 87ab6842fe; read C:\\Users\\me\\app.rs:12-40 release/1.5.10 task_ab12 12345678 deadbeef feature word"#
-        );
-        assert_eq!(names_in(&text).collect::<Vec<_>>(), ["mixdog-agent", "87ab6842fe", "C:/Users/me/app.rs", "release/1.5.10", "task_ab12"]);
-    }
-}

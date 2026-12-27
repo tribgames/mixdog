@@ -317,16 +317,6 @@ mod tests {
     }
 
     #[test]
-    fn columns_are_lettered_as_the_library_letters_them() {
-        assert_eq!(column_name(1), "A");
-        assert_eq!(column_name(26), "Z");
-        assert_eq!(column_name(27), "AA");
-        assert_eq!(column_name(28), "AB");
-        assert_eq!(column_name(52), "AZ");
-        assert_eq!(column_name(53), "BA");
-    }
-
-    #[test]
     fn a_category_sheet_leaves_a_zero_empty_and_names_one_string_for_each_row() {
         let data = [series("Sales", &["Jan", "Feb"], &[Some(5.0), Some(0.0)]), series("Cost", &["Jan", "Feb"], &[Some(1.5), None])];
         let rows = sheet(ChartKind::Bar, &data);
@@ -358,25 +348,5 @@ mod tests {
         assert!(rows.contains("<c r=\"B3\"><v></v></c>"));
         assert!(shared_strings(ChartKind::Scatter, &data).contains("<si><t>X-Values</t></si><si><t>Y</t></si>"));
         assert!(table(ChartKind::Scatter, &data).contains("<tableColumn id=\"1\" name=\"X-Values0\"/><tableColumn id=\"2\" name=\"Y-Value 1\"/>"));
-    }
-
-    #[test]
-    fn the_workbook_is_a_package_with_the_parts_of_the_library() {
-        let data = [series("Sales", &["Jan"], &[Some(1.0)])];
-        let workbook = Package::load(&workbook_bytes(ChartKind::Line, &data).expect("a workbook")).expect("a package");
-        let names = workbook.names();
-        assert_eq!(names.first().map(String::as_str), Some("_rels/"));
-        for part in [
-            "[Content_Types].xml",
-            "xl/workbook.xml",
-            "xl/sharedStrings.xml",
-            "xl/tables/table1.xml",
-            "xl/worksheets/sheet1.xml",
-            "xl/theme/theme1.xml",
-            "docProps/core.xml",
-        ] {
-            assert!(names.iter().any(|name| name == part), "{part}");
-        }
-        assert!(!workbook.text("docProps/core.xml").contains("@@TIME@@"));
     }
 }

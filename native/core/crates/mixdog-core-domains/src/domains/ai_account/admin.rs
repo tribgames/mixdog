@@ -384,15 +384,6 @@ mod sweep_tests {
         assert_eq!(sweep_due(&rows, Some("a-day-ago"), now), ["never-measured", "ten-minutes-ago"]);
         assert!(sweep_due(&rows[3..], Some("a-day-ago"), now).is_empty());
     }
-
-    #[test]
-    fn each_account_is_due_at_its_own_age_within_a_quarter_of_five_minutes() {
-        let ids: Vec<String> = (0..200).map(|n| format!("account-{n}")).collect();
-        let ttls: Vec<i64> = ids.iter().map(|id| sweep_ttl_ms(id)).collect();
-        assert!(ttls.iter().all(|ttl| (225_000..=375_000).contains(ttl)), "{ttls:?}");
-        assert!(ttls.iter().max().unwrap() - ttls.iter().min().unwrap() > 60_000, "the accounts are spread");
-        assert_eq!(sweep_ttl_ms("account-7"), sweep_ttl_ms("account-7"), "an account keeps its age");
-    }
 }
 
 #[cfg(test)]

@@ -546,46 +546,6 @@ pub fn present_error_text(error: Js, options: &PresentOptions) -> String {
     cap_text(if safe.is_empty() { "Unknown error" } else { &safe }, max)
 }
 
-/// Our own wording for a typed timeout retry (`first_response_timeout` / `stalled`), built only from the error's stamps and
-/// the window in its message; `None` for any other class. No error text is ever echoed.
-pub fn retry_timeout_text(error: Js, reason_class: &str, provider_label: Option<&str>) -> Option<String> {
-    let text = message_text(error);
-    let ms = timed_out_ms(&text);
-    if reason_class == "first_response_timeout" {
-        if is_first_byte_timeout(error) {
-            let sentence = still_thinking_text(error, &text, provider_label);
-            return Some(TRAILING_PERIOD.replace_all_with(&sentence, |_| String::new()));
-        }
-        return Some(if ms > 0.0 { format!("No first response {}", format_duration_ms(ms)) } else { "No first response".into() });
-    }
-    if reason_class == "stalled" {
-        return Some(if ms > 0.0 { format!("No progress {}", format_duration_ms(ms)) } else { "No progress".into() });
-    }
-    None
-}
-
-// `String(error?.message ?? '')`.
-fn message_text(error: Js) -> String {
-    match get(error, "message") {
-        Some(message) if !message.is_null() => js_string(Some(message)),
-        _ => String::new(),
-    }
-}
-
-/// The one retry status line every surface shows: `reason · retry n/max in 15s`. The counts are `Number(x)` of what the
-/// caller holds (NaN when it holds nothing).
-pub fn retry_status_line(reason: &str, attempt: f64, max_attempts: f64, delay_ms: f64) -> String {
-    let count = number_or_zero_f(attempt);
-    let count = (if count == 0.0 { 1.0 } else { count }).max(1.0);
-    let max = {
-        let n = number_or_zero_f(max_attempts);
-        (if n == 0.0 { count } else { n }).max(count)
-    };
-    let wait = number_or_zero_f(delay_ms).max(0.0);
-    let wait_text = if wait > 0.0 { format!(" in {}", format_duration_ms(wait)) } else { String::new() };
-    format!("{reason} · retry {}/{}{wait_text}", num_text(count), num_text(max))
-}
-
 /// Compact `Failed · reason` label for background task/agent failure cards.
 pub fn background_task_failure_status_label(status: Js, error: Js, surface: &str, now_ms: Option<f64>) -> String {
     let raw = match error {
@@ -641,62 +601,4 @@ pub fn background_task_failure_status_label(status: Js, error: Js, surface: &str
 pub fn error_line(error: Js, options: &PresentOptions) -> String {
     let text = present_error_text(error, options);
     if ERROR_COLON_LINE.is_match(&text) { text } else { format!("Error: {text}") }
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn present(value: Value) -> String {
-        present_error_text(Some(&value), &PresentOptions { now_ms: Some(1_700_000_000_000.0), ..PresentOptions::default() })
-    }
-
-    #[test]
-    fn err_text_reads_what_was_thrown() {
-        assert_eq!(err_text(None), "undefined");
-        assert_eq!(err_text(Some(&json!(null))), "null");
-        assert_eq!(err_text(Some(&json!({ "$isError": true, "name": "TypeError", "message": "" }))), "TypeError");
-        assert_eq!(err_text(Some(&json!({ "error": { "message": "inner" } }))), "inner");
-        assert_eq!(err_text(Some(&json!({ "type": "close" }))), "close event");
-        assert_eq!(err_text(Some(&json!({ "code": 1 }))), "{\"code\":1}");
-        assert_eq!(err_text(Some(&json!({}))), "[object Object]");
-        assert_eq!(err_text(Some(&json!(7))), "7");
-    }
-
-    #[test]
-    fn present_error_text_collapses_known_failures() {
-        assert_eq!(present(json!("Error: first byte timed out after 90000ms")), "No first response 90s.");
-        assert_eq!(present(json!({ "status": 429, "retryAfterMs": 90_000 })), "Provider is rate-limited (retry in 90s).");
-        assert_eq!(
-            present(json!("429 rate limit retryAfter=5m: cooldown")),
-            "Provider quota/rate limit hit; retry after 5m. Re-login or switch the provider account to continue now."
-        );
-        assert_eq!(present(json!({ "code": "ECONNRESET", "message": "read ECONNRESET" })), "Connection to the provider was lost (ECONNRESET).");
-        assert_eq!(
-            present(json!({ "timeoutPhase": "headers", "waitedMs": 30_000, "attempts": 2, "message": "x" })),
-            "Model still thinking: no output in 30s; the provider sent nothing yet; attempts: 2."
-        );
-        assert_eq!(present(json!({ "name": "AbortError", "message": "The operation was aborted" })), "Tool was cancelled.");
-        assert_eq!(present(json!("{\"error\":\"disk full\"}")), "disk full");
-        assert_eq!(present(json!("")), "Unknown error");
-    }
-
-    #[test]
-    fn retry_and_background_labels() {
-        assert_eq!(retry_status_line("No progress 30s", 2.0, 5.0, 15_000.0), "No progress 30s · retry 2/5 in 15s");
-        assert_eq!(retry_status_line("x", f64::NAN, 0.0, 0.0), "x · retry 1/1");
-        let error = json!({ "timeoutPhase": "idle", "message": "timed out after 45000ms of inactivity" });
-        assert_eq!(retry_timeout_text(Some(&error), "stalled", None).as_deref(), Some("No progress 45s"));
-        assert_eq!(retry_timeout_text(Some(&error), "other", None), None);
-        let label = |status: &str, error: &str| background_task_failure_status_label(Some(&json!(status)), Some(&json!(error)), "", None);
-        assert_eq!(label("failed", "agent first response stale (120000ms)"), "Timeout · No first response 120s");
-        assert_eq!(label("failed", "agent task stale (600000ms)"), "Stale · No progress 10m");
-        assert_eq!(label("cancelled", ""), "Cancelled · Unknown error");
-        assert_eq!(background_task_failure_status_label(Some(&json!("running")), None, "", None), "");
-        assert!(is_background_error_only_body("Error: boom", "boom", None));
-        assert!(!is_background_error_only_body("line one\nline two", "boom", None));
-        assert_eq!(error_line(Some(&json!("boom")), &PresentOptions::default()), "Error: boom");
-    }
 }

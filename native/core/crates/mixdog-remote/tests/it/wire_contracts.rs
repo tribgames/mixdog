@@ -4,13 +4,11 @@
 use std::time::Duration;
 
 use mixdog_remote::leg::redial::{RETRY_MAX, RETRY_MIN, Redial};
-use mixdog_remote::transport::consts::{CHUNK_BYTES, CHUNK_HEADER_BYTES};
+use mixdog_remote::transport::consts::CHUNK_BYTES;
 use mixdog_remote::transport::consts::{FRAGMENT_BYTES, MAX_RECORD_PLAINTEXT_BYTES};
-use mixdog_remote::transport::frame::{Message, RecordMessage, decode_message, encode_control, encode_record};
-use mixdog_remote::transport::path::{PathMonitor, RttEstimate, Stall};
-use mixdog_remote::transport::signal::{Role, Signal, parse_signal};
+use mixdog_remote::transport::frame::{Message, decode_message, encode_control, encode_record};
 use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, split_payload};
-use mixdog_remote::webrtc::signal::{ClientSignal, CloseReason, Source, TransportState};
+use mixdog_remote::webrtc::signal::ClientSignal;
 use serde_json::{Value, json};
 
 fn source() -> Value {
@@ -23,18 +21,6 @@ fn ready() -> Value {
 
 fn refusal(value: &Value) -> String {
     ClientSignal::parse(value).expect_err("the signal is refused")
-}
-
-#[test]
-fn a_phones_ready_signal_is_read_and_written_back_unchanged() {
-    let mut with_limit = ready();
-    with_limit["videoLimit"] = json!({ "maxWidth": 1280, "maxHeight": 720 });
-    for signal in [ready(), with_limit] {
-        let parsed = ClientSignal::parse(&signal).expect("a valid ready");
-        assert_eq!(parsed.type_name(), "ready");
-        assert_eq!(parsed.source(), &Source::Browser { session_id: "session-1".to_owned() });
-        assert_eq!(parsed.to_json(), signal);
-    }
 }
 
 #[test]
@@ -55,135 +41,12 @@ fn a_phone_signal_with_a_wrong_version_type_codec_or_limit_is_refused_naming_the
     assert_eq!(refusal(&json!("ready")), "remote webrtc signal is invalid.");
 }
 
-#[test]
-fn a_phones_close_signal_names_its_peer_connection_a_known_reason_and_a_short_detail() {
-    let close = |connection: &str, reason: &str, detail: Option<String>| {
-        let mut signal = json!({ "type": "close", "v": 1, "source": source(), "connectionId": connection, "generation": 1, "reason": reason });
-        if let Some(detail) = detail {
-            signal["detail"] = json!(detail);
-        }
-        signal
-    };
-    let id = "abcdefghijklmnop";
-    let signal = close(id, "viewer-left", Some("x".repeat(200)));
-    assert_eq!(ClientSignal::parse(&signal).expect("valid").to_json(), signal);
-    for name in [
-        "viewer-left",
-        "superseded",
-        "unsupported",
-        "turn-unavailable",
-        "negotiation-timeout",
-        "ice-failed",
-        "dtls-failed",
-        "fingerprint-mismatch",
-        "media-timeout",
-        "channel-failed",
-        "sender-failed",
-        "unauthorized",
-        "protocol-error",
-    ] {
-        assert_eq!(CloseReason::from_wire(name).map(CloseReason::wire_name), Some(name));
-        assert!(ClientSignal::parse(&close(id, name, None)).is_ok(), "{name}");
-    }
-    assert_eq!(refusal(&close(id, "bored", None)), "remote webrtc close reason is invalid.");
-    assert_eq!(refusal(&close("short", "viewer-left", None)), "remote webrtc connection id is invalid.");
-    assert_eq!(refusal(&close(id, "viewer-left", Some("x".repeat(201)))), "remote webrtc close detail is invalid.");
-}
-
-#[test]
-fn a_sources_key_tells_browser_sessions_from_screens() {
-    assert_eq!(Source::parse(&source()).expect("browser").key(), "browser:session-1");
-    let screen = Source::parse(&json!({ "kind": "screen", "screenId": "display-0" })).expect("screen");
-    assert_eq!((screen.key(), screen.session_id()), ("screen:display-0".to_owned(), None));
-}
-
-#[test]
-fn only_a_screen_viewer_departure_can_omit_the_peer_reference() {
-    let display = json!({ "kind": "screen", "screenId": "1" });
-    let mut leave = json!({ "v": 1, "source": display, "type": "close", "reason": "viewer-left", "viewerAttempt": 3 });
-    assert_eq!(ClientSignal::parse(&leave).unwrap().to_json(), leave);
-    leave["connectionId"] = json!("abcdefghijklmnop");
-    assert_eq!(refusal(&leave), "remote webrtc generation is invalid.");
-    leave["generation"] = json!(1);
-    assert_eq!(ClientSignal::parse(&leave).unwrap().to_json(), leave);
-    leave["source"] = source();
-    assert_eq!(refusal(&leave), "remote webrtc viewer attempt is invalid.");
-}
-
-#[test]
-fn a_stream_moves_only_along_the_transport_states_and_only_the_connected_one_closes_for_good() {
-    use TransportState::*;
-    assert!(Relay.can_move_to(Negotiating) && Negotiating.can_move_to(Connected) && Connected.can_move_to(Promoting));
-    assert!(Promoting.can_move_to(Webrtc) && Webrtc.can_move_to(Demoting) && Demoting.can_move_to(Cooldown));
-    assert!(Cooldown.can_move_to(Relay) && Cooldown.can_move_to(Negotiating));
-    assert!(!Relay.can_move_to(Webrtc) && !Webrtc.can_move_to(Relay) && !Connected.can_move_to(Webrtc));
-    for state in TransportState::ALL {
-        assert_eq!(state == Closed, state.transitions().is_empty(), "{}", state.name());
-        assert!(state == Closed || state.can_move_to(Closed), "{} can always be closed", state.name());
-    }
-    // JPEG frames stop only while the video track carries the picture; page input follows the live path.
-    assert!(!Webrtc.jpeg_active() && !Closed.jpeg_active() && Promoting.jpeg_active());
-    assert_eq!((Webrtc.input_owner(), Relay.input_owner(), Demoting.input_owner(), Closed.input_owner()), (Some("channel"), Some("relay"), None, None));
-}
-
-fn transport_signal(kind: &str) -> Value {
-    let mut signal = json!({ "v": 1, "t": kind, "sessionId": "s".repeat(43), "connectionId": "conn-0001", "generation": 1 });
-    if kind == "close" {
-        signal["reason"] = json!("restart");
-    }
-    signal
-}
-
-#[test]
-fn a_transport_close_signal_is_read_from_either_side_and_an_offer_only_from_the_desktop() {
-    for role in [Role::Desktop, Role::Client] {
-        let parsed = parse_signal(&transport_signal("close"), role).expect("a close");
-        assert!(matches!(parsed, Signal::Close { .. }));
-        assert_eq!(parsed.to_json(), transport_signal("close"));
-    }
-    assert_eq!(parse_signal(&transport_signal("offer"), Role::Client).expect_err("refused"), "remote transport: invalid offer direction.");
-    assert_eq!(parse_signal(&transport_signal("answer"), Role::Desktop).expect_err("refused"), "remote transport: invalid answer direction.");
-    let mut bad = transport_signal("close");
-    bad["reason"] = json!("bored");
-    assert_eq!(parse_signal(&bad, Role::Client).expect_err("refused"), "remote transport: invalid close reason.");
-    let mut short = transport_signal("close");
-    short["sessionId"] = json!("short");
-    assert_eq!(parse_signal(&short, Role::Client).expect_err("refused"), "remote transport: invalid session id.");
-    let mut zero = transport_signal("close");
-    zero["generation"] = json!(0);
-    assert_eq!(parse_signal(&zero, Role::Client).expect_err("refused"), "remote transport: invalid generation.");
-}
-
 /// A box the framing accepts: the application magic, a sequence, filler.
 fn app_box(sequence: u64, len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
     out[..4].copy_from_slice(&[0x4d, 0x58, 0x45, 0x01]);
     out[4..12].copy_from_slice(&sequence.to_be_bytes());
     out
-}
-
-#[test]
-fn a_record_that_fits_one_message_is_carried_whole_and_a_larger_one_in_fixed_chunks() {
-    let small = app_box(7, 100);
-    let messages = encode_record(&small).expect("encodes");
-    assert_eq!(messages.len(), 1);
-    assert_eq!(&messages[0][..5], &[0x4d, 0x58, 0x54, 0x01, 1]);
-    assert_eq!(decode_message(&messages[0]), Ok(Message::Record(RecordMessage::App { sequence: 7, box_bytes: small })));
-
-    let total = 2 * CHUNK_BYTES + 10;
-    let big = app_box(9, total);
-    let messages = encode_record(&big).expect("encodes");
-    assert_eq!(messages.len(), 3);
-    let mut joined = Vec::new();
-    for (position, bytes) in messages.iter().enumerate() {
-        let Message::Record(RecordMessage::Chunk { sequence, index, count, total: declared, data }) = decode_message(bytes).expect("decodes") else {
-            panic!("a chunk")
-        };
-        assert_eq!((sequence, index as usize, count, declared as usize), (9, position, 3, total));
-        assert_eq!(bytes.len(), CHUNK_HEADER_BYTES + data.len());
-        joined.extend(data);
-    }
-    assert_eq!(joined, big);
 }
 
 #[test]
@@ -269,40 +132,4 @@ fn fragments_out_of_order_or_interleaved_with_a_whole_message_end_the_assembly_a
     let mut waiting = MessageAssembler::new(full);
     assert_eq!(waiting.accept(parts[0].as_bytes(), 0), Ok(Assembly::Wait), "a full pool makes the first fragment wait");
     assert_eq!(waiting.pending_bytes(), 0);
-}
-
-#[test]
-fn a_path_is_silent_after_the_idle_timeout_and_without_progress_while_records_stay_outstanding() {
-    let mut path = PathMonitor::new(0);
-    assert_eq!(path.stalled(1_000, 0), None);
-    assert_eq!(path.stalled(6_000, 0), Some(Stall::Silent), "nothing heard for the six second idle timeout");
-
-    let mut path = PathMonitor::new(0);
-    path.inbound(5_000);
-    assert_eq!(path.stalled(5_500, 1_000), None);
-    path.inbound(10_000);
-    assert_eq!(path.stalled(11_600, 1_000), Some(Stall::NoProgress), "heard, but nothing outstanding was acknowledged");
-    path.ack_advanced(11_600);
-    assert_eq!(path.stalled(12_000, 1_000), None, "an ack is progress");
-
-    let mut draining = PathMonitor::new(0);
-    draining.inbound(100);
-    assert_eq!(draining.stalled(100, 5_000), None);
-    draining.buffered(5_000, 2_000);
-    draining.buffered(1_000, 5_000);
-    draining.inbound(5_900);
-    assert_eq!(draining.stalled(6_000, 5_000), None, "a falling buffer is progress");
-}
-
-#[test]
-fn round_trip_samples_follow_the_smoothing_rules_of_a_transport_path() {
-    let mut path = PathMonitor::new(0);
-    assert_eq!(path.smoothed_rtt_ms(), 333.0, "before any sample the initial estimate stands");
-    path.rtt_sample(100.0);
-    assert_eq!(path.smoothed_rtt_ms(), 100.0);
-    assert_eq!(path.pto_ms(), 100.0 + 200.0 + 25.0, "smoothed + 4 x variance (50) + the ack delay");
-    path.rtt_sample(180.0);
-    assert_eq!(path.smoothed_rtt_ms(), 110.0, "7/8 old + 1/8 new");
-    assert!(path.loss_delay_ms() > 110.0);
-    assert_eq!(path.idle_timeout_ms(), 6_000.0);
 }

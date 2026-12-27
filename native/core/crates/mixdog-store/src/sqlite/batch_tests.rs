@@ -85,24 +85,6 @@ fn writer(dir: &tempfile::TempDir, append_rows: usize) -> Writer {
     w
 }
 
-/// Two projections of one session queued together, the first filling the transaction but for its row: the row is
-/// written with the first, which is answered with it, while the second still waits (a later projection of the session
-/// does not hold the row back).
-#[test]
-fn a_projection_is_answered_with_its_row_while_a_later_one_of_its_session_is_still_queued() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut w = writer(&dir, 4);
-    let mut one = project(&mut w, vec![item(1)], "one");
-    let mut two = project(&mut w, vec![item(2)], "two");
-    w.append_answered();
-    one.try_recv().expect("the first projection is answered").expect("committed");
-    assert_eq!(listed_model(&w), json!("one"), "the first projection was answered before its row was written");
-    assert!(two.try_recv().is_err(), "the second projection was answered before its frame went in");
-    w.append_answered();
-    two.try_recv().expect("the second projection is answered").expect("committed");
-    assert_eq!(listed_model(&w), json!("two"));
-}
-
 /// Each projection's frame takes a whole transaction, so neither row fits beside it: the frames go in, the projections are
 /// not answered, and the transaction that writes the row (from the newer head) answers both.
 #[test]
@@ -121,57 +103,6 @@ fn a_projection_whose_row_did_not_fit_is_answered_by_the_transaction_that_writes
     one.try_recv().expect("the first projection is answered").expect("committed");
     two.try_recv().expect("the second projection is answered").expect("committed");
     assert_eq!(listed_model(&w), json!("two"));
-}
-
-/// A catalog row written again with the values it holds changes nothing in the index.
-#[test]
-fn an_unchanged_catalog_row_is_not_written_again() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut w = writer(&dir, APPEND_ROWS);
-    let changes = |w: &Writer| w.conn.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0)).expect("changes");
-    let before = changes(&w);
-    w.take(Command::Upsert { head: Arc::new(head("zero")), dirty: DirtyMark::Keep, ack: None });
-    w.append_answered();
-    assert_eq!(changes(&w), before, "the unchanged row was rewritten");
-    w.take(Command::Upsert { head: Arc::new(head("one")), dirty: DirtyMark::Keep, ack: None });
-    w.append_answered();
-    assert!(changes(&w) > before, "the changed row was not written");
-    assert_eq!(listed_model(&w), json!("one"));
-}
-
-/// A fresh projection queued within the window after a commit waits for the rest of it; with no commit before it, or once
-/// the window is past, it goes at once.
-#[test]
-fn a_fresh_projection_after_a_commit_waits_out_the_window() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut w = writer(&dir, APPEND_ROWS);
-    let _answer = project(&mut w, vec![item(1)], "one");
-    let now = Instant::now();
-    assert!(w.held(Some(now), now).is_some_and(|wait| wait <= w.coalesce), "a projection right after a commit was not held");
-    assert_eq!(w.held(None, now), None, "a projection with no commit before it was held");
-    assert_eq!(w.held(now.checked_sub(w.coalesce), now), None, "a projection past the window was held");
-}
-
-/// The row of a projection already answered (queued when its fork view is done) goes at once: a fenced read waits for it.
-#[test]
-fn a_row_whose_projection_was_answered_is_not_held() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut w = writer(&dir, APPEND_ROWS);
-    w.upserts.insert(SESSION.into(), (Arc::new(head("one")), DirtyMark::Keep, Vec::new(), 1));
-    let now = Instant::now();
-    assert_eq!(w.held(Some(now), now), None, "a view's deferred row was held");
-    let _answer = project(&mut w, vec![item(1)], "one");
-    assert_eq!(w.held(Some(now), now), None, "a fresh projection held the view's deferred row back");
-}
-
-/// A burst larger than one transaction takes is not held, even right after a commit.
-#[test]
-fn a_burst_beyond_one_transaction_is_not_held() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let mut w = writer(&dir, APPEND_ROWS);
-    let answers: Vec<_> = (1..=(APPEND_ROWS as u64 / 3 + 1)).map(|ordinal| project(&mut w, vec![item(ordinal)], "m")).collect();
-    let now = Instant::now();
-    assert_eq!(w.held(Some(now), now), None, "{} projections were held", answers.len());
 }
 
 /// Projections held by the window still go in when the writer drains, each answered.

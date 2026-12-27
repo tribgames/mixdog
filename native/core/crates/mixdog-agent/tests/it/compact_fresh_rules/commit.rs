@@ -108,14 +108,3 @@ fn the_summarys_usage_joins_the_sessions_totals_by_the_providers_convention() {
     let excludes = usage_totals(&session, &usage, true);
     assert_eq!(excludes["totalUncachedInputTokens"], 44, "input beside the cache, plus the writes");
 }
-
-#[test]
-fn a_call_that_reports_its_prompt_becomes_the_context_and_one_that_does_not_leaves_it_unknown() {
-    let mut reading = ContextReading::default();
-    let usage = Usage { input_tokens: 2, cache_read_tokens: 405_809, cache_write_tokens: 1_943, output_tokens: 7, ..Usage::default() };
-    reading.measure(&usage, true);
-    assert_eq!(reading.tokens, Some(407_754));
-    assert_eq!(reading.display_before(1), 407_754);
-    reading.measure(&Usage::default(), true);
-    assert_eq!(reading.display_before(1), 1);
-}

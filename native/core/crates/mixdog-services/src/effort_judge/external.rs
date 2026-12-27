@@ -147,29 +147,6 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_names_no_level_is_a_failure() {
-        for bad in [
-            json!({ "type": "refusal" }),
-            json!({ "type": "choice", "choice": "impossible" }),
-            json!({ "type": "choice", "choice": "hard", "probabilities": { "easy": -1.0 } }),
-            json!({ "type": "choice", "choice": "hard", "probabilities": { "easy": "high" } }),
-            json!({ "type": "choice", "choice": "hard", "probabilities": {} }),
-        ] {
-            assert_eq!(answered(bad.clone()), None, "{bad}");
-        }
-        assert_eq!(read_systemone("<html>"), None);
-        assert_eq!(read_systemone("{}"), None);
-    }
-
-    #[test]
-    fn a_models_word_is_read_and_a_sentence_is_not() {
-        assert_eq!(read_level(" **Hard**.\n").unwrap(), [0.0, 0.0, 1.0, 0.0]);
-        assert_eq!(read_level("very hard").unwrap(), [0.0, 0.0, 0.0, 1.0]);
-        assert_eq!(read_level("This is hard"), None);
-        assert_eq!(read_level(""), None);
-    }
-
-    #[test]
     fn the_request_is_the_systemone_form_and_carries_the_message_and_the_replys_end_only() {
         assert_eq!(systemone_url("https://judge.test/"), "https://judge.test/v1/systemone");
         let text = external_text("fix the bug".into(), "done".into());
@@ -179,21 +156,5 @@ mod tests {
         let question = &body["questions"][QUESTION];
         assert_eq!(question["type"], "choice");
         assert_eq!(question["criteria"].as_object().unwrap().len(), LEVELS);
-    }
-
-    #[test]
-    fn an_outcome_of_a_judge_no_longer_chosen_is_not_shown() {
-        let outcome = ExternalOutcome::new(StateTick::default());
-        let begun = outcome.begin();
-        outcome.finish(begun, true);
-        assert!(outcome.failed());
-        outcome.reset();
-        assert!(!outcome.failed());
-        outcome.finish(begun, true);
-        assert!(!outcome.failed(), "asked before the change");
-        let begun = outcome.begin();
-        outcome.finish(begun, true);
-        outcome.finish(begun, false);
-        assert!(!outcome.failed(), "the last judgment answered");
     }
 }

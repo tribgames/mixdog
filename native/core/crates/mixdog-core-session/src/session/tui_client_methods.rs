@@ -42,7 +42,6 @@ use serde_json::json;
 
 pub const GET_SETTINGS_SNAPSHOT: &str = "config/getSettingsSnapshot";
 pub const SET_PROGRESS_HINT: &str = "thread/setProgressHint";
-pub const REMEMBER_PROMPT_HISTORY: &str = "thread/rememberPromptHistory";
 pub const RESTORE_OLDER_TRANSCRIPT: &str = "thread/restoreOlderTranscript";
 pub const RESTORE_NEWER_TRANSCRIPT: &str = "thread/restoreNewerTranscript";
 

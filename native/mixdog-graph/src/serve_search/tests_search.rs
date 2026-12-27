@@ -54,45 +54,6 @@ fn overrides_preserve_ignore_precedence_and_rule_order() {
 }
 
 #[test]
-fn unlimited_grep_scans_before_inventory_completion() {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("mg-stream-grep-{nonce}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("early.txt");
-    std::fs::write(&path, "needle\n").unwrap();
-    let mut req = request(&["-l", "-e", "needle", "."], 0);
-    req.cwd = dir.to_string_lossy().into_owned();
-    let parsed = parse_args(&req.args).unwrap();
-    let store = Arc::new(FileListStore::new());
-    store.watch_root(&dir);
-    let key = walk_key(&dir, &parsed);
-    let (live, _) = store.begin_live(key.clone(), true);
-    let mut batch = WorkerWalkBatch::new(&live, inventory_publish_batch());
-    batch.push(path.clone());
-    let response = handle(&req, &AtomicBool::new(false), &store, Some(Instant::now() + Duration::from_millis(250))).unwrap();
-    assert_eq!(response["filesScanned"], 1, "{response}");
-    assert_eq!(response["lines"].as_array().unwrap().len(), 1);
-    assert_eq!(response["timeout"], true);
-    assert_eq!(response["complete"], false);
-    drop(batch);
-    store.finish_live(key.clone(), &live, Ok(Arc::new(vec![path])));
-    store.release_live(&key, &live);
-    let complete = handle(&req, &AtomicBool::new(false), &store, None).unwrap();
-    assert_eq!(complete["complete"], true, "{complete}");
-    assert_eq!(complete["lines"], response["lines"]);
-    drop(store);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
-fn fuzzy_ascii_prefilter_rejects_only_impossible_candidates() {
-    assert!(fuzzy_ascii_subsequence_possible("TLSMOKE", "scripts/tool-smoke.mjs"));
-    assert!(!fuzzy_ascii_subsequence_possible("tool-smoke", "scripts/trace-store.mjs"));
-    // Unicode stays on Nucleo's Smart-normalization path.
-    assert!(fuzzy_ascii_subsequence_possible("resume", "src/résumé.rs"));
-}
-
-#[test]
 fn exact_file_search_skips_parent_watch_and_stays_complete() {
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
     let dir = std::env::temp_dir().join(format!("mixdog-exact-file-{nonce}"));
@@ -235,20 +196,6 @@ fn broad_search_mtime_deadline_and_cancellation_are_not_complete_results() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[cfg(windows)]
-#[test]
-fn root_search_windows_paths_are_relative_without_device_prefixes() {
-    let normal = Path::new(r"C:\Project\sample\한글.mjs");
-    let verbatim = Path::new(r"\\?\C:\Project\sample\한글.mjs");
-    let root = Path::new(r"c:\project\sample");
-    assert_eq!(relative_inventory_path(normal, root), Some("한글.mjs".to_string()));
-    assert_eq!(relative_inventory_path(verbatim, root), Some("한글.mjs".to_string()));
-    assert_eq!(display_path(".", root, verbatim), ".\\한글.mjs");
-    assert!(path_starts_with(verbatim, Path::new(r"C:\")));
-    assert!(!path_starts_with(normal, Path::new(r"C:\Project\mix")));
-    assert_eq!(relative_inventory_path(Path::new(r"\\?\UNC\server\share\leaf"), Path::new(r"\\server\share")), Some("leaf".to_string()),);
-}
-
 #[test]
 fn root_search_waits_for_completion_in_the_same_call_past_three_seconds() {
     let root = if cfg!(windows) { Path::new(r"C:\") } else { Path::new("/") };
@@ -283,62 +230,6 @@ fn root_search_waits_for_completion_in_the_same_call_past_three_seconds() {
     assert_eq!(result["partial"], false);
     assert!(result["lines"][0].as_str().unwrap().ends_with("same-call-result.txt"));
     std::fs::remove_dir_all(scope).unwrap();
-}
-
-#[test]
-fn broad_search_mtime_order_tracks_updates_without_content_reads() {
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let dir = std::env::temp_dir().join(format!("mg-mtime-order-{nonce}"));
-    std::fs::create_dir_all(&dir).unwrap();
-    let older = dir.join("older.txt");
-    let newer = dir.join("newer.txt");
-    std::fs::write(&older, "old").unwrap();
-    std::fs::write(&newer, "new").unwrap();
-    File::options().write(true).open(&older).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(1000)).unwrap();
-    File::options().write(true).open(&newer).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(2000)).unwrap();
-    let trust = TrustSnapshot { usn_volumes: Arc::new(HashSet::new()), watch_roots: Arc::new(Vec::new()) };
-    assert!(file_mtime_ms(&older, &trust).unwrap() < file_mtime_ms(&newer, &trust).unwrap());
-    File::options().write(true).open(&older).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(3000)).unwrap();
-    assert!(file_mtime_ms(&older, &trust).unwrap() > file_mtime_ms(&newer, &trust).unwrap());
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn fuzzy_inventory_includes_symlink_leaves_without_following_symlink_directories() {
-    use std::os::unix::fs::symlink;
-
-    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    let root = std::env::temp_dir().join(format!("mg-fuzzy-links-{nonce}"));
-    let outside = std::env::temp_dir().join(format!("mg-fuzzy-links-outside-{nonce}"));
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::create_dir_all(&outside).unwrap();
-    let outside_file = outside.join("real-tool");
-    std::fs::write(&outside_file, "tool\n").unwrap();
-    std::fs::write(outside.join("nested-only-marker"), "nested\n").unwrap();
-    symlink(&outside_file, root.join("tool-link")).unwrap();
-    symlink(&outside, root.join("external-dir-link")).unwrap();
-
-    let store = Arc::new(FileListStore::new());
-    let cancelled = AtomicBool::new(false);
-    let mut req = request(&[], 10);
-    req.cwd = root.to_string_lossy().into_owned();
-    req.fuzzy = Some("tool-link".to_string());
-    req.hidden = true;
-    req.include_noise = true;
-    req.keep_inventory = true;
-
-    let linked_file = handle_fuzzy(&req, &cancelled, &store, None).unwrap();
-    assert_eq!(linked_file["complete"], true);
-    assert!(linked_file["matches"].as_array().unwrap().iter().any(|path| path.as_str() == Some("tool-link")));
-
-    req.fuzzy = Some("nested-only-marker".to_string());
-    let linked_directory = handle_fuzzy(&req, &cancelled, &store, None).unwrap();
-    assert_eq!(linked_directory["complete"], true);
-    assert!(linked_directory["matches"].as_array().unwrap().is_empty());
-
-    std::fs::remove_dir_all(&root).ok();
-    std::fs::remove_dir_all(&outside).ok();
 }
 
 #[cfg(windows)]

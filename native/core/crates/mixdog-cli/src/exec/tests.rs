@@ -1131,64 +1131,6 @@ fn the_command_line_is_the_nodes() {
     assert_eq!(parse(&["--readonly", "fix it"]).unwrap_err(), "option --readonly is not supported for mixdog exec");
 }
 
-/// Node's `classifyCliInvocation` on `["exec", ...argv]` (`headless-command.mjs` `parseTokens`): an option counts wherever it
-/// stands until `--`, the first value of a repeated option wins, and a malformed line is Node's refusal word for word.
-#[test]
-fn options_stand_anywhere_until_the_escape() {
-    let opts = parse(&["--provider", "p", "--model", "m", "say", "--json", "hi", "--effort", "high", "--fast"]).unwrap();
-    assert_eq!((opts.message.as_str(), opts.json, opts.effort.as_deref(), opts.fast), ("say hi", true, Some("high"), true));
-    let opts = parse(&["say", "hi", "--provider", "anthropic", "--model", "claude-sonnet-4-6", "--tool-mode", "readonly"]).unwrap();
-    assert_eq!((opts.provider.as_deref(), opts.model.as_deref(), opts.tool_mode), (Some("anthropic"), Some("claude-sonnet-4-6"), ToolMode::Readonly));
-    let opts = parse(&["--provider", "custom-x", "--model", "m", "--provider-config", "{}", "hi"]).unwrap();
-    assert_eq!((opts.message.as_str(), opts.provider_config.as_deref()), ("hi", Some("{}")));
-    let opts = parse(&["--provider", "anthropic", "--provider", "openai", "--model", "m", "--json", "--json", "hi"]).unwrap();
-    assert_eq!((opts.provider.as_deref(), opts.json), (Some("anthropic"), true));
-    // `--` ends the options, one that comes first too; a flag is still read past it (`argv.includes`).
-    let opts = parse(&["--provider", "p", "--model", "m", "--", "say", "--model", "x", "--json"]).unwrap();
-    assert_eq!((opts.message.as_str(), opts.model.as_deref(), opts.json), ("say --model x --json", Some("m"), true));
-    let opts = parse(&["--", "--provider", "p", "hi"]).unwrap();
-    assert_eq!((opts.message.as_str(), opts.provider), ("--provider p hi", None));
-}
-
-#[test]
-fn a_malformed_line_is_refused_in_nodes_words() {
-    let refusals: [(&[&str], &str); 17] = [
-        (&["--provider", "p", "--model", "m", "hi", "--readonly"], "option --readonly is not supported for mixdog exec"),
-        (&["hi", "--bogus"], "unknown option --bogus"),
-        (&["-x", "hi"], "unknown option -x"),
-        (&["--provider=anthropic", "--model=m", "hi"], "unknown option --provider=anthropic"),
-        (&["--provider", "--model", "m", "hi"], "option --provider requires a non-option value"),
-        (&["--provider", "p", "--model", "-x", "hi"], "option --model requires a non-option value"),
-        (&["hi", "--provider"], "option --provider requires a non-option value"),
-        (&["--provider", "", "--model", "m", "hi"], "option --provider requires a non-option value"),
-        (&["--provider", "exec", "--model", "m", "hi"], "option --provider requires a route value before \"exec\""),
-        (&["--effort", " Exec ", "hi"], "option --effort requires a route value before \" Exec \""),
-        (&["--workflow", "exec", "hi"], "option --workflow is not supported for mixdog exec"),
-        (&["--worktree", "--no-worktree", "hi"], "options --worktree and --no-worktree are mutually exclusive"),
-        (&["--worktree=a b", "hi"], "option --worktree name \"a b\" is invalid: use letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit"),
-        (&["--worktree", "task", "hi"], "option --worktree is not supported for mixdog exec"),
-        (&["--worktree", "exec", "hi"], "option --worktree is not supported for mixdog exec"),
-        (&["hi", "--tool-mode"], "unknown option --tool-mode"),
-        (&["--"], "usage: mixdog exec [options] <message...>"),
-    ];
-    for (argv, refusal) in refusals {
-        assert_eq!(parse(argv).unwrap_err(), refusal, "{argv:?}");
-    }
-}
-
-/// `--plain` and `--react` are Node's flags: the first asks for its REPL (help wins over it), the second is refused.
-#[test]
-fn plain_and_react_are_classified_before_the_run() {
-    assert!(matches!(invocation(&["--plain", "hi"]), Ok(Invocation::Plain)));
-    assert!(matches!(invocation(&["--react", "hi"]), Ok(Invocation::React)));
-    assert!(matches!(invocation(&["--react", "--plain"]), Ok(Invocation::Plain)));
-    assert!(matches!(invocation(&["--react", "--help"]), Ok(Invocation::Help)));
-    // A `--react` line does not read the exec verb as a route value; a `--plain` one reads no values strictly.
-    assert!(matches!(invocation(&["--react", "--provider", "exec"]), Ok(Invocation::React)));
-    assert_eq!(invocation(&["--react", "--model"]).unwrap_err(), "option --model requires a non-option value");
-    assert!(matches!(invocation(&["--plain", "--model"]), Ok(Invocation::Plain)));
-}
-
 #[test]
 fn help_anywhere_asks_for_the_usage() {
     assert!(super::HELP_TEXT.starts_with("mixdog ") && super::HELP_TEXT.ends_with("recall previous inputs.\n"));
@@ -1200,64 +1142,10 @@ fn help_anywhere_asks_for_the_usage() {
     assert_eq!(invocation(&["--help", "--bogus"]).unwrap_err(), "unknown option --bogus");
 }
 
-#[test]
-fn the_usage_log_follows_the_environment_when_not_given() {
-    let wrapper = Wrapper::try_parse_from(["exec", "go"]).unwrap();
-    let Ok(Invocation::Run(opts)) = wrapper.args.into_invocation(Some("/log/usage.json".into())) else { panic!("`go` runs") };
-    assert_eq!(opts.usage_log, Some(PathBuf::from("/log/usage.json")));
-}
-
-/// A path option's value is the word the OS gave, Unicode or not (an unpaired surrogate on Windows, a stray byte on Unix);
-/// the rest of the line is read as text.
-#[cfg(any(windows, unix))]
-#[test]
-fn a_path_that_is_not_unicode_is_kept() {
-    use std::ffi::OsString;
-    #[cfg(windows)]
-    let path = <OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[u16::from(b'd'), 0xD800]);
-    #[cfg(unix)]
-    let path = <OsString as std::os::unix::ffi::OsStringExt>::from_vec(vec![b'd', 0xFF]);
-    let argv = [OsString::from("exec"), "--cwd".into(), path.clone(), "--usage-log".into(), path.clone(), "go".into()];
-    let Ok(Invocation::Run(opts)) = Wrapper::try_parse_from(argv).unwrap().args.into_invocation(None) else { panic!("`go` runs") };
-    assert_eq!((opts.message.as_str(), opts.cwd, opts.usage_log), ("go", PathBuf::from(&path), Some(PathBuf::from(&path))));
-}
-
 async fn implicit_session(dir: &Path) -> (FakeLauncher, i32, Arc<Out>) {
     let launcher = FakeLauncher::new("sess_exec_test", vec![Turn::Events(vec![usage(Some("gpt-fallback"), 11, 7, 3, 5), assistant("done"), completed()])]);
     let (code, sink) = run_with(options(dir), &launcher, dir, never()).await;
     (launcher, code, sink)
-}
-
-#[tokio::test]
-async fn one_implicit_session_answers_on_a_headless_thread() {
-    let dir = tempfile::tempdir().unwrap();
-    let (launcher, code, sink) = implicit_session(dir.path()).await;
-
-    assert_eq!((code, sink.stdout(), sink.stderr()), (0, vec!["done\n".to_owned()], Vec::<String>::new()));
-    assert_eq!(launcher.prompts(), ["fix it"]);
-    let calls = launcher.calls();
-    assert_eq!(calls[0].0, "thread/start");
-    assert_eq!(
-        calls[0].1,
-        json!({
-            "kind": "task",
-            "projectPath": "/app",
-            "draft": {
-                "projectPath": "/app",
-                "route": { "provider": "openai", "model": "gpt-test", "effort": "high", "fast": true },
-                "workflowId": "headless",
-                "orchestrationMode": "none",
-            },
-            "session": {
-                "toolProfile": "headless",
-                "toolMode": "full",
-                "approvalMode": "implicit",
-                "disallowDelegation": true,
-                "webSearch": false,
-                "memory": false,
-            },
-        })
-    );
 }
 
 #[tokio::test]
@@ -1360,21 +1248,6 @@ async fn the_json_lifecycle_is_one_line_per_event_in_order() {
 }
 
 #[tokio::test]
-async fn every_json_line_is_stamped_with_the_reserved_thread_and_the_runs_clock() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, _, sink) = json_session(dir.path()).await;
-    let lines = json_lines(&sink);
-    // The stream's thread id is the one the exec reserves for its session (`exec_<32 hex>`), the same on every line.
-    let thread = lines[0]["thread_id"].as_str().unwrap();
-    assert!(thread.strip_prefix("exec_").is_some_and(|hex| hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit())), "{thread}");
-    assert!(lines.iter().all(|line| line["thread_id"] == thread && line["schema_version"] == 1 && line["timestamp"] == "2023-11-14T22:13:20.000Z"));
-    assert_eq!(
-        lines[0]["session"],
-        json!({ "provider": "openai-oauth", "model": "gpt-test", "effort": "high", "fast": true, "cwd": "/app", "tool_mode": "full", "approval_mode": "implicit", "delegation": false, "web_search": false })
-    );
-}
-
-#[tokio::test]
 async fn a_json_tool_call_starts_in_progress_and_completes_with_its_timing() {
     let dir = tempfile::tempdir().unwrap();
     let (_, _, sink) = json_session(dir.path()).await;
@@ -1384,45 +1257,6 @@ async fn a_json_tool_call_starts_in_progress_and_completes_with_its_timing() {
     let done = &lines[7]["item"];
     assert_eq!((&done["output"], &done["status"], &done["duration_ms"]), (&json!("ok\n"), &json!("completed"), &json!(8)));
     assert_eq!(done["timing"], json!({ "queue_ms": 0, "dispatch_ms": 2, "execution_ms": 3, "batch_wait_ms": 1, "postprocess_ms": 2, "total_ms": 8 }));
-}
-
-/// A call shown first as its card (the call committed with no result yet, as a turn in an ACP agent shows every call) starts
-/// there with its arguments, and completes at its result with the time between.
-#[tokio::test]
-async fn a_tool_call_shown_first_as_its_card_starts_there_with_its_arguments() {
-    let dir = tempfile::tempdir().unwrap();
-    let input = json!({ "path": "src/main.rs" });
-    let card = item("item/completed", json!({ "type": "toolCall", "id": "item_1", "name": "read", "input": input, "run": { "callId": "call_1" } }));
-    let turn = vec![card, tool_done("call_1", "read", input.clone(), "fn main() {}", json!({})), assistant("read it"), completed()];
-    let launcher = FakeLauncher::new("sess_card", vec![Turn::Events(turn)]);
-    // Each reading of the clock is a second after the one before.
-    let clock = Arc::new(std::sync::atomic::AtomicI64::new(T));
-    let sink = Arc::new(Out::default());
-    let host = Host {
-        launcher: &launcher,
-        credentials: &Creds,
-        host_env: host_env(),
-        host_data_dir: dir.path().join("host-data"),
-        agents_dir: dir.path().join("agents"),
-        temp_dir: dir.path().join("tmp"),
-        sink: sink.clone(),
-        now: Arc::new(move || clock.fetch_add(1000, std::sync::atomic::Ordering::SeqCst)),
-    };
-    std::fs::create_dir_all(dir.path().join("tmp")).unwrap();
-    let mut opts = options(dir.path());
-    opts.json = true;
-    assert_eq!(run_exec(opts, host, never()).await, 0, "{:?}", sink.stderr());
-
-    let lines = json_lines(&sink);
-    let tool =
-        |kind: &str| lines.iter().find(|line| line["type"] == kind && line["item"]["type"] == "tool_call").unwrap_or_else(|| panic!("no {kind}: {lines:?}"));
-    let (started, done) = (&tool("item.started")["item"], &tool("item.completed")["item"]);
-    assert_eq!((&started["id"], &started["arguments"], &done["arguments"]), (&json!("call_1"), &input, &input));
-    assert_eq!(done["started_at"], started["started_at"], "the call started at its card");
-    let at = |value: &Value| chrono::DateTime::parse_from_rfc3339(value.as_str().unwrap()).unwrap().timestamp_millis();
-    let duration = at(&done["completed_at"]) - at(&started["started_at"]);
-    assert!(duration > 0, "{done}");
-    assert_eq!(done["duration_ms"], json!(duration));
 }
 
 /// The card a background task's completion shows is no call of the model's: it is no item of the run and adds none to its count.

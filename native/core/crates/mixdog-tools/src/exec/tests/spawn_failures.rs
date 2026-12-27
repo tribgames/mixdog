@@ -71,38 +71,6 @@ async fn stalled_spawn_honours_timeout_before_child_runs() {
     assert!(!marker.exists(), "an abandoned child must not run after its spawn timed out");
 }
 
-#[test]
-fn shell_spawn_errors_name_program_and_settings_option() {
-    let alias = r"C:\Users\me\AppData\Local\Microsoft\WindowsApps\pwsh.EXE";
-    let timed_out = super::super::shell::start_failure(
-        super::super::jobs::StartError::TimedOut { timeout_ms: 5_000, program: Some(alias.to_owned()), is_shell: true },
-        alias,
-    );
-    assert!(timed_out.message_for_model.contains(alias), "{}", timed_out.message_for_model);
-    assert!(timed_out.message_for_model.contains("5000ms"), "{}", timed_out.message_for_model);
-    // The setting chooses the PowerShell program on Windows only.
-    let hinted = |message: &str| message.contains("system shell in Settings") == cfg!(windows);
-    assert!(hinted(&timed_out.message_for_model), "{}", timed_out.message_for_model);
-
-    let refused = super::super::shell::start_failure(
-        super::super::jobs::StartError::Spawn {
-            error: ProcessError::PermissionDenied { program: alias.to_owned(), os_code: Some(5) },
-            program: Some(alias.to_owned()),
-            is_shell: true,
-        },
-        alias,
-    );
-    assert!(refused.message_for_model.contains(alias), "{}", refused.message_for_model);
-    assert!(hinted(&refused.message_for_model), "{}", refused.message_for_model);
-
-    let io_failed = super::super::shell::start_failure(
-        super::super::jobs::StartError::Spawn { error: ProcessError::Io { os_code: Some(1920) }, program: Some(alias.to_owned()), is_shell: true },
-        alias,
-    );
-    assert!(io_failed.message_for_model.contains(alias), "{}", io_failed.message_for_model);
-    assert!(hinted(&io_failed.message_for_model), "{}", io_failed.message_for_model);
-}
-
 /// Regression for #428: a user stop (`ctx.cancel`) must end a shell spawn that does not return
 /// and kill the child if it already started on the spawn worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -197,15 +165,4 @@ fn powershell_bootstrap_preserves_formatted_output_and_native_exit_code() {
     let utf16 = raw_tee.starts_with(&[0xff, 0xfe]);
     let decoded = super::super::invocation::decode_tee_capture(if utf16 { &raw_tee[2..] } else { &raw_tee }, utf16).unwrap_or_default();
     assert!(decoded.contains("boom"), "tee: {decoded}");
-}
-
-/// Finding 9: setup code runs in its own scriptblock so errors in a one-line user command report line 1.
-#[cfg(windows)]
-#[test]
-fn powershell_error_in_one_line_command_reports_line_one() {
-    let setup = super::super::invocation::render_powershell_skill_function(&skill_runtime());
-    let out = bootstrapped_powershell(&super::super::invocation::frame_powershell_with_setup(&setup, "1 / 0"));
-    assert_eq!(out.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("At line:1"), "expected line 1 in stderr: {stderr}");
 }

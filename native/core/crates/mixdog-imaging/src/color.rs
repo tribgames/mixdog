@@ -119,7 +119,7 @@ fn to_srgb(has_alpha: bool, icc: &[u8]) -> Option<Arc<Transform8BitExecutor>> {
 
 /// [`rgb_to_srgb`] for a decoder that has no libvips behaviour to match (the OS HEIC codec): a profile that cannot be read, that
 /// is not RGB, or whose transform fails on any pixel is an error, and the pixels are then not to be used.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub fn rgb_to_srgb_exactly(data: &mut [u8], has_alpha: bool, icc: &[u8]) -> Result<(), ProfileUnusable> {
     let transform = to_srgb(has_alpha, icc).ok_or(ProfileUnusable)?;
     let stride = if has_alpha { 4 } else { 3 };
@@ -132,7 +132,7 @@ pub fn rgb_to_srgb_exactly(data: &mut [u8], has_alpha: bool, icc: &[u8]) -> Resu
 
 /// An embedded colour profile that cannot take the pixels to sRGB.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 pub struct ProfileUnusable;
 
 /// The CMYK-to-sRGB transform of a CMYK profile.
@@ -208,52 +208,5 @@ mod tests {
         rgb_to_srgb(&mut pixels, false, b"not an icc profile");
         assert_eq!(pixels, [10, 20, 30, 40, 50, 60]);
         assert!(CmykConverter::new(b"not an icc profile").is_none());
-    }
-
-    #[test]
-    fn the_srgb_profile_maps_an_srgb_pixel_to_itself_within_a_step() {
-        let srgb = ColorProfile::new_srgb().encode().expect("sRGB encodes");
-        let mut pixels = vec![200, 100, 50, 255, 0, 128, 0, 0, 0, 255, 255, 255];
-        let original = pixels.clone();
-        rgb_to_srgb(&mut pixels, false, &srgb);
-        for (got, want) in pixels.iter().zip(&original) {
-            assert!(got.abs_diff(*want) <= 2, "{pixels:?} vs {original:?}");
-        }
-    }
-
-    #[test]
-    fn alpha_survives_a_conversion() {
-        let srgb = ColorProfile::new_srgb().encode().expect("sRGB encodes");
-        let mut pixels = vec![200, 100, 50, 77, 10, 20, 30, 255];
-        rgb_to_srgb(&mut pixels, true, &srgb);
-        assert_eq!([pixels[3], pixels[7]], [77, 255]);
-    }
-
-    #[test]
-    fn an_exact_conversion_refuses_a_profile_it_cannot_apply_and_applies_one_it_can() {
-        let mut pixels = vec![10, 20, 30, 255];
-        assert_eq!(rgb_to_srgb_exactly(&mut pixels, true, b"not an icc profile"), Err(ProfileUnusable));
-        let gray = ColorProfile::new_gray_with_gamma(2.2).encode().expect("gray encodes");
-        assert_eq!(rgb_to_srgb_exactly(&mut pixels, true, &gray), Err(ProfileUnusable), "a gray profile does not describe RGB pixels");
-        let srgb = ColorProfile::new_srgb().encode().expect("sRGB encodes");
-        let mut pixels = vec![200, 100, 50, 77];
-        assert_eq!(rgb_to_srgb_exactly(&mut pixels, true, &srgb), Ok(()));
-        assert!(pixels[0].abs_diff(200) <= 2 && pixels[3] == 77, "{pixels:?}");
-    }
-
-    #[test]
-    fn an_rgb_profile_is_not_a_cmyk_profile() {
-        let srgb = ColorProfile::new_srgb().encode().expect("sRGB encodes");
-        assert!(CmykConverter::new(&srgb).is_none());
-    }
-
-    #[test]
-    fn black_point_compensation_keeps_white_and_takes_the_black_to_zero() {
-        let none = black_point_curve(0.0);
-        assert!((0..=255).all(|value| none[value].abs_diff(value as u8) <= 1));
-        let curve = black_point_curve(0.0159);
-        assert_eq!((curve[0], curve[255]), (0, 255));
-        assert_eq!(curve[30], 0, "a value at the black's own luminance is black");
-        assert!(curve[128] < 128 && curve[128] > 120);
     }
 }

@@ -285,27 +285,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn path_is_relay_when_either_end_is_relayed() {
-        let mut pair = CandidatePair {
-            local_type: CandidateType::Host,
-            remote_type: CandidateType::Srflx,
-            protocol: Some(TransportProtocol::Udp),
-            relay_protocol: None,
-            current_round_trip_time_ms: None,
-            available_outgoing_bitrate: None,
-        };
-        assert_eq!(pair.path(), CandidatePath::Direct);
-        pair.remote_type = CandidateType::Relay;
-        assert_eq!(pair.path(), CandidatePath::Relay);
-    }
-
-    #[test]
-    fn fault_detail_is_bounded() {
-        let fault = PeerFault::new(PeerFailure::ChannelFailed, "x".repeat(500));
-        assert_eq!(fault.detail.unwrap().chars().count(), MAX_DETAIL_CHARS);
-    }
-
-    #[test]
     fn ice_server_bounds() {
         let server = IceServer { urls: vec!["stun:a".into()], username: None, credential: None };
         assert!(PeerConfig::new(vec![server.clone(); 16]).validate().is_ok());

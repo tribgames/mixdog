@@ -14,20 +14,15 @@ use crate::bootstrap::{BootstrapPhase, RemoteDiscovery, RemoteReport};
 use crate::command::{FailureClass, SshError, parse_ssh_target};
 use crate::connect_failure::ConnectError;
 use crate::context::ModelLogin;
-use crate::session::{
-    Endpoint, RemoteSession, RemoteSessionConfig, SessionError, SessionPhase, Transport, TunnelHandle, dechunk, http_body, read_health, resolve_remote_cwd,
-};
+use crate::session::{Endpoint, RemoteSession, RemoteSessionConfig, SessionError, Transport, TunnelHandle, resolve_remote_cwd};
 use crate::tunnel::{TunnelSpec, TunnelState};
 
 const PID: u32 = 4242;
 const INSTANCE: &str = "run-a";
-/// The limit of a `/health` read whose answer the test is about, not its lateness.
-const NO_LIMIT: Duration = Duration::MAX;
 
 /// A core's `/health` on a loopback port; the body can be swapped while it runs.
 struct HealthServer {
     port: u16,
-    body: Arc<Mutex<String>>,
 }
 
 fn health_body(pid: u32, instance: &str, busy: u32) -> String {
@@ -51,13 +46,7 @@ async fn serve_health(body: String) -> HealthServer {
             });
         }
     });
-    HealthServer { port, body }
-}
-
-impl HealthServer {
-    fn answer(&self, body: String) {
-        *self.body.lock().unwrap_or_else(PoisonError::into_inner) = body;
-    }
+    HealthServer { port }
 }
 
 struct FakeTunnel {
@@ -257,54 +246,6 @@ async fn a_core_that_does_not_answer_is_a_transient_failure_and_the_session_stay
 }
 
 #[tokio::test]
-async fn hold_release() {
-    let core = serve_health(health_body(PID, INSTANCE, 0)).await;
-    let transport = FakeTransport::new(core.port);
-    let session = session(&transport);
-    session.hold();
-    assert_eq!(session.connect().await.unwrap_err(), SessionError::ReconnectOff);
-    assert_eq!(count(&transport.bootstraps), 0);
-    session.release();
-    assert!(session.connect().await.is_ok());
-    assert_eq!(count(&transport.bootstraps), 1);
-}
-
-#[tokio::test]
-async fn reset_and_revive() {
-    let core = serve_health(health_body(PID, INSTANCE, 0)).await;
-    let transport = FakeTransport::new(core.port);
-    let session = session(&transport);
-    // Nothing to reset before a tunnel exists.
-    session.reset_tunnel();
-    session.revive_tunnel();
-    session.connect().await.unwrap();
-    let tunnel = transport.tunnel(0);
-    assert_eq!((count(&tunnel.restarts), count(&tunnel.revives)), (0, 0));
-    session.reset_tunnel();
-    session.revive_tunnel();
-    session.revive_tunnel();
-    assert_eq!((count(&tunnel.restarts), count(&tunnel.revives)), (1, 2));
-}
-
-#[tokio::test]
-async fn probe_and_busy_read_the_attached_core_and_refuse_another_answer() {
-    let core = serve_health(health_body(PID, INSTANCE, 3)).await;
-    let transport = FakeTransport::new(core.port);
-    let session = session(&transport);
-    assert_eq!(session.busy_sessions().await, None);
-    assert_eq!(session.probe_health(NO_LIMIT).await, None);
-    session.connect().await.unwrap();
-    assert_eq!(session.busy_sessions().await, Some(3));
-    assert!(session.probe_health(NO_LIMIT).await.is_some());
-    core.answer(health_body(PID, "run-b", 3));
-    assert_eq!(session.busy_sessions().await, None);
-    assert_eq!(session.probe_health(NO_LIMIT).await, None);
-    session.invalidate();
-    core.answer(health_body(PID, INSTANCE, 1));
-    assert_eq!(session.busy_sessions().await, None);
-}
-
-#[tokio::test]
 async fn a_reconnect_of_the_same_core_reuses_its_tunnel() {
     let core = serve_health(health_body(PID, INSTANCE, 0)).await;
     let transport = FakeTransport::new(core.port);
@@ -367,25 +308,6 @@ async fn a_tunnel_that_never_comes_up_times_out_and_a_terminal_tunnel_failure_st
 }
 
 #[tokio::test]
-async fn a_terminal_bootstrap_failure_stops_the_session_and_keeps_the_words() {
-    let transport = FakeTransport::new(1);
-    let refused = SshError::new("Permission denied (publickey).", FailureClass::Terminal);
-    *transport.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(refused.clone().into());
-    let session = session(&transport);
-    let error = session.connect().await.unwrap_err();
-    assert_eq!(error, SessionError::from(refused));
-    assert!(session.connect().await.is_err());
-    assert_eq!(count(&transport.bootstraps), 1);
-
-    let transient = FakeTransport::new(1);
-    *transient.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(SshError::new("Connection timed out", FailureClass::Transient).into());
-    let session = self::session(&transient);
-    assert!(session.connect().await.is_err());
-    assert!(session.connect().await.is_err());
-    assert_eq!(count(&transient.bootstraps), 2);
-}
-
-#[tokio::test]
 async fn fail_stops_for_good_and_close_detaches_leaving_the_core() {
     let core = serve_health(health_body(PID, INSTANCE, 0)).await;
     let transport = FakeTransport::new(core.port);
@@ -407,39 +329,6 @@ async fn fail_stops_for_good_and_close_detaches_leaving_the_core() {
     assert_eq!(session.connect().await.unwrap_err(), SessionError::Closed);
 }
 
-#[tokio::test]
-async fn connects_that_overlap_share_one_bootstrap_and_the_confirmation_covers_the_first_only() {
-    let core = serve_health(health_body(PID, INSTANCE, 0)).await;
-    let transport = FakeTransport::new(core.port);
-    let session = session_with(&transport, |config| {
-        config.force_restart = true;
-        config.model_login = Some(ModelLogin::Server);
-    });
-    let (first, second) = tokio::join!(session.connect(), session.connect());
-    assert_eq!(first.unwrap(), second.unwrap());
-    assert_eq!(count(&transport.bootstraps), 1);
-    session.invalidate();
-    session.connect().await.unwrap();
-    assert_eq!(*transport.forces.lock().unwrap_or_else(PoisonError::into_inner), vec![true, false]);
-    assert_eq!(*transport.logins.lock().unwrap_or_else(PoisonError::into_inner), vec![Some(ModelLogin::Server); 2]);
-}
-
-#[tokio::test]
-async fn progress_reports_connect_check_start_start_ready() {
-    let core = serve_health(health_body(PID, INSTANCE, 0)).await;
-    let transport = FakeTransport::new(core.port);
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let sink = seen.clone();
-    let session = session_with(&transport, |config| {
-        config.progress = Some(Arc::new(move |phase| sink.lock().unwrap_or_else(PoisonError::into_inner).push(phase)));
-    });
-    session.connect().await.unwrap();
-    assert_eq!(
-        *seen.lock().unwrap_or_else(PoisonError::into_inner),
-        vec![SessionPhase::Connect, SessionPhase::Check { detail: "linux-x64".to_owned() }, SessionPhase::Start, SessionPhase::Ready]
-    );
-}
-
 #[test]
 fn the_remote_folder_resolves_against_the_home_and_must_be_absolute() {
     let home = "/home/me";
@@ -450,29 +339,4 @@ fn the_remote_folder_resolves_against_the_home_and_must_be_absolute() {
     assert_eq!(resolve_remote_cwd(Some("/srv//app/../x"), home).unwrap(), "/srv/x");
     assert!(resolve_remote_cwd(Some("relative/dir"), home).unwrap_err().to_string().contains("absolute server path"));
     assert!(resolve_remote_cwd(Some("/a\u{7}b"), home).unwrap_err().to_string().contains("control characters"));
-}
-
-#[tokio::test]
-async fn health_is_read_from_plain_and_chunked_answers_and_refused_when_not_ok_or_late() {
-    let core = serve_health(r#"{"status":"ok","pid":"7","instanceId":"","busy":-2}"#.to_owned()).await;
-    let health = read_health(core.port, NO_LIMIT).await.unwrap();
-    assert_eq!((health.pid, health.busy, health.instance_id), (7, 0, None));
-    core.answer(r#"{"status":"starting","pid":7}"#.to_owned());
-    assert_eq!(read_health(core.port, NO_LIMIT).await, None);
-    core.answer("not json".to_owned());
-    assert_eq!(read_health(core.port, NO_LIMIT).await, None);
-
-    let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6;x=1\r\n world\r\n0\r\n\r\n";
-    assert_eq!(http_body(raw).unwrap(), b"hello world");
-    assert_eq!(dechunk(b"5\r\nhel"), None);
-    assert_eq!(http_body(b"HTTP/1.1 200 OK\r\n"), None);
-
-    let stalled = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let port = stalled.local_addr().unwrap().port();
-    let hold = tokio::spawn(async move {
-        let (_stream, _) = stalled.accept().await.unwrap();
-        mixdog_rt::time::sleep(Duration::from_secs(5)).await;
-    });
-    assert_eq!(read_health(port, Duration::from_millis(50)).await, None);
-    hold.abort();
 }

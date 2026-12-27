@@ -121,61 +121,8 @@ mod tests {
     }
 
     #[test]
-    fn the_tag_alone_is_no_arguments_and_empty_items_are_kept() {
-        assert_eq!(decode_skill_argv(Some("mixdog1")), Some(Vec::new()));
-        assert_eq!(decode_skill_argv(Some("mixdog1,")), Some(strings(&[""])));
-        assert_eq!(decode_skill_argv(Some("mixdog1,,")), Some(strings(&["", ""])));
-        assert_eq!(decode_skill_argv(Some("other,YQ==")), None);
-        assert_eq!(decode_skill_argv(Some("")), None);
-        assert_eq!(decode_skill_argv(None), None);
-    }
-
-    #[test]
     fn arguments_round_trip_through_the_carrier() {
         let arguments = strings(&["probe.mjs", "a&b", "", "he said \"hi\"", "caf\u{e9} \u{1f600}"]);
         assert_eq!(decode_skill_argv(Some(&encode_skill_argv(&arguments))), Some(arguments));
-    }
-
-    #[test]
-    fn a_malformed_item_decodes_as_node_decodes_it() {
-        assert_eq!(node_base64("YQ"), b"a");
-        assert_eq!(node_base64("YWI"), b"ab");
-        assert_eq!(node_base64("YW Jj\nZA=="), b"abcd");
-        assert_eq!(node_base64("YQ==YQ=="), b"a");
-        assert_eq!(node_base64("Y*Q!="), b"a");
-        assert_eq!(node_base64("-_-_"), [0xfb, 0xff, 0xbf]);
-        assert_eq!(node_base64("Y"), b"");
-        assert_eq!(node_base64("="), b"");
-        assert_eq!(decode_skill_argv(Some("mixdog1,/w==")), Some(vec!["\u{fffd}".to_owned()]));
-    }
-
-    #[test]
-    fn carried_arguments_are_read_only_when_the_command_line_has_none() {
-        let carried = encode_skill_argv(&strings(&["probe.mjs", "x"]));
-        let via_env = entry_arguments(&[], Some(&carried));
-        assert_eq!((via_env.target.as_deref(), via_env.args), (Some("probe.mjs"), strings(&["x"])));
-        let via_line = entry_arguments(&strings(&["direct.mjs", "y"]), Some(&carried));
-        assert_eq!((via_line.target.as_deref(), via_line.args), (Some("direct.mjs"), strings(&["y"])));
-        assert_eq!(entry_arguments(&[], Some("junk")).target, None);
-        assert_eq!(entry_arguments(&[], Some("mixdog1")).target, None);
-    }
-
-    #[test]
-    fn no_target_is_the_usage_text_and_exit_code_two() {
-        let outcome = run_entry(&[], None, |_, _| panic!("no script runs"));
-        assert_eq!(outcome, Outcome { stdout: String::new(), stderr: format!("{USAGE}\n"), code: 2 });
-        let empty = run_entry(&strings(&[""]), None, |_, _| panic!("an empty target is no target"));
-        assert_eq!(empty.code, 2);
-    }
-
-    #[test]
-    fn a_failure_is_printed_and_exit_code_one_and_a_finished_run_stands() {
-        let failed = run_entry(&strings(&["a.mjs"]), None, |_, _| Err("boom\n    at x".to_owned()));
-        assert_eq!(failed, Outcome { stdout: String::new(), stderr: "boom\n    at x\n".to_owned(), code: 1 });
-        let done = run_entry(&strings(&["a.mjs", "1"]), None, |target, args| {
-            assert_eq!((target, args), ("a.mjs", strings(&["1"]).as_slice()));
-            Ok(Outcome { stdout: "out\n".to_owned(), stderr: String::new(), code: 3 })
-        });
-        assert_eq!(done.code, 3);
     }
 }

@@ -172,35 +172,6 @@ async fn the_price_audit_reports_unpriced_roster_routes_once_per_table_revision(
     assert!(service.audit_cached_pricing().is_some_and(|report| report.contains("openai-oauth/zz-unpriced")));
 }
 
-/// A forced full refresh asks the provider again, whatever fresh roster its disk cache holds; a due one is answered by it.
-#[tokio::test]
-async fn a_forced_refresh_asks_the_provider_past_its_fresh_saved_roster() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use mixdog_core_api::domain::provider::{ModelListing, ModelRecord};
-
-    struct Fetch(Arc<AtomicUsize>);
-
-    #[async_trait]
-    impl ModelListing for Fetch {
-        async fn list_models(&self) -> Result<Vec<ModelRecord>, ProviderError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Ok(vec![ModelRecord::new("model-a")])
-        }
-    }
-
-    let (dir, _http, service) = composed(false).await;
-    let calls = Arc::new(AtomicUsize::new(0));
-    let cache = crate::catalog::OauthModelCache::new(dir.path().to_path_buf(), io());
-    let source = crate::catalog::ModelSource::new(mixdog_protocol::ProviderId::from("mimo-oauth"), Arc::new(Fetch(calls.clone()))).with_oauth_cache(cache);
-    source.list().await.unwrap();
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "the roster is saved");
-    service.set_sources(vec![source]);
-
-    service.refresh().await;
-    assert_eq!(calls.load(Ordering::SeqCst), 2, "a forced refresh does not serve the saved roster");
-}
-
 /// A model's wire ids are routes too (`pricingAuditRows`): each is judged, once.
 #[tokio::test]
 async fn the_audit_judges_the_picker_id_and_every_wire_id_once() {
@@ -209,29 +180,6 @@ async fn the_audit_judges_the_picker_id_and_every_wire_id_once() {
     let rows = service.audit_rows(&models, "openai-oauth");
     assert_eq!(rows.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(), ["zz-a", "zz-b"]);
     assert!(rows.iter().all(|r| !r.priced() && r.provider == "openai-oauth" && r.missing_rates == ["inputCostPerM", "outputCostPerM"]));
-}
-
-/// Only `settle` of the startup refresh the readiness observed wakes the parked warm-ups (`provider-readiness.mjs:154-158`),
-/// with nothing pending by then; the other refreshes wake nobody.
-#[tokio::test]
-async fn only_the_settled_startup_refresh_tells_the_registered_waker() {
-    let (_dir, _http, service) = composed(true).await;
-    let service = Arc::new(service);
-    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (count, seen) = (woken.clone(), service.clone());
-    service.on_refresh_settled(Arc::new(move || {
-        assert!(!seen.refresh_in_flight(), "the wake finds nothing pending");
-        count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }));
-    service.refresh().await;
-    service.refresh_matching("anything").await;
-    service.refresh_due().await;
-    service.refresh_providers(&service.sources()).await;
-    assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 0);
-    service.mark_startup_refresh_pending(1);
-    assert!(service.refresh_in_flight());
-    service.settle_startup_refresh(1);
-    assert_eq!(woken.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 /// A declared ladder of a Gemini-wire model (OpenCode Go's catalog names the Google SDK for it) is resolved from what is

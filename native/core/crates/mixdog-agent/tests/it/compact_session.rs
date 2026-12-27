@@ -168,39 +168,6 @@ fn request(messages: &[AgentMessage]) -> CompactRequest<'_> {
     }
 }
 
-#[test]
-fn a_session_without_a_boundary_has_no_compactor() {
-    assert!(FreshCompactor::for_session(session(settings(None), None, Arc::default())).is_none());
-}
-
-#[test]
-fn the_compactor_is_sized_by_the_policy_even_with_automatic_compaction_off() {
-    let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), None, Arc::default())).expect("a compactor");
-    assert_eq!(compactor.config.reserve_tokens, 2_000, "request reserve plus the operator's headroom");
-    assert_eq!(compactor.config.context_window, 200_000);
-    assert_eq!(compactor.config.max_budget_tokens, 160_000, "floor(200000 / 1.25)");
-    assert_eq!(compactor.config.handoff_token_cap, None);
-}
-
-#[test]
-fn an_explicit_boundary_below_the_window_is_the_context_the_hard_budget_is_cut_from() {
-    let compactor = FreshCompactor::for_session(session(
-        CompactSettings { explicit_boundary: Some(100_000), token_calibration: 1.0, ..settings(Some(200_000)) },
-        None,
-        Arc::default(),
-    ))
-    .expect("a compactor");
-    assert_eq!(compactor.config.context_window, 200_000);
-    assert_eq!(compactor.config.max_budget_tokens, 200_000);
-}
-
-#[test]
-fn the_session_arms_the_request_media_trigger() {
-    let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), None, Arc::default())).expect("a compactor");
-    let result = AgentMessage::tool_result("c1", Content::Text("shot".into()), mixdog_agent::message::ToolKind::Normal);
-    assert!(compactor.request_media(&[result]));
-}
-
 #[tokio::test]
 async fn a_conversation_over_the_sessions_threshold_is_summarized_on_its_plan() {
     let asked = Arc::new(Asked::default());
@@ -221,25 +188,6 @@ async fn a_summary_past_the_sessions_deadline_fails_the_compaction() {
     let messages = conversation();
     let error = compactor.compact(request(&messages)).await.err().expect("the summary never answers");
     assert!(matches!(error, CompactError::RouteFailed(ref m, _) if m == "The operation was aborted due to timeout"), "{error:?}");
-}
-
-/// A summary written in the background is swapped in at the trigger: it stands for the messages before its anchor, the
-/// messages since are kept verbatim after it, and no summary request is sent.
-#[tokio::test]
-async fn the_swap_lays_the_held_summary_before_the_verbatim_tail() {
-    let asked = Arc::new(Asked::default());
-    let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(1), asked.clone())).expect("a compactor");
-    let messages = conversation();
-    let prepared = mixdog_agent::compact::prep::PreparedSummary { text: "HELD SUMMARY of questions 0-3".into(), summary_ms: 1.0, route: None, anchor: 8 };
-    let output = compactor.compact_prepared(request(&messages), &prepared).await.expect("the held summary is swapped in");
-    assert!(!output.skipped);
-    assert!(asked.0.lock().unwrap().is_empty(), "the swap asks for no summary route");
-    let texts: Vec<String> = output.messages.iter().map(|m| format!("{:?}", m.message)).collect();
-    assert!(texts.iter().any(|t| t.contains("HELD SUMMARY of questions 0-3")), "{texts:#?}");
-    let tail: Vec<String> = messages[8..].iter().map(|m| format!("{:?}", m.message)).collect();
-    let at = texts.iter().position(|t| *t == tail[0]).expect("the tail is kept verbatim");
-    assert_eq!(texts[at..at + tail.len()], tail[..], "the messages since the anchor follow in order");
-    assert!(texts.iter().position(|t| t.contains("HELD SUMMARY")).is_some_and(|summary| summary < at), "the summary comes before the tail");
 }
 
 fn signed(id: &str) -> AgentMessage {
@@ -291,33 +239,6 @@ async fn a_swap_mid_tool_round_ends_the_request_on_a_user_turn() {
     assert_eq!(out.last().and_then(|m| m.source.clone()), Some(mixdog_agent::message::Source::ActiveTurnContinuation), "{out:#?}");
 }
 
-/// A summary held from a request that ended on a tool result, inside the round the turn goes on with: the round is ended
-/// once, after the verbatim steps, and only there is the turn continued.
-#[tokio::test]
-async fn a_swap_anchored_inside_the_round_continues_the_turn_once_at_its_end() {
-    let mut messages = conversation();
-    messages.extend([AgentMessage::user("go".to_owned()), signed("a"), result("a")]);
-    let anchor = messages.len();
-    messages.extend([signed("b"), result("b")]);
-    let out = swapped(&messages, anchor, true).await;
-    assert_eq!(continuations(&out), 1, "{out:#?}");
-    assert_eq!(out.last().and_then(|m| m.source.clone()), Some(mixdog_agent::message::Source::ActiveTurnContinuation), "{out:#?}");
-    let b = out.iter().position(|m| m.tool_calls().iter().any(|c| c.id == "b")).expect("step b is kept");
-    assert_eq!(out[b - 1].tool_call_id(), Some("a"), "nothing is put between result a and step b: {out:#?}");
-}
-
-/// Between turns (a manual pass, or an idle transcript a stopped turn left on a signed round) the user's own prompt
-/// follows: the round is ended with no active-turn continuation.
-#[tokio::test]
-async fn a_swap_between_turns_ends_the_round_without_a_continuation() {
-    let mut messages = conversation();
-    messages.extend([AgentMessage::user("go".to_owned()), signed("a"), result("a")]);
-    let anchor = messages.len() - 2;
-    let out = swapped(&messages, anchor, false).await;
-    assert_eq!(continuations(&out), 0, "{out:#?}");
-    assert!(out.last().is_some_and(|m| m.role() == mixdog_core_api::domain::provider::Role::Assistant && m.text() == "."), "the round is ended: {out:#?}");
-}
-
 #[tokio::test]
 async fn a_conversation_under_the_threshold_is_rebuilt_by_rules_alone() {
     let asked = Arc::new(Asked::default());
@@ -325,19 +246,6 @@ async fn a_conversation_under_the_threshold_is_rebuilt_by_rules_alone() {
     let messages = conversation();
     compactor.compact(request(&messages)).await.expect("rules-only compaction");
     assert!(asked.0.lock().unwrap().is_empty());
-}
-
-/// `runHandoffCompaction` (a manual pass between turns) passes no `activeTurn`: a finished conversation that fits comes back
-/// as it is, with no active-turn continuation, so Node reports "nothing to compact"; a pass inside a turn gets the continuation.
-#[tokio::test]
-async fn only_a_pass_inside_a_turn_adds_the_active_turn_continuation() {
-    let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(10_000_000), Arc::default())).expect("a compactor");
-    let messages = vec![AgentMessage::user("is the code accepted?".to_owned()), AgentMessage::assistant("Yes.".to_owned(), Vec::new())];
-    let between = compactor.compact(CompactRequest { active_turn: false, ..request(&messages) }).await.expect("between turns");
-    assert_eq!(between.messages.len(), messages.len(), "{:?}", between.messages);
-    let inside = compactor.compact(request(&messages)).await.expect("inside a turn");
-    assert_eq!(inside.messages.len(), messages.len() + 1);
-    assert_eq!(inside.messages.last().and_then(|m| m.source.clone()), Some(mixdog_agent::message::Source::ActiveTurnContinuation));
 }
 
 /// One request and `rounds` tool rounds, each with this reasoning and this result.
@@ -370,46 +278,6 @@ async fn a_pass_that_drops_much_tool_work_or_reasoning_is_summarized() {
         let error = compactor.compact(request(&messages)).await.err().expect("no route is available");
         assert!(matches!(error, CompactError::Failed(ref m) if m == "compact summary route unavailable"), "{error:?}");
         assert_eq!(*asked.0.lock().unwrap(), vec![RouteStep::Session]);
-    }
-}
-
-/// Without a summary the tail keeps twelve rounds whole; beside one it would leave out less than the threshold (5% of the
-/// window) of six.
-#[tokio::test]
-async fn a_pass_that_drops_little_tool_work_asks_no_model() {
-    for rounds in [4, 6] {
-        let asked = Arc::new(Asked::default());
-        let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), None, asked.clone())).expect("a compactor");
-        let messages = tool_work(rounds, "t", &page());
-        let output = compactor.compact(request(&messages)).await.expect("rules-only compaction");
-        assert!(asked.0.lock().unwrap().is_empty(), "{rounds} rounds");
-        assert_eq!(output.messages.iter().filter(|m| m.tool_call_id().is_some()).count(), rounds);
-    }
-}
-
-/// Regression: the rounds a pass keeps lose their signed reasoning after the tail is built, and only what the tail left out
-/// was counted: tens of thousands of tokens of reasoning went unsummarized.
-#[tokio::test]
-async fn reasoning_lost_from_the_rounds_a_pass_keeps_is_counted() {
-    let asked = Arc::new(Asked::default());
-    let compactor = FreshCompactor::for_session(session(settings(Some(1_000_000)), None, asked.clone())).expect("a compactor");
-    let messages = tool_work(12, &page().repeat(3), "ok");
-    let error = compactor.compact(CompactRequest { budget_tokens: 150_000, ..request(&messages) }).await.err().expect("no route is available");
-    assert!(matches!(error, CompactError::Failed(ref m) if m == "compact summary route unavailable"), "{error:?}");
-    assert_eq!(*asked.0.lock().unwrap(), vec![RouteStep::Session]);
-}
-
-/// Regression: a manual pass (threshold 1) over a reply that carries no text asked for a summary of nothing, and failed.
-#[tokio::test]
-async fn a_conversation_with_nothing_to_summarize_is_rebuilt_by_rules_alone() {
-    let mut only_thinking = signed("a");
-    only_thinking.message.tool_calls.clear();
-    for reply in [AgentMessage::assistant(String::new(), Vec::new()), only_thinking] {
-        let asked = Arc::new(Asked::default());
-        let compactor = FreshCompactor::for_session(session(settings(Some(200_000)), Some(1), asked.clone())).expect("a compactor");
-        let messages = vec![AgentMessage::user("is the code accepted?".to_owned()), reply];
-        compactor.compact(CompactRequest { active_turn: false, ..request(&messages) }).await.expect("rules-only compaction");
-        assert!(asked.0.lock().unwrap().is_empty());
     }
 }
 

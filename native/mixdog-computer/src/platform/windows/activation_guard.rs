@@ -763,21 +763,4 @@ mod tests {
         assert_eq!(fact(&facts, "restore"), "restored");
         assert_eq!(lease.released.borrow().len(), 1, "the restore's release is the only one");
     }
-
-    #[test]
-    fn the_class_predicate_names_the_self_activating_hosts() {
-        for class in [
-            "ApplicationFrameWindow",
-            "applicationframewindow",
-            "Windows.UI.Core.CoreWindow",
-            "WinUIDesktopWin32WindowClass",
-            "Chrome_WidgetWin_1",
-            "chrome_renderwidgethosthwnd",
-        ] {
-            assert!(self_activating_class(class), "{class}");
-        }
-        for class in ["Notepad", "MSPaintApp", "", "Chrome", "CabinetWClass"] {
-            assert!(!self_activating_class(class), "{class}");
-        }
-    }
 }

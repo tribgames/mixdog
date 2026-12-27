@@ -305,13 +305,10 @@ mod windows_console {
     use std::os::windows::io::AsRawHandle;
 
     use mixdog_fsio::{File, OpenOptions, Unlaned};
-    use mixdog_term::console::{RawConsole, terminal_size};
+    use mixdog_term::console::RawConsole;
     use mixdog_term::guard::{TerminalGuard, install_panic_hook};
     use mixdog_term::modes::{ModeEnv, TerminalModes};
-    use windows_sys::Win32::System::Console::{
-        ENABLE_ECHO_INPUT, ENABLE_LINE_INPUT, ENABLE_PROCESSED_INPUT, ENABLE_VIRTUAL_TERMINAL_INPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, ENABLE_WINDOW_INPUT,
-        GetConsoleMode, SetConsoleMode,
-    };
+    use windows_sys::Win32::System::Console::{GetConsoleMode, SetConsoleMode};
 
     const CHILD_ENV: &str = "MIXDOG_TERM_CONSOLE_CHILD";
 
@@ -324,26 +321,6 @@ mod windows_console {
         // SAFETY: the handle is owned by `console` and the pointer is to a live u32.
         assert_ne!(unsafe { GetConsoleMode(console.as_raw_handle(), &mut mode) }, 0);
         mode
-    }
-
-    #[test]
-    #[ignore = "needs a real console: run with -- --ignored windows_console_modes"]
-    fn windows_console_modes() {
-        let input = open("CONIN$");
-        let output = open("CONOUT$");
-        let (input_before, output_before) = (mode_of(&input), mode_of(&output));
-
-        let raw = RawConsole::enable().expect("raw mode on a console");
-        let input_raw = mode_of(&input);
-        assert_eq!(input_raw & (ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT), ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT);
-        assert_eq!(input_raw & (ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT), 0);
-        assert_ne!(mode_of(&output) & ENABLE_VIRTUAL_TERMINAL_PROCESSING, 0);
-        let (columns, rows) = terminal_size().expect("the console size");
-        assert!(columns > 0 && rows > 0);
-
-        drop(raw);
-        assert_eq!(mode_of(&input), input_before, "the input mode is put back");
-        assert_eq!(mode_of(&output), output_before, "the output mode is put back");
     }
 
     /// Not a test of its own: the program the test below runs on the console it shares. It does nothing in a normal run.

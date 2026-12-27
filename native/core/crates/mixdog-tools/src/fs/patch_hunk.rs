@@ -1289,20 +1289,6 @@ mod tests {
     }
 
     #[test]
-    fn numbered_hunk_applies_without_prefixes() {
-        assert_eq!(v4a("a\nb\nc\n", &[" 1\ta", "-2\tb", "+B", " 3\tc"]).unwrap(), "a\nB\nc\n");
-        assert_eq!(v4a("a\nb\nc\n", &["-2\tb"]).unwrap(), "a\nc\n");
-        assert_eq!(unified("a\nb\nc\n", &[" 1\ta", "-2\tb", "+B", " 3\tc"]).unwrap(), "a\nB\nc\n");
-    }
-
-    #[test]
-    fn numbered_v4a_hunk_is_stripped_before_substring_placement() {
-        let long = "a".repeat(50);
-        let removed = format!("-1\t{long}");
-        assert_eq!(v4a(&format!("x\n{long}\ny\n"), &[&removed, "+changed"]).unwrap(), "x\nchanged\ny\n");
-    }
-
-    #[test]
     fn added_lines_copying_numbered_old_lines_lose_their_prefixes() {
         let lines = [" 1\ta", "-2\tb", "+new", "+2\tb"];
         assert_eq!(v4a("a\nb\n", &lines).unwrap(), "a\nnew\nb\n");

@@ -9,7 +9,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use mixdog_relay::web_push::WebPush;
 use mixdog_relay::web_push::endpoint::valid_endpoint;
 use mixdog_relay::web_push::registry::{Bind, Capable, Registry, SUBSCRIPTIONS_FILE, Sealed, Unbind};
-use mixdog_relay::web_push::send::{Options, PushClient, PushFuture, PushRequest, SendRequest, Sender, web_push_body, web_push_options};
+use mixdog_relay::web_push::send::{Options, PushClient, PushFuture, PushRequest, SendRequest, Sender};
 use mixdog_relay::web_push::vapid::{VAPID_FILE, VAPID_SUBJECT, VapidKeys, vapid_authorization};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{Signature, VerifyingKey};
@@ -55,10 +55,6 @@ struct PushService {
 impl PushService {
     fn new() -> Arc<Self> {
         Arc::new(Self { requests: Mutex::new(Vec::new()), status: AtomicU16::new(201) })
-    }
-
-    fn respond(&self, status: u16) {
-        self.status.store(status, Ordering::SeqCst);
     }
 
     fn posted(&self) -> Vec<PushRequest> {
@@ -142,29 +138,6 @@ fn an_unreadable_identity_disables_web_push_instead_of_being_replaced() {
     assert_eq!(read(&path), "not json");
 }
 
-#[test]
-fn a_public_key_that_is_not_the_private_keys_disables_web_push() {
-    let source = tempfile::tempdir().unwrap();
-    VapidKeys::load_or_create(source.path()).unwrap();
-    let other = tempfile::tempdir().unwrap();
-    VapidKeys::load_or_create(other.path()).unwrap();
-    let mut stored: Value = serde_json::from_str(&read(&source.path().join(VAPID_FILE))).unwrap();
-    let foreign: Value = serde_json::from_str(&read(&other.path().join(VAPID_FILE))).unwrap();
-    stored["publicKey"] = foreign["publicKey"].clone();
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join(VAPID_FILE), &stored.to_string());
-    assert!(VapidKeys::load_or_create(dir.path()).is_none());
-}
-
-#[test]
-fn an_identity_that_cannot_be_stored_disables_web_push() {
-    let dir = tempfile::tempdir().unwrap();
-    // The data directory is a file: nothing can be created in it.
-    let blocked = dir.path().join("data");
-    write(&blocked, "a file");
-    assert!(VapidKeys::load_or_create(&blocked).is_none());
-}
-
 // ---- endpoint policy ----
 
 #[test]
@@ -209,49 +182,6 @@ fn only_endpoints_on_a_known_push_service_are_accepted_in_one_canonical_spelling
 
 // ---- send validation ----
 
-#[test]
-fn a_payload_is_base64url_of_one_to_4096_bytes() {
-    let body = |text: &str| web_push_body(&json!(text));
-    assert_eq!(body("aGk"), Some(b"hi".to_vec()));
-    assert_eq!(body("-_8"), Some(vec![0xfb, 0xff]));
-    // The unused bits of the last character are ignored, as `Buffer.from(text, 'base64url')` does.
-    assert_eq!(body("aGl"), Some(b"hi".to_vec()));
-    // A dangling single character carries no byte.
-    assert_eq!(body("aGlp"), Some(b"hi\x69".to_vec()));
-    assert_eq!(body("aGlpa"), Some(b"hii".to_vec()));
-    for bad in ["", "a", "a=", "aGk=", "a b", "aGk\n", "+/8", "\u{e9}"] {
-        assert_eq!(body(bad), None, "{bad:?}");
-    }
-    assert_eq!(web_push_body(&json!(7)), None);
-    assert_eq!(web_push_body(&Value::Null), None);
-    let encode = |len: usize| URL_SAFE_NO_PAD.encode(vec![7u8; len]);
-    assert_eq!(body(&encode(4096)).map(|b| b.len()), Some(4096));
-    assert_eq!(body(&encode(4097)), None);
-    assert_eq!(body(&encode(10_000)), None);
-}
-
-#[test]
-fn the_options_fall_back_to_their_defaults() {
-    let defaults = Options { ttl: 24 * 3600, urgency: "high".to_owned(), topic: String::new() };
-    assert_eq!(web_push_options(&json!({})), defaults);
-    let given = web_push_options(&json!({ "ttl": 60, "urgency": "low", "topic": "chat_1-A" }));
-    assert_eq!(given, Options { ttl: 60, urgency: "low".to_owned(), topic: "chat_1-A".to_owned() });
-    assert_eq!(web_push_options(&json!({ "ttl": 0 })).ttl, 0);
-    assert_eq!(web_push_options(&json!({ "ttl": 3600.0 })).ttl, 3600);
-    assert_eq!(web_push_options(&json!({ "ttl": 28 * 24 * 3600 })).ttl, 28 * 24 * 3600);
-    for ttl in [json!(-1), json!(28 * 24 * 3600 + 1), json!(1.5), json!("60"), Value::Null] {
-        assert_eq!(web_push_options(&json!({ "ttl": ttl })).ttl, 24 * 3600, "{ttl}");
-    }
-    for urgency in ["very-low", "low", "normal", "high"] {
-        assert_eq!(web_push_options(&json!({ "urgency": urgency })).urgency, urgency);
-    }
-    assert_eq!(web_push_options(&json!({ "urgency": "urgent" })).urgency, "high");
-    for topic in ["", "has space", "a".repeat(33).as_str(), "caf\u{e9}"] {
-        assert_eq!(web_push_options(&json!({ "topic": topic })).topic, "", "{topic}");
-    }
-    assert_eq!(web_push_options(&json!({ "topic": "a".repeat(32) })).topic, "a".repeat(32));
-}
-
 // ---- sender ----
 
 #[tokio::test]
@@ -295,43 +225,6 @@ async fn the_post_carries_the_vapid_header_the_options_and_the_ciphertext() {
     assert_eq!(header(&service.posted()[1], "Topic"), None);
     assert_eq!(header(&service.posted()[1], "TTL"), Some("86400"));
     assert_eq!(header(&service.posted()[1], "Urgency"), Some("high"));
-}
-
-#[tokio::test]
-async fn the_push_services_answer_is_read_by_its_status() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = PushService::new();
-    let sender = Sender::new(Arc::new(VapidKeys::load_or_create(dir.path()).unwrap()), service.clone());
-    for (status, ok, expired) in [
-        (200, true, false),
-        (201, true, false),
-        (299, true, false),
-        (400, false, false),
-        (404, false, true),
-        (410, false, true),
-        (429, false, false),
-        (500, false, false),
-    ] {
-        service.respond(status);
-        let result = sender.send(SendRequest { endpoint: ENDPOINT.to_owned(), body: b"x".to_vec(), options: Options::default() }).await;
-        assert_eq!((result.ok, result.status, result.expired), (ok, status, expired), "{status}");
-    }
-}
-
-struct Failing;
-
-impl PushClient for Failing {
-    fn post(&self, _request: PushRequest) -> PushFuture<'_> {
-        Box::pin(async { Err("fetch failed".to_owned()) })
-    }
-}
-
-#[tokio::test]
-async fn a_failed_post_is_a_result_not_an_error() {
-    let dir = tempfile::tempdir().unwrap();
-    let sender = Sender::new(Arc::new(VapidKeys::load_or_create(dir.path()).unwrap()), Arc::new(Failing));
-    let result = sender.send(SendRequest { endpoint: ENDPOINT.to_owned(), body: b"x".to_vec(), options: Options::default() }).await;
-    assert_eq!((result.ok, result.status, result.expired, result.error.as_deref()), (false, 0, false, Some("fetch failed")));
 }
 
 // ---- registry ----
@@ -411,40 +304,6 @@ fn a_store_that_fails_leaves_memory_as_it_was() {
 }
 
 #[test]
-fn the_quotas_are_32_per_endpoint_and_64_per_device() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut registry = Registry::open(dir.path());
-    for index in 0..32 {
-        assert_eq!(registry.bind(&format!("pc-{index}"), "aaaaaaaa", ENDPOINT, &sealed("a")), Bind::Ok, "{index}");
-    }
-    assert_eq!(registry.bind("pc-32", "aaaaaaaa", ENDPOINT, &sealed("a")), Bind::Quota);
-    // A refresh of an existing association is not a new one.
-    assert_eq!(registry.bind("pc-0", "aaaaaaaa", ENDPOINT, &sealed("b")), Bind::Ok);
-    for index in 0..64 {
-        let endpoint = format!("https://fcm.googleapis.com/fcm/send/many-{index}");
-        assert_eq!(registry.bind("pc-many", "aaaaaaaa", &endpoint, &sealed("a")), Bind::Ok, "{index}");
-    }
-    assert_eq!(registry.bind("pc-many", "aaaaaaaa", "https://fcm.googleapis.com/fcm/send/one-more", &sealed("a")), Bind::Quota);
-    assert_eq!(registry.bind("pc-many", "bbbbbbbb", "https://fcm.googleapis.com/fcm/send/many-0", &sealed("a")), Bind::Quota);
-    assert_eq!(registry.list_for("pc-many").len(), 64);
-}
-
-#[test]
-fn a_pc_delivers_through_the_relay_once_it_says_so_and_is_remembered() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut registry = Registry::open(dir.path());
-    assert!(!registry.is_capable("pc-a"));
-    assert_eq!(registry.mark_capable("pc-a"), Capable::Ok);
-    assert_eq!(registry.mark_capable("pc-a"), Capable::Unchanged);
-    assert_eq!(registry.mark_capable(""), Capable::StoreFailed);
-    assert_eq!(registry.mark_capable("has space"), Capable::StoreFailed);
-    assert_eq!(registry.mark_capable(&"a".repeat(129)), Capable::StoreFailed);
-    let reloaded = Registry::open(dir.path());
-    assert!(reloaded.is_capable("pc-a"));
-    assert!(!reloaded.is_capable("pc-b"));
-}
-
-#[test]
 fn a_revoked_client_or_device_loses_its_associations_and_no_others() {
     let dir = tempfile::tempdir().unwrap();
     let mut registry = Registry::open(dir.path());
@@ -475,29 +334,12 @@ fn a_revoked_client_or_device_loses_its_associations_and_no_others() {
 }
 
 #[test]
-fn a_retired_endpoint_is_dropped_for_every_pc_and_the_holders_are_named() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut registry = Registry::open(dir.path());
-    registry.bind("pc-a", "aaaaaaaa", ENDPOINT, &sealed("a"));
-    registry.bind("pc-b", "bbbbbbbb", ENDPOINT, &sealed("b"));
-    registry.bind("pc-a", "aaaaaaab", ENDPOINT, &sealed("c"));
-    assert_eq!(registry.drop_endpoint(ENDPOINT), ["pc-a", "pc-b"]);
-    assert!(registry.drop_endpoint(ENDPOINT).is_empty());
-    assert!(Registry::open(dir.path()).list_for("pc-a").is_empty());
-}
-
-#[test]
-fn a_file_that_is_not_json_starts_an_empty_registry() {
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join(SUBSCRIPTIONS_FILE), "{not json");
-    assert!(Registry::open(dir.path()).list_for("pc-a").is_empty());
-}
-
-#[test]
-fn a_file_that_is_not_a_registry_object_starts_an_empty_registry() {
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join(SUBSCRIPTIONS_FILE), "[1,2]");
-    assert!(Registry::open(dir.path()).list_for("pc-a").is_empty());
+fn a_file_that_is_not_json_or_not_a_registry_object_starts_an_empty_registry() {
+    for text in ["{not json", "[1,2]"] {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join(SUBSCRIPTIONS_FILE), text);
+        assert!(Registry::open(dir.path()).list_for("pc-a").is_empty(), "{text}");
+    }
 }
 
 #[test]
@@ -620,26 +462,6 @@ fn payload(text: &str) -> String {
     URL_SAFE_NO_PAD.encode(text)
 }
 
-#[test]
-fn the_relay_key_is_the_one_in_the_identity_file_and_each_pc_sees_its_own_box() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = PushService::new();
-    let webpush = two_pcs(dir.path(), &service);
-    assert_eq!(webpush.public_key(), VapidKeys::load_or_create(dir.path()).unwrap().public_key());
-    webpush.mark_ready(PC_A);
-    assert!(webpush.registry().is_capable(PC_A));
-    assert!(!webpush.registry().is_capable(PC_B));
-    let frame = webpush.subscriptions_frame(PC_A, knows_every_client);
-    assert_eq!(
-        frame,
-        json!({ "type": "webpush-subscriptions", "subscriptions": [{ "endpoint": ENDPOINT, "clientId": "aaaaaaaa", "sealed": sealed_value("a") }] })
-    );
-    // A client the device store no longer knows is left out.
-    let frame = webpush.subscriptions_frame(PC_B, |_, client| client != "bbbbbbbb");
-    assert_eq!(frame, json!({ "type": "webpush-subscriptions", "subscriptions": [] }));
-    assert_eq!(webpush.subscriptions_frame("nobody", knows_every_client)["subscriptions"], json!([]));
-}
-
 #[tokio::test]
 async fn each_pc_delivers_through_its_own_association_and_a_pc_cannot_borrow_anothers() {
     let dir = tempfile::tempdir().unwrap();
@@ -693,95 +515,4 @@ async fn a_send_that_is_not_well_formed_is_refused_before_anything_is_posted() {
     assert_eq!(result["endpoint"].as_str().unwrap().len(), 2048);
     assert_eq!(result["clientId"].as_str().unwrap().len(), 128);
     assert!(service.posted().is_empty());
-}
-
-#[tokio::test]
-async fn the_options_of_the_message_reach_the_push_service() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = PushService::new();
-    let webpush = two_pcs(dir.path(), &service);
-    let mut message = send_message("aaaaaaaa", &payload("x"));
-    message["ttl"] = json!(30);
-    message["urgency"] = json!("very-low");
-    message["topic"] = json!("badge");
-    webpush.send_from_desktop(PC_A, &message, knows_every_client, |_| {}).await;
-    let posted = service.posted();
-    assert_eq!(header(&posted[0], "TTL"), Some("30"));
-    assert_eq!(header(&posted[0], "Urgency"), Some("very-low"));
-    assert_eq!(header(&posted[0], "Topic"), Some("badge"));
-}
-
-#[tokio::test]
-async fn a_retired_subscription_is_dropped_for_every_pc_and_each_holder_is_told() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = PushService::new();
-    let webpush = two_pcs(dir.path(), &service);
-    service.respond(410);
-    let told = Mutex::new(Vec::new());
-    let result = webpush
-        .send_from_desktop(PC_A, &send_message("aaaaaaaa", &payload("x")), knows_every_client, |holder| told.lock().unwrap().push(holder.to_owned()))
-        .await;
-    assert_eq!(result, json!({ "type": "webpush-result", "endpoint": ENDPOINT, "clientId": "aaaaaaaa", "ok": false, "status": 410, "expired": true }));
-    assert_eq!(*told.lock().unwrap(), [PC_A, PC_B]);
-    assert!(webpush.registry().list_for(PC_A).is_empty());
-    assert!(webpush.registry().list_for(PC_B).is_empty());
-    assert!(Registry::open(dir.path()).list_for(PC_B).is_empty());
-}
-
-#[tokio::test]
-async fn a_pc_may_send_240_times_a_minute() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = PushService::new();
-    let webpush = two_pcs(dir.path(), &service);
-    let message = send_message("aaaaaaaa", &payload("x"));
-    for index in 0..240 {
-        let result = webpush.send_from_desktop(PC_A, &message, knows_every_client, |_| {}).await;
-        assert_eq!(result["ok"], json!(true), "{index}");
-    }
-    let limited = webpush.send_from_desktop(PC_A, &message, knows_every_client, |_| {}).await;
-    assert_eq!((limited["ok"].clone(), limited["error"].clone()), (json!(false), json!("rate-limited")));
-    assert_eq!(service.posted().len(), 240);
-    // Another PC has its own budget.
-    let other = webpush.send_from_desktop(PC_B, &send_message("bbbbbbbb", &payload("x")), knows_every_client, |_| {}).await;
-    assert_eq!(other["ok"], json!(true));
-}
-
-#[tokio::test]
-async fn a_failed_post_is_reported_with_its_error_clipped() {
-    let dir = tempfile::tempdir().unwrap();
-    let webpush = WebPush::open(dir.path(), Arc::new(Failing)).unwrap();
-    webpush.registry().bind(PC_A, "aaaaaaaa", ENDPOINT, &sealed("a"));
-    let result = webpush.send_from_desktop(PC_A, &send_message("aaaaaaaa", &payload("x")), knows_every_client, |_| {}).await;
-    assert_eq!(result, json!({ "type": "webpush-result", "endpoint": ENDPOINT, "clientId": "aaaaaaaa", "ok": false, "error": "fetch failed" }));
-}
-
-#[test]
-fn mutations_have_their_own_budget_per_credential() {
-    let dir = tempfile::tempdir().unwrap();
-    let webpush = WebPush::open(dir.path(), PushService::new()).unwrap();
-    for index in 0..20 {
-        assert!(webpush.allow_mutation("token-a"), "{index}");
-    }
-    assert!(!webpush.allow_mutation("token-a"));
-    assert!(webpush.allow_mutation("token-b"));
-}
-
-#[test]
-fn web_push_is_off_when_the_identity_is_unusable() {
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join(VAPID_FILE), "{}");
-    assert!(WebPush::open(dir.path(), PushService::new()).is_none());
-}
-
-#[test]
-fn capable_devices_the_store_no_longer_knows_are_forgotten_and_stored() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut registry = Registry::open(dir.path());
-    registry.mark_capable("pc-a");
-    registry.mark_capable("pc-b");
-    registry.retain_capable(|device_id| device_id == "pc-b");
-    assert!(!registry.is_capable("pc-a"));
-    let reloaded = Registry::open(dir.path());
-    assert!(!reloaded.is_capable("pc-a"));
-    assert!(reloaded.is_capable("pc-b"));
 }

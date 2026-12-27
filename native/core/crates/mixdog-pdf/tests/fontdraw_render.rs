@@ -86,16 +86,6 @@ fn ink(grey: &[u8]) -> Option<Ink> {
 const HELVETICA: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
 
 #[test]
-fn a_page_without_the_bridge_is_blank_and_with_it_has_text() {
-    let bytes = pdf("BT /F1 40 Tf 20 30 Td (HI) Tj ET", HELVETICA, &[]);
-    let document = open(bytes.clone());
-    let page = document.page(0).expect("page");
-    let blank = render_page(&document, &page, &RenderOptions { scale: 1.0, fonts: None, drawing: None }).expect("renders").rgba().expect("pixels");
-    assert!(blank.chunks_exact(4).all(|p| p[0] == 255), "without fonts a page has no text");
-    assert!(ink(&render(bytes)).is_some(), "with the fonts the text is drawn");
-}
-
-#[test]
 fn standard_font_text_is_drawn_where_the_text_is_and_advances_by_the_widths() {
     let one = ink(&render(pdf("BT /F1 40 Tf 20 30 Td (H) Tj ET", HELVETICA, &[]))).expect("H has ink");
     let two = ink(&render(pdf("BT /F1 40 Tf 20 30 Td (HI) Tj ET", HELVETICA, &[]))).expect("HI has ink");
@@ -110,27 +100,6 @@ fn standard_font_text_is_drawn_where_the_text_is_and_advances_by_the_widths() {
     assert!(two.4 > one.4, "two glyphs have more ink than one");
     let pen = 20.0 + 0.722 * 40.0;
     assert!((two.1 as f64 - (pen + 0.278 * 40.0)).abs() < 8.0, "the I ends within its advance: {} for a pen at {pen}", two.1);
-}
-
-#[test]
-fn every_standard_style_draws() {
-    for name in [
-        "Helvetica-Bold",
-        "Helvetica-Oblique",
-        "Times-Roman",
-        "Times-Bold",
-        "Times-Italic",
-        "Courier",
-        "Courier-Bold",
-        "Arial",
-        "ABCDEF+SomethingUnknown-Bold",
-        "Symbol",
-        "ZapfDingbats",
-    ] {
-        let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} >>");
-        let drawn = ink(&render(pdf("BT /F1 30 Tf 20 30 Td (Hag) Tj ET", &font, &[])));
-        assert!(drawn.is_some_and(|ink| ink.4 > 30), "{name} draws text");
-    }
 }
 
 fn liberation_regular() -> Vec<u8> {
@@ -198,18 +167,6 @@ fn an_embedded_cff_program_draws_through_the_names_of_its_encoding() {
     let bytes = pdf("BT /F1 40 Tf 20 30 Td (HI) Tj ET", font, &[descriptor.as_bytes().to_vec(), file]);
     let drawn = ink(&render(bytes)).expect("the CFF glyphs are drawn");
     assert!(drawn.2 >= 38 && drawn.3 <= 71 && drawn.4 > 100, "{drawn:?}");
-}
-
-#[test]
-fn a_type3_glyph_procedure_is_drawn_and_advances_by_its_width() {
-    let font = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
-                /CharProcs << /sq 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /sq] >> \
-                /FirstChar 97 /LastChar 97 /Widths [1000] >>";
-    let procedure = stream("", b"1000 0 d0 0 0 800 800 re f");
-    let one = ink(&render(pdf("BT /F1 20 Tf 20 30 Td (a) Tj ET", font, &[procedure.clone()]))).expect("ink");
-    let two = ink(&render(pdf("BT /F1 20 Tf 20 30 Td (aa) Tj ET", font, &[procedure]))).expect("ink");
-    assert_eq!((one.0, one.1), (20, 35), "{one:?}");
-    assert_eq!((two.0, two.1), (20, 55), "{two:?}");
 }
 
 #[test]

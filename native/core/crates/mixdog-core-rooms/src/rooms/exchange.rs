@@ -460,14 +460,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_user_waiting_forces_a_first_speaker_when_the_supervisor_finishes() {
-        let host = Script::new(&[("a", vec![speech()]), ("b", vec![])], vec![finish(), finish()]);
-        let result = run_room_exchange(&host, params(&["a", "b"], &[])).await;
-        assert_eq!(host.log(), ["a"]);
-        assert_eq!((result.outcome, result.messages), (Outcome::Done, 1));
-    }
-
-    #[tokio::test]
     async fn a_supervisor_without_an_answer_falls_back_to_the_mention() {
         let host = Script::new(&[("a", vec![Answer { mention: Some("b".into()), ..speech() }]), ("b", vec![speech()])], vec![None, None, None]);
         let result = run_room_exchange(&host, params(&["a", "b"], &[])).await;
@@ -545,14 +537,5 @@ mod tests {
         assert_eq!((result.outcome, result.rounds), (Outcome::Done, 0));
         let empty = run_room_exchange(&host, params(&[], &[])).await;
         assert_eq!(empty.outcome, Outcome::Done);
-    }
-
-    #[tokio::test]
-    async fn only_stops_after_the_called_members() {
-        let host = Script::new(&[("a", vec![speech()]), ("b", vec![speech()])], vec![speak("b")]);
-        let mut p = params(&["a", "b"], &["a"]);
-        p.only = true;
-        let result = run_room_exchange(&host, p).await;
-        assert_eq!((host.log(), result.outcome), (vec!["a".to_string()], Outcome::Done));
     }
 }

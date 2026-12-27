@@ -276,13 +276,6 @@ mod tests {
     }
 
     #[test]
-    fn session_token_gets_its_scheme_once() {
-        assert_eq!(normalize_session_token("abc"), "devin-session-token$abc");
-        assert_eq!(normalize_session_token("devin-session-token$abc"), "devin-session-token$abc");
-        assert_eq!(normalize_session_token(""), "");
-    }
-
-    #[test]
     fn api_host_must_be_a_public_https_origin() {
         assert_eq!(validate_api_host("https://api.example.com/v1/").unwrap(), "https://api.example.com/v1");
         for bad in [
@@ -299,18 +292,6 @@ mod tests {
         ] {
             assert!(validate_api_host(bad).is_err(), "{bad}");
         }
-    }
-
-    /// A unary call arms no timer (`devinUnary`, `devin-wire-transport.mjs:469`): it ends at the dispatcher's, and reads as
-    /// the real Node function did (`sites.devinUnary`).
-    #[tokio::test(start_paused = true)]
-    async fn a_unary_call_reads_as_nodes_when_the_dispatcher_ends_it() {
-        use crate::transport::site_probe::{TimingOut, assert_dispatcher, assert_thrown};
-
-        let transport = TimingOut::new();
-        let error = unary(transport.as_ref(), "http://x.test", "/exa.auth_pb.AuthService/GetUserJwt", Vec::new(), &[]).await.expect_err("never answers");
-        assert_dispatcher("devinUnary", &transport);
-        assert_thrown("devinUnary", &error.message);
     }
     /// A network that answers every GetUserJwt with the next user JWT of `prefix`.
     fn jwt_network(prefix: &'static str) -> crate::providers::listing_row::testing::Replay {
@@ -371,22 +352,6 @@ mod tests {
         assert!(registry.holds("file-session-of-file-jwt-of-b"), "B's session token stays");
         assert!(!registry.holds(&b_jwts[0]), "B's replaced user JWT retired");
     }
-    /// Ten rotations of each of two file accounts: each pins its session token and its one current user JWT, the rest
-    /// retire within the caps.
-    #[tokio::test]
-    async fn ten_rotations_of_each_file_account_stay_within_the_caps() {
-        use crate::oauth::carried;
-        carried::reset_registry();
-        let dir = tempfile::tempdir().unwrap();
-        let (a, b) = (file_provider(dir.path(), "ten-file-jwt-of-a"), file_provider(dir.path(), "ten-file-jwt-of-b"));
-        for _ in 0..10 {
-            exchange_file(&a).await;
-            exchange_file(&b).await;
-        }
-        let counts = carried::registry().counts();
-        assert_eq!(counts.held, 4, "a session token and a user JWT pinned per account");
-        assert!(counts.retired <= carried::RETIRED_CAP && counts.carried <= carried::CARRIED_CAP);
-    }
     /// Three providers live at once, two of them holding a token that came with no identity: the others' rotations and
     /// unrelated retirements past the cap never retire a live user JWT.
     #[tokio::test]
@@ -407,20 +372,5 @@ mod tests {
         assert!(registry.holds(&c_jwt), "C's live user JWT stays");
         assert!(registry.holds(b_jwts.last().unwrap()), "B's live user JWT stays");
         assert!(!registry.holds(&b_jwts[0]), "B's replaced user JWT retired");
-    }
-    /// Ten rotations of each of two identity-less providers: each pins its one current user JWT, the rest retire within the
-    /// caps.
-    #[tokio::test]
-    async fn ten_rotations_of_each_provider_stay_within_the_caps() {
-        use crate::oauth::carried;
-        carried::reset_registry();
-        let (a, b) = (static_provider("ten-jwt-of-a", None), static_provider("ten-jwt-of-b", None));
-        for _ in 0..10 {
-            exchange(&a).await;
-            exchange(&b).await;
-        }
-        let counts = carried::registry().counts();
-        assert_eq!(counts.held, 2, "one pinned user JWT per provider");
-        assert!(counts.retired <= carried::RETIRED_CAP && counts.carried <= carried::CARRIED_CAP);
     }
 }

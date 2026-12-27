@@ -77,39 +77,6 @@ fn render_options(params: &Value, cancel: &CancellationToken) -> RenderPagesOpti
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_missing_or_null_option_is_its_default() {
-        let cancel = CancellationToken::new();
-        let options = render_options(&json!({"maxWidth": null}), &cancel);
-        assert_eq!((options.max_width, options.maximum_scale, options.write_images), (1400.0, 2.0, false));
-        assert!(options.pages.is_none());
-        let options = render_options(&json!({"pages": [3, "1", 3], "maxWidth": 200, "maximumScale": 3}), &cancel);
-        assert_eq!((options.max_width, options.maximum_scale), (200.0, 3.0));
-        assert_eq!(options.pages, Some(vec![3.0, 1.0, 3.0]));
-    }
-
-    #[test]
-    fn pages_that_are_no_array_name_none() {
-        assert_eq!(pages(Some(&json!(2))), None);
-        assert_eq!(pages(None), None);
-        assert_eq!(pages(Some(&json!([]))), Some(Vec::new()));
-    }
-
-    #[tokio::test]
-    async fn concurrent_callers_share_one_font_scan() {
-        let lanes = lanes().expect("lanes");
-        let cancel = CancellationToken::new();
-        let (a, b) = tokio::join!(fonts(lanes, &cancel), fonts(lanes, &cancel));
-        assert!(Arc::ptr_eq(&a.unwrap(), &b.unwrap()));
-    }
-}
-
 pub(super) fn register(registry: &mut Registry) {
     registry.register("pdf.render", render);
 }

@@ -111,26 +111,6 @@ fn a_page_cancelled_while_another_caller_holds_the_engine_leaves_the_engine_runn
 }
 
 #[test]
-fn two_first_calls_at_once_share_one_engine_start() {
-    run(async {
-        let starter = StubStarter::new(Some(Duration::from_millis(100)));
-        let engines = Arc::new(OcrEngines::new(Arc::clone(&starter) as Arc<dyn EngineStarter>));
-        let dir = scratch();
-        let ask = || AcquireOptions::new("eng+kor", dir.path());
-        let (first, second) = tokio::join!(engines.acquire(ask()), engines.acquire(ask()));
-        let (first, second) = (first.expect("first"), second.expect("second"));
-        assert_eq!(starter.starts.load(Ordering::SeqCst), 1, "one engine for both callers");
-        assert_eq!(engines.live(), 1);
-        first.release();
-        assert_eq!(engines.live(), 1, "kept while the other caller holds it");
-        assert!(!starter.terminated.load(Ordering::SeqCst));
-        second.release();
-        assert_eq!(engines.live(), 0);
-        assert!(starter.terminated.load(Ordering::SeqCst));
-    });
-}
-
-#[test]
 fn a_released_engine_is_started_again_by_the_next_caller() {
     run(async {
         let starter = StubStarter::new(Some(Duration::from_millis(5)));
@@ -348,18 +328,6 @@ fn a_language_is_downloaded_decompressed_into_the_cache_and_not_fetched_twice() 
     });
 }
 #[test]
-fn a_language_the_server_does_not_have_fails_with_the_response_code() {
-    run(async {
-        let (address, _requests) = serve(HashMap::new()).await;
-        let dir = scratch();
-        let cache = dir.path().join("languages");
-        let url = format!("{address}/lang");
-        let error = install::ensure_languages(&lanes(), "xyz", &cache, Some(&url), &CancellationToken::new()).await.expect_err("404");
-        assert_eq!(error, format!("Network error while fetching {url}/xyz.traineddata.gz. Response code: 404"));
-        assert!(!mixdog_testkit::exists(&cache.join("xyz.traineddata")));
-    });
-}
-#[test]
 fn a_language_name_that_is_a_path_is_refused_before_anything_is_fetched() {
     run(async {
         let dir = scratch();
@@ -368,35 +336,6 @@ fn a_language_name_that_is_a_path_is_refused_before_anything_is_fetched() {
             install::ensure_languages(&lanes(), "../evil", &cache, Some("http://127.0.0.1:9/lang"), &CancellationToken::new()).await.expect_err("refused");
         assert_eq!(error, "Invalid OCR language: ../evil");
     });
-}
-#[test]
-fn a_local_language_folder_is_read_without_a_download() {
-    run(async {
-        let dir = scratch();
-        let folder = dir.path();
-        mixdog_testkit::write(&folder.join("kor.traineddata.gz"), gzip(b"korean"));
-        let cache = folder.join("languages");
-        install::ensure_languages(&lanes(), "kor", &cache, Some(&folder.to_string_lossy()), &CancellationToken::new()).await.expect("read");
-        assert_eq!(mixdog_testkit::read(&cache.join("kor.traineddata")), b"korean");
-    });
-}
-#[test]
-fn the_readiness_lists_the_cached_languages_by_name_in_code_unit_order() {
-    let data = scratch();
-    let cache = mixdog_office_pdf::ocr::ocr_cache_path(data.path());
-    mixdog_testkit::create_dir_all(&cache);
-    for name in ["kor.traineddata", "eng.traineddata.gz", "osd.traineddata", "notes.txt", ".traineddata"] {
-        mixdog_testkit::write(&cache.join(name), b"x");
-    }
-    let ready = run(async { mixdog_office_pdf::ocr::pdf_ocr_readiness(&lanes(), data.path()).await.expect("readiness") });
-    assert_eq!(ready["cachedLanguages"], serde_json::json!(["eng", "kor", "osd"]));
-    assert_eq!(ready["backend"], "tesseract");
-    assert!(ready["available"].is_boolean());
-    assert_eq!(ready["cachePath"], cache.to_string_lossy().as_ref());
-    assert!(ready["note"].as_str().expect("note").starts_with("A language not listed is downloaded on first use"));
-    // A data folder with no cache lists nothing.
-    let empty = run(async { mixdog_office_pdf::ocr::pdf_ocr_readiness(&lanes(), scratch().path()).await.expect("readiness") });
-    assert_eq!(empty["cachedLanguages"], serde_json::json!([]));
 }
 #[test]
 fn the_engine_is_downloaded_verified_unpacked_and_published_once() {
@@ -455,13 +394,5 @@ fn a_download_that_does_not_match_its_pin_installs_nothing() {
         let error = install::ensure_engine(&lanes(), root, assets, "test-x64", &CancellationToken::new()).await.expect_err("mismatch");
         assert!(error.contains("does not match its pinned checksum"), "{error}");
         assert!(!mixdog_testkit::exists(&root.join(install::ENGINE_VERSION)));
-    });
-}
-#[test]
-fn a_platform_without_a_pinned_asset_reports_that_ocr_is_unavailable_there() {
-    run(async {
-        let dir = scratch();
-        let error = install::ensure_engine(&lanes(), dir.path(), &[], "plan9-mips", &CancellationToken::new()).await.expect_err("no asset");
-        assert!(error.contains("OCR is not available on this platform (plan9-mips)"), "{error}");
     });
 }

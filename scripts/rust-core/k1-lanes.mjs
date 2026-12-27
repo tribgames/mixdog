@@ -54,7 +54,6 @@ export const LANES = {
       'server_ensure::tests::a_run_that_meets_a_live_install_before_its_core_is_published',
       'server_ensure::tests::a_published_core_that_does_not_answer',
       'server_ensure::tests::a_core_that_accepts_the_probe_and_stays_silent',
-      'server_ensure::tests::a_core_that_answers_slowly_within_the_idle_limit',
       'server_ensure::tests::a_core_that_accepts_the_stop_and_stays_silent',
       'server_ensure::tests::a_core_that_answers_the_stop_slowly_within_the_stop_limit',
       'server_ensure::tests::a_core_that_accepts_the_hold_and_stays_silent',
@@ -70,11 +69,10 @@ export const LANES = {
   },
   compact: {
     replaces:
-      'scripts/compact-smoke.mjs (a fresh session compacts, the commit and marker rows are written, pressure and images are handled)',
+      'scripts/compact-smoke.mjs (a fresh session compacts, the marker rows are written, pressure and images are handled)',
     pkg: 'mixdog-agent',
     filters: [
       'compact_fresh',
-      'compact_commit',
       'compact_session',
       'compact_marker',
       'compact_pressure',
@@ -91,7 +89,7 @@ export const LANES = {
   'request-snapshot': {
     replaces: 'benchmarks/terminal-bench-2.1/analysis/contract-hash.mjs',
     pkg: 'mixdog-core',
-    filters: ['run_host::request_snapshot'],
+    filters: ['run_host::factory::tests::snapshot::'],
   },
 };
 

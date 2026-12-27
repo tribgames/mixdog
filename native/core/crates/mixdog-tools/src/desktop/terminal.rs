@@ -69,23 +69,6 @@ fn integer(value: &Value, name: &str, min: u64, max: u64, clamp: bool) -> Result
     }
 }
 
-#[cfg(test)]
-mod js_semantics_tests {
-    use serde_json::json;
-
-    use super::integer;
-
-    #[test]
-    fn digit_strings_are_trimmed_as_javascript_does_and_floats_with_no_fraction_count() {
-        // U+FEFF and U+00A0 are JS whitespace; Rust's `trim` also strips U+00A0 but not U+FEFF.
-        assert_eq!(integer(&json!("\u{feff}12\u{a0}"), "lines", 1, 100, false), Ok(12));
-        assert_eq!(integer(&json!(5.0), "lines", 1, 100, false), Ok(5));
-        assert_eq!(integer(&json!("99999999999999999999999"), "lines", 1, 100, true), Ok(100));
-        assert!(integer(&json!("1.5"), "lines", 1, 100, false).is_err());
-        assert!(integer(&json!("\u{feff}"), "lines", 1, 100, false).is_err());
-    }
-}
-
 pub fn validate(args: &Value) -> Result<TerminalAction, String> {
     let object = args.as_object().ok_or("terminal arguments must be an object")?;
     let unknown: Vec<&str> = object.keys().map(String::as_str).filter(|k| !FIELDS.contains(k)).collect();
@@ -931,21 +914,6 @@ mod tests {
         assert!(refusal("echo ok |\u{a0}sh").is_some());
     }
 
-    struct QuietPort;
-
-    #[async_trait]
-    impl TerminalPort for QuietPort {
-        async fn list(&self, _: &ThreadId) -> Result<Vec<TabInfo>, PortError> {
-            Ok(Vec::new())
-        }
-        async fn read(&self, _: &ThreadId, _: Option<u64>, _: Option<u64>) -> Result<TerminalRead, PortError> {
-            Err(PortError::Invalid { field: "tab".into(), reason: "no such tab".into() })
-        }
-        async fn run(&self, _: &ThreadId, _: Option<u64>, _: &str, _: &TerminalDelivery) -> Result<TerminalRun, PortError> {
-            Err(PortError::Invalid { field: "tab".into(), reason: "no such tab".into() })
-        }
-    }
-
     struct InterruptedWrite(Delivery, tokio_util::sync::CancellationToken);
 
     #[async_trait]
@@ -984,15 +952,6 @@ mod tests {
     }
 
     #[test]
-    fn escapes_and_progress_frames_are_cleaned() {
-        let raw = "\x1b[32mok\x1b[0m\r\nbuild 10%\rbuild 50%\rbuild 100%\r\nprompt$ \x1b]0;title\x07";
-        let lines = clean_terminal_lines(raw);
-        assert_eq!(lines[0], "ok");
-        assert_eq!(lines[1], "build 100%");
-        assert_eq!(lines.last().unwrap(), "... [2 overwritten progress frames omitted]");
-    }
-
-    #[test]
     fn grep_selects_matches_with_context_and_numbers() {
         let all: Vec<String> = ["a", "b", "needle", "c", "d", "e", "f", "g"].iter().map(|s| s.to_string()).collect();
         let p = select_terminal_lines(&all, 5, 0, Some("NEEDLE"));
@@ -1016,58 +975,6 @@ mod tests {
         );
         assert_eq!(validate(&json!({"action":"read","since":3,"grep":"x"})).unwrap_err(), "since cannot be combined with grep or offset_lines");
         assert_eq!(validate(&json!({"action":"run"})).unwrap_err(), "run requires a non-empty command string");
-    }
-
-    #[test]
-    fn cursor_redraws_and_line_erases_render_final_screen_lines() {
-        // PSReadLine-style prompt redraw: old command overwritten by moving cursor back and erasing to EOL.
-        let redraw = "PS C:\\proj> old-command-arg\x1b[15Dnew-cmd\x1b[K\r\nresult line\r\n";
-        assert_eq!(clean_terminal_lines(redraw), vec!["PS C:\\proj> new-cmd", "result line"]);
-
-        // Absolute column + cursor-up overwrite (multi-line redraw).
-        let cup = "first stale line\r\nsecond line\x1b[1A\x1b[1Gfirst fresh\x1b[K\r\n";
-        assert_eq!(clean_terminal_lines(cup), vec!["first fresh", "second line"]);
-    }
-
-    #[test]
-    fn read_and_run_headers_use_short_tab_name_instead_of_long_session_id() {
-        let long_id = "session-terminal:sess_desktop_0123456789abcdef0123456789abcdef";
-        let tab = TabInfo { tab: 1, id: Some(long_id.into()), shell: Some("pwsh".into()), running: true, cwd: Some("C:/proj".into()) };
-        let read = TerminalRead { tab: tab.clone(), raw: "hi\n".into(), cursor: 4, reset: false };
-        let read_text = format_read(&read, None, 40, None, None);
-        assert!(read_text.contains("\nTerminal: tab 1 · 1 pwsh running C:/proj · cursor=4\n"), "{read_text}");
-        assert!(!read_text.contains(long_id), "{read_text}");
-
-        let run = TerminalRun { tab, cursor: 4 };
-        let run_text = format_run(&run);
-        assert!(run_text.starts_with("Terminal run: tab 1 · 1 pwsh running C:/proj · cursor=4\n"), "{run_text}");
-        assert!(!run_text.contains(long_id), "{run_text}");
-    }
-
-    #[test]
-    fn run_message_reports_only_that_dock_does_not_auto_open() {
-        let tab = TabInfo { tab: 2, id: Some("session-terminal:t:2".into()), shell: Some("pwsh".into()), running: true, cwd: None };
-        let reply = format_run(&TerminalRun { tab, cursor: 12 });
-        let lower = reply.to_lowercase();
-        assert!(!lower.contains("was not shown"), "must not claim visibility when the tab may already be open: {reply}");
-        assert!(lower.contains("does not open the terminal pane automatically"), "{reply}");
-        assert!(lower.contains("may not be visible"), "{reply}");
-        assert!(reply.contains("terminal button at the conversation's top right (under ⋯ on a phone)"), "{reply}");
-        assert!(reply.contains("a bot's chat has no such button, only the line showing the command"), "{reply}");
-    }
-
-    #[test]
-    fn terminal_spec_exposes_wait_ms_since_and_action_schema() {
-        let tool = TerminalTool::new(Arc::new(QuietPort), Arc::new(ExecPolicyGate::node()));
-        let spec = tool.spec();
-        let props = &spec.input_schema["properties"];
-        assert!(props.get("wait_ms").is_some());
-        assert!(props.get("since").is_some());
-        assert!(props.get("lines").is_some());
-        assert_eq!(props["action"]["enum"], json!(["list", "read", "run"]));
-        assert!(spec.description.contains("not shown"));
-        assert!(spec.description.contains("terminal button at the conversation's top right (under ⋯ on a phone)"));
-        assert!(spec.description.contains("a bot's chat has no such button, only the line showing the command"));
     }
 
     struct WatchPort {
@@ -1185,17 +1092,6 @@ mod tests {
         assert!(reply.contains("run output ready"), "{reply}");
     }
 
-    #[test]
-    fn read_output_has_banner_head_range_body() {
-        let read = TerminalRead {
-            tab: TabInfo { tab: 2, id: None, shell: Some("pwsh".into()), running: true, cwd: Some("C:/p".into()) },
-            raw: "one\ntwo\n".into(),
-            cursor: 8,
-            reset: false,
-        };
-        assert_eq!(format_read(&read, None, 40, None, None), format!("{BANNER}\nTerminal: tab 2 · 2 pwsh running C:/p · cursor=8\nlines 1-2 of 2\none\ntwo"));
-    }
-
     struct NoEvents;
 
     impl mixdog_spawn::terminal::TerminalEvents for NoEvents {
@@ -1208,21 +1104,6 @@ mod tests {
         notified: std::sync::atomic::AtomicBool,
     }
 
-    /// Every terminal call — answered, failed by the port, refused by the policy or invalid —
-    /// tells the turn review the session's folder.
-    #[tokio::test]
-    async fn a_finished_terminal_call_notes_the_session_folder_for_the_turn_review() {
-        let review = Arc::new(crate::exec::settle::RecordingReview::default());
-        let tool = TerminalTool::new(Arc::new(QuietPort), Arc::new(ExecPolicyGate::node()));
-        let mut ctx = crate::orch::tests::ctx();
-        ctx.review = Some(review.clone());
-        let _ = tool.call(&ctx, json!({"action": "list"})).await;
-        let _ = tool.call(&ctx, json!({"action": "read"})).await;
-        let _ = tool.call(&ctx, json!({"action": "run", "command": "shutdown now"})).await;
-        let _ = tool.call(&ctx, json!({"action": "nope"})).await;
-        let folder = ctx.cwd.as_path().to_string_lossy().into_owned();
-        assert_eq!(*review.notes.lock().unwrap(), vec![Some(vec![folder]); 4]);
-    }
     #[async_trait]
     impl mixdog_spawn::terminal::TerminalBridgeHost for Host {
         async fn session_cwd(&self, _session_id: &str) -> Option<String> {

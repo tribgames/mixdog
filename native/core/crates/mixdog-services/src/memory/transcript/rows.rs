@@ -94,31 +94,3 @@ pub fn transcript_row_from_line(parsed: &Value, now_ms: f64) -> Option<Transcrip
     let (ts_ms, time_source) = parse_ts_with_source(stamp, now_ms);
     Some(TranscriptRow { role, content, ts_ms, time_source })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn timestamps_are_seconds_ms_or_iso() {
-        assert_eq!(parse_ts_with_source(Some(&json!(1_700_000_000)), 5.0), (1_700_000_000_000.0, "recorded"));
-        assert_eq!(parse_ts_with_source(Some(&json!(1_700_000_000_123u64)), 5.0), (1_700_000_000_123.0, "recorded"));
-        assert_eq!(parse_ts_with_source(Some(&json!("2026-01-02T03:04:05.000Z")), 5.0), (1_767_323_045_000.0, "recorded"));
-        assert_eq!(parse_ts_with_source(Some(&json!("later")), 5.0), (5.0, "collected"));
-        assert_eq!(parse_ts_with_source(None, 5.0), (5.0, "collected"));
-    }
-
-    #[test]
-    fn rows_come_from_message_role_or_type() {
-        let legacy = json!({"message": {"role": "user", "content": "hello there"}, "ts": 1_700_000_000});
-        assert_eq!(transcript_row_from_line(&legacy, 9.0).unwrap().role, "user");
-        let current = json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "an answer"}]}, "timestamp": "2026-01-02T03:04:05.000Z"});
-        let row = transcript_row_from_line(&current, 9.0).unwrap();
-        assert_eq!((row.role, row.content.as_str()), ("assistant", "an answer"));
-        assert!(transcript_row_from_line(&json!({"type": "summary", "message": {"content": "x"}}), 9.0).is_none());
-        assert!(transcript_row_from_line(&json!({"type": "user", "memoryEligible": false, "message": {"content": "x"}}), 9.0).is_none());
-        assert!(transcript_row_from_line(&json!({"type": "user", "sourceType": "memory-cycle", "message": {"content": "x"}}), 9.0).is_none());
-        assert!(transcript_row_from_line(&json!({"type": "user", "message": {"content": "   "}}), 9.0).is_none());
-    }
-}

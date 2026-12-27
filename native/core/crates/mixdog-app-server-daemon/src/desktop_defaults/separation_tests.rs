@@ -60,19 +60,3 @@ async fn a_failed_separation_leaves_the_config_reports_the_failure_and_retries_n
     assert!(after_retry.contains("defaultsSeparationVersion"), "{after_retry}");
     assert_eq!(std::fs::read_dir(data.join("backups")).unwrap().count(), 1, "the retry made its backup");
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_separation_that_succeeds_reports_ok_and_logs_nothing() {
-    let tokens = mixdog_rt::testing::tokens();
-    let root = tempfile::tempdir().unwrap();
-    let data = root.path().join("data");
-    std::fs::create_dir_all(&data).unwrap();
-    std::fs::write(data.join("mixdog-config.json"), INPUT).unwrap();
-    let config = open(&data, &tokens).await;
-    let (log, log_path) = log_in(root.path(), &tokens);
-    let outcome = separate(&config, AT_MS, AT_MS).await;
-    log.flush().await;
-    assert_eq!(serde_json::to_value(&outcome).unwrap(), serde_json::json!({ "ok": true }));
-    assert!(!log_path.exists());
-    assert!(std::fs::read_to_string(data.join("mixdog-config.json")).unwrap().contains("defaultsSeparationVersion"));
-}

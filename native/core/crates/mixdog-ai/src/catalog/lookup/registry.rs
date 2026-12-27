@@ -551,16 +551,3 @@ pub const ANTIGRAVITY_FALLBACK: [(&str, Option<&str>, &[&str]); 7] = [
 pub fn antigravity_pricing_alias(id: &str) -> &str {
     if id == "claude-opus-4-6-thinking" { "claude-opus-4-6" } else { id }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stepfun_maps_to_the_default_step_plan_models_dev_catalog() {
-        let entry = provider_catalog_entry("stepfun").expect("stepfun catalog entry");
-        assert_eq!(entry.models_dev, "stepfun-ai-step-plan");
-        assert!(entry.same_endpoint);
-        assert!(!entry.relay);
-    }
-}

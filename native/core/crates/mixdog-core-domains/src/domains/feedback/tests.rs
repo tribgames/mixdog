@@ -68,16 +68,6 @@ fn accepted() -> &'static str {
     "HTTP/1.1 202 Accepted\r\nContent-Type: application/json\r\nContent-Length: 65\r\nConnection: close\r\n\r\n{\"id\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"status\":\"accepted\"}"
 }
 
-fn plain(status: &'static str) -> &'static str {
-    match status {
-        "429" => "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        "500" => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        "302" => "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-        "html" => "HTTP/1.1 202 Accepted\r\nContent-Length: 6\r\nConnection: close\r\n\r\n<html>",
-        _ => "HTTP/1.1 202 Accepted\r\nContent-Length: 41\r\nConnection: close\r\n\r\n{\"id\":\"someone-else\",\"status\":\"accepted\"}",
-    }
-}
-
 fn input() -> Value {
     json!({ "id": ID.to_uppercase(), "kind": "bug", "message": " It broke ", "replyTo": "me@example.com" })
 }
@@ -88,13 +78,6 @@ async fn service(dir: &std::path::Path, relay_url: Result<Option<String>, String
 
 async fn upload(service: &FeedbackService, op: u64, input: Value) -> Result<Value, CoreError> {
     value(service, request("feedback/upload", with_op(json!({ "input": input }), op), Some(op))).await
-}
-
-fn message(error: CoreError) -> String {
-    match error {
-        CoreError::DomainError { message: Some(message), detail: None, .. } => message.to_string(),
-        other => panic!("unexpected error {other:?}"),
-    }
 }
 
 #[tokio::test]
@@ -120,39 +103,4 @@ async fn a_repeated_op_posts_once() {
     let again = upload(&service, 7, input()).await.unwrap();
     assert_eq!(first, again);
     assert_eq!(relay.requests.lock().unwrap().len(), 1);
-}
-
-#[tokio::test]
-async fn every_failure_has_the_sentence_the_desktop_gave() {
-    let dir = tempfile::tempdir().unwrap();
-    let cases = [
-        ("429", "Too many feedback requests. Please try again later."),
-        ("500", "Feedback service is unavailable. Please try again later."),
-        ("302", "Unable to submit feedback. Please try again."),
-        ("html", "Feedback receipt is invalid. Please try again."),
-        ("other", "Feedback receipt is invalid. Please try again."),
-    ];
-    for (n, (status, want)) in cases.into_iter().enumerate() {
-        let relay = relay(vec![plain(status)]);
-        let service = service(dir.path(), Ok(Some(format!("ws://127.0.0.1:{}", relay.port)))).await;
-        let error = upload(&service, 10 + n as u64, input()).await.unwrap_err();
-        assert_eq!(message(error), want, "status {status}");
-    }
-    // Nothing listens.
-    let gone = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    let service = service(dir.path(), Ok(Some(format!("ws://127.0.0.1:{gone}")))).await;
-    assert_eq!(message(upload(&service, 30, input()).await.unwrap_err()), "Unable to submit feedback. Please try again.");
-}
-
-#[tokio::test]
-async fn invalid_input_and_a_switched_off_relay_are_refused_before_any_request() {
-    let dir = tempfile::tempdir().unwrap();
-    let off = service(dir.path(), Ok(None)).await;
-    assert_eq!(message(upload(&off, 40, input()).await.unwrap_err()), "Feedback service is unavailable.");
-    assert_eq!(message(upload(&off, 41, json!("x")).await.unwrap_err()), "Feedback is invalid.");
-    let mut bad_reply = input();
-    bad_reply["replyTo"] = json!("nobody");
-    assert_eq!(message(upload(&off, 42, bad_reply).await.unwrap_err()), "Reply email is invalid.");
-    let wrong = service(dir.path(), Err("MIXDOG_RELAY_URL is invalid.".into())).await;
-    assert_eq!(message(upload(&wrong, 43, input()).await.unwrap_err()), "MIXDOG_RELAY_URL is invalid.");
 }

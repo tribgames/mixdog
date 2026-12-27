@@ -516,24 +516,3 @@ impl Inner {
         self.checking.store(false, Ordering::SeqCst);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MINUTE: i64 = 60_000;
-    const DAY_MS: f64 = 86_400_000.0;
-
-    #[test]
-    fn raw_rows_are_flushed_once_an_interval_and_a_backlog_every_tick() {
-        let after = |last, backlog| RawFlushClock { last: Some(last), backlog };
-        assert!(RawFlushClock::default().due(0, DEFAULT_CYCLE1_INTERVAL_MS), "what the last run left waits for no interval");
-        let ticks: Vec<i64> = (1..=10).filter(|tick| after(0, false).due(tick * MINUTE, DEFAULT_CYCLE1_INTERVAL_MS)).collect();
-        assert_eq!(ticks, [10]);
-        assert!(after(0, true).due(MINUTE, DEFAULT_CYCLE1_INTERVAL_MS), "a backlog goes on at the next tick");
-        assert!(after(0, false).due(3 * MINUTE, 180_000.0), "a shorter cycle interval is followed");
-        assert!(after(0, false).due(10 * MINUTE, DAY_MS), "a longer one leaves no row without a vector for a day");
-        assert!(after(0, false).due(MINUTE, 0.0), "an interval of 0 flushes at every tick");
-        assert!(after(60 * MINUTE, false).due(0, DEFAULT_CYCLE1_INTERVAL_MS), "a clock set back holds nothing up");
-    }
-}

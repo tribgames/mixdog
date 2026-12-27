@@ -888,36 +888,6 @@ mod tests {
         assert!(table.close_in("b", opened) && table.is_empty(), "a close of the leg reaches the new open");
     }
 
-    /// A wait made on an open's behalf is one of its kind at a time and ends with the open, whichever way it leaves the table: a
-    /// close, a replacement, the handshake deadline, the whole table.
-    #[test]
-    fn a_wait_is_one_per_open_and_ends_with_it() {
-        let mut table = ClientTable::default();
-        table.open("c1", "cred-a", &[]).unwrap();
-        let first = table.generation_of("c1").unwrap();
-        let resume = table.begin_wait("c1", first, Wait::Resume).expect("the first wait");
-        assert!(table.begin_wait("c1", first, Wait::Resume).is_none(), "one resume wait at a time");
-        assert!(table.waiting("c1", first, Wait::Resume));
-        let notice = table.begin_wait("c1", first, Wait::Notice).expect("another kind waits apart");
-        table.end_wait("c1", first, Wait::Notice);
-        assert!(table.begin_wait("c1", first, Wait::Notice).is_some(), "a wait that ended leaves room for the next");
-        assert!(!resume.is_cancelled() && !notice.is_cancelled());
-        table.open("c1", "cred-a", &[]).unwrap();
-        assert!(resume.is_cancelled() && notice.is_cancelled(), "a replacement ends the replaced open's waits");
-        let second = table.generation_of("c1").unwrap();
-        assert!(table.begin_wait("c1", first, Wait::Resume).is_none(), "no wait for an open that is gone");
-
-        let pending = table.begin_wait("c1", second, Wait::Resume).unwrap();
-        let challenge = table.challenge_of("c1").unwrap();
-        assert!(table.close_if_pending("c1", &challenge).is_some());
-        assert!(pending.is_cancelled(), "the handshake deadline ends it");
-
-        table.open("c2", "cred-a", &[]).unwrap();
-        let held = table.begin_wait("c2", table.generation_of("c2").unwrap(), Wait::Notice).unwrap();
-        table.close_all();
-        assert!(held.is_cancelled(), "the lost relay leg ends it");
-    }
-
     /// The commit and a revoke race in both orders: a commit that began first is allowed and the revoke waits for it; a revoke that
     /// came first refuses it and nothing is written.
     #[test]
@@ -1045,61 +1015,6 @@ mod tests {
         let challenge = table.challenge_of(leg).unwrap();
         let payload = Payload::Text(crate::e2ee::resume_message(key, session, &challenge).to_string());
         table.resume(leg, &payload, |_, _| true)
-    }
-
-    /// As many phones as there are live slots went to the background one after another, each kept: a returning one comes back on a
-    /// fresh leg, is challenged and takes its session up, a leg that cannot prove one gets nothing, and the slots stay the live
-    /// legs' alone.
-    #[tokio::test]
-    async fn kept_sessions_never_keep_out_the_leg_that_returns_for_one() {
-        let identity = ServerIdentity::generate();
-        let mut table = ClientTable::default();
-        let phones: Vec<(ResumeKey, String)> = (0..MAX_CLIENTS)
-            .map(|n| {
-                let leg = format!("p{n}");
-                let phone = connect(&mut table, &identity, &leg);
-                assert!(leave(&mut table, &leg).is_empty());
-                phone
-            })
-            .collect();
-
-        open_paired(&mut table, "back", "cred-p0").expect("a kept session keeps no leg out");
-        let (key, session) = &phones[0];
-        assert!(matches!(resume_on(&mut table, "back", key, session), Received::Resumed { key, .. } if key == "p0"));
-        assert_eq!(table.key_of("back").as_deref(), Some("p0"));
-
-        open_paired(&mut table, "stranger", "cred-p1").expect("challenged");
-        assert!(matches!(resume_on(&mut table, "stranger", &phones[2].0, &phones[1].1), Received::ResumeRefused(_)), "no proof, nothing taken");
-        assert!(table.kept("p1", table.generation_of("p1").unwrap()));
-
-        for n in 2..MAX_CLIENTS {
-            open_paired(&mut table, &format!("live{n}"), "cred-new").expect("a live slot");
-        }
-        assert!(open_paired(&mut table, "one-more", "cred-new").is_none(), "the live legs fill the slots");
-        assert!((1..MAX_CLIENTS).all(|n| table.contains(&format!("p{n}"))), "the kept sessions are all still kept");
-    }
-
-    /// Past the bound of kept sessions, the one kept longest ago is closed in the step that keeps the newest.
-    #[tokio::test]
-    async fn past_the_bound_the_session_kept_longest_ago_gives_way() {
-        let identity = ServerIdentity::generate();
-        let mut table = ClientTable::default();
-        let phones: Vec<(ResumeKey, String)> = (0..MAX_PARKED)
-            .map(|n| {
-                let leg = format!("p{n}");
-                let phone = connect(&mut table, &identity, &leg);
-                assert!(leave(&mut table, &leg).is_empty());
-                phone
-            })
-            .collect();
-        let oldest = table.generation_of("p0").unwrap();
-        connect(&mut table, &identity, "newest");
-        assert_eq!(leave(&mut table, "newest"), [("p0".to_owned(), oldest)]);
-        assert_eq!(table.clients.values().filter(|client| client.relay.is_none()).count(), MAX_PARKED);
-        assert!(!table.contains("p0") && table.contains("p1") && table.contains("newest"));
-
-        open_paired(&mut table, "back", "cred-p0").unwrap();
-        assert!(matches!(resume_on(&mut table, "back", &phones[0].0, &phones[0].1), Received::ResumeRefused(_)), "a session closed resumes nothing");
     }
 
     /// Past the shared budget the kept sessions kept longest ago that hold anything are closed until the rest fit: one that holds

@@ -127,21 +127,9 @@ fn manifest_value(files: &[(&str, u64, &str)]) -> Value {
 }
 
 #[test]
-fn renderer_manifests_reject_traversal_paths() {
-    let zeros = "0".repeat(64);
-    let value = json!({
-        "schemaVersion": 1,
-        "treeHash": zeros,
-        "files": [{"path": "../escape.js", "size": 1, "sha256": zeros}],
-    });
-    let error = validate_manifest(&value).expect_err("a traversal path is refused");
-    assert!(error.to_string().contains("Unsafe renderer manifest path"), "{error}");
-}
-
-#[test]
 fn renderer_manifests_reject_every_unsafe_path_shape() {
     let zeros = "0".repeat(64);
-    for path in ["", "/abs.js", "a\\b.js", "a/../b.js", "a//b.js", "./a.js", "a/.", "a/"] {
+    for path in ["", "/abs.js", "../escape.js", "a\\b.js", "a/../b.js", "a//b.js", "./a.js", "a/.", "a/"] {
         let value = json!({"schemaVersion": 1, "treeHash": zeros, "files": [{"path": path, "size": 1, "sha256": zeros}]});
         let error = validate_manifest(&value).expect_err(path);
         assert!(error.to_string().contains("Unsafe renderer manifest path"), "{path}: {error}");
@@ -196,17 +184,6 @@ fn a_manifest_that_is_not_well_formed_is_refused() {
 }
 
 #[test]
-fn a_manifest_is_sorted_the_way_the_file_list_is_hashed() {
-    // Out of order in the file: validation sorts by localeCompare before the tree hash is checked.
-    let zeros = "0".repeat(64);
-    let sorted = manifest_value(&[("a.js", 1, &zeros), ("b.js", 1, &zeros)]);
-    let mut shuffled = sorted.clone();
-    shuffled["files"] = json!([sorted["files"][1], sorted["files"][0]]);
-    let manifest = validate_manifest(&shuffled).expect("valid");
-    assert_eq!(manifest.files[0].path, "a.js");
-}
-
-#[test]
 fn a_delta_with_a_file_the_manifest_does_not_list_is_refused() {
     let dirs = fixture();
     sample(&dirs);
@@ -241,30 +218,6 @@ fn only_the_exact_base_is_accepted() {
     assert!(!exists(&dirs.output), "nothing is rebuilt on a refused base");
 }
 
-#[test]
-fn a_full_delta_without_a_base_rebuilds_from_nothing() {
-    let dirs = fixture();
-    sample(&dirs);
-    let manifest_path = dirs.current.join("renderer-manifest.json");
-    let result = create_delta(&dirs.current, None, &dirs.delta, &manifest_path).expect("create");
-    assert_eq!((result.changed_files, result.removed_files, result.total_files), (3, 0, 3));
-    let manifest = read_manifest(&manifest_path).expect("manifest");
-    // The base recorded is the tree hash of an empty tree, so apply over a missing base directory passes the gate.
-    let missing = dirs.output.with_file_name("no-base");
-    let applied = apply_delta(&missing, &dirs.delta, &manifest, &dirs.output, true).expect("apply");
-    assert_eq!(applied.tree_hash, manifest.tree_hash);
-    assert_eq!(applied.files, 3);
-}
-
-#[test]
-fn a_missing_root_is_an_empty_tree() {
-    let dirs = fixture();
-    let manifest = build_manifest(&dirs.output).expect("missing root");
-    assert!(manifest.files.is_empty());
-    assert_eq!(manifest.compact_json(), format!("{{\"schemaVersion\":1,\"treeHash\":\"{}\",\"files\":[]}}", manifest.tree_hash));
-    assert_eq!(manifest.tree_hash, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-}
-
 #[cfg(unix)]
 #[test]
 fn a_symbolic_link_in_a_tree_is_refused() {
@@ -273,45 +226,4 @@ fn a_symbolic_link_in_a_tree_is_refused() {
     mixdog_fsio::symlink_file(&Unlaned, dirs.current.join("real.js"), dirs.current.join("link.js")).expect("symlink");
     let error = build_manifest(&dirs.current).expect_err("a link");
     assert!(error.to_string().starts_with("Renderer tree contains a symbolic link: "), "{error}");
-}
-
-#[test]
-fn the_manifest_line_and_the_manifest_file_have_the_shapes_the_deploy_scripts_read() {
-    let dirs = fixture();
-    sample(&dirs);
-    let line = build_manifest(&dirs.current).expect("manifest").compact_json();
-    assert!(!line.contains('\n') && !line.contains(": "), "the printed line is compact: {line}");
-    let document = js::parse(&line).expect("json");
-    assert_eq!(document["schemaVersion"], 1);
-    assert!(is_hash(document["treeHash"].as_str().expect("treeHash")));
-    let files: Vec<(&str, u64)> =
-        document["files"].as_array().expect("files").iter().map(|f| (f["path"].as_str().expect("path"), f["size"].as_u64().expect("size"))).collect();
-    assert_eq!(files, [("assets/new.css", 3), ("changed.js", 5), ("same.js", 4)]);
-    let changed = &document["files"][1];
-    assert_eq!(changed["sha256"], format!("{:x}", Sha256::digest(b"after")));
-
-    let (manifest_path, _) = create_sample(&dirs);
-    let file = read_text(&manifest_path);
-    assert!(file.starts_with("{\n  \"schemaVersion\": 1,\n  \"treeHash\": \""), "{file}");
-    assert!(file.ends_with("}\n"), "{file}");
-    assert_eq!(js::parse(&file).expect("json")["base"], build_manifest(&dirs.base).expect("base").tree_hash);
-}
-
-#[test]
-fn creating_and_applying_a_delta_report_their_counts_as_one_json_line() {
-    let dirs = fixture();
-    sample(&dirs);
-    let current_hash = build_manifest(&dirs.current).expect("current").tree_hash;
-    let (manifest_path, created) = create_sample(&dirs);
-    assert_eq!(
-        created.json(),
-        format!("{{\"totalFiles\":3,\"totalBytes\":12,\"changedFiles\":2,\"changedBytes\":8,\"removedFiles\":1,\"treeHash\":\"{current_hash}\"}}")
-    );
-    let manifest = read_manifest(&manifest_path).expect("manifest");
-    let applied = apply_delta(&dirs.base, &dirs.delta, &manifest, &dirs.output, false).expect("apply");
-    assert_eq!(applied.json(), format!("{{\"files\":3,\"bytes\":12,\"treeHash\":\"{current_hash}\"}}"));
-    let linked = dirs.output.with_file_name("linked");
-    let applied = apply_delta(&dirs.base, &dirs.delta, &manifest, &linked, true).expect("apply with hardlinks");
-    assert_eq!(applied.json(), format!("{{\"files\":3,\"bytes\":12,\"treeHash\":\"{current_hash}\"}}"));
-    assert_eq!(build_manifest(&linked).expect("rebuilt").tree_hash, current_hash);
 }

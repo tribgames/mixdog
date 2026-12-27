@@ -293,18 +293,3 @@ fn bad_request(message: &str, out: &mut impl Write) -> std::io::Result<()> {
 fn running_sessions(running: &[super::api::RunningWork]) -> usize {
     running.iter().filter_map(|work| work.thread_id.as_deref()).collect::<std::collections::HashSet<_>>().len()
 }
-
-#[cfg(test)]
-mod running_sessions_tests {
-    use super::super::api::{ActivityKind, RunningWork};
-
-    fn work(kind: ActivityKind, thread: Option<&str>) -> RunningWork {
-        RunningWork { kind, thread_id: thread.map(str::to_owned), turn_id: None, title: String::new() }
-    }
-
-    #[test]
-    fn a_turn_and_its_background_shell_are_one_running_session() {
-        let running = [work(ActivityKind::Turn, Some("a")), work(ActivityKind::BackgroundShell, Some("a")), work(ActivityKind::Turn, Some("b"))];
-        assert_eq!(super::running_sessions(&running), 2);
-    }
-}

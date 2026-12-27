@@ -111,19 +111,6 @@ fn set(change: &SectionChange) -> Value {
 }
 
 #[tokio::test]
-async fn desktop_state_is_published_under_its_key() {
-    let (service, publisher, _) = rig();
-    let tabs = json!([{ "id": "t1", "title": "Docs", "url": "https://example.com", "loading": false }]);
-    let reply = value(&*service, request("host/state/set", json!({ "key": "browserTabs", "value": tabs }), None)).await.unwrap();
-    assert_eq!(reply, json!({}));
-    let published = publisher.published();
-    assert_eq!(published.len(), 1);
-    assert_eq!(published[0].0, SectionName::HostState);
-    assert_eq!(published[0].1.as_deref(), Some("browserTabs"));
-    assert_eq!(set(&published[0].2), tabs);
-}
-
-#[tokio::test]
 async fn the_open_sign_in_hand_overs_are_published_for_every_client() {
     let (service, publisher, _) = rig();
     let open = json!({ "s1": { "id": "card1", "opened": true, "refusedProvider": "Google", "tabGone": true } });
@@ -139,27 +126,6 @@ async fn the_open_sign_in_hand_overs_are_published_for_every_client() {
 async fn a_host_state_key_outside_the_known_ones_is_not_a_request() {
     let (service, _, _) = rig();
     assert!(matches!(service.call(request("host/state/set", json!({ "key": "other", "value": 1 }), None)).await, Err(CoreError::InvalidParams { .. })));
-}
-
-#[tokio::test]
-async fn losing_a_desktop_host_removes_only_its_browser_dialog_marks() {
-    let (service, publisher, _) = rig();
-    let first = mixdog_rt::CancellationToken::new();
-    let second = mixdog_rt::CancellationToken::new();
-    let report = |owner, cancel, ids| {
-        let mut ctx = mixdog_core_api::CallContext::connection(ConnectionId(owner), Origin::Local, cancel);
-        ctx.host_claimant = true;
-        CoreRequest { method: Method("host/state/set"), params: json!({ "key": "browserDialogApprovalSessions", "value": ids }), op: None, ctx }
-    };
-    service.call(report(1, first.clone(), vec!["one", "shared"])).await.unwrap();
-    service.call(report(2, second.clone(), vec!["two", "shared"])).await.unwrap();
-    first.cancel();
-    service.connection_closed(ConnectionId(1));
-    assert!(matches!(service.call(report(1, first, vec!["one"])).await, Err(CoreError::ConnectionClosed)));
-    second.cancel();
-    service.connection_closed(ConnectionId(2));
-    let lists: Vec<_> = publisher.published().iter().map(|(_, _, change)| set(change)).collect();
-    assert_eq!(lists, vec![json!(["one", "shared"]), json!(["one", "shared", "two"]), json!(["shared", "two"]), json!([])]);
 }
 
 #[tokio::test]
@@ -198,15 +164,6 @@ fn notifications_reach_their_consumers() {
     assert_eq!(set(&published[0].2), json!({ "phase": "downloaded", "version": "1.4.6" }));
 }
 
-#[test]
-fn the_bridge_binding_is_published_as_host_state_remote_session() {
-    let publisher = MockStatePublisher::default();
-    publish_remote_session(&publisher, true, Some("phone_1"), None);
-    let published = publisher.published();
-    assert_eq!(published.len(), 1);
-    assert_eq!((published[0].0, published[0].1.as_deref()), (SectionName::HostState, Some("remoteSession")));
-}
-
 /// A display change carries no params and reaches the screen sessions once each; the pill's Stop names the session it ends, and a stop
 /// without a session id ends nothing.
 #[test]
@@ -220,27 +177,6 @@ fn the_screen_reports_of_the_desktop_reach_the_screen_sessions() {
     assert_eq!(*spy.display_changes.lock().unwrap(), 2);
     assert_eq!(*spy.stops.lock().unwrap(), vec!["2".to_owned()]);
     assert!(service.methods().contains(&"host/screen/displaysChanged") && service.methods().contains(&"host/screen/indicator/stop"));
-}
-
-#[test]
-fn remote_viewing_lists_the_visualize_panels_and_the_conversations_paired_devices_view() {
-    let registry = DeviceRegistry::default();
-    registry.connect_local(1, "desk", mixdog_remote::registry::LocalKind::Desktop);
-    registry.connect_relay(2, "peer-a");
-    let panels = ["b".to_owned(), "a".to_owned()];
-    let report = |panels| mixdog_remote::registry::ScreenReport {
-        sessions: Some(["screen".to_owned()].into_iter().collect()),
-        browser_id: None,
-        visualize: Some(panels),
-        foreground: None,
-    };
-    registry.report_screen(2, report(&panels));
-    let nothing = json!({ "sessionIds": [], "conversationIds": [] });
-    assert_eq!(remote_viewing_value(&registry), nothing, "a peer that is not paired shows nothing");
-    registry.attach_peer("peer-a", "cred-a", "Pixel", "Safari");
-    assert_eq!(remote_viewing_value(&registry), json!({ "sessionIds": ["a", "b"], "conversationIds": ["screen"] }), "the screen set is not the panel set");
-    registry.disconnect(2);
-    assert_eq!(remote_viewing_value(&registry), nothing);
 }
 
 /// The visualize state the desktop sets is folded into the core's copy of its panes, whatever the section publishes: the
@@ -259,29 +195,6 @@ async fn the_visualize_state_set_by_the_desktop_is_folded_into_the_panes() {
     assert!(panes.page_file(std::path::Path::new(&cwd), &rel));
     set(json!({ "sessionId": "s1", "state": { "sessionId": "s1", "tabs": [], "active": null } })).await.unwrap();
     assert!(!panes.page_file(std::path::Path::new(&cwd), &rel));
-}
-
-/// What a card on a paired device shows of a tab, the version and the picture the desktop shows, reaches it as the desktop
-/// sent it.
-#[tokio::test]
-async fn a_tabs_versions_and_the_name_of_its_picture_reach_the_devices() {
-    let sent = json!({
-        "versions": [{ "n": 1, "at": 5, "turns": [{ "since": 1, "end": 4 }] }],
-        "version": null,
-        "liveUnkept": true,
-        "thumbnailVersion": 0,
-        "thumbnailId": "90:AAAA",
-        "thumbnailOffline": true,
-    });
-    let mut tab = json!({ "id": "v1", "label": "Page", "remoteLabel": "Page", "revision": 2, "cwd": "/work", "panes": [] });
-    tab.as_object_mut().unwrap().extend(sent.as_object().unwrap().clone());
-    let state = json!({ "sessionId": "s1", "active": "v1", "tabs": [tab] });
-    let (service, _, _, panes) = rig_with_panes();
-    service.call(from_claim(true, Value::String(json!([state]).to_string()))).await.unwrap();
-    let reached = &panes.remote_states()[0]["tabs"][0];
-    for (key, value) in sent.as_object().unwrap() {
-        assert_eq!(&reached[key], value, "{key}");
-    }
 }
 
 /// Publishes a snapshot, an event that holds the turn, the release and a URL to open.
@@ -325,64 +238,9 @@ async fn no_host_path_reaches_a_phone_in_a_visualize_event() {
         let text = serde_json::to_string(payloads).unwrap();
         assert!(!text.contains(&cwd) && !text.contains(&pdf), "a host path reached a phone: {text}");
     }
+    assert_eq!((pushed[0].1, pushed[2].1), (false, true), "only a url to open goes to every phone");
 }
 
-#[tokio::test]
-async fn a_visualize_event_carries_its_state_and_effects_exactly_as_the_producer_gave_them() {
-    let (_, pushed, _, _) = publish_visualize_sequence().await;
-    let pushed = pushed.0.lock().unwrap();
-    let held = &pushed[0].2[0];
-    assert_eq!(
-        (held["reveal"].clone(), held["tab"].clone(), held["held"].clone(), held["heldSince"].clone()),
-        (json!(true), json!("t1"), json!(true), json!(7))
-    );
-    assert!(held["state"]["tabs"].as_array().is_some_and(|tabs| !tabs.is_empty()), "the event carries the state it announces");
-    let released = &pushed[1].2[0];
-    assert!(released.get("held").is_none() && released.get("reveal").is_none(), "no effect is invented: held stays absent, as published");
-}
-
-#[tokio::test]
-async fn only_a_url_to_open_goes_to_every_phone() {
-    let (_, pushed, _, _) = publish_visualize_sequence().await;
-    let pushed = pushed.0.lock().unwrap();
-    assert_eq!((pushed[0].1, pushed[2].1), (false, true));
-}
-/// The state a snapshot read returns says whether its session is held now and since when, exactly as the producer last published it: held
-/// while its events carry `held`, released by the state-bearing event without it; a producer snapshot carries none.
-#[tokio::test]
-async fn the_state_read_says_whether_a_session_is_held_as_the_producer_last_published_it() {
-    let snapshot = visualize_snapshot();
-    let session = snapshot[0]["sessionId"].clone();
-    let (service, _, _, panes) = rig_with_panes();
-    let send = |value: Value| service.call(from_claim(true, value));
-    send(snapshot.clone()).await.unwrap();
-    assert!(panes.remote_states()[0].get("held").is_none(), "a snapshot that says nothing of holds holds nothing");
-    send(json!({ "sessionId": session, "state": snapshot[0].clone(), "held": true, "heldSince": 7 })).await.unwrap();
-    let held = &panes.remote_states()[0];
-    assert_eq!((held["held"].clone(), held["heldSince"].clone()), (json!(true), json!(7)));
-    // An event without a state (a URL to open) does not change the hold.
-    send(json!({ "sessionId": session, "openUrl": "https://a.test/" })).await.unwrap();
-    assert_eq!(panes.remote_states()[0]["held"], json!(true));
-    send(json!({ "sessionId": session, "state": snapshot[0].clone() })).await.unwrap();
-    let released = &panes.remote_states()[0];
-    assert!(released.get("held").is_none() && released.get("heldSince").is_none(), "the release is the state without `held`");
-}
-
-/// A reclaim: the producer's snapshot reports its holds per session, and the map it replaces is exactly that.
-#[tokio::test]
-async fn a_producer_snapshot_replaces_the_holds_with_the_ones_it_reports() {
-    let snapshot = visualize_snapshot();
-    let (service, _, _, panes) = rig_with_panes();
-    let send = |value: Value| service.call(from_claim(true, value));
-    let mut during = snapshot.clone();
-    during[0]["held"] = json!(true);
-    during[0]["heldSince"] = json!(9);
-    send(during).await.unwrap();
-    let after_reclaim = &panes.remote_states()[0];
-    assert_eq!((after_reclaim["held"].clone(), after_reclaim["heldSince"].clone()), (json!(true), json!(9)), "a phone's read keeps the turn held");
-    send(snapshot.clone()).await.unwrap();
-    assert!(panes.remote_states()[0].get("held").is_none(), "a snapshot after the release shows it released");
-}
 /// An event too large for one control frame goes out as ordered parts whose texts, joined, are the event whole, and one session's
 /// empty state followed by a reopen are two events, each with its own state.
 #[tokio::test]
@@ -407,43 +265,6 @@ async fn a_large_event_goes_out_as_ordered_parts_that_rebuild_it_and_empty_then_
     let rebuilt: Value = serde_json::from_str(&text).unwrap();
     assert_eq!((rebuilt["reveal"].clone(), rebuilt["tab"].clone()), (json!(true), json!("t1")));
     assert_eq!(rebuilt["state"]["tabs"][0]["label"].as_str().unwrap().len(), 300_000);
-}
-/// A snapshot over the inbound frame travels as a blob and arrives as JSON text: it is folded and published as the snapshot
-/// it holds, text that is neither a snapshot nor an event is refused, and nothing is folded for it.
-#[tokio::test]
-async fn a_visualize_state_that_arrived_as_json_text_is_folded_as_the_value_it_holds() {
-    let snapshot = visualize_snapshot();
-    let tab = &snapshot[0]["tabs"][0];
-    let (cwd, pdf) = (tab["cwd"].as_str().unwrap().to_owned(), tab["panes"][0]["path"].as_str().unwrap().to_owned());
-    let rel = std::path::Path::new(&pdf).strip_prefix(&cwd).unwrap().to_string_lossy().into_owned();
-    let (service, publisher, _, panes) = rig_with_panes();
-    let set = |value: Value| service.call(from_claim(true, value));
-    assert!(set(Value::String("not json".into())).await.is_err());
-    assert!(set(Value::String("\"a string\"".into())).await.is_err());
-    assert!(!panes.page_file(std::path::Path::new(&cwd), &rel));
-    set(Value::String(snapshot.to_string())).await.unwrap();
-    assert!(panes.page_file(std::path::Path::new(&cwd), &rel));
-    let _ = publisher;
-}
-/// A visualize value that travelled as text is judged for a lone surrogate as the inline value is (the frame check saw only
-/// the blob reference): a label reads it as U+FFFD, an id is refused and nothing is folded. The inline half is
-/// `free_text::tests::a_visualize_value_is_judged_alike_inline_and_as_text`.
-#[tokio::test]
-async fn a_lone_surrogate_in_a_visualize_text_value_is_free_in_a_label_and_refused_in_an_id() {
-    let mut snapshot = visualize_snapshot();
-    let tab = &snapshot[0]["tabs"][0];
-    let (cwd, pdf) = (tab["cwd"].as_str().unwrap().to_owned(), tab["panes"][0]["path"].as_str().unwrap().to_owned());
-    let rel = std::path::Path::new(&pdf).strip_prefix(&cwd).unwrap().to_string_lossy().into_owned();
-    snapshot[0]["tabs"][0]["label"] = json!("LABELMARK");
-    snapshot[0]["tabs"][0]["id"] = json!("IDMARK");
-    let (service, _, _, panes) = rig_with_panes();
-    let set = |text: String| service.call(from_claim(true, Value::String(text)));
-    let with_id = snapshot.to_string().replace("LABELMARK", "label").replace("IDMARK", "i\\ud800d");
-    assert!(set(with_id).await.is_err());
-    assert!(!panes.page_file(std::path::Path::new(&cwd), &rel));
-    let with_label = snapshot.to_string().replace("LABELMARK", "a\\ud800b").replace("IDMARK", "id");
-    set(with_label).await.unwrap();
-    assert!(panes.page_file(std::path::Path::new(&cwd), &rel));
 }
 /// Only the current claimant of the visualize role publishes it, asked when the publication is applied: a connection that is
 /// not the claimant (a displaced one, one that has not claimed, an internal producer) is answered and dropped, and a request

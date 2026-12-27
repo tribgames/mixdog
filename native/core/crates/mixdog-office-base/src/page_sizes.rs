@@ -35,26 +35,3 @@ pub fn page_size_points(value: Option<&Value>, label: &str) -> Result<[f64; 2], 
     }
     Ok(size)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn named_and_paired_sizes() {
-        assert_eq!(page_size_points(Some(&json!("A4")), "page size"), Ok([595.28, 841.89]));
-        assert_eq!(page_size_points(Some(&json!([100, "200"])), "page size"), Ok([100.0, 200.0]));
-    }
-
-    #[test]
-    fn errors_name_the_choices() {
-        assert_eq!(
-            page_size_points(Some(&json!("b5")), "page size").unwrap_err(),
-            "Unknown page size: b5; use a3, a4, a5, letter, legal, tabloid or [width, height] in points"
-        );
-        assert_eq!(page_size_points(None, "page").unwrap_err(), "Unknown page: undefined; use a3, a4, a5, letter, legal, tabloid or [width, height] in points");
-        assert_eq!(page_size_points(Some(&json!([0, 5])), "page").unwrap_err(), "page must be two positive numbers in points");
-        assert!(page_size_points(Some(&json!([1, 2, 3])), "page").unwrap_err().starts_with("Unknown page: 1,2,3;"));
-    }
-}

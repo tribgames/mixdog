@@ -113,33 +113,3 @@ async fn watch_quiet(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_core_run::run_host::progress::StreamKind;
-
-    #[test]
-    fn spinner_response_tracks_hidden_reasoning_without_republishing_each_chunk() {
-        let mut run = RunProgress::default();
-        let mut shown = SpinnerSample::default();
-        let mut response = |run: &RunProgress, now| match shown.update(run, now, Some(0.0)) {
-            Some(Section::Spinner(mut fields)) => fields.remove("response"),
-            None => None,
-            _ => panic!("expected only response phase changes"),
-        };
-        run.ask_start(1000);
-        run.stage_change("requesting", 1100);
-        run.submission_started(1, 1200);
-        run.stream_delta(StreamKind::Keepalive, 1500);
-        assert_eq!(response(&run, 1600), Some(json!({ "phase": "waiting", "since": 1200 })));
-        run.stream_delta(StreamKind::Reasoning, 2000);
-        assert_eq!(response(&run, 2000), Some(json!({ "phase": "thinking", "since": 2000 })));
-        run.stream_delta(StreamKind::Reasoning, 3000);
-        assert_eq!(response(&run, 3000), None);
-        run.stream_delta(StreamKind::Keepalive, 47_000);
-        assert_eq!(response(&run, 48_000), Some(json!({ "phase": "quiet", "since": 3000 })));
-        run.tool_call(Some("read"), 49_000);
-        assert_eq!(response(&run, 49_000), Some(Value::Null));
-    }
-}

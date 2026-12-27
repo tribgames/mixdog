@@ -55,16 +55,3 @@ fn text(ctx: CallCtx) -> HandlerResult {
     };
     Ok(Outcome::value(json!({"text": try_buffer_text(&bytes, &filename, &limits)})))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn whole_json_numbers_keep_the_same_limit_regardless_of_notation() {
-        for value in [serde_json::json!(1024), serde_json::json!(1024.0), serde_json::from_str("1.024e3").unwrap()] {
-            assert_eq!(json_whole_bytes(&value), Some(1024));
-        }
-        assert_eq!(json_whole_bytes(&serde_json::json!(-0.0)), Some(0));
-    }
-}

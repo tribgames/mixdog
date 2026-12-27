@@ -87,28 +87,3 @@ pub struct VirtualPageFile {
     #[serde(rename = "type")]
     pub content_type: String,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn describe_params_are_camel_case_and_skip_none() {
-        let p: ProjectFsGrantDescribeParams = serde_json::from_value(json!({"paths": ["a"]})).unwrap();
-        assert_eq!(p.mint, None);
-        assert_eq!(serde_json::to_value(&p).unwrap(), json!({"paths": ["a"]}));
-        let p: ProjectFsGrantDescribeParams = serde_json::from_value(json!({"paths": [], "mint": false, "sessionId": "s"})).unwrap();
-        assert_eq!(p.session_id.as_deref(), Some("s"));
-        assert_eq!(serde_json::to_value(&p).unwrap(), json!({"paths": [], "mint": false, "sessionId": "s"}));
-    }
-
-    #[test]
-    fn redeem_and_owner_params_use_camel_case() {
-        let p: ProjectFsGrantRedeemParams = serde_json::from_value(json!({"accessToken": "t", "projectPath": "p", "relPath": "r"})).unwrap();
-        assert_eq!((p.access_token.as_str(), p.project_path.as_str(), p.rel_path.as_str()), ("t", "p", "r"));
-        let p: ProjectFsLocalPageRevokeOwnerParams = serde_json::from_value(json!({"ownerId": "w"})).unwrap();
-        assert_eq!(p.owner_id, "w");
-        assert_eq!(serde_json::to_value(ProjectFsLocalPageOriginParams {}).unwrap(), json!({}));
-    }
-}

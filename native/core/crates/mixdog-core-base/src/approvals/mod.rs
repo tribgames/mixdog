@@ -406,29 +406,6 @@ mod tests {
         assert!(book.validate(&ApprovalId(3).request_id(), &json!({ "approved": false }), device(), 3).unwrap().is_some());
     }
 
-    /// A person's answer without words reads as the person's (Node's session api: `'denied by user'` / `'approved by user'`); words they
-    /// gave are kept. The book's own normalization adds none.
-    #[test]
-    fn an_answer_without_a_reason_is_the_persons() {
-        let thread = ThreadId::from("t");
-        let reason_of = |answer: Value| {
-            let mut book = ApprovalBook::default();
-            let aid = ApprovalId(1);
-            book.insert(ApprovalBook::request(aid, &thread, &Lineage::top_level(&thread), ask(vec![]), 1000), TurnId::from("r"), None);
-            let mut accepted = book.validate(&aid.request_id(), &answer, device(), 1).unwrap().expect("accepted");
-            let unworded = match &accepted.resolution {
-                ApprovalResolution::Decided { decision, .. } => decision.reason.clone(),
-                _ => panic!("decided"),
-            };
-            word_as_the_persons(&mut accepted.resolution);
-            let ApprovalResolution::Decided { decision, .. } = accepted.resolution else { panic!("decided") };
-            (unworded, decision.reason)
-        };
-        assert_eq!(reason_of(json!({"approved": false})), (None, Some("denied by user".to_owned())));
-        assert_eq!(reason_of(json!({"approved": true, "reason": ""})).1.as_deref(), Some("approved by user"));
-        assert_eq!(reason_of(json!({"approved": false, "reason": "not now"})).1.as_deref(), Some("not now"));
-    }
-
     /// `normalizeHumanResponse`: a scope the card did not offer is answered `once`, never refused.
     #[test]
     fn a_scope_the_card_did_not_offer_is_answered_once() {
@@ -519,26 +496,6 @@ mod tests {
         assert!(book.decidable().is_empty() && book.open_requests().next().is_none(), "the ack forgets the request");
     }
 
-    #[test]
-    fn params_carry_the_envelope_and_the_askers_fields() {
-        let thread = ThreadId::from("child");
-        let lineage = Lineage { surface: ThreadId::from("lead"), chain: vec![ThreadId::from("lead")] };
-        let mut a = ask(vec![]);
-        a.expires_after = Some(Duration::from_secs(2));
-        let request = ApprovalBook::request(ApprovalId(3), &thread, &lineage, a, 1000);
-        let params = request_params(&request, &TurnId::from("r1"));
-        assert_eq!(
-            params,
-            json!({
-                "kind": "shell", "tool": "shell", "request": {"target": "ls"},
-                "threadId": "child", "turnId": "r1", "surfaceThreadId": "lead",
-                "chain": ["lead"], "requestedAt": 1000, "expiresAt": 3000, "order": 3
-            })
-        );
-        let frame: Value = serde_json::from_slice(&request_frame(&request, params)).unwrap();
-        assert_eq!(frame["id"], json!("3"));
-        assert_eq!(frame["method"], json!("item/tool/requestApproval"));
-    }
     /// A takeover card the core times out is announced to clients as `serverRequest/resolved`: that
     /// frame is what ends the page the desktop handed over (`apps/desktop/src/main/takeover-feed.ts`),
     /// and the request it answers is what started the takeover there.

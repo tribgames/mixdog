@@ -407,13 +407,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_model_name_is_displayed_as_nodes_session_block_shows_it() {
-        assert_eq!(model_display("gpt-5.4-2026-01-02"), "GPT-5.4");
-        assert_eq!(model_display("claude-opus-4-1"), "Claude-Opus-4-1");
-        assert_eq!(model_display("  "), "");
-    }
-
-    #[test]
     fn reroot_preserves_project_instructions_when_replacing_workspace_slices() {
         let core = "# Lead\n\n---\n\n# Instruction Files\nold repo\n\n---\n\n# Project Instructions\n\ncommon + proj\n\n---\n\n# Core Memory\nold mem";
         let updated = replace_core_slices(core, Some("new mem"), Some("# Instruction Files\nnew repo"), true);

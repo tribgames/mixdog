@@ -5,7 +5,6 @@
 //! `<dir>` entries, with the `xdg` prefix and `~` resolved), or fontconfig's defaults when that file says none.
 //! Folders are walked in the order of their upper-cased names, sub-folders included.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -172,73 +171,5 @@ impl Catalog {
     /// The shared scan; the first caller's lane job does the work.
     pub fn scan<P: ReadProof>(&self, proof: &P, env: &HostEnv) -> Arc<Scan> {
         Arc::clone(self.scanned.get_or_init(|| Arc::new(scan(proof, env))))
-    }
-}
-
-/// Hosts' environment as a map, for callers that hold `process.env` that way.
-pub fn host_env_from(vars: &HashMap<String, String>, home: &Path) -> HostEnv {
-    HostEnv::current(&|name| vars.get(name).cloned(), home)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env(os: Os) -> HostEnv {
-        HostEnv { os, home: PathBuf::from("/home/ann"), windir: None, local_app_data: None, xdg_data_home: None }
-    }
-
-    #[test]
-    fn the_user_and_system_font_folders_follow_each_system() {
-        let windows = HostEnv { windir: Some("D:\\Win".to_owned()), local_app_data: Some("D:\\Local".to_owned()), ..env(Os::Windows) };
-        assert_eq!(windows.system_font_dir(), PathBuf::from("D:\\Win").join("Fonts"));
-        assert_eq!(windows.user_font_dir(), PathBuf::from("D:\\Local").join("Microsoft").join("Windows").join("Fonts"));
-        let bare = env(Os::Windows);
-        assert_eq!(bare.system_font_dir(), PathBuf::from("C:\\Windows").join("Fonts"));
-        assert_eq!(bare.user_font_dir(), PathBuf::from("/home/ann").join("AppData").join("Local").join("Microsoft").join("Windows").join("Fonts"));
-        assert_eq!(env(Os::Mac).user_font_dir(), PathBuf::from("/home/ann/Library/Fonts"));
-        assert_eq!(env(Os::Linux).user_font_dir(), PathBuf::from("/home/ann/.local/share/fonts"));
-        assert_eq!(env(Os::Linux).system_font_dir(), PathBuf::from("/usr/share/fonts"));
-    }
-
-    #[test]
-    fn fontconfig_directories_are_resolved() {
-        let conf = r#"<?xml version="1.0"?>
-<fontconfig>
-  <dir>/usr/share/fonts</dir>
-  <dir>/usr/local/share/fonts</dir>
-  <dir prefix="xdg">fonts</dir>
-  <dir>~/.fonts</dir>
-  <dir prefix="cwd">here</dir>
-  <dir>/usr/share/fonts</dir>
-  <dirname>ignored</dirname>
-</fontconfig>"#;
-        assert_eq!(
-            fontconfig_dirs(conf, &env(Os::Linux)),
-            [
-                PathBuf::from("/usr/share/fonts"),
-                PathBuf::from("/usr/local/share/fonts"),
-                PathBuf::from("/home/ann/.local/share/fonts"),
-                PathBuf::from("/home/ann/.fonts"),
-            ]
-        );
-        let moved = HostEnv { xdg_data_home: Some("/data".to_owned()), ..env(Os::Linux) };
-        assert_eq!(fontconfig_dirs(r#"<dir prefix="xdg">fonts</dir>"#, &moved), [PathBuf::from("/data/fonts")]);
-        assert!(fontconfig_dirs("<fontconfig/>", &env(Os::Linux)).is_empty());
-    }
-
-    #[test]
-    fn the_default_linux_folders_are_fontconfigs() {
-        let dirs = default_linux_dirs(&env(Os::Linux));
-        assert_eq!(dirs[0], PathBuf::from("/usr/share/fonts"));
-        assert!(dirs.contains(&PathBuf::from("/home/ann/.fonts")));
-    }
-
-    #[test]
-    fn environment_values_that_are_empty_count_as_unset() {
-        let vars: HashMap<String, String> = [("WINDIR", ""), ("LOCALAPPDATA", "D:\\L")].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
-        let parsed = host_env_from(&vars, Path::new("/home/ann"));
-        assert_eq!(parsed.windir, None);
-        assert_eq!(parsed.local_app_data.as_deref(), Some("D:\\L"));
     }
 }

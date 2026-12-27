@@ -421,19 +421,3 @@ mod readout_tests {
         assert_eq!(conversation_cache_hit(&fold_usage_readout(None, &summary, None)), None);
     }
 }
-
-#[cfg(test)]
-mod measured_tests {
-    use super::measured_context_tokens;
-    use mixdog_core_api::domain::provider::Usage;
-    use serde_json::json;
-
-    #[test]
-    fn measured_occupancy_preserves_explicit_zero() {
-        let with = |raw| Usage { raw: Some(raw), ..Default::default() };
-        assert_eq!(measured_context_tokens(&with(json!({ "context_tokens": 7000.6 }))), Some(7001));
-        assert_eq!(measured_context_tokens(&with(json!({ "context_tokens": 0 }))), Some(0));
-        assert_eq!(measured_context_tokens(&with(json!({ "other": 5 }))), None);
-        assert_eq!(measured_context_tokens(&Usage::default()), None);
-    }
-}

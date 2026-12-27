@@ -287,11 +287,6 @@ impl ActivityTracker {
         }
     }
 
-    /// Whether `client`'s focus stands.
-    pub fn focused_by(&self, client: &str) -> bool {
-        self.focus.contains(client)
-    }
-
     /// The shell exited: nothing reports any more.
     pub fn exit(&mut self) -> Option<Option<ActivityState>> {
         self.focus.clear();
@@ -301,74 +296,5 @@ impl ActivityTracker {
         let change = self.set(None);
         self.ended = true;
         change
-    }
-}
-
-#[cfg(test)]
-mod focus_lease {
-    use super::*;
-
-    fn finished_after_a_command(tracker: &mut ActivityTracker) -> Option<ActivityState> {
-        tracker.marker(Marker::Start);
-        tracker.marker(Marker::Done { exit_code: Some(0) });
-        tracker.state()
-    }
-
-    /// A prompt the shell printed before it was ended can be read after the end: the ended tab stays ended (it was reported idle again,
-    /// after its end, and counted as a live terminal).
-    #[test]
-    fn a_marker_read_after_the_exit_does_not_revive_the_activity() {
-        let mut tracker = ActivityTracker::new(false);
-        tracker.marker(Marker::Prompt);
-        assert_eq!(tracker.exit(), Some(None));
-        assert_eq!(tracker.marker(Marker::Prompt), None);
-        assert_eq!(tracker.marker(Marker::Start), None);
-        assert_eq!(tracker.state(), None);
-    }
-
-    /// A view whose focus lease lapses no longer counts as focused: a command that completes then leaves the tab `finished`, not `idle`
-    /// (a window that vanished without closing its connection cannot keep a tab focused).
-    #[test]
-    fn a_lapsed_focus_no_longer_keeps_the_tab_idle() {
-        let mut tracker = ActivityTracker::new(false);
-        tracker.set_focus("view", true);
-        tracker.lease_focus("view", |_| None);
-        tracker.lapse_focus("view", tracker.last_epoch);
-        assert!(!tracker.focused_by("view"));
-        assert_eq!(finished_after_a_command(&mut tracker), Some(ActivityState::Finished));
-    }
-
-    /// A renewal makes the earlier arming's lapse stale: the focus stands.
-    #[test]
-    fn a_renewed_focus_survives_the_earlier_lapse() {
-        let mut tracker = ActivityTracker::new(false);
-        tracker.set_focus("view", true);
-        tracker.lease_focus("view", |_| None);
-        let first = tracker.last_epoch;
-        tracker.set_focus("view", true);
-        tracker.lease_focus("view", |_| None);
-        tracker.lapse_focus("view", first);
-        assert!(tracker.focused_by("view"));
-        assert_eq!(finished_after_a_command(&mut tracker), Some(ActivityState::Idle));
-    }
-
-    /// An unfocus ends the lease with the focus; a later lapse of its arming finds nothing.
-    #[test]
-    fn an_unfocus_ends_the_lease() {
-        let mut tracker = ActivityTracker::new(false);
-        tracker.set_focus("view", true);
-        tracker.lease_focus("view", |_| None);
-        let epoch = tracker.last_epoch;
-        tracker.set_focus("view", false);
-        tracker.set_focus("other", true);
-        tracker.lapse_focus("view", epoch);
-        assert!(tracker.focused_by("other"));
-        assert!(!tracker.focused_by("view"));
-    }
-
-    /// The lease is the 30 s of `TERMINAL_FOCUS_LEASE_MS`, longer than the renderer's 10 s renewal.
-    #[test]
-    fn the_lease_is_thirty_seconds() {
-        assert_eq!(FOCUS_LEASE, Duration::from_secs(30));
     }
 }

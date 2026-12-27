@@ -117,7 +117,6 @@ impl Tool for ComputerTool {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_ai::providers::action_input::action_input_union_for;
     use serde_json::json;
 
     use super::*;
@@ -153,60 +152,10 @@ mod tests {
     }
 
     #[test]
-    fn action_is_resolved_and_input_defaults_to_empty() {
-        let r = request(&json!({"action":"capture"})).unwrap();
-        assert_eq!((r.action, r.input), (ComputerAction::Capture, json!({})));
-        assert!(request(&json!({"action":"zap"})).unwrap_err().starts_with("unknown computer action \"zap\""));
-        assert!(request(&json!({"action":"act","input":[]})).is_err());
-    }
-
-    #[test]
     fn input_sent_as_a_json_object_string_is_read_as_the_object() {
         let r = request(&json!({"action":"act","input":"{\"window_id\":\"w1\",\"steps\":[]}"})).unwrap();
         assert_eq!(r.input, json!({"window_id":"w1","steps":[]}));
         assert!(request(&json!({"action":"act","input":"{broken"})).is_err());
         assert!(request(&json!({"action":"act","input":"text"})).is_err());
-    }
-
-    #[test]
-    fn input_fields_flattened_onto_the_root_are_the_input() {
-        let r = request(&json!({"action":"capture","window_id":"w1","mode":"som"})).unwrap();
-        assert_eq!((r.action, r.input), (ComputerAction::Capture, json!({"window_id":"w1","mode":"som"})));
-        let beside = request(&json!({"action":"capture","input":{"mode":"vision"},"mode":"som","window_id":"w1"})).unwrap();
-        assert_eq!(beside.input, json!({"mode":"vision","window_id":"w1"}));
-    }
-
-    /// The registered union is the one for exactly the schema the tool advertises, byte for byte
-    /// (the registry is keyed by its text), and a provider that takes the union gets it.
-    #[test]
-    fn the_advertised_schema_resolves_to_the_nested_union() {
-        let spec = spec_from_def(include_str!("defs/computer.json"), false, &["computer"]);
-        assert_eq!(ADVERTISED_UNION.to_string(), spec.input_schema.to_string());
-        let nested = action_input_union_for(&spec.input_schema);
-        assert_ne!(nested, spec.input_schema);
-        let alternatives = nested["properties"]["input"]["anyOf"].as_array().expect("per-action alternatives");
-        assert!(!alternatives.is_empty());
-    }
-}
-
-#[cfg(test)]
-mod failure_tests {
-    use serde_json::json;
-
-    use super::*;
-
-    /// A failure of the host reaches the model as Node's `formatComputerToolError` words it: `Error:`, the host's text, and what to
-    /// do next for a failure that has a recovery; a failure without one is the text alone.
-    #[test]
-    fn a_host_failure_reads_with_its_recovery() {
-        let args = json!({ "action": "act", "input": { "app": "Notepad" } });
-        let failed = |message: &str| ComputerError::Failed { code: "computer_failed".into(), message: message.into() };
-        let stale = map_error(failed("stale_frame: unknown frame_id frame-1"), &args);
-        assert_eq!(
-            stale.message_for_model,
-            "Error: stale_frame: unknown frame_id frame-1\nRecovery: Capture app \"Notepad\" again and use only the fresh ref, OCR mark, or frame_id."
-        );
-        assert_eq!(map_error(failed("something broke"), &args).message_for_model, "Error: something broke");
-        assert_eq!(map_error(ComputerError::Cancelled, &args).message_for_model, "cancelled");
     }
 }

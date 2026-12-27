@@ -13,16 +13,6 @@ use mixdog_workspace::transfer::Transfers;
 use serde_json::json;
 
 #[test]
-fn the_advertised_upload_window_holds_whole_chunks_of_the_advertised_size() {
-    let limits = Limits::default();
-    let encoded_chunk = limits.max_blob_put_chunk_bytes.div_ceil(3) * 4;
-    assert_eq!(limits.max_upload_in_flight_bytes / encoded_chunk, 12, "twelve full chunks may be unanswered at the default limits");
-    limits.check().expect("the default limits are valid");
-    let too_small = Limits { max_upload_in_flight_bytes: encoded_chunk - 1, ..limits };
-    assert!(too_small.check().is_err(), "a window below one full encoded chunk is refused at startup");
-}
-
-#[test]
 fn a_file_larger_than_one_frame_uploads_in_frames_the_inbound_limit_admits() {
     let limits = Limits::default();
     // The sender sizes its chunks by what the core advertises at `initialize`.

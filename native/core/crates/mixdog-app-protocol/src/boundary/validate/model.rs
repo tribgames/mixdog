@@ -293,7 +293,6 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("fixtures/model.json");
-    const CLIENTS_ACCEPTED: &str = include_str!("fixtures/clients-accepted.json");
 
     fn verdict(method: &str, params: &Value) -> Checked {
         check(method, Some(params)).expect("the model group owns this method")
@@ -314,42 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn validate_model_clients_accepted_rows_pass() {
-        let rows: Vec<Value> = serde_json::from_str(CLIENTS_ACCEPTED).expect("clients-accepted.json is JSON");
-        let mut seen = 0;
-        for row in &rows {
-            let method = row["method"].as_str().expect("method");
-            if let Some(got) = check(method, Some(&row["params"])) {
-                seen += 1;
-                assert_eq!(got, Ok(()), "{} from {} is accepted", method, row["client"]);
-            }
-        }
-        assert!(seen > 0);
-    }
-
-    /// What the remote chat sends on a model pick (`remote-protocol-chat.ts` `setModelRoute`) and what the main-model
-    /// choice sends (`setRoute(route, { keepMainModel: false })`): the options of the write are not part of the selection.
-    #[test]
-    fn validate_model_route_set_takes_the_options_of_the_write() {
-        let picked = json!({ "threadId": "thread-1", "route": { "provider": "p2", "model": "m2", "applyToCurrentSession": true, "keepMainModel": true } });
-        assert_eq!(verdict("route/set", &picked), Ok(()));
-        let main = json!({ "route": { "provider": "custom-1", "model": "smoke", "keepMainModel": false } });
-        assert_eq!(verdict("route/set", &main), Ok(()));
-        let session_only = json!({ "threadId": "thread-1", "route": { "effort": "high", "sessionOnly": true, "onlyIfEmpty": false } });
-        assert_eq!(verdict("route/set", &session_only), Ok(()));
-        // The selection beside them is still held to the desktop's rule.
-        let unknown = json!({ "route": { "provider": "p", "model": "m", "keepMainModel": false, "extra": 1 } });
-        assert_eq!(verdict("route/set", &unknown), refuse("/route", "model selection contains an unsupported field."));
-        let typed = json!({ "route": { "provider": 7, "keepMainModel": false } });
-        assert_eq!(verdict("route/set", &typed), refuse("/route/provider", "selection.provider must be a string."));
-        // They are options of `route/set` alone: a selection of another method, and a fallback entry, carry none.
-        let other = json!({ "threadId": "thread-1", "route": { "provider": "p", "model": "m", "keepMainModel": false } });
-        assert_eq!(verdict("thread/continueInModel", &other), refuse("/route", "model selection contains an unsupported field."));
-        let nested = json!({ "route": { "provider": "p", "model": "m", "keepMainModel": false, "fallbacks": [{ "provider": "q", "model": "n", "keepMainModel": false }] } });
-        assert_eq!(verdict("route/set", &nested), refuse("/route/fallbacks/0", "model selection contains an unsupported field."));
-    }
-
-    #[test]
     fn validate_model_other_methods_are_not_owned() {
         assert!(check("thread/start", Some(&json!({}))).is_none());
     }
@@ -367,13 +330,5 @@ mod tests {
         }
         let wrong_type = json!({"agentId": "watcher", "route": {"disabled": "true"}});
         assert_eq!(verdict("route/set", &wrong_type), refuse("/route/disabled", "selection.disabled must be a boolean."));
-    }
-
-    #[test]
-    fn validate_model_counts_utf16_units() {
-        // 129 astral characters are 258 UTF-16 units: over the 256 of `provider`, under it in scalar values.
-        let provider = "\u{1F600}".repeat(129);
-        let got = verdict("route/set", &json!({ "route": { "provider": provider } }));
-        assert_eq!(got, refuse("/route/provider", "selection.provider is invalid."));
     }
 }

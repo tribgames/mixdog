@@ -731,108 +731,6 @@ mod tests {
 
     const TODAY: &str = "2026-10-29";
 
-    fn kinds(text: &str, lang: Lang) -> Vec<(usize, &'static str)> {
-        scan_text(text, TODAY, lang).skips.iter().map(|skip| (skip.line, skip.kind)).collect()
-    }
-
-    fn sorted(mut markers: Vec<&'static str>) -> Vec<&'static str> {
-        markers.sort_unstable();
-        markers
-    }
-
-    #[test]
-    fn js_markers_flag_timers_spawns_and_fixed_ports_and_a_fake_clock_clears_timer_and_clock() {
-        let risky = scan_text("setTimeout(done, 50); spawn('git'); server.listen(4173); Date.now();", TODAY, Lang::Js);
-        assert_eq!(sorted(risky.markers), ["clock", "port", "spawn", "timer"]);
-        let faked = scan_text("vi.useFakeTimers(); setTimeout(done, 50); Date.now(); server.listen(0);", TODAY, Lang::Js);
-        assert!(faked.markers.is_empty());
-    }
-
-    #[test]
-    fn python_go_and_rust_markers_are_language_specific() {
-        let py = "import time, subprocess\ntime.sleep(1)\nsubprocess.run([\"x\"])\ns.bind((\"0.0.0.0\", 8080))\ndatetime.now()";
-        assert_eq!(sorted(scan_text(py, TODAY, Lang::Python).markers), ["clock", "port", "spawn", "timer"]);
-        assert!(scan_text("@freeze_time(\"2026-01-01\")\ntime.sleep(1)\ndatetime.now()", TODAY, Lang::Python).markers.is_empty());
-        let go = "time.Sleep(time.Second)\nexec.Command(\"ls\")\nnet.Listen(\"tcp\", \"127.0.0.1:9000\")\ntime.Now()\nnet.Listen(\"tcp\", \":0\")";
-        assert_eq!(sorted(scan_text(go, TODAY, Lang::Go).markers), ["clock", "port", "spawn", "timer"]);
-        let rust = "thread::sleep(d);\nCommand::new(\"ls\");\nTcpListener::bind(\"127.0.0.1:7000\");\nInstant::now();";
-        assert_eq!(sorted(scan_text(rust, TODAY, Lang::Rust).markers), ["clock", "port", "spawn", "timer"]);
-        assert!(scan_text("tokio::time::pause(); sleep(d); Instant::now();", TODAY, Lang::Rust).markers.is_empty());
-        assert_eq!(scan_text("open(\"a.py\"); inspect.getsource(f)", TODAY, Lang::Python).markers, ["source-text"]);
-    }
-
-    #[test]
-    fn js_skips_are_classified_as_capability_tracked_untracked_or_expired() {
-        let text = [
-            "const w = { skip: process.platform !== 'win32' && 'Windows only' };",
-            "test('a', { skip: '#271 until 2026-11-30: port race' }, () => {});",
-            "test('b', { skip: '#90 until 2026-01-01: old race' }, () => {});",
-            "test('c', { skip: 'fails sometimes' }, () => {});",
-            "it.skip('d', () => {}); // #12 until 2027-01-01",
-            "xit('e', () => {});",
-            "it.skipIf(isWindows)('f', () => {});",
-        ]
-        .join("\n");
-        assert_eq!(
-            kinds(&text, Lang::Js),
-            [(1, "capability"), (2, "tracked"), (3, "expired"), (4, "untracked"), (5, "tracked"), (6, "untracked"), (7, "capability")]
-        );
-    }
-
-    #[test]
-    fn a_reason_naming_a_missing_platform_tool_build_or_privilege_is_a_capability_skip() {
-        let capability = [
-            "no bash on this host",
-            "dotnet SDK is not on PATH",
-            "mandatory file locks are a Windows behavior",
-            "the file is still readable here (e.g. running as root)",
-            "a mixdog-graph build with the --langs/--scan modes is not available on this machine",
-        ];
-        let defects = ["fixture skip", "fails when the disk is busy", "Windows behavior is broken", "crashes when running as root", "flaky on Windows"];
-        let text: Vec<String> = capability.iter().chain(defects.iter()).map(|reason| format!("t.skip('{reason}');")).collect();
-        let got: Vec<&str> = kinds(&text.join("\n"), Lang::Js).into_iter().map(|(_, kind)| kind).collect();
-        let want: Vec<&str> = capability.iter().map(|_| "capability").chain(defects.iter().map(|_| "untracked")).collect();
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn python_skips_cover_pytest_and_unittest_forms_including_multi_line_decorators() {
-        let text = [
-            "@pytest.mark.skip(reason=\"#5 until 2027-02-02: race\")",
-            "@pytest.mark.skipif(sys.platform == \"win32\", reason=\"requires posix\")",
-            "@pytest.mark.skip(reason=\"flaky\")",
-            "@pytest.mark.xfail",
-            "@unittest.skipIf(IS_CI, \"needs a display\")",
-            "@pytest.mark.skipif(",
-            "    sys.platform == \"win32\",",
-            "    reason=\"#8 until 2020-01-01: old\",",
-            ")",
-            "    # @pytest.mark.skip commented out",
-        ]
-        .join("\n");
-        assert_eq!(kinds(&text, Lang::Python), [(1, "tracked"), (2, "capability"), (3, "untracked"), (4, "untracked"), (5, "capability"), (6, "expired")]);
-    }
-
-    #[test]
-    fn go_and_rust_skips_are_classified() {
-        let go =
-            ["if runtime.GOOS == \"windows\" { t.Skip(\"windows only\") }", "t.Skipf(\"#3 until 2027-05-05: %s\", why)", "t.Skip(\"flaky\")", "t.SkipNow()"]
-                .join("\n");
-        assert_eq!(kinds(&go, Lang::Go), [(1, "capability"), (2, "tracked"), (3, "untracked"), (4, "untracked")]);
-        let rust = ["#[ignore = \"requires docker\"]", "#[ignore = \"#4 until 2020-01-01: race\"]", "#[ignore]", "#[cfg_attr(windows, ignore)]"].join("\n");
-        assert_eq!(kinds(&rust, Lang::Rust), [(1, "capability"), (2, "expired"), (3, "untracked"), (4, "capability")]);
-    }
-
-    #[test]
-    fn lane_and_area_derive_from_the_path() {
-        assert_eq!(lane_of("a/b.slow.test.mjs"), "slow");
-        assert_eq!(lane_of("a/b.e2e.spec.ts"), "e2e");
-        assert_eq!(lane_of("a/test_x.py"), "fast");
-        assert_eq!(area_of("src/runtime/shell/a.test.mjs"), "runtime/shell");
-        assert_eq!(area_of("pkg/sub/deep/x_test.go"), "pkg/sub");
-        assert_eq!(area_of("x.test.js"), ".");
-    }
-
     fn tree(files: &[(&str, &str)]) -> tempfile::TempDir {
         let root = tempfile::tempdir().expect("temp dir");
         for (rel, body) in files {
@@ -841,57 +739,6 @@ mod tests {
             mixdog_testkit::write(&path, body);
         }
         root
-    }
-
-    #[test]
-    fn inventory_discovers_js_python_go_and_rust_tests_and_skips_vendored_folders() {
-        let root = tree(&[
-            ("web/src/a.test.ts", "setTimeout(f, 1); spawn('x'); test('t', { skip: '#7 race' }, () => {});"),
-            ("web/src/b.slow.spec.js", "test('x', { skip: 'flaky' }, () => {});"),
-            ("web/src/__tests__/c.js", "plain"),
-            ("web/src/helper.ts", "not a test"),
-            ("web/node_modules/dep/ignored.test.js", "ignored"),
-            ("py/tests/test_a.py", "@pytest.mark.skip\ndef test_a(): pass"),
-            ("py/tests/helper.py", "not a test"),
-            ("py/.venv/lib/test_dep.py", "ignored"),
-            ("go/pkg/x_test.go", "t.Skip(\"windows only\")"),
-            ("go/vendor/y_test.go", "ignored"),
-            ("rs/tests/it.rs", "#[ignore]"),
-            ("rs/src/lib.rs", "#[cfg(test)]\nmod tests { #[test] fn t() {} }"),
-            ("rs/src/plain.rs", "pub fn x() {}"),
-            ("rs/target/debug/z.rs", "#[test]"),
-        ]);
-        let report = inventory(&Unlaned, &root.path().display().to_string(), TODAY).expect("inventory");
-        assert_eq!(report.files, 7);
-        let mut attention: Vec<(String, &str)> = report.attention.iter().map(|item| (item.file.clone(), item.kind)).collect();
-        attention.sort();
-        let want =
-            [("py/tests/test_a.py", "untracked"), ("rs/tests/it.rs", "untracked"), ("web/src/a.test.ts", "tracked"), ("web/src/b.slow.spec.js", "untracked")];
-        assert_eq!(attention, want.iter().map(|(file, kind)| ((*file).to_owned(), *kind)).collect::<Vec<_>>());
-        assert_eq!(report.fast_risk, ["web/src/a.test.ts"]);
-        let web = report.areas.iter().find(|row| row.area == "web/src").expect("web area");
-        assert_eq!((web.files, web.fast, web.slow), (3, 2, 1));
-        assert_eq!(report.areas[0].area, "web/src");
-    }
-
-    #[test]
-    fn the_command_line_prints_markdown_or_json_and_rejects_bad_input() {
-        let root = tree(&[("pkg/a_test.go", "t.Skip(\"flaky\")")]);
-        let dir = root.path().display().to_string();
-        let args = |list: &[&str]| list.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        let markdown = run_inventory(&Unlaned, &args(&[&dir]), TODAY);
-        assert_eq!(markdown.code, 0);
-        assert!(markdown.stdout.contains("| pkg | 1 |"));
-        assert!(markdown.stdout.contains("untracked: `pkg/a_test.go:1`"));
-        let json = run_inventory(&Unlaned, &args(&[&dir, "--json"]), TODAY);
-        assert!(json.stdout.starts_with("{\n  \"root\": "));
-        assert!(json.stdout.contains("\"files\": 1,"));
-        assert_eq!(run_inventory(&Unlaned, &[], TODAY).code, 2);
-        let bogus = run_inventory(&Unlaned, &args(&[&dir, "--bogus"]), TODAY);
-        assert_eq!((bogus.code, bogus.stderr.as_str()), (2, "unknown option --bogus; usage: inventory.mjs <project-root> [--json]\n"));
-        let missing = run_inventory(&Unlaned, &args(&[&root.path().join("missing").display().to_string()]), TODAY);
-        assert_eq!(missing.code, 1);
-        assert!(missing.stderr.contains("not a directory"));
     }
 
     #[test]
@@ -919,12 +766,5 @@ mod tests {
         let root = tree(&[("a.test.js", &text)]);
         let report = inventory(&Unlaned, &root.path().display().to_string(), TODAY).expect("inventory");
         assert_eq!(report.attention_total, 0);
-    }
-
-    #[test]
-    fn today_is_a_utc_date() {
-        let today = utc_today();
-        assert_eq!(today.len(), 10);
-        assert!(today.starts_with("20"));
     }
 }

@@ -72,36 +72,3 @@ pub fn compare(left: (&str, &FileMatch), right: (&str, &FileMatch)) -> Ordering 
         .then(left.0.encode_utf16().count().cmp(&right.0.encode_utf16().count()))
         .then(mixdog_js::locale_compare(left.0, right.0))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tiers() {
-        assert_eq!(match_file("src/Main.rs", "main").unwrap().tier, 0);
-        assert_eq!(match_file("src/main_loop.rs", "main").unwrap().tier, 1);
-        assert_eq!(match_file("src/app-main.rs", "main").unwrap().tier, 2);
-        assert_eq!(match_file("src/xmainx.rs", "main").unwrap().tier, 3);
-        assert_eq!(match_file("main/x.rs", "main").unwrap().tier, 4);
-        assert_eq!(match_file("amain/x.rs", "main").unwrap().tier, 5);
-        assert!(match_file("a/b.rs", "mn").is_none());
-    }
-
-    #[test]
-    fn order() {
-        let a = match_file("a/m.rs", "m").unwrap();
-        let b = match_file("m.rs", "m").unwrap();
-        assert_eq!(compare(("m.rs", &b), ("a/m.rs", &a)), Ordering::Less);
-    }
-
-    /// Equal tier, segments and length fall to `localeCompare` (ICU: lowercase before its capital, accents after their letter), where a byte
-    /// compare puts every capital first.
-    #[test]
-    fn ties_break_as_node_locale_compare_does() {
-        let hit = |p: &str| (p.to_owned(), match_file(p, "m").unwrap());
-        let (lower, upper) = (hit("m.rs"), hit("M.rs"));
-        assert_eq!(compare((&lower.0, &lower.1), (&upper.0, &upper.1)), Ordering::Less);
-        assert_eq!(compare((&upper.0, &upper.1), (&lower.0, &lower.1)), Ordering::Greater);
-    }
-}

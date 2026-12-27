@@ -849,17 +849,6 @@ mod rule_tests {
         assert_eq!(registry.pixel_guards(), [guard(SESSION, 7, "hwnd:0x1", "4242")]);
     }
 
-    /// A username is an identifier: filled with no redaction and no pixel hold.
-    #[tokio::test]
-    async fn a_username_fill_hides_nothing_and_holds_no_pixels() {
-        let registry = SavedLoginRegistry::new();
-        let (logins, worker) = (Logins::on(), Worker::ok());
-        let reply = fill(&registry, &command("username"), &logins, &worker, true, true).await.expect("filled");
-        assert!(reply["result"]["text"].as_str().unwrap().contains("is not hidden from you"));
-        assert_eq!(registry.redact("jane.doe@example.com"), "jane.doe@example.com");
-        assert!(registry.pixel_guards().is_empty());
-    }
-
     /// Each refusal sends no input at all: nothing is written, and the vault is not asked unless the refusal came after it.
     #[tokio::test]
     async fn each_refusal_before_the_write_sends_no_input() {

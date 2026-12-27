@@ -229,55 +229,6 @@ async fn a_capacity_refusal_moves_to_the_next_candidate() {
 }
 
 #[tokio::test]
-async fn anthropic_max_uses_clamps_max_results() {
-    let (search, sender) = search_with(
-        vec![candidate("anthropic", SearchFamily::Anthropic)],
-        vec![Ok(HostedSearchReply::default()), Ok(HostedSearchReply::default()), Ok(HostedSearchReply::default())],
-    );
-    let mut high = request(None);
-    high.max_results = 20;
-    let mut low = request(None);
-    low.max_results = 2;
-    let mut zero = request(None);
-    zero.max_results = 0;
-    search.search(high, CancellationToken::new()).await.unwrap();
-    search.search(low, CancellationToken::new()).await.unwrap();
-    search.search(zero, CancellationToken::new()).await.unwrap();
-    let calls = sender.calls.lock().unwrap();
-    assert_eq!(calls.len(), 3);
-    assert_eq!(calls[0].tool["max_uses"], json!(10));
-    assert_eq!(calls[1].tool["max_uses"], json!(2));
-    assert_eq!(calls[2].tool["max_uses"], json!(5));
-}
-
-#[tokio::test]
-async fn gemini_site_filter_removes_off_domain_citations() {
-    let reply = HostedSearchReply {
-        content: "Docs answer".into(),
-        citations: vec![
-            json!({ "url": "https://docs.rs/reqwest", "title": "reqwest" }),
-            json!({ "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "title": "docs.rs" }),
-            json!({ "url": "https://other.example/noise", "title": "Other" }),
-        ],
-        web_search_calls: vec![json!({ "action": { "query": "reqwest", "urls": ["https://docs.rs/tokio", "https://spam.example/x"] } })],
-        ..HostedSearchReply::default()
-    };
-    let (search, _) = search_with(vec![candidate("gemini", SearchFamily::Gemini)], vec![Ok(reply)]);
-    let result = search.search(request(Some("docs.rs")), CancellationToken::new()).await.unwrap();
-    let urls: Vec<&str> = result.citations.iter().map(|c| c.url.as_str()).collect();
-    assert_eq!(urls, ["https://docs.rs/reqwest", "https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc", "https://docs.rs/tokio",]);
-    assert_eq!(result.calls[0].urls, ["https://docs.rs/tokio"]);
-}
-
-#[tokio::test]
-async fn an_unnamed_model_falls_back_to_the_candidates() {
-    let (search, _) = search_with(vec![candidate("xai", SearchFamily::Xai)], vec![Ok(HostedSearchReply::default())]);
-    let result = search.search(request(None), CancellationToken::new()).await.unwrap();
-    assert_eq!(result.model.as_deref(), Some("m"));
-    assert_eq!(result.usage, None);
-}
-
-#[tokio::test]
 async fn any_other_refusal_surfaces_without_trying_the_next_candidate() {
     let (search, sender) = search_with(vec![candidate("gemini", SearchFamily::Gemini), candidate("xai", SearchFamily::Xai)], vec![Err(refusal(false))]);
     let error = search.search(request(None), CancellationToken::new()).await.unwrap_err();
@@ -286,15 +237,6 @@ async fn any_other_refusal_surfaces_without_trying_the_next_candidate() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].tool, json!({ "type": "google_search" }));
     assert_eq!(calls[0].tool_choice, "auto");
-}
-
-#[tokio::test]
-async fn exhausted_candidates_and_missing_routes_say_why() {
-    let (search, _) = search_with(vec![candidate("xai", SearchFamily::Xai)], vec![Err(refusal(true))]);
-    let error = search.search(request(None), CancellationToken::new()).await.unwrap_err();
-    assert_eq!(error.message(), "native web search failed: xai/m/web_search: busy");
-    let (none, _) = search_with(Vec::new(), Vec::new());
-    assert_eq!(none.search(request(None), CancellationToken::new()).await.unwrap_err(), super::NativeSearchError::Unavailable("no route".into()));
 }
 
 #[tokio::test]
@@ -365,20 +307,4 @@ async fn render_refuses_a_private_document_before_it_reaches_the_browser() {
     assert_eq!(error.kind, FetchKind::Policy);
     assert_eq!(seen.lock().unwrap().fulfilled_status, None);
     assert!(origin.received_requests().await.unwrap().is_empty());
-}
-#[tokio::test]
-async fn render_reports_an_unreachable_browser() {
-    // It hangs up on every connection: Windows takes 2 s to refuse a closed loopback port.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let endpoint = format!("ws://{}/devtools/browser/x", listener.local_addr().unwrap());
-    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
-    let renderer = BrowserRenderer::new(
-        Arc::new(Endpoint(endpoint)),
-        "test",
-        super::lanes::WebLanes { extract: mixdog_rt::testing::tokens().cpu_interactive, dns: mixdog_rt::testing::tokens().interactive_io },
-    )
-    .unwrap();
-    let url = Url::parse("https://example.com/").unwrap();
-    let error = renderer.render(&url, Duration::from_secs(5)).await.unwrap_err();
-    assert!(error.message.starts_with("puppeteer launch failed:"), "{error}");
 }

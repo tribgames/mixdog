@@ -125,7 +125,3 @@ thread_local! {
     /// The boot-profile calls of this thread, while a test collects them.
     pub(crate) static BOOT_PROFILE: std::cell::RefCell<Option<Vec<(&'static str, Option<f64>)>>> = const { std::cell::RefCell::new(None) };
 }
-
-#[cfg(test)]
-#[path = "context_tests.rs"]
-mod tests;

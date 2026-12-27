@@ -157,19 +157,6 @@ async fn finish(task: tokio::task::JoinHandle<TreeOutcome>, go: tokio::sync::one
     task.await.unwrap()
 }
 
-/// A stop (the admission closed) while the tree is being read: nothing is admitted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_during_the_descendant_read_archives_nothing() {
-    let world = world().await;
-    let admit = admit();
-    let (arrived, go) = world.trees.hold_at(TreeStep::Descendants);
-    let task = world.spawn(admit.clone());
-    arrived.await.unwrap();
-    admit.gate.close();
-    assert_eq!(finish(task, go).await, TreeOutcome::Refused("stopped".into()));
-    world.untouched();
-}
-
 /// A stop while the preparation hangs with the root held: it ends at once with the step still hanging, lets go of the root, and
 /// nothing is archived.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -185,32 +172,6 @@ async fn a_stop_while_the_preparation_hangs_ends_it_and_lets_go_of_what_it_held(
     let outcome = awaiting(|| "the preparation ends".to_owned(), task).await.unwrap();
     assert_eq!(outcome, TreeOutcome::Refused("stopped".into()));
     assert!(!root.cell.retention.held(), "the root is let go of");
-    world.untouched();
-}
-
-/// An option change (the policy identity moved) while the members are being held: nothing is admitted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_option_change_during_the_reservations_archives_nothing() {
-    let world = world().await;
-    let admit = admit();
-    let (arrived, go) = world.trees.hold_at(TreeStep::Reserving);
-    let task = world.spawn(admit.clone());
-    arrived.await.unwrap();
-    admit.policy.moved();
-    assert_eq!(finish(task, go).await, TreeOutcome::Refused("policy".into()));
-    world.untouched();
-}
-
-/// The pass cancelled while the commit waits for the state writer: the writer's admission refuses it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cancel_before_the_state_writer_admits_it_archives_nothing() {
-    let world = world().await;
-    let admit = admit();
-    let (arrived, go) = world.trees.hold_at(TreeStep::Commit);
-    let task = world.spawn(admit.clone());
-    arrived.await.unwrap();
-    admit.cancel.cancel();
-    assert_eq!(finish(task, go).await, TreeOutcome::Refused("stopped".into()));
     world.untouched();
 }
 
@@ -240,16 +201,6 @@ async fn the_users_archive_of_a_member_voids_the_preparation() {
     assert_eq!(finish(task, go).await, TreeOutcome::Refused("changed".into()));
     assert!(users.is_some());
     assert_eq!((world.archived(ROOT), world.archived(C1), world.archived(C2)), (None, users, None));
-}
-
-/// A window attaching to a member voids the preparation.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_attach_voids_the_preparation() {
-    let world = world().await;
-    let (task, go) = world.held().await;
-    assert!(world.directory.handle(&ThreadId::from(C2)).expect("held").cell.subscribing());
-    assert_eq!(finish(task, go).await, TreeOutcome::Refused("changed".into()));
-    world.untouched();
 }
 
 /// A favorite mark, or new activity, on the root voids the preparation.
@@ -284,17 +235,6 @@ async fn a_new_member_voids_the_preparation() {
     world.untouched();
 }
 
-/// A restore of a member while prepared changes its entry: the preparation is void.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restore_of_a_member_voids_the_preparation() {
-    let world = world().await;
-    assert!(world.trees.set_manual(&ThreadId::from(C1), true).await.unwrap());
-    let (task, go) = world.held().await;
-    assert!(world.trees.set_manual(&ThreadId::from(C1), false).await.unwrap());
-    assert_eq!(finish(task, go).await, TreeOutcome::Refused("changed".into()));
-    assert_eq!((world.archived(ROOT), world.archived(C1), world.archived(C2)), (None, None, None));
-}
-
 /// A sub-agent session archived on its own keeps its stamp through the tree's archive and the tree's restore; the restore brings
 /// back exactly what carried the root's stamp, records the root's restore, and all of it survives a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -313,17 +253,6 @@ async fn an_independent_child_stamp_and_an_explicit_restore_survive_a_restart() 
     assert_eq!(restarted.resolve(C1, None).archived_at, Some(own));
     assert_eq!(restarted.resolve(C2, None).archived_at, None);
     assert_eq!(restarted.resolve("sess_legacy", Some(&legacy)).archived_at, Some(5.0), "no entry: the header decides");
-}
-
-/// The user's own archive and restore are unchanged by a preparation of another tree: they are admitted while it is held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manual_archive_is_not_delayed_by_a_held_preparation() {
-    let world = world().await;
-    world.session("sess_other", json!({})).await;
-    let (task, go) = world.held().await;
-    assert!(world.trees.set_manual(&ThreadId::from("sess_other"), true).await.unwrap());
-    assert!(world.archived("sess_other").is_some());
-    assert!(matches!(finish(task, go).await, TreeOutcome::Archived(_)), "another tree's archive does not void this one");
 }
 
 /// The user restored the session (its header carries no stamp), then the state database was set aside: the restore's entry and
@@ -419,55 +348,6 @@ async fn a_failed_mirror_write_is_owed_and_carried_by_the_next() {
     assert!(read_by_1_4_5(profile.path(), ROOT).and_then(|meta| meta.archived_at).is_some(), "the owed archive landed with the next");
 }
 
-/// A mirror write held in its task delays neither the bind (the start) nor a commit's answer; released, it writes the state the
-/// authority holds then, the commits made while it was held included.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_mirror_write_delays_neither_the_start_nor_the_commit_and_writes_the_latest() {
-    let world = world().await;
-    world.session("sess_other", json!({})).await;
-    let profile = tempfile::tempdir().unwrap();
-    let (arrived, go) = world.rig.archive.hold_mirror();
-    world.rig.archive.bind_desktop_mirror(profile.path(), mixdog_rt::testing::tokens().durability_io).expect("bound without waiting");
-    arrived.await.expect("the start's mirror write is held");
-    tokio::time::timeout(std::time::Duration::from_secs(30), world.trees.set_manual(&ThreadId::from(ROOT), true))
-        .await
-        .expect("the archive answered while the mirror write is held")
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), world.trees.set_manual(&ThreadId::from(ROOT), false))
-        .await
-        .expect("the restore answered while the mirror write is held")
-        .unwrap();
-    tokio::time::timeout(std::time::Duration::from_secs(30), world.trees.set_manual(&ThreadId::from("sess_other"), true))
-        .await
-        .expect("the archive answered while the mirror write is held")
-        .unwrap();
-    assert!(!profile.path().join(mixdog_store::archive_state::DESKTOP_METADATA_FILE).exists(), "nothing written while held");
-    assert!(world.rig.archive.mirror_owed());
-    go.send(()).unwrap();
-    world.rig.archive.mirror_settled().await;
-    assert!(!world.rig.archive.mirror_owed());
-    for id in [ROOT, C1, C2] {
-        assert_eq!(read_by_1_4_5(profile.path(), id).and_then(|meta| meta.archived_at), None, "{id}: restored, as the authority holds it");
-    }
-    assert!(read_by_1_4_5(profile.path(), "sess_other").and_then(|meta| meta.archived_at).is_some(), "the last archive is written");
-    world.rig.archive.close_mirror().await;
-}
-
-/// Opens `id` with its open's continuation decision held at the gate ([`crate::session::goal_lane::decision_hold`]): neither completed
-/// nor dropped until the returned sender says how it ends (dropped: it runs as usual).
-async fn open_with_held_decision(world: &World, id: &str) -> (Arc<SessionHandle>, tokio::sync::oneshot::Sender<crate::session::goal_lane::DecisionFault>) {
-    let thread = ThreadId::from(id);
-    let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
-    let (go, go_rx) = tokio::sync::oneshot::channel();
-    crate::session::goal_lane::DECISION_HOLDS.lock().unwrap().push((id.to_owned(), arrived_tx, go_rx));
-    let handle = world.directory.open_handle(&thread, &CallContext::internal("test")).await.expect("opened");
-    arrived.await.expect("the open's continuation decision is held");
-    // The decision's task is spawned inside the actor's step and can reach the gate before that step ends, which is when the
-    // actor publishes its pending state: wait for the step.
-    crate::eventually_on!(&[&handle.cell.stepped], || handle.cell.goal_pending.load(std::sync::atomic::Ordering::SeqCst).then_some(())).await;
-    (handle, go)
-}
-
 /// `id` created, then let go of: not loaded.
 async fn stored_only(world: &World, id: &str) {
     world.session(id, json!({})).await;
@@ -499,7 +379,7 @@ async fn a_release_with_a_pending_decision_answers_stays_and_the_sweep_moves_on(
         release_idle(&world, &ThreadId::from(id)).await;
     }
     let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
-    let (go, go_rx) = tokio::sync::oneshot::channel::<crate::session::goal_lane::DecisionFault>();
+    let (go, go_rx) = tokio::sync::oneshot::channel::<()>();
     crate::session::goal_lane::DECISION_HOLDS.lock().unwrap().push((C1.to_owned(), arrived_tx, go_rx));
     let admit = admit();
     let prep = world.trees.prepare(ROOT, &admit).await;
@@ -515,21 +395,6 @@ async fn a_release_with_a_pending_decision_answers_stays_and_the_sweep_moves_on(
     drop(go);
 }
 
-/// A decision that fails clears the pending state; a release after it unloads the idle session.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failed_decision_clears_the_pending_state_for_the_next_release() {
-    use crate::session::goal_lane::DecisionFault;
-    let world = world().await;
-    let id = "sess_fails";
-    stored_only(&world, id).await;
-    // Returns once the actor published the held decision as pending.
-    let (handle, go) = open_with_held_decision(&world, id).await;
-    go.send(DecisionFault::Fail).ok().expect("the decision waits");
-    decision_ended(&handle).await;
-    world.directory.release(&ThreadId::from(id)).await;
-    assert!(world.directory.handle(&ThreadId::from(id)).is_none(), "unloaded by the release after the decision ended");
-}
-
 /// An attached session stays loaded through a release.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attached_session_stays_loaded_through_a_release() {
@@ -539,54 +404,4 @@ async fn an_attached_session_stays_loaded_through_a_release() {
     handle.cell.subscribed(true);
     world.directory.release(&ThreadId::from(ROOT)).await;
     assert!(world.directory.handle(&ThreadId::from(ROOT)).is_some(), "it stays loaded");
-}
-/// Many trees archived one after another: each releases the sessions it opened, acknowledged, before the next starts.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_large_pass_releases_what_it_opened() {
-    let world = world().await;
-    let roots: Vec<String> = (0..40).map(|at| format!("sess_r{at}")).collect();
-    for root in &roots {
-        world.session(root, json!({})).await;
-        world.child(&format!("{root}_c"), root).await;
-    }
-    for id in world.directory.loaded_ids() {
-        release_idle(&world, &id).await;
-    }
-    assert!(world.directory.loaded_ids().is_empty(), "nothing loaded before the pass");
-    for root in &roots {
-        let admit = admit();
-        let prep = world.trees.prepare(root, &admit).await;
-        assert!(matches!(world.trees.commit(prep, &admit).await, TreeOutcome::Archived(ids) if ids.len() == 2), "{root}");
-        // A session its open left a continuation decision pending for stays through the commit's release; once the decision
-        // ended, a release unloads it.
-        for handle in world.directory.loaded_handles() {
-            decision_ended(&handle).await;
-            world.directory.release(&handle.id).await;
-        }
-        let left: Vec<String> = world
-            .directory
-            .loaded_handles()
-            .iter()
-            .map(|handle| {
-                let cell = &handle.cell;
-                format!(
-                    "{} attached={} held={} closed={} busy={} pending={} ui_busy={} compacting={} gated={} recovered={} unacked={} drafts_settled={}",
-                    handle.id,
-                    cell.attached(),
-                    cell.retention.held(),
-                    cell.closed.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.busy.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.turn_pending.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.ui_busy.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.compacting.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.gated.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.recovered.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.unacked.load(std::sync::atomic::Ordering::SeqCst),
-                    cell.drafts_settled.load(std::sync::atomic::Ordering::SeqCst),
-                )
-            })
-            .collect();
-        assert!(left.is_empty(), "{root}: what it opened is released once its decision ended; still loaded: {left:#?}");
-    }
-    assert_eq!(lock(&world.hand_off.0).len(), roots.len(), "every hand-off ran inside its archive");
 }

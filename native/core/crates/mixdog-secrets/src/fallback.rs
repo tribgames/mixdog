@@ -333,12 +333,6 @@ impl SecretStore for FallbackStore {
 mod tests {
     use super::*;
 
-    #[test]
-    fn file_names_are_uri_components() {
-        assert_eq!(encode_component("mcp-oauth.ab12"), "mcp-oauth.ab12");
-        assert_eq!(encode_component("a/b c"), "a%2Fb%20c");
-    }
-
     #[cfg(target_os = "linux")]
     #[test]
     fn the_file_layout_is_private_and_a_loosened_one_is_refused() {

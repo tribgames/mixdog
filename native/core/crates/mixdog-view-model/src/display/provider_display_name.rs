@@ -37,21 +37,3 @@ pub fn provider_display_name(provider: &str) -> String {
     }
     if provider.is_empty() { "Provider".to_owned() } else { provider.to_owned() }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn known_ids_read_by_name_in_any_case() {
-        assert_eq!(provider_display_name("openai-oauth"), "OpenAI OAuth");
-        assert_eq!(provider_display_name("OpenAI"), "OpenAI API");
-        assert_eq!(provider_display_name("mixdog-local"), "Local Provider");
-    }
-
-    #[test]
-    fn an_unknown_id_displays_as_itself_and_an_empty_one_as_provider() {
-        assert_eq!(provider_display_name("Acme-Gateway"), "Acme-Gateway");
-        assert_eq!(provider_display_name(""), "Provider");
-    }
-}

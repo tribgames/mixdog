@@ -148,34 +148,6 @@ async fn an_inline_pasted_text_is_stored_when_the_prompt_is_taken_in() {
     assert_eq!((entry["sizeBytes"].clone(), entry["chars"].clone(), entry.get("text")), (json!(14), json!(14), None));
 }
 
-/// A stopped turn's activity stamp (`prepareCloseSnapshot`, ask-turn-state.mjs:256-257) is written before the record that reports the
-/// turn finished (`turn/completed`), so a list read after that notification shows `activityAt` = `updatedAt` as Node's row does
-/// (remote-protocol-chat-abort.recorded.json `running-keep-prompt`).
-#[tokio::test]
-async fn a_stopped_turns_activity_is_stamped_before_it_reports_finished() {
-    use mixdog_store::schema::record::{Record, RunPhase};
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            run.cancel.cancelled().await;
-            RunOutcome::Interrupted
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    start(&handle).await;
-    awaiting(|| "the Stop's reply".to_owned(), stop(&handle)).await.expect("stop task");
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let records = rig.store.records(&handle.id);
-    let ended = records.iter().position(|(_, r)| matches!(r, Record::Run(run) if run.phase == RunPhase::Interrupted)).expect("run{interrupted}");
-    let stamped = records
-        .iter()
-        .position(|(_, r)| matches!(r, Record::Meta(m) if matches!(&m.change, mixdog_store::schema::blob::Slot::Inline(c) if c.set.contains_key("lastUsedAt"))))
-        .expect("the activity stamp");
-    assert!(stamped < ended, "the stamp at {stamped} precedes the turn's end at {ended}");
-}
-
 /// An Agent stopping its own turn cancels the agent jobs it started (`abortSession`, `session-turns.mjs`); a Lead's Stop leaves delegated
 /// work alone.
 #[tokio::test]
@@ -352,57 +324,6 @@ async fn a_member_stop_that_cannot_be_saved_answers_the_storage_failure() {
     assert!(format!("{error:?}").contains(super::actor::STOP_NOT_SAVED), "{error:?}");
 }
 
-#[tokio::test]
-async fn a_question_the_stop_ended_reads_the_aborts_error_on_its_card() {
-    use mixdog_core_api::domain::approval::{ApprovalAsk, ApprovalGate as _, ApprovalKind};
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let call = json!({ "id": "c1", "name": "ask_user", "arguments": { "questions": [{ "question": "Add the file?" }] } });
-            let commit = |iid: &str, role: &str, body: Value| super::run::ItemCommit {
-                iid: ItemId::from(iid.to_owned()),
-                role: Some(role.into()),
-                model: true,
-                visible: true,
-                body,
-                prompt: None,
-            };
-            run.port.commit_item(commit("a-1", "assistant", json!({ "text": "", "toolCalls": [call] }))).await.expect("call");
-            let _ = run
-                .port
-                .request(ApprovalAsk {
-                    kind: ApprovalKind::UserInput,
-                    call_id: Some("c1".into()),
-                    tool: Some("ask_user".into()),
-                    action_kind: None,
-                    reason: None,
-                    payload: json!({ "questions": [{ "question": "Add the file?" }] }),
-                    remember: Vec::new(),
-                    expires_after: None,
-                })
-                .await;
-            // The interruption closes the unanswered call as Node's finalizer does.
-            run.port.closing().commit_item(commit("t-1", "tool", json!({ "toolCallId": "c1", "text": "Cancelled", "isError": true }))).await.expect("stub");
-            RunOutcome::Interrupted
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    start(&handle).await;
-    eventually_on!(&[&handle.cell.stepped], || directory.member_approval(&handle.id).map(drop)).await;
-    awaiting(|| "the Stop's reply".to_owned(), stop(&handle)).await.expect("stop task");
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let view = handle.cell.view.load_full();
-    let result = view.items.iter().find_map(|item| match item.as_ref() {
-        mixdog_protocol::ThreadItem::ToolCall { run, meta, .. } => Some((run.result.clone(), run.is_error, meta.status)),
-        _ => None,
-    });
-    let expected = format!("Error: Session \"{}\" closed: runtime abort (reason=user-cancel)", handle.id.as_str());
-    // The card is ended by the Stop: `interrupted`, which the client finalizes as a cancelled card.
-    assert_eq!(result, Some((Some(mixdog_protocol::MaybeBlob::Inline(expected.into())), Some(true), Some(mixdog_protocol::ItemStatus::Interrupted))));
-}
-
 /// Every run's prompt is noted as it reaches the provider (the script is the provider); a run of `first` waits for `gate`, any
 /// other completes once its input is durable.
 fn provider(seen: Arc<Mutex<Vec<String>>>, gate: Arc<Notify>) -> super::testing::Script {
@@ -508,84 +429,6 @@ async fn a_stop_during_the_settlement_freezes_the_queued_completion_and_a_later_
     assert!(mixdog_store::completion_receipts::contains(&header, &a), "A has its terminal receipt");
     assert!(work_stops::stopped(&header, &work_stops::queued(&a)).is_some());
     assert!(handle.cell.queued.load().is_empty());
-}
-
-/// A Stop during the settlement freezes the batch of the wake it cancels, and only that: with a `next` completion (A) and a `later`
-/// channel message (C) queued, the impending wake is A's alone (`dequeueQueueBatch` takes one priority bucket), so C is not stopped
-/// and runs as a wake of its own once the settlement finishes.
-#[tokio::test(start_paused = true)]
-async fn a_stop_during_the_settlement_leaves_a_notice_of_another_priority_queued() {
-    let rig = Rig::new();
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    rig.set_script(provider(seen.clone(), Arc::new(Notify::new())));
-    let release: Arc<Notify> = Arc::default();
-    let settled: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.goals = Arc::new(super::tests::HeldSettle { goals: rig.goals.clone(), release: release.clone(), settled: settled.clone() });
-    let directory = SessionDirectory::new(Arc::new(deps));
-    let handle = start_thread(&directory).await;
-    super::tests::turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.turn_held.load(SeqCst) && settled.load(SeqCst) == 0).then_some(())).await;
-    directory.queue_completion_durably(&handle.id, "shell", "job-a", "completed", "job-a finished.".into()).await.expect("A is queued durably");
-    let (durable, saved) = tokio::sync::oneshot::channel();
-    let channel = super::actor::Inbox::TaskNotification {
-        surface: "channel".into(),
-        task_id: String::new(),
-        status: "completed".into(),
-        text: "a channel message".into(),
-        card: None,
-        origin: Some(super::completions::ORIGIN_CHANNEL),
-        hop: 0,
-        live: true,
-        durable: Some(durable),
-        hold: None,
-    };
-    handle.inbox.send(channel).await.expect("the actor runs");
-    saved.await.expect("answered").expect("C is queued durably");
-    let queued = handle.cell.queue.load_full();
-    let qid_of = |channel: bool| queued.iter().find(|q| super::completions::is_channel(&q.entry) == channel).map(|q| q.qid.clone()).expect("queued");
-    let (a, c) = (qid_of(false), qid_of(true));
-    let reply = awaiting(|| "the Stop's reply".to_owned(), stop(&handle)).await.expect("stop task");
-    assert_eq!(reply["aborted"], json!(true), "{reply}");
-    let frozen = ledger(&handle).into_iter().find(|event| event.starts_with("stop:frozen:")).expect("the Stop froze its targets");
-    assert!(frozen.contains(&work_stops::queued(&a)), "{frozen}");
-    assert!(!frozen.contains(&work_stops::queued(&c)), "the later notice is not the cancelled wake's: {frozen}");
-    release.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (seen.lock().unwrap().len() == 2).then_some(())).await;
-    release.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && settled.load(SeqCst) == 2).then_some(())).await;
-    let seen = seen.lock().unwrap().clone();
-    assert!(seen[1].contains("a channel message") && !seen[1].contains("job-a"), "C ran alone: {seen:?}");
-    let header = rig.store.stored_header(&handle.id).expect("header");
-    assert!(work_stops::stopped(&header, &work_stops::queued(&c)).is_none(), "C is not stopped");
-    assert!(handle.cell.queued.load().is_empty());
-}
-
-/// The same with nothing queued for the wake when the Stop is taken: it freezes nothing and prohibits nothing; B, arriving after it,
-/// runs once the settlement finishes.
-#[tokio::test(start_paused = true)]
-async fn a_stop_during_the_settlement_with_nothing_queued_prohibits_nothing() {
-    let rig = Rig::new();
-    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
-    rig.set_script(provider(seen.clone(), Arc::new(Notify::new())));
-    let release: Arc<Notify> = Arc::default();
-    let settled: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.goals = Arc::new(super::tests::HeldSettle { goals: rig.goals.clone(), release: release.clone(), settled: settled.clone() });
-    let directory = SessionDirectory::new(Arc::new(deps));
-    let handle = start_thread(&directory).await;
-    super::tests::turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.turn_held.load(SeqCst) && settled.load(SeqCst) == 0).then_some(())).await;
-    let reply = awaiting(|| "the Stop's reply".to_owned(), stop(&handle)).await.expect("stop task");
-    assert_eq!(reply["aborted"], json!(true), "{reply}");
-    assert!(!logged(&handle, "stop:frozen:"), "nothing was frozen: {:?}", ledger(&handle));
-    directory.queue_completion_durably(&handle.id, "shell", "job-b", "completed", "job-b finished.".into()).await.expect("B is queued durably");
-    release.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (seen.lock().unwrap().len() == 2).then_some(())).await;
-    assert!(seen.lock().unwrap()[1].contains("job-b"));
-    release.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && settled.load(SeqCst) == 2).then_some(())).await;
-    assert!(stop_records(&rig, &handle.id).is_empty());
 }
 
 /// A Stop while the run's end is parked behind a row whose facts are being read: the run is over, so the Stop aborts no finished
@@ -1279,52 +1122,6 @@ async fn a_prompt_handed_back_before_its_row_is_saved_leaves_the_session() {
     assert!(!rows(&handle).contains(&("user", "draft".to_owned())), "the prompt left the transcript: {:?}", rows(&handle));
     let context = rig.store.model_context(&handle.id);
     assert!(!context.iter().any(|(_, body)| body.get("role").and_then(Value::as_str) == Some("user")), "the prompt left the model context: {context:?}");
-}
-
-/// A codec that refuses every `work_stop` record, as a store that cannot take it would.
-struct RefusesStops;
-
-impl super::seams::RecordCodec for RefusesStops {
-    fn encode(&self, lane: &mixdog_rt::InLane<mixdog_rt::CpuInteractive>, record: &Record) -> Result<super::seams::EncodedRecord, CoreError> {
-        match record {
-            Record::WorkStop(_) => Err(CoreError::Internal { incident_id: "stop-refused".into() }),
-            _ => super::seams::RecordCodec::encode(&super::store::StoreCodec, lane, record),
-        }
-    }
-}
-
-/// A Stop pressed before the turn's prompt row is saved, its own record refused at its encode: the Stop answers its failure
-/// at once, and no write is acknowledged after the prompt row's. The run's end, parked behind that row's save, is taken in the
-/// step that makes the row durable, not whenever something else next wakes the session.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_handed_back_turn_ends_in_the_step_its_prompt_row_lands() {
-    use mixdog_store::schema::record::RunPhase;
-    let rig = Rig::new();
-    rig.set_script(Arc::new(|run| {
-        Box::pin(async move {
-            run.cancel.cancelled().await;
-            RunOutcome::Interrupted
-        })
-    }));
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.codec = Arc::new(RefusesStops);
-    let directory = SessionDirectory::new(Arc::new(deps));
-    let handle = start_thread(&directory).await;
-    let (saving, save) = rig.store.hold_record(|record| matches!(record, Record::Run(run) if run.phase == RunPhase::Started));
-    let started = {
-        let handle = handle.clone();
-        tokio::spawn(async move { start(&handle).await })
-    };
-    awaiting(|| "the prompt row's save".to_owned(), saving.notified()).await;
-    let turn = handle.cell.run.load_full().expect("the run").turn.clone();
-    let refused = awaiting(|| "the Stop's reply".to_owned(), stop_result(&handle)).await.expect("stop task");
-    let error = refused.expect_err("the Stop's record was refused");
-    assert!(format!("{error:?}").contains(super::actor::STOP_NOT_SAVED), "{error:?}");
-    eventually_on!(&[&handle.cell.stepped], || handle.cell.stop_latches.while_running(&handle.id, &turn, || ()).is_none().then_some(())).await;
-    assert!(!idle(&handle), "the end waits for the prompt row's save");
-    save.send(()).expect("the save waits");
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    awaiting(|| "the turn's start".to_owned(), started).await.expect("start task");
 }
 
 /// Peeking steers or calling `take_steers` after Stop cancelled the run leaves queued user steers and

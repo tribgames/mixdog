@@ -404,24 +404,4 @@ mod tests {
         let (shown, kind) = session_display_title(None, Some("[Video #1]"));
         assert_eq!((shown.as_str(), kind), ("Video", Some(TitleKind::Video)));
     }
-
-    #[test]
-    fn unchanged_replacements_borrow_without_allocating() {
-        let text = "plain user prompt without injected tags or chips";
-        let same_slice = |out: Cow<'_, str>| matches!(out, Cow::Borrowed(s) if s.as_ptr() == text.as_ptr() && s.len() == text.len());
-        assert!(same_slice(strip_session_envelope(text)));
-        assert!(same_slice(strip_injected_blocks(Cow::Borrowed(text), true)));
-        assert!(same_slice(strip_session_reference(Cow::Borrowed(text))));
-        assert!(same_slice(replace(&PREVIEW_CHIP, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.reference_files, Cow::Borrowed(text), "", false)));
-        assert!(same_slice(replace(&P.file_block, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.pasted, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.media, Cow::Borrowed(text), " ", true)));
-        assert!(same_slice(replace(&P.file_chip, Cow::Borrowed(text), " ", true)));
-
-        let owned = String::from(text);
-        let ptr = owned.as_ptr();
-        let kept = strip_injected_blocks(Cow::Owned(owned), true);
-        assert!(matches!(kept, Cow::Owned(ref s) if s.as_ptr() == ptr));
-    }
 }

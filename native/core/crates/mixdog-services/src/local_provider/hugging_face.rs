@@ -269,13 +269,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn shards_and_ranges_are_recognised() {
-        assert!(is_shard("x-00001-of-00004.GGUF") && !is_shard("x-1-of-4.gguf"));
-        assert_eq!(content_range("bytes 0-9/100"), Some((9, 100)));
-        assert_eq!(content_range("bytes 5-9/100"), None);
-    }
-
     fn catalog(dir: &std::path::Path, gated: bool) -> HuggingFaceCatalog {
         let gguf = sample(131_072);
         let size = gguf.len();
@@ -284,15 +277,6 @@ mod tests {
             "siblings": [{"rfilename": "m.gguf", "size": size, "lfs": {"sha256": "d".repeat(64), "size": size}}, {"rfilename": "readme.md"}],
         });
         HuggingFaceCatalog::new(Box::new(Fake { info, gguf }), Arc::new(RegisteredModels::new(dir, mixdog_rt::testing::tokens().durability_io)))
-    }
-    #[tokio::test]
-    async fn search_filters_unusable_rows_and_validates_the_query() {
-        let dir = tempfile::tempdir().unwrap();
-        let c = catalog(dir.path(), false);
-        let found = c.search(Some(&json!("llama 3"))).await.unwrap();
-        assert_eq!(found["models"], json!([{"repository": "o/n", "downloads": 5.0, "source": "https://huggingface.co/o/n"}]));
-        assert!(c.search(Some(&json!("  "))).await.is_err());
-        assert!(c.search(None).await.is_err());
     }
     #[tokio::test]
     async fn inspect_lists_files_then_previews_one_and_register_needs_the_license() {

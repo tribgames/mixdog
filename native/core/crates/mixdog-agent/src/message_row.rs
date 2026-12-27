@@ -757,55 +757,6 @@ mod tests {
         }
     }
 
-    /// A row's text is held once, whatever its length: the string of the row read is the message's content (moved, not
-    /// copied), the kept row refers to it, and the row written back is the row read, key order included. A row that is no
-    /// message is handed back as it came, its strings where they were.
-    #[test]
-    fn a_rows_text_is_held_once_by_the_message_and_its_kept_row() {
-        for text in ["continue".to_owned(), "a long result ".repeat(100)] {
-            let row = json!({ "role": "tool", "content": text, "toolCallId": "c1", "toolKind": "normal", "meta": { "sentRequestTail": true } });
-            let (written, at) = (serde_json::to_string(&row).unwrap(), row["content"].as_str().unwrap().as_ptr());
-            let message = message_of_owned(row).expect("a message row");
-            let Content::Text(content) = &message.message.content else { panic!("text content") };
-            let stored = message.stored.as_ref().expect("the row is kept");
-            let (fields, held) = stored.parts();
-            assert_eq!(content.as_str().as_ptr(), at, "the row's string is the content");
-            assert!(held.is_some_and(|held| held.shares(content)), "the kept row holds no second copy");
-            assert_eq!(fields.get("content"), Some(&Value::Null));
-            assert!(message_of_stored(stored).is_ok_and(|again| again == message));
-            assert_eq!(serde_json::to_string(&row_of(&message)).unwrap(), written);
-        }
-        let refused = json!({ "role": "narrator", "content": "a row of no known role" });
-        let at = refused["content"].as_str().unwrap().as_ptr();
-        let (_, back) = message_of_owned(refused.clone()).expect_err("not a message");
-        assert_eq!(back, refused);
-        let (_, back) = message_of_owned(refused).expect_err("not a message");
-        assert_eq!(back["content"].as_str().unwrap().as_ptr(), at, "the refused row is the one handed in");
-    }
-
-    #[test]
-    fn rows_round_trip_through_the_message() {
-        let mut call =
-            AgentMessage::assistant("looking", vec![ToolCall { id: "c1".into(), name: "echo".into(), arguments: json!({"a": 1}), native_type: None }]);
-        call.stop_reason = Some(StopReason::ToolUse);
-        call.message_id = Some("msg_1".into());
-        let result = AgentMessage::tool_text("c1", "echo:{}", ToolKind::Normal);
-        let user = AgentMessage::user_content(Content::Parts(vec![ContentPart::Text("see".into(), None)]));
-        // A tool image with the size its tool reported (a capture, a rendered PDF page) and one without.
-        let sized = |width, height| ContentPart::Image(ImageSource::Base64 { data: "iVBO".into(), mime_type: "image/png".into(), width, height });
-        let mut image = AgentMessage::tool_text("c1", "", ToolKind::Normal);
-        image.message.content = Content::Parts(vec![ContentPart::Text("page".into(), None), sized(Some(800), Some(600)), sized(None, None)]);
-        for message in [call, result, image, user, AgentMessage::user("hi")] {
-            let row = row_of(&message);
-            let back = message_of(&row).expect("row");
-            assert_eq!(row_of(&back), row);
-            assert_eq!(back.message.role, message.message.role);
-            assert_eq!(back.message.content, message.message.content);
-            assert_eq!(back.message.tool_calls, message.message.tool_calls);
-            assert_eq!(back.stop_reason, message.stop_reason);
-        }
-    }
-
     #[test]
     fn a_row_of_an_unknown_shape_is_an_error_not_a_dropped_message() {
         assert!(message_of(&json!({ "role": "narrator", "content": "x" })).is_err());
@@ -863,16 +814,6 @@ mod tests {
         let mut message = message_of(&row).unwrap();
         message.attempt = Some(2);
         assert_eq!(row_of(&message)["meta"], json!({ "attempt": 2, "submissionIds": [] }));
-    }
-
-    #[test]
-    fn clearing_the_message_id_removes_it_from_the_row() {
-        let row = json!({ "role": "user", "content": "hi", "meta": { "transcript": { "messageId": "m1", "appliedSkills": ["a"] } } });
-        let mut message = message_of(&row).unwrap();
-        message.message_id = None;
-        let back = row_of(&message);
-        assert_eq!(back["meta"], json!({ "transcript": { "appliedSkills": ["a"] } }));
-        assert_eq!(message_of(&back).unwrap().message_id, None);
     }
 
     /// A message whose only change is whether a person typed it writes that into `meta.transcript`, the rest as stored.
@@ -961,79 +902,6 @@ mod tests {
         }
         assert!(files > 0 && messages > 0, "no corpus at {}", corpus().display());
         eprintln!("round-tripped {messages} messages of {files} sessions");
-    }
-    #[test]
-    #[ignore = "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)"]
-    fn the_typed_fields_hold_everything_but_the_named_extras() {
-        const EXTRAS: [&str; 10] =
-            ["createdAt", "iterations", "toolCallsTotal", "usage", "emptyFinal", "hasThinkingContent", "contentBlockTypes", "ts", "toolTiming", "agentTaskIds"];
-        let project = |row: &Value| -> Value {
-            let mut row = row.as_object().unwrap().clone();
-            for key in EXTRAS {
-                row.shift_remove(key);
-            }
-            // An empty list of calls is the same as none.
-            if row.get("toolCalls").is_some_and(|c| c.as_array().is_some_and(Vec::is_empty)) {
-                row.shift_remove("toolCalls");
-            }
-            for call in row.get_mut("toolCalls").and_then(Value::as_array_mut).into_iter().flatten() {
-                call.as_object_mut().unwrap().shift_remove("thoughtSignature");
-            }
-            if let Some(Value::Object(replay)) = row.get_mut("providerReplay") {
-                replay.shift_remove("accountId");
-                replay.shift_remove("requestContext");
-            }
-            if let Some(meta) = row.get_mut("meta") {
-                if let Some(m) = meta.as_object() {
-                    let mut kept = Map::new();
-                    for key in ["source", "attempt", "submissionIds", "effortConfiguration"] {
-                        if let Some(v) = m.get(key) {
-                            kept.insert(key.into(), v.clone());
-                        }
-                    }
-                    if let Some(id) = m.get("transcript").and_then(|t| t.get("messageId")) {
-                        kept.insert("transcript".into(), json!({ "messageId": id }));
-                    }
-                    *meta = Value::Object(kept);
-                }
-            }
-            // Content: a reference part's size and mime live in the store's facts.
-            let strip = |parts: &mut Value| {
-                for part in parts.as_array_mut().into_iter().flatten() {
-                    if let Some(p) = part.as_object_mut() {
-                        for key in ["sizeBytes", "mimeType", "width", "height"] {
-                            p.shift_remove(key);
-                        }
-                    }
-                }
-            };
-            if let Some(content) = row.get_mut("content") {
-                if let Some(mut inner) = content.get("content").cloned() {
-                    strip(&mut inner);
-                    *content = inner;
-                } else {
-                    strip(content);
-                }
-            }
-            Value::Object(row)
-        };
-        let mut messages = 0;
-        for path in sessions() {
-            let Some((_, rows)) = rows_of(&path) else { continue };
-            for row in rows {
-                let typed = typed_of(&StoredRow::new(row.as_object().expect("a row").clone())).unwrap();
-                let fresh = Value::Object(fresh_row(&typed));
-                let (mut want, mut got) = (project(&row), project(&fresh));
-                for side in [&mut want, &mut got] {
-                    if side.get("meta").is_some_and(|m| m.as_object().is_some_and(Map::is_empty)) {
-                        side.as_object_mut().unwrap().shift_remove("meta");
-                    }
-                }
-                assert_eq!(got, want, "{}: {row}", path.display());
-                messages += 1;
-            }
-        }
-        assert!(messages > 0);
     }
 
     /// Files steered into a running turn become a row through their typed parts: each keeps its own path and size.

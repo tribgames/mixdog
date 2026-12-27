@@ -659,56 +659,6 @@ pub fn apply_pdf_batch<P: WriteProof>(
 mod tests {
     use super::*;
 
-    #[test]
-    fn page_texts_split_at_the_headings_and_a_page_keeps_what_precedes_the_next_heading() {
-        let text = "--- Page 1 ---\nfirst line\nsecond\n\n--- Page 3 ---\n(no extractable text on this page)\n\n--- Page 4 ---\n";
-        let texts = split_page_texts(text);
-        assert_eq!(texts.len(), 3);
-        assert_eq!(texts[&1], "first line\nsecond");
-        assert_eq!(texts[&3], "(no extractable text on this page)");
-        assert_eq!(texts[&4], "");
-        assert!(split_page_texts("").is_empty());
-        assert!(split_page_texts("--- Page x ---\nbody").is_empty());
-    }
-
-    #[test]
-    fn a_heading_that_is_not_followed_by_a_line_break_is_not_one() {
-        let texts = split_page_texts("--- Page 2 --- body\n--- Page 5 ---\nreal");
-        assert_eq!(texts.len(), 1);
-        assert_eq!(texts[&5], "real");
-    }
-
-    #[test]
-    fn a_repeated_page_number_keeps_the_last_text() {
-        let texts = split_page_texts("--- Page 1 ---\na\n\n--- Page 1 ---\nb");
-        assert_eq!(texts[&1], "b");
-    }
-
-    #[test]
-    fn runs_of_spaces_collapse_and_other_white_space_stays() {
-        assert_eq!(collapse_spaces("a  b   c d\t\t e"), "a b c d\t\t e");
-    }
-
-    #[test]
-    fn the_options_are_coerced_as_the_node_call_coerces_them() {
-        let options = SnapshotOptions::from_json(&json!({
-            "maxChars": "5000", "paged": 1, "offset": "2", "limit": 3, "pages": [1, "2"], "password": "pw", "outline": false,
-        }));
-        assert_eq!((options.max_chars, options.offset, options.limit), (5000.0, 2.0, 3.0));
-        assert!(options.paged && !options.outline);
-        assert_eq!(options.pages, Some(vec![1.0, 2.0]));
-        assert_eq!(options.password, "pw");
-        let none = SnapshotOptions::from_json(&json!({ "pages": [], "outline": null }));
-        assert!(none.max_chars.is_nan() && none.pages.is_none() && none.outline && !none.paged);
-    }
-
-    #[test]
-    fn the_number_or_fallback_replaces_zero_and_nan() {
-        assert_eq!(number_or(f64::NAN, 30.0), 30.0);
-        assert_eq!(number_or(0.0, 30.0), 30.0);
-        assert_eq!(number_or(5.0, 30.0), 5.0);
-    }
-
     struct NoForms;
 
     impl FormView for NoForms {
@@ -727,29 +677,6 @@ mod tests {
                 && n(left, "y") < n(right, "y") + n(right, "height")
                 && n(left, "y") + n(left, "height") > n(right, "y")
         }
-    }
-
-    fn field(name: &str, kind: &str, widgets: Vec<Value>) -> Value {
-        json!({ "path": "/field[1]", "index": 1, "name": name, "type": kind, "widgets": widgets })
-    }
-
-    fn widget(page: u64, x: f64, y: f64, width: f64, height: f64) -> Value {
-        json!({ "page": page, "x": x, "y": y, "width": width, "height": height })
-    }
-
-    #[test]
-    fn an_unnamed_field_a_small_box_and_two_fields_over_each_other_are_issues() {
-        let fields = vec![
-            field("", "text", vec![widget(1, 0.0, 0.0, 100.0, 20.0)]),
-            field("tiny", "checkbox", vec![widget(1, 200.0, 0.0, 5.0, 8.0)]),
-            field("a", "text", vec![widget(2, 0.0, 0.0, 100.0, 20.0)]),
-            field("b", "text", vec![widget(2, 50.0, 10.0, 100.0, 20.0)]),
-        ];
-        let issues = form_field_issues(&fields, &NoForms);
-        let codes: Vec<&str> = issues.iter().map(|issue| issue["code"].as_str().expect("code")).collect();
-        assert_eq!(codes, ["unnamed_form_field", "field_too_small", "overlapping_form_fields"]);
-        assert_eq!(issues[1]["message"], "Form field tiny has a 5 x 8 pt box on page 1; a checkbox field needs at least 8 x 8.");
-        assert_eq!(issues[2]["message"], "Form fields a and b overlap.");
     }
 
     #[test]

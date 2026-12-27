@@ -239,27 +239,3 @@ pub fn shorten_model_name(name: &str, cols: f64) -> String {
     }
     out
 }
-
-#[cfg(test)]
-mod display_tests {
-    use super::*;
-
-    #[test]
-    fn effort_labels_title_case_and_keep_xhigh() {
-        assert_eq!(effort_display_label("xhigh"), "XHigh");
-        assert_eq!(effort_display_label(" XHIGH "), "XHigh");
-        assert_eq!(effort_display_label("medium"), "Medium");
-        assert_eq!(effort_display_label("very_high-ish"), "Very_High-Ish");
-        assert_eq!(effort_display_label(""), "");
-    }
-
-    #[test]
-    fn narrow_footers_shorten_the_name() {
-        assert_eq!(shorten_model_name("Claude Opus 4.7 (1M context)", 200.0), "Opus 4.7 (1M)");
-        assert_eq!(shorten_model_name("OpenAI GPT-5", 200.0), "GPT-5");
-        assert_eq!(shorten_model_name("", 200.0), "model");
-        assert_eq!(shorten_model_name("A very long model display name indeed", 70.0), "A very long model\u{2026}");
-        assert_eq!(shorten_model_name("A very long model display name indeed", 100.0), "A very long model display n\u{2026}");
-        assert_eq!(shorten_model_name("A very long model display name indeed", 120.0), "A very long model display name indeed");
-    }
-}

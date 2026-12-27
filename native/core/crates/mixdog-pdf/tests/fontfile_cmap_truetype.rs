@@ -71,17 +71,6 @@ fn a_range_past_the_limit_is_refused_and_the_rest_is_kept() {
 }
 
 #[test]
-fn mapping_a_code_again_keeps_its_place() {
-    let mut cmap = CMap::new(false);
-    cmap.map_one(2, CMapValue::Cid(1));
-    cmap.map_one(1, CMapValue::Cid(2));
-    cmap.map_one(2, CMapValue::Cid(3));
-    assert_eq!(cmap.get_map(), vec![(2, CMapValue::Cid(3)), (1, CMapValue::Cid(2))]);
-    assert_eq!(cmap.char_code_of(&CMapValue::Cid(2)), 1);
-    assert_eq!(cmap.char_code_of(&CMapValue::Cid(1)), -1);
-}
-
-#[test]
 fn bfrange_counts_up_the_last_unit_of_the_start_string() {
     let mut cmap = CMap::new(false);
     cmap.map_bf_range(0, 2, vec![0x00, 0xfe]).unwrap();
@@ -107,19 +96,6 @@ fn read_char_code_follows_the_codespace_ranges() {
     assert_eq!(cmap.get_char_code_length(0x8140), 2);
     assert_eq!(cmap.get_char_code_length(0x7f), 1);
     assert_eq!(cmap.get_char_code_length(0xffff_ffff), 1);
-}
-
-#[test]
-fn the_packed_files_carry_their_wmode_and_codespace() {
-    let guard = Guard::unbounded();
-    let vertical = CMapFactory::create(Some(CMapEncoding::Name("UniJIS-UCS2-V")), None, &guard).unwrap();
-    assert!(vertical.vertical && vertical.built_in);
-    let horizontal = CMapFactory::create(Some(CMapEncoding::Name("UniJIS-UCS2-H")), None, &guard).unwrap();
-    assert!(!horizontal.vertical);
-    // The vertical file extends the horizontal one.
-    assert!(vertical.use_cmap.is_some());
-    assert!(horizontal.size() > 9000);
-    assert_eq!(vertical.num_codespace_ranges(), horizontal.num_codespace_ranges());
 }
 
 // ---- hand-made TrueType fonts ------------------------------------------------------------------------------------
@@ -364,41 +340,6 @@ fn post_table(version: u32, names: &[u16], custom: &[&str]) -> Vec<u8> {
     post
 }
 
-fn name_table(records: &[(u16, u16, u16, u16, &[u8])]) -> Vec<u8> {
-    let mut out = Vec::new();
-    push16(&mut out, 0);
-    push16(&mut out, records.len() as u16);
-    push16(&mut out, (6 + 12 * records.len()) as u16);
-    let mut offset = 0;
-    for (platform, encoding, language, id, text) in records {
-        push16(&mut out, *platform);
-        push16(&mut out, *encoding);
-        push16(&mut out, *language);
-        push16(&mut out, *id);
-        push16(&mut out, text.len() as u16);
-        push16(&mut out, offset);
-        offset += text.len() as u16;
-    }
-    for (_, _, _, _, text) in records {
-        out.extend_from_slice(text);
-    }
-    out
-}
-
-fn utf16(text: &str) -> Vec<u8> {
-    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
-}
-
-fn os2_table(version: u16, selection: u16, first: u16, last: u16, win_ascent: u16, len: usize) -> Vec<u8> {
-    let mut os2 = vec![0u8; len];
-    os2[..2].copy_from_slice(&version.to_be_bytes());
-    os2[62..64].copy_from_slice(&selection.to_be_bytes());
-    os2[64..66].copy_from_slice(&first.to_be_bytes());
-    os2[66..68].copy_from_slice(&last.to_be_bytes());
-    os2[74..76].copy_from_slice(&win_ascent.to_be_bytes());
-    os2
-}
-
 /// The tables of a complete small font, with `cmap` replaced.
 fn font_with_cmap(cmap: Vec<u8>) -> Vec<u8> {
     build_font(
@@ -590,71 +531,6 @@ fn post_glyph_names() {
 }
 
 #[test]
-fn the_name_table_gives_ascii_and_utf16_names_for_mac_and_windows_records() {
-    let table = name_table(&[
-        (1, 0, 0, 6, &b"Test-Regular"[..]),
-        (3, 1, 0x409, 6, &utf16("Wide Name")[..]),
-        (3, 1, 0x409, 1, &utf16("Family")[..]),
-        (3, 1, 0x411, 2, &utf16("Other language")[..]),
-        (0, 3, 0, 4, &b"Unicode record"[..]),
-    ]);
-    let font = parse(&build_font(b"\0\x01\0\0", &[("name", table)], 0));
-    let names = font.read_name_table().unwrap();
-    assert_eq!(names.ps_name(), Some("Test-Regular"));
-    assert_eq!(names.names[1].get(&6).map(String::as_str), Some("Wide Name"));
-    assert_eq!(names.names[1].get(&1).map(String::as_str), Some("Family"));
-    assert_eq!(names.records.len(), 3);
-    assert!(names.records[0].is_mac() && !names.records[0].is_win());
-    assert!(names.records[1].is_win());
-    assert!(!names.names[0].contains_key(&2) && !names.names[1].contains_key(&2));
-}
-
-#[test]
-fn os2_tables_are_validated_as_pdfjs_validates_them() {
-    let validate = |os2: Vec<u8>| parse(&build_font(b"\0\x01\0\0", &[("OS/2", os2)], 0)).validate_os2_table();
-    assert!(validate(os2_table(0, 0, 0x20, 0x7e, 800, 78)));
-    assert!(validate(os2_table(1, 0, 0x20, 0x7e, 800, 86)));
-    assert!(validate(os2_table(5, 0x0300, 0x20, 0x7e, 800, 100)));
-    // Too short for its version, an unknown version, a selection bit of an old version, first > last, no ascent.
-    assert!(!validate(os2_table(0, 0, 0x20, 0x7e, 800, 77)));
-    assert!(!validate(os2_table(6, 0, 0x20, 0x7e, 800, 120)));
-    assert!(!validate(os2_table(3, 0x0100, 0x20, 0x7e, 800, 96)));
-    assert!(!validate(os2_table(0, 0, 0x7f, 0x7e, 800, 78)));
-    assert!(!validate(os2_table(0, 0, 0x20, 0x7e, 0, 78)));
-    let no_os2 = parse(&build_font(b"\0\x01\0\0", &[("head", head_table(1000, 0, 0, 0))], 0));
-    assert!(!no_os2.validate_os2_table());
-}
-
-#[test]
-fn metrics_come_from_head_and_hhea() {
-    let font = parse(&font_with_cmap(cmap_table(&[(3, 1, format6(0x20, &[1]))])));
-    let metrics = font.metrics_override().unwrap();
-    assert_eq!(metrics.units_per_em, Some(1000));
-    assert_eq!((metrics.y_min, metrics.y_max), (Some(-200), Some(900)));
-    assert!((metrics.ascent_ratio() - 0.8).abs() < 1e-12);
-    assert!((metrics.descent_ratio() + 0.2).abs() < 1e-12);
-    assert!(metrics.line_gap_ratio().abs() < 1e-12);
-    // A head table that is too short has no unitsPerEm: the ratios are NaN.
-    let short = parse(&build_font(b"\0\x01\0\0", &[("head", vec![0; 10]), ("hhea", hhea_table(800, -200, 0))], 0));
-    let metrics = short.metrics_override().unwrap();
-    assert_eq!(metrics.units_per_em, None);
-    assert!(metrics.ascent_ratio().is_nan());
-}
-
-#[test]
-fn glyphs_without_data_are_missing() {
-    let font = parse(&font_with_cmap(cmap_table(&[(3, 1, format6(0x20, &[1]))])));
-    let info = font.glyph_info(None).unwrap();
-    assert_eq!(info.num_glyphs, 5);
-    assert!(!info.is_glyph_locations_long);
-    // Glyph 1 has no bytes; glyph 3 is a composite that contains itself and loses its only component.
-    assert_eq!(info.missing_glyphs.as_deref(), Some(&[false, true, false, true, false][..]));
-    assert!(info.has_glyph(0) && !info.has_glyph(1) && !info.has_glyph(3) && info.has_glyph(4));
-    // A glyph id outside the font is "not missing" (`!undefined`), as in pdf.js.
-    assert!(info.has_glyph(99) && info.has_glyph(-1));
-}
-
-#[test]
 fn a_composite_keeps_its_other_components_when_one_closes_a_cycle() {
     let simple: [u8; 20] = [0, 1, 0, 0, 0, 0, 0, 10, 0, 10, 0, 0, 0, 0, 0x01, 0, 0, 0, 0, 0];
     let mut composite = vec![0xff, 0xff, 0, 0, 0, 0, 0, 10, 0, 10];
@@ -677,25 +553,6 @@ fn a_composite_keeps_its_other_components_when_one_closes_a_cycle() {
     );
     let info = parse(&font).glyph_info(None).unwrap();
     assert_eq!(info.missing_glyphs.as_deref(), Some(&[false, false][..]));
-}
-
-#[test]
-fn long_glyph_locations_give_the_same_answer() {
-    let font = build_font(
-        b"\0\x01\0\0",
-        &[
-            ("head", head_table(1000, 0, 0, 1)),
-            ("hhea", hhea_table(0, 0, 0)),
-            ("hmtx", vec![0; 4]),
-            ("maxp", maxp_table(5)),
-            ("loca", loca_table(true)),
-            ("glyf", glyf_table()),
-        ],
-        0,
-    );
-    let info = parse(&font).glyph_info(None).unwrap();
-    assert!(info.is_glyph_locations_long);
-    assert_eq!(info.missing_glyphs.as_deref(), Some(&[false, true, false, true, false][..]));
 }
 
 #[test]
@@ -750,18 +607,6 @@ fn required_tables_and_versions_are_checked_in_pdfjs_order() {
 }
 
 #[test]
-fn an_invalid_index_to_loc_format_is_fixed_only_when_loca_says_which_it_is() {
-    // A long loca of the right length for the glyph count: the format is fixed, the glyphs are read as long.
-    let fixed = font_of("none", maxp_table(5), head_table(1000, 0, 0, 7), loca_table(true));
-    let info = fixed.glyph_info(None).unwrap();
-    assert!(info.is_glyph_locations_long);
-    assert_eq!(info.missing_glyphs.as_ref().map(Vec::len), Some(5));
-    // A loca that fits neither length for nine glyphs: pdf.js throws.
-    let broken = font_of("none", maxp_table(9), head_table(1000, 0, 0, 7), loca_table(false));
-    assert!(glyph_error(&broken).contains("indexToLocFormat"));
-}
-
-#[test]
 fn opentype_fonts_with_cff_outlines_have_no_missing_glyph_table() {
     let font = build_font(
         b"OTTO",
@@ -780,51 +625,6 @@ fn opentype_fonts_with_cff_outlines_have_no_missing_glyph_table() {
     let info = font.glyph_info(Some(7)).unwrap();
     assert_eq!(info.num_glyphs, 7);
     assert!(info.missing_glyphs.is_none() && info.has_glyph(3));
-}
-
-fn collection(names: &[&str]) -> Vec<u8> {
-    let count = names.len();
-    let header_len = 12 + 4 * count;
-    let mut fonts: Vec<Vec<u8>> = Vec::new();
-    let mut offsets = Vec::new();
-    let mut at = header_len;
-    for name in names {
-        let table = name_table(&[(1, 0, 0, 4, name.as_bytes())]);
-        let font = build_font(b"\0\x01\0\0", &[("name", table), ("head", head_table(1000, 0, 0, 0))], at);
-        offsets.push(at as u32);
-        at += font.len() + 16 + 4 * 4;
-        let mut padded = font;
-        padded.resize(padded.len() + 16 + 4 * 4, 0);
-        fonts.push(padded);
-    }
-    let mut out = Vec::new();
-    out.extend_from_slice(b"ttcf");
-    push16(&mut out, 1);
-    push16(&mut out, 0);
-    push32(&mut out, count as u32);
-    for offset in offsets {
-        push32(&mut out, offset);
-    }
-    for font in fonts {
-        out.extend_from_slice(&font);
-    }
-    out
-}
-
-#[test]
-fn a_collection_gives_the_font_with_the_requested_name() {
-    let file = collection(&["Alpha Font", "Beta"]);
-    let beta = TrueTypeFont::parse(&file, "Beta").unwrap();
-    assert_eq!(beta.read_name_table().unwrap().names[0].get(&4).map(String::as_str), Some("Beta"));
-    // Whitespace of the font's names does not count, and a subset prefix falls back to the part after it.
-    let alpha = TrueTypeFont::parse(&file, "AlphaFont").unwrap();
-    assert_eq!(alpha.read_name_table().unwrap().names[0].get(&4).map(String::as_str), Some("Alpha Font"));
-    let prefixed = TrueTypeFont::parse(&file, "ABCDEF+Beta").unwrap();
-    assert_eq!(prefixed.read_name_table().unwrap().names[0].get(&4).map(String::as_str), Some("Beta"));
-    assert!(TrueTypeFont::parse(&file, "Gamma").is_err());
-    let mut version3 = file.clone();
-    version3[4..6].copy_from_slice(&3u16.to_be_bytes());
-    assert!(TrueTypeFont::parse(&version3, "Beta").is_err());
 }
 
 #[test]

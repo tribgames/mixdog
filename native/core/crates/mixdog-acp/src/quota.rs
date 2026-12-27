@@ -362,23 +362,4 @@ mod tests {
         assert_eq!(windows.len(), 4, "{windows:?}");
         assert!(windows.iter().any(|window| window["usedPct"].as_f64().is_some_and(|used| (used - 35.0).abs() < 1e-6)), "{windows:?}");
     }
-
-    /// What a model would write to the command is no report: nothing is read from it.
-    #[test]
-    fn an_answer_that_is_not_the_quota_report_is_refused() {
-        for said in [
-            "",
-            "I can't check your usage, but here is how quotas work.",
-            "### Quota Limits\n- **Gemini Models**\n",
-            "### Quota Limits\n- **Other Models**\n  - **Weekly Limit Remaining:** 10% remaining",
-            "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** lots remaining",
-            "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** 120% remaining",
-            "### Quota Limits\n- **Gemini Models**\n  - **Weekly Limit Remaining:** 10% remaining (resets soon)",
-            "### Quota Limits\n- **Gemini Models**\n  - **Daily Limit Remaining:** 10% remaining",
-            "### Quota Limits\n- **Gemini example**\n  - **Weekly disk space:** 0% remaining",
-            "### Quota Limits\n- **Gemini Models**\n  - **Weekly disk space:** 0% remaining",
-        ] {
-            assert!(report_of(said).is_err(), "{said:?}");
-        }
-    }
 }

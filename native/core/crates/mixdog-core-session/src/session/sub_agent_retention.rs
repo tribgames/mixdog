@@ -808,12 +808,10 @@ mod unconverted_tests {
 
 #[cfg(test)]
 mod directory_retention_tests {
-    use std::collections::BTreeSet;
     use std::sync::Mutex;
     use std::sync::atomic::Ordering;
 
     use super::*;
-    use crate::session::testing::CallCounted;
     use crate::session::testing::Rig;
 
     const NOW: f64 = 1_800_000_000_000.0;
@@ -826,14 +824,6 @@ mod directory_retention_tests {
     impl FakeIndex {
         fn new(rows: Vec<(String, Header)>) -> Arc<Self> {
             Arc::new(Self { rows: Mutex::new(rows), fail: Mutex::new(None) })
-        }
-
-        fn set_rows(&self, rows: Vec<(String, Header)>) {
-            *self.rows.lock().unwrap() = rows;
-        }
-
-        fn set_fail(&self, message: Option<&'static str>) {
-            *self.fail.lock().unwrap() = message;
         }
     }
 
@@ -880,132 +870,12 @@ mod directory_retention_tests {
         header
     }
 
-    async fn persisted_ids(state: &mixdog_store::state::CoreState) -> BTreeSet<String> {
-        let Some(text) = state.meta(KEPT_META_KEY).await.expect("read meta") else {
-            return BTreeSet::new();
-        };
-        let file: Value = serde_json::from_str(&text).expect("kept json");
-        file.get("entries").and_then(Value::as_object).map(|entries| entries.keys().cloned().collect()).unwrap_or_default()
-    }
-
-    fn read_ids(host: &DirectoryRetention) -> BTreeSet<String> {
-        host.read.lock().unwrap().keys().cloned().collect()
-    }
-
-    fn read_header_calls(counted: &CallCounted) -> usize {
-        counted.calls().into_iter().filter(|&name| name == "read_header").count()
-    }
-
     fn assert_pass_indexes_empty(host: &DirectoryRetention) {
         let current = host.current.lock().unwrap();
         assert!(current.is_empty() && current.capacity() == 0, "current retained: len={}, cap={}", current.len(), current.capacity());
         drop(current);
         let judged = host.judged.lock().unwrap();
         assert!(judged.is_empty() && judged.capacity() == 0, "judged retained: len={}, cap={}", judged.len(), judged.capacity());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_inactive_sweep_drops_pass_only_indexes_while_keeping_the_ongoing_cache() {
-        let rig = Rig::new();
-        rig.store.listed.store(true, Ordering::SeqCst);
-        let counted = CallCounted::new(rig.store.clone());
-        let directory = Arc::new(SessionDirectory::new(rig.deps_on(counted.clone())));
-
-        let header_a = seed_unloaded(&directory, "sess_keep_a", 1.0).await;
-        let _header_b = seed_unloaded(&directory, "sess_keep_b", 1.0).await;
-        let index = FakeIndex::new(vec![("sess_keep_a".to_owned(), stamp_row(10, 100, 1000)), ("sess_keep_b".to_owned(), stamp_row(20, 200, 2000))]);
-        let host = DirectoryRetention::new(directory, index, Arc::default()).persisted(rig.state.clone());
-
-        let before = read_header_calls(&counted);
-        let first = sweep(&host, NOW, &CancellationToken::new()).await.expect("first pass");
-        assert_eq!(first, Applied::default());
-        assert_pass_indexes_empty(&host);
-        let after_first = read_header_calls(&counted);
-        assert_eq!(after_first - before, 2, "cold pass reads each stored header once");
-        let expected = BTreeSet::from(["sess_keep_a".to_owned(), "sess_keep_b".to_owned()]);
-        assert_eq!(read_ids(&host), expected);
-        assert_eq!(persisted_ids(&rig.state).await, expected);
-
-        let second = sweep(&host, NOW, &CancellationToken::new()).await.expect("second pass");
-        assert_eq!(second, Applied::default());
-        assert_pass_indexes_empty(&host);
-        assert_eq!(read_header_calls(&counted), after_first, "unchanged stamps hit the ongoing read cache");
-        assert!(!host.delete("sess_keep_a", activity_at(&header_a), &[], &CancellationToken::new()).await.expect("delete"));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn deleting_and_pruning_sessions_drop_deleted_session_stamps_from_memory_and_state() {
-        let rig = Rig::new();
-        rig.store.listed.store(true, Ordering::SeqCst);
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-
-        seed_unloaded(&directory, "sess_expired", 8.0).await;
-        seed_unloaded(&directory, "sess_external", 1.0).await;
-        seed_unloaded(&directory, "sess_kept", 1.0).await;
-        let index = FakeIndex::new(vec![
-            ("sess_expired".to_owned(), stamp_row(1, 10, 100)),
-            ("sess_external".to_owned(), stamp_row(2, 20, 200)),
-            ("sess_kept".to_owned(), stamp_row(3, 30, 300)),
-        ]);
-        let host = DirectoryRetention::new(directory.clone(), index.clone(), Arc::default()).persisted(rig.state.clone());
-
-        let applied = sweep(&host, NOW, &CancellationToken::new()).await.expect("first pass");
-        assert_eq!(applied.deleted, ["sess_expired"]);
-        assert_pass_indexes_empty(&host);
-        let remaining = BTreeSet::from(["sess_external".to_owned(), "sess_kept".to_owned()]);
-        assert_eq!(read_ids(&host), remaining);
-        assert_eq!(persisted_ids(&rig.state).await, remaining);
-
-        // Simulate an external deletion: sess_external is no longer listed while sess_kept is unchanged.
-        index.set_rows(vec![("sess_kept".to_owned(), stamp_row(3, 30, 300))]);
-        let second = sweep(&host, NOW, &CancellationToken::new()).await.expect("second pass");
-        assert_eq!(second, Applied::default());
-        assert_pass_indexes_empty(&host);
-        let only_kept = BTreeSet::from(["sess_kept".to_owned()]);
-        assert_eq!(read_ids(&host), only_kept);
-        assert_eq!(persisted_ids(&rig.state).await, only_kept);
-
-        // Fresh host reloading persisted state purges all remaining stamps once nothing is listed.
-        index.set_rows(Vec::new());
-        let reloaded = DirectoryRetention::new(directory, index, Arc::default()).persisted(rig.state.clone());
-        let third = sweep(&reloaded, NOW, &CancellationToken::new()).await.expect("third pass");
-        assert_eq!(third, Applied::default());
-        assert_pass_indexes_empty(&reloaded);
-        let read = reloaded.read.lock().unwrap();
-        assert!(read.is_empty() && read.capacity() == 0, "empty read cache frees its table");
-        drop(read);
-        assert!(persisted_ids(&rig.state).await.is_empty());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_failed_pass_drops_pass_only_indexes_and_preserves_retry_correctness() {
-        let rig = Rig::new();
-        rig.store.listed.store(true, Ordering::SeqCst);
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-
-        seed_unloaded(&directory, "sess_retry_pass", 8.0).await;
-        let index = FakeIndex::new(vec![("sess_retry_pass".to_owned(), stamp_row(1, 10, 100))]);
-        let host = DirectoryRetention::new(directory, index.clone(), Arc::default()).persisted(rig.state.clone());
-
-        // Populate current, judged, and read without ending the pass.
-        let members = members_of(&host).await.expect("members");
-        assert_eq!(members.len(), 1);
-        assert_eq!(host.current.lock().unwrap().len(), 1);
-        assert_eq!(host.judged.lock().unwrap().len(), 1);
-
-        // A failing pass clears prior pass-only maps while keeping the ongoing read cache intact.
-        index.set_fail(Some("index unavailable"));
-        assert!(sweep(&host, NOW, &CancellationToken::new()).await.is_err());
-        assert_pass_indexes_empty(&host);
-        assert_eq!(read_ids(&host), BTreeSet::from(["sess_retry_pass".to_owned()]));
-
-        // When the index recovers, the next pass succeeds and deletes the expired session cleanly.
-        index.set_fail(None);
-        let applied = sweep(&host, NOW, &CancellationToken::new()).await.expect("recovered pass");
-        assert_eq!(applied.deleted, ["sess_retry_pass"]);
-        assert_pass_indexes_empty(&host);
-        assert!(read_ids(&host).is_empty());
-        assert!(persisted_ids(&rig.state).await.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

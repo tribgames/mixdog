@@ -242,8 +242,6 @@ pub struct AppState {
     /// The terminal mode writes and the restore of mouse tracking after a ctrl+wheel zoom.
     pub(crate) terminal: Option<mixdog_term::guard::TerminalRestorer>,
     pub(crate) zoom: Option<mixdog_term::modes::MouseTrackingRestore>,
-    #[cfg(test)]
-    pub(crate) zoom_clock: Option<std::rc::Rc<std::cell::Cell<std::time::Instant>>>,
     /// The pastes waiting for a read that blocks.
     pub(crate) paste: paste_jobs::PasteJobs,
 }
@@ -333,8 +331,6 @@ impl AppState {
             text_entry: None,
             terminal: None,
             zoom: None,
-            #[cfg(test)]
-            zoom_clock: None,
             paste: paste_jobs::PasteJobs::default(),
         }
     }

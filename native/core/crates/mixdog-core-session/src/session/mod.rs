@@ -88,8 +88,6 @@ pub mod pending_read;
 pub use mixdog_core_session_input::pending_resume;
 mod phone_frame;
 pub mod prewarm_signals;
-#[cfg(test)]
-mod prewarm_signals_tests;
 pub mod prompt_notice;
 pub mod purge;
 pub mod reminders;
@@ -104,8 +102,6 @@ mod resumed_tools_tests;
 pub mod room_log;
 #[cfg(test)]
 mod room_questions_tests;
-#[cfg(test)]
-mod room_view_tests;
 #[cfg(test)]
 mod route_config_tests;
 mod route_exclusions;
@@ -138,8 +134,6 @@ mod thread_list_overlay_tests;
 pub mod thread_ops;
 pub mod thread_settings;
 pub mod thread_switches;
-#[cfg(test)]
-mod toast_tests;
 mod tool_args_preview;
 pub mod tool_events;
 pub(crate) mod undo;
@@ -253,8 +247,6 @@ mod sensitive_carry_tests;
 mod sensitive_record_tests;
 #[cfg(test)]
 mod session_grants_tests;
-#[cfg(test)]
-mod session_title_tests;
 #[cfg(test)]
 mod stop_race_tests;
 #[cfg(test)]

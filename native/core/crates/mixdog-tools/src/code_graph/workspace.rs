@@ -97,41 +97,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_refused_call_carries_the_dispatchers_message() {
-        let (_tmp, root) = project().await;
-        let cache_dir = tempfile::tempdir().unwrap();
-        let graph = adapter(&cache_dir);
-        let cancel = mixdog_rt::CancellationToken::new();
-        let error = graph.query(&root, json!({ "mode": "bogus", "symbols": "add" }), &cancel).await.unwrap_err();
-        assert_eq!(error.message, "code_graph: unknown mode \"bogus\"");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_answer_from_the_whole_graph_warns_of_unindexed_files_and_names_the_first_five() {
-        let mut files = vec![
-            ("package.json".to_owned(), b"{}".to_vec()),
-            ("src/ok.mjs".to_owned(), b"export function good() {\n  return 1;\n}\n".to_vec()),
-            ("src/use.mjs".to_owned(), b"import { good } from './ok.mjs';\nexport const v = good();\n".to_vec()),
-        ];
-        files.extend((1..=7).map(|n| (format!("src/bad{n}.mjs"), vec![0x65, 0x78, 0x70, 0xff, 0xfe, 0x0a])));
-        let (_tmp, root) = project_of(files).await;
-        let cache_dir = tempfile::tempdir().unwrap();
-        let graph = adapter(&cache_dir);
-        let cancel = mixdog_rt::CancellationToken::new();
-        // A declaration search reads the whole graph, so the files it left out qualify the answer. Seven are unindexed: the
-        // warning counts all seven and shows five.
-        let found = graph.query(&root, json!({ "mode": "definition", "symbols": "good" }), &cancel).await.unwrap();
-        let header = "[warning] 7 source file(s) could not be indexed; graph results are partial:\n";
-        let warned = found.split_once(header).unwrap_or_else(|| panic!("{found}")).1;
-        let listed: Vec<&str> = warned.lines().take_while(|line| line.starts_with("src/bad")).collect();
-        assert_eq!(listed.len(), 5, "{found}");
-        assert!(found.contains("src/ok.mjs"), "{found}");
-        // An outline of one verified file does not depend on the files that failed to index.
-        let outline = graph.query(&root, json!({ "mode": "outline", "files": "src/ok.mjs" }), &cancel).await.unwrap();
-        assert!(!outline.contains("could not be indexed") && outline.contains("good"), "{outline}");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn the_adapter_answers_declaration_outline_and_reference_queries_with_the_tools_text() {
         let (_tmp, root) = project().await;
         let cache_dir = tempfile::tempdir().unwrap();

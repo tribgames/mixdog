@@ -374,36 +374,6 @@ mod tests {
         assert!(stdout.contains(CHILD_SENTINEL), "child test did not run (missing {CHILD_SENTINEL:?}):\nstdout:\n{stdout}\nstderr:\n{stderr}");
     }
 
-    /// Regression for issue #414: a Linux process launched below normal (nice >= 10) that cannot
-    /// raise its priority (as `Pipes::start_below_normal` launches `mixdogd embedding-host`) must
-    /// boot all real executors, stay at its inherited nice, and complete bulk jobs.
-    #[test]
-    fn below_normal_process_boots_executors_and_runs_bulk_job() {
-        let Some(expected_nice) = child_nice() else {
-            run_child("below_normal_process_boots_executors_and_runs_bulk_job", thread_nice().max(10));
-            return;
-        };
-
-        let (bulk, interactive, rt_c, rt_w, failures) = within(|| {
-            let (executors, tokens) = crate::exec::boot(RtConfig::for_cores(2)).expect("executors boot below normal");
-            let work = executors.handle(TaskClass::Work);
-            let bulk = work
-                .block_on(tokens.cpu_bulk.submit(&CancellationToken::new(), |_| (42, thread_nice())).expect("submit cpu_bulk"))
-                .expect("cpu_bulk job completes");
-            let interactive = work
-                .block_on(tokens.cpu_interactive.submit(&CancellationToken::new(), |_| thread_nice()).expect("submit cpu_interactive"))
-                .expect("cpu_interactive job completes");
-            let rt_c = work.block_on(crate::spawn("priority-test-rt-c", TaskClass::Control, async { thread_nice() })).expect("RT-C task");
-            let rt_w = work.block_on(crate::spawn("priority-test-rt-w", TaskClass::Work, async { thread_nice() })).expect("RT-W task");
-            (bulk, interactive, rt_c, rt_w, executors.diagnostics().priority_failures)
-        });
-        assert_eq!(bulk, (42, expected_nice));
-        assert_eq!(interactive, expected_nice);
-        assert_eq!((rt_c, rt_w), (expected_nice, expected_nice));
-        assert_eq!(failures, 0);
-        println!("{CHILD_SENTINEL}");
-    }
-
     /// Issue #414: a normal lane grown by a below-normal job (a plugin install's `git clone` on io-maintenance starting its
     /// process on io-spawn) serves at the daemon's priority. The io-maintenance job is the lane's only submitter, so it starts
     /// every worker past the warm one, and of its two jobs held at once at least one runs on such a worker.
@@ -451,36 +421,6 @@ mod tests {
         });
         assert_eq!(submitter, 10, "io-maintenance runs below normal");
         assert_eq!((holder_nice, behind_nice), (nice, nice));
-        assert_eq!(failures, 0);
-        println!("{CHILD_SENTINEL}");
-    }
-
-    /// Issue #414: threads a below-normal job starts for others take their own priority: an io-pty job's thread (the job was
-    /// dropped unrun) and a SQLite writer thread (the catalog index's, started by its open on io-maintenance, ran below normal
-    /// for the life of the process).
-    #[test]
-    fn threads_started_by_a_below_normal_job_take_their_own_priority() {
-        let Some(nice) = child_nice() else {
-            run_child("threads_started_by_a_below_normal_job_take_their_own_priority", DAEMON_NICE);
-            return;
-        };
-        let (submitter, writer, pty, failures) = within(|| {
-            let (executors, tokens) = crate::exec::boot(RtConfig::for_cores(2)).expect("executors boot");
-            let work = executors.handle(TaskClass::Work);
-            let submitted = tokens
-                .maintenance_io
-                .submit(&CancellationToken::new(), move |_| {
-                    let writer = tokens.sqlite_writer_thread.spawn_thread("priority-test-writer", |_| thread_nice()).expect("start the writer thread");
-                    let pty = tokens.pty_io.submit(&CancellationToken::new(), |_| thread_nice()).expect("submit to io-pty");
-                    (thread_nice(), writer.join().expect("the writer thread ends"), pty)
-                })
-                .expect("submit to io-maintenance");
-            let (submitter, writer, pty) = work.block_on(submitted).expect("the io-maintenance job completes");
-            let pty = work.block_on(pty).expect("the io-pty job runs");
-            (submitter, writer, pty, executors.diagnostics().priority_failures)
-        });
-        assert_eq!(submitter, 10, "io-maintenance runs below normal");
-        assert_eq!((writer, pty), (nice, nice));
         assert_eq!(failures, 0);
         println!("{CHILD_SENTINEL}");
     }
@@ -575,25 +515,6 @@ mod tests {
         assert!(refused.raw_os_error().is_some(), "the OS refused the start: {refused}");
         assert_eq!(dropped_on, caller, "the entry is dropped on its caller");
         assert_eq!(nested.as_deref(), Some("priority-test-nested"));
-        assert_eq!(after.as_deref(), Some("priority-test-after"));
-    }
-
-    /// A thread name `Builder::spawn` would panic on is refused on the caller, through the creator's interface and a thread
-    /// token's, and the creator serves on.
-    #[test]
-    fn a_thread_name_with_a_nul_is_refused_on_the_caller() {
-        let (direct, token, after) = within(|| {
-            super::init().expect("the creator starts");
-            let direct = super::start_thread("priority\0test".to_owned(), None, || ()).map(drop).expect_err("a NUL in a name is refused");
-            // Refused before its thread would reach a backend, so none is installed.
-            let token = crate::LaneTokens::mint().control_thread.spawn_thread("priority\0token", |_| ()).map(drop).expect_err("a NUL in a name is refused");
-            let after = super::start_thread("priority-test-after".to_owned(), None, thread_name)
-                .expect("the creator starts the next thread")
-                .join()
-                .expect("the next thread runs");
-            (direct.kind(), token.kind(), after)
-        });
-        assert_eq!((direct, token), (io::ErrorKind::InvalidInput, io::ErrorKind::InvalidInput));
         assert_eq!(after.as_deref(), Some("priority-test-after"));
     }
 

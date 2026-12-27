@@ -3,7 +3,6 @@
 //! connection, so its locks are never shared with another connection's work.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -33,7 +32,6 @@ pub(crate) struct Session {
     pub(crate) client: ClientInfo,
     /// The transport's origin of the connection, as the method table judges it.
     pub(crate) origin: mixdog_protocol::Origin,
-    pub(crate) opt_out_notification_methods: HashSet<String>,
     pub(crate) approvals_inbox: bool,
     pub(crate) host: Option<HostCapabilities>,
     /// `capabilities.modelProxy`: serves `model/proxy/execute` with its own accounts.

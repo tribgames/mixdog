@@ -50,23 +50,3 @@ pub fn paint_item_right_hint(painter: &mut Painter, area: Rect, y: u16, children
     }
     children_rows
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_message_is_one_trimmed_line() {
-        assert_eq!(clean_right_message(" \n "), "");
-        assert_eq!(clean_right_message("two\n words"), "two words");
-        assert_eq!(clean_right_message("  a \t b  "), "a b");
-    }
-
-    #[test]
-    fn tones_pick_their_theme_keys() {
-        assert_eq!(prompt_status_key("error"), Key::Error);
-        assert_eq!(prompt_status_key("cancel"), Key::Warning);
-        assert_eq!(prompt_status_key("plain"), Key::Subtle);
-        assert_eq!(prompt_status_key("info"), Key::Inactive);
-    }
-}

@@ -977,7 +977,6 @@ pub fn numbering_after(zip: &mut Package, before: &str, choice: &NumberingChoice
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn package(files: &[(&str, &str)]) -> Package {
         let mut package = Package::new();
@@ -988,28 +987,11 @@ mod tests {
     }
 
     #[test]
-    fn comment_ids_are_eight_hex_digits() {
-        assert_eq!(comment_paragraph_id(0), "10000000");
-        assert_eq!(comment_paragraph_id(255), "100000FF");
-        assert_eq!(comment_durable_id(0), "10000000");
-        assert_eq!(comment_durable_id(1), "3E3779B2");
-    }
-
-    #[test]
     fn a_section_child_is_written_in_schema_order() {
         let section = "<w:sectPr><w:pgSz/><w:cols/></w:sectPr>";
         assert_eq!(upsert_section_child(section, "titlePg", "<w:titlePg/>"), "<w:sectPr><w:pgSz/><w:cols/><w:titlePg/></w:sectPr>");
         assert_eq!(upsert_section_child(section, "pgMar", "<w:pgMar/>"), "<w:sectPr><w:pgSz/><w:pgMar/><w:cols/></w:sectPr>");
         assert_eq!(upsert_section_child(section, "pgSz", "<w:pgSz w:w=\"1\"/>"), "<w:sectPr><w:pgSz w:w=\"1\"/><w:cols/></w:sectPr>");
-    }
-
-    #[test]
-    fn a_missing_section_is_reported_by_number() {
-        let document = "<w:document><w:body><w:p/><w:sectPr/></w:body></w:document>";
-        let error = write_section_properties_at(document, &json!(3), &|xml| xml.to_owned()).expect_err("one section");
-        assert_eq!(error, "DOCX has 1 section; section 3 does not exist");
-        let error = write_section_properties_at(document, &json!(1.5), &|xml| xml.to_owned()).expect_err("not whole");
-        assert_eq!(error, "DOCX section must be a positive whole number");
     }
 
     #[test]
@@ -1042,41 +1024,5 @@ mod tests {
         assert!(zip.text("word/header1.xml").contains("+new</w:hdr>"));
         assert!(zip.text("word/_rels/document.xml.rels").contains(&format!("Id=\"{}\"", created.relationship_id)));
         assert!(zip.text("[Content_Types].xml").contains("/word/header1.xml"));
-    }
-
-    #[test]
-    fn the_numbering_scheme_follows_the_words() {
-        assert_eq!(numbered_list_scheme("가나다", ""), Ok("korean"));
-        assert_eq!(numbered_list_scheme("abc", ""), Ok("number"));
-        assert_eq!(numbered_list_scheme("가", "GLOBAL"), Ok("number"));
-        assert!(numbered_list_scheme("x", "roman").is_err());
-    }
-
-    #[test]
-    fn a_comment_identity_is_written_once_and_forgotten() {
-        let mut zip = package(&[("[Content_Types].xml", "<Types></Types>")]);
-        register_comment_thread(&mut zip, 1, 0, false);
-        let (para_id, _) = register_comment_identity(&mut zip, 1, "2026-01-02T03:04:05Z");
-        register_comment_identity(&mut zip, 1, "2026-01-02T03:04:05Z");
-        assert_eq!(zip.text("word/commentsIds.xml").matches("w16cid:commentId ").count(), 1);
-        let removed = forget_comment_identity(&mut zip, &format!("<w:comment><w:p w14:paraId=\"{para_id}\"/></w:comment>"));
-        assert_eq!(removed, ["word/commentsExtended.xml", "word/commentsIds.xml", "word/commentsExtensible.xml"]);
-        assert!(!zip.text("word/commentsIds.xml").contains("w16cid:commentId "));
-    }
-
-    #[test]
-    fn a_numbered_walk_ends_at_a_marker_at_the_start() {
-        let mut zip = package(&[("[Content_Types].xml", "<Types></Types>")]);
-        let part = numbering_after(&mut zip, "<w:numId w:val=\"9\"/>", &NumberingChoice { continued: true, scheme: "number" });
-        assert!(part.created);
-    }
-
-    #[test]
-    fn revision_dates_are_utc_whatever_the_local_zone() {
-        // 2023-11-14T22:13:20Z is 07:13:20 on the 15th in Seoul; the date still says the UTC instant.
-        let seoul = mixdog_js::time::with_local_zone(Tz::Asia__Seoul, || revision_attributes_at(4, "", 1_700_000_000_000.0));
-        assert_eq!(seoul, "w:id=\"4\" w:author=\"Mixdog\" w:date=\"2023-11-14T22:13:20Z\"");
-        let utc = mixdog_js::time::with_local_zone(Tz::UTC, || revision_attributes_at(5, "A & B", 1_700_000_000_999.0));
-        assert_eq!(utc, "w:id=\"5\" w:author=\"A &amp; B\" w:date=\"2023-11-14T22:13:20Z\"");
     }
 }

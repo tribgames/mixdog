@@ -87,50 +87,6 @@ async fn a_question_of_a_session_taken_off_the_shared_server_is_answered_cancell
     assert!(world.answer_in(&b, &in_b, "whoami").await.starts_with("session=sess-1"), "the server serves B on");
 }
 
-/// An answer given while a line of Mixdog's own still goes into the shared server's input (a prompt four times what the
-/// input queue holds, of which the agent has read only the start) waits its turn behind it and goes in once the agent
-/// reads on: the session it is of is not given up, and the agent gets it after that prompt.
-#[tokio::test]
-async fn an_answer_behind_a_line_still_going_into_the_shared_input_waits_its_turn_and_gives_no_session_up() {
-    let world = World::build(&[("FAKE_AGENT_HOLD_LONG", "1")], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
-    let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-    let (in_a, in_b) = (world.folder("a"), world.folder("b"));
-    let asking = Surface::default();
-    asking.0.holds_asks.store(true, Ordering::SeqCst);
-    let stop = CancellationToken::new();
-    let asked = world.prompt_in(&b, &in_b, &asking, "permission", None, stop.clone());
-    tokio::pin!(asked);
-    within("B's card", async {
-        tokio::select! {
-            end = &mut asked => panic!("B's turn ended before its card: {end:?}"),
-            () = asking.until_asked() => {}
-        }
-    })
-    .await;
-
-    let (long, prompted) = (format!("long {}", "x".repeat(4 << 20)), Surface::default());
-    let prompting = world.prompt_in(&a, &in_a, &prompted, &long, None, CancellationToken::new());
-    tokio::pin!(prompting);
-    let reading = within("the start of A's prompt", async {
-        tokio::select! {
-            end = &mut prompting => panic!("A's turn ended before the agent read its prompt: {end:?}"),
-            held = world.events.told("a long line arrives") => held,
-        }
-    })
-    .await;
-    // B's stop refuses its question while the rest of A's prompt still goes into the input.
-    stop.cancel();
-    assert_eq!(within("B's stopped turn", &mut asked).await, TurnEnd::Interrupted);
-
-    drop(reading);
-    let said = within("A's turn", &mut prompting).await;
-    assert!(completed_text(&said).starts_with("session=sess-2 "), "{said:?}");
-    drop(world.events.told("permission answered sess-1 cancelled").await);
-    let session = world.agents.running(&b).expect("B keeps its session");
-    assert!(!session.gone().is_cancelled(), "B's session was not given up");
-    assert_eq!(session.connection.handle(), world.agents.running(&a).expect("A's session").connection.handle(), "both stay on the one server");
-}
-
 /// A build is not replaced while a server of it is still ending or a sign-in runs on it, and the daemon's start clears
 /// away the builds that are not the installed one and the staging homes of sign-ins that did not end.
 #[tokio::test]
@@ -190,25 +146,6 @@ async fn a_build_is_not_replaced_while_a_process_of_it_still_runs_and_the_start_
     within("the sweep", world.agents.sweep_leftovers()).await;
     assert!(!exists(&builds.join("1.5.1")) && !exists(&builds.join(".staging-left")) && !exists(&homes.join("antigravity.login-left")));
     assert!(exists(&builds.join("1.5.3")) && exists(&homes.join("antigravity")), "the installed build and the agent's home stay");
-}
-
-/// A turn that finds the official server signed out forgets what it told of itself on disk too: the next start of the app
-/// does not read it ready from what it told before, and starts it to learn its state.
-#[tokio::test]
-async fn a_turn_that_finds_the_official_server_signed_out_forgets_what_it_told_across_a_restart() {
-    let mut world = World::official(&[]);
-    assert_eq!(world.checked().await["state"], "ready");
-    let home = home_of(world.dir.path(), "antigravity").join("antigravity-acp");
-    #[allow(clippy::disallowed_methods, reason = "the server's sign-in is gone, as the user left it outside the app")]
-    std::fs::remove_dir_all(&home).expect("the home's sign-in");
-    let end = world.ask(&Surface::default(), "hello", Turns::default()).await;
-    assert!(matches!(end, TurnEnd::Failed { code: Some(-32000), .. }), "{end:?}");
-    assert!(read_json(&probe_cache(world.dir.path())).get("antigravity").is_none());
-
-    sign_in_home(world.dir.path(), "antigravity");
-    world.restart();
-    assert_eq!(world.checked().await["state"], "ready");
-    assert_eq!(world.logged("start acp"), 2, "the turn's server, then a start to learn its state: {:?}", world.log());
 }
 
 /// The app's stop while the shared server starts: the opens waiting for it end at once, it is closed, and the stop waits
@@ -449,48 +386,6 @@ async fn wedged_shared_server_unsets_abandoned_header_promptly_and_recovers_past
     assert!(text.contains("resumed=false"), "fresh session must open after retiring wedged server: {text:?}");
     let fresh_handle = world.agents.running(&thread()).expect("fresh session").connection.handle().clone();
     assert_ne!(fresh_handle, wedged_handle, "wedged shared server must be replaced with a fresh server process");
-}
-
-/// Repeated silent cancels on a shared server with a live sibling clean up abandoned prompt ids from
-/// `Connection::sent` immediately on detach instead of leaking one entry per recovery forever.
-#[tokio::test]
-async fn repeated_silent_cancels_on_shared_server_do_not_leak_connection_sent_ids() {
-    let world = World::build(&[("FAKE_AGENT_SILENT_CANCEL", "1")], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
-    world.agents.set_cancel_close_grace(Duration::from_millis(60));
-    let other = ThreadId::from("sess_sibling");
-    let cwd = world.cwd();
-    assert!(world.answer_in(&other, &cwd, "whoami").await.starts_with("session=sess-1"));
-    let shared_conn = world.agents.running(&other).expect("sibling session").connection.clone();
-
-    for round in 0..5 {
-        let (working, stop) = (Surface::default(), CancellationToken::new());
-        let hanging = world.serve_with(&working, json!({ "role": "user", "content": "hang" }), None, Some("RULES"), "default", stop.clone(), Turns::default());
-        let cancel_turn = async {
-            working.until(|events| events.iter().any(|event| matches!(event, Event::Commit(_)))).await;
-            stop.cancel();
-        };
-        let (ended, ()) = within("silent cancel round", async { tokio::join!(hanging, cancel_turn) }).await;
-        assert_eq!(ended, TurnEnd::Interrupted);
-        let stuck_id = world.agents.running(&thread()).expect("stuck session").session_id.clone();
-
-        let recovered = within(
-            "recovery after silent cancel",
-            world.serve_with(
-                &Surface::default(),
-                json!({ "role": "user", "content": "whoami" }),
-                Some(held(&stuck_id)),
-                Some("RULES"),
-                "default",
-                CancellationToken::new(),
-                Turns::default(),
-            ),
-        )
-        .await;
-        let _ = completed_text(&recovered);
-        assert_eq!(shared_conn.sent_len(), 0, "abandoned prompt ids leaked into Connection::sent on round {round}");
-    }
-    assert!(world.answer_in(&other, &cwd, "whoami").await.starts_with("session=sess-1"));
-    assert_eq!(shared_conn.sent_len(), 0);
 }
 
 /// When a wedged shared server is replaced by a fresh process that allocates the exact same

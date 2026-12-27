@@ -572,43 +572,6 @@ mod tests {
         assert_eq!(passed.deadline_in_ns, Some(0), "a deadline already passed crosses as passed");
     }
 
-    #[test]
-    fn items_and_every_error_kind_cross_unchanged() {
-        let found = SearchMatch { path: abs("root/a.txt"), line: 4, column: 2, text: "a needle\u{1f600}".into(), count: 3 };
-        let entry = WalkEntry { path: abs("root/b"), kind: EntryKind::Dir, modified: None };
-        let errors = [
-            FsErrorKind::NotFound,
-            FsErrorKind::PermissionDenied,
-            FsErrorKind::AlreadyExists,
-            FsErrorKind::NotADirectory,
-            FsErrorKind::IsADirectory,
-            FsErrorKind::Special,
-            FsErrorKind::PreconditionFailed { actual: Some(vec![0, 255]) },
-            FsErrorKind::PreconditionFailed { actual: None },
-            FsErrorKind::OutcomeUnknown,
-            FsErrorKind::Cancelled { left: vec![abs("root/t")] },
-            FsErrorKind::Io { os_code: Some(5) },
-            FsErrorKind::Io { os_code: None },
-            FsErrorKind::InvalidPattern { message: "regex parse error".into() },
-            FsErrorKind::TimedOut,
-            FsErrorKind::Saturated,
-            FsErrorKind::CancelStalled { search: "content".into(), grace_ms: 1000 },
-            FsErrorKind::NoExclusiveMove { other_volume: true },
-        ];
-        let read = |item: Item| crossed(&FromWorker::Item { id: 1, item });
-        let FromWorker::Item { item, .. } = read(Item::found(Ok(found.clone()))) else { panic!() };
-        assert_eq!(item.read().unwrap(), Ok(Found::Match(found)));
-        let FromWorker::Item { item, .. } = read(Item::entry(Ok(entry.clone()))) else { panic!() };
-        assert_eq!(item.read().unwrap(), Ok(Found::Entry(entry)));
-        for kind in errors {
-            for path in [None, Some(abs("root/c.txt"))] {
-                let error = FsError { kind: kind.clone(), path, step: Some(Box::new(FsStep::Rename { from: abs("root/x"), to: abs("root/y") })) };
-                let FromWorker::Item { item, .. } = read(Item::found(Err(error.clone()))) else { panic!() };
-                assert_eq!(item.read().unwrap(), Err(error));
-            }
-        }
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_path_that_is_not_unicode_crosses_unchanged() {

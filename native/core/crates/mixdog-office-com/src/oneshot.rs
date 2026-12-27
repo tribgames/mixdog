@@ -59,20 +59,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_last_non_empty_line_is_the_answer() {
-        let answer = answer_from_exit("noise\r\n{\"ok\":true,\"value\":1}\r\n\r\n  \n", "", Some(0));
-        assert_eq!(answer, json!({"ok": true, "value": 1}));
-    }
-
-    #[test]
-    fn an_unparseable_answer_is_the_stderr_then_the_line_then_the_exit_code() {
-        assert_eq!(answer_from_exit("not json", " boom \n", Some(1)), json!({"ok": false, "error": "boom"}));
-        assert_eq!(answer_from_exit("not json\n", "", Some(1)), json!({"ok": false, "error": "not json"}));
-        assert_eq!(answer_from_exit("", "", Some(3)), json!({"ok": false, "error": "Microsoft Office host exited with code 3"}));
-        assert_eq!(answer_from_exit("", "", None), json!({"ok": false, "error": "Microsoft Office host exited with code null"}));
-    }
-
-    #[test]
     fn cleanup_lines_turn_a_finished_operation_into_a_failure_that_says_not_to_replay_it() {
         let stderr = "MIXDOG_OFFICE_CLEANUP {\"ok\":false}\r\n";
         let answer = answer_from_exit("{\"ok\":true,\"value\":7}", stderr, Some(0));

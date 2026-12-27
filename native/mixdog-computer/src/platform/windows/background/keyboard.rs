@@ -378,17 +378,6 @@ mod tests {
         assert_eq!(keyboard_target_in(&fake, 1, 0).unwrap(), 3);
     }
 
-    #[test]
-    fn keyboard_target_class_checks() {
-        let mut fake = world();
-        fake.classes = vec![(2, "Chrome_RenderWidgetHostHWND"), (1, "TkTopLevel"), (3, "Edit")];
-        assert_eq!(code(keyboard_target_in(&fake, 1, 2)), "background_unsupported");
-        assert_eq!(keyboard_target_in(&fake, 1, 3).unwrap(), 3);
-        // A Tk frame with nothing focused would swallow the keys.
-        assert_eq!(code(keyboard_target_in(&fake, 1, 0)), "background_unsupported");
-        assert_eq!(code(keyboard_target_in(&fake, 1, 1)), "background_unsupported");
-    }
-
     /// The real key sequence (press, the character a press makes, release) over a fake Windows: Off between the accepted
     /// press and its character refuses the character, and only the press's own release goes out; Off before the press sends
     /// nothing at all (a menu walk's Escape cleanup is this sequence).

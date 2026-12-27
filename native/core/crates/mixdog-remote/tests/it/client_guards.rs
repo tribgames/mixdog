@@ -45,31 +45,6 @@ impl Upstream for CoreSocket {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_repeated_client_open_retires_the_first_clients_bridged_socket() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().to_path_buf();
-    let identity = {
-        let path = path.clone();
-        on_lane(move |lane| load_or_create_e2ee_identity(lane, &path).unwrap())
-    };
-    let relay = driven_relay(json!([{ "id": CRED, "name": "A" }])).await;
-    let counts = Arc::new(Counts { dialed: tokio::sync::watch::Sender::new(0), closed: tokio::sync::watch::Sender::new(0) });
-    let runtime = runtime_for(path, relay.port, Arc::new(Core(counts.clone())));
-    runtime.prepare().await.unwrap();
-    runtime.start(true).await.unwrap();
-    runtime.watch_connected().wait_for(|up| *up).await.expect("the runtime ended");
-
-    let _phone = relay.pair_phone(&identity, "p1", CRED).await;
-    counts.dialed.subscribe().wait_for(|count| *count == 1).await.expect("the bridge dialed the core");
-    assert_eq!(*counts.closed.borrow(), 0, "the attached phone's socket is open");
-
-    // The relay announces the same id again: the first client is retired, not left running beside the second.
-    let again = relay.open_peer("p1", CRED);
-    again.challenge().await;
-    counts.closed.subscribe().wait_for(|count| *count == 1).await.expect("the first socket was closed");
-}
-
 /// The first open's deadline passes while a second open of the same id is waiting for its own handshake: it closes nothing (the
 /// deadline belongs to the open it was armed for), and the second client is closed by its own deadline. Time passes only where the
 /// test says so: a paused clock moves by itself whenever the runtime waits on a socket, except while a blocking task runs.

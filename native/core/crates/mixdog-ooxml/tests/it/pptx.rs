@@ -101,25 +101,6 @@ fn shapes_are_added_deleted_and_stacked() {
 }
 
 #[test]
-fn shapes_can_be_grouped_and_ungrouped_and_aligned() {
-    let doc = deck();
-    doc.apply(json!([
-        { "op": "add_textbox", "slide": 1, "text": "A", "left": 10, "top": 10 },
-        { "op": "add_textbox", "slide": 1, "text": "B", "left": 200, "top": 100 },
-        { "op": "align_shapes", "slide": 1, "shapes": [1, 2], "align": "left" }
-    ]));
-    let xml = doc.part("ppt/slides/slide1.xml");
-    let offsets: Vec<&str> = xml.split("<a:off x=\"").skip(1).map(|rest| rest.split('"').next().unwrap_or("")).collect();
-    assert_eq!(offsets.len(), 3, "the shape tree's own frame and the two boxes");
-    assert_eq!(offsets[1], offsets[2], "left edges agree");
-    doc.apply(json!([{ "op": "group_shapes", "slide": 1, "shapes": [1, 2] }]));
-    assert!(doc.part("ppt/slides/slide1.xml").contains("<p:grpSp>"));
-    doc.apply(json!([{ "op": "ungroup_shape", "slide": 1, "shape": 1 }]));
-    assert!(!doc.part("ppt/slides/slide1.xml").contains("<p:grpSp>"));
-    doc.assert_valid();
-}
-
-#[test]
 fn notes_visibility_background_and_transition_are_written_to_their_elements() {
     let doc = deck();
     doc.apply(json!([

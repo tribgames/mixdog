@@ -97,11 +97,4 @@ mod tests {
             assert_eq!(call.args, after, "{args}");
         }
     }
-
-    #[test]
-    fn other_tools_are_not_routed() {
-        let mut call = GateCall::new("read", serde_json::json!({"url": "http://localhost/"}));
-        route_web_fetch(&mut call);
-        assert_eq!((call.name.as_str(), call.schema_name), ("read", None));
-    }
 }

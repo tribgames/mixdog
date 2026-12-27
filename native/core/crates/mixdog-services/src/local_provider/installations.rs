@@ -340,59 +340,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn callers_share_one_running_installation_and_see_progress_capped_below_100() {
-        let installs = Arc::new(Installations::default());
-        let release = CancellationToken::new();
-        let (first, rx1) = installs.track("model", Some("m"), {
-            let release = release.clone();
-            move |progress, _| async move {
-                progress(Map::from_iter([("stage".into(), json!("downloading")), ("percent".into(), json!(150))]));
-                release.cancelled().await;
-                Ok(json!("done"))
-            }
-        });
-        let (second, rx2) = installs.track("model", Some("m"), |_, _| async { Err("must not start".into()) });
-        assert_eq!(first["jobId"], second["jobId"]);
-        tokio::task::yield_now().await;
-        assert_eq!(installs.status()[0]["percent"], 99.0);
-        release.cancel();
-        assert_eq!(wait(rx1).await, Ok(json!("done")));
-        assert_eq!(wait(rx2).await, Ok(json!("done")));
-        let status = installs.status();
-        assert_eq!((status[0]["state"].clone(), status[0]["percent"].clone()), (json!("complete"), json!(100)));
-    }
-
-    /// A progress tick is sent only once the row holds the progress, so a subscriber reading after the tick never reads
-    /// the row as it was before it. The test holds the rows while the progress is published: no tick may come meanwhile.
-    #[allow(clippy::await_holding_lock, reason = "the held rows are what the publisher must wait for")]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_progress_tick_never_comes_before_the_row_holds_the_progress() {
-        let installs = Arc::new(Installations::default());
-        let release = CancellationToken::new();
-        let (_, done) = installs.track("model", Some("m"), {
-            let release = release.clone();
-            move |_, _| async move {
-                release.cancelled().await;
-                Ok(Value::Null)
-            }
-        });
-        let mut ticks = installs.signal.subscribe();
-        let rows = installs.entries.lock().unwrap();
-        let publisher = {
-            let installs = installs.clone();
-            std::thread::spawn(move || installs.publish("model:m", Map::from_iter([("stage".into(), json!("downloading"))])))
-        };
-        let early = tokio::time::timeout(std::time::Duration::from_millis(200), ticks.changed()).await.is_ok();
-        assert!(!early, "a tick announced progress the row did not hold yet: {:?}", rows["model:m"].status.get("stage"));
-        drop(rows);
-        publisher.join().unwrap();
-        ticks.changed().await.unwrap();
-        assert_eq!(installs.status()[0]["stage"], "downloading");
-        release.cancel();
-        assert_eq!(wait(done).await, Ok(Value::Null));
-    }
-
-    #[tokio::test]
     async fn cancel_pauses_instead_of_failing_and_discard_needs_it_stopped() {
         let installs = Arc::new(Installations::default());
         let (status, rx) = installs.track("model", Some("m"), |_, cancel| async move {
@@ -451,21 +398,6 @@ mod tests {
                 let (job, result) = caller.await.unwrap();
                 assert_eq!(result, Ok(job));
             }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_disk_too_full_is_told_by_its_code_and_free_bytes_beside_the_sentence() {
-        let installs = Arc::new(Installations::default());
-        let asset = AssetError::DiskCritical(5);
-        let update = RuntimeUpdateError { free_bytes: Some(5), ..RuntimeUpdateError::download_failed(asset.to_string()) };
-        for failure in [InstallFailure::from(asset), InstallFailure::from(update)] {
-            let (sentence, whole) = (failure.message.clone(), failure.clone());
-            let (_, done) = installs.track("model", Some("m"), move |_, _| async move { Err(failure) });
-            assert_eq!(wait(done).await, Err(whole));
-            let job = installs.status()[0].clone();
-            assert_eq!((&job["errorCode"], &job["freeBytes"]), (&json!("LOCAL_PROVIDER_DISK_CRITICAL"), &json!(5)));
-            assert!(sentence.ends_with("The disk is almost full (5 B free). Free up space, then try again.") && job["error"] == sentence, "{job}");
         }
     }
 

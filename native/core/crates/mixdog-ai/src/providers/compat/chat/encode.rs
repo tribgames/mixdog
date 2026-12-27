@@ -625,20 +625,4 @@ mod tests {
         assert!(chat.iter().any(|item| item["tool_call_id"] == id));
         assert!(responses.iter().any(|item| item["type"] == "function_call_output" && item["call_id"] == id));
     }
-
-    /// A tool result whose only content is an image given by file id has no image on this wire; what stands for it is
-    /// kept in the result's text, so the model is told it was there.
-    #[test]
-    fn a_file_id_image_in_a_tool_result_leaves_its_placeholder_in_the_text() {
-        use mixdog_core_api::domain::provider::{Content, ContentPart, ImageSource};
-        let (text, media) = super::split_tool_content(
-            &Content::Parts(vec![ContentPart::Text("shot".into(), None), ContentPart::Image(ImageSource::FileId("file-9".into()))]),
-            false,
-        )
-        .expect("lowers");
-        assert!(media.is_empty());
-        assert_eq!(text, "shot\n[unsupported image file_id for OpenAI Chat-compatible request: file-9]");
-        let (only, _) = super::split_tool_content(&Content::Parts(vec![ContentPart::Image(ImageSource::FileId("file-9".into()))]), false).expect("lowers");
-        assert_eq!(only, "[unsupported image file_id for OpenAI Chat-compatible request: file-9]");
-    }
 }

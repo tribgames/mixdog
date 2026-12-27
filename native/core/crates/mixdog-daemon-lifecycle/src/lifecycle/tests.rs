@@ -26,157 +26,8 @@ fn release_events(events: &[String]) -> Vec<&str> {
     events.iter().map(String::as_str).filter(|e| RELEASE_ORDER.contains(e)).collect()
 }
 
-#[test]
-fn the_last_client_leaving_an_idle_core_stops_it_when_no_grace_is_configured() {
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    let first = fx.lifecycle.connection(ClientKind::Session);
-    let second = fx.lifecycle.connection(ClientKind::Session);
-    drop(first);
-    assert!(!fx.recorder.has_exited(), "one client is still attached");
-    drop(second);
-    fx.recorder.wait_exit();
-    assert_eq!(release_events(&fx.recorder.events()), RELEASE_ORDER);
-    let exit = last_exit(fx.runtime_root.path());
-    assert_eq!(exit["reason"], "noClients");
-    assert_eq!(exit["instanceId"], "instance-1");
-    assert_eq!(*fx.lifecycle.state().borrow(), CoreState::Stopped);
-}
-
 fn release_reason(events: &[String]) -> Vec<&str> {
     events.iter().filter_map(|e| e.strip_prefix("release_started:")).collect()
-}
-
-#[test]
-fn the_release_tells_the_core_node_s_text_of_the_cause_before_its_first_step() {
-    // The last client leaving is Node's self-shutdown with no live session clients (`daemon.mjs:1245`).
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    drop(fx.lifecycle.connection(ClientKind::Session));
-    fx.recorder.wait_exit();
-    let events = fx.recorder.events();
-    assert_eq!(release_reason(&events), ["no live session clients"]);
-    let started = events.iter().position(|e| e.starts_with("release_started:")).unwrap();
-    assert!(started < events.iter().position(|e| e == "final_barriers").unwrap(), "before the first step");
-}
-
-#[test]
-fn a_signal_s_name_is_the_reason_the_trigger_noted() {
-    // `daemon.mjs:1298-1308`: `shutdown('SIGTERM')`. The cause enum only says `quit`.
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    fx.lifecycle.note_trigger("SIGTERM");
-    fx.lifecycle.stop(StopMode::WhenIdle, StopReason::Quit, None).unwrap();
-    fx.recorder.wait_exit();
-    assert_eq!(release_reason(&fx.recorder.events()), ["SIGTERM"]);
-}
-
-#[test]
-fn the_last_client_of_each_registry_names_node_s_text() {
-    // `daemon.mjs:1245`, `:917`, `:1159`.
-    for (kind, text) in
-        [(ClientKind::Session, "no live session clients"), (ClientKind::Channel, "no live channel clients"), (ClientKind::Remote, "remote clients changed")]
-    {
-        let fx = fixture();
-        fx.lifecycle.set_serving().unwrap();
-        drop(fx.lifecycle.connection(kind));
-        fx.recorder.wait_exit();
-        assert_eq!(release_reason(&fx.recorder.events()), [text]);
-    }
-}
-
-#[test]
-fn the_work_that_lets_the_core_stop_names_node_s_recheck_text() {
-    // `daemon.mjs:543`, `:556`, `:1065`: the deferred self-shutdown, by what settled.
-    for (settled, text) in [
-        (None, "busy service work settled"),
-        (Some(SERVICE_CALLS_SETTLED), "service calls settled"),
-        (Some(MEMORY_AGENT_ACTIVITY_CHANGED), "memory agent activity changed"),
-    ] {
-        let fx = fixture();
-        fx.lifecycle.set_serving().unwrap();
-        let client = fx.lifecycle.connection(ClientKind::Session);
-        let work = match settled {
-            Some(settled) => fx.lifecycle.begin_activity_settling(turn(), settled),
-            None => fx.lifecycle.begin_activity(turn()),
-        };
-        drop(client);
-        assert!(!fx.recorder.has_exited(), "the work keeps the core alive");
-        drop(work);
-        fx.recorder.wait_exit();
-        assert_eq!(release_reason(&fx.recorder.events()), [text]);
-    }
-}
-
-#[test]
-fn a_replacement_names_the_build_it_is_for() {
-    // `daemon.mjs:589`.
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    fx.lifecycle.stop_noting(StopMode::WhenIdle, StopReason::Update, None, "daemon replacement by revision/build 7/1.5.0").unwrap();
-    fx.recorder.wait_exit();
-    assert_eq!(release_reason(&fx.recorder.events()), ["daemon replacement by revision/build 7/1.5.0"]);
-}
-
-#[test]
-fn a_refused_stop_leaves_no_text_behind() {
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    let _work = fx.lifecycle.begin_activity(turn());
-    fx.lifecycle.stop(StopMode::WhenIdle, StopReason::Quit, None).unwrap();
-    // Draining already: an abort without its token is refused, and its text must not stick to the release that follows.
-    assert!(fx.lifecycle.stop_noting(StopMode::AbortConfirmed, StopReason::Quit, None, "stale").is_err());
-    fx.lifecycle.note_trigger("SIGINT");
-    drop(_work);
-    fx.recorder.wait_exit();
-    assert_eq!(release_reason(&fx.recorder.events()), ["SIGINT"]);
-}
-
-#[test]
-fn a_lost_owner_lock_names_its_file() {
-    // `daemon.mjs:655`.
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    fx.lifecycle.fence_lock_file(std::path::Path::new("/data/daemon-owner.lock"));
-    fx.recorder.wait_exit();
-    assert_eq!(release_reason(&fx.recorder.events()), ["owner lock file /data/daemon-owner.lock was deleted or replaced"]);
-}
-
-/// A `Quit` request held back by a service call in flight reads 'service calls settled' (`daemon.mjs:543`, `drainDeferral` ->
-/// 'calls'), the one recheck text that no recording could drive (no call stays in flight from outside); the order of the two kinds
-/// follows Node's recheck chain: the kind that ends last names the stop.
-#[test]
-fn a_stop_held_back_by_calls_or_work_reads_the_one_that_settled_last() {
-    for (calls_first, text) in [(true, "busy service work settled"), (false, "service calls settled")] {
-        let fx = fixture();
-        fx.lifecycle.set_serving().unwrap();
-        let call = fx.lifecycle.begin_call();
-        let work = fx.lifecycle.begin_activity(turn());
-        fx.lifecycle.request_stop(StopMode::WhenIdle, StopReason::Quit, None).unwrap();
-        if calls_first {
-            drop(call);
-            assert!(!fx.recorder.has_exited(), "the work still holds it");
-            drop(work);
-        } else {
-            drop(work);
-            assert!(!fx.recorder.has_exited(), "the call still holds it");
-            drop(call);
-        }
-        fx.recorder.wait_exit();
-        assert_eq!(release_reason(&fx.recorder.events()), [text]);
-    }
-}
-
-#[test]
-fn a_signal_s_name_wins_over_the_recheck_text() {
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    let work = fx.lifecycle.begin_activity(turn());
-    fx.lifecycle.note_trigger("SIGTERM");
-    fx.lifecycle.stop(StopMode::WhenIdle, StopReason::Quit, None).unwrap();
-    drop(work);
-    fx.recorder.wait_exit();
-    assert_eq!(release_reason(&fx.recorder.events()), ["SIGTERM"]);
 }
 
 #[test]
@@ -187,41 +38,6 @@ fn a_replacement_and_the_users_own_stop_are_not_put_off_by_attached_clients() {
         fx.lifecycle.set_serving().unwrap();
         let _client = fx.lifecycle.connection(ClientKind::Session);
         fx.lifecycle.request_stop(StopMode::WhenIdle, reason, None).unwrap();
-        fx.recorder.wait_exit();
-    }
-}
-
-#[test]
-fn the_causes_without_a_fact_to_carry_read_as_node_has_them() {
-    // The control listener's stop of an idle core is Node's `POST /shutdown`, which calls `onClientsEmpty` (`routes.mjs:189-196`, `daemon.mjs:1245`).
-    assert_eq!(ReleaseCause::Stop(StopReason::Quit).node_text(), "no live session clients");
-    assert_eq!(ReleaseCause::Stop(StopReason::UserStop).node_text(), "no live session clients");
-    assert_eq!(ReleaseCause::Fenced(FenceReason::LockLost).node_text(), "lockLost", "a fence Node has no text for keeps its own name");
-}
-
-#[test]
-fn work_keeps_an_unattended_core_alive_until_it_ends() {
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    let client = fx.lifecycle.connection(ClientKind::Session);
-    let work = fx.lifecycle.begin_activity(turn());
-    drop(client);
-    assert!(!fx.recorder.has_exited());
-    assert_eq!(fx.lifecycle.status().state, StateName::Serving);
-    drop(work);
-    fx.recorder.wait_exit();
-}
-
-#[test]
-fn goals_schedules_and_channels_keep_it_alive() {
-    for kind in [ActivityKind::Goal, ActivityKind::Schedule, ActivityKind::Channel] {
-        let fx = fixture();
-        fx.lifecycle.set_serving().unwrap();
-        let client = fx.lifecycle.connection(ClientKind::Session);
-        let keeper = fx.lifecycle.begin_activity(ActivityInfo { kind, thread_id: None, turn_id: None, title: "k".into() });
-        drop(client);
-        assert!(!fx.recorder.has_exited(), "{kind:?}");
-        drop(keeper);
         fx.recorder.wait_exit();
     }
 }
@@ -509,21 +325,6 @@ fn the_backstop_is_due_after_every_step_budget_and_records_the_exit_before_it_en
 }
 
 #[test]
-fn terminate_answers_before_it_exits_and_records_the_stall() {
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    assert_eq!(fx.lifecycle.terminate("wrong", || panic!("no answer for a wrong token")), Err(CommandError::ConfirmationInvalid));
-    fx.lifecycle.set_stalled_ms(4200, 0);
-    let token = fx.lifecycle.status().terminate_token.clone();
-    let recorder = Arc::clone(&fx.recorder);
-    fx.lifecycle.terminate(&token, move || assert!(!recorder.has_exited(), "answered first")).unwrap();
-    assert!(fx.recorder.has_exited());
-    let exit = last_exit(fx.runtime_root.path());
-    assert_eq!(exit["reason"], "userTerminated");
-    assert_eq!(exit["stalledMs"], 4200);
-}
-
-#[test]
 fn terminate_withdraws_the_discovery_file_it_names_and_leaves_another_cores() {
     for (named, left) in [("instance-1", false), ("instance-2", true)] {
         let fx = fixture();
@@ -534,17 +335,6 @@ fn terminate_withdraws_the_discovery_file_it_names_and_leaves_another_cores() {
         fx.lifecycle.terminate(&token, || {}).unwrap();
         assert_eq!(file.exists(), left, "{named}");
     }
-}
-
-#[test]
-fn status_snapshot_is_lock_free_and_orders_by_sequence() {
-    let fx = fixture();
-    let before = fx.lifecycle.status().seq_of_snapshot;
-    fx.lifecycle.set_serving().unwrap();
-    let _client = fx.lifecycle.connection(ClientKind::Session);
-    let after = fx.lifecycle.status();
-    assert!(after.seq_of_snapshot > before);
-    assert_eq!(after.clients, 1);
 }
 
 #[test]

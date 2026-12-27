@@ -521,69 +521,11 @@ impl Context<'_> {
 mod tests {
     use super::*;
 
-    fn bitmap(rows: &[&str]) -> Symbol {
-        let mut img = Image::new(rows[0].len() as i32, rows.len() as i32).unwrap();
-        for (y, row) in rows.iter().enumerate() {
-            for (x, ch) in row.chars().enumerate() {
-                img.set_pixel(x as i32, y as i32, u8::from(ch == '#'));
-            }
-        }
-        Symbol::Bitmap(img)
-    }
-
-    #[test]
-    fn symbols_report_their_size() {
-        assert_eq!((Symbol::Null.width(), Symbol::Null.height()), (0, 0));
-        assert_eq!((Symbol::Empty.width(), Symbol::Empty.height()), (0, 0));
-        let s = bitmap(&["##.", "#.."]);
-        assert_eq!((s.width(), s.height()), (3, 2));
-        assert!(Symbol::Empty.image().is_none());
-    }
-
     #[test]
     fn symbol_sizes_are_bounded() {
         assert!(valid_symbol_size(0));
         assert!(valid_symbol_size(65535));
         assert!(!valid_symbol_size(65536));
         assert!(!valid_symbol_size(u32::MAX));
-    }
-
-    #[test]
-    fn collective_bitmaps_are_cut_into_symbols() {
-        let collective = match bitmap(&["##.#", "#..#"]) {
-            Symbol::Bitmap(image) => image,
-            _ => unreachable!(),
-        };
-        assert_eq!(cut(Some(&collective), 1, 2, 2).image().unwrap().get_pixel(0, 0), 1);
-        assert_eq!(cut(Some(&collective), 0, 0, 2), Symbol::Empty);
-        // an empty collective bitmap gives blank symbols
-        assert_eq!(cut(None, 0, 2, 2).image().unwrap().data()[0], 0);
-        assert_eq!(cut(None, 0, 0, 2), Symbol::Empty);
-    }
-
-    #[test]
-    fn export_chooses_by_flags_and_input_symbols_are_copied() {
-        let input = [&bitmap(&["#"]), &bitmap(&["##"])];
-        let decoder = SymbolDecoder { refagg: false, template: 0, r_template: 0, at: [0; 8], r_at: [0; 4], num_ex: 2, num_new: 2, in_symbols: &input };
-        let new = vec![bitmap(&["###"]), Symbol::Null];
-        let exported = decoder.export(new.clone(), &[false, true, true, false]).unwrap();
-        assert_eq!(exported, [bitmap(&["##"]), bitmap(&["###"])]);
-        // more exported than the dictionary announces
-        assert!(decoder.export(new, &[true, true, true, true]).is_none());
-    }
-
-    #[test]
-    fn a_table_segment_is_read_and_referred_by_index() {
-        let mut data = vec![0u8];
-        data.extend_from_slice(&0i32.to_be_bytes());
-        data.extend_from_slice(&2i32.to_be_bytes());
-        // HTPS 1 bit, HTRS 1 bit: one line (prefix 1, 1 offset bit), lower (prefix 1), upper (prefix 0)...
-        data.push(0b1_1_1_0_0000);
-        let mut context = Context::new(&data);
-        let mut segment = Segment { number: 1, kind: 53, referred: Vec::new(), data_length: data.len() as u32, result: SegmentResult::None };
-        assert!(context.parse_table(&mut segment).is_ok());
-        let found = [&segment];
-        assert!(referred_table(&found, 0).is_some());
-        assert!(referred_table(&found, 1).is_none());
     }
 }

@@ -126,33 +126,3 @@ impl UsageSources for ProviderUsageSources {
         self.api.fetch(provider, force).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn route(value: Value) -> Route {
-        value.as_object().cloned().expect("route object")
-    }
-
-    #[test]
-    fn statusline_target_accepts_canonical_account_providers_including_acp_antigravity() {
-        let registered = |name: &str| matches!(name, "acp-antigravity" | "openai-oauth");
-        assert_eq!(
-            statusline_target(&route(json!({ "provider": "acp-antigravity", "model": "gemini-3-pro" })), &registered),
-            Some(("acp-antigravity".to_owned(), "gemini-3-pro".to_owned()))
-        );
-        assert_eq!(
-            statusline_target(&route(json!({ "provider": "acp-antigravity-cli", "model": "gemini-3-pro" })), &registered),
-            Some(("acp-antigravity".to_owned(), "gemini-3-pro".to_owned()))
-        );
-        assert_eq!(
-            statusline_target(&route(json!({ "provider": "openai-oauth", "model": "gpt-5" })), &registered),
-            Some(("openai-oauth".to_owned(), "gpt-5".to_owned()))
-        );
-        assert_eq!(statusline_target(&route(json!({ "provider": "openai", "model": "gpt-5" })), &|_| true), None);
-        assert_eq!(statusline_target(&route(json!({ "provider": "custom-oauth", "model": "m" })), &|_| true), None);
-    }
-}

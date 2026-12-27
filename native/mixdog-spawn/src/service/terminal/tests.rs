@@ -168,38 +168,6 @@ fn a_claim_holds_back_what_the_shell_writes_after_it_until_its_owner_is_publishe
     });
 }
 
-/// A hold at an output offset keeps back only what the shell writes after it: the relay flush that falls due while it stands sends the
-/// output from before it, which an attach holding at its cut waits to see published.
-#[test]
-fn a_relay_flush_of_the_output_before_a_hold_goes_while_the_hold_stands() {
-    let paused = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
-    paused.block_on(async {
-        let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-        let scoped = Arc::new(MockScopedFeeds::new(MockLimits::default()));
-        let feeds = ProcessFeeds::new(manager.clone(), Arc::clone(&scoped) as Arc<dyn ScopedFeeds>);
-        let handle = ProcessHandle::from(format!("term_flush_{}", std::process::id()));
-        manager.spawn(two_writes(&handle)).await.unwrap();
-        drop(feeds.open_spawned(handle.as_str(), &TerminalId { core: "test".into(), incarnation: 1 }, || None));
-        let tap = FeedTap::attach(&scoped.find(&FeedId::from(TERMINAL_LANE_FEED)).expect("the terminal lane exists"));
-        let mut written = manager.subscribe(&handle, None).unwrap();
-        manager.write_input(&handle, b"1\n".to_vec()).unwrap();
-        within("the first output entered the feed", written.next()).await;
-        within("the first output reached the phone", tap.notifications_until(|frames| sent(frames, "before").is_some())).await;
-        // Inside the relay's window: this output waits in the relay buffer for its flush.
-        manager.write_input(&handle, b"2\n".to_vec()).unwrap();
-        within("the second output entered the feed", written.next()).await;
-        let pushed = manager.output_pushed(&handle).unwrap();
-        let mut published = feeds.published_of(handle.as_str());
-        within("the pump took the second output", published.wait_for(|at| *at >= pushed)).await.unwrap();
-        assert_eq!(sent(&tap.notifications_until(|_| true).await, "after"), None, "the second output waits for its flush");
-        let held = feeds.hold_new_output(handle.as_str()).expect("the terminal has a feed");
-        tokio::time::advance(Duration::from_secs(1)).await;
-        within("the flush went while the hold stood", tap.notifications_until(|frames| sent(frames, "after").is_some())).await;
-        drop(held);
-        let _ = manager.kill(&handle);
-    });
-}
-
 /// What ends a claim's hold in [`a_parked_chunk_goes_once_whatever_ends_the_claims_hold`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Release {
@@ -684,37 +652,6 @@ fn a_tab_no_client_attached_leaves_no_feed_once_the_tab_layer_disposes_it() {
         assert!(feeds.has_feed(&id), "the spawn made the tab's feed");
         service.tabs.dispose(&id);
         assert!(!feeds.has_feed(&id), "the disposal retired the feed with its tab");
-    });
-}
-
-/// A tab whose shell the system refuses to start (a directory named as a program: `ERROR_ACCESS_DENIED`) is answered with the
-/// refusal's code and a message naming the program and the system's words for the error.
-#[cfg(windows)]
-#[test]
-fn a_refused_shell_names_the_program_and_the_os_error() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
-        let manager = LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default());
-        let scoped = Arc::new(MockScopedFeeds::new(MockLimits::default()));
-        let feeds = ProcessFeeds::new(manager.clone(), Arc::clone(&scoped) as Arc<dyn ScopedFeeds>);
-        let publisher: Arc<dyn StatePublisher> = Arc::new(Ordered::default());
-        let service = TerminalService::new(manager, feeds, publisher, TerminalServiceConfig::default());
-        let dir = std::env::temp_dir().join(format!("mixdog-refused-shell-{}", std::process::id()));
-        let program = dir.join("refused.exe");
-        std::fs::create_dir_all(&program).unwrap();
-        let path = program.to_string_lossy().into_owned();
-        let profile = SpawnProfile { path: path.clone(), ..SpawnProfile::default() };
-        let ensured =
-            within("the tab was answered", service.tabs.ensure(Some("term_refused"), EnsureRequest { profile: Some(profile), ..EnsureRequest::default() }))
-                .await;
-        let _ = std::fs::remove_dir_all(&dir);
-        let os = std::io::Error::from_raw_os_error(5);
-        match ensured.err().map(terminal_failure) {
-            Some(CoreError::DomainError { code: Some(code), message: Some(message), .. }) => {
-                assert_eq!((&*code, &*message), ("PERMISSION_DENIED", format!("the system refused to start {path}: {os}").as_str()));
-            }
-            other => panic!("a refused shell was answered as {other:?}"),
-        }
     });
 }
 

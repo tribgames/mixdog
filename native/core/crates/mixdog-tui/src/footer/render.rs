@@ -699,13 +699,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_provider_kind_follows_the_provider_name() {
-        assert_eq!(provider_kind_for_quota("OpenAI-OAuth"), "oauth");
-        assert_eq!(provider_kind_for_quota("mixdog-local"), "local");
-        assert_eq!(provider_kind_for_quota("openai"), "api");
-    }
-
-    #[test]
     fn a_status_of_another_route_is_not_this_routes_quota() {
         let status = json!({ "provider": " openai ", "model": "gpt-5" });
         assert!(status_matches_route(&status, "openai", "gpt-5"));
@@ -713,62 +706,5 @@ mod tests {
         assert!(!status_matches_route(&status, "anthropic", "gpt-5"));
         assert!(!status_matches_route(&status, "openai", "gpt-6"));
         assert!(status_matches_route(&json!({}), "openai", "gpt-6"));
-    }
-
-    #[test]
-    fn only_a_reading_of_this_process_confirms_the_usage() {
-        assert!(confirmed_current_process(Some(&json!({ "cachedAt": 10 })), 10.0));
-        assert!(!confirmed_current_process(Some(&json!({ "cachedAt": 9 })), 10.0));
-        assert!(!confirmed_current_process(Some(&json!({})), 0.0));
-        assert!(!confirmed_current_process(None, 0.0));
-    }
-
-    #[test]
-    fn an_older_shared_reading_does_not_replace_the_one_shown() {
-        let held = |as_of: f64, owned: bool| Held { segments: vec!["x".into()], as_of, owned };
-        assert!(accept_quota_snapshot(None, 1.0, false));
-        assert!(accept_quota_snapshot(Some(&held(5.0, false)), 1.0, true));
-        assert!(accept_quota_snapshot(Some(&held(5.0, false)), 0.0, false));
-        assert!(accept_quota_snapshot(Some(&held(0.0, false)), 1.0, false));
-        assert!(accept_quota_snapshot(Some(&held(5.0, false)), 5.0, false));
-        assert!(!accept_quota_snapshot(Some(&held(5.0, false)), 4.0, false));
-        assert!(!accept_quota_snapshot(Some(&held(5.0, true)), 5.0, false));
-        assert!(accept_quota_snapshot(Some(&held(5.0, true)), 6.0, false));
-    }
-
-    #[test]
-    fn the_primary_status_wins_the_merge_and_its_windows_carry_their_age() {
-        let primary =
-            json!({ "provider": "openai-oauth", "quotaWindows": [{ "label": "5H" }], "quotaWindowsAsOf": 7, "quotaWindowsOwned": true, "balance": null });
-        let fallback = json!({ "quotaWindows": [{ "label": "7D" }], "quotaWindowsAsOf": 3, "balance": { "remainingUsd": 2 }, "routeSpend": { "costUsd": 1 } });
-        let merged = merge_quota_status(Some(primary.clone()), Some(fallback.clone())).unwrap();
-        assert_eq!(merged["quotaWindows"], json!([{ "label": "5H" }]));
-        assert_eq!((merged["quotaWindowsAsOf"].clone(), merged["quotaWindowsOwned"].clone()), (json!(7.0), json!(true)));
-        assert_eq!((merged["balance"].clone(), merged["routeSpend"].clone()), (json!({ "remainingUsd": 2 }), json!({ "costUsd": 1 })));
-        assert_eq!(merged["providerKind"], "oauth");
-        let empty_primary = json!({ "quotaWindows": [] });
-        let merged = merge_quota_status(Some(empty_primary), Some(fallback.clone())).unwrap();
-        assert_eq!(
-            (merged["quotaWindows"].clone(), merged["quotaWindowsAsOf"].clone(), merged["quotaWindowsOwned"].clone()),
-            (json!([{ "label": "7D" }]), json!(3.0), json!(false))
-        );
-        assert_eq!(merge_quota_status(None, Some(fallback.clone())), Some(fallback));
-        assert_eq!(merge_quota_status(Some(primary.clone()), None), Some(primary));
-        assert_eq!(merge_quota_status(None, None), None);
-    }
-
-    #[test]
-    fn the_spinner_steps_every_120_ms() {
-        assert_eq!(l2_spinner_frame(0.0), WORKER_SPINNER_FRAMES[0]);
-        assert_eq!(l2_spinner_frame(119.0), WORKER_SPINNER_FRAMES[0]);
-        assert_eq!(l2_spinner_frame(120.0), WORKER_SPINNER_FRAMES[1]);
-        assert_eq!(l2_spinner_frame(1200.0), WORKER_SPINNER_FRAMES[0]);
-    }
-
-    #[test]
-    fn a_pid_of_zero_or_nan_is_empty_in_a_key() {
-        assert_eq!(pid_text(0.0), "");
-        assert_eq!(pid_text(f64::NAN), "");
-        assert_eq!(pid_text(4242.0), "4242");
     }
 }

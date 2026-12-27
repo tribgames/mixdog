@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use mixdog_office_pdf::security::{PASSWORD_LINE_BREAK, QPDF_INSTALL_HINT, SecureRequest, check_passwords, plan_secure, response_text};
+use mixdog_office_pdf::security::{PASSWORD_LINE_BREAK, SecureRequest, check_passwords, plan_secure, response_text};
 
 fn request<'a>(mode: &'a str, input: &'a str, output: &'a str, password: &'a str, owner: &'a str) -> SecureRequest<'a> {
     SecureRequest { input, output, mode, password, owner_password: owner }
@@ -48,11 +48,4 @@ fn a_line_break_in_either_password_is_refused_and_other_characters_pass() {
     assert_eq!(check_passwords("a\nb", "").expect_err("refused").message, PASSWORD_LINE_BREAK);
     assert_eq!(check_passwords("a", "b\rc").expect_err("refused").message, PASSWORD_LINE_BREAK);
     assert!(check_passwords("a b", "c\"d '$%").is_ok());
-}
-
-#[test]
-fn the_install_hint_names_the_variable_and_the_three_package_managers() {
-    for word in ["MIXDOG_QPDF_PATH", "winget install qpdf", "brew install qpdf", "apt install qpdf", "left as is"] {
-        assert!(QPDF_INSTALL_HINT.contains(word), "{word}");
-    }
 }

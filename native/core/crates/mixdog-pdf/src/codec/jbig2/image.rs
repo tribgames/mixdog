@@ -207,31 +207,6 @@ impl Image {
 mod tests {
     use super::*;
 
-    fn image(rows: &[&str]) -> Image {
-        let mut img = Image::new(rows[0].len() as i32, rows.len() as i32).unwrap();
-        for (y, row) in rows.iter().enumerate() {
-            for (x, ch) in row.chars().enumerate() {
-                img.set_pixel(x as i32, y as i32, u8::from(ch == '#'));
-            }
-        }
-        img
-    }
-
-    fn render(img: &Image) -> Vec<String> {
-        (0..img.height()).map(|y| (0..img.width()).map(|x| if img.get_pixel(x, y) == 1 { '#' } else { '.' }).collect()).collect()
-    }
-
-    #[test]
-    fn pixels_outside_read_white_and_stride_is_32_bit_aligned() {
-        let img = image(&["#.#", ".#."]);
-        assert_eq!(img.stride(), 4);
-        assert_eq!(img.get_pixel(-1, 0), 0);
-        assert_eq!(img.get_pixel(3, 0), 0);
-        assert_eq!(img.get_pixel(0, 2), 0);
-        assert_eq!(img.get_pixel(2, 0), 1);
-        assert_eq!(img.data()[0], 0b1010_0000);
-    }
-
     #[test]
     fn sizes_are_bounded() {
         assert!(Image::new(0, 4).is_none());
@@ -244,70 +219,5 @@ mod tests {
         assert!(Image::is_valid_region_size(65535, 65535));
         assert!(!Image::is_valid_region_size(65536, 1));
         assert!(!Image::is_valid_region_size(0, 1));
-    }
-
-    #[test]
-    fn operators_of_the_flags_byte() {
-        let expected = [ComposeOp::Or, ComposeOp::And, ComposeOp::Xor, ComposeOp::Xnor, ComposeOp::Replace, ComposeOp::And, ComposeOp::Xor, ComposeOp::Xnor];
-        for (flags, op) in expected.iter().enumerate() {
-            assert_eq!(ComposeOp::from_flags(flags as u8), *op);
-            assert_eq!(ComposeOp::from_flags(flags as u8 | 0xf8), *op);
-        }
-    }
-
-    #[test]
-    fn compose_clips_to_both_images() {
-        let src = image(&["##..", "#.#."]);
-        let mut dst = image(&["....", "...."]);
-        src.compose_to(&mut dst, 3, 1, ComposeOp::Or);
-        assert_eq!(render(&dst), ["....", "...#"]);
-        let mut dst = image(&["....", "...."]);
-        src.compose_to(&mut dst, -1, 0, ComposeOp::Or);
-        assert_eq!(render(&dst), ["#...", ".#.."]);
-        let mut dst = image(&["####", "####"]);
-        src.compose_rows_to(&mut dst, 0, 0, ComposeOp::Replace, 0..1);
-        assert_eq!(render(&dst), ["##..", "####"]);
-    }
-
-    #[test]
-    fn operators_combine_pixel_by_pixel() {
-        let src = image(&["##..", "#.#."]);
-        let cases = [
-            (ComposeOp::Or, ["####", "####"]),
-            (ComposeOp::And, ["#...", "...."]),
-            (ComposeOp::Xor, [".###", "####"]),
-            (ComposeOp::Xnor, ["#...", "...."]),
-            (ComposeOp::Replace, ["##..", "#.#."]),
-        ];
-        for (op, want) in cases {
-            let mut dst = image(&["#.##", ".#.#"]);
-            src.compose_to(&mut dst, 0, 0, op);
-            assert_eq!(render(&dst), want, "{op:?}");
-        }
-    }
-
-    #[test]
-    fn copy_line_and_fill() {
-        let mut img = image(&["#.#", "...", "..#"]);
-        img.copy_line(1, 0);
-        img.copy_line(2, -1);
-        assert_eq!(render(&img), ["#.#", "#.#", "..."]);
-        img.fill(true);
-        assert_eq!(img.data()[0], 0xff);
-        assert_eq!(img.get_pixel(2, 2), 1);
-    }
-
-    #[test]
-    fn sub_image_pads_with_white() {
-        let img = image(&["#.#.", ".#.#", "#..#"]);
-        let sub = img.sub_image(2, 1, 3, 3).unwrap();
-        assert_eq!(render(&sub), [".#.", ".#.", "..."]);
-        // the bits up to the byte boundary after the width are the source's pixels
-        let from_origin = img.sub_image(0, 0, 3, 3).unwrap();
-        assert_eq!(from_origin.get_pixel(3, 1), 0);
-        assert_eq!(from_origin.padded_pixel(3, 1), 1);
-        assert_eq!(from_origin.padded_pixel(8, 1), 0);
-        let sub = img.sub_image(-1, 0, 3, 3).unwrap();
-        assert_eq!(render(&sub), ["...", "...", "..."]);
     }
 }

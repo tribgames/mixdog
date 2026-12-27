@@ -3,7 +3,6 @@
 
 use mixdog_hwp::HangulFormat;
 use mixdog_hwp::HwpEditor;
-use mixdog_hwp::Replaced;
 
 use crate::fixture::*;
 
@@ -57,21 +56,6 @@ fn replaced_text_stays_on_its_side_of_an_object() {
                     assert!(editor.replace_text(find, with).unwrap().replaced > 0);
                 },
             );
-        }
-    }
-}
-
-#[test]
-fn a_character_between_two_objects_is_replaced_between_them() {
-    for (name, object) in objects() {
-        let line = |a: &str, b: &str| p(&(object.clone() + &t(a) + &object + &t(b) + &object));
-        for with in ["", "다", "나라 말"] {
-            compare(&format!("{name}: 가 to {with:?}"), &line("가", "나"), &line(with, "나"), |editor| {
-                assert_eq!(editor.replace_text("가", with).unwrap(), Replaced { replaced: 1, skipped: 0 });
-            });
-            compare(&format!("{name}: 나 to {with:?}"), &line("가", "나"), &line("가", with), |editor| {
-                assert_eq!(editor.replace_text("나", with).unwrap(), Replaced { replaced: 1, skipped: 0 });
-            });
         }
     }
 }

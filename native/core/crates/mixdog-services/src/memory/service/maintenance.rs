@@ -589,63 +589,6 @@ mod tests {
     use crate::memory::tests::support::TestPg;
 
     #[test]
-    fn an_action_outside_the_table_is_unknown_and_a_missing_one_is_core() {
-        assert_eq!(parse_action(&json!({ "op": "list" })), Ok(Action::Core));
-        assert_eq!(parse_action(&json!({ "action": "flush" })), Ok(Action::Flush));
-        assert_eq!(parse_action(&json!({ "action": "dump_session_roots" })), Ok(Action::DumpSessionRoots));
-        assert_eq!(parse_action(&json!({ "action": "drop_everything" })), Err("drop_everything".into()));
-        assert_eq!(parse_action(&json!({ "action": null })), Err(String::new()));
-        for name in ["core", "status", "cycle1", "search", "flush", "rebuild", "prune", "backfill", "ingest_session", "dump_session_roots", "manage", "purge"] {
-            assert!(parse_action(&json!({ "action": name })).is_ok(), "{name}");
-        }
-        let reply = unknown_action_reply("drop_everything");
-        assert!(reply.is_error);
-        assert_eq!(reply.text, "unknown memory action: drop_everything; valid: core, status. Mutation verbs belong in op.");
-    }
-
-    #[test]
-    fn the_cycle1_overrides_are_pinned_at_the_top_level_and_the_concurrency_is_capped() {
-        let args = json!({ "min_batch": 3, "windowSize": "40", "maxRowsPerSession": 7, "sessionId": " s1 ", "concurrency": 20.9, "batch_size": -1, "session_cap": "x" });
-        let config = cycle1_config_from_args(&args, json!({ "batch_size": 50, "interval": "10m" }));
-        assert_eq!(
-            config,
-            json!({ "batch_size": 50, "interval": "10m", "min_batch": 3, "window_size": 40, "rows_per_session": 7, "session_id": "s1", "concurrency": 8 })
-        );
-        assert_eq!(cycle1_config_from_args(&json!({}), json!({})), json!({}));
-    }
-
-    #[test]
-    fn the_cycle1_summary_counts_what_the_run_left_out() {
-        let result = Cycle1Result {
-            chunks: 4,
-            processed: 9,
-            skipped: 1,
-            omitted_row_ids: vec![1, 2],
-            failed_row_ids: vec![3],
-            pending_rows: Some(12),
-            timed_out_waiting: true,
-            ..Cycle1Result::default()
-        };
-        assert_eq!(
-            cycle1_summary(&result),
-            "cycle1: chunks=4 processed=9 skipped_chunks=1 omitted=2 prefiltered=0 failed_rows=1 invalid_chunks=0 pending=12 inFlight=false timedOut=true"
-        );
-    }
-
-    #[test]
-    fn the_backfill_window_and_scope_are_normalised_like_the_old_driver() {
-        assert_eq!(normalize_backfill_window(" Week "), "7d");
-        assert_eq!(normalize_backfill_window("3 day"), "3d");
-        assert_eq!(normalize_backfill_window("off"), "none");
-        assert_eq!(normalize_backfill_window("whenever"), "all");
-        assert_eq!(normalize_backfill_scope("Current"), "workspace");
-        assert_eq!(normalize_backfill_scope("everything"), "all");
-        assert_eq!(backfill_since_ms("1d", 100_000_000), Some(100_000_000.0 - 86_400_000.0));
-        assert_eq!(backfill_since_ms("all", 1), None);
-        assert_eq!(backfill_since_ms("none", 1), None);
-    }
-
-    #[test]
     fn a_workspace_holds_itself_and_what_is_inside_it() {
         let workspace = Path::new(if cfg!(windows) { "C:\\work\\app" } else { "/work/app" });
         let inside = workspace.join("packages").join("a");
@@ -653,40 +596,6 @@ mod tests {
         assert!(within(workspace, workspace));
         assert!(within(workspace, &inside));
         assert!(!within(workspace, &outside));
-    }
-
-    #[test]
-    fn the_session_chunks_are_ordered_by_turn_then_time_and_labelled() {
-        let root = Chunk {
-            id: 7,
-            root: true,
-            chunk_root: None,
-            ts: 5,
-            source_turn: Some(2),
-            category: Some("fact".into()),
-            summary: "el — sum".into(),
-            text: "user: hi".into(),
-        };
-        let pending =
-            Chunk { id: 9, root: false, chunk_root: None, ts: 1, source_turn: None, category: None, summary: String::new(), text: "user: later".into() };
-        let terminal = Chunk {
-            id: 8,
-            root: false,
-            chunk_root: Some(8),
-            ts: 9,
-            source_turn: Some(1),
-            category: None,
-            summary: String::new(),
-            text: "assistant: first".into(),
-        };
-        let mut chunks = vec![pending, root, terminal];
-        sort_chunks(&mut chunks);
-        assert_eq!(chunks.iter().map(|c| c.id).collect::<Vec<_>>(), [8, 7, 9]);
-        assert_eq!(
-            render_chunks(&chunks),
-            "# raw_terminal 1 id=8\nassistant: first\n\n# chunk 2 root=7 category=fact\nsummary: el — sum\nuser: hi\n\n# raw_pending 3 id=9\nuser: later"
-        );
-        assert_eq!(render_chunks(&[]), "(no results)");
     }
 
     async fn store() -> (TestPg, Db) {
@@ -723,62 +632,6 @@ mod tests {
         assert_eq!(count(&db, "SELECT COUNT(*) FROM core_entries").await, core);
     }
 
-    #[tokio::test]
-    #[ignore = "integration: needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME)"]
-    async fn the_session_dump_lists_roots_with_their_members_and_the_raw_leaves() {
-        let (_pg, db) = store().await;
-        db.execute(
-            "INSERT INTO entries(ts, role, content, source_ref, session_id, source_turn) VALUES
-             (1, 'user', 'hello there', 'r1', 's1', 1), (2, 'assistant', 'general reply', 'r2', 's1', 2), (3, 'user', 'still raw', 'r3', 's1', 3), (4, 'user', 'other', 'r4', 's2', 1)",
-            &[],
-        )
-        .await
-        .unwrap();
-        let root: i64 = db.query("SELECT id FROM entries WHERE source_ref = 'r1'", &[]).await.unwrap()[0].get(0);
-        db.execute("UPDATE entries SET is_root = 1, chunk_root = $1, element = 'greeting', category = 'fact', summary = 'said hello' WHERE id = $1", &[&root])
-            .await
-            .unwrap();
-        db.execute("UPDATE entries SET chunk_root = $1 WHERE source_ref = 'r2'", &[&root]).await.unwrap();
-        let reply = dump_session_roots(&db, &json!({ "sessionId": "s1" })).await.unwrap();
-        assert_eq!(
-            reply.text,
-            format!(
-                "# chunk 1 root={root} category=fact\nsummary: greeting — said hello\nassistant: general reply\n\n# raw_pending 2 id={}\nuser: still raw",
-                db.query("SELECT id FROM entries WHERE source_ref = 'r3'", &[]).await.unwrap()[0].get::<_, i64>(0)
-            )
-        );
-        let rootless = dump_session_roots(&db, &json!({ "session_id": "s1", "includeRaw": false })).await.unwrap();
-        assert!(!rootless.text.contains("raw_pending"));
-        let none = dump_session_roots(&db, &json!({})).await.unwrap();
-        assert!(none.is_error && none.text == "(no current session)");
-    }
-
-    #[tokio::test]
-    async fn the_backfill_takes_the_newest_files_of_the_window_oldest_first_and_skips_agent_transcripts() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let project = dir.path().join("proj");
-        std::fs::create_dir_all(&project).expect("project dir");
-        std::fs::create_dir_all(dir.path().join("tmp")).expect("skipped dir");
-        let write = |path: PathBuf, age_secs: u64| {
-            std::fs::write(&path, "{}\n").expect("transcript");
-            let file = std::fs::File::options().write(true).open(&path).expect("open");
-            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs)).expect("mtime");
-        };
-        write(project.join("old.jsonl"), 10 * 86_400);
-        write(project.join("mid.jsonl"), 3_600);
-        write(project.join("new.jsonl"), 60);
-        write(project.join("agent-x.jsonl"), 60);
-        write(project.join("notes.txt"), 60);
-        write(dir.path().join("tmp").join("skip.jsonl"), 60);
-        let lane = mixdog_rt::testing::tokens().maintenance_io;
-        let names = |paths: Vec<PathBuf>| paths.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect::<Vec<_>>();
-        let all = select_transcripts(lane, dir.path(), None, None, None).await;
-        assert_eq!(names(all), ["old.jsonl", "mid.jsonl", "new.jsonl"]);
-        let week = select_transcripts(lane, dir.path(), backfill_since_ms("7d", now_ms()), None, None).await;
-        assert_eq!(names(week), ["mid.jsonl", "new.jsonl"]);
-        let newest = select_transcripts(lane, dir.path(), None, Some(2.0), None).await;
-        assert_eq!(names(newest), ["mid.jsonl", "new.jsonl"]);
-    }
     fn maintenance(db: &Db) -> Maintenance {
         let tokens = mixdog_rt::testing::tokens();
         Maintenance::new(

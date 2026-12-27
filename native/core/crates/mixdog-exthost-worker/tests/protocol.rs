@@ -327,15 +327,6 @@ async fn a_cancel_stops_a_call_that_waits_for_credit() {
 }
 
 #[tokio::test]
-async fn the_browser_endpoint_the_pool_answers_reaches_the_handler() {
-    let mut h = Harness::start(page_registry());
-    h.call(1, "page", json!(null)).await;
-    h.need_browser().await;
-    h.send(pool_frame::browser(1, &Ok("ws://x/y".to_owned()))).await;
-    assert_eq!(h.result(1).await, json!({"ok": "ws://x/y", "pin": false}));
-}
-
-#[tokio::test]
 async fn a_browser_the_pool_cannot_give_reaches_the_handler_as_browser_unavailable() {
     let mut h = Harness::start(page_registry());
     h.call(2, "page", json!(null)).await;

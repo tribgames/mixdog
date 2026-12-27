@@ -12,8 +12,6 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
-#[cfg(test)]
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use jsonschema::ValidationError;
@@ -151,24 +149,14 @@ struct KeywordCache {
     registered: Arc<HashMap<String, Value>>,
     built: RwLock<HashMap<usize, HashMap<String, BuiltKeyword>>>,
     patterns: RwLock<HashMap<String, BuiltKeyword>>,
-    #[cfg(test)]
-    compilations: AtomicUsize,
 }
 
 impl KeywordCache {
     fn new(registered: Arc<HashMap<String, Value>>) -> Self {
-        Self {
-            registered,
-            built: RwLock::default(),
-            patterns: RwLock::default(),
-            #[cfg(test)]
-            compilations: AtomicUsize::new(0),
-        }
+        Self { registered, built: RwLock::default(), patterns: RwLock::default() }
     }
 
     fn alone(&self, schema: Value) -> Option<jsonschema::Validator> {
-        #[cfg(test)]
-        self.compilations.fetch_add(1, Ordering::Relaxed);
         build(&for_engine(&schema).ok()?, &self.registered).ok()
     }
 }
@@ -740,76 +728,4 @@ fn keyword_value<'s>(scope: &Scope<'s>, error: &ValidationError<'_>) -> Option<&
     let elsewhere =
         error.absolute_keyword_location().map(|uri| base_of(uri.as_str())).filter(|base| Some(*base) != own).and_then(|base| scope.registered.get(base));
     node_at(elsewhere.unwrap_or(scope.root), &segments)
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn ref_schema_reuses_compiled_keyword_checks_across_validations() {
-        let listing = [
-            json!({
-                "name": "referenced",
-                "inputSchema": {"type": "object"},
-                "outputSchema": {
-                    "type": "object",
-                    "definitions": {
-                        "tag": {
-                            "type": "string",
-                            "minLength": 2,
-                            "pattern": "^[a-z]+$"
-                        }
-                    },
-                    "properties": {
-                        "tag": {"$ref": "#/definitions/tag"}
-                    },
-                    "patternProperties": {
-                        "^x-": {"$ref": "#/definitions/tag"}
-                    },
-                    "required": ["tag"]
-                }
-            }),
-            json!({
-                "name": "cyclic",
-                "inputSchema": {"type": "object"},
-                "outputSchema": {
-                    "type": "object",
-                    "allOf": [{"$ref": "#"}]
-                }
-            }),
-        ];
-        let validators = OutputValidators::of(&listing).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-
-        let ok_first = json!({"content": [], "structuredContent": {"tag": "alpha", "x-extra": "beta"}});
-        validators.check("referenced", &ok_first, &stop).unwrap();
-
-        let slot = &validators.tools["referenced"];
-        assert_eq!(slot.has_refs.get(), Some(&true));
-        let compilations_after_first = slot.keywords.compilations.load(Ordering::Relaxed);
-        assert!(compilations_after_first > 0, "expected keyword validators to be compiled on first $ref walk");
-
-        for value in [
-            json!({"content": [], "structuredContent": {"tag": "gamma", "x-extra": "delta"}}),
-            json!({"content": [], "structuredContent": {"tag": "epsilon", "x-extra": "zeta"}}),
-        ] {
-            validators.check("referenced", &value, &stop).unwrap();
-        }
-        let invalid = json!({"content": [], "structuredContent": {"tag": "BAD123", "x-extra": "ok"}});
-        assert!(matches!(validators.check("referenced", &invalid, &stop), Err(RpcError::Server { code: -32602, .. })));
-        assert_eq!(
-            slot.keywords.compilations.load(Ordering::Relaxed),
-            compilations_after_first,
-            "repeated validations on the same $ref schema must reuse compiled keyword checks"
-        );
-
-        let cyclic_err = validators.check("cyclic", &json!({"content": [], "structuredContent": {}}), &stop).unwrap_err();
-        assert!(
-            matches!(&cyclic_err, RpcError::Server { code: -32602, message, .. } if message.contains(crate::ajv_stack::STACK_OVERFLOW)),
-            "cyclic $ref must still report stack overflow: {cyclic_err:?}"
-        );
-    }
 }

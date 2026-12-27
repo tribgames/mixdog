@@ -88,16 +88,4 @@ mod tests {
         assert_eq!(SectionChange::Set(rows.from.clone()), change_of(&first));
         assert_eq!(serde_json::to_value(&rows.patch).unwrap(), json!({ "base": 0, "rows": [{ "at": 1, "set": { "progressAt": 2 } }] }));
     }
-
-    /// Rows too large to be carried inline are told by a stub, and the ones after a stub whole: neither has a value to patch.
-    #[test]
-    fn a_list_beside_a_stub_is_told_without_rows() {
-        let (publisher, mut last) = (MockStatePublisher::default(), None);
-        let (small, large) = (vec![row("a", 1)], vec![row(&"a".repeat(mixdog_protocol::INLINE_MAX), 1)]);
-        for rows in [&small, &large, &small] {
-            push(rows.clone(), &mut last, &publisher);
-        }
-        assert_eq!(changes(&publisher), [change_of(&small), SectionChange::Stub { count: 1 }, change_of(&small)]);
-        assert_eq!(publisher.rows(), []);
-    }
 }

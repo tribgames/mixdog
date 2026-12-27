@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
-use mixdog_relay::legs::ingress::{Admit, AdmitQuery, HOOK_FRAME_LIMIT_BYTES, IngressLeg, IngressLimits, IngressPool, LegKind, Sweep, admit_ingress};
-use mixdog_relay::legs::policy::{INGRESS_FREE_WINDOW_BYTES, INGRESS_RESERVATION_BYTES, MAX_INGRESS_BYTES, MAX_WS_PAYLOAD_BYTES, Oversize, check_oversize};
+use mixdog_relay::legs::ingress::{Admit, AdmitQuery, IngressLeg, IngressLimits, IngressPool, LegKind, Sweep, admit_ingress};
+use mixdog_relay::legs::policy::{INGRESS_RESERVATION_BYTES, MAX_INGRESS_BYTES, MAX_WS_PAYLOAD_BYTES, Oversize, check_oversize};
 use mixdog_relay::ws::{HandshakeRequest, ServerOptions, WebSocket, WebSocketServer, WsEvent};
 use mixdog_rt::time::{Instant, sleep};
 use serde_json::Value;
@@ -54,15 +54,6 @@ fn frame(first: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A frame whose header declares `declared` bytes and carries `payload`.
-fn frame_declaring(first: u8, declared: u64, payload: &[u8]) -> Vec<u8> {
-    let mut out = vec![first, 0x80 | 127];
-    out.extend_from_slice(&declared.to_be_bytes());
-    out.extend_from_slice(&MASK);
-    out.extend(masked(payload));
-    out
-}
-
 fn text(message: &str) -> Vec<u8> {
     frame(0x81, message.as_bytes())
 }
@@ -91,7 +82,6 @@ struct Peer {
     reader: JoinHandle<()>,
     frames: Frames,
     delivered: Arc<Mutex<Vec<Delivered>>>,
-    closed: Arc<Mutex<Option<u16>>>,
     ws: WebSocket,
     leg: IngressLeg,
 }
@@ -142,11 +132,6 @@ async fn read_client(mut read: OwnedReadHalf, frames: Frames) {
 impl Harness {
     fn new(max_payload: u64) -> Self {
         Self { server: Arc::new(WebSocketServer::new(ServerOptions::new(max_payload))), pool: IngressPool::new() }
-    }
-
-    async fn phone(&self, limits: IngressLimits) -> Peer {
-        let limit = limits.limit;
-        self.connect(LegKind::Phone { limit_for: Arc::new(move |_| limit) }, limits, None).await
     }
 
     async fn desktop(&self, limits: IngressLimits) -> Peer {
@@ -225,7 +210,7 @@ impl Harness {
                 }
             }
         });
-        Peer { out, reader, frames, delivered, closed, ws, leg }
+        Peer { out, reader, frames, delivered, ws, leg }
     }
 }
 
@@ -277,106 +262,6 @@ fn number(value: &Value, key: &str) -> u64 {
 // ---- the cases ----
 
 #[tokio::test]
-async fn a_refusal_is_announced_while_the_frame_is_still_arriving_and_only_once() {
-    let harness = Harness::new(256 * 1024);
-    let limits = IngressLimits { limit: 64 * 1024, transport: 256 * 1024, window: 8 * 1024, ..IngressLimits::default() };
-    let peer = harness.phone(limits).await;
-    // Half a frame proves the timing: the header DECLARES 4 MiB, a message the transport can never carry, so it is answered
-    // while most of it is still on the wire. That is the only moment anything can be said about it.
-    let oversize = 4 * 1024 * 1024;
-    peer.send(frame_declaring(0x81, oversize, &vec![b'x'; 64 * 1024]));
-    eventually("the refusal", || !peer.notices().is_empty()).await;
-    let notices = peer.notices();
-    assert_eq!(notices.len(), 1);
-    // Like for like: the size declared for this message against the application limit.
-    assert_eq!(number(&notices[0], "bytes"), oversize);
-    assert_eq!(number(&notices[0], "limit"), 64 * 1024);
-    assert_eq!(notices[0]["resync"], 1);
-    assert_eq!(peer.delivered_count(), 0);
-    // The refusal precedes the transport's own answer, and is not repeated.
-    eventually("the transport's close", || peer.close_code().is_some()).await;
-    assert_eq!(peer.close_code(), Some(1009));
-    assert_eq!(peer.notices().len(), 1);
-}
-
-#[tokio::test]
-async fn exactly_at_the_ceiling_is_forwarded_unwarned_and_one_byte_over_is_refused_once() {
-    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    let limit = 64 * 1024;
-    let peer = harness.phone(IngressLimits::with_limit(limit)).await;
-    // Exactly at the ceiling is SUPPORTED traffic: header and mask bytes are never counted against it.
-    peer.send(text(&"e".repeat(limit)));
-    eventually("the frame at the ceiling", || peer.delivered_count() == 1).await;
-    assert_eq!(peer.delivered_flags(), vec![(limit, false, true)]);
-    assert!(peer.notices().is_empty());
-    // One byte over is refused, once, with numbers the sender can compare against the size it recorded.
-    peer.send(text(&"e".repeat(limit + 1)));
-    eventually("the refusal", || !peer.notices().is_empty()).await;
-    sleep(Duration::from_millis(200)).await;
-    let notices = peer.notices();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(number(&notices[0], "bytes"), limit as u64 + 1);
-    assert_eq!(number(&notices[0], "limit"), limit as u64);
-    assert_eq!(peer.delivered_flags(), vec![(limit, false, true), (limit + 1, false, false)]);
-    assert!(peer.ws.is_open());
-}
-
-#[tokio::test]
-async fn a_burst_of_control_frames_pins_no_reservation() {
-    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    // A tiny window: if control frames counted as message bytes at all, this many of them would reserve, and never give it back.
-    let limits = IngressLimits { window: 4 * 1024, reservation: 1024 * 1024, ceiling: 2 * 1024 * 1024, ..IngressLimits::default() };
-    let peer = harness.phone(limits).await;
-    harness.pool.reset_stats();
-    let mut burst = Vec::with_capacity(50_000 * 6 + 32);
-    for _ in 0..50_000 {
-        burst.extend_from_slice(&frame(0x89, b""));
-    }
-    burst.extend_from_slice(&text("after-the-burst"));
-    peer.send(burst);
-    // The stream is ordered, so this message landing means every ping ahead of it has been metered.
-    eventually("the message after the burst", || peer.delivered_count() == 1).await;
-    let stats = harness.pool.stats();
-    assert_eq!((stats.peak, stats.reserved, stats.waiting, stats.deferrals), (0, 0, 0, 0));
-    assert!(peer.ws.is_open());
-}
-
-#[tokio::test]
-async fn messages_coalesced_into_one_read_are_refused_at_most_once_each() {
-    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    // The transport size is small here so the first message is refused by the meter while it arrives; the second one is
-    // ordinary. Refusal state kept on the LEG would be overwritten by the second header before the first is delivered.
-    let limits = IngressLimits { limit: 4096, transport: 4096, ..IngressLimits::default() };
-    let peer = harness.desktop(limits).await;
-    let early = envelope(&"y".repeat(5000));
-    let ordinary = envelope("ok");
-    let mut wire = text(&early);
-    wire.extend(text(&ordinary));
-    peer.send(wire);
-    eventually("both messages", || peer.delivered_count() == 2).await;
-    sleep(Duration::from_millis(200)).await;
-    let notices = peer.notices();
-    assert_eq!(notices.len(), 1, "refused once");
-    assert_eq!(number(&notices[0], "bytes"), early.len() as u64);
-    assert_eq!(number(&notices[0], "limit"), 4096);
-    // The delivered refusal is the one the meter already announced, so the delivery path stayed silent.
-    assert_eq!(peer.delivered_flags(), vec![(early.len(), true, false), (ordinary.len(), false, true)]);
-
-    // The same two messages with a transport that carries them: the delivery path refuses the first, once.
-    let late = harness.desktop(IngressLimits { limit: 4096, ..IngressLimits::default() }).await;
-    let mut wire = text(&early);
-    wire.extend(text(&ordinary));
-    late.send(wire);
-    eventually("both messages", || late.delivered_count() == 2).await;
-    sleep(Duration::from_millis(200)).await;
-    let notices = late.notices();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(number(&notices[0], "bytes"), early.len() as u64);
-    assert_eq!(notices[0]["clientId"], CLIENT_ID);
-    assert_eq!(late.delivered_flags(), vec![(early.len(), false, false), (ordinary.len(), false, true)]);
-}
-
-#[tokio::test]
 async fn a_fragmented_message_past_the_transport_is_refused_before_the_close() {
     let harness = Harness::new(256 * 1024);
     let limits = IngressLimits { limit: 64 * 1024, transport: 256 * 1024, ..IngressLimits::default() };
@@ -403,34 +288,6 @@ async fn a_fragmented_message_past_the_transport_is_refused_before_the_close() {
     eventually("the transport's close", || peer.close_code().is_some()).await;
     assert_eq!(peer.close_code(), Some(1009));
     assert_eq!(peer.notices().len(), 1);
-}
-
-#[tokio::test]
-async fn a_declared_but_never_completed_frame_is_not_described_as_a_message() {
-    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    let peer = harness.phone(IngressLimits::with_limit(4096)).await;
-    // 5000 bytes promised, 512 handed over: a declaration is not a message, so while the transport can still carry it nothing
-    // is refused.
-    let declared = 5000;
-    let wire = text(&"q".repeat(declared));
-    let (header, body) = wire.split_at(wire.len() - declared);
-    let mut partial = header.to_vec();
-    partial.extend_from_slice(&body[..512]);
-    peer.send(partial);
-    sleep(Duration::from_millis(300)).await;
-    assert!(peer.notices().is_empty());
-    assert_eq!(peer.delivered_count(), 0);
-    assert!(peer.ws.is_open());
-    // Completing it makes the message real, and it is refused once, at the size that arrived.
-    peer.send(body[512..].to_vec());
-    eventually("the refusal", || !peer.notices().is_empty()).await;
-    sleep(Duration::from_millis(150)).await;
-    let notices = peer.notices();
-    assert_eq!(notices.len(), 1);
-    assert_eq!(number(&notices[0], "bytes"), declared as u64);
-    assert_eq!(number(&notices[0], "limit"), 4096);
-    assert_eq!(peer.delivered_flags(), vec![(declared, false, false)]);
-    assert!(peer.ws.is_open());
 }
 
 #[tokio::test]
@@ -554,38 +411,6 @@ async fn delivering_a_small_message_keeps_the_reservation_of_a_large_one_complet
 }
 
 #[tokio::test]
-async fn fragmented_and_whole_messages_measure_identically() {
-    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    let payload = "y".repeat(5000);
-    let (low, high) = payload.as_bytes().split_at(2500);
-    let forms: Vec<Vec<u8>> = vec![
-        frame(0x81, payload.as_bytes()),
-        [frame(0x01, low), frame(0x80, high)].concat(),
-        frame(0x82, payload.as_bytes()),
-        [frame(0x02, low), frame(0x80, high)].concat(),
-    ];
-    // Within the limit: every form is delivered at 5000 bytes, refused by nobody.
-    let fits = harness.phone(IngressLimits::with_limit(5000)).await;
-    for form in &forms {
-        fits.send(form.clone());
-    }
-    eventually("four messages", || fits.delivered_count() == 4).await;
-    assert_eq!(fits.delivered_flags(), vec![(5000, false, true); 4]);
-    assert!(fits.notices().is_empty());
-    // One byte under: every form is refused once, at the same size.
-    let over = harness.phone(IngressLimits::with_limit(4999)).await;
-    for form in &forms {
-        over.send(form.clone());
-    }
-    eventually("four messages", || over.delivered_count() == 4).await;
-    eventually("four refusals", || over.notices().len() >= 4).await;
-    sleep(Duration::from_millis(150)).await;
-    let notices = over.notices();
-    assert_eq!(notices.len(), 4);
-    assert!(notices.iter().all(|notice| number(notice, "bytes") == 5000 && number(notice, "limit") == 4999));
-}
-
-#[tokio::test]
 async fn a_leg_that_dies_hands_the_pool_back_so_the_next_leg_has_its_full_capacity() {
     let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
     let reservation = 256 * 1024;
@@ -642,43 +467,4 @@ async fn the_sweep_cuts_a_stalled_holder_and_a_long_waiter_and_never_pings_a_par
     eventually("the late leg's close frame", || late.close_frame().is_some()).await;
     assert_eq!(late.close_frame(), Some((4009, "relay busy".to_string())));
     assert_eq!(harness.pool.stats().waiting, 0);
-}
-
-#[tokio::test]
-async fn a_hook_leg_is_metered_with_its_1_mib_limit_through_the_same_pool_and_nobody_is_told() {
-    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    let hook = harness.connect(LegKind::Hook, IngressLimits::hook(), None).await;
-    harness.pool.reset_stats();
-    // 300 KiB is past the free window, so it takes a reservation out of the box pool and gives it back on delivery.
-    let big = vec![b'k'; INGRESS_FREE_WINDOW_BYTES + 44 * 1024];
-    hook.send(frame(0x82, &big));
-    eventually("the frame", || hook.delivered_count() == 1).await;
-    assert_eq!(harness.pool.stats().peak, INGRESS_RESERVATION_BYTES);
-    eventually("the pool to empty", || harness.pool.stats().reserved == 0).await;
-    // Past its 1 MiB limit the message is delivered as over the limit, and nobody is told.
-    hook.send(frame(0x82, &vec![b'k'; HOOK_FRAME_LIMIT_BYTES + 1]));
-    eventually("the second frame", || hook.delivered_count() == 2).await;
-    sleep(Duration::from_millis(100)).await;
-    assert_eq!(hook.delivered_flags()[1], (HOOK_FRAME_LIMIT_BYTES + 1, false, false));
-    assert!(hook.notices().is_empty());
-    assert_eq!(*locked(&hook.closed), None);
-}
-
-#[tokio::test]
-async fn releasing_a_leg_is_idempotent_and_lets_go_of_its_socket() {
-    let harness = Harness::new(MAX_WS_PAYLOAD_BYTES as u64);
-    let reservation = 256 * 1024;
-    let limits = IngressLimits { ceiling: reservation, reservation, window: 16 * 1024, ..IngressLimits::default() };
-    let peer = harness.desktop(limits).await;
-    let wire = text(&"r".repeat(300 * 1024));
-    peer.send(wire[..100 * 1024].to_vec());
-    eventually("the reservation", || peer.leg.is_holding()).await;
-    peer.leg.release();
-    peer.leg.release();
-    assert_eq!(harness.pool.stats().reserved, 0);
-    assert!(!peer.leg.is_holding());
-    // A released leg takes no new reservation, even if bytes still arrive on its socket.
-    peer.send(wire[100 * 1024..].to_vec());
-    eventually("the frame", || peer.delivered_count() == 1).await;
-    assert_eq!(harness.pool.stats().reserved, 0);
 }

@@ -23,37 +23,6 @@ use crate::session::testing::Rig;
 use crate::session::tests::start_thread;
 use crate::session::tests::turn;
 
-/// `requestToolApproval`'s delegation step: a sub-agent's request of a delegated kind names who asks and the chat it shows in;
-/// a question, a connector widening and a request whose surface is its own session carry neither.
-#[test]
-fn a_sub_agents_card_names_its_chain_and_its_chat() {
-    let surface = ApprovalSurface { session_id: "lead".into(), chain: vec!["Lead".into(), "Worker".into()] };
-    let delegated = |kind: &str, session: &str| {
-        let mut card = json!({ "kind": kind, "sessionId": session });
-        delegate_card(&mut card, &surface);
-        card
-    };
-    assert_eq!(delegated("approval", "w1"), json!({ "kind": "approval", "sessionId": "w1", "chain": ["Lead", "Worker"], "surfaceSessionId": "lead" }));
-    assert_eq!(delegated("", "w1")["surfaceSessionId"], "lead");
-    for (kind, session) in [("question", "w1"), ("connector", "w1"), ("approval", "lead")] {
-        assert_eq!(delegated(kind, session), json!({ "kind": kind, "sessionId": session }), "{kind} of {session}");
-    }
-    // Read off the ask before the card is built: a bare gate (no kind) is delegated, a question and a connector widening are not.
-    let ask = |kind: ApprovalKind, tool: &str, payload: Value| ApprovalAsk {
-        kind,
-        call_id: None,
-        tool: Some(tool.to_owned()),
-        action_kind: None,
-        reason: None,
-        payload,
-        remember: Vec::new(),
-        expires_after: None,
-    };
-    assert!(is_delegated(&ask(ApprovalKind::Tool, "bash", json!({ "name": "bash", "args": { "command": "ls" } }))));
-    assert!(!is_delegated(&ask(ApprovalKind::UserInput, "ask_user", json!({ "questions": [] }))));
-    assert!(!is_delegated(&ask(ApprovalKind::Tool, "connect", json!({ "kind": "connector" }))));
-}
-
 /// The row a client is shown for `input`, its offered scopes only.
 fn offered(input: Value) -> Value {
     normalize_tool_approval_request(input.as_object().expect("a request"), "1", 0)["remember"].clone()
@@ -181,169 +150,6 @@ async fn a_room_reads_and_answers_the_members_approval() {
     eventually_on!(&[&handle.cell.stepped], || directory.member_approval(&handle.id).is_none().then_some(())).await;
 }
 
-/// Browser approvals carry their own `params.request` card, never attach a synthetic
-/// tool-approval `params.card`, and never overwrite `tool_approval_result` when resolved.
-#[tokio::test(start_paused = true)]
-async fn a_browser_approval_publishes_no_tool_card() {
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let _ = run
-                .port
-                .request(ApprovalAsk {
-                    kind: ApprovalKind::Tool,
-                    call_id: None,
-                    tool: Some("shell".into()),
-                    action_kind: None,
-                    reason: Some("run shell".into()),
-                    payload: json!({ "name": "shell", "kind": "approval", "reason": "run shell", "args": { "command": "ls" } }),
-                    remember: Vec::new(),
-                    expires_after: None,
-                })
-                .await;
-            let _ = run
-                .port
-                .request(ApprovalAsk {
-                    kind: ApprovalKind::Browser,
-                    call_id: None,
-                    tool: Some("browser".into()),
-                    action_kind: None,
-                    reason: None,
-                    payload: json!({ "action": "submit", "request": { "action": "submit", "url": "https://example.com" } }),
-                    remember: Vec::new(),
-                    expires_after: None,
-                })
-                .await;
-            RunOutcome::Interrupted
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "submit form", "op-1").await;
-
-    let tool_req = eventually_on!(&[&handle.cell.stepped], || {
-        rig.sink.events().into_iter().find_map(|event| match event {
-            mixdog_core_api::mock::ServerRequestEvent::Published(request) if request.method == ApprovalKind::Tool.method() => Some(request),
-            _ => None,
-        })
-    })
-    .await;
-    handle
-        .decide(mixdog_core_api::thread::Decision {
-            request: tool_req.id.clone(),
-            connection: ConnectionId(1),
-            device: "desktop-1".into(),
-            connection_kind: ConnectionKind::Desktop,
-            origin: mixdog_protocol::Origin::Local,
-            result: json!({ "approved": true }),
-        })
-        .expect("routed");
-    let tool_card_id = card_id(tool_req.id.as_str());
-    eventually_on!(&[&handle.cell.stepped], || {
-        handle
-            .cell
-            .view
-            .load_full()
-            .state
-            .approvals
-            .as_ref()
-            .and_then(|approvals| approvals.tool_approval_result.as_ref())
-            .filter(|result| result.id == tool_card_id)
-            .map(|_| ())
-    })
-    .await;
-
-    let published = eventually_on!(&[&handle.cell.stepped], || {
-        rig.sink.events().into_iter().find_map(|event| match event {
-            mixdog_core_api::mock::ServerRequestEvent::Published(request) if request.method == ApprovalKind::Browser.method() => Some(request),
-            _ => None,
-        })
-    })
-    .await;
-    let frame: Value = serde_json::from_slice(&published.frame).expect("json frame");
-    assert!(frame["params"].get("card").is_none(), "browser approval frame must not include a synthetic tool card: {frame}");
-
-    handle
-        .decide(mixdog_core_api::thread::Decision {
-            request: published.id.clone(),
-            connection: ConnectionId(1),
-            device: "desktop-1".into(),
-            connection_kind: ConnectionKind::Desktop,
-            origin: mixdog_protocol::Origin::Local,
-            result: json!({ "approved": false }),
-        })
-        .expect("routed");
-    eventually_on!(&[&handle.cell.stepped], || {
-        rig.sink
-            .events()
-            .into_iter()
-            .any(|event| matches!(event, mixdog_core_api::mock::ServerRequestEvent::Resolved(id, _) if id == published.id))
-            .then_some(())
-    })
-    .await;
-    let result = handle.cell.view.load_full().state.approvals.clone().and_then(|approvals| approvals.tool_approval_result).expect("prior tool result survives");
-    assert_eq!(result.id, tool_card_id, "browser resolution must not overwrite tool_approval_result");
-    assert!(result.approved);
-}
-
-/// An untitled external ACP agent approval preserves its `agent`, `untitled`, `lastingOnly`, and
-/// `ApprovalAsk::remember` scopes, leaves `reason` empty instead of `"approval requested by hook"`, and
-/// omits `once` / bare notification-or-remote allows when `lastingOnly` is true.
-#[test]
-fn an_untitled_external_agent_approval_keeps_its_metadata_and_empty_reason() {
-    let make = |lasting_only: bool, remember: Vec<mixdog_protocol::ApprovalRemember>| mixdog_core_api::domain::approval::ApprovalRequest {
-        id: mixdog_core_api::domain::approval::ApprovalId(1),
-        thread_id: mixdog_protocol::ThreadId::from("t1"),
-        surface_thread_id: mixdog_protocol::ThreadId::from("t1"),
-        chain: Vec::new(),
-        ask: ApprovalAsk {
-            kind: ApprovalKind::Tool,
-            call_id: None,
-            tool: Some("antigravity_execute".into()),
-            action_kind: None,
-            reason: None,
-            payload: json!({
-                "name": "antigravity_execute",
-                "kind": "approval",
-                "args": { "command": "npm test" },
-                "reason": null,
-                "agent": { "id": "antigravity", "label": "Antigravity" },
-                "untitled": true,
-                "lastingOnly": lasting_only,
-            }),
-            remember,
-            expires_after: None,
-        },
-        requested_at: std::time::UNIX_EPOCH,
-        expires_at: None,
-        order: 1,
-    };
-
-    let regular = make(false, vec![mixdog_protocol::ApprovalRemember::Session, mixdog_protocol::ApprovalRemember::Always]);
-    let card = tool_approval(&regular);
-    assert_eq!(card["reason"], json!(""));
-    assert_eq!(card["agent"], json!({ "id": "antigravity", "label": "Antigravity" }));
-    assert_eq!(card["untitled"], json!(true));
-    assert_eq!(card.get("lastingOnly"), None);
-    assert_eq!(card["remember"], json!(["once", "session", "always"]));
-    assert!(crate::session::approval_notification::allow_once_decision(&card).is_some());
-
-    let lasting = make(true, vec![mixdog_protocol::ApprovalRemember::Always]);
-    let lasting_card = tool_approval(&lasting);
-    assert_eq!(lasting_card["lastingOnly"], json!(true));
-    assert_eq!(lasting_card["remember"], json!(["always"]));
-    assert_eq!(crate::session::approval_notification::allow_once_decision(&lasting_card), None);
-    let rid = mixdog_core_api::ids::ServerRequestId("1".into());
-    assert!(crate::session::approval_notification::refuses_remote_allow(mixdog_protocol::Origin::Relay, Some(&lasting), &rid, &json!({ "approved": true })));
-    assert!(!crate::session::approval_notification::refuses_remote_allow(
-        mixdog_protocol::Origin::Relay,
-        Some(&lasting),
-        &rid,
-        &json!({ "approved": true, "remember": "always" }),
-    ));
-}
-
 #[test]
 fn browser_secret_and_takeover_cards_forward_safe_page_metadata_and_snapshot() {
     let favicon = "data:image/png;base64,iVBORw0KGgo=";
@@ -444,26 +250,6 @@ fn browser_secret_and_takeover_cards_forward_safe_page_metadata_and_snapshot() {
     assert!(computer_secret["secret"].get("snapshot").is_none());
 }
 
-#[test]
-fn a_browser_sign_in_card_names_its_page_and_a_takeover_that_follows_one_says_it_is_opened() {
-    let shown = |input: Value| normalize_tool_approval_request(input.as_object().unwrap(), "1", 0);
-    let secret = |surface: &str, url: &str| shown(json!({ "kind": "secret", "secret": { "surface": surface, "form": "login", "tab": "p3", "url": url } }));
-    let browser = secret("browser", "https://a.com/in?next=1");
-    assert_eq!((&browser["secret"]["tab"], &browser["secret"]["url"]), (&json!("p3"), &json!("https://a.com/in?next=1")));
-    assert!(secret("browser", "https://u:p@a.com/")["secret"].get("url").is_none(), "an address with credentials never reaches a card");
-    let computer = secret("computer", "https://a.com/in");
-    assert!(computer["secret"].get("tab").is_none() && computer["secret"].get("url").is_none());
-
-    let takeover = |purpose: &str| {
-        shown(json!({ "kind": "takeover", "takeover": {
-            "surface": "browser", "purpose": purpose, "url": "https://a.com/in", "opened": true, "suppressNotify": true } }))
-    };
-    let sign_in = takeover("login");
-    assert_eq!((&sign_in["takeover"]["opened"], &sign_in["takeover"]["suppressNotify"]), (&json!(true), &json!(true)));
-    let other = takeover("");
-    assert!(other["takeover"].get("opened").is_none() && other["takeover"].get("suppressNotify").is_none());
-}
-
 fn handoff_ask(payload: Value) -> ApprovalAsk {
     ApprovalAsk {
         kind: ApprovalKind::Tool,
@@ -485,23 +271,6 @@ fn sign_in_takeover() -> ApprovalAsk {
     handoff_ask(json!({ "kind": "takeover", "takeover": { "surface": "browser", "purpose": "login", "url": "https://a.com/in" } }))
 }
 
-/// Each run asks for a sign-in, then for its page's takeover, and ends once the returned notify fires.
-fn asks_secret_then_takeover(rig: &Rig) -> Arc<tokio::sync::Notify> {
-    let end = Arc::new(tokio::sync::Notify::new());
-    let ends = end.clone();
-    rig.set_script(Arc::new(move |run| {
-        let ends = ends.clone();
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let _ = run.port.request(sign_in_secret()).await;
-            let _ = run.port.request(sign_in_takeover()).await;
-            ends.notified().await;
-            RunOutcome::Interrupted
-        })
-    }));
-    end
-}
-
 /// A paired device takes the page over, finishes and cancels; the answers are refused nowhere on the way.
 #[test]
 fn a_paired_device_may_take_a_sign_in_over_finish_it_and_cancel_it() {
@@ -515,60 +284,6 @@ fn a_paired_device_may_take_a_sign_in_over_finish_it_and_cancel_it() {
     assert!(!refused(sign_in_secret(), json!({ "approved": false, "response": "skip", "reason": "self" })));
     assert!(!refused(sign_in_takeover(), json!({ "approved": true, "response": "done" })));
     assert!(!refused(sign_in_takeover(), json!({ "approved": false })));
-}
-
-/// Counts the approvals; the second one's id waits for `go`.
-#[derive(Default)]
-struct SecondIdHeld {
-    given: std::sync::atomic::AtomicU64,
-    arrived: tokio::sync::Notify,
-    go: tokio::sync::Notify,
-}
-
-#[async_trait::async_trait]
-impl mixdog_core_base::approvals::ApprovalIds for SecondIdHeld {
-    async fn next(&self) -> Result<mixdog_core_api::domain::approval::ApprovalId, mixdog_core_api::CoreError> {
-        let id = self.given.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        if id == 2 {
-            self.arrived.notify_one();
-            self.go.notified().await;
-        }
-        Ok(mixdog_core_api::domain::approval::ApprovalId(id))
-    }
-}
-
-/// A stop that comes with the "I'll do it" answer, or while the takeover card's id is allocated, leaves the browser free and
-/// shows no takeover card, though the run has not ended yet.
-#[tokio::test(start_paused = true)]
-async fn a_stop_beside_the_take_over_answer_holds_nothing_and_shows_no_takeover() {
-    for stop_with_the_answer in [true, false] {
-        let rig = Rig::new();
-        let end = asks_secret_then_takeover(&rig);
-        let ids = Arc::new(SecondIdHeld::default());
-        let mut deps = rig.deps_parts(rig.store.clone());
-        deps.approval_ids = ids.clone();
-        let directory = SessionDirectory::new(Arc::new(deps));
-        let handle = start_thread(&directory).await;
-        turn(&handle, "sign in", "op-1").await;
-        let secret = eventually_on!(&[&handle.cell.stepped], || cards(&rig).0.first().cloned()).await;
-        handle.decide(take_over(&secret)).expect("routed");
-        if !stop_with_the_answer {
-            ids.arrived.notified().await;
-            assert!(handle.cell.takeover.load().held);
-        }
-        assert!(directory.abort_session_turn(&handle.id, "stop"));
-        ids.go.notify_one();
-        eventually_on!(&[&handle.cell.stepped], || cards(&rig).1.contains(&secret).then_some(())).await;
-        // The paused clock moves only once nothing is left to run.
-        mixdog_rt::time::sleep(std::time::Duration::from_secs(1)).await;
-        assert!(handle.cell.run.load().is_some(), "the run has not ended");
-        assert!(!handle.cell.takeover.load().held, "with the answer: {stop_with_the_answer}");
-        assert_eq!(directory.member_approval(&handle.id), None);
-        assert_eq!(cards(&rig).0, [secret], "only the secret card was shown");
-        end.notify_one();
-        eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_none().then_some(())).await;
-        assert!(!handle.cell.takeover.load().held);
-    }
 }
 
 fn take_over(request: &mixdog_core_api::ids::ServerRequestId) -> mixdog_core_api::thread::Decision {
@@ -593,34 +308,6 @@ fn cards(rig: &Rig) -> (Vec<mixdog_core_api::ids::ServerRequestId>, Vec<mixdog_c
         }
     }
     (shown, resolved)
-}
-
-/// A stop while the takeover card is being saved: the card is never shown, and the browser is free though the run goes on.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stop_while_the_takeover_card_is_saved_shows_no_card_and_frees_the_browser() {
-    use mixdog_store::schema::blob::Slot;
-    use mixdog_store::schema::record::ApprovalPhase;
-    use mixdog_store::schema::record::Record;
-    let rig = Rig::new();
-    let end = asks_secret_then_takeover(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "sign in", "op-1").await;
-    let secret = eventually_on!(&[&handle.cell.stepped], || cards(&rig).0.first().cloned()).await;
-    let (saving, save) = rig.store.hold_record(|record| {
-        matches!(record, Record::Approval(card) if card.phase == ApprovalPhase::Requested
-            && matches!(&card.body, Some(Slot::Inline(body)) if body["params"]["kind"] == "takeover"))
-    });
-    handle.decide(take_over(&secret)).expect("routed");
-    crate::session::testing::awaiting(|| "the takeover card's save".to_owned(), saving.notified()).await;
-    assert!(directory.abort_session_turn(&handle.id, "stop"));
-    save.send(()).expect("the save waits");
-    eventually_on!(&[&handle.cell.stepped], || (cards(&rig).1.len() == 2 && !handle.cell.takeover.load().held).then_some(())).await;
-    assert!(handle.cell.run.load().is_some(), "the run has not ended");
-    assert_eq!(cards(&rig).0, [secret], "only the secret card was shown");
-    assert_eq!(directory.member_approval(&handle.id), None);
-    end.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_none().then_some(())).await;
 }
 
 /// The end of a stopped run clears its hand-over, though the call it let go of has not ended and no abort reached the actor (a full

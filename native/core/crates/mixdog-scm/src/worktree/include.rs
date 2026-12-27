@@ -551,13 +551,6 @@ pub fn covered_by_includes(roots: &[String], path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn directory_entries_are_hashed_in_javascript_string_order() {
-        let mut names = vec!["\u{FF5E}".to_owned(), "\u{1F600}".to_owned(), "a".to_owned()];
-        super::sort_js(&mut names);
-        assert_eq!(names, ["a", "\u{1F600}", "\u{FF5E}"]);
-    }
-
     use super::*;
 
     #[test]

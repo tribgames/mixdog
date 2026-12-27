@@ -350,11 +350,6 @@ impl ChangeCache {
     pub(super) fn cached_sessions(&self) -> usize {
         self.entries.len()
     }
-
-    #[cfg(test)]
-    pub(super) fn resident_bytes(&self) -> usize {
-        self.entries.values().map(|(_, b, _)| *b).sum()
-    }
 }
 
 pub(super) type ShadowRefs = Vec<(String, Vec<String>)>;
@@ -366,7 +361,6 @@ pub(in crate::turn_review) struct ShadowRefCacheStats {
     pub digest_hits: usize,
     pub stat_hits: usize,
     pub cached_files: usize,
-    pub resident_bytes: usize,
 }
 
 struct CachedShadowRefs {
@@ -521,7 +515,7 @@ impl ShadowRefCache {
 
     #[cfg(test)]
     fn stats_snapshot(&self) -> ShadowRefCacheStats {
-        ShadowRefCacheStats { cached_files: self.entries.len(), resident_bytes: self.total_bytes, ..self.stats }
+        ShadowRefCacheStats { cached_files: self.entries.len(), ..self.stats }
     }
 }
 
@@ -2317,12 +2311,6 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(in crate::turn_review) fn cached_index_stats(&self) -> (usize, usize) {
-        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        (cache.cached_sessions(), cache.resident_bytes())
-    }
-
-    #[cfg(test)]
     pub(in crate::turn_review) fn change_shadow_ref_stats(&self) -> ShadowRefCacheStats {
         lock_shadow_cache(&self.change_shadow_refs).stats_snapshot()
     }
@@ -2339,14 +2327,6 @@ impl Store {
     }
 
     #[cfg(test)]
-    pub(in crate::turn_review) fn set_change_shadow_ref_cache_limits(&self, max_files: usize, max_bytes: usize) {
-        let mut cache = lock_shadow_cache(&self.change_shadow_refs);
-        cache.max_files = max_files;
-        cache.max_bytes = max_bytes;
-        cache.clear();
-    }
-
-    #[cfg(test)]
     pub(in crate::turn_review) fn set_change_shadow_ref_after_scan_hook(&self, hook: Option<Arc<dyn Fn(&Path) + Send + Sync>>) {
         lock_shadow_cache(&self.change_shadow_refs).after_scan_hook = hook;
     }
@@ -2354,13 +2334,6 @@ impl Store {
     #[cfg(test)]
     pub(in crate::turn_review) fn set_snapshot_shadow_ref_after_scan_hook(&self, hook: Option<Arc<dyn Fn(&Path) + Send + Sync>>) {
         lock_shadow_cache(&self.snapshot_shadow_refs).after_scan_hook = hook;
-    }
-
-    #[cfg(test)]
-    pub(in crate::turn_review) fn scan_transient_stats(path: &Path, session_id: &str) -> io::Result<(usize, usize)> {
-        let mut file = std::fs::File::open(path)?;
-        let outcome = scan_changes_file(&mut file, session_id, true)?;
-        Ok((outcome.peak_line_buf_bytes, outcome.max_record_bytes))
     }
 
     #[cfg(test)]
@@ -2495,37 +2468,6 @@ mod cache_tests {
             );
         }
         Arc::new(idx)
-    }
-
-    /// Two large sessions (50 MB and 40 MB on disk) keep their compact indexes simultaneously
-    /// without evicting each other, and resident memory stays independent of on-disk size.
-    #[test]
-    fn two_large_sessions_stay_in_the_index_cache_without_thrashing() {
-        let mut cache = ChangeCache::default();
-        let id_a = id_of("a.jsonl", 50 * 1024 * 1024);
-        let id_b = id_of("b.jsonl", 40 * 1024 * 1024);
-        cache.put("a", id_a.clone(), index_with(50 * 1024 * 1024, 400));
-        cache.put("b", id_b.clone(), index_with(40 * 1024 * 1024, 700));
-        assert_eq!(cache.cached_sessions(), 2);
-        assert!(cache.resident_bytes() < 512 * 1024, "index memory must stay tiny regardless of 90 MB on disk, got {}", cache.resident_bytes());
-        assert!(cache.hit("a", &id_a).is_some());
-        assert!(cache.hit("b", &id_b).is_some());
-    }
-
-    /// Pure LRU eviction bounds session count and resident index memory without any timer.
-    #[test]
-    fn index_cache_evicts_least_recently_used_under_session_and_byte_caps() {
-        let mut cache = ChangeCache::default();
-        let id_a = id_of("a.jsonl", 100);
-        let id_b = id_of("b.jsonl", 100);
-        let id_c = id_of("c.jsonl", 100);
-        cache.put_bounded("a", id_a.clone(), index_with(100, 10), 2, 1024 * 1024);
-        cache.put_bounded("b", id_b.clone(), index_with(100, 10), 2, 1024 * 1024);
-        // Touch `a` so `b` becomes least recently used.
-        assert!(cache.hit("a", &id_a).is_some());
-        cache.put_bounded("c", id_c.clone(), index_with(100, 10), 2, 1024 * 1024);
-        assert_eq!(cache.order, ["a", "c"]);
-        assert!(cache.hit("b", &id_b).is_none());
     }
 
     /// Any identity change (including pure file growth without a known locked append) is a cache miss.

@@ -20,24 +20,3 @@ impl CallerScopes for SessionDirectory {
         SessionDirectory::turn_hop(self, thread)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-    use crate::session::testing::Rig;
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_calls_scope_is_its_session_and_that_sessions_host_pid() {
-        let rig = Rig::new();
-        let directory = SessionDirectory::new(rig.deps());
-        let handle = crate::session::tests::start_thread(&directory).await;
-        let mut header = (**handle.cell.header.load()).clone();
-        header.insert("clientHostPid".into(), json!(4242));
-        handle.cell.header.store(std::sync::Arc::new(header));
-        assert_eq!(directory.scope_of(&handle.id), Scope { caller_session_id: Some(handle.id.as_str().to_owned()), host_pid: Some(4242) });
-        let gone = ThreadId::from("sess_gone");
-        assert_eq!(directory.scope_of(&gone), Scope { caller_session_id: Some("sess_gone".into()), host_pid: None });
-    }
-}

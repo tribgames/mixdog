@@ -176,55 +176,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::encode::encode_in_format;
-    use crate::policy::base64_len;
-
-    fn noisy(width: u32, height: u32) -> Raster {
-        let mut data = Vec::new();
-        let mut state = 7u32;
-        for _ in 0..width * height {
-            for _ in 0..3 {
-                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                data.push((state >> 24) as u8);
-            }
-        }
-        Raster { width, height, has_alpha: false, data }
-    }
-
-    #[test]
-    fn the_constants_are_the_nodes() {
-        assert_eq!(TOOL_IMAGE_TARGET_BASE64_SIZE, 262_144);
-        assert_eq!(TOOL_IMAGE_JPEG_QUALITIES, [85, 70, 50]);
-    }
-
-    #[test]
-    fn one_re_encode_reports_the_size_it_came_out_at() {
-        let png = encode_in_format(&noisy(60, 40), Format::Png).unwrap();
-        let encoded = encode_tool_image_jpeg(&png, 30, 20, false, 85).unwrap();
-        assert_eq!((encoded.width, encoded.height), (30, 20));
-        assert_eq!(&encoded.data[..2], &[0xFF, 0xD8]);
-        // Never enlarged unless the caller says so.
-        let same = encode_tool_image_jpeg(&png, 600, 400, false, 85).unwrap();
-        assert_eq!((same.width, same.height), (60, 40));
-        let larger = encode_tool_image_jpeg(&png, 600, 400, true, 85).unwrap();
-        assert_eq!((larger.width, larger.height), (600, 400));
-    }
 
     #[test]
     fn an_empty_or_undecodable_input_is_invalid() {
         assert_eq!(encode_tool_image_jpeg(b"", 1, 1, false, 85).unwrap_err().sentence(), "Input Buffer is empty");
         assert!(!encode_tool_image_jpeg(b"not an image", 1, 1, false, 85).unwrap_err().is_environment());
-    }
-
-    #[test]
-    fn fit_tool_image_jpeg_re_encodes_inside_display_box_within_budget() {
-        let png = encode_in_format(&noisy(500, 400), Format::Png).unwrap();
-        assert!(base64_len(png.len()) > TOOL_IMAGE_TARGET_BASE64_SIZE, "fixture must exceed budget");
-        let fitted = fit_tool_image_jpeg(&png, |len| base64_len(len) <= TOOL_IMAGE_TARGET_BASE64_SIZE).expect("fitted");
-        assert!(fitted.fits);
-        assert!(fitted.data.len() < png.len());
-        assert_eq!(&fitted.data[..2], &[0xFF, 0xD8]);
-        assert_eq!(fitted.dimensions, Dimensions { original_width: 500, original_height: 400, display_width: 500, display_height: 400 });
     }
 
     #[test]

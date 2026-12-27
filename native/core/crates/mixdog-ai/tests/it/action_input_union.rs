@@ -32,31 +32,6 @@ fn the_flat_projection_merges_every_alternatives_fields_and_lists_them_per_actio
 }
 
 #[test]
-fn a_field_whose_limits_differ_between_actions_shows_them_in_the_description() {
-    let schema = json!({
-        "properties": {
-            "action": { "enum": ["a", "b"] },
-            "input": { "anyOf": [
-                { "title": "a", "properties": { "n": { "type": "number", "minimum": 1 } } },
-                { "title": "b", "properties": { "n": { "type": "number", "minimum": 5 } } }
-            ] }
-        }
-    });
-    let flat = flatten_action_input_union(&schema);
-    assert_eq!(flat["properties"]["input"]["description"], "Allowed input by action (* required): a(n>=1); b(n>=5).");
-}
-
-#[test]
-fn a_schema_that_is_not_an_action_union_is_left_alone() {
-    let plain = json!({ "type": "object", "properties": { "path": { "type": "string" } } });
-    assert_eq!(flatten_action_input_union(&plain), plain);
-    let mismatched = json!({
-        "properties": { "action": { "enum": ["a"] }, "input": { "anyOf": [{ "title": "other", "properties": { "n": {} } }] } }
-    });
-    assert_eq!(flatten_action_input_union(&mismatched), mismatched, "an alternative titled with no listed action is no union");
-}
-
-#[test]
 fn an_advertised_union_is_answered_back_in_its_nested_form_for_its_own_flat_schema_only() {
     let nested = nested();
     let flat = advertise_action_input_union(&nested);

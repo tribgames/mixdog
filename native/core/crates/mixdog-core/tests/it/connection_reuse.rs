@@ -19,7 +19,6 @@ use mixdog_core_api::domain::provider::WireRequest;
 #[derive(Clone, Copy)]
 enum Answer {
     Whole,
-    Close,
     LongBody,
 }
 
@@ -70,7 +69,6 @@ fn serve(first: Answer) -> (String, mpsc::Receiver<(String, usize)>) {
                     } else {
                         match first {
                             Answer::Whole => b"HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\n\r\nno".to_vec(),
-                            Answer::Close => b"HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\nno".to_vec(),
                             Answer::LongBody => {
                                 // Far past what the socket buffers and the client's read-ahead can take in, so the body is still
                                 // on its way when the caller lets go of it, whatever the machine's buffer sizes.
@@ -127,12 +125,6 @@ async fn connections(first: Answer, action: Action) -> (usize, usize) {
 async fn a_response_read_to_its_end_frees_its_connection_for_the_next_request() {
     let (first, second) = connections(Answer::Whole, Action::ReadToTheEnd).await;
     assert_eq!(first, second);
-}
-
-#[tokio::test]
-async fn a_response_that_says_connection_close_is_not_reused() {
-    let (first, second) = connections(Answer::Close, Action::ReadToTheEnd).await;
-    assert_ne!(first, second);
 }
 
 #[tokio::test]

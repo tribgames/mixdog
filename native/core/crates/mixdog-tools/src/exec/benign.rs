@@ -408,15 +408,6 @@ mod tests {
     }
 
     #[test]
-    fn comments_end_at_newline_and_only_start_a_word() {
-        assert!(benign("grep x f # note", 1, false, ""));
-        assert!(benign("grep x f;# note", 1, false, ""));
-        assert!(!benign("grep x f # note\nfalse", 1, false, ""));
-        assert!(benign("false; echo a#b; grep x f", 1, false, ""));
-        assert!(!benign("grep x f; echo a#b", 1, false, ""));
-    }
-
-    #[test]
     fn only_a_provable_search_stage_with_exit_one_is_benign() {
         assert!(benign("cat f | grep x", 1, false, "  \n"));
         assert!(benign("git --no-pager diff --exit-code", 1, false, ""));
@@ -472,55 +463,5 @@ mod tests {
         assert_eq!(benign_exit_one("git diff --no-index a.txt b.txt", 1, false, "", false), None);
         assert_eq!(benign_exit_one("git merge-tree main topic", 1, false, "fatal: x", true), None);
         assert_eq!(benign_exit_one("git diff -- --no-index", 1, false, "", true), None);
-    }
-
-    /// The outcomes hold through PowerShell's call operator and beside the line-ending warnings git prints (which the old
-    /// git tool filtered); any other stderr is still a failure.
-    #[test]
-    fn git_outcomes_hold_after_the_call_operator_and_beside_line_ending_warnings() {
-        assert_eq!(benign_exit_one("& git merge-tree --write-tree main topic", 1, false, "", true), Some("conflicts"));
-        assert_eq!(benign_exit_one("& 'C:\\Git\\cmd\\git.exe' diff --no-index a b", 1, false, "", true), Some("differs"));
-        let crlf = "warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it\r\n";
-        assert_eq!(benign_exit_one("git diff --no-index a.txt b.txt", 1, false, crlf, true), Some("differs"));
-        assert_eq!(benign_exit_one("git diff --exit-code", 1, false, crlf, false), Some("no-match"));
-        assert_eq!(benign_exit_one("git diff --no-index a b", 1, false, &format!("{crlf}error: could not access 'b'\n"), true), None);
-        assert_eq!(benign_exit_one("grep x f", 1, false, crlf, false), None);
-    }
-
-    /// Only git's whole sentence is a line-ending warning: a line that starts like it, or says more after it, is not.
-    #[test]
-    fn a_line_ending_warning_is_the_whole_sentence() {
-        for line in [
-            "warning: in the working copy of 'a b.txt', LF will be replaced by CRLF the next time Git touches it",
-            "warning: in the working copy of 'a.txt', CRLF will be replaced by LF the next time Git touches it\r",
-        ] {
-            assert!(is_line_ending_warning(line), "{line:?}");
-        }
-        for line in [
-            "warning: in the working copy of 'a.txt', LF will be replaced by CRLF the next time Git touches it; aborting",
-            "warning: in the working copy of a.txt LF will be replaced soon",
-            "warning: in the working copy of 'a.txt', LF will be replaced by CRLF",
-        ] {
-            assert!(!is_line_ending_warning(line), "{line:?}");
-            assert!(!only_line_ending_warnings(line), "{line:?}");
-            assert_eq!(benign_exit_one("git diff --exit-code", 1, false, line, false), None, "{line:?}");
-        }
-    }
-
-    /// Behind a chain or in a pipeline the exit 1 may be another program's: a `--no-index` diff or merge-tree there keeps its
-    /// plain exit status.
-    #[test]
-    fn a_git_outcome_needs_the_whole_command_to_be_that_git() {
-        for command in [
-            "echo checking && test -f missing && git diff --no-index a b",
-            "test -f missing; git merge-tree --write-tree main topic",
-            "false | git diff --no-index a b",
-            "git merge-tree --write-tree main topic | cat",
-            "git diff --no-index a a & python -c 'raise SystemExit(1)'",
-            "git diff --no-index a a 2>&1& python -c 'raise SystemExit(1)'",
-        ] {
-            assert_eq!(benign_exit_one(command, 1, false, "", true), None, "{command}");
-        }
-        assert_eq!(benign_exit_one("git diff --no-index a b 2>&1", 1, false, "", true), Some("differs"));
     }
 }

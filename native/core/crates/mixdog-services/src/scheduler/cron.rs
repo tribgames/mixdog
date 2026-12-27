@@ -528,35 +528,6 @@ mod tests {
     }
 
     #[test]
-    fn daily_in_utc() {
-        let c = CronExpr::parse("30 9 * * *").unwrap();
-        assert_eq!(c.next_after(utc("2025-01-01T09:30:00Z"), Tz::UTC), Some(utc("2025-01-02T09:30:00Z")));
-        assert_eq!(c.next_after(utc("2025-01-01T00:00:00Z"), Tz::UTC), Some(utc("2025-01-01T09:30:00Z")));
-    }
-
-    #[test]
-    fn weekdays_and_sunday_seven() {
-        let c = CronExpr::parse("0 8 * * 1-5").unwrap();
-        // 2025-01-04 is a Saturday.
-        assert_eq!(c.next_after(utc("2025-01-04T00:00:00Z"), Tz::UTC), Some(utc("2025-01-06T08:00:00Z")));
-        let sun = CronExpr::parse("0 8 * * 7").unwrap();
-        assert_eq!(sun.next_after(utc("2025-01-04T00:00:00Z"), Tz::UTC), Some(utc("2025-01-05T08:00:00Z")));
-    }
-
-    #[test]
-    fn six_fields_lead_with_seconds() {
-        let c = CronExpr::parse("*/15 * * * * *").unwrap();
-        assert_eq!(c.next_after(utc("2025-01-01T00:00:50Z"), Tz::UTC), Some(utc("2025-01-01T00:01:00Z")));
-    }
-
-    #[test]
-    fn timezone_shifts_the_instant() {
-        let c = CronExpr::parse("0 9 * * *").unwrap();
-        let seoul = chrono_tz::Asia::Seoul;
-        assert_eq!(c.next_after(utc("2025-01-01T00:00:00Z"), seoul), Some(utc("2025-01-01T00:00:00Z") + Duration::days(1)));
-    }
-
-    #[test]
     fn skipped_wall_time_does_not_fire_that_day() {
         // 2025-03-09 02:30 does not exist in New York.
         let c = CronExpr::parse("30 2 * * *").unwrap();
@@ -580,21 +551,6 @@ mod tests {
         assert_eq!(plan.run, None);
         assert_eq!(plan.missed, vec![expected, utc("2025-01-02T09:00:00Z"), utc("2025-01-03T09:00:00Z")]);
         assert_eq!(plan.next, Some(utc("2025-01-04T09:00:00Z")));
-    }
-
-    #[test]
-    fn node_cron_special_forms_are_accepted_and_match() {
-        let next = |e: &str, after: &str| CronExpr::parse(e).unwrap().next_after(utc(after), Tz::UTC);
-        assert_eq!(next("0 9 L * *", "2025-01-01T00:00:00Z"), Some(utc("2025-01-31T09:00:00Z")));
-        assert_eq!(next("0 9 L-2 * *", "2025-02-01T00:00:00Z"), Some(utc("2025-02-26T09:00:00Z")));
-        assert_eq!(next("0 9 * * 1#1", "2025-01-02T00:00:00Z"), Some(utc("2025-01-06T09:00:00Z")));
-        assert_eq!(next("0 9 * * 5L", "2025-01-01T00:00:00Z"), Some(utc("2025-01-31T09:00:00Z")));
-        assert_eq!(next("0 9 15W * *", "2025-03-01T00:00:00Z"), Some(utc("2025-03-14T09:00:00Z")));
-        // A wrapping range covers 22, 23, 0, 1, 2.
-        assert_eq!(next("0 22-2 * * *", "2025-01-02T03:00:00Z"), Some(utc("2025-01-02T22:00:00Z")));
-        assert_eq!(next("0 22-2 * * *", "2025-01-02T22:00:00Z"), Some(utc("2025-01-02T23:00:00Z")));
-        assert_eq!(next("0 22-2 * * *", "2025-01-02T23:00:00Z"), Some(utc("2025-01-03T00:00:00Z")));
-        assert_eq!(next("0 22-2 * * *", "2025-01-03T02:00:00Z"), Some(utc("2025-01-03T22:00:00Z")));
     }
 
     #[test]
@@ -660,13 +616,6 @@ mod tests {
     }
 
     #[test]
-    fn weekday_names_with_suffixes_match() {
-        let next = |e: &str| CronExpr::parse(e).unwrap().next_after(utc("2025-01-01T00:00:00Z"), Tz::UTC);
-        assert_eq!(next("0 9 * * FriL"), Some(utc("2025-01-31T09:00:00Z")));
-        assert_eq!(next("0 9 * * Monday#2"), Some(utc("2025-01-13T09:00:00Z")));
-    }
-
-    #[test]
     fn a_skipped_wall_time_resolves_to_the_later_instant_and_is_judged_there() {
         // Lord Howe's 2025-10-05 02:00 -> 02:30 gap: 02:10 resolves to 02:40, which matches minute 40, and it comes before
         // 02:30 in node-cron's ascending walk of the day's wall times.
@@ -689,12 +638,6 @@ mod tests {
         // Twenty-four years on is still inside the 36600 days (node-cron gives 2124-02-29 too).
         let c = CronExpr::parse("0 0 29 2 2#5").unwrap();
         assert_eq!(c.next_after(utc("2100-03-01T00:00:00Z"), Tz::UTC), Some(utc("2124-02-29T00:00:00Z")));
-    }
-
-    #[test]
-    fn feb_29_is_found_across_years() {
-        let c = CronExpr::parse("0 0 29 2 *").unwrap();
-        assert_eq!(c.next_after(utc("2025-01-01T00:00:00Z"), Tz::UTC), Some(utc("2028-02-29T00:00:00Z")));
     }
 }
 

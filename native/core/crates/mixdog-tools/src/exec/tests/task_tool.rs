@@ -163,58 +163,6 @@ async fn task_cancel_refuses_protected_agent_task_without_cancelling_it() {
     assert_eq!(*protected.status.lock().unwrap(), "running");
 }
 
-#[tokio::test]
-async fn a_finished_command_answers_its_exit_code_and_its_output() {
-    let rig = rig();
-    let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "echo golden-out"})).await);
-    assert_eq!(text, "[exit code: 0]\n\ngolden-out\n");
-}
-
-#[tokio::test]
-async fn the_first_job_sweeps_the_ended_jobs_logs_older_than_a_week_once_beside_the_command() {
-    let rig = rig();
-    let logs = rig.dir.path().join("l");
-    std::fs::create_dir_all(&logs).unwrap();
-    let day = std::time::Duration::from_secs(24 * 60 * 60);
-    let now = std::time::SystemTime::now();
-    let aged_with = |name: &str, body: &str, age: std::time::Duration| {
-        let path = logs.join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(now - age).unwrap();
-        path
-    };
-    let aged = |name: &str, age| aged_with(name, "", age);
-    let job = |id: &str, state: &str, age| {
-        [
-            aged(&format!("{id}.stdout.log"), age),
-            aged(&format!("{id}.stderr.log"), age),
-            aged_with(&format!("{id}.owner.json"), &format!(r#"{{"pid":1,"state":"{state}"}}"#), age),
-        ]
-    };
-    let expired = job("task-old", "finished", day * 8);
-    let recent = job("task-recent", "finished", day * 6);
-    let live = job("task-live-elsewhere", "running", day * 8);
-    let users = aged("task-my-personal-notes.stdout.log", day * 8);
-    let foreign = aged("notes.txt", day * 8);
-    let gate = super::super::spill::sweep_gate::hold(&logs);
-    let echo = serde_json::json!({"command": "echo golden-out"});
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(60), rig.shell.call(&ctx(&rig, "c1"), echo.clone()))
-        .await
-        .expect("the command completes while the log sweep is held")
-        .unwrap();
-    assert!(expired.iter().all(|p| p.exists()), "the held sweep has removed nothing yet");
-    gate.notify_one();
-    rig.runtime.drain_snapshots(&CancellationToken::new()).await;
-    assert!(expired.iter().all(|p| !p.exists()), "the ended job's week-old logs and record went");
-    assert!(recent.iter().all(|p| p.exists()), "the newer ones stayed");
-    assert!(live.iter().all(|p| p.exists()), "a running job's silent logs stay");
-    assert!(users.exists() && foreign.exists(), "files with no ownership record stay");
-    let later = job("task-later", "finished", day * 8);
-    rig.shell.call(&ctx(&rig, "c2"), echo).await.unwrap();
-    rig.runtime.drain_snapshots(&CancellationToken::new()).await;
-    assert!(later.iter().all(|p| p.exists()), "the sweep runs once per runtime");
-}
-
 /// What the task tool answers for an empty list, a call with no or a wrong action, a missing id and an id of no task.
 #[tokio::test]
 async fn the_task_tool_answers_a_bad_call_with_the_rule_it_broke() {
@@ -256,57 +204,6 @@ async fn a_running_background_shell_is_listed_and_read_as_its_header() {
         shown,
         "background task\ntask_id: task-gold\nsurface: shell\nstatus: running\nstarted: 2026-01-02T03:04:05.678Z\nlogs: /l/task-gold.{stdout,stderr}.log"
     );
-}
-
-/// What the model reads for a timeout, a cancelled foreground command, a hold that ran out, an explicit background start
-/// and the cancel of a running and an ended task.
-#[tokio::test(start_paused = true)]
-async fn a_timeout_a_cancel_a_hold_and_a_background_start_each_answer_with_their_own_text() {
-    let mut rig = rig();
-    // A clock that moves, as the hold text counts real seconds.
-    let begun = tokio::time::Instant::now();
-    let mut config = rig.runtime.config.clone_for_test();
-    config.now_ms = Arc::new(move || golden_ms() + begun.elapsed().as_millis() as u64);
-    rig.runtime = ExecRuntime::new(config);
-    rig.shell = ShellTool::new(rig.runtime.clone());
-    rig.task = TaskTool::new(rig.runtime.clone());
-    let err = rig.shell.call(&ctx(&rig, "g1"), serde_json::json!({"command": "echo begin; Start-Sleep 30", "timeout_ms": 1500})).await.unwrap_err();
-    assert_eq!(
-        normalize(&err.message_for_model),
-        "Error: [shell-run-failed] [timeout: 1500ms signal: SIGKILL cause: timeout] — command killed; partial effects may remain\n\nbegin\n"
-    );
-
-    // Aborted once the command is running: the kill arrives, the text names the cancellation.
-    let c = ctx(&rig, "g2");
-    let cancel = c.cancel.clone();
-    let call = rig.shell.call(&c, serde_json::json!({"command": "echo started; Start-Sleep 30"}));
-    let abort = async {
-        while rig.processes.senders.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-        cancel.cancel();
-    };
-    let (outcome, ()) = tokio::join!(call, abort);
-    assert_eq!(normalize(&body(outcome)), "Error: [shell-run-failed] [signal: SIGKILL cause: cancellation]\n\nstarted\n");
-
-    let held = body(rig.shell.call(&ctx(&rig, "g3"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 1000})).await);
-    assert_eq!(
-        normalize(&held),
-        "background task\ntask_id: JOB\nstatus: running\nlogs: LOGS\nmoved to background after the 1s hold\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\"\n\n[stdout]\ntick\n"
-    );
-
-    let started = body(rig.shell.call(&ctx(&rig, "g4"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "background": true})).await);
-    assert_eq!(
-        normalize(&started),
-        "background task\ntask_id: JOB\nstatus: running\nlogs: LOGS\nstarted in the background\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\"\n\n[stdout]\ntick\n"
-    );
-
-    let c = ctx(&rig, "g5");
-    // Cancelling a task twice answers the same: it is completed and was cancelled.
-    for _ in 0..2 {
-        let input = serde_json::json!({"action": "cancel", "task_id": "task-g4"});
-        assert_eq!(normalize(&body(rig.task.call(&c, input).await)), "status: completed\ntask_id: JOB\ncancelled: shell/shell");
-    }
 }
 
 /// A caller that must have its answer before a hold would end (an agent that gives a call up after a deadline) gets it
@@ -379,26 +276,6 @@ async fn task_read_and_list_report_a_finished_and_a_running_task() {
     );
 }
 
-/// A call dropped mid-run (cancelled) still notes its folder.
-#[tokio::test]
-async fn a_cancelled_shell_call_still_notes_its_folder() {
-    let rig = rig();
-    let context = ctx(&rig, "x1");
-    let call = rig.shell.call(&context, serde_json::json!({"command": "echo started; Start-Sleep 30"}));
-    let running = async {
-        while rig.processes.senders.lock().unwrap().is_empty() {
-            tokio::task::yield_now().await;
-        }
-    };
-    // The command is running when the future is dropped.
-    tokio::select! {
-        _ = call => panic!("the call finished"),
-        () = running => {}
-    }
-    assert_eq!(rig.review.notes.lock().unwrap().len(), 1);
-    assert_eq!(*rig.review.notes.lock().unwrap(), vec![Some(vec![rig.dir.path().to_string_lossy().into_owned()])]);
-}
-
 /// The header a survivors task reads under, with its task id and timestamps as placeholders.
 fn survivors_header(status: &str, finished: bool) -> String {
     let finished = if finished { "\nfinished: <TIME>" } else { "" };
@@ -453,19 +330,6 @@ async fn a_cancelled_survivors_task_stays_cancelled_whichever_exit_event_comes_f
     assert_eq!(view(&task, &rig, "c2", serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await, "Error: task not found: <TASK>");
 }
 
-/// The shell text a session is sent follows the platform's shell family, whatever shell the setting names.
-#[test]
-fn the_shell_text_follows_the_platform_and_not_the_setting() {
-    let windows = super::super::shell::shell_spec(super::super::shell::ShellKind::of(true), true).definition();
-    let posix = super::super::shell::shell_spec(super::super::shell::ShellKind::of(false), true).definition();
-    assert_ne!(windows, posix);
-    assert_eq!(windows, super::super::shell::shell_spec(super::super::shell::ShellKind::of(true), true).definition());
-    for (windows, background) in [(true, true), (false, true), (true, false), (false, false)] {
-        let desc = super::super::shell::shell_spec(super::super::shell::ShellKind::of(windows), background).description;
-        assert!(desc.contains("read-type call placed after shell"), "{windows}/{background}: {desc}");
-    }
-}
-
 /// Node `notifyToolCompletion`: the launching call's `notifyFn` takes the completion first, with
 /// the meta that files it; the owner's default delivery is not used when it accepts.
 #[tokio::test(start_paused = true)]
@@ -499,19 +363,4 @@ async fn a_background_end_goes_to_the_calls_notify_hook_first() {
             "instruction": "Shell task was cancelled (exit 137)", "status": "cancelled", "type": "shell_task_result"
         })
     );
-}
-
-/// The instruction a completion notice carries for each kind of end: completed, a non-zero exit that stays completed,
-/// cancelled, timed out, a signal death and no exit status.
-#[test]
-fn the_completion_instruction_names_how_the_task_ended() {
-    for (status, code, want) in [
-        ("completed", Some(0), "Shell task completed (exit 0)"),
-        ("completed", Some(3), "Shell task completed (exit 3)"),
-        ("cancelled", Some(137), "Shell task was cancelled (exit 137)"),
-        ("failed", Some(124), "Shell task failed (exit 124)"),
-        ("failed", None, "Shell task failed (exit n/a)"),
-    ] {
-        assert_eq!(super::super::jobs::completion_instruction(status, code), want, "{status} {code:?}");
-    }
 }

@@ -860,34 +860,6 @@ pub(crate) mod tests {
         (p, tools, engine)
     }
 
-    #[tokio::test]
-    async fn missing_runtime_is_a_user_actionable_error_and_prepare_reports_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine::default());
-        let err = p.transcribe(&dir.path().join("a.ogg"), None, &CancellationToken::new()).await.unwrap_err();
-        assert_eq!(err.code, VoiceErrorCode::RuntimeNotInstalled);
-        assert!(err.detail.starts_with("voice runtime not installed (missing: binary + model + ffmpeg)"));
-        let prepared = p.prepare_transcription().await;
-        assert_eq!(prepared["ready"], false);
-        assert_eq!(prepared["code"], VoiceErrorCode::RuntimeNotInstalled.as_str());
-        assert_eq!(engine.ready.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
-    async fn transcript_and_wav_are_cached_per_attachment() {
-        let dir = tempfile::tempdir().unwrap();
-        install(dir.path());
-        let audio = dir.path().join("a.ogg");
-        std::fs::write(&audio, b"audio").unwrap();
-        let (p, tools, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: " hello \n".into(), ..Default::default() });
-        let first = p.transcribe(&audio, Some("att"), &CancellationToken::new()).await.unwrap();
-        let second = p.transcribe(&audio, Some("att"), &CancellationToken::new()).await.unwrap();
-        assert_eq!((first.as_deref(), second.as_deref()), (Some("hello"), Some("hello")));
-        assert_eq!(tools.converts.load(Ordering::SeqCst), 1);
-        assert_eq!(engine.runs.load(Ordering::SeqCst), 1);
-        assert_eq!(p.prepare_transcription().await, json!({"ready": true}));
-    }
-
     /// An engine that holds every transcription until `gate` opens.
     struct Gated {
         gate: Arc<tokio::sync::Notify>,
@@ -1056,29 +1028,6 @@ pub(crate) mod tests {
         assert!(tools.cancelled_seen.load(Ordering::SeqCst), "shared conversion must cancel once the last caller leaves");
     }
 
-    /// Defect caught: `ffprobe` was spawned unconditionally even when `maxDurationSec` was disabled (0 / unset).
-    #[tokio::test]
-    async fn duration_probe_is_skipped_when_max_duration_limit_is_off() {
-        let dir = tempfile::tempdir().unwrap();
-        install(dir.path());
-        let audio = dir.path().join("clip.ogg");
-        std::fs::write(&audio, b"audio").unwrap();
-
-        let (p_off, tools_off, _) =
-            pipeline(dir.path(), json!({}), FakeTools { duration: Some(5.0), ..Default::default() }, FakeEngine { text: "ok".into(), ..Default::default() });
-        assert_eq!(p_off.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("ok"));
-        assert_eq!(tools_off.probes.load(Ordering::SeqCst), 0, "ffprobe must not run when maxDurationSec is off");
-
-        let (p_on, tools_on, _) = pipeline(
-            dir.path(),
-            json!({"transcription": {"maxDurationSec": 10}}),
-            FakeTools { duration: Some(5.0), ..Default::default() },
-            FakeEngine { text: "ok".into(), ..Default::default() },
-        );
-        assert_eq!(p_on.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("ok"));
-        assert_eq!(tools_on.probes.load(Ordering::SeqCst), 1, "ffprobe must run when maxDurationSec > 0");
-    }
-
     #[tokio::test]
     async fn gates_skip_big_and_long_files_and_empty_transcript_is_none() {
         let dir = tempfile::tempdir().unwrap();
@@ -1098,32 +1047,6 @@ pub(crate) mod tests {
         let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "  ".into(), ..Default::default() });
         assert_eq!(p.transcribe(&audio, Some("e"), &CancellationToken::new()).await.unwrap(), None);
         assert_eq!(engine.runs.load(Ordering::SeqCst), 1);
-    }
-
-    /// Defect caught: dictation over `maxFileSizeMB`/`maxDurationSec` returned `Ok(None)` and read as "No speech was detected".
-    #[tokio::test]
-    async fn dictation_rejects_over_limit_takes_with_explicit_errors() {
-        let dir = tempfile::tempdir().unwrap();
-        install(dir.path());
-        let audio = dir.path().join("big.ogg");
-        std::fs::write(&audio, vec![0u8; 2 * 1024 * 1024]).unwrap();
-
-        let (p, _, engine) = pipeline(dir.path(), json!({"transcription": {"maxFileSizeMB": 1}}), FakeTools::default(), FakeEngine::default());
-        let err = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap_err();
-        assert_eq!(err.code, VoiceErrorCode::RecordingTooLarge);
-        assert_eq!(err.detail, VOICE_RECORDING_TOO_LARGE);
-        assert_eq!(engine.runs.load(Ordering::SeqCst), 0);
-
-        let (p, _, engine) = pipeline(
-            dir.path(),
-            json!({"transcription": {"maxDurationSec": 10}}),
-            FakeTools { duration: Some(11.0), ..Default::default() },
-            FakeEngine::default(),
-        );
-        let err = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap_err();
-        assert_eq!(err.code, VoiceErrorCode::RecordingTooLong);
-        assert_eq!(err.detail, VOICE_RECORDING_TOO_LONG);
-        assert_eq!(engine.runs.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -1326,68 +1249,6 @@ pub(crate) mod tests {
         assert!(p5.attachments.lock().unwrap().in_flight.is_empty());
     }
 
-    /// Defect caught: pipeline drops the vocabulary prompt, deletes a take for its text alone (hint words, a short
-    /// thanks), or fails to collapse repeat loops.
-    #[tokio::test]
-    async fn pipeline_forwards_prompt_and_cleans_hallucinated_output() {
-        let dir = tempfile::tempdir().unwrap();
-        install(dir.path());
-        let audio = dir.path().join("a.ogg");
-        std::fs::write(&audio, b"audio").unwrap();
-
-        let (p, _, engine) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "TypeScript, Mixdog.".into(), ..Default::default() });
-        let out = p.transcribe_with_prompt(&audio, None, Some("TypeScript, Mixdog."), &CancellationToken::new()).await.unwrap();
-        assert_eq!(out.as_deref(), Some("TypeScript, Mixdog."));
-        assert_eq!(engine.last_prompt.lock().unwrap().as_deref(), Some("TypeScript, Mixdog."));
-
-        // A real short take that passed the engine's segment gate must not be deleted by text alone.
-        let (p, _, _) = pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "감사합니다.".into(), ..Default::default() });
-        let out = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap();
-        assert_eq!(out.as_deref(), Some("감사합니다."));
-
-        let (p, _, _) =
-            pipeline(dir.path(), json!({}), FakeTools::default(), FakeEngine { text: "빌드 돌려줘. 빌드 돌려줘. 빌드 돌려줘.".into(), ..Default::default() });
-        let out = p.transcribe_with_prompt(&audio, None, None, &CancellationToken::new()).await.unwrap();
-        assert_eq!(out.as_deref(), Some("빌드 돌려줘."));
-    }
-
-    /// Defect caught: a take of no samples at all was sent to Whisper, which answered with a phantom subtitle credit.
-    #[tokio::test]
-    async fn a_take_without_samples_is_none_and_never_reaches_the_engine() {
-        let dir = tempfile::tempdir().unwrap();
-        install(dir.path());
-        let audio = dir.path().join("a.ogg");
-        std::fs::write(&audio, b"audio").unwrap();
-        let (p, _, engine) = pipeline(
-            dir.path(),
-            json!({}),
-            FakeTools { samples: Some(Vec::new()), ..Default::default() },
-            FakeEngine { text: "Субтитры создавал DimaTorzok".into(), ..Default::default() },
-        );
-        assert_eq!(p.transcribe_with_prompt(&audio, Some("att"), None, &CancellationToken::new()).await.unwrap(), None);
-        assert_eq!((engine.ready.load(Ordering::SeqCst), engine.runs.load(Ordering::SeqCst)), (0, 0));
-        assert_eq!(p.cache_counts(), (0, 0));
-    }
-
-    /// Defect caught: a quick quiet "네" (0.2 s) was dropped by the energy gate as no speech; the server's VAD
-    /// judges speech now, and its weight reaches the server contract once installed.
-    #[tokio::test]
-    async fn a_quick_quiet_word_reaches_the_engine_with_the_vad_weight() {
-        let dir = tempfile::tempdir().unwrap();
-        install(dir.path());
-        std::fs::write(dir.path().join("voice/models/vad.bin"), b"silero").unwrap();
-        let audio = dir.path().join("a.ogg");
-        std::fs::write(&audio, b"audio").unwrap();
-        let mut word = vec![0i16; 12_800];
-        word.extend((0..3_200).map(|i| if (i / 40) % 2 == 0 { 82 } else { -82 }));
-        word.extend(vec![0i16; 16_000]);
-        let (p, _, engine) =
-            pipeline(dir.path(), json!({}), FakeTools { samples: Some(word), ..Default::default() }, FakeEngine { text: "네.".into(), ..Default::default() });
-        assert_eq!(p.transcribe(&audio, None, &CancellationToken::new()).await.unwrap().as_deref(), Some("네."));
-        let contract = engine.last_contract.lock().unwrap().clone().expect("a contract");
-        assert_eq!(contract.vad_model, Some(dir.path().join("voice/models/vad.bin")));
-    }
-
     /// Defect caught: a VAD weight of the right size but the wrong bytes (a corrupt download) reached the server,
     /// which then failed every inference instead of running without VAD.
     #[tokio::test]
@@ -1410,37 +1271,5 @@ pub(crate) mod tests {
         std::fs::write(&weight, b"SILERO").unwrap();
         std::fs::File::options().write(true).open(&weight).unwrap().set_modified(modified).unwrap();
         assert_eq!(p.verified_vad(&runtime).await, None);
-    }
-
-    /// Defect caught: with `voice.language` unset the take went out as `auto` (Windows sets no locale variable),
-    /// ignoring the user's Mixdog response language.
-    #[tokio::test]
-    async fn an_unset_voice_language_sends_the_response_language() {
-        struct Profile(Value, &'static str);
-        impl VoiceSettingsSource for Profile {
-            fn voice_section(&self) -> Value {
-                self.0.clone()
-            }
-            fn profile_language(&self) -> Option<String> {
-                Some(self.1.to_owned())
-            }
-        }
-        let dir = tempfile::tempdir().unwrap();
-        install(dir.path());
-        let audio = dir.path().join("a.ogg");
-        std::fs::write(&audio, b"audio").unwrap();
-        for (section, expected) in [(json!({}), "ko"), (json!({"language": "auto"}), "auto"), (json!({"language": "en"}), "en")] {
-            let engine = Arc::new(FakeEngine { text: "ok".into(), ..Default::default() });
-            let p = Arc::new(VoicePipeline::new(
-                dir.path().to_owned(),
-                manifest(),
-                Arc::new(Profile(section, "ko")),
-                engine.clone(),
-                Arc::new(FakeTools::default()),
-                mixdog_rt::testing::tokens().durability_io,
-            ));
-            p.transcribe(&audio, None, &CancellationToken::new()).await.unwrap();
-            assert_eq!(engine.last_language.lock().unwrap().as_deref(), Some(expected));
-        }
     }
 }

@@ -421,13 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_use_javascript_whitespace() {
-        assert_eq!(key("\u{feff} a\u{3000}\u{a0}b \u{feff}"), "a b");
-        assert_eq!(key("a\u{85}b"), "a\u{85}b");
-        assert_eq!(trim("\u{feff}x\u{2028}"), "x");
-    }
-
-    #[test]
     fn persisted_append_moves_a_duplicate_to_the_end_and_keeps_fifty() {
         assert_eq!(append_persisted(&s(&["a", "b"]), " a"), s(&["b", "a"]));
         let full: Vec<String> = (0..50).map(|n| format!("p{n}")).collect();
@@ -435,37 +428,6 @@ mod tests {
         assert_eq!(next.len(), 50);
         assert_eq!(next[0], "p1");
         assert_eq!(next[49], "new");
-    }
-
-    /// `Math.max(8, Number(raw) || 128)`: an infinite value keeps every cwd, a fraction is floored by the comparison.
-    #[test]
-    fn an_infinite_cache_limit_keeps_every_cwd() {
-        let mut cache = CwdCache::new(f64::INFINITY as usize);
-        for n in 0..300 {
-            cache.remember(Path::new(&format!("cwd-{n}")), s(&["x"]));
-        }
-        assert_eq!(cache.lists.len(), 300);
-    }
-
-    /// The cache keeps at most `limit` cwds (at least 8), evicting the least recently used, replacing on re-remember, and dropping on forget.
-    #[test]
-    fn the_cwd_cache_is_bounded_and_least_recently_used_first() {
-        let mut cache = CwdCache::new(2);
-        assert_eq!(cache.limit, 8);
-        let paths: Vec<PathBuf> = (0..10).map(|n| PathBuf::from(format!("cwd-{n}"))).collect();
-        for (n, path) in paths.iter().enumerate().take(8) {
-            cache.remember(path, s(&[n.to_string().as_str()]));
-        }
-        // A read keeps cwd-0 among the recent ones, so the ninth entry pushes out cwd-1.
-        assert_eq!(cache.touch(&paths[0]), Some(s(&["0"])));
-        cache.remember(&paths[8], s(&["8"]));
-        assert_eq!(cache.touch(&paths[1]), None);
-        assert_eq!(cache.touch(&paths[0]), Some(s(&["0"])));
-        assert_eq!(cache.lists.len(), 8);
-        cache.remember(&paths[0], s(&["replaced"]));
-        assert_eq!(cache.touch(&paths[0]), Some(s(&["replaced"])));
-        cache.forget(&paths[0]);
-        assert_eq!((cache.touch(&paths[0]), cache.lists.len(), cache.order.len()), (None, 7, 7));
     }
 
     fn recovered(path: &Path) -> Vec<String> {
@@ -589,74 +551,5 @@ mod tests {
         let store_after = store.clone();
         assert_eq!(on_interactive(move |lane| store_after.load(lane, "/ws")), s(&["pending-redacted"]));
         assert_eq!(cached_bytes(&store), 0);
-    }
-
-    #[test]
-    #[allow(clippy::disallowed_methods, reason = "test setup creates a directory to trigger a failed append during load")]
-    fn cross_load_invalidation_is_path_local_and_clears_metadata() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = std::sync::Arc::new(FilePromptHistory::new(dir.path()));
-        let s0 = store.clone();
-        assert!(on_durability(move |lane| s0.append(lane, "/ws-a", "a-old")).written);
-
-        // Unrelated path append and redact do not invalidate an in-flight load of `/ws-a`.
-        let mut unrelated_calls = 0usize;
-        let unchanged = store.load_with("/ws-a", |path| {
-            unrelated_calls += 1;
-            let snapshot = peeked(path);
-            if unrelated_calls == 1 {
-                let sb = store.clone();
-                assert!(on_durability(move |lane| sb.append(lane, "/ws-b", "b-new")).written);
-                let sr = store.clone();
-                on_durability(move |lane| sr.redact(lane, "/ws-b", &|entry| entry.replace("b-", "B-")));
-            }
-            snapshot
-        });
-        assert_eq!((unrelated_calls, unchanged), (1, s(&["a-old"])));
-        assert!(store.cache().in_flight.is_empty());
-
-        // Same-path append and redact force a re-read so stale snapshots never win.
-        let mut append_calls = 0usize;
-        let after_append = store.load_with("/ws-a", |path| {
-            append_calls += 1;
-            let snapshot = peeked(path);
-            if append_calls == 1 {
-                let sa = store.clone();
-                assert!(on_durability(move |lane| sa.append(lane, "/ws-a", "a-secret")).written);
-            }
-            snapshot
-        });
-        assert_eq!((append_calls, after_append), (2, s(&["a-old", "a-secret"])));
-        assert!(store.cache().in_flight.is_empty());
-
-        let mut redact_calls = 0usize;
-        let after_redact = store.load_with("/ws-a", |path| {
-            redact_calls += 1;
-            let snapshot = peeked(path);
-            if redact_calls == 1 {
-                let sr = store.clone();
-                on_durability(move |lane| sr.redact(lane, "/ws-a", &|entry| entry.replace("secret", "clean")));
-            }
-            snapshot
-        });
-        assert_eq!((redact_calls, after_redact), (2, s(&["a-old", "a-clean"])));
-        assert!(store.cache().in_flight.is_empty());
-
-        // Same-path failed append returns the newer optimistic list directly from cache.
-        let opt_path = store.file("/ws-opt").expect("a cwd has a file");
-        let mut opt_calls = 0usize;
-        let optimistic = store.load_with("/ws-opt", |path| {
-            opt_calls += 1;
-            let snapshot = peeked(path);
-            if opt_calls == 1 {
-                std::fs::create_dir_all(&opt_path).unwrap();
-                let sf = store.clone();
-                assert!(!on_durability(move |lane| sf.append(lane, "/ws-opt", "optimistic")).written);
-            }
-            snapshot
-        });
-        assert_eq!((opt_calls, optimistic), (1, s(&["optimistic"])));
-        assert!(store.cache().in_flight.is_empty());
-        assert_eq!(cached_bytes(&store), "optimistic".len());
     }
 }

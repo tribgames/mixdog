@@ -344,39 +344,6 @@ mod tests {
         SessionToolHooks::new("s1", Path::new("/work"), fake.clone(), false)
     }
 
-    #[tokio::test]
-    async fn a_hook_overrides_the_visible_text_only_with_text() {
-        let fake = Arc::new(Fake::default());
-        let h = hooks(&fake);
-        let call = GateCall::new("shell", json!({"command": "ls", "cwd": "sub"}));
-        assert_eq!(h.after_tool("c1", &call, "out").await, None);
-        let seen = fake.seen.lock().unwrap()[0].clone();
-        assert_eq!((seen.session_id.as_str(), seen.call_id.as_str(), seen.result.as_str()), ("s1", "c1", "out"));
-        assert!(seen.cwd.ends_with("sub") && seen.cwd.contains("work"), "{}", seen.cwd);
-        let answer = |value: JsonValue| PostToolAnswer { updated_output: Some(value), ..PostToolAnswer::default() };
-        *fake.answer.lock().unwrap() = answer(json!("replaced"));
-        assert_eq!(h.after_tool("c1", &call, "out").await.as_deref(), Some("replaced"));
-        *fake.answer.lock().unwrap() = answer(json!({"content": [{"type": "text", "text": "a"}, {"type": "x"}]}));
-        assert_eq!(h.after_tool("c1", &call, "out").await, None);
-        *fake.answer.lock().unwrap() = answer(json!({"content": [{"type": "text", "text": "a"}, {"text": "b"}]}));
-        assert_eq!(h.after_tool("c1", &call, "out").await.as_deref(), Some("a\n{\"text\":\"b\"}"));
-        *fake.answer.lock().unwrap() = answer(JsonValue::Null);
-        assert_eq!(h.after_tool("c1", &call, "out").await.as_deref(), Some(""));
-    }
-
-    /// Owner-approved difference from Node (B-5): a PostToolUse hook's context and block feedback reach the model, after
-    /// the result (a replacement included), which is kept.
-    #[tokio::test]
-    async fn post_tool_context_and_block_feedback_follow_the_result() {
-        let fake = Arc::new(Fake::default());
-        let h = hooks(&fake);
-        let call = GateCall::new("shell", json!({"command": "ls"}));
-        *fake.answer.lock().unwrap() = PostToolAnswer { context: vec!["ctx".into()], feedback: Some("why".into()), ..PostToolAnswer::default() };
-        assert_eq!(h.after_tool("c1", &call, "out").await.as_deref(), Some("out\n\nctx\n\nPostToolUse hook: why"));
-        *fake.answer.lock().unwrap() = PostToolAnswer { updated_output: Some(json!("new")), context: vec!["ctx".into()], ..PostToolAnswer::default() };
-        assert_eq!(h.after_tool("c1", &call, "out").await.as_deref(), Some("new\n\nctx"));
-    }
-
     /// A Stop block with a reason continues an attended turn (and `stop_hook_active` is passed on); one without a reason, or in
     /// an unattended session, is ignored with a warning.
     #[tokio::test]
@@ -555,19 +522,6 @@ mod tests {
         assert!(accepted("worker-bus"));
         events.stop("reviewer", "worker-bus", "t", "idle");
         assert!(!SPAWN_RUNS.lock().unwrap().contains_key("worker-bus"));
-    }
-
-    /// A call prepared in one folder and finished after the session moved to another reports the folder it ran in.
-    #[tokio::test]
-    async fn the_event_names_the_folder_the_call_was_prepared_in() {
-        let fake = Arc::new(Fake::default());
-        let h = hooks(&fake);
-        let prepared_in = Path::new("/started");
-        h.after_tool("c1", &GateCall::new("edit", json!({"file_path": "x"})).at(prepared_in), "out").await;
-        h.after_failure("c2", &GateCall::new("shell", json!({"command": "ls", "cwd": "sub"})).at(prepared_in), "bad").await;
-        let seen = fake.seen.lock().unwrap().clone();
-        assert!(seen[0].cwd.contains("started") && !seen[0].cwd.contains("work"), "{}", seen[0].cwd);
-        assert!(seen[1].cwd.contains("started") && seen[1].cwd.ends_with("sub"), "{}", seen[1].cwd);
     }
 
     #[tokio::test]

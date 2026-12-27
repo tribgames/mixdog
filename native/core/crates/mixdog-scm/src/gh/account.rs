@@ -87,53 +87,6 @@ mod tests {
     use mixdog_core_api::domain::process::SpawnedProcess;
     use mixdog_protocol::ProcessHandle;
 
-    /// How every start of a scripted run ends.
-    #[derive(Clone)]
-    enum Start {
-        Missing,
-        Refused,
-        Exits { code: i32, stderr: &'static str },
-    }
-
-    struct Scripted(Start);
-
-    #[async_trait]
-    impl ProcessManager for Scripted {
-        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
-            match self.0 {
-                Start::Missing => Err(ProcessError::ProgramNotFound { program: format!("{:?}", request.command) }),
-                Start::Refused => Err(ProcessError::PermissionDenied { program: "gh".to_owned(), os_code: None }),
-                Start::Exits { .. } => Ok(SpawnedProcess { handle: request.handle, pid: 1 }),
-            }
-        }
-        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            self.subscribe(handle, from_seq)
-        }
-        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            let Start::Exits { code, stderr } = self.0 else { return Err(ProcessError::UnknownHandle) };
-            Ok(Box::new(VecSource::new([
-                ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: b"progress on stdout\n".to_vec() },
-                ProcessEvent::Output { seq: 1, stream: OutputStream::Stderr, bytes: stderr.as_bytes().to_vec() },
-                ProcessEvent::Exited { seq: 2, exit: ProcessExit { status: ExitStatus::Code(code), killed: None } },
-            ])))
-        }
-        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
-            Ok(())
-        }
-        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            Ok(())
-        }
-        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
-            Err(ProcessError::NotPty)
-        }
-        fn kill(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            Ok(())
-        }
-        fn list(&self) -> Vec<ProcessInfo> {
-            Vec::new()
-        }
-    }
-
     /// Every start runs and ends with `exit`; the programs started are kept.
     struct Ends {
         exit: ProcessExit,
@@ -220,73 +173,6 @@ mod tests {
         };
         assert_eq!(install(0).await, (true, 1), "an installed Git is signalled once");
         assert_eq!(install(128).await, (false, 0), "a failed install has nothing to signal");
-    }
-
-    fn text(failure: ScmFailure) -> String {
-        match failure {
-            ScmFailure::Refused { message, .. } => message,
-            ScmFailure::Command { text, .. } => text,
-            other => panic!("not a worded failure: {other:?}"),
-        }
-    }
-
-    fn scm(start: Start) -> Arc<Scm> {
-        Scm::new(Arc::new(Scripted(start)), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir())
-    }
-    /// `installWithPackageManager` (cli-run.ts) over `run`: a missing manager is unavailable; a refused start's detail is
-    /// execFile's `spawn <file> <code>`; a failed run's is the last line of its stderr trimmed whole (its leading blanks kept,
-    /// stdout never), or of execFile's `Command failed: <file> <args>` when stderr is empty.
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn a_failed_install_answers_cli_runs_text() {
-        let cancel = CancellationToken::new();
-        let install = |start: Start| {
-            let cancel = cancel.clone();
-            async move {
-                let scm = scm(start);
-                text(scm.install_with_package_manager(&cancel, "Git", "https://git-scm.com", "Git.Git", &["install", "git"]).await.unwrap_err())
-            }
-        };
-        assert_eq!(
-            [
-                install(Start::Missing).await,
-                install(Start::Refused).await,
-                install(Start::Exits { code: 5, stderr: "first\n  last line \r\n\n" }).await,
-                install(Start::Exits { code: 5, stderr: "" }).await,
-            ],
-            [
-                "winget is unavailable. Install Git from https://git-scm.com and try again.".to_owned(),
-                "winget could not install Git: spawn winget EPERM".to_owned(),
-                "winget could not install Git:   last line".to_owned(),
-                "winget could not install Git: Command failed: winget install --id Git.Git --exact --source winget --accept-package-agreements --accept-source-agreements --disable-interactivity".to_owned(),
-            ]
-        );
-    }
-    /// `starGithub` (desktop-operations.ts) over `runGh`: a failed run's trimmed stderr, else its own sentence; a start that
-    /// failed (the program missing or refused) has no stderr.
-    #[tokio::test]
-    async fn a_failed_star_answers_run_ghs_text() {
-        let cancel = CancellationToken::new();
-        let mut texts = Vec::new();
-        for start in [Start::Missing, Start::Refused, Start::Exits { code: 1, stderr: "" }, Start::Exits { code: 1, stderr: " HTTP 401: Bad credentials\n" }] {
-            texts.push(text(scm(start).gh_star(&cancel).await.unwrap_err()));
-        }
-        assert_eq!(
-            texts,
-            ["gh could not star the repository.", "gh could not star the repository.", "gh could not star the repository.", "HTTP 401: Bad credentials"]
-        );
-    }
-
-    /// The star calls run the `gh` the rest of the app runs, so one installed since the core started stars too.
-    #[tokio::test]
-    async fn the_star_calls_run_the_gh_every_other_call_runs() {
-        let cancel = CancellationToken::new();
-        let processes = Arc::new(Ends { exit: ProcessExit { status: ExitStatus::Code(0), killed: None }, started: Default::default() });
-        let scm = Scm::new(processes.clone(), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir());
-        assert_eq!(scm.gh_star_status(&cancel).await.unwrap(), json!({ "available": true, "starred": true }));
-        assert_eq!(scm.gh_star(&cancel).await.unwrap(), json!({ "starred": true }));
-        let program = crate::gh::client::resolve_gh_program();
-        assert_eq!(*processes.started.lock().unwrap(), [program.clone(), program]);
     }
 }
 

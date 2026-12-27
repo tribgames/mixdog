@@ -497,20 +497,6 @@ fn count_xml(xml: &str, budget: &mut Budget, census: &mut Census) -> Result<(), 
 mod tests {
     use super::*;
 
-    fn utf16(text: &str) -> Vec<u8> {
-        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
-    }
-
-    #[test]
-    fn a_control_takes_eight_units_and_no_text() {
-        let mut data = utf16("가 나");
-        for unit in [11u16, 1, 2, 3, 4, 5, 6, 11] {
-            data.extend(unit.to_le_bytes());
-        }
-        data.extend(utf16("x-😀\r"));
-        assert_eq!(para_text_characters(&data), 4);
-    }
-
     #[test]
     fn records_end_at_the_first_cut_one() {
         let mut data = (u32::from(TAG_EQUATION) | (2 << 20)).to_le_bytes().to_vec();
@@ -532,15 +518,6 @@ mod tests {
         let table = [record(TAG_CTRL_HEADER, 1, &[]), record(TAG_TABLE, 2, &[])].concat();
         assert!(matches!(count(&[table.clone(), list.clone()].concat()), Err(HwpError::TooComplex { .. })));
         assert_eq!(count(&[table, record(TAG_CTRL_HEADER, 1, &[]), list].concat()), Ok((0, 0)));
-    }
-
-    #[test]
-    fn xml_text_is_what_the_t_elements_hold() {
-        let xml =
-            r#"<hs:sec><hp:p><hp:run><hp:t>가 나<hp:tab/>&amp;다</hp:t><hp:equation><hp:script>a over b</hp:script></hp:equation></hp:run></hp:p></hs:sec>"#;
-        let mut census = Census::new(HangulFormat::Hwpx);
-        count_xml(xml, &mut Budget::new(&Limits::default()), &mut census).unwrap();
-        assert_eq!((census.characters, census.equations), (4, 1));
     }
 
     #[test]

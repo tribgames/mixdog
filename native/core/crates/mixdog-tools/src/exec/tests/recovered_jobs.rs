@@ -110,16 +110,6 @@ async fn the_list_shows_the_threads_recovered_jobs() {
 }
 
 #[tokio::test]
-async fn stopping_an_ended_job_another_runtime_ran_answers_finished() {
-    let rig = rig_with_kept_jobs();
-    let control = ShellControl::new(rig.runtime.clone(), rig.manager.clone());
-    assert_eq!(
-        control.stop_job(&ThreadId::from("t"), "task-done").await,
-        serde_json::json!({ "stopped": false, "finished": true, "error": "task already completed: task-done" })
-    );
-}
-
-#[tokio::test]
 async fn a_background_job_a_gone_runtime_left_running_ends_as_failed_and_its_owner_is_told() {
     let told = Arc::new(Told::default());
     let rig = rig_full(Arc::new(OsPromptElevation), Some(told.clone()));

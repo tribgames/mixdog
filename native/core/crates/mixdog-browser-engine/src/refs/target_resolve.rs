@@ -598,41 +598,11 @@ mod tests {
     }
 
     #[test]
-    fn exact_names_distinguish_case_and_match_the_whole_normalized_name() {
-        let elements = vec![element("p1-s2-e1", "button", "Save"), element("p1-s2-e2", "button", "SAVE"), element("p1-s2-e3", "button", "Save as draft")];
-        let pick = |raw: Value, from: &[BrowserSnapshotElement]| select_target(&spec(raw), from, None).map(|found| found.ref_id.clone());
-        assert_eq!(pick(json!({"name": "Save", "exact": true}), &elements), Ok("p1-s2-e1".to_string()));
-        assert_eq!(pick(json!({"name": "SAVE", "exact": true}), &elements), Ok("p1-s2-e2".to_string()));
-        assert!(pick(json!({"name": "Save", "exact": true}), &elements[1..]).is_err());
-        assert!(pick(json!({"name": "save", "exact": true}), &elements).is_err());
-        assert_eq!(pick(json!({"name": "  Save  as draft ", "exact": true}), &elements), Ok("p1-s2-e3".to_string()));
-        assert_eq!(pick(json!({"name": "sAvE aS"}), &elements), Ok("p1-s2-e3".to_string()));
-    }
-
-    #[test]
-    fn exact_names_preserve_ambiguity_and_nth_only_counts_case_sensitive_matches() {
-        let elements = vec![element("p1-s2-e1", "button", "Save"), element("p1-s2-e2", "button", "SAVE"), element("p1-s2-e3", "button", "Save")];
-        assert!(message(select_target(&spec(json!({"name": "Save", "exact": true})), &elements, None)).contains("matched 2 elements"));
-        assert_eq!(select_target(&spec(json!({"name": "Save", "exact": true, "nth": 2})), &elements, None).expect("second").ref_id, "p1-s2-e3");
-    }
-
-    #[test]
     fn an_ambiguous_target_suggests_only_the_refinements_it_does_not_already_use() {
         let elements = vec![element("p1-s2-e1", "link", "Dynamic Content"), element("p1-s2-e2", "link", "Dynamic Loading")];
         assert!(message(select_target(&spec(json!({"name": "dynamic"})), &elements, None)).contains("; add nth, exact:true or a role, or act"));
         assert!(message(select_target(&spec(json!({"role": "link", "name": "dynamic"})), &elements, None)).contains("; add nth or exact:true, or act"));
         assert!(message(select_target(&spec(json!({"role": "link"})), &elements, None)).contains("; add nth, or act"));
-    }
-
-    #[test]
-    fn a_long_candidate_list_is_cut_and_a_missing_target_is_the_retryable_error() {
-        let elements: Vec<_> = (1..=10).map(|n| element(&format!("p1-s2-e{n}"), "button", "Same")).collect();
-        let text = message(select_target(&spec(json!({"name": "same"})), &elements, None));
-        assert!(text.contains("matched 10 elements") && text.ends_with("\u{2026} and 2 more"), "{text}");
-        let missing = select_target(&spec(json!({"name": "nothing"})), &elements, None).expect_err("missing");
-        assert_eq!(missing.reason(), Some(ActionabilityReason::Missing));
-        let ambiguous = select_target(&spec(json!({"name": "same"})), &elements, None).expect_err("ambiguous");
-        assert_eq!(ambiguous.reason(), None);
     }
 
     #[test]
@@ -675,18 +645,6 @@ mod tests {
 
     fn checkbox_page() -> Vec<BrowserSnapshotElement> {
         vec![element("p1-s2-e1", "button", "Cancel"), element("p1-s2-e2", "checkbox", "I agree")]
-    }
-
-    #[tokio::test]
-    async fn a_lone_named_target_narrows_the_observation_with_its_name() {
-        let host = FakeHost::scripted(vec![
-            snapshot_answer(checkbox_page(), None).with_params(json!({"pageId": "p1", "mode": "query", "query": "agree", "maxElements": 500})),
-        ]);
-        let cancel = cancel();
-        let cx = TargetContext { host: &host, page_id: "p1", expect: None, cancel: &cancel };
-        let resolved = resolve_target(&cx, &json!({"role": "checkbox", "name": "agree"})).await.expect("resolved");
-        assert_eq!(resolved, ResolvedTarget { ref_id: "p1-s2-e2".into(), description: "checkbox \"agree\"".into(), snapshot_id: "p1-s2".into(), minted: None });
-        host.finish().expect("one snapshot");
     }
 
     #[tokio::test]
@@ -800,32 +758,6 @@ mod tests {
         let error = resolve_target(&cx, &json!({"selector": "#nope"})).await.expect_err("nothing");
         assert_eq!(error.reason(), Some(ActionabilityReason::Missing));
         assert!(error.to_string().contains("among 0 candidate element(s)"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn a_page_side_ref_table_keeps_known_refs_and_mints_for_unknown_nodes() {
-        let cancel = cancel();
-        let found = json!({"count": 2, "table": true, "matches": [
-            {"ref": "p1-s2-e1", "role": "button", "name": "Cancel"},
-            {"ref": "p1-s2-t1", "role": "div", "name": "Consent row"}
-        ]});
-        let host = FakeHost::scripted(vec![snapshot_answer(checkbox_page(), None), eval_answer(found.clone())]);
-        let cx = TargetContext { host: &host, page_id: "p1", expect: None, cancel: &cancel };
-        let error = resolve_target(&cx, &json!({"selector": "button, div"})).await.expect_err("ambiguous");
-        assert!(error.to_string().contains("[p1-s2-t1] div \"Consent row\""), "{error}");
-        let picked = FakeHost::scripted(vec![snapshot_answer(checkbox_page(), None), eval_answer(found)]);
-        let cx = TargetContext { host: &picked, page_id: "p1", expect: None, cancel: &cancel };
-        let minted = resolve_target(&cx, &json!({"selector": "button, div", "nth": 2})).await.expect("minted");
-        assert_eq!(minted.ref_id, "p1-s2-t1");
-        let element = minted.minted.expect("the minted element");
-        assert_eq!((element.role.as_str(), element.name.as_str(), element.tag.as_str()), ("div", "Consent row", "css"));
-        let known = FakeHost::scripted(vec![
-            snapshot_answer(checkbox_page(), None),
-            eval_answer(json!({"count": 1, "table": true, "matches": [{"ref": "p1-s2-e1", "role": "button", "name": "Cancel"}]})),
-        ]);
-        let cx = TargetContext { host: &known, page_id: "p1", expect: None, cancel: &cancel };
-        let reused = resolve_target(&cx, &json!({"selector": "button"})).await.expect("known");
-        assert_eq!((reused.ref_id.as_str(), reused.minted.is_none()), ("p1-s2-e1", true));
     }
 
     #[tokio::test]

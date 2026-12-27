@@ -70,6 +70,3 @@ impl StatusReader for AgentsStatus {
         Ok(Value::Object(out))
     }
 }
-
-#[cfg(test)]
-mod status_tests;

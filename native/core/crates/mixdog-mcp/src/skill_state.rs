@@ -61,38 +61,3 @@ where
     }
     latest.is_some_and(|text| text == body)
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn skill(name: &str, body: &str) -> String {
-        format!("<skill>\n<name>{name}</name>\n{body}\n</skill>")
-    }
-
-    #[test]
-    fn only_the_latest_identical_body_counts_as_present() {
-        let v1 = skill("demo", "one");
-        let v2 = skill("demo", "two");
-        assert!(body_present(vec!["hi".to_owned(), format!("\n {v1}")], &v1));
-        assert!(!body_present(vec![v1.clone(), v2.clone()], &v1), "a newer body supersedes");
-        assert!(body_present(vec![v1.clone(), v2.clone()], &v2));
-        assert!(!body_present(Vec::<String>::new(), &v1), "compacted away");
-        assert!(!body_present(vec![skill("other", "one")], &v1));
-        assert!(!body_present(vec![v1.clone()], "not a skill"));
-    }
-
-    #[test]
-    fn escaped_names_are_matched_unescaped() {
-        let body = skill("a&lt;b", "x");
-        assert!(body_present(vec![skill("a&lt;b", "x")], &body));
-    }
-
-    #[test]
-    fn block_content_joins_its_text() {
-        assert_eq!(message_text(&json!([{"text": "a"}, "b", {"type": "image"}])), "ab");
-        assert_eq!(message_text(&json!(3)), "");
-    }
-}

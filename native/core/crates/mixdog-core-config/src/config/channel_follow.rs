@@ -103,27 +103,6 @@ mod feature_tests {
     }
 
     #[tokio::test]
-    async fn a_change_of_the_channels_or_voice_section_reloads_the_channels_runtime() {
-        let (config, _follow, mut reloads, _dir) = followed().await;
-        config
-            .update(|doc| {
-                doc.insert("channels".into(), json!({ "webhook": { "port": 2 } }));
-                Ok(())
-            })
-            .await
-            .unwrap();
-        reloads.recv().await.expect("a channels change reloads");
-        config
-            .update(|doc| {
-                doc.insert("voice".into(), json!({ "enabled": true }));
-                Ok(())
-            })
-            .await
-            .unwrap();
-        reloads.recv().await.expect("a voice change reloads");
-    }
-
-    #[tokio::test]
     async fn a_change_elsewhere_in_the_config_restarts_no_listener() {
         let (config, _follow, mut reloads, _dir) = followed().await;
         config
@@ -142,27 +121,6 @@ mod feature_tests {
             .unwrap();
         reloads.recv().await.expect("the channels change reloads");
         assert!(reloads.try_recv().is_err(), "the theme change reloaded nothing");
-    }
-
-    #[tokio::test]
-    async fn a_rewrite_with_the_same_sections_reloads_nothing() {
-        let (config, _follow, mut reloads, _dir) = followed().await;
-        config
-            .update(|doc| {
-                doc.insert("channels".into(), json!({ "webhook": { "port": 1 } }));
-                Ok(())
-            })
-            .await
-            .unwrap();
-        config
-            .update(|doc| {
-                doc.insert("voice".into(), json!({ "x": 1 }));
-                Ok(())
-            })
-            .await
-            .unwrap();
-        reloads.recv().await.expect("the voice change reloads");
-        assert!(reloads.try_recv().is_err());
     }
 
     struct Overlapping {

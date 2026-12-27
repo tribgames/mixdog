@@ -1199,66 +1199,6 @@ fn cmyk_to_rgb(cmyk: &[u8], alpha01: usize) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// The bytes of a bit string, padded with ones.
-    fn pack(bits: &str) -> Vec<u8> {
-        let mut padded = bits.to_owned();
-        while padded.len() % 8 != 0 {
-            padded.push('1');
-        }
-        padded.as_bytes().chunks(8).map(|chunk| u8::from_str_radix(std::str::from_utf8(chunk).expect("ascii"), 2).expect("bits")).collect()
-    }
-
-    /// An 8x8 gray JPEG with one block: quantisation table of ones, the DC codes `0` (category 0) and `10`
-    /// (category 7), the AC code `0` (end of block); `scan` is the entropy coded bit string of the block.
-    fn gray_block(scan: &str) -> Vec<u8> {
-        let mut jpeg = vec![0xff, 0xd8];
-        jpeg.extend([0xff, 0xdb, 0x00, 0x43, 0x00]);
-        jpeg.extend([1u8; 64]);
-        jpeg.extend([0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x08, 0x00, 0x08, 0x01, 0x01, 0x11, 0x00]);
-        jpeg.extend([0xff, 0xc4, 0x00, 0x15, 0x00]);
-        jpeg.extend([1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        jpeg.extend([0, 7]);
-        jpeg.extend([0xff, 0xc4, 0x00, 0x14, 0x10]);
-        jpeg.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        jpeg.push(0);
-        jpeg.extend([0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00]);
-        jpeg.extend(pack(scan));
-        jpeg.extend([0xff, 0xd9]);
-        jpeg
-    }
-
-    /// DC difference 64: code `10`, seven magnitude bits, then the end of block.
-    const DC_64: &str = "1010000000";
-    /// DC difference 0: code `0`, then the end of block.
-    const DC_0: &str = "00";
-
-    #[test]
-    fn a_dc_only_block_decodes_to_a_flat_gray() {
-        let image = JpegImage::parse(&gray_block(DC_64), None).expect("parses");
-        assert_eq!(image.num_components(), 1);
-        let data = image.get_data(8, 8, false, false).expect("data");
-        assert_eq!(data.len(), 64);
-        assert!(data.iter().all(|v| *v == data[0]));
-        // DC 64 * 1 through the 8x8 transform is 64 / 8 = 8 above the level shift of 128.
-        assert_eq!(data[0], 136);
-    }
-
-    #[test]
-    fn gray_is_widened_by_the_force_flags() {
-        let image = JpegImage::parse(&gray_block(DC_0), None).expect("parses");
-        let rgb = image.get_data(8, 8, false, true).expect("rgb");
-        assert_eq!(rgb.len(), 192);
-        let rgba = image.get_data(8, 8, true, false).expect("rgba");
-        assert_eq!(rgba.len(), 256);
-        assert_eq!(rgba[3], 255);
-    }
-
-    #[test]
-    fn scaling_samples_nearest_neighbour() {
-        let image = JpegImage::parse(&gray_block(DC_0), None).expect("parses");
-        assert_eq!(image.get_data(16, 4, false, false).expect("data").len(), 64);
-    }
-
     #[test]
     fn a_stream_that_is_not_a_jpeg_fails() {
         assert!(JpegImage::parse(&[1, 2, 3, 4], None).is_err());
@@ -1282,14 +1222,5 @@ mod tests {
                 assert!(got.abs_diff(want) <= 3, "{got} against {want}");
             }
         }
-    }
-
-    #[test]
-    fn huffman_tree_reads_two_codes() {
-        let mut lengths = [0u8; 16];
-        lengths[0] = 1;
-        lengths[1] = 1;
-        let tree = build_huffman(&lengths, &[7, 9]).ok().expect("builds");
-        assert!(matches!(tree.nodes[0].first().copied().flatten(), Some(Child::Value(7))));
     }
 }

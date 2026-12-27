@@ -101,10 +101,6 @@ impl PathMonitor {
         self.smoothed_rtt = (7.0 / 8.0) * self.smoothed_rtt + (1.0 / 8.0) * adjusted_rtt;
     }
 
-    pub fn smoothed_rtt_ms(&self) -> f64 {
-        self.smoothed_rtt
-    }
-
     /// The smoothed RTT once a round trip was measured; `None` while it is still the initial guess.
     pub fn measured_rtt_ms(&self) -> Option<f64> {
         self.sampled.then_some(self.smoothed_rtt)

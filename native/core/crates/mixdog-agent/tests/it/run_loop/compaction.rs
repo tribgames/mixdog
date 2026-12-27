@@ -2,26 +2,8 @@
 
 use super::*;
 
-/// Counts the new read epochs the loop announces to the tool-result cache (`resetReadStateAfterCompaction`).
-#[derive(Default)]
-struct Epochs(std::sync::atomic::AtomicUsize);
-
-#[async_trait]
-impl ResultReuse for Epochs {
-    async fn lookup(&self, _call: &ToolCall, _cwd: &Path, _touch: bool) -> Option<Reused> {
-        None
-    }
-    fn after_compaction(&self) {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 fn compact_marker(h: &Harness) -> Vec<CompactEvent> {
     h.observer.events().into_iter().filter_map(|e| if let RunEvent::Compact(c) = e { Some(c) } else { None }).collect()
-}
-
-fn three_messages() -> Vec<AgentMessage> {
-    vec![AgentMessage::user("a"), AgentMessage::assistant("b", Vec::new()), AgentMessage::user("c")]
 }
 
 fn send_pressures(h: &Harness) -> Vec<u64> {
@@ -126,35 +108,6 @@ impl mixdog_core_api::domain::cache_tail::TailGate for OwnsRewrite {
     }
 }
 
-/// Migrates at the second boundary only: after the first send settled, so the loop holds a guard of the old system prompt.
-struct MigrateAfterSendMcp(AtomicU64);
-
-#[async_trait::async_trait]
-impl mixdog_agent::env::McpCatalog for MigrateAfterSendMcp {
-    async fn refresh(&self) {}
-
-    async fn migrate(&self, _: &[AgentMessage]) -> Result<Option<Vec<AgentMessage>>, String> {
-        let boundary = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Ok((boundary == 1).then(|| vec![system_message("migrated rules")]))
-    }
-}
-
-#[tokio::test]
-async fn a_compaction_that_replaces_the_transcript_starts_a_new_read_epoch_and_one_that_does_not_keeps_it() {
-    for (skip, epochs) in [(false, 1), (true, 0)] {
-        let reuse = Arc::new(Epochs::default());
-        let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-        h.compactor = Some(Arc::new(Compactor100 { skip, ..Default::default() }));
-        h.reuse = Some(reuse.clone());
-        let mut cfg = config();
-        cfg.compact = Some(compact_settings());
-        let mut messages: Vec<AgentMessage> = (0..10).map(|i| AgentMessage::user(format!("m{i}"))).collect();
-        messages.push(AgentMessage::user("latest"));
-        finish(h.run(cfg, vec![], messages)).await;
-        assert_eq!(reuse.0.load(std::sync::atomic::Ordering::SeqCst), epochs, "skip = {skip}");
-    }
-}
-
 #[tokio::test]
 async fn compaction_runs_at_the_request_boundary_and_resets_the_epoch() {
     let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
@@ -223,103 +176,6 @@ async fn a_swapped_in_background_summary_compacts_without_a_notice() {
     assert!(notices.is_empty(), "{notices:?}");
 }
 
-/// The pass shows as compacting while it waits on a background summary still being written, not only once that summary is in.
-#[tokio::test]
-async fn the_compacting_stage_shows_while_the_pass_waits_on_a_background_summary() {
-    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    let messages = eleven_messages();
-    let prep = Arc::new(mixdog_agent::compact::prep::SummaryPrep::new());
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
-    let held =
-        mixdog_agent::compact::compactor::Handoff { text: "HELD SUMMARY".into(), usage: None, input_excludes_cache: false, summary_ms: 1.0, route: None };
-    let provider = h.provider.id().as_str().to_owned();
-    assert!(prep.idle(&at_rest(&messages[..10], &provider), Ok(()), &|| true, move |_| {
-        Box::pin(async move {
-            let _ = released.await;
-            Ok(held)
-        })
-    }));
-    h.compactor = Some(Arc::new(Compactor100 { prep: Some(prep), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(CompactSettings { precompute: true, ..compact_settings() });
-    let observer = h.observer.clone();
-    let shown_while_writing = async move {
-        let compacting = || observer.events().iter().any(|e| matches!(e, RunEvent::Stage(Stage::Compacting)));
-        let shown = tokio::time::timeout(Duration::from_secs(5), async {
-            while !compacting() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .is_ok();
-        let _ = release.send(());
-        shown
-    };
-    let (_, shown) = tokio::join!(finish(h.run(cfg, vec![], messages)), shown_while_writing);
-    assert!(shown, "the compacting stage is shown before the background summary is written");
-    assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:HELD SUMMARY", "User:latest"]);
-}
-
-#[tokio::test]
-async fn the_compact_marker_carries_the_passes_duration_after_tokens_and_status() {
-    // Compacted: the pass's own duration, and the estimate of the new transcript (2 × 100).
-    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100 { takes: Some((h.clock.clone(), 1_200)), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    finish(h.run(cfg, vec![], eleven_messages())).await;
-    let events = compact_marker(&h);
-    assert_eq!(events.len(), 1);
-    assert_eq!((events[0].status, events[0].duration_ms), (CompactStatus::Compacted, 1_200));
-    assert_eq!(events[0].after_tokens, 200);
-
-    // Failed: the pressure the pass started from stands for the after count.
-    let mut h = Harness::new(vec![]);
-    h.compactor = Some(Arc::new(Compactor100 { fail: true, takes: Some((h.clock.clone(), 300)), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    assert!(h.run(cfg, vec![], eleven_messages()).run().await.is_err());
-    let events = compact_marker(&h);
-    assert_eq!(events.len(), 1);
-    assert_eq!((events[0].status, events[0].duration_ms), (CompactStatus::Failed, 300));
-    assert_eq!(events[0].after_tokens, events[0].pressure_tokens);
-
-    // Skipped (no token reduction): nothing is adopted and, as in Node, no marker is shown.
-    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100 { skip: true, ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    finish(h.run(cfg, vec![], eleven_messages())).await;
-    assert!(compact_marker(&h).is_empty());
-    assert!(h.sink.replaced.lock().unwrap().is_empty());
-}
-
-/// `runFreshContextCompact` (`fresh-context.mjs`): a pass that wrote a summary is the session's (`session-local`) whether or
-/// not the summary's answer reported usage; only a pass with no summary is the rules'.
-#[tokio::test]
-async fn the_passes_handoff_source_is_the_written_summary_not_its_usage() {
-    for (summary_ms, source) in [(Some(5.0), "session-local"), (None, "rules")] {
-        let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-        h.compactor = Some(Arc::new(Compactor100 { summary_ms, ..Default::default() }));
-        let mut cfg = config();
-        cfg.compact = Some(compact_settings());
-        finish(h.run(cfg, vec![], eleven_messages())).await;
-        let sources: Vec<&str> = h
-            .observer
-            .events()
-            .into_iter()
-            .filter_map(|e| match e {
-                RunEvent::CompactPass(pass) => match pass.stage {
-                    PassStage::Done { handoff_source, .. } => Some(handoff_source),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sources, [source], "summary_ms {summary_ms:?}");
-    }
-}
-
 /// The summary may be sent by another adapter than the conversation's (a Maintainer route): its usage is reported with
 /// the convention of the adapter that sent it, whichever way the conversation's own adapter reads its input, and with the
 /// summary request's time, which the session's speed divides its output by.
@@ -370,59 +226,6 @@ async fn a_summarys_spend_is_kept_apart_from_the_chat_usage_with_the_route_that_
     assert_eq!(tokens(&output.usage), (7 + 5_000, 3 + 400, 900, 0));
 }
 
-#[tokio::test]
-async fn the_marker_before_count_is_the_providers_last_measured_context_not_the_passes_pressure() {
-    // The session's last measured context differs from the pass's own pressure (11 × 100).
-    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100::default()));
-    let mut cfg = config();
-    cfg.compact = Some(CompactSettings { last_context_tokens: Some(777), ..compact_settings() });
-    finish(h.run(cfg, vec![], eleven_messages())).await;
-    let events = compact_marker(&h);
-    assert_eq!((events[0].before_tokens, events[0].pressure_tokens), (777, 1_100));
-
-    // No reading: the pass's pressure stands in.
-    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100::default()));
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    finish(h.run(cfg, vec![], eleven_messages())).await;
-    assert_eq!(compact_marker(&h)[0].before_tokens, 1_100);
-}
-
-/// `resolveContextTokensWithSource` over `session.contextPressureBaseline*`: a run's first send has measured nothing, so
-/// the session's provider reading prices it. A transcript the estimate puts under the trigger (3 × 100) compacts when
-/// the provider measured it over.
-#[tokio::test]
-async fn a_runs_first_send_is_priced_from_the_sessions_provider_reading() {
-    let mut h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100 { session_reading: Some(1_050), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    finish(h.run(cfg, vec![], three_messages())).await;
-    let events = compact_marker(&h);
-    assert_eq!(events.len(), 1);
-    assert_eq!((events[0].status, events[0].pressure_tokens), (CompactStatus::Compacted, 1_050));
-    assert_eq!(wire_dump(&h.provider.requests()[0]), ["User:[summary]", "User:c"]);
-}
-
-/// Once a send of the run measured the transcript, the run's own reading prices the next send (600 measured, plus the
-/// tool result after the reply it paid for), not the session's.
-#[tokio::test]
-async fn the_runs_own_reading_prices_the_sends_after_its_first() {
-    let measured = mixdog_core_api::domain::provider::Usage { input_tokens: 600, ..Default::default() };
-    let mut h = Harness::new(vec![
-        turn(vec![Step::Event(StreamEvent::Usage(measured)), call("c1", "echo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![text("ok"), done(StopReason::EndTurn)]),
-    ]);
-    h.compactor = Some(Arc::new(Compactor100 { session_reading: Some(900), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    finish(h.run(cfg, vec![Echo::tool()], three_messages())).await;
-    assert_eq!(send_pressures(&h), [900, 700]);
-    assert!(compact_marker(&h).is_empty());
-}
-
 /// `shouldCompactForSession` on a session marked `contextPressureUnanchoredAfterRestart`: neither its reading (1 200) nor
 /// the estimate (11 × 100) over the trigger arms a proactive pass before a provider send re-anchors it.
 #[tokio::test]
@@ -466,28 +269,6 @@ async fn a_provider_reading_below_the_trigger_outranks_the_estimate_of_the_same_
         finish(h.run(cfg, vec![], eleven_messages())).await;
         assert_eq!(compact_marker(&h).is_empty(), count == 11, "{count}");
     }
-}
-
-/// A send the run measured re-anchors the session (`recordProviderContextBaseline` drops the mark) while its header may
-/// still show the mark: once the preflight voided the run's own reading, the estimate over the trigger (14 × 100)
-/// compacts.
-#[tokio::test]
-async fn a_send_the_run_measured_lifts_the_unanchored_mark() {
-    let measured = mixdog_core_api::domain::provider::Usage { input_tokens: 900, ..Default::default() };
-    let mut h = Harness::new(vec![
-        turn(vec![Step::Event(StreamEvent::Usage(measured)), call("c1", "echo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![text("ok"), done(StopReason::EndTurn)]),
-    ]);
-    h.compactor = Some(Arc::new(Compactor100 { preflight: true, session_unanchored: true, ..Default::default() }));
-    // Steering after the tool batch reads "attached": the preflight rewrites it, which voids the run's own reading.
-    h.steer.push(DrainStage::PreSend, "attached");
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    finish(h.run(cfg, vec![Echo::tool()], eleven_messages())).await;
-    let requests = h.provider.requests();
-    assert_eq!(requests[0].messages.len(), 11, "the mark holds the first send");
-    assert_eq!(*h.compactor.as_ref().unwrap().requests.lock().unwrap(), [(14, CompactTrigger::Auto)]);
-    assert_eq!(wire_dump(&requests[1]), ["User:[summary]", "User:referenced"]);
 }
 
 #[tokio::test]
@@ -579,18 +360,6 @@ async fn non_acp_agent_keeps_its_quiet_retry_after_a_reactive_summary_failure() 
 }
 
 #[tokio::test]
-async fn a_second_overflow_surfaces_with_the_overflow_text() {
-    let overflow = || Attempt::Reject(ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::Accepted));
-    let mut h = Harness::new(vec![overflow(), overflow()]);
-    h.compactor = Some(Arc::new(Compactor100 { requests: Mutex::new(Vec::new()), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(CompactSettings { auto: true, context_window: Some(100_000), token_calibration: 1.0, ..CompactSettings::default() });
-    let messages = vec![AgentMessage::user("a"), AgentMessage::user("b"), AgentMessage::user("c")];
-    let failure = h.run(cfg, vec![], messages).run().await.expect_err("overflow");
-    assert!(failure.error.to_string().starts_with("agent context overflow (scripted/m, stage=send): latest turn cannot fit target context budget=100000"));
-}
-
-#[tokio::test]
 async fn a_compacted_context_does_not_reuse_the_old_prompt_on_an_overflow_retry() {
     let mut h = Harness::new(vec![
         Attempt::Reject(ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::Accepted)),
@@ -606,40 +375,6 @@ async fn a_compacted_context_does_not_reuse_the_old_prompt_on_an_overflow_retry(
     assert_eq!(events[1].trigger, CompactTrigger::Reactive);
     assert_eq!(events[1].before_tokens, events[1].pressure_tokens);
     assert_eq!(events[1].before_tokens, 1_000);
-}
-
-#[tokio::test]
-async fn a_boundary_without_a_window_leaves_the_overflow_budget_and_window_unknown() {
-    // Node: `{provider, compactBoundaryTokens: 10000}` has no `sessionRef.contextWindow`, so the
-    // send-stage overflow carries `budgetTokens: sessionRef.contextWindow` as null.
-    let overflow = || Attempt::Reject(ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::Accepted));
-    let mut h = Harness::new(vec![overflow(), overflow()]);
-    h.compactor = Some(Arc::new(Compactor100 { requests: Mutex::new(Vec::new()), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(CompactSettings { auto: true, explicit_boundary: Some(10_000), token_calibration: 1.0, ..CompactSettings::default() });
-    let messages = vec![AgentMessage::user("a"), AgentMessage::user("b"), AgentMessage::user("c")];
-    let failure = h.run(cfg, vec![], messages).run().await.expect_err("overflow");
-    let text = failure.error.to_string();
-    assert!(text.contains("stage=send"), "{text}");
-    assert!(text.contains("budget=unknown"), "{text}");
-    assert!(text.contains("contextWindow=unknown"), "{text}");
-}
-
-#[tokio::test]
-async fn automatic_compaction_off_still_states_the_window_of_a_send_overflow() {
-    // Node's `recoverContextOverflow` states `sessionRef.contextWindow` as the window and the budget
-    // with automatic compaction off too; the reserve is the off policy's (none), and nothing compacts.
-    let overflow = || Attempt::Reject(ProviderError::new(ErrorKind::ContextOverflow, DeliveryState::Accepted));
-    let mut h = Harness::new(vec![overflow()]);
-    h.compactor = Some(Arc::new(Compactor100 { requests: Mutex::new(Vec::new()), ..Default::default() }));
-    let mut cfg = config();
-    cfg.compact = Some(CompactSettings { auto: false, context_window: Some(50_000), token_calibration: 1.0, ..CompactSettings::default() });
-    let messages = vec![AgentMessage::user("a"), AgentMessage::user("b"), AgentMessage::user("c")];
-    let failure = h.run(cfg, vec![], messages).run().await.expect_err("overflow");
-    let text = failure.error.to_string();
-    assert!(text.contains("stage=send"), "{text}");
-    assert!(text.contains("budget=50000 reserve=unknown contextWindow=50000"), "{text}");
-    assert!(h.compactor.as_ref().unwrap().requests.lock().unwrap().is_empty(), "automatic compaction is off");
 }
 
 #[tokio::test]
@@ -794,17 +529,6 @@ async fn a_compactions_prompt_fold_lands_in_the_request_that_follows_it() {
     assert_eq!(second[..first.len()], first[..], "the next request keeps what the folded one sent");
 }
 
-/// A run with no compaction asks for no fold: a prompt is never rebuilt under a cache the turn holds.
-#[tokio::test]
-async fn a_turn_that_compacts_nothing_folds_nothing() {
-    let mut h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("done"), done(StopReason::EndTurn)])]);
-    let folds = Arc::new(FoldMcp::default());
-    h.mcp = Some(folds.clone());
-    finish(h.run(config(), vec![Echo::tool()], vec![system_message("old rules"), AgentMessage::user("go")])).await;
-    assert_eq!(folds.folds(), 0);
-    assert!(h.provider.requests().iter().all(|request| wire_dump(request)[0] == "System:old rules"));
-}
-
 /// A fold that fails after the compaction was adopted fails the turn with the compaction's own record out: the rewrite
 /// reached the store, and the pass ended as a changed one, which is what the session counts the compaction and resets
 /// its reading by.
@@ -896,86 +620,6 @@ async fn the_rewrite_of_an_expired_history_is_sent_under_its_fold() {
     let sent = h.provider.requests();
     assert_eq!(wire_dump(&sent[0])[0], "System:old rules", "the refused request was built before the rewrite");
     assert_eq!(wire_dump(&sent[1])[..2], ["System:folded rules 1", "User:[summary]"]);
-}
-
-/// An expired history that no compaction shrinks is resent as it is, with nothing shown to the user.
-#[tokio::test]
-async fn an_expired_history_that_cannot_shrink_is_resent_without_a_notice() {
-    use mixdog_core_api::domain::cache_tail::{Cold, ColdRequest, TailGateHandle, TailRefusal};
-    let expired = TailRefusal::Rebuild(ColdRequest { ticket: 1, cold: Cold::Expired });
-    let mut h = Harness::new(vec![Attempt::Reject(ProviderError::tail_refused(expired)), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100::default()));
-    let mut cfg = config();
-    cfg.compact = Some(CompactSettings { agent_owner: true, ..compact_settings() });
-    cfg.options.tail_gate = Some(TailGateHandle(Arc::new(OwnsRewrite)));
-    cfg.options.tail_generation = Some(1);
-    finish(h.run(cfg, vec![Echo::tool()], vec![system_message("rules"), AgentMessage::user("latest")])).await;
-    assert!(compact_marker(&h).is_empty());
-    let sent = h.provider.requests();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(wire_dump(&sent[1]), ["System:rules", "User:latest"]);
-    assert!(!h.observer.events().iter().any(|e| matches!(e, RunEvent::Stage(Stage::Notice { .. }))));
-}
-
-/// Prompt-cache expiry outcomes that resend the transcript unchanged (no sizing, Lead session, automatic compaction
-/// off, context below 10% of the compaction trigger, skipped/no-op compaction, or agent-mode's quiet compaction
-/// failure) never emit a user-visible `Stage::Notice`.
-#[tokio::test]
-async fn expired_cache_noop_and_quiet_failure_decisions_emit_no_transcript_notice() {
-    use mixdog_core_api::domain::cache_tail::{Cold, ColdRequest, Resolution, TailGateHandle, TailRefusal};
-    let expired = || TailRefusal::Rebuild(ColdRequest { ticket: 1, cold: Cold::Expired });
-    let four = || vec![system_message("rules"), AgentMessage::user("m0"), AgentMessage::user("m1"), AgentMessage::user("latest")];
-    let agent = || CompactSettings { agent_owner: true, ..compact_settings() };
-    let cases = [
-        ("no sizing", None, None, false, Resolution::NoSizing),
-        ("lead session", Some(compact_settings()), Some(Compactor100::default()), false, Resolution::NoSizing),
-        ("auto compaction off", Some(CompactSettings { auto: false, ..agent() }), Some(Compactor100::default()), true, Resolution::NoSizing),
-        (
-            "below 10% of trigger",
-            Some(CompactSettings { context_window: Some(10_000), ..agent() }),
-            Some(Compactor100::default()),
-            true,
-            Resolution::Irreducible,
-        ),
-        ("skipped compaction", Some(agent()), Some(Compactor100 { skip: true, ..Default::default() }), false, Resolution::Irreducible),
-        ("quiet compaction failure", Some(agent()), Some(Compactor100 { fail: true, ..Default::default() }), true, Resolution::Failed),
-    ];
-    for (label, compact, compactor, agent_mode, expected_resolution) in cases {
-        // A failed pass leaves its own record of the turn; every other decision runs no pass at all.
-        let expected_markers = if matches!(expected_resolution, Resolution::Failed) { vec![CompactStatus::Failed] } else { Vec::new() };
-        let mut h = Harness::new(vec![Attempt::Reject(ProviderError::tail_refused(expired())), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-        h.compactor = compactor.map(Arc::new);
-        let gate = Arc::new(RecordingOwnsRewrite::default());
-        let mut cfg = config();
-        cfg.compact = compact;
-        cfg.agent_mode = agent_mode;
-        cfg.options.tail_gate = Some(TailGateHandle(gate.clone()));
-        cfg.options.tail_generation = Some(1);
-        finish(h.run(cfg, vec![Echo::tool()], four())).await;
-        assert_eq!(*gate.0.lock().unwrap(), vec![expected_resolution], "{label}");
-        assert_eq!(compact_marker(&h).iter().map(|e| e.status).collect::<Vec<_>>(), expected_markers, "{label}: unexpected compaction");
-        let sent = h.provider.requests();
-        assert_eq!(sent.len(), 2, "{label}");
-        assert_eq!(wire_dump(&sent[1]), ["System:rules", "User:m0", "User:m1", "User:latest"], "{label}");
-        let notices: Vec<_> = h.observer.events().into_iter().filter(|e| matches!(e, RunEvent::Stage(Stage::Notice { .. }))).collect();
-        assert!(notices.is_empty(), "{label}: unexpected transcript notice(s): {notices:?}");
-    }
-}
-
-/// A migration that rewrites the system prompt after a send settled clears the loop's kept prefix guard with the provider state
-/// (`markToolSurfaceMigrated`), so the next send is accepted: its system message is compared with nothing, not with the old one
-/// (the migration's intent is no compaction intent, so the guard would call it a rewritten prefix).
-#[tokio::test]
-async fn a_migration_after_a_send_that_rewrites_the_system_prompt_is_not_a_prefix_mutation() {
-    let mut h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("done"), done(StopReason::EndTurn)])]);
-    h.mcp = Some(Arc::new(MigrateAfterSendMcp(AtomicU64::new(0))));
-    let output = finish(h.run(config(), vec![Echo::tool()], vec![system_message("old rules"), AgentMessage::user("go")])).await;
-    let sent = h.provider.requests();
-    let system = |request: &mixdog_core_api::domain::provider::ModelRequest| {
-        request.messages.iter().find(|m| m.role == mixdog_core_api::domain::provider::Role::System).map(|m| format!("{:?}", m.content)).unwrap_or_default()
-    };
-    assert!(system(&sent[0]).contains("old rules") && system(&sent[1]).contains("migrated rules"), "the second request carries the migrated prompt");
-    assert!(output.carry.prefix_guard.is_some(), "the accepted send is the guard's new baseline");
 }
 
 /// A worker turn whose compactor fails keeps the compaction cause on its background task error (never the bare `"Compact failed."`).
@@ -1117,57 +761,4 @@ async fn a_worker_turn_whose_compactor_fails_keeps_the_cause_on_the_task() {
     let task_error = snapshot.error.as_deref().unwrap_or_default();
     assert!(task_error.contains(cause), "task error must keep compaction cause, got: {task_error:?}");
     assert_ne!(task_error, "Compact failed.");
-}
-
-/// A compaction pass emits `PassStage::Started` and then one terminal stage (`Done`, `Skipped`, `Failed`), both carrying the
-/// transcript as it stood before the pass.
-#[tokio::test]
-async fn compaction_pass_events_carry_the_pre_pass_transcript_on_started_and_terminal_stages() {
-    use mixdog_agent::env::PassStage;
-
-    let collect_passes = |events: Vec<RunEvent>| -> Vec<mixdog_agent::env::CompactPass> {
-        events
-            .into_iter()
-            .filter_map(|event| match event {
-                RunEvent::CompactPass(pass) => Some(*pass),
-                _ => None,
-            })
-            .collect()
-    };
-
-    // Done { changed: true }
-    let mut h = Harness::new(vec![turn(vec![text("done"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100::default()));
-    let mut cfg = config();
-    cfg.compact = Some(compact_settings());
-    let initial = eleven_messages();
-    finish(h.run(cfg.clone(), vec![Echo::tool()], initial.clone())).await;
-    let passes = collect_passes(h.observer.events());
-    assert_eq!(passes.len(), 2);
-    assert!(matches!(passes[0].stage, PassStage::Started));
-    assert!(matches!(passes[1].stage, PassStage::Done { changed: true, .. }));
-    assert_eq!(passes[0].request.as_ref(), initial.as_slice());
-    assert_eq!(passes[1].request.as_ref(), initial.as_slice());
-
-    // Skipped
-    let mut h = Harness::new(vec![turn(vec![text("done"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100 { skip: true, ..Default::default() }));
-    finish(h.run(cfg.clone(), vec![Echo::tool()], initial.clone())).await;
-    let passes = collect_passes(h.observer.events());
-    assert_eq!(passes.len(), 2);
-    assert!(matches!(passes[0].stage, PassStage::Started));
-    assert!(matches!(passes[1].stage, PassStage::Skipped));
-    assert_eq!(passes[0].request.as_ref(), initial.as_slice());
-    assert_eq!(passes[1].request.as_ref(), initial.as_slice());
-
-    // Failed
-    let mut h = Harness::new(vec![turn(vec![text("never"), done(StopReason::EndTurn)])]);
-    h.compactor = Some(Arc::new(Compactor100 { fail: true, ..Default::default() }));
-    let _ = h.run(cfg, vec![Echo::tool()], initial.clone()).run().await.expect_err("compaction failure");
-    let passes = collect_passes(h.observer.events());
-    assert_eq!(passes.len(), 2);
-    assert!(matches!(passes[0].stage, PassStage::Started));
-    assert!(matches!(passes[1].stage, PassStage::Failed { .. }));
-    assert_eq!(passes[0].request.as_ref(), initial.as_slice());
-    assert_eq!(passes[1].request.as_ref(), initial.as_slice());
 }

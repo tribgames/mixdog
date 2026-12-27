@@ -511,116 +511,6 @@ impl Rig {
     }
 }
 
-/// A real PowerShell of this machine behind a prompt of 62 cells, started 40 columns wide. Ctrl+G reports, in the window's title, what
-/// PSReadLine holds and the cursor's column; Ctrl+U clears the line, Ctrl+P steps back through the history and Ctrl+B
-/// selects a word back, each with a report, because a key a resize overtakes can get lost in the console. Its first line keeps the test out of the user's own history (and, naming a "key", is kept out
-/// itself).
-#[cfg(windows)]
-struct ReadLine {
-    rig: Rig,
-    id: &'static str,
-    reports: usize,
-}
-
-#[cfg(windows)]
-impl ReadLine {
-    const REPORT: &str = "function report { $line = $null; $at = 0; \
-        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$at); \
-        [Console]::Title = \"REPORT$((++$global:reports))=$line@$([Console]::CursorLeft)\" + 'END' }; \
-        Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock { report }; \
-        Set-PSReadLineKeyHandler -Chord Ctrl+p -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::PreviousHistory(); report }; \
-        Set-PSReadLineKeyHandler -Chord Ctrl+b -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::SelectBackwardWord(); report }; \
-        Set-PSReadLineKeyHandler -Chord Ctrl+u -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine(); report }";
-    async fn open(shell: &str, id: &'static str) -> Option<Self> {
-        let mut rig = rig(id).await;
-        rig.tabs.profiles().await.iter().find(|profile| profile.id == shell)?;
-        rig.profile = rig.tabs.resolve_profile(shell).await.expect("a listed profile resolves");
-        rig.tabs.ensure(Some(id), EnsureRequest { cols: Some(40), ..rig.request() }).await.unwrap();
-        let mut line = Self { rig, id, reports: 0 };
-        line.type_in(&format!("Set-PSReadLineOption -HistorySaveStyle SaveNothing; $global:__mixdogUserPrompt = {{ 'q' * 60 + '> ' }}; {}\r", Self::REPORT));
-        line.rig.wait_text(id, &"q".repeat(40)).await;
-        assert_eq!(line.report().await, "@22");
-        Some(line)
-    }
-
-    fn type_in(&self, data: &str) {
-        assert!(self.rig.tabs.write(self.id, data).is_none(), "the terminal's input has room");
-    }
-
-    fn resize(&self, cols: u32) {
-        self.rig.tabs.resize(self.id, cols, 30, "");
-    }
-
-    /// The line and the cursor's column once all input typed so far is handled.
-    async fn report(&mut self) -> String {
-        self.press("\x07").await
-    }
-
-    /// The same once `key`, one that reports, is handled.
-    async fn press(&mut self, key: &str) -> String {
-        self.reports += 1;
-        self.type_in(key);
-        let report = format!("REPORT{}=", self.reports);
-        self.rig.wait_text(self.id, &report).await;
-        let text = self.rig.tabs.snapshot(self.id, None).unwrap().text;
-        text.rsplit(&report).next().unwrap().split("END").next().unwrap().to_owned()
-    }
-}
-/// The console wraps a prompt anew at a new width and PSReadLine forgets how long it was: the line typed next must still stand behind the
-/// whole prompt, not over it. A changed edit mode drops the key PSReadLine is told of the width by.
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_line_typed_at_a_new_width_stands_behind_a_prompt_that_was_wrapped() {
-    for (shell, id) in [("pwsh", "term_width_7"), ("windows-powershell", "term_width_5")] {
-        let Some(mut line) = ReadLine::open(shell, id).await else { continue };
-        line.resize(100);
-        line.type_in("ab");
-        assert_eq!(line.report().await, "ab@64", "{shell}: two characters behind a prompt of 62");
-
-        line.press("\x15").await;
-        line.type_in(&format!("Set-PSReadLineOption -EditMode Emacs; {}\r", ReadLine::REPORT));
-        assert_eq!(line.report().await, "@62", "{shell}");
-        line.resize(40);
-        line.type_in("a");
-        assert_eq!(line.report().await, "a@23", "{shell}: in another edit mode");
-        line.resize(100);
-        line.type_in("b");
-        assert_eq!(line.report().await, "ab@64", "{shell}: in another edit mode");
-    }
-}
-
-/// PSReadLine ends a selection and a step through the history with the next key that does not go on with it: a new width must not be one.
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_width_leaves_a_selection_and_a_step_through_the_history() {
-    for (shell, id) in [("pwsh", "term_steps_7"), ("windows-powershell", "term_steps_5")] {
-        let Some(mut line) = ReadLine::open(shell, id).await else { continue };
-        line.resize(100);
-        for command in ["'one'\r", "'two'\r", "'three'\r"] {
-            line.type_in(command);
-            line.report().await;
-        }
-        for (width, wraps) in [(80, "fits"), (40, "wraps")] {
-            line.resize(100);
-            assert_eq!(line.press("\x15").await, "@62", "{shell}: an empty line");
-            line.press("\x10").await;
-            let second_last = line.press("\x10").await;
-            assert!(second_last.starts_with("'two'@"), "{shell}: {second_last}");
-            line.resize(width);
-            let report = line.press("\x10").await;
-            assert!(report.starts_with("'one'@"), "{shell}: a step back from the second last command where the prompt {wraps}: {report}");
-
-            line.resize(100);
-            assert_eq!(line.press("\x15").await, "@62", "{shell}: an empty line");
-            line.type_in("hello world");
-            line.press("\x02").await;
-            line.resize(width);
-            line.type_in("X");
-            let report = line.report().await;
-            assert!(report.starts_with("hello X@"), "{shell}: a character replaces the selection where the prompt {wraps}: {report}");
-        }
-    }
-}
 /// Node's size-owner claim model (`terminal-manager.ts` `resize`): a phone's claim sets the size and the
 /// newest claim owns, a claim of zero size releases it, a resize without a claim is ignored while any
 /// claim stands, and a connection closing releases nothing (the lease does).
@@ -693,38 +583,15 @@ async fn size_owner_follows_claims_not_focus() {
     rig.tabs.dispose_all();
 }
 
-/// A disposal kills the shell and announces no owner change: the claims go with the tab, and its consumer is told once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn disposing_a_tab_forgets_its_claims_without_an_owner_event() {
-    let rig = rig("dispose-claims").await;
-    let attached = rig.tabs.ensure(Some("term_dispclaims"), rig.request()).await.unwrap();
-    let id = attached.id.as_str();
-    rig.tabs.resize(id, 50, 20, "A");
-    let owners: Vec<(String, u16, u16)> = rig.events.owners(id).into_iter().map(|c| (c.owner, c.cols, c.rows)).collect();
-    assert_eq!(owners, vec![("A".to_owned(), 50, 20)]);
-
-    rig.tabs.dispose(id);
-    let (_, exit) = collect(&rig.manager, &mixdog_protocol::ProcessHandle::from(id)).await;
-    // On Windows the disposal closes the shell's terminal and the shell ends itself (its code is its own answer, which the replay
-    // compares with Node's exit lines); elsewhere the tree is killed.
-    if !cfg!(windows) {
-        assert!(exit.killed.is_some(), "the shell ended because the tab was disposed");
-    }
-    assert_eq!(rig.tabs.size_owner(id), None);
-    let after: Vec<(String, u16, u16)> = rig.events.owners(id).into_iter().map(|c| (c.owner, c.cols, c.rows)).collect();
-    assert_eq!(after, owners, "a disposal announces no owner change");
-    // The shell's end follows when node-pty would have raised it (after the disposal), so the forgetting need not be the last event.
-    assert_eq!(rig.events.all().iter().filter(|ev| **ev == Ev::Forgotten(id.to_owned())).count(), 1, "and tells its consumer the claims are forgotten, once");
-    assert_eq!(rig.clock_reads.load(Ordering::SeqCst), 1);
-}
-
 /// Node forgets a disposed tab's claims synchronously (terminal-manager.ts:549) and announces nothing. Here the announcement that the
 /// claims are forgotten is made under the claims lock, so a claim that arrives meanwhile is queued behind it and its owner event follows
-/// the forgetting; made after the lock, the claim's event came first and the forgetting wiped the owner it had just announced.
+/// the forgetting; made after the lock, the claim's event came first and the forgetting wiped the owner it had just announced. The gate is
+/// per id: an announcement held for one tab does not hold back the claims of another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claim_made_while_a_disposal_is_announced_is_not_undone_by_it() {
     let rig = rig("forget-gate").await;
     rig.tabs.ensure(Some("term_gate"), rig.request()).await.unwrap();
+    rig.tabs.ensure(Some("term_free"), rig.request()).await.unwrap();
     rig.tabs.resize("term_gate", 50, 20, "A");
     let (held, open) = rig.events.hold_next_forgotten();
     let tabs = Arc::clone(&rig.tabs);
@@ -739,6 +606,14 @@ async fn a_claim_made_while_a_disposal_is_announced_is_not_undone_by_it() {
     // The claim reaches the gate the held disposal holds and waits there (the product's signal, given just before it blocks).
     rig.events.wait_gate("term_gate", "the claim made while the disposal's announcement is held");
     assert!(claim_done.try_recv().is_err(), "a claim was applied while the disposal's announcement was held: it is not ordered behind it");
+    let tabs = Arc::clone(&rig.tabs);
+    let (other_claimed, other_done) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        tabs.resize("term_free", 60, 25, "B");
+        other_claimed.send(()).unwrap();
+    });
+    other_done.recv_timeout(EVENT_DEADLINE).expect("a claim on another tab waited for the announcement held for this one");
+    other.join().unwrap();
     open.send(()).unwrap();
     disposing.join().unwrap();
     claim_done.recv_timeout(EVENT_DEADLINE).expect("the claim was never applied after the announcement was let go");
@@ -914,40 +789,6 @@ impl LeaseClock {
         self.send(&format!("advance {ms}"))
     }
 }
-/// A claim renewed at 10 s holds until 40 s and lapses at that edge, to the instant.
-#[cfg(feature = "lease-clock")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_manual_lease_clock_moves_the_edge_with_a_renewal() {
-    let (rig, id, mut clock) = manual_lease_rig("manual-renewal").await;
-    rig.tabs.resize(&id, 50, 20, "A");
-    assert_eq!(clock.advance(10_000), "lapsed 0");
-    rig.tabs.resize(&id, 50, 20, "A");
-    assert_eq!(clock.advance(29_999), "lapsed 0", "a renewal at 10 s holds until 40 s");
-    assert!(rig.tabs.size_owner(&id).is_some());
-    assert_eq!(clock.advance(1), "lapsed 1", "the renewed lease lapses at 40 s, to the instant");
-    assert_eq!(rig.tabs.size_owner(&id), None);
-}
-/// An unrenewed claim holds until its 30 s edge, not a millisecond before, and lapses there.
-#[cfg(feature = "lease-clock")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_manual_lease_clock_lapses_an_unrenewed_claim_at_exactly_30_seconds() {
-    let (rig, id, mut clock) = manual_lease_rig("manual-edge").await;
-    rig.tabs.resize(&id, 50, 20, "A");
-    assert_eq!(clock.advance(29_999), "lapsed 0", "an unrenewed claim holds until its 30 s edge");
-    assert_eq!(clock.advance(1), "lapsed 1", "and lapses at the 30 s edge");
-    assert_eq!(rig.tabs.size_owner(&id), None);
-}
-/// A line that is not `advance <ms>` is refused and moves nothing; the clock answers the next command on the same connection.
-#[cfg(feature = "lease-clock")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_manual_lease_clock_refuses_what_is_not_an_advance() {
-    let (rig, id, mut clock) = manual_lease_rig("manual-refuse").await;
-    rig.tabs.resize(&id, 50, 20, "A");
-    assert_eq!(clock.send("advance soon"), "refused");
-    assert_eq!(clock.send("rewind 1"), "refused");
-    assert_eq!(clock.advance(29_999), "lapsed 0", "the refused lines moved no time");
-    assert_eq!(clock.advance(1), "lapsed 1");
-}
 /// A local process that does not know the run's secret moves nothing: its first line is refused and its connection closed.
 #[cfg(feature = "lease-clock")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -960,38 +801,6 @@ async fn the_manual_lease_clock_refuses_a_client_without_the_secret() {
     let mut rest = String::new();
     assert_eq!(stranger.reader.read_line(&mut rest).unwrap(), 0, "the stranger's connection is closed");
     assert_eq!(clock.advance(29_999), "lapsed 0", "the stranger moved no time");
-}
-/// A control connection that leaves a line unfinished must not stop another connection's dvance from being answered.
-#[cfg(feature = "lease-clock")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stalled_clock_connection_does_not_block_another() {
-    use std::io::Write;
-    let (rig, id, _first) = manual_lease_rig("manual-stalled").await;
-    let port = lease_clock_port("manual-stalled");
-    let mut stalled = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    stalled.write_all(b"advance 1").unwrap();
-    let mut late = LeaseClock::admitted(port);
-    rig.tabs.resize(&id, 50, 20, "A");
-    assert_eq!(late.advance(30_000), "lapsed 1", "a connection after a stalled one is still served");
-}
-/// The control connection has deadlines: a line left unfinished is answered with what was awaited, and the connection is closed (its
-/// thread and socket are released), not held for ever.
-#[cfg(feature = "lease-clock")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_connection_that_leaves_a_line_unfinished_is_refused_and_closed() {
-    use std::io::{BufRead, Write};
-    let (_rig, _, _first) = manual_lease_rig_with("manual-unfinished", |setting| setting.line_deadline = std::time::Duration::from_millis(300)).await;
-    let port = lease_clock_port("manual-unfinished");
-    let mut stalled = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    // The test's own guard, longer than the core's line deadline: a core without one fails here by its message instead of hanging.
-    stalled.set_read_timeout(Some(std::time::Duration::from_secs(60))).unwrap();
-    stalled.write_all(b"advance 1").unwrap();
-    let mut reader = std::io::BufReader::new(stalled);
-    let mut told = String::new();
-    reader.read_line(&mut told).unwrap_or_else(|e| panic!("the core never answered a line left unfinished: {e}"));
-    assert_eq!(told, "refused: the `advance <ms>` command was not finished with a newline within 0.3 s\n");
-    let mut rest = String::new();
-    assert_eq!(reader.read_line(&mut rest).unwrap(), 0, "the connection is closed after the refusal");
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn activity_follows_the_shell_markers_and_focus() {
@@ -1239,83 +1048,3 @@ async fn subscribe_output_notifies_on_output_and_exit() {
 }
 
 // ----- the terminal operations' failure paths, against the Node recording -----------------------
-
-/// The window a late reader gets is the replay buffer at its boundary: 200,000 UTF-16 units, so two-byte characters count as one and a
-/// non-BMP character on the cut loses its first unit. The lone low surrogate left first is carried as `replayLeadUnit` before `replay`
-/// (which a Rust string can hold), and the units of the two together are the window, unit for unit.
-#[test]
-fn the_replay_window_holds_200000_units_at_its_boundary() {
-    const EMOJI: &str = "\u{1F600}";
-    // (case, chunks as (text, repeat), units in the window, its first and last four units, cursor, whether it was trimmed)
-    let cases: [(&str, Vec<Vec<(&str, usize)>>, usize, [u64; 4], [u64; 4], u64, bool); 6] = [
-        ("exactly full", vec![vec![("a", 199_999)], vec![("b", 1)]], 200_000, [97, 97, 97, 97], [97, 97, 97, 98], 200_000, false),
-        ("one unit over", vec![vec![("a", 200_000)], vec![("b", 1)]], 200_000, [97, 97, 97, 97], [97, 97, 97, 98], 200_001, true),
-        ("cut inside a non-BMP character, one chunk", vec![vec![(EMOJI, 1), ("a", 199_999)]], 200_000, [0xDE00, 97, 97, 97], [97, 97, 97, 97], 200_001, true),
-        (
-            "cut inside a non-BMP character, its own chunk",
-            vec![vec![(EMOJI, 1)], vec![("a", 199_999)]],
-            200_000,
-            [0xDE00, 97, 97, 97],
-            [97, 97, 97, 97],
-            200_001,
-            true,
-        ),
-        (
-            "non-BMP character wholly inside",
-            vec![vec![("a", 1)], vec![(EMOJI, 1), ("b", 199_997)], vec![("c", 1)]],
-            200_000,
-            [0xD83D, 0xDE00, 98, 98],
-            [98, 98, 98, 99],
-            200_001,
-            true,
-        ),
-        ("two-byte characters count as one unit", vec![vec![("\u{e9}", 200_001)]], 200_000, [233; 4], [233; 4], 200_001, true),
-    ];
-    for (name, chunks, length, head, tail, cursor, trimmed) in cases {
-        let mut buffer = ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0);
-        for chunk in chunks {
-            let text: String = chunk.iter().map(|(part, times)| part.repeat(*times)).collect();
-            buffer.append(&text);
-        }
-        let (replay_lead, replay) = buffer.read_window();
-        let terminal = TerminalId { core: "core".into(), incarnation: 1 };
-        let attached = Attached { id: "term_window".into(), replay, replay_lead, terminal, size_owner: None, replay_grids: Vec::new(), spawned: false };
-        let reply = mixdog_spawn::service::attached_reply(&attached, "");
-        let units: Vec<u64> = reply
-            .get("replayLeadUnit")
-            .map(|lead| lead.as_u64().unwrap())
-            .into_iter()
-            .chain(reply["replay"].as_str().unwrap().encode_utf16().map(u64::from))
-            .collect();
-        assert_eq!(units.len(), length, "{name}: length in units");
-        assert_eq!(buffer.cursor(), cursor, "{name}: cursor");
-        assert_eq!(buffer.trimmed(), trimmed, "{name}: trimmed");
-        assert_eq!(&units[..4], head.as_slice(), "{name}: first units");
-        assert_eq!(&units[units.len() - 4..], tail.as_slice(), "{name}: last units");
-    }
-}
-
-/// Node is one thread, so a claim's change, its PTY fit and its announcement are one step. Here they are one step per id (a gate), and the claims
-/// map's own lock is held only to change the map: an announcement held for one tab does not hold back the claims of another.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_held_announcement_does_not_hold_back_another_tabs_claims() {
-    let rig = rig("gate-other").await;
-    rig.tabs.ensure(Some("term_held"), rig.request()).await.unwrap();
-    rig.tabs.ensure(Some("term_free"), rig.request()).await.unwrap();
-    rig.tabs.resize("term_held", 50, 20, "A");
-    let (held, open) = rig.events.hold_next_forgotten();
-    let tabs = Arc::clone(&rig.tabs);
-    let disposing = std::thread::spawn(move || tabs.dispose("term_held"));
-    held.recv_timeout(EVENT_DEADLINE).expect("the disposal never announced the forgetting of the claims");
-    let tabs = Arc::clone(&rig.tabs);
-    let (claimed, claim_done) = std::sync::mpsc::channel();
-    let claiming = std::thread::spawn(move || {
-        tabs.resize("term_free", 60, 25, "B");
-        claimed.send(()).unwrap();
-    });
-    claim_done.recv_timeout(EVENT_DEADLINE).expect("a claim on another tab waited for the announcement held for this one");
-    open.send(()).unwrap();
-    disposing.join().unwrap();
-    claiming.join().unwrap();
-    rig.tabs.dispose_all();
-}

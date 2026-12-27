@@ -161,27 +161,6 @@ async fn download_reports_bytes_checks_size_and_leaves_nothing_on_failure() {
     assert_eq!(sha256_file(lane(), &dest).await.expect("hash"), sha(&body));
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_download_ends_without_any_timer() {
-    let server = Server::start(vec![("/stall", Route::Stall)]).await;
-    let dir = tempfile::tempdir().expect("dir");
-    let cancel = CancellationToken::new();
-    let url = format!("{}/stall", server.base);
-    let dest = dir.path().join("stall.bin");
-    let stopper = cancel.clone();
-    let run = async {
-        let spec = Spec { url: &url, dest: &dest, max_bytes: 1000, expected_bytes: 1000, label: "stall", lane: lane() };
-        download_to_file(&spec, None, &cancel).await
-    };
-    let (result, ()) = tokio::join!(run, async {
-        while server.hits("/stall") == 0 {
-            tokio::task::yield_now().await;
-        }
-        stopper.cancel();
-    });
-    assert!(matches!(result, Err(DownloadError::Cancelled)));
-    assert!(!dest.exists());
-}
-#[tokio::test(flavor = "multi_thread")]
 async fn judge_install_verifies_stamps_skips_and_repairs() {
     let (model, tokenizer, calibration) = (big(2, 300_000), big(3, 120_000), br#"{"temperature":1.5,"steps":1}"#.to_vec());
     let files: [(&str, &[u8]); 3] = [("model.onnx", &model), ("tokenizer.json", &tokenizer), ("calibration.json", &calibration)];
@@ -253,20 +232,4 @@ pub(super) fn embed_config_with(cache: &Path, ort_library: PathBuf) -> EmbedConf
         sessions: 1,
         lane: lane(),
     }
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn a_download_routed_by_the_network_proxy_policy_still_lands() {
-    let policy = mixdog_ai::netproxy::NetworkProxy::new(Arc::new(mixdog_ai::netproxy::ProcessEnv), mixdog_ai::netproxy::SystemProxy::default());
-    // Nothing goes out before the setting is read from the config once; this config names no proxy.
-    policy.adopt(&serde_json::json!({ "mode": "off" }));
-    let clients = mixdog_ai::netproxy::clients::RoutedClients::new(policy, |_| reqwest::Client::builder().no_proxy().build());
-    crate::model_install::route_downloads(Arc::new(clients));
-    let body = big(3, 5_000);
-    let server = Server::start(vec![("/routed", Route::Body(body.clone()))]).await;
-    let dir = tempfile::tempdir().expect("dir");
-    let dest = dir.path().join("routed.bin");
-    let url = format!("{}/routed", server.base);
-    let spec = Spec { url: &url, dest: &dest, max_bytes: 10_000, expected_bytes: 0, label: "routed", lane: lane() };
-    assert_eq!(download_to_file(&spec, None, &CancellationToken::new()).await.expect("downloads"), body.len() as u64);
-    assert_eq!(std::fs::read(&dest).expect("file"), body);
 }

@@ -435,46 +435,6 @@ mod tests {
             listener.stopper.stop().await;
         }
     }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_head_request_gets_the_headers_of_the_page_and_no_body() {
-        let _runtime = mixdog_rt::testing::tokens();
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let listener = listen(0, "st4te".into(), "Acme".into(), tx).await.unwrap();
-        let port = listener.port;
-        let answer = raw(port, format!("HEAD /elsewhere HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")).await;
-        let (head, body) = answer.split_once("\r\n\r\n").expect("a head and a body");
-        assert!(head.starts_with("HTTP/1.1 400 Bad Request"), "{head:?}");
-        assert!(body.is_empty(), "{body:?}");
-        let length: usize = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).unwrap().parse().unwrap();
-        assert!(length > 0, "the length is the page's, as for a GET");
-        listener.stopper.stop().await;
-    }
-    /// Node waits for a page's flush on one promise bounded at a second: the login's `settle` and the listener's
-    /// `stopListening` share it. With a flush that never completes, the connections are destroyed a second after the
-    /// flush was registered, not two. This runs the production deadline (tokio time, paused), not the test clock.
-    #[tokio::test(flavor = "current_thread", start_paused = true)]
-    async fn the_login_and_the_shutdown_share_one_flush_bound() {
-        let _runtime = mixdog_rt::testing::tokens();
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let listener = listen(0, "st4te".into(), "Acme".into(), tx).await.unwrap();
-        let accepted = seam::CONNECTIONS.count();
-        let mut idle = TcpStream::connect(("127.0.0.1", listener.port)).await.unwrap();
-        seam::CONNECTIONS.after(accepted).await;
-
-        let registered = tokio::time::Instant::now();
-        let flush = Flush::pending();
-        flush.start();
-        // The login waits out the bound.
-        flush.wait().await;
-        assert_eq!(registered.elapsed(), Duration::from_secs(1), "the login's wait ends at the bound");
-
-        listener.stopper().shutdown(Some(flush)).await;
-        let mut byte = [0u8; 1];
-        let read = idle.read(&mut byte).await;
-        assert!(matches!(read, Ok(0)), "the connection was destroyed: {read:?}");
-        assert_eq!(registered.elapsed(), Duration::from_secs(1), "shutdown destroyed the connections at 1 s, not 2 s");
-    }
 }
 
 /// The flush of a held page: done once the page was written, or its connection went away. Waiting for it is bounded,

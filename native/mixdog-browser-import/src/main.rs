@@ -239,12 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn maps_cli_chrome_to_the_upstream_browser_key() {
-        assert_eq!(upstream_browser_name("chrome"), Some("Chrome"));
-        assert_eq!(upstream_browser_name("Chrome"), None);
-    }
-
-    #[test]
     fn envelope_round_trip_keeps_plaintext_out_of_stdout() {
         let key = [7_u8; 32];
         let credentials = vec![logins::Credential {

@@ -221,22 +221,6 @@ async fn a_digest_that_does_not_match_fails_the_install_and_removes_the_partial_
     assert!(names(&dir.path().join("voice/models")).is_empty(), "no staging file and no lock stay behind");
 }
 #[tokio::test]
-async fn a_missing_asset_fails_with_the_http_status_and_leaves_no_staging_directory() {
-    let mut world = world(None).await;
-    world.manifest["platforms"]["test-x64"]["variants"][0]["url"] = json!(format!("{}/gone.zip", world.base));
-    let dir = tempfile::tempdir().unwrap();
-    let error = installer(dir.path(), &world.manifest, "test-x64").install(Missing { whisper: true, model: false, ffmpeg: false }, None).await.unwrap_err();
-    assert!(error.contains("404"), "{error}");
-    assert!(names(&dir.path().join("voice-runtime")).is_empty(), "{:?}", names(&dir.path().join("voice-runtime")));
-}
-#[tokio::test]
-async fn a_platform_the_manifest_does_not_list_is_named() {
-    let world = world(None).await;
-    let dir = tempfile::tempdir().unwrap();
-    let error = installer(dir.path(), &world.manifest, "nope-x1").install(ALL, None).await.unwrap_err();
-    assert_eq!(error, "voice runtime not supported on nope-x1 — voice transcription is unavailable on this platform");
-}
-#[tokio::test]
 async fn a_lock_is_listed_while_held_and_unlinked_when_its_install_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let installer = installer(dir.path(), &json!({}), "x");

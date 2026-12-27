@@ -4,7 +4,6 @@
 //! directory first on a model shell's PATH.
 //! Launchers carry two paths and nothing else: no credentials, no daemon identity.
 
-use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -57,7 +56,7 @@ impl SkillRuntime {
     }
 
     /// Writes (or refreshes) the launchers under `data_dir` on the durability lane and returns
-    /// their directory, to put first on model shells' PATH with [`with_launcher_path`].
+    /// their directory, to put first on model shells' PATH.
     pub async fn ensure_dir(&self, io: DurabilityIo, data_dir: &Path) -> std::io::Result<PathBuf> {
         use mixdog_rt::LaneToken;
         let (runtime, data) = (self.clone(), data_dir.to_path_buf());
@@ -138,23 +137,6 @@ pub fn render_powershell_function(runtime: &SkillRuntime) -> String {
     format!("function {SKILL_LAUNCHER_COMMAND} {{ {} }}", body.join("; "))
 }
 
-/// The arguments a PowerShell caller sent through [`SKILL_ARGV_ENV`]; `None` when the value is
-/// not ours.
-pub fn decode_argv(value: &str) -> Option<Vec<String>> {
-    use base64::Engine;
-    let rest = value.strip_prefix(SKILL_ARGV_TAG)?;
-    if rest.is_empty() {
-        return Some(Vec::new());
-    }
-    rest.strip_prefix(',')?
-        .split(',')
-        .map(|item| {
-            let bytes = base64::engine::general_purpose::STANDARD.decode(item).ok()?;
-            String::from_utf8(bytes).ok()
-        })
-        .collect()
-}
-
 /// `(file name, content)` of every launcher file: the sh script everywhere, plus the `.cmd` on
 /// Windows.
 pub fn launcher_files(runtime: &SkillRuntime) -> Vec<(String, String)> {
@@ -198,20 +180,6 @@ pub fn ensure_launcher_dir(_lane: &InLane<DurabilityIo>, runtime: &SkillRuntime,
     Ok(dir)
 }
 
-/// `env` with `dir` first on PATH. Only model shell environments call this, so the daemon's own
-/// environment, hooks and workers keep their PATH; the directory holds nothing but launchers.
-pub fn with_launcher_path(env: &mut HashMap<String, String>, platform: Platform, dir: &Path) {
-    let delimiter = if platform == Platform::Windows { ';' } else { ':' };
-    // Windows variable names are case-insensitive and usually spelled `Path`.
-    let key =
-        if platform == Platform::Windows { env.keys().find(|k| k.eq_ignore_ascii_case("PATH")).cloned() } else { None }.unwrap_or_else(|| "PATH".to_owned());
-    let dir = dir.to_string_lossy().into_owned();
-    let existing = env.get(&key).cloned().unwrap_or_default();
-    let mut entries = vec![dir.clone()];
-    entries.extend(existing.split(delimiter).filter(|e| !e.is_empty() && *e != dir).map(str::to_owned));
-    env.insert(key, entries.join(&delimiter.to_string()));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,40 +195,5 @@ mod tests {
         assert!(text.contains("exec '/opt/it'\\''s/mixdogd' 'skill-run' \"$@\""));
         let plain = render_posix(&runtime(false));
         assert!(!plain.contains("ELECTRON") && plain.contains("exec '/opt/it'\\''s/mixdogd' 'skill-run' \"$@\""));
-    }
-
-    #[test]
-    fn windows_launcher_switches_code_page_only_for_non_ascii() {
-        let mut r = runtime(false);
-        r.interpreter = "C:\\Program Files\\Mixdog\\mixdogd.exe".to_owned();
-        let ascii = render_windows(&r);
-        assert!(!ascii.contains("chcp") && ascii.contains("\"C:\\Program Files\\Mixdog\\mixdogd.exe\" \"skill-run\" %*"));
-        r.interpreter = "C:\\앱\\mixdogd.exe".to_owned();
-        let text = render_windows(&r);
-        assert!(text.contains("chcp 65001") && text.ends_with("exit /b %MIXDOG_SKILL_EXIT%\r\n"));
-    }
-
-    #[test]
-    fn argv_round_trips_through_the_env_encoding() {
-        use base64::Engine;
-        let enc = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
-        let value = format!("mixdog1,{},{}", enc("a b"), enc(""));
-        assert_eq!(decode_argv(&value), Some(vec!["a b".to_owned(), String::new()]));
-        assert_eq!(decode_argv("mixdog1"), Some(Vec::new()));
-        assert_eq!(decode_argv("other"), None);
-    }
-
-    #[test]
-    fn launcher_dir_is_first_on_path_once() {
-        let mut env = HashMap::from([("Path".to_owned(), "C:\\a;C:\\L;C:\\b".to_owned())]);
-        with_launcher_path(&mut env, Platform::Windows, Path::new("C:\\L"));
-        assert_eq!(env["Path"], "C:\\L;C:\\a;C:\\b");
-    }
-
-    #[test]
-    fn digest_distinguishes_runtimes() {
-        let a = launcher_dir(&runtime(false), Path::new("/d"));
-        let b = launcher_dir(&runtime(true), Path::new("/d"));
-        assert_ne!(a, b);
     }
 }

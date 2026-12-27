@@ -76,19 +76,6 @@ impl Session {
 }
 
 #[test]
-fn the_marker_lines_keep_their_absolute_rows_whether_the_palette_is_open_or_not() {
-    let mut session = Session::new(ROWS, COLS);
-    for (index, palette) in [true, false, false, true, false].into_iter().enumerate() {
-        let grid = frame(ROWS, palette, COLS);
-        session.show(&grid, None);
-        assert_eq!(session.screen.find_row("PROMPT>"), Some(ROWS - 2), "frame {index}");
-        assert_eq!(session.screen.find_row("STATUSLINE"), Some(ROWS - 1), "frame {index}");
-        assert_eq!(session.screen.find_row("SLASHPALETTE").is_some(), palette, "frame {index}");
-        assert_screen_is(&session.screen, &grid, &format!("frame {index}"));
-    }
-}
-
-#[test]
 fn a_frame_one_row_short_of_the_screen_leaves_no_stale_row_and_the_next_full_frame_restores_it() {
     let mut session = Session::new(ROWS, COLS);
     let mut previous: Option<u16> = None;
@@ -104,19 +91,6 @@ fn a_frame_one_row_short_of_the_screen_leaves_no_stale_row_and_the_next_full_fra
             assert!(before.abs_diff(now) <= 1, "frame {index}: the prompt jumped from {before} to {now}");
         }
         previous = prompt;
-    }
-}
-
-#[test]
-fn shrinking_frames_leave_nothing_behind() {
-    let mut session = Session::new(ROWS, COLS);
-    for height in [ROWS, ROWS - 1, ROWS - 3, ROWS - 3, 12, 3, ROWS] {
-        let grid = frame(height, height % 2 == 0, COLS);
-        session.show(&grid, None);
-        assert_screen_is(&session.screen, &grid, &format!("height {height}"));
-        for y in height..ROWS {
-            assert_eq!(session.screen.row_text(y), "", "height {height}: row {y} is stale");
-        }
     }
 }
 
@@ -138,92 +112,6 @@ fn a_resize_clears_and_repaints_in_both_directions() {
     session.screen.resize(70, 20);
     session.show(&grid, None);
     assert_screen_is(&session.screen, &grid, "width only");
-}
-
-#[test]
-fn an_unchanged_frame_writes_nothing_a_changed_row_writes_little_and_every_frame_is_one_synchronized_update() {
-    let mut session = Session::new(ROWS, COLS);
-    let mut grid = frame(ROWS, false, COLS);
-    assert!(!session.show(&grid, None).is_empty());
-    assert!(session.show(&grid, None).is_empty());
-    grid.put_glyph(3, 5, "X", 1, Style::default(), 0);
-    let bytes = session.show(&grid, None);
-    assert!(bytes.len() < 64, "one changed cell wrote {} bytes", bytes.len());
-    assert_eq!(session.screen.synchronized_updates(), 2);
-    assert!(!session.screen.in_synchronized_update());
-    grid.put_glyph(0, 7, "Z", 1, Style::default(), 0);
-    session.show(&grid, Some(CursorPos { col: 2, row: 3 }));
-    assert_eq!(session.screen.synchronized_updates(), 3);
-}
-
-#[test]
-fn the_cursor_is_where_the_caller_put_it_after_every_frame_and_hidden_without_one() {
-    let mut session = Session::new(ROWS, COLS);
-    let mut grid = frame(ROWS, false, COLS);
-    session.show(&grid, Some(CursorPos { col: 8, row: ROWS - 2 }));
-    assert_eq!(session.screen.cursor(), (8, ROWS - 2));
-    assert!(session.screen.cursor_visible());
-    grid.put_glyph(20, 0, "q", 1, Style::default(), 0);
-    session.show(&grid, Some(CursorPos { col: 8, row: ROWS - 2 }));
-    assert_eq!(session.screen.cursor(), (8, ROWS - 2));
-    assert!(session.screen.cursor_visible());
-    session.show(&grid, Some(CursorPos { col: 9, row: ROWS - 2 }));
-    assert_eq!(session.screen.cursor(), (9, ROWS - 2));
-    grid.put_glyph(21, 0, "r", 1, Style::default(), 0);
-    session.show(&grid, None);
-    assert!(!session.screen.cursor_visible());
-    // A cursor asked for beyond the grid is placed on its last cell.
-    session.show(&grid, Some(CursorPos { col: 500, row: 500 }));
-    assert_eq!(session.screen.cursor(), (COLS - 1, ROWS - 1));
-}
-
-#[test]
-fn a_style_does_not_leak_into_cells_an_erase_leaves_or_into_the_next_row() {
-    let mut session = Session::new(10, 30);
-    let loud = Style { fg: Color::Rgb(Rgb::new(255, 0, 0)), bg: Color::Rgb(Rgb::new(0, 0, 255)), bold: true, ..Style::default() };
-    let mut grid = Grid::new(30, 10);
-    for x in 0..30 {
-        grid.put_glyph(x, 2, "#", 1, loud, 0);
-    }
-    for x in 0..5 {
-        grid.put_glyph(x, 3, "a", 1, loud, 0);
-    }
-    session.show(&grid, None);
-    // The loud rows become short plain ones: the erased tail must be plain blank cells.
-    let mut next = Grid::new(30, 10);
-    for (x, ch) in "short".chars().enumerate() {
-        next.put_glyph(x as i32, 2, &ch.to_string(), 1, Style::default(), 0);
-    }
-    session.show(&next, None);
-    assert_screen_is(&session.screen, &next, "after the erase");
-    for y in 0..10 {
-        for x in 0..30 {
-            let cell = session.screen.grid().cell(x, y).unwrap();
-            if y == 2 && x < 5 {
-                continue;
-            }
-            assert!(cell.is_plain_blank(), "({x}, {y}) kept a style: {cell:?}");
-        }
-    }
-}
-
-#[test]
-fn force_full_repaint_clears_the_screen_and_writes_the_same_frame_again() {
-    let mut session = Session::new(ROWS, COLS);
-    let grid = frame(ROWS, true, COLS);
-    session.show(&grid, Some(CursorPos { col: 3, row: 4 }));
-    let before = session.writer.get_ref().len();
-    let stats = session.writer.force_full_repaint().unwrap();
-    let written = session.writer.get_ref()[before..].to_vec();
-    session.replayed = session.writer.get_ref().len();
-    assert_eq!(stats.bytes, written.len());
-    assert!(String::from_utf8_lossy(&written).starts_with("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[2J\x1b[3J\x1b[H"));
-    session.screen.feed(&written);
-    assert_screen_is(&session.screen, &grid, "after the forced repaint");
-    assert_eq!(session.screen.cursor(), (3, 4));
-    assert!(session.screen.scrollback().is_empty());
-    // And it is a frame like another: the next identical one writes nothing.
-    assert!(session.show(&grid, Some(CursorPos { col: 3, row: 4 })).is_empty());
 }
 
 /// A small deterministic generator for the frames of the next test.

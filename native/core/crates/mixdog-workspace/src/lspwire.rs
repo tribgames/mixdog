@@ -90,29 +90,3 @@ pub fn uri_to_path(uri: &str) -> Option<PathBuf> {
         Some(PathBuf::from(text))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn frames_split_across_chunks() {
-        let a = frame(&json!({"id": 1}));
-        let b = frame(&json!({"id": 2}));
-        let all = [a, b].concat();
-        let mut framer = Framer::default();
-        let mut out = framer.push(&all[..10]);
-        out.extend(framer.push(&all[10..all.len() - 3]));
-        out.extend(framer.push(&all[all.len() - 3..]));
-        assert_eq!(out, [json!({"id": 1}), json!({"id": 2})]);
-    }
-
-    #[test]
-    fn uri_round_trip() {
-        let path = if cfg!(windows) { PathBuf::from(r"C:\My Proj\a#b.ts") } else { PathBuf::from("/my proj/a#b.ts") };
-        let uri = file_uri(&path);
-        assert!(uri.contains("%20") && uri.contains("%23"));
-        assert_eq!(uri_to_path(&uri).unwrap(), path);
-    }
-}

@@ -1115,118 +1115,10 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-agent/Cargo.toml",
-        "lib",
-        "mixdog_agent",
-        "message_row::tests::the_typed_fields_hold_everything_but_the_named_extras"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-agent/Cargo.toml",
-        "lib",
-        "mixdog_agent",
-        "message_row::tests::the_typed_fields_hold_everything_but_the_named_extras"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-agent/Cargo.toml",
-        "lib",
-        "mixdog_agent",
-        "message_row::tests::the_typed_fields_hold_everything_but_the_named_extras"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "release gate over the migration corpus (MIXDOG_MIGRATION_CORPUS)",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: nextest profile migration-corpus over the owner's corpus"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "compose::tests::an_exec_core_counts_its_requests_and_logs_no_unbound_lifecycle"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
         "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
         "lib",
         "mixdog_app_server_daemon",
         "compose::tests::release_runs_the_barriers_then_the_stop_steps_once"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "compose::tests::the_release_has_requested_closing_before_its_first_budgeted_step"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "compose::tests::the_stop_steps_flush_the_daemon_log_and_then_end_the_run_token"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -1254,78 +1146,6 @@
       "replacement": {
         "kind": "runs",
         "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "compose_test_support::runner_tests::a_cluster_left_running_by_a_killed_child_is_ended_before_its_directory_is_removed"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-core-review/Cargo.toml",
-        "lib",
-        "mixdog_core_review",
-        "turn_review::store_tests::bench_large_real_change_files"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "measurement: reads the copied change files MIXDOG_BENCH_CHANGES_DIR names",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a prepared MIXDOG_BENCH_CHANGES_DIR folder, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-core-review/Cargo.toml",
-        "lib",
-        "mixdog_core_review",
-        "turn_review::store_tests::bench_large_real_change_files"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "measurement: reads the copied change files MIXDOG_BENCH_CHANGES_DIR names",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a prepared MIXDOG_BENCH_CHANGES_DIR folder, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-core-review/Cargo.toml",
-        "lib",
-        "mixdog_core_review",
-        "turn_review::store_tests::bench_large_real_change_files"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "measurement: reads the copied change files MIXDOG_BENCH_CHANGES_DIR names",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a prepared MIXDOG_BENCH_CHANGES_DIR folder, run by hand with --run-ignored only"
       }
     },
     {
@@ -1598,43 +1418,7 @@
         "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
         "lib",
         "mixdog_app_server_daemon",
-        "compose::acp_session_tests::a_route_pick_held_for_the_turn_that_leaves_the_agent_runs_the_turn_on_the_route_the_header_then_names"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
         "compose::acp_session_tests::a_session_on_an_agents_route_is_a_bridge_session_and_its_agent_is_handed_that_sessions_tools_and_prompt"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "compose::acp_session_tests::a_session_on_an_agents_route_is_titled_through_the_maintainers_route"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -1689,24 +1473,6 @@
         "lib",
         "mixdog_app_server_daemon",
         "compose::session_project_flow_tests::the_lead_switches_its_own_project_through_the_session_tool"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "compose::session_project_flow_tests::the_session_tool_flags_a_thread_through_the_thread_settings_service"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -1814,60 +1580,6 @@
         "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
         "lib",
         "mixdog_app_server_daemon",
-        "shared_stats::tests::the_open_server_signs_its_file_and_knows_its_tag"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "asks the open server",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: asks the open statistics server, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "shared_stats::tests::the_open_server_signs_its_file_and_knows_its_tag"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "asks the open server",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: asks the open statistics server, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "shared_stats::tests::the_open_server_signs_its_file_and_knows_its_tag"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "asks the open server",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: asks the open statistics server, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
         "shared_stats::tests::the_real_server_takes_and_gives_all_of_it"
       ],
       "platform": "linux",
@@ -1941,24 +1653,6 @@
         "lib",
         "mixdog_app_server_daemon",
         "model_proxy_client_tests::a_client_mode_server_runs_its_turns_on_the_pc_and_fails_them_without_one"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/pg", "macos/core-tests/1of1#pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-app-server-daemon/Cargo.toml",
-        "lib",
-        "mixdog_app_server_daemon",
-        "ssh_origin_tests::an_ordinary_loopback_desktop_leaving_ends_the_core_on_the_local_grace"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -2349,42 +2043,6 @@
       }
     },
     {
-      "id": ["rust", "native/core/crates/mixdog-exthost/Cargo.toml", "test", "it", "g8::office_throughput"],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "heavy at full scale; run on a quiet machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": ["rust", "native/core/crates/mixdog-exthost/Cargo.toml", "test", "it", "g8::office_throughput"],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "heavy at full scale; run on a quiet machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": ["rust", "native/core/crates/mixdog-exthost/Cargo.toml", "test", "it", "g8::office_throughput"],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "heavy at full scale; run on a quiet machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
       "id": ["rust", "native/core/crates/mixdog-ledger/Cargo.toml", "test", "it", "upgrade::corpus_ledger_upgrades"],
       "platform": "linux",
       "kind": "ignored",
@@ -2744,24 +2402,6 @@
         "native/core/crates/mixdog-office-com/Cargo.toml",
         "test",
         "it",
-        "platform_live::installed_fonts_equal_what_system_drawing_lists"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "reads the installed fonts and starts a Windows PowerShell child",
-      "replacement": {
-        "kind": "none",
-        "reason": "local Windows run (--run-ignored only)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office-com/Cargo.toml",
-        "test",
-        "it",
         "platform_live::the_process_and_file_helpers_answer_for_this_process"
       ],
       "platform": "windows",
@@ -2942,132 +2582,6 @@
         "native/core/crates/mixdog-office/Cargo.toml",
         "test",
         "features",
-        "live_com::excel::excel_a_border_set_on_a_block_rules_the_lines_between_its_cells_as_the_portable_writer_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_a_chart_ended_at_to_column_reaches_that_column_in_the_workbook_font"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_a_cut_label_a_figure_run_into_its_label_and_faint_ink_are_reported_on_excel_as_portably"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_a_fit_by_width_alone_leaves_the_printed_length_free_as_the_portable_file_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_a_multi_column_fit_is_not_widened_by_a_line_of_text_alone_in_its_row"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_a_pivot_over_korean_fields_takes_korean_captions"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_a_protected_form_reads_back_allows_and_reports_its_entry_cells_as_the_portable_file_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
         "live_com::excel::excel_a_text_excel_would_type_as_a_date_a_number_or_a_truth_value_stays_text"
       ],
       "platform": "windows",
@@ -3086,97 +2600,7 @@
         "native/core/crates/mixdog-office/Cargo.toml",
         "test",
         "features",
-        "live_com::excel::excel_a_validation_takes_its_choices_and_its_rule_in_the_forms_the_contract_names_them"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_an_appended_row_is_formatted_as_the_last_row_is_as_the_portable_writer_formats_it"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_charts_and_pictures_are_reviewed_against_the_print_area_and_each_other_on_excel_too"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
         "live_com::excel::excel_copy_sheet_copies_and_insert_columns_takes_a_column_letter"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_freeze_panes_freezes_a_row_and_a_column_on_an_opened_workbook_as_the_portable_writer_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::excel::excel_freeze_panes_freezes_above_and_left_of_the_cell_it_names_under_a_tall_title_band"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -3302,24 +2726,6 @@
         "native/core/crates/mixdog-office/Cargo.toml",
         "test",
         "features",
-        "live_com::excel::excel_attach_refuses_a_workbook_no_application_has_open"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
         "live_com::excel::excel_inserting_a_row_moves_the_formula_references_below_it"
       ],
       "platform": "windows",
@@ -3399,24 +2805,6 @@
       "reasonCode": "nextest-ignored",
       "owner": "release-engineering",
       "reason": "starts Microsoft PowerPoint and a headless browser; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::other::compat_fill_color_null_clears_an_excel_cell_a_word_table_cell_and_a_slide_table_cell_alike_on_both_backends"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Excel, Word and PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
       "replacement": {
         "kind": "none",
         "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
@@ -3518,115 +2906,7 @@
         "native/core/crates/mixdog-office/Cargo.toml",
         "test",
         "features",
-        "live_com::powerpoint::powerpoint_a_bar_chart_reads_top_down_or_bottom_up_as_category_order_asks_and_says_when_it_reads_bottom_up"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_a_cover_picture_is_cropped_about_its_focus_centred_by_default"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_a_data_refresh_moves_a_last_point_accent_to_the_new_last_point"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
         "live_com::powerpoint::powerpoint_a_data_refresh_that_names_no_categories_keeps_the_charts_own_as_the_portable_writer_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_a_footer_and_page_number_on_a_dark_slide_take_the_portable_writers_quiet_ink_and_place"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_a_large_glyph_its_box_holds_is_not_an_overflow_words_past_the_box_still_are"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_a_named_face_a_transparency_and_paragraph_spacing_are_written_as_the_portable_file_writes_them"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -3662,115 +2942,7 @@
         "native/core/crates/mixdog-office/Cargo.toml",
         "test",
         "features",
-        "live_com::powerpoint::powerpoint_a_template_page_keeps_its_own_background_on_import"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
         "live_com::powerpoint::powerpoint_default_layout_and_data_label_names_work_in_any_powerpoint_language"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_new_chart_numbers_take_the_label_and_base_line_fields_beside_them"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_qa_repairs_a_box_past_the_slide_edge_after_fitting_another"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_set_footer_on_a_layout_without_a_footer_placeholder_lands_where_the_portable_writer_puts_it"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_set_shape_null_takes_the_fill_and_the_outline_away_as_the_portable_writer_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft PowerPoint; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::powerpoint::powerpoint_trendline_codes_and_error_bar_sides_read_as_the_portable_writer_reads_them"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -3842,349 +3014,7 @@
         "native/core/crates/mixdog-office/Cargo.toml",
         "test",
         "features",
-        "live_com::word::word_a_chart_lands_as_a_picture_that_names_its_figures"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_column_inserted_one_past_the_last_lands_at_the_end_and_one_further_is_refused_as_portably"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_column_of_words_after_a_column_of_figures_takes_a_gutter"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_korean_list_counts_1_ga_1_any_other_1_a_i_and_lists_join_and_open_as_the_portable_file_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_link_or_note_placed_by_paragraph_lands_at_the_end_of_its_text"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_note_mark_goes_at_the_end_of_the_word_the_cited_phrase_ends_in"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_page_or_column_break_stands_in_a_plain_paragraph_of_its_own_as_the_portable_writer_writes_it"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_paragraph_holds_an_exact_line_when_asked_and_a_minimum_otherwise"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_provenance_comment_cites_its_source_in_the_copy_language"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_row_or_table_the_document_lacks_is_refused_with_the_tables_it_holds_as_the_portable_writer_says_it"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_section_laid_out_in_columns_reads_back_its_columns_and_their_spacing_as_the_portable_reader_reads_them"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_a_two_level_header_merges_right_to_left_and_a_shifted_cell_is_explained"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_an_edit_of_a_table_of_contents_entry_says_what_to_edit_instead"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_appended_blocks_read_as_the_portable_writer_lays_them_out"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_consecutive_paragraphs_append_as_one_block_and_read_back_one_by_one_in_their_own_formats"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_excel_an_unlabelled_picture_is_reported_on_the_office_backend_as_it_is_portably"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
         "live_com::word::word_move_paragraph_moves_the_paragraph_instead_of_deleting_it"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_name_sets_the_latin_face_alone_and_leaves_the_hangul_face_to_name_east_asia"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_placed_list_items_hung_clauses_set_paragraph_format_lists_and_a_contents_range_read_as_the_portable_file_does"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "starts Microsoft Word; MIXDOG_TEST_LIVE_OFFICE=1",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual before release: a Windows machine with Microsoft Office (MIXDOG_TEST_LIVE_OFFICE=1)"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-office/Cargo.toml",
-        "test",
-        "features",
-        "live_com::word::word_set_list_numbers_and_nests_items_at_the_level_asked_as_the_portable_writer_lists_them"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -5136,24 +3966,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::tests::jobs::completed_debounces_retire_their_bookkeeping_while_the_watcher_lives"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::boot::a_port_taken_between_the_choice_and_the_bind_moves_the_start_to_the_next_port"
       ],
       "platform": "windows",
@@ -5298,42 +4110,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::embed::host::tests::a_custom_schema_stays_cold_until_queued_indexing_then_reuses_vectors"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::embed::host::tests::root_reindex_retires_after_a_full_final_claim_and_picks_up_late_visible_work"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::embed::host::tests::cycle1_commits_every_chunk_while_the_model_is_still_loading"
       ],
       "platform": "windows",
@@ -5353,24 +4129,6 @@
         "lib",
         "mixdog_services",
         "memory::embed::host::tests::a_raw_flush_in_the_model_holds_no_connection_or_row_and_shares_its_vectors"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::embed::host::tests::a_sweep_step_in_the_model_holds_no_connection_and_yields_to_a_moved_cursor"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -5460,42 +4218,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::embed::host::tests::cycle1_chunks_rows_once_they_have_a_vector_or_the_model_stays_away"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::embed::host::tests::cycle1_chunks_at_once_without_an_installed_model"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::embed::host::tests::a_text_the_model_fails_at_costs_only_its_own_row"
       ],
       "platform": "windows",
@@ -5515,42 +4237,6 @@
         "lib",
         "mixdog_services",
         "memory::embed::host::tests::a_text_the_model_fails_at_twice_is_refused_as_the_last_and_as_the_only_row"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::embed::host::tests::a_root_settled_while_the_model_works_is_no_failure_of_the_flush"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::embed::host::tests::a_vector_is_written_once_the_session_holding_its_row_lets_go"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -5712,24 +4398,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::service::tests::the_memory_tool_names_an_unknown_action_and_asks_for_the_attachment_of_the_cycle_pieces"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::service::maintenance::tests::a_cancelled_caller_ends_a_backfill_at_its_first_step_and_frees_the_mutex"
       ],
       "platform": "windows",
@@ -5820,24 +4488,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::service::maintenance::tests::the_session_dump_lists_roots_with_their_members_and_the_raw_leaves"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::core_key_start_up::a_fresh_profile_opens_with_the_pool_key_and_refuses_a_second_row_of_the_same_pool_and_element"
       ],
       "platform": "windows",
@@ -5875,24 +4525,6 @@
         "lib",
         "mixdog_services",
         "memory::tests::core_key_start_up::once_the_duplicates_are_resolved_the_next_open_installs_the_pool_key_and_drops_the_legacy_one"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::core_key_start_up::opening_again_changes_nothing"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -6072,80 +4704,7 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::tests::jobs::the_watcher_first_sweep_ingests_a_backlog_wider_than_sweep_concurrency"
-      ],
-      "platform": "windows",
-      "slot": "ci",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::jobs::the_watcher_ingests_appended_transcripts_and_stops"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::jobs::raw_rows_are_flushed_once_an_interval_and_a_full_flush_goes_on_at_the_next_tick"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::jobs::rows_get_their_vectors_before_a_chunk_takes_them_in"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::jobs::a_cycle1_somebody_asks_for_waits_for_no_vector_as_the_scheduled_one_does"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -6343,24 +4902,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::thread_search::tests::a_blank_or_over_long_query_is_refused_and_the_route_answers_the_same_as_run"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::thread_search::tests::a_query_answers_each_session_once_with_its_best_snippet_and_a_rank"
       ],
       "platform": "windows",
@@ -6379,43 +4920,7 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::thread_search::tests::the_strongest_session_comes_first_and_no_more_than_fifty_are_answered"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::core_memory::a_cancelled_delete_waiting_on_a_row_lock_does_not_commit"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::core_memory::a_category_only_edit_keeps_the_text_and_an_unchanged_edit_is_refused"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -6577,79 +5082,7 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::tests::jobs::a_window_of_only_empty_rows_is_marked_terminal_without_a_model_call"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::pool_idle::connections_nobody_used_are_closed_with_their_backends_and_the_next_query_opens_one"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::recall_scopes::a_root_prints_its_time_element_and_summary_and_a_raw_row_its_role_content_and_state"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::recall_scopes::a_scope_shows_the_common_memory_with_its_own_project_and_all_shows_every_project"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::recall_scopes::sorted_by_date_the_newest_comes_first"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -6775,42 +5208,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::tests::session_search_writes::an_earlier_edit_is_indexed_even_if_the_rest_of_the_prefix_did_not_move"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::session_search_writes::an_empty_nameless_or_agent_only_turn_stores_nothing"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::session_search_writes::replacing_a_marked_value_rewrites_only_the_rows_that_hold_it_keeping_ordinal_role_and_time"
       ],
       "platform": "windows",
@@ -6830,24 +5227,6 @@
         "lib",
         "mixdog_services",
         "memory::tests::session_search_writes::the_row_of_a_message_the_transcript_dropped_is_rewritten_under_a_fresh_random_identity"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::status_readout::the_status_counts_roots_raw_rows_categories_core_memory_and_the_age_of_the_last_cycle"
       ],
       "platform": "windows",
       "kind": "ignored",
@@ -7083,42 +5462,6 @@
         "native/core/crates/mixdog-services/Cargo.toml",
         "lib",
         "mixdog_services",
-        "memory::tests::boot::the_saved_dimension_is_read_while_the_memory_database_opens"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::core_memory::a_second_delete_succeeds_using_the_revision_from_the_first_delete_reply"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
         "memory::tests::core_memory::agent_memory_tool_refuses_purge_and_maintenance_actions_leaving_entries_intact"
       ],
       "platform": "windows",
@@ -7170,60 +5513,6 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::recall_scopes::exact_lane_reranks_candidates_without_full_table_scan"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::recall_scopes::oversize_row_truncates_in_query_and_returns_whole_in_id_lookup"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-services/Cargo.toml",
-        "lib",
-        "mixdog_services",
-        "memory::tests::recall_scopes::period_last_cursor_starts_page_two_at_first_unshown_session_when_budgeted"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a bundled PostgreSQL runtime (MIXDOG_PG_RUNTIME)",
-      "replacement": {
-        "kind": "runs",
-        "in": ["linux/core-pg/services-pg", "macos/core-tests/1of1#services-pg"]
-      }
-    },
-    {
-      "id": [
-        "rust",
         "native/core/crates/mixdog-secrets/Cargo.toml",
         "lib",
         "mixdog_secrets",
@@ -7260,24 +5549,6 @@
     {
       "id": [
         "rust",
-        "native/core/crates/mixdog-term/Cargo.toml",
-        "test",
-        "it",
-        "console_pty::windows_console::windows_console_modes"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "needs a real console: run with -- --ignored windows_console_modes",
-      "replacement": {
-        "kind": "none",
-        "reason": "manual: a real Windows console (--ignored windows_console_modes)"
-      }
-    },
-    {
-      "id": [
-        "rust",
         "native/core/crates/mixdog-tools/Cargo.toml",
         "lib",
         "mixdog_tools",
@@ -7324,168 +5595,6 @@
       "reasonCode": "nextest-ignored",
       "owner": "release-engineering",
       "reason": "a measurement, not a check",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::first_frame_is_not_slower_than_node"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::first_frame_is_not_slower_than_node"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::first_frame_is_not_slower_than_node"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::keystroke_to_frame_is_not_slower_than_node"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::keystroke_to_frame_is_not_slower_than_node"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::keystroke_to_frame_is_not_slower_than_node"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::streaming_throughput_is_not_lower_than_node"
-      ],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::streaming_throughput_is_not_lower_than_node"
-      ],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
-      "replacement": {
-        "kind": "none",
-        "reason": "local: a quiet machine, run by hand with --run-ignored only"
-      }
-    },
-    {
-      "id": [
-        "rust",
-        "native/core/crates/mixdog-tui/Cargo.toml",
-        "test",
-        "it",
-        "perf_pty::streaming_throughput_is_not_lower_than_node"
-      ],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "perf baseline machine",
       "replacement": {
         "kind": "none",
         "reason": "local: a quiet machine, run by hand with --run-ignored only"

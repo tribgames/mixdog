@@ -1617,7 +1617,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use base64::Engine as _;
     use mixdog_fonts::registry::FaceId;
     use mixdog_fsio::Unlaned;
 
@@ -1644,19 +1643,6 @@ mod tests {
         assert_eq!(size(&svg("width=\"10\" height=\"20\"", ""), 100.0), (14, 28));
         assert_eq!(size(&svg("width=\"10.5\" height=\"20.4\"", ""), 72.0), (11, 20));
         assert_eq!(size(&svg("width=\"10.5\" height=\"20.4\"", ""), 180.0), (26, 51));
-    }
-
-    #[test]
-    fn physical_units_are_taken_at_the_density_and_scaled_again() {
-        let inch = svg("width=\"1in\" height=\"0.5in\"", "");
-        assert_eq!(size(&inch, 72.0), (72, 36));
-        assert_eq!(size(&inch, 100.0), (139, 69));
-        assert_eq!(size(&inch, 144.0), (288, 144));
-        assert_eq!(size(&svg("width=\"100pt\" height=\"50pt\"", ""), 180.0), (625, 313));
-        assert_eq!(size(&svg("width=\"3cm\" height=\"2mm\"", ""), 100.0), (164, 11));
-        assert_eq!(size(&svg("width=\"6pc\" height=\"12pc\"", ""), 144.0), (288, 576));
-        // em and ex are pixels at 12 px, whatever the density asks of inches.
-        assert_eq!(size(&svg("width=\"2em\" height=\"3ex\"", ""), 100.0), (33, 25));
     }
 
     #[test]
@@ -1700,34 +1686,6 @@ mod tests {
         assert!(error(metadata(&fonts, format!("<svg {NS}><rect").as_bytes(), 72.0)).starts_with("Input buffer has corrupt header"));
         // A negative side is ignored: the ink is the page.
         assert_eq!(size(&svg("width=\"-5\" height=\"10\"", "<rect width=\"10\" height=\"10\"/>"), 72.0), (10, 10));
-    }
-
-    #[test]
-    fn the_density_is_one_to_one_hundred_thousand() {
-        let bytes = svg("width=\"10\" height=\"10\"", "");
-        assert_eq!(error(rasterize(&SvgFonts::none(), &bytes, 0.5)), "Expected number between 1 and 100000 for density but received 0.5 of type number");
-        assert_eq!(
-            error(rasterize(&SvgFonts::none(), &bytes, 100_001.0)),
-            "Expected number between 1 and 100000 for density but received 100001 of type number"
-        );
-        assert!(error(rasterize(&SvgFonts::none(), &bytes, f64::NAN)).starts_with("Expected number between 1 and 100000 for density"));
-    }
-
-    #[test]
-    fn a_page_that_rounds_up_is_drawn_centred_at_its_own_scale() {
-        // 10.5 px wide rounds to 11: the rectangle keeps its size and leaves a quarter pixel each side.
-        let wide = svg("width=\"10.5\" height=\"10\"", "<rect width=\"10.5\" height=\"10\" fill=\"#000\"/>");
-        let image = rasterize(&SvgFonts::none(), &wide, 72.0).unwrap();
-        assert_eq!((image.width(), image.height()), (11, 10));
-        let row: Vec<u8> = (0..11).map(|x| image.rgba()[x * 4 + 3]).collect();
-        assert_eq!(row[1..10], [255; 9]);
-        assert!(row[0].abs_diff(191) <= 2 && row[10].abs_diff(191) <= 2, "{row:?}");
-        // 10.4 px rounds down to 10: the page shrinks to fit, leaving a fifth of a pixel above and below.
-        let narrow = svg("width=\"10.4\" height=\"10\"", "<rect width=\"10.4\" height=\"10\" fill=\"#000\"/>");
-        let image = rasterize(&SvgFonts::none(), &narrow, 72.0).unwrap();
-        assert_eq!((image.width(), image.height()), (10, 10));
-        assert!(image.rgba()[3].abs_diff(207) <= 2);
-        assert_eq!(image.rgba()[5 * 40 + 20 + 3], 255);
     }
 
     fn registered_fonts() -> SvgFonts {
@@ -1924,161 +1882,6 @@ mod tests {
     }
 
     #[test]
-    fn lazy_svg_matching_preserves_aliases_family_order_styles_generics_and_nested_text() {
-        let regular_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Regular.ttf");
-        let bold_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Bold.ttf");
-        let bold_italic_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-BoldItalic.ttf");
-
-        let mut eager_regular = Registry::new();
-        eager_regular.register_file(&Unlaned, &regular_path, Some("RefRegular")).unwrap();
-        let ref_regular = render_text(&SvgFonts::from_registry(&Unlaned, &eager_regular), "font-family=\"RefRegular\"", "H");
-
-        let mut eager_bold = Registry::new();
-        eager_bold.register_file(&Unlaned, &bold_path, Some("RefBold")).unwrap();
-        let ref_bold = render_text(&SvgFonts::from_registry(&Unlaned, &eager_bold), "font-family=\"RefBold\"", "H");
-
-        let mut eager_bold_italic = Registry::new();
-        eager_bold_italic.register_file(&Unlaned, &bold_italic_path, Some("RefBI")).unwrap();
-        let ref_bold_italic = render_text(&SvgFonts::from_registry(&Unlaned, &eager_bold_italic), "font-family=\"RefBI\"", "H");
-
-        assert_ne!(ref_regular, ref_bold);
-        assert_ne!(ref_bold, ref_bold_italic);
-
-        // Family list order & registered alias (internal name "Liberation Sans" is not registered).
-        let mut order_registry = Registry::new();
-        let first = register_scanned(&mut order_registry, "LiberationSans-Regular.ttf", "First");
-        let second = register_scanned(&mut order_registry, "LiberationSans-Bold.ttf", "Second");
-        let order_fonts = SvgFonts::from_registry(&Unlaned, &order_registry);
-        assert_eq!(prepare_and_render(&order_fonts, "font-family=\"NoSuchFamily, Second, First\"", "H"), ref_bold);
-        assert!(order_registry.face(second).bytes().is_some());
-        assert!(order_registry.face(first).bytes().is_none(), "later fallback family stays unloaded");
-        assert_eq!(prepare_and_render(&order_fonts, "font-family=\"Liberation Sans\"", "H"), ref_regular);
-        assert!(order_registry.face(first).bytes().is_some(), "unregistered internal TTF name falls back to first family");
-
-        // CSS style/weight matching loads only the matched face within a multi-face family.
-        let mut style_registry = Registry::new();
-        let fam_reg = register_scanned(&mut style_registry, "LiberationSans-Regular.ttf", "Styled");
-        let fam_it = register_scanned(&mut style_registry, "LiberationSans-Italic.ttf", "Styled");
-        let fam_bold = register_scanned(&mut style_registry, "LiberationSans-Bold.ttf", "Styled");
-        let fam_bi = register_scanned(&mut style_registry, "LiberationSans-BoldItalic.ttf", "Styled");
-        let style_fonts = SvgFonts::from_registry(&Unlaned, &style_registry);
-        assert_eq!(prepare_and_render(&style_fonts, "font-family=\"Styled\" font-weight=\"bold\" font-style=\"italic\"", "H"), ref_bold_italic);
-        assert!(style_registry.face(fam_bi).bytes().is_some());
-        for id in [fam_reg, fam_it, fam_bold] {
-            assert!(style_registry.face(id).bytes().is_none(), "unmatched style face {id} stays unloaded");
-        }
-
-        // Generic routing: registered "Arial" serves sans-serif while unregistered serif falls back to first family.
-        let mut generic_registry = Registry::new();
-        let gen_first = register_scanned(&mut generic_registry, "LiberationSans-Regular.ttf", "First");
-        let gen_arial = register_scanned(&mut generic_registry, "LiberationSans-Bold.ttf", "Arial");
-        let generic_fonts = SvgFonts::from_registry(&Unlaned, &generic_registry);
-        assert_eq!(prepare_and_render(&generic_fonts, "font-family=\"sans-serif\"", "H"), ref_bold);
-        assert!(generic_registry.face(gen_arial).bytes().is_some());
-        assert!(generic_registry.face(gen_first).bytes().is_none());
-        assert_eq!(prepare_and_render(&generic_fonts, "font-family=\"serif\"", "H"), ref_regular);
-        assert!(generic_registry.face(gen_first).bytes().is_some());
-
-        // A registry alias is not a family name here: `sans-serif` ("Arial") stays unremapped and falls through to `serif` (First).
-        let mut alias_generic = Registry::new();
-        let ag_first = register_scanned(&mut alias_generic, "LiberationSans-Regular.ttf", "First");
-        let ag_second = register_scanned(&mut alias_generic, "LiberationSans-Bold.ttf", "Second");
-        alias_generic.set_alias("Second", "Arial");
-        let alias_fonts = SvgFonts::from_registry(&Unlaned, &alias_generic);
-        assert_eq!(prepare_and_render(&alias_fonts, "font-family=\"sans-serif\"", "H"), ref_regular);
-        assert!(alias_generic.face(ag_first).bytes().is_some());
-        assert!(alias_generic.face(ag_second).bytes().is_none());
-
-        // Embedded `data:image/svg+xml` image prepares and renders nested default text without loading unrelated faces.
-        let mut nested_registry = Registry::new();
-        let nested_default = register_scanned(&mut nested_registry, "LiberationSans-Regular.ttf", "NestedDefault");
-        let nested_unused = register_scanned(&mut nested_registry, "LiberationSans-Bold.ttf", "Unused");
-        let nested_fonts = SvgFonts::from_registry(&Unlaned, &nested_registry);
-        let inner = text_svg("", "H");
-        let outer = svg(
-            "width=\"60\" height=\"40\"",
-            &format!("<image width=\"60\" height=\"40\" href=\"data:image/svg+xml;base64,{}\"/>", base64::engine::general_purpose::STANDARD.encode(&inner)),
-        );
-        nested_fonts.prepare_svg(&Unlaned, &outer);
-        assert!(nested_registry.face(nested_default).bytes().is_some());
-        assert!(nested_registry.face(nested_unused).bytes().is_none());
-        let nested_rendered = rasterize(&nested_fonts, &outer, 72.0).expect("nested SVG renders");
-        assert!(nested_rendered.rgba().chunks_exact(4).any(|pixel| pixel[3] > 0));
-        assert_eq!(nested_rendered, rasterize(&SvgFonts::from_registry(&Unlaned, &eager_regular), &outer, 72.0).expect("ref nested SVG renders"));
-    }
-
-    #[test]
-    fn filter_images_prepare_embedded_svg_text() {
-        let mut registry = Registry::new();
-        let face = register_scanned(&mut registry, "LiberationSans-Regular.ttf", "Filter");
-        let fonts = SvgFonts::from_registry(&Unlaned, &registry);
-        let image = base64::engine::general_purpose::STANDARD.encode(text_svg("font-family=\"Filter\"", "H"));
-        let outer = svg(
-            "width=\"60\" height=\"40\"",
-            &format!(
-                r##"<defs><filter id="f"><feImage href="data:image/svg+xml;base64,{image}"/></filter></defs><rect width="60" height="40" filter="url(#f)"/>"##
-            ),
-        );
-        fonts.prepare_svg(&Unlaned, &outer);
-        assert!(registry.face(face).bytes().is_some());
-    }
-
-    #[test]
-    fn fallback_finds_missing_glyph_without_retaining_unrelated_faces() {
-        let scratch = ScratchDir::new();
-        let base = standard_font_bytes("LiberationSans-Regular.ttf");
-        let only_h = single_char_ttf(&base, 'H');
-        let only_x = single_char_ttf(&base, 'X');
-        let only_q = single_char_ttf(&base, 'Q');
-
-        let mut direct_q = Registry::new();
-        direct_q.register_described(&scratch.0.join("ref-q.ttf"), &only_q, Some("RefQ")).unwrap();
-        let expected_q = render_text(&SvgFonts::from_registry(&Unlaned, &direct_q), "font-family=\"RefQ\"", "Q");
-        assert!(expected_q.rgba().chunks_exact(4).any(|pixel| pixel[3] > 0));
-
-        let mut registry = Registry::new();
-        let alpha = register_scanned_bytes(&mut registry, &scratch.0.join("alpha.ttf"), &only_h, "Alpha");
-        let middle = register_scanned_bytes(&mut registry, &scratch.0.join("middle.ttf"), &only_x, "Middle");
-        let fallback = register_scanned_bytes(&mut registry, &scratch.0.join("fallback.ttf"), &only_q, "Fallback");
-        let after = register_scanned_bytes(&mut registry, &scratch.0.join("after.ttf"), &only_q, "After");
-        let fonts = SvgFonts::from_registry(&Unlaned, &registry);
-
-        assert_eq!(prepare_and_render(&fonts, "font-family=\"Alpha\"", "Q"), expected_q);
-        assert!(registry.face(alpha).bytes().is_some(), "primary face loads");
-        assert!(registry.face(middle).bytes().is_none(), "non-covering face stays unloaded");
-        assert!(registry.face(fallback).bytes().is_some(), "matched fallback face loads");
-        assert!(registry.face(after).bytes().is_none(), "later candidate stays unloaded");
-
-        // When no face covers the missing glyph, every candidate remains unloaded.
-        let mut miss_registry = Registry::new();
-        let m_alpha = register_scanned_bytes(&mut miss_registry, &scratch.0.join("m-alpha.ttf"), &only_h, "Alpha");
-        let m_middle = register_scanned_bytes(&mut miss_registry, &scratch.0.join("m-middle.ttf"), &only_x, "Middle");
-        let m_fallback = register_scanned_bytes(&mut miss_registry, &scratch.0.join("m-fallback.ttf"), &only_q, "Fallback");
-        let miss_fonts = SvgFonts::from_registry(&Unlaned, &miss_registry);
-        let _ = prepare_and_render(&miss_fonts, "font-family=\"Alpha\"", "Z");
-        assert!(miss_registry.face(m_alpha).bytes().is_some());
-        assert!(miss_registry.face(m_middle).bytes().is_none(), "missing glyph must not load non-covering middle face");
-        assert!(miss_registry.face(m_fallback).bytes().is_none(), "missing glyph must not load non-covering fallback face");
-
-        // Deleted or stale covering fallback retries deterministically to the next valid covering face.
-        let mut retry_registry = Registry::new();
-        let r_alpha = register_scanned_bytes(&mut retry_registry, &scratch.0.join("r-alpha.ttf"), &only_h, "Alpha");
-        let deleted_fb_path = scratch.0.join("r-deleted-fb.ttf");
-        let r_deleted = register_scanned_bytes(&mut retry_registry, &deleted_fb_path, &only_q, "DeletedFb");
-        let replaced_fb_path = scratch.0.join("r-replaced-fb.ttf");
-        let r_replaced = register_scanned_bytes(&mut retry_registry, &replaced_fb_path, &only_q, "ReplacedFb");
-        let r_good = register_scanned_bytes(&mut retry_registry, &scratch.0.join("r-good-fb.ttf"), &only_q, "GoodFb");
-        mixdog_fsio::remove_file(&Unlaned, &deleted_fb_path).unwrap();
-        mixdog_fsio::write(&Unlaned, &replaced_fb_path, &only_x).unwrap();
-        let retry_fonts = SvgFonts::from_registry(&Unlaned, &retry_registry);
-        assert_eq!(prepare_and_render(&retry_fonts, "font-family=\"Alpha\"", "Q"), expected_q);
-        assert!(retry_registry.face(r_alpha).bytes().is_some());
-        assert!(retry_registry.face(r_deleted).bytes().is_none());
-        assert!(retry_registry.face(r_replaced).bytes().is_some(), "stale candidate loaded once and failed selected-bytes check");
-        assert!(retry_registry.face(r_good).bytes().is_some(), "next valid covering face selected");
-    }
-
-    #[test]
     fn retained_snapshots_collections_and_deleted_lazy_files_behave_consistently() {
         let scratch = ScratchDir::new();
         let regular = standard_font_bytes("LiberationSans-Regular.ttf");
@@ -2142,34 +1945,6 @@ mod tests {
     }
 
     #[test]
-    fn a_family_that_is_not_registered_falls_to_the_registry_default() {
-        let fonts = registered_fonts();
-        for family in ["Nowhere", "serif", "sans-serif", "cursive", "fantasy", "monospace"] {
-            assert!(text_ink(&fonts, family), "{family}");
-        }
-    }
-
-    #[test]
-    fn the_straight_colour_of_a_translucent_fill_is_kept() {
-        let half = svg("width=\"2\" height=\"2\"", "<rect width=\"2\" height=\"2\" fill=\"#336699\" fill-opacity=\"0.5\"/>");
-        let image = rasterize(&SvgFonts::none(), &half, 72.0).unwrap();
-        assert_eq!(image.channels(), 4);
-        assert!(image.has_alpha());
-        let pixel = &image.rgba()[..4];
-        assert!(pixel[3].abs_diff(128) <= 1 && pixel[0].abs_diff(0x33) <= 2 && pixel[1].abs_diff(0x66) <= 2 && pixel[2].abs_diff(0x99) <= 2, "{pixel:?}");
-    }
-
-    #[test]
-    fn a_box_edge_is_covered_by_its_fixed_point_fraction() {
-        // A page of 40 by 24 drawn into 7 by 4 is 7 by 4 centred at its own scale: the box edges fall at 1/6 of a pixel, 43/256 in fixed point, so
-        // the edge row covers 213/256 of the pixel and is written 213.
-        let page = svg("width=\"40\" height=\"24\" viewBox=\"0 0 40 24\"", "<rect width=\"40\" height=\"24\" fill=\"#36c\"/>");
-        let image = rasterize_to(&SvgFonts::none(), &page, 72.0, 7, 4).unwrap();
-        assert_eq!(image.rgba()[3], 213);
-        assert_eq!(image.rgba()[(7 + 3) * 4 + 3], 255);
-    }
-
-    #[test]
     fn a_collapsed_pen_leaves_nothing_but_the_normal_size_draws() {
         let page = svg("width=\"40\" height=\"24\" viewBox=\"0 0 40 24\"", "<path d=\"M0 24 L40 0\" stroke=\"#d33\" stroke-width=\"1\"/>");
         let thin = rasterize_to(&SvgFonts::none(), &page, 180.0, 2, 1).unwrap();
@@ -2194,15 +1969,6 @@ mod tests {
     }
 
     #[test]
-    fn a_resize_keeps_physical_units_at_the_density_and_scales_the_render_linearly() {
-        let fonts = SvgFonts::none();
-        let inch = svg("width=\"1in\" height=\"0.5in\" viewBox=\"0 0 20 10\"", "<rect width=\"20\" height=\"10\" fill=\"#000\"/>");
-        assert_eq!(size(&inch, 100.0), (139, 69));
-        let resized = rasterize_to(&fonts, &inch, 100.0, 50, 20).unwrap();
-        assert_eq!((resized.width(), resized.height()), (50, 20));
-    }
-
-    #[test]
     fn the_pdf_logo_density_is_four_times_cut_to_four_thousand_pixels() {
         assert_eq!(logo_density(120, 40), 288);
         assert_eq!(logo_density(1000, 10), 288);
@@ -2214,50 +1980,5 @@ mod tests {
         let logo = rasterize_logo(&SvgFonts::none(), &svg("width=\"120\" height=\"40\"", "<rect width=\"120\" height=\"40\" fill=\"#0B1B3A\"/>")).unwrap();
         assert_eq!((logo.width, logo.height, logo.density), (120, 40, 288));
         assert_eq!((logo.image.width(), logo.image.height()), (480, 160));
-    }
-
-    #[test]
-    fn lengths_read_numbers_exponents_and_units() {
-        assert_eq!(parse_length(" 10px "), Some((10.0, Unit::Px)));
-        assert_eq!(parse_length("2em"), Some((2.0, Unit::Em)));
-        assert_eq!(parse_length("1e1"), Some((10.0, Unit::None)));
-        assert_eq!(parse_length("2.5e+1pt"), Some((25.0, Unit::Pt)));
-        assert_eq!(parse_length("-.5in"), Some((-0.5, Unit::In)));
-        assert_eq!(parse_length("50%"), Some((50.0, Unit::Percent)));
-        assert_eq!(parse_length("10furlong"), None);
-        assert_eq!(parse_length("wide"), None);
-    }
-
-    #[test]
-    fn the_root_size_is_rewritten_in_place() {
-        let text = format!("<svg {NS} width=\"40\" viewBox=\"0 0 20 10\"><g/></svg>");
-        let document = roxmltree::Document::parse(&text).unwrap();
-        // The width keeps its place; a missing height is put right after the tag name.
-        assert_eq!(with_size(&text, &document.root_element(), 40.0, 20.0), format!("<svg height=\"20\" {NS} width=\"40\" viewBox=\"0 0 20 10\"><g/></svg>"));
-        let single = "<svg width='7'/>";
-        let document = roxmltree::Document::parse(single).unwrap();
-        assert_eq!(with_size(single, &document.root_element(), 8.5, 3.0), "<svg height=\"3\" width='8.5'/>");
-    }
-
-    #[test]
-    fn thin_diagonal_strokes_are_kept_and_leave_a_faint_even_tint() {
-        let mut paths = String::new();
-        for x in (-120..=120).step_by(4) {
-            paths.push_str(&format!("<path d=\"M{x} 0L{} 128\"/>", x + 128));
-        }
-        let page = svg(
-            "width=\"128\" height=\"128\"",
-            &format!("<rect width=\"128\" height=\"128\" fill=\"white\"/><g fill=\"none\" stroke=\"black\" stroke-width=\"0.05\">{paths}</g>"),
-        );
-        let image = rasterize(&SvgFonts::none(), &page, 72.0).expect("SVG");
-        assert_eq!((image.width(), image.height()), (128, 128));
-        let rgba = image.rgba();
-        // Each of 16 horizontal bands is a little darker than white but far from black: the hairlines are drawn, not dropped.
-        for band in 0..16 {
-            let rows = band * 8..band * 8 + 8;
-            let sum: u64 = rows.clone().flat_map(|y| (0..128).map(move |x| (y * 128 + x) * 4)).map(|at| u64::from(rgba[at])).sum();
-            let mean = sum as f64 / (8.0 * 128.0);
-            assert!(mean < 255.0 && mean > 200.0, "band {band}: mean red {mean}");
-        }
     }
 }

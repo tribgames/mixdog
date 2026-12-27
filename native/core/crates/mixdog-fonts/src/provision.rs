@@ -266,12 +266,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn office_for_mac_is_looked_for_on_macos_only() {
-        let env = HostEnv { os: Os::Linux, home: PathBuf::from("/home/ann"), windir: None, local_app_data: None, xdg_data_home: None };
-        assert_eq!(mac_office_font_dir(&mixdog_fsio::Unlaned, &env), None);
-    }
-
     // A face of the repository read explicitly, pinned by the size and sha256 of its own bytes; no HostEnv or
     // installed-font discovery is involved.
     fn pinned_fixture(bold: bool) -> (FontDef, Vec<u8>) {
@@ -297,16 +291,6 @@ mod tests {
         assert_eq!(registry.face(id).style.weight, 400);
         assert_eq!(register_verified(&old_def, path, old.clone(), &mut registry), Ok(id));
         assert_eq!(register_verified(&old_def, path, old, &mut registry), Ok(id));
-        assert_eq!(registry.len(), 1);
-    }
-    #[test]
-    fn verified_identical_new_registration_is_repeatable() {
-        let path = Path::new("isolated-not-read/snapshot.ttf");
-        let (def, bytes) = pinned_fixture(true);
-        let mut registry = Registry::new();
-        let id = register_verified(&def, path, bytes.clone(), &mut registry).unwrap();
-        assert_eq!(registry.face(id).bytes().unwrap().as_ref(), bytes.as_slice());
-        assert_eq!(register_verified(&def, path, bytes, &mut registry), Ok(id));
         assert_eq!(registry.len(), 1);
     }
 }

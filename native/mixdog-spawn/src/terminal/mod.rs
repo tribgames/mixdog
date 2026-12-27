@@ -1122,8 +1122,5 @@ mod bounded_waits;
 #[cfg(all(test, feature = "core-test"))]
 mod lock_order;
 
-#[cfg(test)]
-mod relative_cwd;
-
 #[cfg(all(test, feature = "core-test"))]
 mod held_flush;

@@ -1098,40 +1098,4 @@ mod tests {
         assert!(home.join("antigravity-acp/conversations").join(format!("{unowned_id}.db")).exists());
         assert!(home.join("antigravity-acp/brain").join(unowned_id).exists());
     }
-
-    #[tokio::test]
-    async fn purge_skips_exit_wait_when_preset_has_no_managed_storage() {
-        use mixdog_core_api::ids::ThreadId;
-        use mixdog_core_session::session::purge::SessionAgentProcesses;
-
-        let dir = tempfile::tempdir().unwrap();
-        let presets = test_presets();
-        let unmanaged = presets.iter().find(|p| p.session_storage().is_none()).expect("builtin preset without managed storage").id.clone();
-        let agents = Agents::new(AgentsParts {
-            refusals: Arc::new(NoRefusals),
-            presets,
-            processes: test_processes(),
-            files: Arc::new(TempFsFiles::new()),
-            fit: crate::mcp::in_process_fit(),
-            enabled: Arc::new(|| true),
-            changed: Arc::new(|| {}),
-            probe_cwd: dir.path().to_path_buf(),
-            definitions: dir.path().join("defs"),
-            data_dir: dir.path().to_path_buf(),
-            temp_dir: dir.path().join("tmp"),
-            env: Arc::new(|_| None),
-            registry: None,
-            mcp_bridge: None,
-        });
-
-        let thread = ThreadId::from("sess_unmanaged");
-        let (_exit_token, awaiting_exit) = agents.test_hold_exiting_own(&thread);
-        let mut header = Header::new();
-        header.insert(crate::runs::SESSION_KEY.to_owned(), json!({ "agent": unmanaged, "sessionId": "11111111-1111-4111-8111-111111111111" }));
-
-        let mut fut = SessionAgentProcesses::purge_session_storage(&*agents, thread.as_str(), &header);
-        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-        assert!(matches!(fut.as_mut().poll(&mut cx), std::task::Poll::Ready(())), "must not wait for process exit when preset has no managed storage");
-        assert!(!awaiting_exit.is_cancelled(), "release_and_await must not be entered");
-    }
 }

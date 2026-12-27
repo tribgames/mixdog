@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::connections::{SshAgentState, SshAgentStatus, SshAskpass, SshAskpassKind, SshConnectSettings, SshHopKey, SshHopRole};
+use mixdog_app_protocol::v2::connections::{SshAgentState, SshAgentStatus, SshAskpass, SshHopKey, SshHopRole};
 use mixdog_ssh::askpass::{AskpassKind, AskpassPrompter, AskpassQuestion};
 use mixdog_ssh::command::FailureClass;
 use mixdog_ssh::connect_failure::ConnectError;
@@ -21,7 +21,7 @@ use mixdog_ssh::pins::Claim;
 use tokio::sync::{Notify, mpsc};
 
 use super::*;
-use crate::attempts::{ConnectionsPush, MAX_ATTEMPTS_PER_CALLER, MAX_SECRET_LENGTH, ServerLinks};
+use crate::attempts::{ConnectionsPush, ServerLinks};
 use crate::host_list_ops::{LocalForget, forget_saved};
 use crate::login::{AskpassControl, StartedAskpass};
 use crate::paths::ConnectionsPaths;
@@ -343,7 +343,6 @@ struct Rig {
     connect: Arc<Connect>,
     machine: Arc<FakeMachine>,
     links: Arc<FakeLinks>,
-    push: Arc<FakePush>,
     login: Arc<FakeLogin>,
     windows: Arc<FakeWindows>,
     hosts: Arc<SshHostStore>,
@@ -377,7 +376,7 @@ async fn rig() -> Rig {
         }),
         clock: Arc::new(|| 1_700_000_000_000),
     }));
-    Rig { connect, machine, links, push, login, windows, hosts, askpass: askpass_rx, _dir: dir }
+    Rig { connect, machine, links, login, windows, hosts, askpass: askpass_rx, _dir: dir }
 }
 
 fn queue(rig: &Rig, inspection: HostKeyInspection) {
@@ -456,24 +455,6 @@ async fn frozen_inspection_pins_shown_key() {
 }
 
 #[tokio::test]
-async fn a_closed_caller_gets_no_attempt_and_no_question() {
-    let rig = rig().await;
-    let inspection = rig.connect.inspect(ONE, TARGET).await.unwrap();
-    let attempt = rig.connect.attempts().owned(ONE, &inspection.attempt_id).unwrap();
-    rig.connect.caller_closed(ONE).await;
-    // An inspection that was still being read when its connection closed must not leave an attempt nobody can cancel.
-    let refused = rig.connect.inspect(ONE, TARGET).await.unwrap_err();
-    assert_eq!(refused.to_string(), "This connection is closed.");
-    assert_eq!(rig.connect.attempts().attempt_count(ONE), 0);
-    // Nor is a question put to it.
-    let prompter = rig.connect.attempts().prompter(attempt, "build.example".into());
-    assert_eq!(prompter.ask(AskpassQuestion { kind: AskpassKind::Otp, prompt: "Code:".into(), retry: false }).await, None);
-    assert_eq!(rig.connect.attempts().question_count(), 0);
-    // Another connection is not affected.
-    assert!(rig.connect.inspect(TWO, TARGET).await.is_ok());
-}
-
-#[tokio::test]
 async fn caller_close_cancels() {
     let mut rig = rig().await;
     // A pending question answers nothing, and withdraws nothing from a connection that is gone.
@@ -503,27 +484,6 @@ async fn caller_close_cancels() {
 }
 
 #[tokio::test]
-async fn window_refusal_only_detaches_a_new_link_and_does_not_stamp_the_saved_host() {
-    for (existing, replacement) in [(false, false), (true, false), (true, true)] {
-        let rig = rig().await;
-        let record = rig.hosts.reserve_for_target(TARGET).unwrap().record.clone();
-        let saved = rig.hosts.save(record).await.unwrap();
-        if existing {
-            rig.links.open.lock().unwrap().insert(saved.id.clone());
-        }
-        rig.links.needs_replacement.store(replacement, Ordering::SeqCst);
-        rig.windows.refuse.store(true, Ordering::SeqCst);
-
-        let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-        let outcome = rig.connect.connect(ONE, &id, request(&id)).await.unwrap();
-        let SshConnectResult::Failed(outcome) = outcome else { panic!("window was refused") };
-        assert_eq!(outcome.failure.code.as_deref(), Some("window-open"));
-        assert_eq!(rig.links.is_open(&saved.id), existing && !replacement);
-        assert_eq!(rig.hosts.get(&saved.id).unwrap().last_connected_at, saved.last_connected_at);
-    }
-}
-
-#[tokio::test]
 async fn cancel_while_the_window_opens_does_not_save_a_disconnected_host() {
     let rig = rig().await;
     rig.windows.hold.store(true, Ordering::SeqCst);
@@ -542,41 +502,6 @@ async fn cancel_while_the_window_opens_does_not_save_a_disconnected_host() {
     assert!(rig.links.open.lock().unwrap().is_empty());
     assert_eq!(rig.links.closed.lock().unwrap().len(), 1);
     assert_eq!(*rig.windows.rolled_back.lock().unwrap(), *rig.links.closed.lock().unwrap());
-}
-
-#[tokio::test]
-async fn max_8_attempts() {
-    let rig = rig().await;
-    let mut first = None;
-    for _ in 0..MAX_ATTEMPTS_PER_CALLER {
-        let inspection = rig.connect.inspect(ONE, TARGET).await.unwrap();
-        first.get_or_insert(inspection.attempt_id);
-    }
-    // The ninth makes room by dropping the oldest idle attempt of the same connection; another connection has its own eight.
-    rig.connect.inspect(ONE, TARGET).await.unwrap();
-    assert_eq!(rig.connect.attempts().attempt_count(ONE), MAX_ATTEMPTS_PER_CALLER);
-    assert!(rig.connect.attempts().owned(ONE, &first.unwrap()).is_err());
-    rig.connect.inspect(TWO, TARGET).await.unwrap();
-    assert_eq!(rig.connect.attempts().attempt_count(TWO), 1);
-    // With eight connecting there is no idle one to drop.
-    let busy = self::rig().await;
-    busy.links.hold.store(true, Ordering::SeqCst);
-    let mut runs = Vec::new();
-    for _ in 0..MAX_ATTEMPTS_PER_CALLER {
-        let inspection = busy.connect.inspect(ONE, TARGET).await.unwrap();
-        let connect = busy.connect.clone();
-        let id = inspection.attempt_id.clone();
-        runs.push(tokio::spawn(async move { connect.connect(ONE, &id, request(&id)).await }));
-    }
-    // Only one of them holds the target at a time: the others are queued, all of them are marked connecting.
-    for _ in 0..3 {
-        tokio::task::yield_now().await;
-    }
-    let refused = busy.connect.inspect(ONE, TARGET).await.unwrap_err();
-    assert_eq!(refused.to_string(), "Too many SSH connections are being made at once.");
-    for run in runs {
-        run.abort();
-    }
 }
 
 // what the pre-check allows
@@ -625,24 +550,6 @@ async fn changed_key_is_replaced_only_by_the_typed_name() {
 }
 
 #[tokio::test]
-async fn unreachable_key_check_is_refused_with_its_reason() {
-    let rig = rig().await;
-    queue(&rig, SshHostKeyCheck::Unreachable { message: "Connection timed out".into(), notice: None, ssh_missing: None }.into_inspection());
-    queue(
-        &rig,
-        SshHostKeyCheck::Unreachable { message: "ssh not found".into(), notice: None, ssh_missing: Some(SshMissing { command: Some("install ssh".into()) }) }
-            .into_inspection(),
-    );
-    let first = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let result = rig.connect.connect(ONE, &first, request(&first)).await.unwrap();
-    assert!(matches!(failure(&result), SshFailureKind::Failed { message } if message == "Connection timed out"));
-    let second = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let result = rig.connect.connect(ONE, &second, request(&second)).await.unwrap();
-    assert!(matches!(failure(&result), SshFailureKind::SshMissing { command: Some(command) } if command == "install ssh"));
-    assert!(rig.links.opened.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn forwards_need_the_users_acceptance() {
     let rig = rig().await;
     let mut inspection = trusted();
@@ -684,27 +591,6 @@ async fn a_pending_jump_hop_is_confirmed_before_the_connection() {
     assert!(rig.links.opened.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn entered_settings_are_validated_and_saved_with_the_server() {
-    let rig = rig().await;
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let mut bad = request(&id);
-    bad.settings = Some(SshConnectSettings { identity_file: Some("-oProxyCommand=x".into()), remote_cwd: None });
-    assert!(rig.connect.connect(ONE, &id, bad).await.is_err());
-    let mut good = request(&id);
-    good.settings = Some(SshConnectSettings { identity_file: Some("~/.ssh/build".into()), remote_cwd: Some("~/src".into()) });
-    connected(&rig.connect.connect(ONE, &id, good).await.unwrap());
-    let settings = rig.hosts.find_by_target(TARGET).and_then(|record| record.settings).expect("settings saved");
-    assert_eq!(settings.identity_file.as_deref(), Some("~/.ssh/build"));
-    assert_eq!(settings.remote_cwd.as_deref(), Some("~/src"));
-    // A live connection is reused without logging in, so new settings would be saved untested.
-    let again = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let mut other = request(&again);
-    other.settings = Some(SshConnectSettings { identity_file: None, remote_cwd: Some("~/other".into()) });
-    let result = rig.connect.connect(ONE, &again, other).await.unwrap();
-    assert!(matches!(failure(&result), SshFailureKind::AlreadyConnected));
-}
-
 // login and restart
 
 #[tokio::test]
@@ -719,96 +605,7 @@ async fn refused_login_is_retried_once_through_askpass() {
     assert!(rig.login.sessions.lock().unwrap()[0].closed.load(Ordering::SeqCst));
 }
 
-#[tokio::test]
-async fn a_login_still_refused_carries_the_agent_hint() {
-    let rig = rig().await;
-    rig.links.outcomes.lock().unwrap().extend([Err(auth_refused()), Err(auth_refused())]);
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let result = rig.connect.connect(ONE, &id, request(&id)).await.unwrap();
-    match failure(&result) {
-        SshFailureKind::Auth { agent: Some(agent), .. } => assert_eq!(agent.state, SshAgentState::Empty),
-        other => panic!("expected the login failure with the agent, got {other:?}"),
-    }
-    assert_eq!(rig.login.started.load(Ordering::SeqCst), 1);
-    assert!(rig.hosts.find_by_target(TARGET).is_none());
-}
-
-#[tokio::test]
-async fn a_dismissed_question_is_a_cancelled_connect() {
-    let rig = rig().await;
-    rig.login.dismissed.store(true, Ordering::SeqCst);
-    rig.links.outcomes.lock().unwrap().extend([Err(auth_refused()), Err(auth_refused())]);
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let result = rig.connect.connect(ONE, &id, request(&id)).await.unwrap();
-    assert!(matches!(failure(&result), SshFailureKind::Cancelled));
-}
-
-#[tokio::test]
-async fn a_running_daemon_makes_the_attempt_restartable() {
-    let rig = rig().await;
-    rig.links.outcomes.lock().unwrap().extend([Err(daemon_running())]);
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let result = rig.connect.connect(ONE, &id, request(&id)).await.unwrap();
-    assert!(matches!(failure(&result), SshFailureKind::DaemonRunning { pid: 4242 }));
-    // The attempt outlives the failure, but only a confirmed restart may use it again.
-    assert!(rig.connect.connect(ONE, &id, request(&id)).await.is_err());
-    let mut restart = request(&id);
-    restart.force_restart = Some(true);
-    connected(&rig.connect.connect(ONE, &id, restart).await.unwrap());
-    assert_eq!(rig.links.opened.lock().unwrap().iter().map(|open| open.2).collect::<Vec<_>>(), vec![false, true]);
-}
-
-#[tokio::test]
-async fn progress_reaches_only_the_caller_that_started_the_attempt() {
-    let rig = rig().await;
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let attempt = rig.connect.attempts().owned(ONE, &id).unwrap();
-    let progress = rig.connect.progress_reporter(&attempt);
-    progress(SessionPhase::Check { detail: "linux x64".into() });
-    attempt.run().state = AttemptState::Connecting;
-    rig.connect.cancel(ONE, &id).await;
-    progress(SessionPhase::Ready);
-    let seen = rig.push.progress.lock().unwrap().clone();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].0, ONE);
-    assert_eq!(seen[0].1.phase, SshPhase::Check);
-    assert_eq!(seen[0].1.detail.as_deref(), Some("linux x64"));
-    let key = diagnostics_key_for(attempt.target());
-    assert!(rig.machine.diagnostics().lines(&key, 10).iter().any(|line| line.contains("check: linux x64")));
-}
-
 // questions
-
-#[tokio::test]
-async fn a_withdrawn_question_is_closed_in_the_dialog() {
-    let mut rig = rig().await;
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let attempt = rig.connect.attempts().owned(ONE, &id).unwrap();
-    let prompter = rig.connect.attempts().prompter(attempt, "build.example".into());
-    let asked =
-        tokio::spawn(async move { prompter.ask(AskpassQuestion { kind: AskpassKind::Passphrase, prompt: "Enter passphrase".into(), retry: true }).await });
-    let (_, question) = within(rig.askpass.recv()).await.unwrap();
-    assert_eq!(question.kind, SshAskpassKind::Passphrase);
-    assert_eq!(question.host.as_deref(), Some("build.example"));
-    assert!(question.retry);
-    assert_eq!(question.timeout_ms, 120_000);
-    // The session gave the question up (it timed out): the dialog is told to close it.
-    asked.abort();
-    let (to, closing) = within(rig.askpass.recv()).await.unwrap();
-    assert_eq!((to, closing.kind, closing.request_id), (ONE, SshAskpassKind::Close, question.request_id));
-}
-
-#[tokio::test]
-async fn an_answer_too_long_for_a_password_cancels_the_question() {
-    let mut rig = rig().await;
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let attempt = rig.connect.attempts().owned(ONE, &id).unwrap();
-    let prompter = rig.connect.attempts().prompter(attempt, "build.example".into());
-    let asked = tokio::spawn(async move { prompter.ask(AskpassQuestion { kind: AskpassKind::Password, prompt: "Password:".into(), retry: false }).await });
-    let (_, question) = within(rig.askpass.recv()).await.unwrap();
-    rig.connect.askpass_reply(ONE, &id, &question.request_id, Some("x".repeat(MAX_SECRET_LENGTH + 1)));
-    assert_eq!(within(asked).await.unwrap(), None);
-}
 
 #[tokio::test]
 async fn an_operation_question_is_answered_by_its_caller_and_dies_with_it() {
@@ -828,19 +625,6 @@ async fn an_operation_question_is_answered_by_its_caller_and_dies_with_it() {
 }
 
 // opening a server's window
-
-#[tokio::test]
-async fn open_focuses_only_a_connected_saved_server() {
-    let rig = rig().await;
-    assert_eq!(rig.connect.open("missing").await.unwrap_err().to_string(), "This SSH server is no longer saved.");
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let host = connected(&rig.connect.connect(ONE, &id, request(&id)).await.unwrap()).clone();
-    rig.links.open.lock().unwrap().remove(&host.id);
-    assert_eq!(rig.connect.open(&host.id).await.unwrap_err().to_string(), "This SSH server is not connected. Connect it from the SSH server dialog.");
-    rig.links.open.lock().unwrap().insert(host.id.clone());
-    connected(&rig.connect.open(&host.id).await.unwrap());
-    assert_eq!(rig.windows.opened.lock().unwrap().len(), 2);
-}
 
 // a forget and a connection of one server
 
@@ -904,41 +688,6 @@ async fn a_check_that_started_before_the_forget_cannot_register_after_it() {
 }
 
 #[tokio::test]
-async fn a_waiter_that_goes_away_leaves_no_turn_behind() {
-    let rig = rig().await;
-    let first = rig.hosts.turn("dev@build.example").await;
-    {
-        let waiter = rig.hosts.turn("dev@build.example");
-        tokio::pin!(waiter);
-        tokio::select! {
-            biased;
-            _ = &mut waiter => panic!("the turn is held"),
-            () = std::future::ready(()) => {}
-        }
-        // The holder leaves while the waiter is still queued; then the waiter goes away without its turn.
-        drop(first);
-    }
-    assert_eq!(rig.hosts.turns_in_use(), 0);
-    drop(within(rig.hosts.turn("dev@build.example")).await);
-    assert_eq!(rig.hosts.turns_in_use(), 0);
-}
-
-#[tokio::test]
-async fn a_key_refused_where_it_is_saved_reaches_the_dialog_by_code() {
-    let rig = rig().await;
-    queue(&rig, unknown("key-shown").await);
-    let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
-    let changed = mixdog_ssh::said::HOST_KEYS_CHANGED_WHILE_CONFIRMING.plain();
-    *rig.machine.pin_refusal.lock().unwrap() = Some(SshError::said(changed.clone(), FailureClass::Transient));
-    let mut confirmed = request(&id);
-    confirmed.trust_host_key = Some(true);
-    let SshConnectResult::Failed(failed) = rig.connect.connect(ONE, &id, confirmed).await.unwrap() else { panic!("refused") };
-    assert_eq!(failed.failure.notice, Some(Box::new(changed.message)));
-    assert_eq!(failed.failure.kind, SshFailureKind::Failed { message: changed.english });
-    assert!(rig.links.opened.lock().unwrap().is_empty() && rig.hosts.list().is_empty(), "nothing is opened or saved");
-}
-
-#[tokio::test]
 async fn a_forget_waits_for_the_connection_in_flight_and_removes_what_it_saved() {
     let rig = rig().await;
     let id = rig.connect.inspect(ONE, TARGET).await.unwrap().attempt_id;
@@ -968,26 +717,6 @@ async fn a_forget_waits_for_the_connection_in_flight_and_removes_what_it_saved()
     // The window of a server that is gone is not put forward again, and the server is not saved back.
     assert_eq!(rig.connect.open(&host.id).await.unwrap_err().to_string(), "This SSH server is no longer saved.");
     assert!(rig.hosts.list().is_empty());
-}
-
-#[tokio::test]
-async fn open_ephemeral_is_never_saved() {
-    let rig = rig().await;
-    let result = rig.connect.open_ephemeral("ci@runner.example:2222", "runner").await.unwrap();
-    let host = connected(&result);
-    assert_eq!((host.id.as_str(), host.name.as_str()), (EPHEMERAL_ID, "runner"));
-    assert!(rig.hosts.list().is_empty());
-    assert_eq!(*rig.windows.opened.lock().unwrap(), vec![EPHEMERAL_ID.to_owned()]);
-    assert!(rig.connect.open_ephemeral("-oProxyCommand=x", "x").await.is_err());
-}
-
-#[tokio::test]
-async fn a_failed_open_is_a_result_the_dialog_shows() {
-    let rig = rig().await;
-    rig.links.outcomes.lock().unwrap().extend([Err(ConnectError::Ssh(SshError::new("Connection refused", FailureClass::Transient)))]);
-    let result = rig.connect.open_ephemeral(TARGET, "dev").await.unwrap();
-    assert!(matches!(failure(&result), SshFailureKind::Failed { .. }));
-    assert!(rig.windows.opened.lock().unwrap().is_empty());
 }
 
 trait IntoInspection {

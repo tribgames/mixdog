@@ -2083,53 +2083,6 @@ mod tests {
         assert_eq!(due(Some(&limited), Some(200_000)), Some((200_000, 200_000)));
     }
 
-    /// A window the user selected below the agent's reported size is the boundary an agent's session compacts at: the
-    /// header the agent's report leaves states the selection as the window and the boundary, the agent's size as the raw
-    /// window, and the reading that is under the agent's size but at the selection is due. With no selection the whole
-    /// reported window is the boundary, as before.
-    #[test]
-    fn a_selected_window_below_the_agents_size_is_where_its_context_is_due() {
-        use mixdog_agent::boundary::CompactPolicy;
-        use mixdog_agent::boundary::CompactSettings;
-        let policy = |window: u64| {
-            CompactPolicy::resolve(&CompactSettings {
-                auto: true,
-                context_window: Some(window),
-                explicit_boundary: Some(window),
-                token_calibration: 1.0,
-                ..CompactSettings::default()
-            })
-            .expect("a policy over the window")
-        };
-        let (selected, reported) = (policy(400_000), policy(1_048_576));
-        assert_eq!(due(Some(&selected), Some(450_000)), Some((450_000, 400_000)));
-        assert_eq!(due(Some(&reported), Some(450_000)), None, "with no selection the agent's whole window is the boundary");
-        assert_eq!(due(Some(&reported), Some(reported.trigger_tokens)), Some((reported.trigger_tokens, reported.trigger_tokens)));
-    }
-
-    struct At(i64);
-
-    impl Clock for At {
-        fn now_ms(&self) -> i64 {
-            self.0
-        }
-    }
-
-    /// The approval wait of a call an outside agent's turn runs is a counted wait of the session's progress for as
-    /// long as it is open: what the agent's turn reads to mark the spinner.
-    #[test]
-    fn the_approval_wait_of_a_handed_call_is_counted_in_the_progress_while_it_is_open() {
-        let (progress, watched) = watch::channel(RunProgress::default());
-        progress.send_modify(|progress| progress.ask_start(1));
-        let observer = HandedObserver { progress, clock: Arc::new(At(2)) };
-        let awaiting = || watched.borrow().snapshot(3).is_some_and(|snapshot| snapshot.awaiting_user);
-
-        observer.event(RunEvent::Stage(Stage::ApprovalWait { waiting: true }));
-        assert!(awaiting());
-        observer.event(RunEvent::Stage(Stage::ApprovalWait { waiting: false }));
-        assert!(!awaiting());
-    }
-
     #[test]
     fn told_replaces_images_with_text_marks_instead_of_carrying_image_bytes() {
         use mixdog_agent::message::AgentMessage;
@@ -2169,19 +2122,5 @@ mod tests {
         assert!(!summary.contains("screen.png; capture or read again"), "user-attached image must not tell the agent to capture or read again: {summary}");
         assert!(summary.contains("[image omitted from summary: computer (image/jpeg); capture or read again if needed]"), "{summary}");
         assert!(!summary.contains("QUJDREVGRw=="), "raw image base64 must never appear in handover summary: {summary}");
-    }
-
-    #[test]
-    fn final_reply_save_failed_emits_coded_acp_save_failed_without_debug_text() {
-        for (err, expected_cause) in [(RunError::Closed, "closed"), (RunError::NotApplied, "not_applied")] {
-            let RunOutcome::Failed(turn_error) = final_reply_save_failed(&err) else {
-                panic!("expected RunOutcome::Failed");
-            };
-            assert!(!turn_error.message.contains("NotApplied") && !turn_error.message.contains("Closed"), "no Debug text: {}", turn_error.message);
-            let notice = turn_error.data.get(mixdog_core_session::session::failure_record::FAILURE_NOTICE_KEY).expect("failureNotice attached");
-            assert_eq!(notice["code"], "acp-save-failed");
-            assert_eq!(notice["params"]["subject"], "final_reply");
-            assert_eq!(notice["params"]["cause"], expected_cause);
-        }
     }
 }

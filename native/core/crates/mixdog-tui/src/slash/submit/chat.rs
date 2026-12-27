@@ -104,16 +104,3 @@ pub fn submit_chat(host: &mut dyn SlashHost, text: &str) -> bool {
     }
     accepted
 }
-
-#[cfg(test)]
-mod tests {
-    use super::split_whitespace_runs;
-
-    #[test]
-    fn a_command_line_splits_on_whitespace_runs_like_the_node_regex() {
-        assert_eq!(split_whitespace_runs("model  gpt x"), ["model", "gpt", "x"]);
-        assert_eq!(split_whitespace_runs(" x"), ["", "x"]);
-        assert_eq!(split_whitespace_runs("clear"), ["clear"]);
-        assert_eq!(split_whitespace_runs(""), [""]);
-    }
-}

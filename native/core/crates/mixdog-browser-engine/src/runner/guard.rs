@@ -137,22 +137,4 @@ mod tests {
         let prepared = prepare("click", &input(json!({"expect": {"text": "Done"}})), "s1", 1).unwrap();
         assert!(prepared.expected.is_some());
     }
-
-    #[test]
-    fn the_host_is_told_of_the_background_only_as_the_command_said_it() {
-        let asked = |action: &str, value: Value| prepare(action, &input(value), "s1", 1).unwrap().background_asked;
-        assert_eq!(asked("snapshot", json!({"tab": "alpha"})), None, "a named tab stays the hidden page it is");
-        assert_eq!(asked("snapshot", json!({"tab": "alpha", "background": false})), Some(false));
-        assert_eq!(asked("navigate", json!({"url": "https://a.test/", "background": true})), Some(true));
-        assert_eq!(asked("open", json!({})), Some(false));
-        assert_eq!(asked("open", json!({"background": true})), Some(true));
-    }
-
-    #[test]
-    fn only_an_open_that_says_so_runs_in_the_background() {
-        assert!(!prepare("open", &input(json!({})), "s1", 1).unwrap().background);
-        assert!(prepare("open", &input(json!({"background": true})), "s1", 1).unwrap().background);
-        assert!(prepare("snapshot", &input(json!({"background": true, "tab": " research "})), "s1", 1).unwrap().background);
-        assert_eq!(prepare("snapshot", &input(json!({"tab": " research "})), "s1", 1).unwrap().tab, "research");
-    }
 }

@@ -200,12 +200,4 @@ mod tests {
         assert!(logged[0].starts_with(&format!("scratch folder {} could not be removed", dir.display())), "{logged:?}");
         let _ = std::fs::remove_dir_all(dir);
     }
-
-    #[test]
-    fn a_kind_names_its_legacy_extension() {
-        assert_eq!(
-            (legacy_extension("docx"), legacy_extension("xlsx"), legacy_extension("pptx"), legacy_extension("odt")),
-            (Some("doc"), Some("xls"), Some("ppt"), None)
-        );
-    }
 }

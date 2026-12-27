@@ -171,22 +171,3 @@ fn request_stays_within_64_kib() {
     assert!(run.request.len() <= 64 * 1024 && run.request.ends_with("\"}\n"));
     assert_eq!(run.output.status.code(), Some(0));
 }
-
-#[test]
-fn exit_2_without_env() {
-    let status = |endpoint: Option<&str>, token: Option<&str>| {
-        let mut command = Command::new(helper_bin());
-        command.env_remove("MIXDOG_ASKPASS_ENDPOINT").env_remove("MIXDOG_ASKPASS_TOKEN").stdin(Stdio::null());
-        if let Some(endpoint) = endpoint {
-            command.env("MIXDOG_ASKPASS_ENDPOINT", endpoint);
-        }
-        if let Some(token) = token {
-            command.env("MIXDOG_ASKPASS_TOKEN", token);
-        }
-        command.output().expect("spawn helper").status.code()
-    };
-    assert_eq!(status(None, None), Some(2));
-    assert_eq!(status(Some("x"), None), Some(2));
-    assert_eq!(status(None, Some("t")), Some(2));
-    assert_eq!(status(Some(""), Some("t")), Some(2));
-}

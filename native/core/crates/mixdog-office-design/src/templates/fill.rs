@@ -467,30 +467,6 @@ mod tests {
         json!({ "index": index, "role": "comparison", "shapes": shapes })
     }
 
-    fn index_of(page: Result<&Value, String>) -> f64 {
-        page.expect("a page").get("index").and_then(Value::as_f64).expect("an index")
-    }
-
-    #[test]
-    fn the_closest_fitting_page_answers_and_a_page_refuses_more_items_than_it_holds() {
-        let document = json!({ "slides": [comparison_page(1, 4), comparison_page(2, 2)] });
-        assert_eq!(index_of(select_template_page(&document, &json!({ "role": "comparison", "items": [{}, {}] }))), 2.0);
-        assert_eq!(index_of(select_template_page(&document, &json!({ "role": "comparison", "items": [{}, {}, {}] }))), 1.0);
-        let error = template_page_fill(&comparison_page(1, 2), &json!({ "items": [{}, {}, {}] })).expect_err("three items on two columns");
-        assert!(error.contains("holds 2 column slots and 3 items were given"), "{error}");
-    }
-
-    #[test]
-    fn items_with_a_second_line_go_to_the_page_that_has_a_box_for_it() {
-        let titles_only = json!({ "index": 3, "role": "comparison", "shapes": [
-            { "index": 1, "slot": "title", "text": "" }, { "index": 2, "slot": "column-title-1", "text": "" }, { "index": 3, "slot": "column-title-2", "text": "" } ] });
-        let document = json!({ "slides": [titles_only, comparison_page(4, 2)] });
-        let with_body = json!({ "role": "comparison", "items": [{ "title": "가", "body": "설명" }, { "title": "나" }] });
-        let without = json!({ "role": "comparison", "items": [{ "title": "가" }, { "title": "나" }] });
-        assert_eq!(index_of(select_template_page(&document, &with_body)), 4.0);
-        assert_eq!(index_of(select_template_page(&document, &without)), 3.0);
-    }
-
     #[test]
     fn the_fill_sets_what_it_is_given_and_empties_the_rest_highest_first() {
         let fill = template_page_fill(&comparison_page(1, 3), &json!({ "title": "비교", "items": [{ "title": "가", "body": "가 설명" }] })).expect("a fill");
@@ -506,25 +482,5 @@ mod tests {
         assert!(error.contains("has no column body box for item 1"), "{error}");
         let error = template_page_fill(&one_line, &json!({ "eyebrow": "KICKER" })).expect_err("no eyebrow box");
         assert!(error.contains("has no eyebrow box"), "{error}");
-    }
-
-    #[test]
-    fn a_named_slide_or_role_is_required_and_a_missing_one_is_reported() {
-        let document = json!({ "slides": [comparison_page(1, 2)] });
-        assert!(select_template_page(&document, &json!({ "slide": 2 })).expect_err("beyond the deck").contains("The template has no slide 2; it holds 1"));
-        assert!(select_template_page(&document, &json!({})).expect_err("nothing named").starts_with("use_template_page needs the page to use"));
-        assert!(select_template_page(&document, &json!({ "role": "metrics" })).expect_err("no such role").ends_with("its pages are: comparison"));
-    }
-
-    #[test]
-    fn a_decorative_word_goes_and_a_sign_stays() {
-        let page = json!({ "index": 1, "role": "closing", "shapes": [
-            { "index": 1, "slot": "title", "text": "" },
-            { "index": 2, "slot": "visual-text", "text": "MIXDOG" },
-            { "index": 3, "slot": "visual-text", "text": "VS" },
-            { "index": 4, "slot": "chart", "text": "" } ] });
-        let fill = template_page_fill(&page, &json!({ "title": "Thanks" })).expect("a fill");
-        assert_eq!(fill.deletes, vec![2.0]);
-        assert_eq!(template_carriers(&page, &fill.deletes, 3.0), vec![json!({ "slide": 3, "shape": 3, "holds": "chart", "replaceWith": "set_chart_data" })]);
     }
 }

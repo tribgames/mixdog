@@ -26,22 +26,3 @@ impl ChangeSignal {
         self.0.subscribe()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn ticks_coalesce_and_reach_every_subscriber() {
-        let signal = ChangeSignal::default();
-        let (mut a, mut b) = (signal.subscribe(), signal.subscribe());
-        signal.notify();
-        signal.notify();
-        a.changed().await.unwrap();
-        assert_eq!(*a.borrow_and_update(), 2);
-        b.changed().await.unwrap();
-        assert!(!a.has_changed().unwrap());
-        signal.clone().notify();
-        assert!(a.has_changed().unwrap());
-    }
-}

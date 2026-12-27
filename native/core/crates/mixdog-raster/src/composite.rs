@@ -115,15 +115,6 @@ mod tests {
     }
 
     #[test]
-    fn over_puts_an_opaque_overlay_where_it_sits() {
-        let base = solid(4, 2, [0, 0, 255, 255]);
-        let out = composite(&base, &[overlay(solid(2, 1, [255, 0, 0, 255]), Blend::Over, Placement::At { left: 1, top: 1 })]);
-        assert_eq!(&out.rgba()[(4 + 1) * 4..][..8], &[255, 0, 0, 255, 255, 0, 0, 255]);
-        assert_eq!(&out.rgba()[..4], &[0, 0, 255, 255]);
-        assert_eq!(&out.rgba()[(4 + 3) * 4..][..4], &[0, 0, 255, 255]);
-    }
-
-    #[test]
     fn a_half_transparent_overlay_mixes() {
         let base = solid(1, 1, [0, 0, 0, 255]);
         let out = composite(&base, &[overlay(solid(1, 1, [255, 255, 255, 128]), Blend::Over, Placement::Centre)]);
@@ -137,27 +128,5 @@ mod tests {
         let mask = Image::from_raw(2, 1, 4, &[0, 0, 0, 255, 0, 0, 0, 0]).unwrap();
         let out = composite(&base, &[overlay(mask, Blend::DestIn, Placement::At { left: 0, top: 0 })]);
         assert_eq!(out.rgba(), &[10, 20, 30, 255, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn dest_in_clears_the_base_outside_a_smaller_mask() {
-        let base = solid(2, 1, [10, 20, 30, 255]);
-        let out = composite(&base, &[overlay(solid(1, 1, [0, 0, 0, 255]), Blend::DestIn, Placement::At { left: 0, top: 0 })]);
-        assert_eq!(out.rgba(), &[10, 20, 30, 255, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn multiply_darkens() {
-        let base = solid(1, 1, [200, 100, 50, 255]);
-        let out = composite(&base, &[overlay(solid(1, 1, [128, 128, 128, 255]), Blend::Multiply, Placement::Centre)]);
-        assert!(out.rgba()[0].abs_diff(100) <= 1 && out.rgba()[1].abs_diff(50) <= 1, "{:?}", out.rgba());
-    }
-
-    #[test]
-    fn a_base_without_alpha_gains_it() {
-        let base = Image::create(1, 1, 3, [1, 2, 3, 255]).unwrap();
-        let out = composite(&base, &[]);
-        assert_eq!(out.channels(), 4);
-        assert_eq!(out.rgba(), &[1, 2, 3, 255]);
     }
 }

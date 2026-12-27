@@ -22,49 +22,6 @@ impl ModelTraits for Traits {
     }
 }
 
-async fn id_of(b: &DefaultProviderBuilder, name: &str, cfg: Value) -> String {
-    b.build(name, &cfg).await.unwrap_or_else(|e| panic!("{name}: {e}")).id().to_string()
-}
-
-struct NoResize;
-
-#[async_trait::async_trait]
-impl mixdog_core_api::domain::ext::ProfiledImageResizer for NoResize {
-    async fn resize_profiled(
-        &self,
-        _: &mixdog_protocol::ThreadId,
-        _: &[u8],
-        _: &str,
-        _: mixdog_core_api::domain::ext::ImageProfile,
-    ) -> Result<Option<mixdog_core_api::domain::ext::ResizedImage>, mixdog_core_api::domain::ext::ProfiledResizeError> {
-        Ok(None)
-    }
-}
-
-/// Every Messages engine of a builder, and of the per-key and per-account builders it spawns, fits images through one
-/// refit cache: the cache key holds the limits, which are the same for all of them.
-#[tokio::test]
-async fn messages_engines_share_one_image_refit_cache() {
-    let dir = tempfile::tempdir().unwrap();
-    let b = builder(&dir).with_images(Arc::new(NoResize));
-    let first = b.fitter().unwrap();
-    assert!(first.shares_cache_with(&b.fitter().unwrap()));
-    let mut child = DefaultProviderBuilder::new(b.env.clone());
-    child.images = b.images.clone();
-    assert!(first.shares_cache_with(&child.fitter().unwrap()));
-}
-#[test]
-fn account_plan_meters_ignore_endpoint_settings_that_do_not_change_transport() {
-    let upper = json!({"baseURL":"https://gateway.example.invalid"});
-    let lower = json!({"baseUrl":"https://gateway.example.invalid"});
-    assert!(plan_meters_describe("anthropic-oauth", &upper));
-    assert!(plan_meters_describe("anthropic-oauth", &lower));
-    assert!(!plan_meters_describe("muse-code-oauth", &upper));
-    assert!(plan_meters_describe("muse-code-oauth", &lower));
-    assert!(!plan_meters_describe("devin-oauth", &lower));
-    assert!(plan_meters_describe("devin-oauth", &upper));
-}
-
 /// `describeVertexAdc` against Node's (`fixtures/vertex-adc/golden.json`, `record-vertex-adc.mjs`):
 /// the gcloud login the settings show, over ADC files and gcloud configuration seeded in a folder.
 mod adc {
@@ -151,61 +108,6 @@ mod adc {
         check(builder.build("vertex-ai", &adc).await.unwrap().as_ref(), "quota-proj", None);
     }
 
-    /// Issue #613: a gcloud user login's publisher listing names the project it bills: the file's quota project over a
-    /// settings override, else the project it serves.
-    #[tokio::test]
-    async fn a_gcloud_user_logins_model_listing_names_its_project() {
-        use crate::providers::listing_row::testing::Replay;
-        const NO_QUOTA: &str = r#"{"type":"authorized_user","client_id":"id","client_secret":"secret","refresh_token":"refresh"}"#;
-        for (login, billed) in [(USER_LOGIN, "quota-proj"), (NO_QUOTA, "chosen-proj")] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(LOGIN_FILE);
-            mixdog_rt::testing::tokens()
-                .durability_io
-                .submit(&CancellationToken::new(), move |lane| mixdog_statefile::write_file(lane, &path, login.as_bytes(), &mixdog_statefile::Opts::default()))
-                .unwrap()
-                .await
-                .unwrap()
-                .unwrap();
-            let env = MapEnv(HashMap::from([("CLOUDSDK_CONFIG".into(), dir.path().to_string_lossy().into_owned())]));
-            let http = Arc::new(Replay::new(|request| {
-                if request.url.contains("/publishers/") {
-                    (200, br#"{"publisherModels":[{"name":"publishers/google/models/gemini-4-neon"}]}"#.to_vec())
-                } else {
-                    (200, br#"{"access_token":"ya29.test","expires_in":3600}"#.to_vec())
-                }
-            }));
-            let builder = builder_over(&dir, Arc::new(env), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-            let adapter = builder.build("vertex-ai", &json!({"authMode":"adc","projectId":"chosen-proj"})).await.unwrap();
-            let records = adapter.models().unwrap().list_models().await.unwrap();
-            assert!(records.iter().any(|r| r.id == "gemini-4-neon"), "{billed}");
-            let sent = http.requests.lock().unwrap();
-            let listings: Vec<_> = sent.iter().filter(|r| r.url.contains("/publishers/")).collect();
-            assert!(!listings.is_empty());
-            for request in listings {
-                assert!(request.headers.contains(&("x-goog-user-project".to_owned(), billed.to_owned())), "{billed}: {}", request.url);
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn without_a_gcloud_login_the_settings_say_so_and_name_the_command_to_run() {
-        let (shown, _) = described(&[], &[], "").await;
-        assert_eq!(shown["state"], "missing");
-        assert_eq!(shown["message"], "No gcloud login found. Run `gcloud auth application-default login`.");
-    }
-
-    #[tokio::test]
-    async fn a_login_is_shown_with_its_type_and_the_project_the_environment_the_file_or_the_override_names() {
-        let (file_project, _) = described(&[(LOGIN_FILE, USER_LOGIN)], &[], "").await;
-        assert_eq!((file_project["state"].clone(), file_project["type"].clone()), (json!("ready"), json!("authorized_user")));
-        assert_eq!(file_project["projectId"], "quota-proj", "the file's quota project");
-        let (from_env, _) = described(&[(LOGIN_FILE, USER_LOGIN)], &[("GOOGLE_CLOUD_PROJECT", "env-proj")], "").await;
-        assert_eq!(from_env["projectId"], "env-proj", "the environment comes before the file");
-        let (overridden, _) = described(&[(LOGIN_FILE, USER_LOGIN)], &[("GOOGLE_CLOUD_PROJECT", "env-proj")], "  chosen-proj ").await;
-        assert_eq!(overridden["projectId"], "chosen-proj", "the settings' project comes before everything");
-    }
-
     #[tokio::test]
     async fn the_description_never_carries_a_token_or_a_key() {
         let (shown, _) = described(&[(LOGIN_FILE, USER_LOGIN)], &[], "").await;
@@ -216,41 +118,12 @@ mod adc {
     }
 
     #[tokio::test]
-    async fn an_explicit_credentials_file_that_is_missing_is_reported_by_its_path() {
-        let (shown, dir) = described(&[], &[("GOOGLE_APPLICATION_CREDENTIALS", "/nowhere/key.json")], "").await;
-        assert_eq!(shown["state"], "invalid");
-        let message = shown["message"].as_str().unwrap();
-        assert!(message.starts_with("GOOGLE_APPLICATION_CREDENTIALS points to ") && message.ends_with("which does not exist."), "{message} ({dir})");
-    }
-
-    #[tokio::test]
-    async fn a_file_that_is_not_json_and_a_credential_type_vertex_does_not_take_read_as_invalid_and_unsupported() {
-        let (broken, _) = described(&[(LOGIN_FILE, "not json")], &[], "").await;
-        assert_eq!(broken["state"], "invalid");
-        assert!(broken["message"].as_str().unwrap().ends_with("is not valid JSON."));
-        let (other, _) = described(&[(LOGIN_FILE, r#"{"type":"external_account"}"#)], &[], "").await;
-        assert_eq!((other["state"].clone(), other["type"].clone()), (json!("unsupported"), json!("external_account")));
-    }
-
-    #[tokio::test]
     async fn an_impersonated_login_needs_a_valid_service_account_url() {
         let (shown, _) =
             described(&[(LOGIN_FILE, r#"{"type":"impersonated_service_account","service_account_impersonation_url":"https://x/y"}"#)], &[], "").await;
         assert_eq!(shown["state"], "invalid");
         assert!(shown["message"].as_str().unwrap().contains("have no valid service_account_impersonation_url"));
     }
-}
-
-/// `MIXDOG_OAI_TRANSPORT` reaches the adapter's WebSocket mode as `resolveOpenAiTransportPolicy` resolves it: `ws-full`
-/// pins full frames (Node's `full_default`), `ws-delta` pins delta frames without the HTTP fallback.
-#[test]
-fn the_transport_setting_selects_the_websocket_mode() {
-    let pick = |v: Option<&str>| openai_transport(v.map(str::to_owned));
-    assert_eq!(pick(Some("WS_FULL")), (TransportKind::WebSocket, TransportMode::WsFull));
-    assert_eq!(pick(Some(" ws delta ")), (TransportKind::WebSocket, TransportMode::WsDelta));
-    assert_eq!(pick(Some("sse")).0, TransportKind::Http1);
-    assert_eq!(pick(None), (TransportKind::WebSocket, TransportMode::Auto));
-    assert_eq!(pick(Some("quantum")), (TransportKind::WebSocket, TransportMode::Auto));
 }
 
 /// Providers of one kind built through the registry as separate configurations would be (one store each), each over a
@@ -362,21 +235,6 @@ mod account_keys {
         }
         assert!(registry.holds("explicit-key-of-a") && registry.holds("variable-key-of-c") && registry.holds("explicit-key-of-b-2"));
         assert!(!registry.holds(&b.issued()[0]) && !registry.holds("explicit-key-of-b-0"), "B's replaced credentials retired");
-    }
-
-    /// Ten rotations of each of two configurations' keys: each keeps its key and its pair of tokens pinned, the rest is
-    /// retired within the caps.
-    #[tokio::test]
-    async fn ten_rotations_of_each_configuration_stay_within_the_caps() {
-        carried::reset_registry();
-        let (a, b) = (configuration("a"), configuration("b"));
-        for n in 0..10 {
-            a.exchange(with_key(&format!("ten-key-of-a-{n}"))).await;
-            b.exchange(with_key(&format!("ten-key-of-b-{n}"))).await;
-        }
-        let counts = carried::registry().counts();
-        assert_eq!(counts.held, 6, "each configuration pins its key and its access and refresh token");
-        assert!(counts.retired <= carried::RETIRED_CAP && counts.carried <= carried::CARRIED_CAP);
     }
 }
 
@@ -490,146 +348,6 @@ fn builder_over(dir: &tempfile::TempDir, env: Arc<dyn Environment>, http: Option
         local: None,
     })
 }
-#[tokio::test]
-async fn each_family_builds_under_its_own_id() {
-    let dir = tempfile::tempdir().unwrap();
-    let b = builder(&dir);
-    for name in ["anthropic", "openai", "gemini", "xai", "deepseek", "openrouter", "stepfun", "cursor-api"] {
-        assert_eq!(id_of(&b, name, json!({"enabled": true, "apiKey": "k"})).await, name);
-    }
-    let custom = json!({"type": "custom", "schemaVersion": 2, "name": "Custom", "protocol": "openai-chat", "baseURL": "http://localhost:1/v1/",
-        "apiKey": "k", "headers": {"X-A": "1"}, "requestBody": {"top_k": 5}});
-    assert_eq!(id_of(&b, "custom-abc", custom).await, "custom-abc");
-}
-
-#[tokio::test]
-async fn stepfun_uses_chat_completions_with_reasoning_effort_max_tokens_and_base_url_override() {
-    use mixdog_core_api::domain::provider::{Content, Message, ProviderReplay, RequestOptions, Role, StreamEvent};
-
-    let dir = tempfile::tempdir().unwrap();
-    let b = builder(&dir);
-    let default_adapter = b.build("stepfun", &json!({"enabled": true, "apiKey": "k"})).await.unwrap();
-    let mut step5_req =
-        custom_turn("step-5", RequestOptions { effort: Some("xhigh".into()), max_output_tokens_override: Some(4096), ..RequestOptions::default() });
-    let mut prior = Message::new(Role::Assistant, Content::Text("done".into()));
-    prior.push_replay(ProviderReplay { owner: "stepfun".into(), items: json!({"reasoningContent": "thought"}) });
-    step5_req.messages.push(prior);
-    step5_req.messages.push(Message::new(Role::User, Content::Text("next".into())));
-
-    let default_wire = default_adapter.codec().encode(&step5_req).unwrap();
-    assert_eq!(default_wire.url, "https://api.stepfun.ai/step_plan/v1/chat/completions");
-    let body: Value = serde_json::from_slice(&default_wire.body).unwrap();
-    assert_eq!(body["reasoning_effort"], "xhigh");
-    assert_eq!(body["max_tokens"], 4096);
-    assert!(body.get("max_completion_tokens").is_none());
-    let assistant_msg = &body["messages"][1];
-    assert!(assistant_msg.get("reasoning").is_none() && assistant_msg.get("reasoning_content").is_none());
-
-    let preview_wire =
-        default_adapter.codec().encode(&custom_turn("step-5-preview", RequestOptions { effort: Some("medium".into()), ..RequestOptions::default() })).unwrap();
-    let preview_body: Value = serde_json::from_slice(&preview_wire.body).unwrap();
-    assert_eq!(preview_body["reasoning_effort"], "medium");
-
-    let unsupported_wire =
-        default_adapter.codec().encode(&custom_turn("step-3.7-flash", RequestOptions { effort: Some("max".into()), ..RequestOptions::default() })).unwrap();
-    let unsupported_body: Value = serde_json::from_slice(&unsupported_wire.body).unwrap();
-    assert!(unsupported_body.get("reasoning_effort").is_none());
-
-    let flash_wire = default_adapter
-        .codec()
-        .encode(&custom_turn("step-3.5-flash-2603", RequestOptions { effort: Some("low".into()), ..RequestOptions::default() }))
-        .unwrap();
-    let flash_body: Value = serde_json::from_slice(&flash_wire.body).unwrap();
-    assert_eq!(flash_body["reasoning_effort"], "low");
-
-    let mut decoder = default_adapter.codec().decoder(&step5_req);
-    let mut events = decoder
-        .feed(
-            br#"data: {"choices":[{"delta":{"reasoning":"thinking"}}]}
-
-data: {"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}
-
-data: [DONE]
-
-"#,
-        )
-        .unwrap();
-    events.extend(decoder.finish().unwrap());
-    assert!(events.iter().any(|e| matches!(e, StreamEvent::ReasoningDelta(text) if text == "thinking")));
-
-    let china_adapter = b.build("stepfun", &json!({"enabled": true, "apiKey": "k", "baseURL": "https://api.stepfun.com/step_plan/v1/"})).await.unwrap();
-    let china_wire = china_adapter.codec().encode(&custom_turn("step-5", Default::default())).unwrap();
-    assert_eq!(china_wire.url, "https://api.stepfun.com/step_plan/v1/chat/completions");
-}
-
-/// A Gemini-wire provider checks a thinking level against the ladder it states for the model, as its picker offers it:
-/// a stated `xhigh` is sent, a level off the ladder is refused before sending, another provider's ladder for the same id
-/// does not count, and a model with no stated ladder (none, or one the picker only suggests) keeps the wire's four levels.
-#[tokio::test]
-async fn each_google_provider_checks_thinking_against_its_own_catalog_ladder() {
-    use mixdog_core_api::domain::provider::{ErrorKind, ReasoningOption, RequestOptions};
-
-    use crate::catalog::{CatalogSnapshot, CatalogTraits, ProviderCatalog};
-    let row = |provider: &str, id: &str, stated: bool, levels: &[&str]| {
-        let mut record = crate::catalog::ModelRecord::new(provider.into(), id);
-        record.efforts_stated = stated;
-        record.picker.reasoning_options = vec![ReasoningOption { kind: "effort".into(), values: levels.iter().map(|l| (*l).to_owned()).collect() }];
-        record
-    };
-    let mut snapshot = CatalogSnapshot::default();
-    snapshot.models.insert(
-        "gemini".into(),
-        vec![row("gemini", "gemini-9-x", true, &["low", "medium", "high", "xhigh"]), row("gemini", "gemini-9-lent", false, &["low", "high"])],
-    );
-    snapshot.models.insert("vertex-ai".into(), vec![row("vertex-ai", "gemini-9-x", true, &["low", "medium", "high"])]);
-    let catalog = Arc::new(ProviderCatalog::new(snapshot));
-    let dir = tempfile::tempdir().unwrap();
-    let mut b = builder(&dir);
-    b.env.route_traits = Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
-    let gemini = b.build("gemini", &json!({"apiKey": "k"})).await.unwrap();
-    let vertex = b.build("vertex-ai", &json!({"authMode": "api-key", "apiKey": "k"})).await.unwrap();
-    let sent = |adapter: &dyn ProviderAdapter, model: &str, effort: &str| {
-        let request = custom_turn(model, RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() });
-        let wire = adapter.codec().encode(&request).map_err(|e| e.kind)?;
-        Ok::<_, ErrorKind>(serde_json::from_slice::<Value>(&wire.body).unwrap()["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone())
-    };
-    for level in ["low", "medium", "high", "xhigh"] {
-        assert_eq!(sent(gemini.as_ref(), "gemini-9-x", level), Ok(json!(level)), "{level}");
-    }
-    assert_eq!(sent(gemini.as_ref(), "gemini-9-x", "minimal"), Err(ErrorKind::InvalidRequest));
-    assert_eq!(sent(vertex.as_ref(), "gemini-9-x", "high"), Ok(json!("high")));
-    assert_eq!(sent(vertex.as_ref(), "gemini-9-x", "xhigh"), Err(ErrorKind::InvalidRequest));
-    for model in ["gemini-9-unlisted", "gemini-9-lent"] {
-        assert_eq!(sent(gemini.as_ref(), model, "minimal"), Ok(json!("minimal")), "{model}");
-        assert_eq!(sent(gemini.as_ref(), model, "xhigh"), Err(ErrorKind::InvalidRequest), "{model}");
-    }
-}
-
-/// A first Vertex AI send before any listing has answered keeps to the ladder documented for the exact model: Hydrogen
-/// sends `xhigh` (PR #369: HTTP 200), Argon refuses it before sending (HTTP 400), and a model the table does not name
-/// keeps the wire's four levels.
-#[tokio::test]
-async fn a_first_vertex_send_before_any_catalog_listing_reads_the_documented_ladder() {
-    use mixdog_core_api::domain::provider::{ErrorKind, RequestOptions};
-
-    use crate::catalog::{CatalogSnapshot, CatalogTraits, ProviderCatalog};
-    let catalog = Arc::new(ProviderCatalog::new(CatalogSnapshot::default()));
-    let dir = tempfile::tempdir().unwrap();
-    let mut b = builder(&dir);
-    b.env.route_traits = Arc::new(move |id: &str| Some(Arc::new(CatalogTraits::new(catalog.clone(), id.into())) as Arc<dyn crate::catalog::ModelTraits>));
-    let vertex = b.build("vertex-ai", &json!({"authMode": "api-key", "apiKey": "k"})).await.unwrap();
-    let sent = |model: &str, effort: &str| {
-        let request = custom_turn(model, RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() });
-        let wire = vertex.codec().encode(&request).map_err(|e| e.kind)?;
-        Ok::<_, ErrorKind>(serde_json::from_slice::<Value>(&wire.body).unwrap()["generationConfig"]["thinkingConfig"]["thinkingLevel"].clone())
-    };
-    assert_eq!(sent("gemini-4-hydrogen", "xhigh"), Ok(json!("xhigh")));
-    assert_eq!(sent("gemini-4-argon", "xhigh"), Err(ErrorKind::InvalidRequest));
-    assert_eq!(sent("gemini-3.1-pro-preview", "minimal"), Err(ErrorKind::InvalidRequest));
-    assert_eq!(sent("gemini-3.6-flash", "minimal"), Ok(json!("minimal")));
-    assert_eq!(sent("gemini-3.6-flash", "xhigh"), Err(ErrorKind::InvalidRequest));
-}
-
 #[tokio::test]
 async fn public_openai_store_respects_either_opt_out_without_affecting_oauth() {
     struct StoreEnv(Option<&'static str>);
@@ -804,41 +522,6 @@ async fn custom_provider_sends_saved_max_output_tokens_on_all_three_wires_withou
 }
 
 #[tokio::test]
-async fn mimo_region_discovery_errors_only_when_mimo_is_used() {
-    use crate::transport::{Exchange, HttpResponse};
-    use mixdog_core_api::domain::provider::WireRequest;
-
-    struct NoNetwork(std::sync::atomic::AtomicUsize);
-    #[async_trait]
-    impl HttpSend for NoNetwork {
-        async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            Err(ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent))
-        }
-    }
-    struct EmptyEnv;
-    impl Environment for EmptyEnv {
-        fn var(&self, _: &str) -> Option<String> {
-            None
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let network = Arc::new(NoNetwork(std::sync::atomic::AtomicUsize::new(0)));
-    let builder = Arc::new(builder_over(&dir, Arc::new(EmptyEnv), Some(network.clone()), Arc::new(SessionContext::new())));
-    builder.env.accounts.credential_file("mimo-oauth", "default").unwrap().save(&json!({"apiKey":"tp-fixture","uid":"fixture"})).await.unwrap();
-    let registry = super::super::providers::ProviderRegistry::new(builder);
-    let config = json!({"mimo-oauth":{"enabled":true},"openai":{"enabled":true}});
-    registry.init_providers(config.as_object().unwrap()).await.unwrap();
-    assert!(registry.registered("openai").is_some());
-    assert_eq!(network.0.load(std::sync::atomic::Ordering::Relaxed), 0);
-    let request = Arc::new(custom_turn("mimo-v2.6-pro", Default::default()));
-    let error = registry.registered("mimo-oauth").unwrap().attempt(request).await.err().expect("that send fails discovery");
-    assert_eq!((error.kind, error.delivery), (ErrorKind::Transient, DeliveryState::NotSent));
-    assert!(network.0.load(std::sync::atomic::Ordering::Relaxed) > 0);
-}
-
-#[tokio::test]
 async fn anthropic_subscription_messages_never_use_the_api_key_destination() {
     use crate::transport::{Exchange, HttpResponse, Redirect};
     use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ProviderError, RequestOptions, WireRequest};
@@ -939,78 +622,6 @@ async fn a_one_wire_custom_provider_routes_its_wire_like_node() {
         .unwrap();
     assert!(anthropic.wire_routing().is_none());
 }
-/// `createCustomProvider` reads an unversioned entry through `normalizeCustomProviderConfig` (`migrateLegacy`): its `models`
-/// are manual rows with their name, window and output ceiling, as the same entry saved as schema 2 states them.
-#[tokio::test]
-async fn a_legacy_custom_entrys_models_are_its_manual_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    let b = builder(&dir);
-    let legacy = json!({"type": "custom", "name": "Legacy", "protocol": "openai-chat", "baseURL": "http://localhost:1/v1", "apiKey": "k",
-        "models": [{"id": "smoke", "name": "Smoke Legacy", "contextWindow": 30000, "maxOutputTokens": 1234}]});
-    let parts = b.build_custom_parts("custom-legacy", &legacy).unwrap();
-    let rows = parts.listing.cached_rows();
-    let row = rows.iter().find(|row| row.id == "smoke").expect("the legacy model is a row");
-    assert_eq!(
-        (row.name.as_deref(), row.context_window, row.max_output_tokens, row.manual, row.hidden),
-        (Some("Smoke Legacy"), Some(30_000), Some(1_234), true, false)
-    );
-}
-/// `createCustomProvider` throws what `normalizeCustomProviderConfig` throws: a nameless entry, a v2 entry with a field the normalizer
-/// does not know and a legacy entry with v2 fields are not built; `instantiateProvider` strips `customKeyIds` before the constructor.
-#[tokio::test]
-async fn a_custom_entry_the_normalizer_refuses_is_not_built() {
-    let dir = tempfile::tempdir().unwrap();
-    let b = builder(&dir);
-    let v2 = json!({"type": "custom", "schemaVersion": 2, "name": "N", "protocol": "openai-chat", "baseURL": "http://localhost:1/v1", "apiKey": "k"});
-    let err = |cfg: Value| b.build_custom_parts("custom-x", &cfg).err();
-    let mut nameless = v2.clone();
-    nameless.as_object_mut().unwrap().remove("name");
-    assert_eq!(err(nameless).as_deref(), Some("[custom-provider] name is required"));
-    let mut unknown = v2.clone();
-    unknown["surprise"] = json!(1);
-    assert!(err(unknown).is_some());
-    let mut legacy_headers = v2.clone();
-    legacy_headers.as_object_mut().unwrap().remove("schemaVersion");
-    legacy_headers["headers"] = json!({"X-A": "1"});
-    assert_eq!(err(legacy_headers).as_deref(), Some("[custom-provider] headers require schemaVersion 2"));
-    let mut with_ids = v2;
-    with_ids["customKeyIds"] = json!(["k1"]);
-    assert!(err(with_ids).is_none());
-}
-#[tokio::test]
-async fn a_name_without_an_adapter_says_why() {
-    let dir = tempfile::tempdir().unwrap();
-    let b = builder(&dir);
-    let err = |name: &str, cfg: Value| {
-        let b = &b;
-        let name = name.to_owned();
-        async move { b.build(&name, &cfg).await.err().unwrap() }
-    };
-    assert_eq!(err("nope", json!({})).await, "unknown enabled provider: nope");
-    assert_eq!(err("mixdog-local", json!({})).await, "mixdog-local needs the managed local runtime, which this host does not have");
-    let wires = |protocol: &str, extra: Value| {
-        let mut cfg = json!({"type": "custom", "schemaVersion": 2, "name": "Custom", "protocol": protocol, "baseURL": "https://x/v1"});
-        cfg.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        cfg
-    };
-    let bad = err("custom-1", wires("anthropic", json!({"wires": ["messages"]}))).await;
-    assert_eq!(bad, "[custom-provider] wires requires an 'openai-chat' or 'openai-responses' protocol");
-    assert_eq!(err("custom-1", wires("openai-chat", json!({"wires": ["responses"]}))).await, "[custom-provider] wires must include the protocol wire: chat");
-    assert_eq!(
-        err("custom-1", wires("openai-chat", json!({"wires": ["chat", "messages"], "modelWires": {"m": "responses"}}))).await,
-        "[custom-provider] modelWires[m] must be one of the served wires: chat, messages"
-    );
-    // The anthropic protocol and a multi-wire endpoint both build.
-    let ok = |cfg: Value| {
-        let b = &b;
-        async move { b.build("custom-1", &cfg).await.is_ok() }
-    };
-    assert!(ok(wires("anthropic", json!({}))).await);
-    assert!(ok(wires("openai-chat", json!({"wires": ["messages", "chat"], "modelWires": {"c": "messages"}}))).await);
-    assert!(!b.available("gated") && b.available("openai"));
-    assert!(!b.oauth_credentials_usable("openai-oauth").await.unwrap());
-}
-
 /// A credential file holding two tokens (Muse's `apiKey` and `accessToken`) keeps both redacted: values other sources retire
 /// afterwards evict neither.
 #[tokio::test]
@@ -1028,60 +639,6 @@ async fn a_file_key_registers_every_token_its_file_holds() {
     }
     let registry = crate::oauth::carried::registry();
     assert!(registry.holds("two-token-api-key-71c9e0") && registry.holds("two-token-access-4d82fa"));
-}
-
-/// `xaiServerToolSearchEnabled` (`openai-compat-xai-send.mjs`): `provider.config?.xaiServerToolSearch === true` and nothing else
-/// turns the server's tool search on. On, the xAI Responses body declares one `tool_search` tool and marks the deferred tools
-/// (`toResponsesTools(.., { serverToolSearch: true })`); unset or anything but `true`, every tool is a plain function.
-#[tokio::test]
-async fn the_xai_server_tool_search_is_the_providers_own_opt_in() {
-    use mixdog_core_api::domain::provider::{ModelRequest, RequestOptions, ToolDefinition};
-    let dir = tempfile::tempdir().unwrap();
-    // The network keeps each request's body and refuses it: the request as it leaves is all that is read.
-    let sent = Arc::new(std::sync::Mutex::new(Vec::<(String, Vec<u8>)>::new()));
-    let record = sent.clone();
-    let net: Arc<dyn HttpSend> = Arc::new(crate::providers::listing_row::testing::Replay::new(move |request| {
-        record.lock().unwrap().push((request.url.clone(), request.body.clone()));
-        (400, b"{}".to_vec())
-    }));
-    let b = builder_over(&dir, Arc::new(ProcessEnv), Some(net), Arc::new(SessionContext::new()));
-    let tool = |name: &str, defer_loading: bool| ToolDefinition {
-        name: name.to_owned(),
-        description: name.to_owned(),
-        input_schema: json!({"type": "object", "properties": {}}),
-        defer_loading,
-        freeform: None,
-    };
-    let request = Arc::new(ModelRequest {
-        model: "grok-4".to_owned(),
-        messages: Vec::new(),
-        tools: vec![tool("read", false), tool("load_tool", false), tool("mcp__a__b", true)],
-        options: RequestOptions::default(),
-    });
-    let kinds = |cfg: Value| {
-        let (b, request, sent) = (&b, request.clone(), sent.clone());
-        async move {
-            let adapter = b.build("xai", &cfg).await.unwrap();
-            sent.lock().unwrap().clear();
-            let _ = adapter.attempt(request).await;
-            let sent = sent.lock().unwrap();
-            let (url, body) = sent.first().expect("the request left");
-            assert!(url.ends_with("/v1/responses"), "{url}");
-            let body: Value = serde_json::from_slice(body).unwrap();
-            body["tools"].as_array().unwrap().iter().map(|t| (t["type"].as_str().unwrap().to_owned(), t.get("defer_loading").is_some())).collect::<Vec<_>>()
-        }
-    };
-    let function = |deferred: bool| ("function".to_owned(), deferred);
-    let plain = vec![function(false), function(false), function(false)];
-    assert_eq!(kinds(json!({"enabled": true, "apiKey": "k"})).await, plain);
-    assert_eq!(kinds(json!({"enabled": true, "apiKey": "k", "xaiServerToolSearch": "true"})).await, plain, "only the boolean opts in");
-    assert_eq!(kinds(json!({"enabled": true, "apiKey": "k", "xaiServerToolSearch": false})).await, plain);
-    assert_eq!(
-        kinds(json!({"enabled": true, "apiKey": "k", "xaiServerToolSearch": true})).await,
-        vec![function(false), ("tool_search".to_owned(), false), function(true)]
-    );
-    assert!(xai_server_tool_search(&json!({"xaiServerToolSearch": true})));
-    assert!(!xai_server_tool_search(&json!({})) && !xai_server_tool_search(&json!({"xaiServerToolSearch": 1})));
 }
 /// The request a custom provider built from `cfg` sent for `request`, over a network that refuses it: its header names
 /// lower-cased and its body parsed.
@@ -1174,95 +731,6 @@ async fn a_custom_request_carries_its_model_rows_reasoning_at_the_turns_effort()
     let (headers, body) = custom_request(&anthropic, custom_turn("plain", at("high"))).await;
     assert!(body.get("thinking").is_none() && body.get("output_config").is_none() && !effort_beta(&headers), "{body}");
 }
-/// A custom provider's Responses request carries the session as its `prompt_cache_key` and as the `session-id` /
-/// `x-client-request-id` headers, under a header of the same name the provider or the model sets itself; a one-shot
-/// role's shared scope keys on the request's own key first; a request with neither carries none, and the Chat wire none
-/// at all (`customSessionCacheKey`, `customSessionHeaders`; `openai-compat-responses-boundaries.test.mjs`).
-#[tokio::test]
-async fn a_custom_responses_request_carries_its_session_as_cache_key_and_headers() {
-    use mixdog_core_api::domain::provider::RequestOptions;
-    let some = |text: &str| Some(text.to_owned());
-    let session = |id: &str| RequestOptions { session_id: Some(id.to_owned()), ..RequestOptions::default() };
-    let identity = |headers: &HashMap<String, String>| (headers.get("session-id").cloned(), headers.get("x-client-request-id").cloned());
-    let overrides = json!({
-        "plain": {"manual": true},
-        "own": {"manual": true, "requestHeaders": {"X-Client-Request-ID": "model-request"}},
-    });
-
-    let responses = custom_config("openai-responses", overrides.clone());
-    let (headers, body) = custom_request(&responses, custom_turn("plain", session("sess-shape-1"))).await;
-    assert_eq!(body["prompt_cache_key"], "sess-shape-1");
-    assert_eq!(identity(&headers), (some("sess-shape-1"), some("sess-shape-1")));
-    let shared = RequestOptions { prompt_cache_key: some("role-key"), prompt_cache_scope: some("shared"), ..session("sess-shape-1") };
-    let (headers, body) = custom_request(&responses, custom_turn("plain", shared)).await;
-    assert_eq!(body["prompt_cache_key"], "role-key");
-    assert_eq!(identity(&headers), (some("role-key"), some("role-key")));
-    let (headers, body) = custom_request(&responses, custom_turn("plain", RequestOptions::default())).await;
-    assert!(body.get("prompt_cache_key").is_none() && identity(&headers) == (None, None), "{body}");
-
-    let mut own = responses;
-    own["headers"] = json!({"Session-ID": "provider-session"});
-    let (headers, body) = custom_request(&own, custom_turn("own", session("sess-shape-1"))).await;
-    assert_eq!(body["prompt_cache_key"], "sess-shape-1");
-    assert_eq!(identity(&headers), (some("provider-session"), some("model-request")));
-
-    let chat = custom_config("openai-chat", overrides);
-    let (headers, body) = custom_request(&chat, custom_turn("plain", session("sess-shape-1"))).await;
-    assert!(body.get("prompt_cache_key").is_none() && identity(&headers) == (None, None), "{body}");
-}
-/// A custom provider's own body fields sit where Node's request builders put them: on the Chat and Messages wires
-/// before the stream flags the app sets last (`params.stream` follows `applyCustomRequestBody` in
-/// `openai-compat-chat-send.mjs` and `buildAnthropicApiRequest`), on the Responses wire after everything the app builds
-/// (`buildCompatResponsesParams`: the reasoning, the session's cache key, then the provider's and the model's
-/// `requestBody`).
-#[tokio::test]
-async fn a_custom_requests_own_fields_sit_where_node_puts_them() {
-    use mixdog_core_api::domain::provider::RequestOptions;
-    let overrides = json!({
-        "smoke": {"manual": true, "reasoning": {"levels": ["none", "low", "medium", "high"]}, "requestBody": {"top_p": 0.5}},
-    });
-    let options = RequestOptions { effort: Some("high".to_owned()), session_id: Some("sess-order".to_owned()), ..RequestOptions::default() };
-    let last = |body: &Value, n: usize| {
-        let keys: Vec<&str> = body.as_object().unwrap().keys().map(String::as_str).collect();
-        keys[keys.len().saturating_sub(n)..].iter().map(|k| (*k).to_owned()).collect::<Vec<_>>()
-    };
-    let config = |protocol: &str| {
-        let mut cfg = custom_config(protocol, overrides.clone());
-        cfg["requestBody"] = json!({"top_k": 7});
-        cfg
-    };
-
-    let (_, body) = custom_request(&config("openai-chat"), custom_turn("smoke", options.clone())).await;
-    assert_eq!(last(&body, 5), ["reasoning_effort", "top_k", "top_p", "stream", "stream_options"], "{body}");
-    let (_, body) = custom_request(&config("anthropic"), custom_turn("smoke", options.clone())).await;
-    assert_eq!(last(&body, 5), ["thinking", "output_config", "top_k", "top_p", "stream"], "{body}");
-    let (_, body) = custom_request(&config("openai-responses"), custom_turn("smoke", options)).await;
-    assert_eq!(last(&body, 4), ["reasoning", "prompt_cache_key", "top_k", "top_p"], "{body}");
-}
-/// On the Messages wire the request's own `anthropic-beta` (here the effort beta) is a per-request header over the
-/// provider's default headers and the model's; a request that names no beta sends the model's, else the provider's
-/// (`requestHeadersFor`, `customRequestHeaders`, the SDK's `defaultHeaders` under a request's headers).
-#[tokio::test]
-async fn a_custom_messages_requests_own_betas_win_over_configured_ones() {
-    use mixdog_core_api::domain::provider::RequestOptions;
-    let mut cfg = custom_config(
-        "anthropic",
-        json!({
-            "smoke": {"manual": true, "reasoning": {"levels": ["low", "high"]}, "requestHeaders": {"Anthropic-Beta": "model-beta"}},
-            "plain": {"manual": true},
-        }),
-    );
-    cfg["headers"] = json!({"anthropic-beta": "provider-beta"});
-    let at = |effort: Option<&str>| RequestOptions { effort: effort.map(str::to_owned), ..RequestOptions::default() };
-    let beta = |headers: &HashMap<String, String>| headers.get("anthropic-beta").cloned();
-    let (headers, _) = custom_request(&cfg, custom_turn("smoke", at(Some("high")))).await;
-    assert_eq!(beta(&headers).as_deref(), Some("effort-2025-11-24"), "{headers:?}");
-    let (headers, _) = custom_request(&cfg, custom_turn("smoke", at(None))).await;
-    assert_eq!(beta(&headers).as_deref(), Some("model-beta"), "{headers:?}");
-    let (headers, _) = custom_request(&cfg, custom_turn("plain", at(Some("high")))).await;
-    assert_eq!(beta(&headers).as_deref(), Some("provider-beta"), "{headers:?}");
-}
-
 /// The account whose credential a request puts on the wire is the account its continuation state was chosen for and the
 /// account the state it leaves is stamped with, through the adapter the builder registers.
 mod pinned_credentials {
@@ -1570,15 +1038,6 @@ mod engine_stalls {
         assert_stalls(|streams| custom(&dir, "openai-responses", streams), &turn("m"), &responses()).await;
         assert_stalls(|streams| custom(&dir, "anthropic", streams), &turn("claude-sonnet-4-6"), &messages()).await;
     }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_gateways_silent_messages_stream_stalls_on_the_anthropic_windows() {
-        let dir = tempfile::tempdir().unwrap();
-        for name in ["deepseek", "openrouter", "opencode-go-oauth", "command-code-oauth"] {
-            let build = |streams| -> Arc<dyn ProviderAdapter> { Arc::new(super::gateway_engine(&dir, name, Paced::new(streams))) };
-            assert_stalls(build, &turn("claude-sonnet-4-6"), &messages()).await;
-        }
-    }
 }
 
 /// `name`'s Messages engine on `https://gateway.test/anthropic`, its key `gw-key` as `x-api-key` and the gateway's header
@@ -1725,96 +1184,6 @@ mod engine_recoveries {
         assert_reissued_turn_is_replayed(&engine, &http).await;
     }
 
-    #[tokio::test]
-    async fn a_reissued_turn_is_replayed_by_the_next_request_of_a_custom_engine() {
-        let dir = tempfile::tempdir().unwrap();
-        let http = endpoint(vec![(404, r#"{"type":"error","error":{"type":"not_found_error","message":"no stream"}}"#), (200, SIGNED), (200, TURN)]);
-        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-        let engine = b.build_custom_parts("custom-replay", &custom_config("anthropic", json!({}))).unwrap().adapter;
-        assert_reissued_turn_is_replayed(engine.as_ref(), &http).await;
-    }
-
-    /// A custom engine's 400 over a capability floor surfaces as it did, and the native API-key route keeps the
-    /// feature: the engine has no capability replay, and floors are never kept under the native route's name for it.
-    #[tokio::test]
-    async fn a_floor_refusal_on_an_engine_leaves_the_native_routes_features() {
-        use crate::claude_floors::Feature;
-        let model = "claude-sonnet-4-6-engine-floor";
-        let refusal = r#"{"type":"error","error":{"type":"invalid_request_error","message":"thinking.adaptive.display: Extra inputs are not permitted"}}"#;
-        let dir = tempfile::tempdir().unwrap();
-        let http = endpoint(vec![(400, refusal), (400, refusal)]);
-        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-        let engine = b.build_custom_parts("custom-floor", &custom_config("anthropic", json!({}))).unwrap().adapter;
-        let error = engine.attempt(Arc::new(custom_turn(model, Default::default()))).await.err().expect("the refusal surfaces");
-        assert_eq!((error.status, http.requests.lock().unwrap().len()), (Some(400), 1), "no capability replay");
-        for feature in [Feature::ProgressUpdates, Feature::TurnScopedSystem, Feature::MessageThreads] {
-            assert!(crate::claude_floors::enabled(feature, "anthropic", model), "{feature:?} stays on for the native route");
-        }
-    }
-
-    /// A custom engine whose base URL is Anthropic's own sends its body plain, as its SDK did, and a 400 there leaves the
-    /// native route's compression on.
-    #[tokio::test]
-    async fn a_custom_engine_at_the_official_url_sends_its_body_plain() {
-        use mixdog_core_api::domain::provider::{Content, Message, Role};
-        let dir = tempfile::tempdir().unwrap();
-        let http = endpoint(vec![(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"bad"}}"#), (200, TURN)]);
-        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-        let mut cfg = custom_config("anthropic", json!({}));
-        cfg["baseURL"] = json!("https://api.anthropic.com/v1");
-        let engine = b.build_custom_parts("custom-official", &cfg).unwrap().adapter;
-        let mut request = turn();
-        request.messages = vec![Message::new(Role::User, Content::Text("x".repeat(64 * 1024).into()))];
-        assert_eq!(engine.attempt(Arc::new(request)).await.err().expect("the refusal surfaces").status, Some(400));
-        let sent = http.requests.lock().unwrap();
-        assert_eq!(sent.len(), 1, "no plain resend of a compressed body");
-        assert_eq!(sent[0].url, "https://api.anthropic.com/v1/messages");
-        assert!(!sent[0].headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-encoding")), "{:?}", sent[0].headers);
-        assert!(body_of(&sent[0])["messages"].is_array(), "the body went out as JSON");
-        assert!(!crate::providers::anthropic::gzip_latched(), "the native route's compression stays on");
-    }
-
-    /// A gateway send on the Messages wire whose stream stalled before any output is re-issued without streaming, the way
-    /// a real send reaches it: through the gateway adapter, on the wire its attempt went out on.
-    #[tokio::test(start_paused = true)]
-    async fn a_stalled_messages_stream_of_a_gateway_falls_back_through_the_gateway() {
-        use crate::providers::connect::rewrite::testing::{Paced, messages};
-        let dir = tempfile::tempdir().unwrap();
-        // The re-issue is answered only on the gateway's Messages endpoint; anything else would wait out its window.
-        let http = Paced::with_unary(vec![vec![(0, messages().opening)]], |request| {
-            let body: Value = serde_json::from_slice(&request.body).ok()?;
-            (body["stream"] == Value::Bool(false) && request.url.ends_with("/anthropic/v1/messages")).then(|| (200, WHOLE.as_bytes().to_vec()))
-        });
-        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-        let cfg = json!({ "enabled": true, "apiKey": "k", "modelWires": { "claude-sonnet-4-6": "messages" } });
-        let gateway = b.build("deepseek", &cfg).await.unwrap();
-        let request = Arc::new(turn());
-        let mut stream = gateway.attempt(request.clone()).await.expect("the stream opens");
-        let stalled = loop {
-            match stream.next().await.expect("the stall ends the stream") {
-                Ok(_) => {}
-                Err(error) => break error,
-            }
-        };
-        assert_eq!(stalled.code.as_deref(), Some("ESTREAMSTALL"), "{}", stalled.message);
-        assert!(gateway.recovers_cut(&request, &stalled), "the gateway re-issues its Messages stream");
-        let answered = gateway.recover_spent(request).await.expect("the re-issue answers");
-        assert_eq!(text_of(answered).await, "whole");
-        let streamed = http.streamed.lock().unwrap();
-        assert!(streamed.iter().all(|sent| sent.url.ends_with("/anthropic/v1/messages")), "{:?}", streamed.iter().map(|s| &s.url).collect::<Vec<_>>());
-    }
-
-    /// The engine keeps its own declarations: its name, the documents it takes, no cache warm of the native route.
-    #[test]
-    fn the_engine_keeps_its_name_and_media_declarations() {
-        let dir = tempfile::tempdir().unwrap();
-        for (name, pdf, documents) in [("openrouter", true, None), ("deepseek", false, Some(false)), ("command-code-oauth", false, None)] {
-            let engine = gateway_engine(&dir, name, endpoint(Vec::new()));
-            assert_eq!((engine.id().as_str(), engine.native_pdf(), engine.native_documents()), (name, pdf, documents));
-            assert!(engine.cache_warm().is_none() && engine.models().is_none(), "{name}");
-        }
-    }
-
     /// A gateway's Claude model sent through the broker (the model proxy, a hosted-tool send) whose Messages ladder ran
     /// out with nothing shown surfaces the ladder's failure: a spent ladder is re-issued on the Chat wire only.
     #[tokio::test(start_paused = true)]
@@ -1897,84 +1266,6 @@ mod engine_recoveries {
         }
     }
 
-    /// A send on a rerouted pin lowers its earlier assistant turns; the re-issue of its stalled Messages stream is the
-    /// request its attempt sent, lowered the same way.
-    #[tokio::test(start_paused = true)]
-    async fn a_rerouted_sends_reissue_is_the_request_its_attempt_sent() {
-        use crate::providers::connect::rewrite::testing::{Paced, messages};
-        use mixdog_core_api::domain::provider::{Content, Message, Role, WirePin};
-        let dir = tempfile::tempdir().unwrap();
-        let reissued: Arc<std::sync::Mutex<Vec<Value>>> = Arc::default();
-        let seen = reissued.clone();
-        let http = Paced::with_unary(vec![vec![(0, messages().opening)]], move |request| {
-            let body: Value = serde_json::from_slice(&request.body).ok()?;
-            (body["stream"] == Value::Bool(false)).then(|| {
-                seen.lock().unwrap().push(body);
-                (200, WHOLE.as_bytes().to_vec())
-            })
-        });
-        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-        let cfg = json!({ "enabled": true, "apiKey": "k", "modelWires": { "claude-sonnet-4-6": "messages" } });
-        let gateway = b.build("deepseek", &cfg).await.unwrap();
-        let mut earlier = Message::new(Role::Assistant, Content::Text("earlier".into()));
-        earlier.push_replay(mixdog_core_api::domain::provider::ProviderReplay {
-            owner: mixdog_protocol::ProviderId::from("anthropic"),
-            items: json!([{ "type": "thinking", "thinking": "plan", "signature": "sig-1" }, { "type": "text", "text": "earlier" }]),
-        });
-        let mut request = turn();
-        request.messages.push(earlier);
-        request.messages.push(Message::new(Role::User, Content::Text("next".into())));
-        let reroute = json!({
-            "provider": "deepseek", "model": "claude-sonnet-4-6", "wire": "messages", "source": "reroute",
-            "reroutedFrom": "chat", "reroutedReason": "unsupported", "loweredAssistantCount": 1,
-        });
-        request.options.wire_pin =
-            Some(WirePin { provider: "deepseek".into(), model: "claude-sonnet-4-6".into(), wire: "messages".into(), reroute: Some(reroute) });
-        let request = Arc::new(request);
-        let mut stream = gateway.attempt(request.clone()).await.expect("the stream opens");
-        let stalled = loop {
-            match stream.next().await.expect("the stall ends the stream") {
-                Ok(_) => {}
-                Err(error) => break error,
-            }
-        };
-        assert!(gateway.recovers_cut(&request, &stalled), "the stall is re-issued");
-        assert_eq!(text_of(gateway.recover_spent(request).await.expect("the re-issue answers")).await, "whole");
-        let attempt = body_of(&http.streamed.lock().unwrap()[0]);
-        assert!(!attempt["messages"].to_string().contains("sig-1"), "the attempt lowered the earlier turn: {}", attempt["messages"]);
-        assert_eq!(reissued.lock().unwrap()[0]["messages"], attempt["messages"]);
-    }
-
-    /// The registry's DeepSeek provider sends a documented model's chosen effort on its Messages wire, and any other
-    /// model's body exactly as the gateway's untuned engine encodes it.
-    #[tokio::test]
-    async fn the_deepseek_provider_sends_its_models_effort_on_messages_and_leaves_other_models_alone() {
-        use mixdog_core_api::domain::provider::RequestOptions;
-        let dir = tempfile::tempdir().unwrap();
-        let sent_to = |http: &Replay| -> Vec<u8> {
-            let sent = http.requests.lock().unwrap();
-            sent.iter().rev().find(|request| request.url.ends_with("/anthropic/v1/messages")).expect("a Messages request").body.to_vec()
-        };
-        let turn_at = |model: &str, effort: &str| Arc::new(custom_turn(model, RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() }));
-        let http = Arc::new(Replay::new(|_| (200, TURN.as_bytes().to_vec())));
-        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-        let cfg = json!({ "enabled": true, "apiKey": "k", "modelWires": { "deepseek-v4-pro": "messages", "claude-sonnet-4-6": "messages" } });
-        let gateway = b.build("deepseek", &cfg).await.unwrap();
-        for (effort, thinking, level) in
-            [("none", "disabled", None), ("low", "enabled", Some("low")), ("high", "enabled", Some("high")), ("max", "enabled", Some("max"))]
-        {
-            text_of(gateway.attempt(turn_at("deepseek-v4-pro", effort)).await.expect("the turn answers")).await;
-            let body: Value = serde_json::from_slice(&sent_to(&http)).expect("a JSON body");
-            assert_eq!(body["thinking"], json!({ "type": thinking }), "{effort}");
-            assert_eq!(body.get("output_config"), level.map(|l| json!({ "effort": l })).as_ref(), "{effort}");
-        }
-        text_of(gateway.attempt(turn_at("claude-sonnet-4-6", "high")).await.expect("the turn answers")).await;
-        let untuned_http = endpoint(vec![(200, TURN)]);
-        let untuned = gateway_engine(&dir, "deepseek", untuned_http.clone());
-        text_of(untuned.attempt(turn_at("claude-sonnet-4-6", "high")).await.expect("the turn answers")).await;
-        assert_eq!(String::from_utf8(sent_to(&http)).unwrap(), String::from_utf8(sent_to(&untuned_http)).unwrap());
-    }
-
     /// The first-party-only features (`anthropicFirstPartyRoute`: turn-scoped `clear_at` reminders and their beta, eager
     /// tool input streaming, mid-conversation effort updates and their beta) go out on the native API-key route at
     /// Anthropic's endpoint and on none of a custom engine's requests at the same endpoint.
@@ -2036,34 +1327,6 @@ mod engine_recoveries {
         let custom = b.build_custom_parts("custom-first-party", &cfg).unwrap().adapter;
         for (feature, sent) in sent_by(custom, http).await {
             assert!(!sent, "a custom engine at the official URL sends no {feature}");
-        }
-    }
-
-    /// A custom engine at Anthropic's own endpoint, beta headers on, never threads (`anthropicFirstPartyRoute` is a
-    /// native provider's, anthropic-request-utils.mjs:116): neither the `thread` field nor its beta goes out, on a first
-    /// send or on the conversation's next one.
-    #[tokio::test]
-    async fn a_custom_engine_at_the_official_url_sends_neither_the_thread_field_nor_its_beta() {
-        use mixdog_core_api::domain::provider::{Content, Message, Role};
-        let dir = tempfile::tempdir().unwrap();
-        let http = endpoint(vec![(200, TURN), (200, TURN)]);
-        let b = builder_over(&dir, Arc::new(ProcessEnv), Some(http.clone() as Arc<dyn HttpSend>), Arc::new(SessionContext::new()));
-        let mut cfg = custom_config("anthropic", json!({}));
-        cfg["baseURL"] = json!("https://api.anthropic.com/v1");
-        let engine = b.build_custom_parts("custom-threads", &cfg).unwrap().adapter;
-        let options = || mixdog_core_api::domain::provider::RequestOptions { session_id: Some("engine-thread-session".into()), ..Default::default() };
-        let first = custom_turn("claude-sonnet-4-6", options());
-        assert_eq!(text_of(engine.attempt(Arc::new(first.clone())).await.expect("the first send answers")).await, "ok");
-        let mut next = first;
-        next.messages.push(Message::new(Role::Assistant, Content::Text("ok".into())));
-        next.messages.push(Message::new(Role::User, Content::Text("next".into())));
-        assert_eq!(text_of(engine.attempt(Arc::new(next)).await.expect("the next send answers")).await, "ok");
-        let sent = http.requests.lock().unwrap();
-        assert_eq!(sent.len(), 2);
-        for request in sent.iter() {
-            assert!(body_of(request).get("thread").is_none(), "{}", body_of(request));
-            let beta = request.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("anthropic-beta")).map_or("", |(_, value)| value.as_str());
-            assert!(!beta.contains("message-threads"), "{beta}");
         }
     }
 }

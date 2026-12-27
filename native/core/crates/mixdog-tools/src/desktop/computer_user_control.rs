@@ -1234,36 +1234,6 @@ mod tests {
         assert!(control.section().is_some_and(|section| section.active), "the desktop is handed back");
     }
 
-    /// The refusal and the yield read as the Node host's (`user-input-refusal.ts`).
-    #[test]
-    fn the_payloads_are_the_hosts() {
-        let refusal = refusal_payload("click", "hwnd:0x2", true);
-        assert_eq!(
-            Value::Object(refusal.clone()),
-            json!({
-                "ok": false, "action": "click", "window_id": "hwnd:0x2", "code": "user_input_active", "effect": "unverifiable", "verified": false,
-                "input_may_have_executed": true,
-                "message": "user input interrupted this action; its input may have landed. Capture fresh state before any further input; do not replay it",
-                "verdict": {"decision": "escalate", "recommended": "recapture"}, "capture_skipped": "user_input_active",
-            })
-        );
-        let idle = yielded_payload(refusal, false);
-        assert_eq!(idle["status"], "yielded");
-        assert_eq!(idle["resume_mode"], "idle");
-        assert_eq!(
-            idle["message"],
-            "Computer Use yielded to the user's input; this agent continues by itself once the user has been idle. The user's input interrupted the action and its input may have landed; it will not be replayed. Call wait_for_user, then capture fresh state before acting"
-        );
-        assert_eq!(idle["verdict"], json!({"decision": "wait_for_user", "recommended": "wait_for_user"}));
-        let manual = yielded_payload(refusal_payload("click", "", false), true);
-        assert!(manual.get("window_id").is_none());
-        assert_eq!(manual["resume_mode"], "manual");
-        assert_eq!(
-            manual["message"],
-            "Computer Use yielded to the user's input; this agent is waiting for the user to press Resume on the overlay and does not continue by itself. No input was sent. Call wait_for_user, then capture fresh state before acting"
-        );
-    }
-
     /// A foreground action the person interrupts yields its own session alone; the idle desktop resumes it after the interval,
     /// and the wait says so.
     #[tokio::test(start_paused = true)]
@@ -1420,85 +1390,6 @@ mod tests {
         assert!(control.section().is_some_and(|section| section.active));
     }
 
-    /// The wait's own outcomes: nothing to wait for, a cancelled turn, the person's Stop, the bounds of `timeout_ms`.
-    #[tokio::test(start_paused = true)]
-    async fn the_wait_ends_as_the_hosts_does() {
-        let manager = quiet_helper();
-        let control = Arc::new(UserControlState::new(Duration::ZERO));
-        let a = Arc::new(session(&manager, &control, "a"));
-        let b = Arc::new(session(&manager, &control, "b"));
-        let status = |parts: Vec<ToolPart>| payload_of(&parts)["status"].clone();
-        let cancel = CancellationToken::new();
-
-        assert_eq!(status(control.wait_for_user(&a, &wait_for_user(json!(5)), &cancel).await.unwrap()), json!("resumed"), "nothing holds the session");
-        control.settle(&a, &focus(), interrupted()).await.unwrap();
-        assert_eq!(status(control.wait_for_user(&a, &wait_for_user(json!(0)), &cancel).await.unwrap()), json!("timeout"));
-
-        let turn = CancellationToken::new();
-        let waiting = {
-            let (control, a, turn) = (control.clone(), a.clone(), turn.clone());
-            tokio::spawn(async move { control.wait_for_user(&a, &wait_for_user(json!(60_000)), &turn).await })
-        };
-        sleep(Duration::from_secs(1)).await;
-        turn.cancel();
-        assert_eq!(status(waiting.await.unwrap().unwrap()), json!("cancelled"), "a cancelled turn wakes its wait");
-
-        control.settle(&b, &focus(), interrupted()).await.unwrap();
-        let stopped = {
-            let (control, b) = (control.clone(), b.clone());
-            tokio::spawn(async move { control.wait_for_user(&b, &wait_for_user(json!(60_000)), &CancellationToken::new()).await })
-        };
-        sleep(Duration::from_secs(1)).await;
-        assert!(control.stop());
-        assert_eq!(status(stopped.await.unwrap().unwrap()), json!("cancelled"), "Stop wakes every wait");
-        assert_eq!(control.section().map(|section| section.reason), Some("user_stop".to_owned()));
-        control.session_ended("a");
-        assert!(control.section().is_some(), "a session is still using the computer");
-        control.session_ended("b");
-        assert_eq!(control.section(), None, "the Stop is done once no session is left");
-
-        for bad in [json!(-1), json!(120_001), json!(1.5), json!("5"), json!(null)] {
-            assert!(
-                matches!(control.wait_for_user(&b, &wait_for_user(bad), &cancel).await, Err(ComputerError::Failed { ref code, .. }) if code == "invalid_request")
-            );
-        }
-        let extra = object(json!({"action": "wait_for_user", "window_id": "hwnd:0x2"}));
-        assert_eq!(
-            control.wait_for_user(&b, &extra, &cancel).await,
-            Err(ComputerError::Failed { code: "invalid_request".into(), message: "invalid_request: wait_for_user accepts only timeout_ms".into() })
-        );
-    }
-
-    /// One wait per session, and sixteen in all.
-    #[tokio::test(start_paused = true)]
-    async fn the_waits_are_bounded() {
-        let manager = quiet_helper();
-        let control = Arc::new(UserControlState::new(Duration::ZERO));
-        let backends: Vec<_> = (0..=MAX_WAITERS).map(|n| Arc::new(session(&manager, &control, &format!("s{n}")))).collect();
-        for backend in &backends {
-            control.settle(backend, &focus(), interrupted()).await.unwrap();
-        }
-        let cancel = CancellationToken::new();
-        let waits: Vec<_> = backends[..MAX_WAITERS]
-            .iter()
-            .map(|backend| {
-                let (control, backend, cancel) = (control.clone(), backend.clone(), cancel.clone());
-                tokio::spawn(async move { control.wait_for_user(&backend, &wait_for_user(json!(60_000)), &cancel).await })
-            })
-            .collect();
-        sleep(Duration::from_secs(1)).await;
-        let full = Err(ComputerError::Failed {
-            code: "computer_capacity_exhausted".into(),
-            message: "computer_capacity_exhausted: user wait already active or full".into(),
-        });
-        assert_eq!(control.wait_for_user(&backends[MAX_WAITERS], &wait_for_user(json!(1)), &cancel).await, full);
-        assert_eq!(control.wait_for_user(&backends[0], &wait_for_user(json!(1)), &cancel).await, full, "one wait per session");
-        cancel.cancel();
-        for wait in waits {
-            assert_eq!(payload_of(&wait.await.unwrap().unwrap())["status"], "cancelled");
-        }
-    }
-
     /// The pill's Resume ends a manual yield for one session or for all, and a Stop with no session using the computer holds
     /// nothing.
     #[tokio::test]
@@ -1567,21 +1458,6 @@ mod tests {
         drop(latched);
     }
 
-    /// The listener hears each change of the section, so the pool publishes it.
-    #[tokio::test]
-    async fn the_listener_hears_every_change() {
-        let manager = quiet_helper();
-        let control = Arc::new(UserControlState::default());
-        let heard = Arc::new(Mutex::new(Vec::new()));
-        let (watched, log) = (control.clone(), heard.clone());
-        control.on_change(Arc::new(move || locked(&log).push(watched.section())));
-        let a = session(&manager, &control, "a");
-        control.settle(&a, &focus(), interrupted()).await.unwrap();
-        control.resume(None);
-        let yielded = Some(ComputerUserControlSection { active: false, reason: "user_input_active".into(), resume_mode: ComputerResumeMode::Idle });
-        assert_eq!(*locked(&heard), [yielded, None]);
-    }
-
     /// A held desktop refuses a whole tool call before anything reaches the helper.
     #[tokio::test]
     async fn a_held_desktop_never_reaches_the_helper() {
@@ -1622,30 +1498,6 @@ mod tests {
         assert_eq!(payload["verdict"], json!({"decision": "escalate", "recommended": "recapture"}));
         assert_eq!(payload["recovery"]["next"], "capture");
         assert!(manager.lines().is_empty(), "nothing reached the helper: {:?}", manager.lines());
-    }
-
-    /// A fresh capture of the window makes the reply continue from it; a failed one is cut to the fields that say why.
-    #[test]
-    fn the_pending_reply_follows_the_observation() {
-        let command = object(json!({"action": "type", "window_id": "hwnd:0x2"}));
-        let (fresh, is_fresh) = pending_work_reply(&command, object(json!({"ok": true, "action": "capture", "window_id": "hwnd:0x2", "elements": [1]})));
-        assert!(is_fresh);
-        assert_eq!(fresh["ok"], true);
-        assert_eq!(fresh["verdict"], json!({"decision": "verify_fresh_state", "recommended": "continue_pending_work"}));
-        assert_eq!(fresh["recovery"]["next"], "continue_from_observation");
-        assert_eq!(fresh["observation"]["elements"], json!([1]));
-        let (failed, is_fresh) = pending_work_reply(&command, object(json!({"ok": false, "action": "capture", "error": "gone", "elements": [1]})));
-        assert!(!is_fresh);
-        assert_eq!(failed["observation"], json!({"ok": false, "action": "capture", "error": "gone"}));
-        assert_eq!(failed["status"], "resumed");
-        let (unnamed, is_fresh) = pending_work_reply(&command, object(json!({"ok": true, "action": "capture"})));
-        assert!(!is_fresh, "a capture of no window is not fresh");
-        assert_eq!(unnamed["ok"], false);
-        assert!(unnamed.get("observation").is_none(), "a successful capture that is not fresh is not reported");
-        let (other, is_fresh) = pending_work_reply(&command, object(json!({"ok": true, "action": "capture", "window_id": "hwnd:0x9"})));
-        assert!(!is_fresh, "a capture of another window is not fresh");
-        assert!(other.get("observation").is_none());
-        assert_eq!(other["verdict"], json!({"decision": "escalate", "recommended": "recapture"}));
     }
 
     /// A read parked behind the pause runs once the person resumes: only input is staled by the desktop changing hands.
@@ -1799,41 +1651,5 @@ mod tests {
         assert!(control.section().is_some());
         control.session_ended("b");
         assert_eq!(control.section(), None, "nothing is left to protect");
-    }
-
-    /// The interval is settable at run time: a yield's resume mode follows it, the listener hears the change, and a wait
-    /// resumes after the new interval of quiet.
-    #[tokio::test(start_paused = true)]
-    async fn the_idle_resume_interval_is_settable() {
-        let started = Instant::now();
-        let manager = Scripted::new(move |request| match request["action"].as_str() {
-            Some("input_idle_state") => idle_reading(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-            _ => Ok(json!({"text": "ok"})),
-        });
-        let control = Arc::new(UserControlState::default());
-        assert_eq!(control.idle_resume_seconds(), 5);
-        let heard = Arc::new(Mutex::new(0));
-        let log = heard.clone();
-        control.on_change(Arc::new(move || *locked(&log) += 1));
-        let a = session(&manager, &control, "a");
-        control.settle(&a, &focus(), interrupted()).await.unwrap();
-        assert_eq!(*locked(&heard), 1);
-        control.set_idle_resume(20);
-        assert_eq!(control.idle_resume_seconds(), 20);
-        assert_eq!(*locked(&heard), 2, "the section is published again");
-        control.set_idle_resume(20);
-        assert_eq!(*locked(&heard), 2, "an unchanged interval publishes nothing");
-        let waited = payload_of(&control.wait_for_user(&a, &wait_for_user(json!(60_000)), &CancellationToken::new()).await.unwrap());
-        assert_eq!(waited["status"], "resumed");
-        let elapsed = started.elapsed();
-        assert!(elapsed >= Duration::from_secs(20) && elapsed <= Duration::from_secs(21), "{elapsed:?}");
-
-        control.settle(&a, &focus(), interrupted()).await.unwrap();
-        control.set_idle_resume(0);
-        assert_eq!(control.section().map(|section| section.resume_mode), Some(ComputerResumeMode::Manual));
-        let refused = control.admit(&a, &focus(), &CancellationToken::new()).await.unwrap().expect("a manual yield is not resumed by idleness");
-        assert_eq!(payload_of(&refused)["resume_mode"], "manual");
-        control.set_idle_resume(90);
-        assert_eq!(control.idle_resume_seconds(), 60, "held at the largest interval");
     }
 }

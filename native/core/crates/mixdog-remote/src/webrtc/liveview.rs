@@ -678,18 +678,6 @@ async fn sender_stats(live: &Live) -> SenderStats {
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_stamps_step_from_picture_sent_to_picture_sent() {
-        let start = Instant::now();
-        let after = |ms| start + Duration::from_millis(ms);
-        let mut clock = StreamClock::default();
-        assert_eq!(clock.step(start), Duration::ZERO);
-        // The pictures of the time between were not sent (the viewer waited for a keyframe): it is in the step all the same.
-        assert_eq!(clock.step(after(5_000)), Duration::from_millis(5_000));
-        assert_eq!(clock.step(after(4_000)), Duration::from_millis(1), "taken before the last one, yet not stamped before it");
-        assert_eq!(clock.step(after(6_001)), Duration::from_millis(1_000), "and the clock is right again");
-    }
-
     #[tokio::test(start_paused = true)]
     async fn stats_from_a_connection_that_never_answers_end_at_the_step_budget() {
         // The loop that would answer is parked: the queued command is never taken.

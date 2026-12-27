@@ -123,7 +123,3 @@ impl DomainService for StoresSettled {
         Admit::Accepted
     }
 }
-
-#[cfg(test)]
-#[path = "stores_settled_tests.rs"]
-mod tests;

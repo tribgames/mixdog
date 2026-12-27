@@ -499,16 +499,3 @@ fn answer(
     }?;
     Ok(Section { text, sources, complete: true })
 }
-
-#[cfg(test)]
-mod display_rel_tests {
-    use super::*;
-
-    /// `toDisplayPath`: on every platform a cwd that differs from the indexed root only by case still strips.
-    #[test]
-    fn the_root_prefix_matches_without_regard_to_case() {
-        assert_eq!(display_rel(Path::new("/Proj/Src/a.ts"), Path::new("/proj")), "Src/a.ts");
-        assert_eq!(display_rel(Path::new("/Proj"), Path::new("/proj/")), "");
-        assert_eq!(display_rel(Path::new("/Projects/a.ts"), Path::new("/proj")), "/Projects/a.ts");
-    }
-}

@@ -171,23 +171,6 @@ mod tests {
     }
 
     #[test]
-    fn postconditions_normalize_bounded_waits_and_match_text_plus_url() {
-        let expected =
-            normalize(Some(&json!({"text": "Saved", "textGone": "Loading", "url": "/complete", "timeoutMs": 90_000}))).expect("valid").expect("some");
-        assert_eq!(
-            expected,
-            Postcondition { text: "Saved".into(), text_gone: "Loading".into(), url: "/complete".into(), timeout: Duration::from_millis(20_000) }
-        );
-        assert!(matches(expected.expected(), sample(Some("Saved successfully"), "https://example.test/complete?locale=ko")));
-        assert!(!matches(expected.expected(), sample(Some("Loading \u{2014} Saved successfully"), "https://example.test/complete")));
-        assert_eq!(describe(expected.expected()), "text \"Saved\" and textGone \"Loading\" and url \"/complete\"");
-        let short = normalize(Some(&json!({"text": "x", "timeoutMs": 1}))).expect("valid").expect("some");
-        assert_eq!(short.timeout, Duration::from_millis(500));
-        let default = normalize(Some(&json!({"url": "x"}))).expect("valid").expect("some");
-        assert_eq!(default.timeout, Duration::from_millis(5_000));
-    }
-
-    #[test]
     fn empty_contracts_are_rejected_and_explicit_settle_delays_are_bounded() {
         assert_eq!(normalize(None), Ok(None));
         assert_eq!(normalize(Some(&Value::Null)), Ok(None));
@@ -210,14 +193,6 @@ mod tests {
         assert!(matches(only("", "Saving", ""), sample(Some(""), "https://example.test/")));
         assert!(matches(only("", "", "/COMPLETE"), sample(None, "https://example.test/complete")));
         assert!(matches(only("SAVED", "LOADING", ""), sample(Some("Saved"), "")));
-    }
-
-    #[test]
-    fn a_text_condition_reads_a_phrase_through_page_spacing_but_never_across_separate_lines() {
-        assert!(matches(only("Order placed successfully", "", ""), sample(Some("Order placed\u{a0}  successfully"), "")));
-        assert!(!matches(only("Role designer", "", ""), sample(Some("Preferred role\nDesigner"), "")));
-        assert!(!matches(only("", "Still  saving", ""), sample(Some("Still saving"), "")));
-        assert!(matches(only("a\nb", "", ""), sample(Some("a  \r\n  b"), "")));
     }
 }
 

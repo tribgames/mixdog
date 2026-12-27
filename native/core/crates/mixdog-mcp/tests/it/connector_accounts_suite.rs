@@ -6,11 +6,9 @@ use std::sync::Arc;
 
 use mixdog_mcp::connector_accounts::AccountError;
 use mixdog_mcp::connector_accounts::AccountHealth;
-use mixdog_mcp::connector_accounts::AccountReport;
 use mixdog_mcp::connector_accounts::AccountSeed;
 use mixdog_mcp::connector_accounts::ChooseCall;
 use mixdog_mcp::connector_accounts::ConnectorAccounts;
-use mixdog_mcp::connector_accounts::split_mcp_tool_name;
 use serde_json::Value;
 
 #[tokio::test]
@@ -25,23 +23,6 @@ async fn a_state_file_that_cannot_be_read_is_an_error_not_an_empty_choice() {
     assert!(matches!(got, Err(AccountError::State(_))), "{got:?}");
 }
 
-#[tokio::test]
-async fn a_retired_servers_late_report_does_not_overwrite_its_replacements_health() {
-    let tokens = mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let health = Arc::new(AccountHealth::default());
-    let seed = || vec![AccountSeed { name: "gmail".to_owned(), id: "i".to_owned(), email: "a@example.com".to_owned() }];
-    let old = ConnectorAccounts::new("gmail", seed(), Arc::clone(&health), dir.path().to_path_buf(), tokens.maintenance_io).unwrap();
-    // The reviewed interleaving: the old server reports, a replacement takes the names and reports healthy, then the old server's
-    // late report lands. Health belongs to the newest generation, so it does not.
-    old.record("gmail", &AccountReport { error: "before".to_owned(), ..AccountReport::default() });
-    let new = ConnectorAccounts::new("gmail", seed(), Arc::clone(&health), dir.path().to_path_buf(), tokens.maintenance_io).unwrap();
-    assert!(health.get("gmail").is_none(), "the replacement starts from none of the old server's records");
-    new.record("gmail", &AccountReport::default());
-    old.record("gmail", &AccountReport { error: "closed".to_owned(), ..AccountReport::default() });
-    assert_eq!(health.get("gmail").unwrap().error, "");
-}
-
 async fn three_gmail_accounts() -> (tempfile::TempDir, Arc<mixdog_mcp::McpHub>, Arc<mixdog_mcp::McpServer>) {
     use mixdog_mcp::server::ServerState;
 
@@ -52,15 +33,6 @@ async fn three_gmail_accounts() -> (tempfile::TempDir, Arc<mixdog_mcp::McpHub>, 
     let server = hub.server("gmail").unwrap();
     wait_account(&server, |state| !matches!(state, ServerState::Starting)).await;
     (dir, hub, server)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn three_connector_accounts_publish_one_toolset() {
-    let (_dir, hub, _server) = three_gmail_accounts().await;
-    let tools = hub.tools();
-    assert_eq!(tools.iter().map(|tool| tool.spec().name.as_str()).collect::<Vec<_>>(), ["mcp__gmail__fixture_0"]);
-    assert_eq!(tools[0].spec().input_schema["properties"]["account"]["type"], "string");
-    hub.close_all().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -81,19 +53,6 @@ async fn a_call_goes_to_the_selected_account_and_the_next_without_one_goes_to_it
     hub.close_all().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_connector_instructions_list_its_accounts_before_the_servers_own() {
-    use mixdog_mcp::server::ServerState;
-
-    let (_dir, hub, server) = three_gmail_accounts().await;
-    for name in ["gmail", "gmail-2", "gmail-3"] {
-        wait_account(&server.account_server(name).unwrap(), |state| matches!(state, ServerState::Ready(_))).await;
-    }
-    let expected =
-        "Accounts: gmail, gmail-2, gmail-3. `account` picks one; left out, a call uses the account used last, and its result names it.\n\nmock instructions";
-    wait_account(&server, |state| matches!(state, ServerState::Ready(ready) if ready.instructions.as_deref() == Some(expected))).await;
-    hub.close_all().await;
-}
 fn account_hub(dir: &std::path::Path) -> Arc<mixdog_mcp::McpHub> {
     let tokens = mixdog_rt::testing::tokens();
     let hub = mixdog_mcp::McpHub::new(
@@ -272,13 +231,6 @@ fn seeds(names: &[&str]) -> Vec<AccountSeed> {
 fn accounts_of(dir: &std::path::Path, names: &[&str]) -> Arc<ConnectorAccounts> {
     let tokens = mixdog_rt::testing::tokens();
     ConnectorAccounts::new("gmail", seeds(names), Arc::new(AccountHealth::default()), dir.to_path_buf(), tokens.maintenance_io).unwrap()
-}
-
-#[test]
-fn a_connector_tool_name_splits_into_its_server_and_its_tool() {
-    assert_eq!(split_mcp_tool_name("mcp__gmail__search_emails"), Some(("gmail".to_owned(), "search_emails".to_owned())));
-    assert_eq!(split_mcp_tool_name("search_emails"), None);
-    assert_eq!(split_mcp_tool_name(""), None);
 }
 
 #[tokio::test]

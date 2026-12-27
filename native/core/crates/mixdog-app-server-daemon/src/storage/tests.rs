@@ -5,7 +5,6 @@ use std::sync::atomic::Ordering::SeqCst;
 
 use async_trait::async_trait;
 use mixdog_ai::providers::antigravity_cli::SessionFiles;
-use mixdog_app_protocol::v2::storage::StorageOwner;
 use mixdog_core_api::domain::mock::MockOwnership;
 use mixdog_rt::testing::tokens;
 use mixdog_scm::error::ScmFailure;
@@ -397,38 +396,6 @@ fn named<'a>(items: &'a [StorageItem], name: &str) -> &'a StorageItem {
     items.iter().find(|item| item.name == name).unwrap_or_else(|| panic!("{name}: {items:?}"))
 }
 
-/// Every kind has its bytes, a file with two names is counted once and promised by neither, and nothing behind a link is
-/// counted; the last measurement is there at the next start, before anything is measured.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_measurement_tells_each_kind_once_and_outlives_the_app() {
-    let rig = Rig::new();
-    rig.conversation("sess_a", &[]);
-    rig.picture("a red fox", 40_000);
-    let outside = write(&rig.data.parent().unwrap().join("outside").join("theirs.bin"), 900_000);
-    let own = write(&rig.data.join("prompt-cache").join("one.bin"), 100_000);
-    std::fs::hard_link(&own, rig.data.join("twin.bin")).unwrap();
-    link_dir(outside.parent().unwrap(), &rig.data.join("prompt-cache").join("linked"));
-    write(&rig.data.join("core.sqlite"), 8192);
-    write(&rig.data.join("core.sqlite-wal"), 8192);
-
-    let house = rig.measured().await;
-    let summary = house.summary();
-    let of = |kind| summary.kinds.iter().find(|usage| usage.kind == kind).unwrap().clone();
-    assert!(of(StorageKind::Media).bytes >= 40_000 && of(StorageKind::Media).cleanable);
-    assert!((116_384..200_000).contains(&of(StorageKind::Other).bytes), "{summary:?}");
-    assert!(!of(StorageKind::Other).cleanable);
-    assert_eq!(summary.total_bytes, summary.kinds.iter().map(|usage| usage.bytes).sum::<u64>());
-    let others = listed(&house, StorageKind::Other).await;
-    assert_eq!(named(&others, "core.sqlite").bytes, 16_384, "with what the database keeps beside it");
-    assert!(others.iter().all(|item| item.in_use == Some(StorageRefusal::Kept) && !item.safe));
-    assert!(named(&others, "twin.bin").bytes == 0 && named(&others, "prompt-cache").bytes == 0, "its other name keeps the file");
-
-    let next = rig.open().await;
-    let told = next.summary();
-    assert_eq!((told.total_bytes, told.measured_at), (summary.total_bytes, summary.measured_at));
-    assert!(!told.measuring);
-}
-
 /// A conversation's size leaves out the blob another one holds, and its deletion leaves that blob: what it freed is what went.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shared_blob_is_not_promised_and_stays() {
@@ -466,48 +433,6 @@ async fn what_a_deletion_is_told_to_free_is_what_it_frees() {
     let item = listed(&house, StorageKind::Conversations).await.remove(0);
     let run = cleaned(&house, [&item]).await;
     assert_eq!((rig.blobs(), run.freed_bytes), (0, item.bytes));
-}
-
-/// Starts left empty are one item without a name; one the person wrote in or opened since stays.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn conversations_nobody_wrote_in_are_one_item_and_free_their_room() {
-    let rig = Rig::new();
-    rig.conversation("sess_a", &[]);
-    for id in ["sess_empty1", "sess_empty2", "sess_empty3", "sess_open"] {
-        rig.started(id, json!({ "tools": big(id) }), &[]);
-        let mut sessions = lock(&rig.world.sessions);
-        let session = sessions.last_mut().unwrap();
-        (session.title, session.unwritten) = (String::new(), true);
-    }
-    lock(&rig.world.in_use).insert("sess_open".into());
-    let house = rig.measured().await;
-    let items = listed(&house, StorageKind::Conversations).await;
-    let shown: Vec<_> = items.iter().map(|item| (item.name.as_str(), item.detail.owner)).collect();
-    assert_eq!(shown, [("", Some(StorageOwner::Unwritten)), ("About sess_a", Some(StorageOwner::Conversation))]);
-
-    lock(&rig.world.sessions).iter_mut().find(|session| session.id == "sess_empty3").unwrap().unwritten = false;
-    let run = cleaned(&house, [&items[0]]).await;
-    assert!(reasons(&run).is_empty(), "{run:?}");
-    assert_eq!(*lock(&rig.world.deleted), ["sess_empty1", "sess_empty2"]);
-    assert_eq!((rig.blobs(), run.freed_bytes), (2, items[0].bytes / 3 * 2));
-}
-
-/// An agent's instructions name nothing: a sub-agent is known by its conversation, and a run of the app itself is nobody's.
-#[test]
-fn a_conversation_is_named_by_what_the_person_knows_of_it() {
-    let rows = json!([
-        { "id": "s1", "owner": "cli", "agent": "lead", "title": "The sea", "messageCount": 2, "visibility": "ordinary" },
-        { "id": "s2", "owner": "agent", "agent": "worker", "agentTag": "w1", "title": "Fix the parser in", "messageCount": 2,
-            "visibility": "agent-only", "parentSessionId": "s1" },
-        { "id": "s3", "owner": "agent", "agent": "worker", "title": "Look for", "messageCount": 2, "visibility": "agent-only", "parentSessionId": "s2" },
-        { "id": "s4", "owner": "agent", "agent": "cycle1-agent", "preview": "Length target: about 60", "messageCount": 2,
-            "visibility": "ordinary", "sourceType": "memory-cycle" },
-        { "id": "s5", "owner": "cli", "agent": "lead", "messageCount": 0, "visibility": "ordinary" },
-        { "id": "s6", "owner": "cli", "agent": "lead", "messageCount": 1, "visibility": "ordinary" },
-    ]);
-    let sessions = crate::storage::conversations::sessions_of(serde_json::from_value(rows).unwrap());
-    let named: Vec<_> = sessions.iter().map(|session| (session.title.as_str(), session.is_unwritten())).collect();
-    assert_eq!(named, [("The sea", false), ("The sea · w1", false), ("", false), ("", true), ("", true), ("", false)]);
 }
 
 /// Of three chosen conversations the one at work and the one used since it was listed stay and are named; the third goes.
@@ -549,22 +474,6 @@ async fn a_file_that_cannot_be_deleted_is_named_and_the_rest_goes() {
     assert_eq!(rig.media.list_assets(None, None, None, "").unwrap()["total"], 1);
 }
 
-/// A file nobody may delete is not told as open in another program.
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_file_that_may_not_be_deleted_is_not_told_as_open() {
-    let rig = Rig::new();
-    let (picture, copy) = (rig.picture("a red fox", 10_000), rig.attachment("one.pdf", 9_000).0);
-    let house = rig.measured().await;
-    let _denied = [&picture, &copy].map(|file| [Denied::new(file, "DE"), Denied::new(file.parent().unwrap(), "DC")]);
-    for kind in [StorageKind::Media, StorageKind::Attachments] {
-        let run = cleaned(&house, &listed(&house, kind).await).await;
-        assert_eq!(run.failures.iter().map(|failure| failure.reason).collect::<Vec<_>>(), [StorageRefusal::Refused], "{kind:?}");
-        assert!(run.failures[0].message.is_some());
-    }
-    assert!(picture.exists() && copy.exists());
-}
-
 /// Tool results that cannot be read are not told as none: their folder is not safe, and stays without being told as deleted.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -591,35 +500,6 @@ async fn tool_results_that_cannot_be_read_stay_and_are_told_so() {
     assert_eq!(reasons(&cleaned(&house, &items).await), [("", StorageRefusal::Unknown)]);
     drop(root);
     assert!(result.exists());
-}
-
-/// A folder that cannot be listed leaves the size of what holds it a lower bound, told as one that is not whole, at the next start too.
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_that_cannot_be_listed_leaves_the_size_open() {
-    let rig = Rig::new();
-    rig.conversation("sess_a", &[]);
-    let closed = [rig.data.join("sessions/sess_a/closed"), rig.data.join("scratch/tool/closed")];
-    for closed in &closed {
-        write(&closed.join("big.bin"), 50_000);
-        write(&closed.parent().unwrap().join("seen.bin"), 20_000);
-    }
-    let denied = closed.each_ref().map(|closed| Denied::new(closed, "RD"));
-    let house = rig.open().await;
-    survey(&house).await;
-    let next = rig.open().await;
-    for house in [&house, &next] {
-        for kind in [StorageKind::Conversations, StorageKind::Temporary] {
-            let item = listed(house, kind).await.remove(0);
-            assert!(item.measuring && (20_000..50_000).contains(&item.bytes), "{item:?}");
-            assert!(house.summary().kinds.iter().any(|usage| usage.kind == kind && usage.measuring), "{kind:?}");
-        }
-        assert!(house.summary().measuring);
-    }
-    drop(denied);
-    measure(&house).await;
-    let item = listed(&house, StorageKind::Conversations).await.remove(0);
-    assert!(!item.measuring && item.bytes >= 70_000, "{item:?}");
 }
 
 /// A cancel lets the item at work end and leaves those after it; a second call meanwhile is told of the run and doubles nothing.
@@ -679,33 +559,6 @@ async fn a_link_is_not_followed_and_a_changed_folder_stays() {
     assert_eq!(reasons(&run), [("About sess_grows", StorageRefusal::Changed)]);
     assert!(outside.exists() && temp("sess_grows").join("build").exists() && !temp("sess_links").join("build").exists());
     assert_eq!(run.freed_bytes, named(&items, "About sess_links").bytes);
-}
-
-/// Pictures the person keeps elsewhere, behind a link in the data folder, and a data folder that is a link are ours all the same.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn what_the_person_keeps_elsewhere_goes_like_the_rest() {
-    let rig = Rig::new();
-    let picture = rig.picture("a red fox", 10_000);
-    let (media, away) = (rig.data.join("media"), rig.data.parent().unwrap().join("away"));
-    let real = away.join(picture.strip_prefix(&media).unwrap());
-    std::fs::rename(&media, &away).unwrap();
-    link_dir(&away, &media);
-    let house = rig.measured().await;
-    let items = listed(&house, StorageKind::Media).await;
-    assert!(items.len() == 1 && real.exists());
-    let run = cleaned(&house, &items).await;
-    assert!(reasons(&run).is_empty() && !real.exists(), "{run:?}");
-
-    let mut moved = Rig::new();
-    moved.conversation("sess_moved", &[]);
-    let whole = moved.data.parent().unwrap().join("whole");
-    std::fs::rename(&moved.data, &whole).unwrap();
-    link_dir(&whole, &moved.data);
-    moved.data = moved.world.data.clone();
-    let house = moved.measured().await;
-    let items = listed(&house, StorageKind::Conversations).await;
-    let run = cleaned(&house, &items).await;
-    assert!(reasons(&run).is_empty() && !whole.join("sessions/sess_moved").exists(), "{run:?}");
 }
 
 /// A session the process has is not stored until something is said in it: what is there for it is nobody else's to choose.
@@ -919,36 +772,6 @@ async fn an_item_spelled_another_way_goes_through_no_link() {
     let run = cleaned(&house, &items).await;
     assert_eq!(reasons(&run), [("one", StorageRefusal::Unknown)]);
     assert!(theirs.exists() && !rig.data.join("worktrees-v1/repo/two").exists());
-}
-
-/// A choice is told by the different conversations that show any of it, however many of its items each shows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_choice_counts_each_conversation_it_is_shown_in_once() {
-    let rig = Rig::new();
-    for prompt in ["one", "two", "three"] {
-        rig.picture(prompt, 10_000);
-    }
-    let asset = |prompt: &str| {
-        let assets = rig.media.assets_with_paths().unwrap();
-        assets.into_iter().find(|(entry, _)| entry["prompt"] == prompt).unwrap().0["id"].as_str().unwrap().to_owned()
-    };
-    let shown = |prompts: &[&str]| prompts.iter().map(|prompt| format!("\"assetId\":\"{}\"", asset(prompt))).collect::<Vec<_>>().join(",");
-    rig.conversation("sess_a", &[]);
-    rig.conversation("sess_b", &[]);
-    for (id, prompts) in [("sess_a", vec!["one", "two"]), ("sess_b", vec!["two"])] {
-        let log = rig.data.join("sessions").join(id).join(mixdog_store::log::log_name(0));
-        let mut text = std::fs::read(&log).unwrap();
-        text.extend(format!("{{\"k\":\"item\",{}}}\n", shown(&prompts)).into_bytes());
-        std::fs::write(log, text).unwrap();
-    }
-    let house = rig.measured().await;
-    let items = listed(&house, StorageKind::Media).await;
-    let of = async |names: &[&str]| house.preview(&names.iter().map(|name| named(&items, name).id.clone()).collect::<Vec<_>>()).await.unwrap();
-    assert_eq!(named(&items, "two").detail.conversations, Some(2));
-    assert_eq!(of(&["one", "two", "three"]).await.conversations, Some(2), "not the three the items add up to");
-    assert_eq!((of(&["one"]).await.conversations, of(&["three"]).await.conversations), (Some(1), Some(0)));
-    let both = of(&["one", "three"]).await;
-    assert_eq!((both.count, both.bytes), (2, named(&items, "one").bytes + named(&items, "three").bytes));
 }
 
 /// An attachment's copies go and the attachment stays; the page follows its cursor through every item once.

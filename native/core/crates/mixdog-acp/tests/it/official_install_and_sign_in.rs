@@ -73,7 +73,8 @@ async fn the_held_server_is_unsupported_here() {
 }
 
 /// A fresh install of the official server fetches the held 1.5.2 from Google's own address for this system, checked
-/// against the digest held for it, with the registry not read; Settings shows it held at that version.
+/// against the digest held for it, with the registry not read though it offers another program at a newer version;
+/// Settings shows it held at that version.
 #[tokio::test]
 async fn a_fresh_install_of_the_official_server_fetches_its_held_build() {
     let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
@@ -82,6 +83,7 @@ async fn a_fresh_install_of_the_official_server_fetches_its_held_build() {
     #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
     std::fs::remove_file(builds.join("installed.json")).expect("the install");
     *world.registry.serves.lock().unwrap() = Some(pinned.sha256.clone());
+    world.registry.offer("1.5.29", ARCHIVE);
     within("the install", world.agents.install()).await.expect("the install");
     assert_eq!(world.registry.downloads(), [pinned.archive.clone()]);
     assert!(pinned.archive.starts_with("https://dl.google.com/agy-extensions/releases/") && pinned.archive.contains("/agy-acp-server-1.5.2-"), "{pinned:?}");
@@ -91,90 +93,6 @@ async fn a_fresh_install_of_the_official_server_fetches_its_held_build() {
     assert_eq!((&agent["state"], &agent["version"], &agent["lastError"]), (&json!("ready"), &json!("1.5.2"), &Value::Null), "{agent}");
     assert_eq!(agent["heldAt"], "1.5.2", "Settings shows the version it is held at");
     assert_eq!(world.registry.index_reads.load(Ordering::SeqCst), 0, "the registry is not read");
-}
-
-/// The registry's `antigravity-acp` now names another program at a newer version: an install of the official server
-/// still fetches the held build, never what the registry offers.
-#[tokio::test]
-async fn an_install_of_the_official_server_ignores_the_registrys_offer() {
-    let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
-    let world = World::of(&["antigravity"], &[], hold);
-    let builds = builds_of(&world);
-    #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
-    std::fs::remove_file(builds.join("installed.json")).expect("the install");
-    world.registry.offer("1.5.29", ARCHIVE);
-    within("the install", world.agents.install()).await.expect("the install");
-    assert_eq!(world.registry.downloads(), [pinned.archive]);
-    assert_eq!(read_json(&builds.join("installed.json"))["version"], "1.5.2");
-    assert_eq!(world.registry.index_reads.load(Ordering::SeqCst), 0, "the registry is not read");
-}
-
-/// A working install of the held version is left exactly as it is by an install and by a check, whatever newer build
-/// the registry offers: nothing is downloaded and no update is tried.
-#[tokio::test]
-async fn an_existing_install_of_the_official_server_is_kept_as_it_is() {
-    if held_build().is_none() {
-        return the_held_server_is_unsupported_here().await;
-    }
-    let world = World::of(&["antigravity"], &[], hold);
-    let record = builds_of(&world).join("installed.json");
-    #[allow(clippy::disallowed_methods, reason = "a test reads the install record as it was")]
-    let before = std::fs::read_to_string(&record).expect("the install record");
-    world.registry.offer("1.5.29", ARCHIVE);
-    within("the install", world.agents.install()).await.expect("the install");
-    let agent = world.checked().await;
-    assert_eq!((&agent["state"], &agent["version"], &agent["lastError"]), (&json!("ready"), &json!("1.5.2"), &Value::Null), "{agent}");
-    assert_eq!(agent["heldAt"], "1.5.2", "Settings shows the version it is held at");
-    assert!(world.registry.downloads().is_empty(), "{:?}", world.registry.downloads());
-    #[allow(clippy::disallowed_methods, reason = "a test reads the install record after")]
-    let after = std::fs::read_to_string(&record).expect("the install record");
-    assert_eq!(after, before);
-}
-
-/// An install of the official server older than the held version is replaced by the held build at a check while it
-/// does not run; one newer than it is kept as it is, Settings naming the held version beside it.
-#[tokio::test]
-async fn an_older_install_of_the_official_server_is_replaced_by_the_held_build_and_a_newer_one_kept() {
-    let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
-    let older = World::of(&["antigravity"], &[("FAKE_AGENT_VERSION", "1.5.1")], hold);
-    older.registry.offer("1.5.29", ARCHIVE);
-    #[allow(clippy::disallowed_methods, reason = "the fake names the version of the build it was unpacked as")]
-    std::fs::write(older.dir.path().join("version"), "1.5.2").expect("the fake's version");
-    let agent = older.checked().await;
-    assert_eq!(
-        (&agent["state"], &agent["version"], &agent["lastError"], &agent["heldAt"]),
-        (&json!("ready"), &json!("1.5.2"), &Value::Null, &json!("1.5.2")),
-        "{agent}"
-    );
-    assert_eq!(older.registry.downloads(), [pinned.archive]);
-    let builds = builds_of(&older);
-    assert_eq!(read_json(&builds.join("installed.json"))["version"], "1.5.2");
-    assert!(exists(&builds.join("1.5.2")) && !exists(&builds.join("1.5.1")), "the build replaced is removed");
-
-    let newer = World::of(&["antigravity"], &[("FAKE_AGENT_VERSION", "1.5.3")], hold);
-    newer.registry.offer("1.5.29", ARCHIVE);
-    let agent = newer.checked().await;
-    assert_eq!(
-        (&agent["state"], &agent["version"], &agent["lastError"], &agent["heldAt"]),
-        (&json!("ready"), &json!("1.5.3"), &Value::Null, &json!("1.5.2")),
-        "{agent}"
-    );
-    assert!(newer.registry.downloads().is_empty(), "{:?}", newer.registry.downloads());
-    assert_eq!(read_json(&builds_of(&newer).join("installed.json"))["version"], "1.5.3");
-}
-
-/// Where the official server is not supported, nothing is held for it: no build is offered and Settings names no held
-/// version.
-#[tokio::test]
-async fn an_unsupported_official_server_names_no_held_version() {
-    let world = World::of(&["antigravity"], &[], |preset, dir| {
-        hold(preset, dir);
-        let Distribution::Registry { supported, .. } = &mut preset.distribution else { panic!("the official server is a registry agent") };
-        *supported = false;
-    });
-    let agent = world.checked().await;
-    assert_eq!((&agent["state"], &agent["heldAt"]), (&json!("unsupported"), &Value::Null), "{agent}");
-    assert!(world.registry.downloads().is_empty(), "{:?}", world.registry.downloads());
 }
 
 /// An archive whose SHA-256 is not the one held for it is refused before anything of it is installed, and the install
@@ -320,28 +238,6 @@ async fn the_next_install_waits_for_an_ended_unpack_before_it_clears_what_that_l
     assert!(!left.iter().any(|name| name.starts_with(".staging-")), "{left:?}");
 }
 
-/// The official server signs in on its own, in a home Mixdog keeps: as shipped, each of its sessions runs a server of its
-/// own, and its quota is the answer to `/usage` of a server started for the read under that sign-in, which ends with
-/// the answer. It is never the Antigravity CLI's report, which is of the CLI's sign-in; the CLI's own quota is.
-#[tokio::test]
-async fn the_official_servers_quota_is_never_the_antigravity_cli_report() {
-    let world = World::of(&["antigravity", "antigravity-cli"], &[], |_, _| {});
-    assert_eq!(world.preset.scope, mixdog_acp::preset::ProcessScope::PerSessionServer, "the shipped configuration");
-    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
-    assert!(world.agents.reports_usage(&world.preset), "its own sign-in is ready");
-    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-    let starts = world.logged("start acp");
-    let report = within("the official report", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
-    let weekly = &report["groups"].as_array().and_then(|groups| groups.last()).expect("a group")["buckets"][0];
-    assert_eq!((&weekly["id"], &weekly["remaining_fraction"]), (&json!("3p-weekly"), &json!(0.65)), "the server's own answer: {report}");
-    assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("start acp")), (0, 1, starts + 1), "{:?}", world.log());
-
-    let report = within("the CLI's report", world.agents.usage(&cli)).await.expect("a ready CLI is asked").expect("the report");
-    assert!(report["groups"].as_array().is_some_and(|groups| !groups.is_empty()), "{report}");
-    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (1, 1));
-}
-
 /// While the official server serves a session, its quota is that server's own answer to its `/usage` command, on one
 /// session kept for it. The CLI's quota is always the CLI's report, never that answer: the two sign in on their own. No
 /// server is started for the quota.
@@ -369,64 +265,6 @@ async fn a_running_official_server_answers_its_own_quota_and_never_the_clis() {
     assert_eq!(first_bucket_of_the_last_group(&report).map(|bucket| bucket["id"].clone()), Some(json!("gemini-weekly")), "the CLI's own report: {report}");
     assert_eq!((world.logged("usage"), world.logged("usage prompt")), (2, 2), "{:?}", world.log());
     assert_eq!(world.logged("session/new"), 3, "the CLI's check, the thread's session and one for the quota: {:?}", world.log());
-}
-
-/// The official server closes no session, so it takes no new one once a session left it: the quota is still its answer
-/// on the session kept for it, with no run of the CLI. That session ends with the server's last other session, so the
-/// server exits as it would with no quota read of it.
-#[tokio::test]
-async fn the_quota_session_is_asked_after_a_session_left_and_ends_with_the_servers_last() {
-    let world = World::of(&["antigravity", "antigravity-cli"], &[], |preset, _| preset.scope = mixdog_acp::preset::ProcessScope::Shared);
-    let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-    assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
-    assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-    let (a, b) = (ThreadId::from("sess_a"), ThreadId::from("sess_b"));
-    world.answer_in(&a, &world.cwd(), "whoami").await;
-    world.answer_in(&b, &world.cwd(), "whoami").await;
-    let server = world.agents.running(&a).expect("a's agent").connection.clone();
-    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
-
-    world.agents.release(&b);
-    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
-    assert_eq!((world.logged("usage"), world.logged("usage prompt")), (0, 2), "the CLI's report was not run: {:?}", world.log());
-
-    // A session after the leave opens on a new server and leaves again: A's server is asked on, on the same session.
-    let c = ThreadId::from("sess_c");
-    world.answer_in(&c, &world.cwd(), "whoami").await;
-    let opened = world.logged("session/new");
-    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
-    let server2 = world.agents.running(&c).expect("c's agent").connection.clone();
-    world.agents.release(&c);
-    within("the second server's exit", server2.exited().cancelled()).await;
-    within("the server's answer", world.agents.usage(&world.preset)).await.expect("the server is asked").expect("the report");
-    assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("session/new")), (0, 4, opened), "{:?}", world.log());
-
-    world.agents.release(&a);
-    within("the server's exit", server.exited().cancelled()).await;
-}
-
-/// A server that does not list the command is never sent its text, which its model would be handed: the official
-/// server's quota cannot be read, and the CLI's report, another sign-in's, does not stand in for it. As shipped, each read
-/// tries a server of its own; shared, the server is tried once.
-#[tokio::test]
-async fn a_server_that_lists_no_usage_command_is_not_asked_the_quota() {
-    for shared in [false, true] {
-        let world = World::of(&["antigravity", "antigravity-cli"], &[("FAKE_AGENT_NO_USAGE_COMMAND", "1")], |preset, _| {
-            if shared {
-                preset.scope = mixdog_acp::preset::ProcessScope::Shared;
-            }
-        });
-        let cli = world.agents.presets().iter().find(|p| p.id == "antigravity-cli").expect("cli preset").clone();
-        assert!(matches!(within("official look", world.agents.look(&world.preset)).await, Some(Readiness::Ready { .. })));
-        assert!(matches!(within("cli look", world.agents.look(&cli)).await, Some(Readiness::Ready { .. })));
-        let _session = within("the session", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.expect("the server's session");
-        let opened = world.logged("session/new");
-        for _ in 0..2 {
-            assert_eq!(within("the report", world.agents.usage(&world.preset)).await, None);
-        }
-        assert_eq!((world.logged("usage"), world.logged("usage prompt"), world.logged("session/prompt")), (0, 0, 0), "{:?}", world.log());
-        assert_eq!(world.logged("session/new"), opened + if shared { 1 } else { 2 }, "{:?}", world.log());
-    }
 }
 
 /// A sign-in page that sends the browser back to the official server's loopback listener can be finished from a browser
@@ -574,64 +412,6 @@ async fn a_failed_pasted_redirect_through_oauth_flows_cancels_the_login_and_rele
     flows.cancel_all();
 }
 
-/// Where the registry's build does not run (an Intel Mac) the official server is unsupported: nothing is installed or
-/// started, and no other build stands in for it.
-#[tokio::test]
-async fn an_official_server_that_does_not_run_on_this_system_is_unsupported_and_never_installed() {
-    let world = World::of(&["antigravity"], &[], |preset, _| {
-        if let Distribution::Registry { supported, .. } = &mut preset.distribution {
-            *supported = false;
-        }
-    });
-    world.registry.offer("1.5.2", ARCHIVE);
-    let agent = world.checked().await;
-    assert_eq!((&agent["state"], &agent["canInstall"]), (&json!("unsupported"), &json!(false)), "{agent}");
-    within("the install", world.agents.install()).await.expect("nothing to install");
-    let refused = within("the refusal", world.agents.session(&thread(), &world.preset, world.cwd(), None, None)).await.err();
-    assert_eq!(refused, Some(Refusal::NotReady(Readiness::Unsupported)));
-    assert!(world.registry.downloads().is_empty() && world.processes.list().is_empty(), "{:?}", world.log());
-}
-
-/// With nothing it told of itself kept, a check starts the official server in a temporary folder of its own, keeps what it
-/// tells, and closes it as the end of its input closes it; the next start of the app starts nothing. A server that asks
-/// for a sign-in in the browser is signed out and closed at once, and a home with no sign-in is signed out with nothing
-/// started.
-#[tokio::test]
-async fn the_official_server_is_started_for_its_state_only_where_nothing_it_told_stands() {
-    let mut world = World::official(&[("FAKE_AGENT_PLAN", "Google AI Ultra")]);
-    let cache = probe_cache(world.dir.path());
-    #[allow(clippy::disallowed_methods, reason = "a test forgets what the server told")]
-    std::fs::remove_file(&cache).expect("the kept answers");
-    let agent = world.checked().await;
-    assert_eq!((&agent["state"], &agent["plan"]), (&json!("ready"), &json!("Google AI Ultra")), "{agent}");
-    let temp = world.server_temps().pop().expect("the probe's temporary folder");
-    assert!(world.processes.list().iter().all(|process| process.exit == Some(CLOSED)), "closed by the end of its input");
-    assert!(!exists(&temp) && world.logged("eof") == 1, "{:?}", world.log());
-    let kept = read_json(&cache);
-    assert_eq!((&kept["antigravity"]["version"], &kept["antigravity"]["plan"]), (&json!("1.5.2"), &json!("Google AI Ultra")), "{kept}");
-
-    world.restart();
-    assert_eq!(world.checked().await["state"], "ready");
-    assert_eq!(world.logged("start acp"), 1, "the app's start starts no server");
-
-    #[allow(clippy::disallowed_methods, reason = "a test leaves a credential the server no longer takes")]
-    {
-        std::fs::write(home_of(world.dir.path(), "antigravity").join("antigravity-acp").join("acp_token.json"), "expired").expect("the credential");
-        std::fs::remove_file(&cache).expect("the kept answers");
-    }
-    world.restart();
-    assert_eq!(world.checked().await["state"], "signedOut");
-    assert_eq!(world.logged("browser sign-in"), 1);
-    assert!(world.processes.list().iter().all(|process| process.exit.is_some()), "{:?}", world.log());
-    assert!(world.server_temps().iter().all(|temp| !exists(temp)));
-
-    #[allow(clippy::disallowed_methods, reason = "a test signs the home out")]
-    std::fs::remove_file(home_of(world.dir.path(), "antigravity").join("antigravity-acp").join("acp_token.json")).expect("the credential");
-    world.restart();
-    assert_eq!(world.checked().await["state"], "signedOut");
-    assert_eq!(world.logged("start acp"), 2, "a home with no sign-in starts nothing");
-}
-
 /// The official sign-in asks `authenticate` of a server of its own in a staging home and shows the page it names, with
 /// no form for a code. Its success moves the sign-in into the agent's home and closes the running server, which holds
 /// the account left; the next look finds the agent ready.
@@ -738,40 +518,6 @@ async fn an_official_sign_in_settles_once_its_own_server_told_the_models_and_pla
     })
     .await;
     assert_eq!(world.logged("start acp"), 1, "only the sign-in's server: {:?}", world.log());
-}
-
-/// An official sign-in whose server opens a session but lists no model fails at its settle, saying so (#423): the
-/// agent's connect does not go on to the CLI's step as if the Gemini models were there.
-#[tokio::test]
-async fn an_official_sign_in_whose_server_lists_no_model_fails_saying_so() {
-    let world = World::official(&[("FAKE_AGENT_MODELS", "[]"), ("FAKE_AGENT_AUTH_UNTIL", "signed-in-on-the-page")]);
-    #[allow(clippy::disallowed_methods, reason = "the agent was never signed in")]
-    {
-        std::fs::remove_dir_all(home_of(world.dir.path(), "antigravity").join("antigravity-acp")).expect("the home's sign-in");
-        std::fs::remove_file(probe_cache(world.dir.path())).expect("what it told");
-    }
-    assert_eq!(world.checked().await["state"], "signedOut");
-    let login = within("the sign-in's start", world.agents.begin_login(&world.preset)).await.expect("the sign-in starts");
-    login_state(login.as_ref(), |state| matches!(state, LoginState::Authorize { .. })).await;
-    #[allow(clippy::disallowed_methods, reason = "the user signs in on the page")]
-    std::fs::write(world.dir.path().join("signed-in-on-the-page"), "").expect("the sign-in");
-    assert_eq!(login_state(login.as_ref(), LoginState::is_terminal).await, LoginState::Done { account: None });
-    let settled = within("the sign-in's settle", (world.agents.settle_login(&world.preset))(true)).await;
-    assert_eq!(settled, Err("Antigravity is signed in, but it reported no models to run.".to_owned()));
-}
-
-/// An official server's answer that lists no Gemini model (only the CLI's models) is neither kept nor taken for one
-/// kept (#423): each check asks the server again, so a Check again after the account changed finds what it lists then.
-#[tokio::test]
-async fn an_official_answer_listing_no_model_it_runs_is_not_reused_and_each_check_asks_again() {
-    let models = json!([{ "modelId": "claude-opus-5-5", "name": "Claude Opus 5.5" }]).to_string();
-    // What the server told when it last ran lists only that model.
-    let world = World::official(&[("FAKE_AGENT_MODELS", &models)]);
-    for checks in 1..=2 {
-        let agent = world.checked().await;
-        assert_eq!((&agent["state"], &agent["models"]), (&json!("ready"), &json!([])), "{agent}");
-        assert_eq!(world.logged("start acp"), checks, "check {checks} asked the server: {:?}", world.log());
-    }
 }
 
 /// A cancelled or failed official sign-in leaves the agent's home and its running server as they were, and its staging

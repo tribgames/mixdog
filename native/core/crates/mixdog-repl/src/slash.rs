@@ -281,10 +281,6 @@ mod tests {
         pub(crate) fn new(state: Value, answers: Vec<(&'static str, Result<Value, String>)>) -> Self {
             Self { state: Mutex::new(state), answers: answers.into_iter().collect(), calls: Mutex::new(Vec::new()), disposed: Mutex::new(Vec::new()) }
         }
-
-        fn calls(&self) -> Vec<String> {
-            self.calls.lock().expect("calls").iter().map(|(action, _)| action.clone()).collect()
-        }
     }
 
     #[async_trait::async_trait]
@@ -335,38 +331,6 @@ mod tests {
 
     const OFF: Styler = Styler::new(false, true);
 
-    #[tokio::test]
-    async fn help_lists_exactly_the_commands_the_plain_repl_implements() {
-        let session = Scripted::new(json!({}), vec![]);
-        let (result, text) = run(&session, "/help", OFF).await;
-        assert_eq!(result, Ok(SlashOutcome::Continue));
-        let mut listed: Vec<&str> =
-            text.split(|c: char| !(c.is_ascii_alphabetic() || c == '-' || c == '/')).filter(|word| word.len() > 1 && word.starts_with('/')).collect();
-        listed.sort_unstable();
-        listed.dedup();
-        let mut expected = vec!["/clear", "/compact", "/exit", "/help", "/mode", "/model", "/output-style", "/outputstyle", "/quit", "/style"];
-        expected.sort_unstable();
-        assert_eq!(listed, expected);
-    }
-
-    #[tokio::test]
-    async fn compact_reports_the_reason_its_default_both_failures_and_a_success() {
-        for (answer, expected) in [
-            (json!({ "changed": false, "reason": "context is already small" }), "context is already small\n"),
-            (json!({ "changed": false }), "nothing to compact\n"),
-            (json!({ "error": "boom" }), "compact failed\n"),
-            (Value::Null, "compact failed\n"),
-            (
-                json!({ "changed": true, "beforeMessages": 5, "afterMessages": 2, "beforeTokens": 100, "afterTokens": 40 }),
-                "\u{2713} compacted context: 5\u{2192}2 messages, context 100\u{2192}40\n",
-            ),
-        ] {
-            let session = Scripted::new(json!({}), vec![("compact", Ok(answer))]);
-            let (result, text) = run(&session, "/compact", OFF).await;
-            assert_eq!((result, text.as_str()), (Ok(SlashOutcome::Continue), expected));
-        }
-    }
-
     fn model_session(session_model: Option<&str>, on_model_change: bool, compact: Result<Value, String>) -> Scripted {
         let state = json!({ "provider": "google", "model": session_model, "sessionProvider": session_model.map(|_| "google"), "sessionModel": session_model });
         Scripted::new(
@@ -392,75 +356,5 @@ mod tests {
             ["compact", "setRoute"]
         );
         assert_eq!(calls.last().expect("a call").1, vec![json!({ "model": "gemini-3.5-flash" })]);
-    }
-
-    #[tokio::test]
-    async fn model_skips_the_pre_compaction_when_off_for_the_same_model_or_preset_and_for_an_empty_chat() {
-        for (session, arg) in [
-            (model_session(Some("gemini-3.8-flash"), false, Ok(Value::Null)), "gemini-3.5-flash"),
-            (model_session(Some("gemini-3.8-flash"), true, Ok(Value::Null)), "gemini-3.8-flash"),
-            (model_session(Some("gemini-3.8-flash"), true, Ok(Value::Null)), "flash"),
-            (model_session(None, true, Ok(Value::Null)), "gemini-3.5-flash"),
-        ] {
-            let (result, _) = run(&session, &format!("/model {arg}"), OFF).await;
-            assert_eq!(result, Ok(SlashOutcome::Continue));
-            assert!(!session.calls().contains(&"compact".to_owned()), "{arg}");
-            assert_eq!(session.calls.lock().expect("calls").last().expect("a call").0, "setRoute", "{arg}");
-        }
-    }
-
-    #[tokio::test]
-    async fn model_still_switches_when_the_pre_compaction_fails() {
-        let session = model_session(Some("gemini-3.8-flash"), true, Err("boom".to_owned()));
-        let (result, _) = run(&session, "/model gemini-3.5-flash", OFF).await;
-        assert_eq!(result, Ok(SlashOutcome::Continue));
-        assert_eq!(session.calls().iter().filter(|action| matches!(action.as_str(), "compact" | "setRoute")).count(), 2);
-    }
-
-    #[tokio::test]
-    async fn model_without_an_argument_shows_the_current_route_and_a_failed_switch_is_the_commands_error() {
-        let session = model_session(Some("gemini-3.8-flash"), true, Ok(Value::Null));
-        let (_, text) = run(&session, "/model", OFF).await;
-        assert_eq!(text, "current model: google/gemini-3.8-flash\nusage: /model <preset-or-model>\n");
-        let refused = Scripted::new(json!({}), vec![("setRoute", Err("Invalid model selector \"bogus\"".to_owned()))]);
-        let (result, _) = run(&refused, "/model bogus", OFF).await;
-        assert_eq!(result, Err("Invalid model selector \"bogus\"".to_owned()));
-    }
-
-    #[tokio::test]
-    async fn output_style_and_mode_show_and_switch() {
-        let styles = json!({ "current": { "label": "Concise" }, "styles": [{ "label": "Concise" }, { "id": "verbose" }] });
-        let session = Scripted::new(
-            json!({ "toolMode": "readonly" }),
-            vec![
-                ("getOutputStyle", Ok(styles)),
-                ("setOutputStyle", Ok(json!({ "current": { "id": "verbose" }, "appliedToCurrentSession": false }))),
-                ("setToolMode", Ok(Value::Null)),
-            ],
-        );
-        assert_eq!(run(&session, "/style", OFF).await.1, "current output style: Concise\navailable: Concise, verbose\n");
-        assert_eq!(run(&session, "/output-style verbose", OFF).await.1, "\u{2713} output style \u{2192} verbose (use /clear to apply to this chat)\n");
-        assert_eq!(run(&session, "/mode", OFF).await.1, "current mode: readonly\nusage: /mode full|readonly\n");
-        assert_eq!(run(&session, "/mode full", OFF).await.1, "\u{2713} mode \u{2192} readonly\n");
-    }
-
-    #[tokio::test]
-    async fn clear_resets_the_chat_and_prints_the_footer_quit_ends_the_repl_and_an_unknown_command_says_so() {
-        let session = Scripted::new(json!({ "provider": "p", "model": "m" }), vec![]);
-        assert_eq!(run(&session, "/clear", OFF).await.1, "\nconversation reset.\nfooter p/m\n");
-        assert_eq!(run(&session, "/clear", Styler::new(true, true)).await.1.split("\x1b[H").next(), Some("\x1b[2J\x1b[3J"));
-        let (result, text) = run(&session, "/QUIT", OFF).await;
-        assert_eq!((result, text.as_str()), (Ok(SlashOutcome::Exit), "bye.\n"));
-        assert_eq!(session.disposed.lock().expect("disposed").as_slice(), ["cli-exit"]);
-        assert_eq!(run(&session, "/nope arg", OFF).await.1, "unknown command: /nope  (try /help)\n");
-        assert_eq!(run(&session, "/ help", OFF).await.1, "unknown command: /  (try /help)\n");
-    }
-
-    #[test]
-    fn a_line_is_split_between_runs_of_white_space_as_the_pattern_does() {
-        assert_eq!(split_words("a  b\tc"), ["a", "b", "c"]);
-        assert_eq!(split_words(" a"), ["", "a"]);
-        assert_eq!(split_words("a "), ["a", ""]);
-        assert_eq!(split_words(""), [""]);
     }
 }

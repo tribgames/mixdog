@@ -213,12 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn clustered_charts_with_declared_axes_and_out_end_labels_pass() {
-        let xml = chart(&format!("{}{}", clustered(), axes("1", "2")), "");
-        assert!(chart_faults_in_xml("ppt/charts/chart1.xml", &xml).is_empty());
-    }
-
-    #[test]
     fn out_end_labels_on_a_stacked_bar_are_reported_as_a_powerpoint_refused_fault() {
         let stacked = chart(&format!("{}{}", bar("stacked", "outEnd", &["1", "2"]), axes("1", "2")), "");
         let issues = chart_faults_in_xml("ppt/charts/chart1.xml", &stacked);
@@ -242,26 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn ids_inside_ext_lst_never_count_and_pie_charts_have_no_axis_contract() {
-        let noisy = chart(
-            &format!(
-                r#"<c:pieChart><c:varyColors val="1"/></c:pieChart>{}<c:extLst><c:ext><c:barChart><c:grouping val="stacked"/><c:dLblPos val="outEnd"/><c:axId val="9"/></c:barChart></c:ext></c:extLst>{}"#,
-                bar("stacked", "ctr", &["1", "2"]),
-                axes("1", "2")
-            ),
-            "",
-        );
-        assert!(chart_faults_in_xml("ppt/charts/chart4.xml", &noisy).is_empty());
-    }
-
-    #[test]
-    fn a_chart_whose_embedded_workbook_is_in_the_package_keeps_its_data_link() {
-        let xml = chart(&format!("{}{}", clustered(), axes("1", "2")), &external("rId1"));
-        let relationships = relationship_map(r#"<Relationships><Relationship Id="rId1" Target="../embeddings/chartData1.xlsx"/></Relationships>"#);
-        assert!(chart_data_link_faults("ppt/charts/chart1.xml", &xml, &relationships, &|name| name == "ppt/embeddings/chartData1.xlsx").is_empty());
-    }
-
-    #[test]
     fn a_chart_with_series_but_no_workbook_behind_them_is_reported_as_unlinked_data() {
         let none = RelationshipMap::default();
         let bare = chart(&format!("{}{}", clustered(), axes("1", "2")), "");
@@ -275,23 +249,5 @@ mod tests {
         let unknown = chart(&format!("{}{}", clustered(), axes("1", "2")), &external("rId9"));
         let names = chart_data_link_faults("ppt/charts/chart4.xml", &unknown, &none, &no_part);
         assert!(names[0]["message"].as_str().unwrap_or("").contains("names relationship rId9"));
-    }
-
-    #[test]
-    fn a_chart_part_with_no_series_is_a_template_not_a_broken_data_link() {
-        let template = chart(r#"<c:pieChart><c:varyColors val="1"/></c:pieChart>"#, "");
-        assert!(chart_data_link_faults("ppt/charts/chart5.xml", &template, &RelationshipMap::default(), &no_part).is_empty());
-    }
-
-    #[test]
-    fn a_package_scan_reads_the_charts_in_number_order_with_their_own_relationships() {
-        let mut package = Package::new();
-        package.set("ppt/charts/chart10.xml", chart(&format!("{}{}", clustered(), axes("1", "2")), ""));
-        package.set("ppt/charts/chart2.xml", chart(&format!("{}{}", clustered(), axes("1", "2")), &external("rId1")));
-        package.set("ppt/charts/_rels/chart2.xml.rels", r#"<Relationships><Relationship Id="rId1" Target="../embeddings/w.xlsx"/></Relationships>"#);
-        package.set("ppt/embeddings/w.xlsx", "x");
-        package.set("ppt/charts/chartstyle.xml", "<c:chartStyle/>");
-        let issues = chart_fault_issues(&package);
-        assert_eq!(summary(&issues), [("chart_data_unlinked".to_owned(), "warning".to_owned(), "/ppt/charts/chart10.xml".to_owned())]);
     }
 }

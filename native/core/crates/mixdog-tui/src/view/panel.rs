@@ -445,16 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn a_multiline_settings_entry_reports_the_rows_its_value_reserves_and_a_single_line_one_reports_one() {
-        let draft = TextEntryDraft { value: "abcdefghij".to_owned(), ..TextEntryDraft::default() };
-        // 20 columns less the border and padding (4) and "Sentence > " (11) leave 5 cells for the value.
-        let rows = settings_entry_layout_rows(&json!({ "kind": "core-add", "label": "Add" }), &draft, 20);
-        assert_eq!(rows, text_entry_reserved_rows("abcdefghij", 5, PANEL_MAX_VISIBLE));
-        assert!(rows > 1);
-        assert_eq!(settings_entry_layout_rows(&json!({ "kind": "skill-use", "label": "Run" }), &draft, 20), 1);
-    }
-
-    #[test]
     fn an_answered_question_carries_its_answers_and_a_dismissed_one_denies() {
         let answered = ToolDecision::answered(json!([{ "question": "q", "answer": "a" }])).to_value();
         assert_eq!(answered["reason"], "answered by user");

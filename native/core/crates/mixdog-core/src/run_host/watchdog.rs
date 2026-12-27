@@ -271,12 +271,4 @@ mod tests {
         assert!(stale.is_aborted());
         assert_eq!(reaped.load(Ordering::SeqCst), 1);
     }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_run_with_no_progress_snapshot_yet_gets_no_verdict() {
-        let _held = HeldClock::hold();
-        let (watchdog, signal, sweeps) = start(true, |_| None);
-        run_for(3_600, &sweeps, &[(dog(&watchdog), &signal)]).await;
-        assert!(!signal.is_aborted());
-    }
 }

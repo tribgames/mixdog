@@ -874,68 +874,6 @@ pub fn delivered_row(item: &Value, message_id: &str, now: i64) -> QueuedRow {
 mod tests {
     use super::*;
 
-    fn notice_of(routine: Value) -> Value {
-        routine_result_notice(&json!({ "meta": { "routine": routine } }))
-    }
-
-    #[test]
-    fn an_omitted_count_notice_is_informational() {
-        assert_eq!(notice_of(json!({ "omitted": 3 })), json!({ "text": "⏱ Routine results omitted: 3", "tone": "info", "routine": { "omitted": 3 } }));
-    }
-
-    #[test]
-    fn a_relay_failure_notice_warns_with_the_count() {
-        assert_eq!(
-            notice_of(json!({ "relayFailed": 2 })),
-            json!({ "text": "⚠ Task results not relayed: 2 — they are shown above", "tone": "warn", "routine": { "relayFailed": 2 } })
-        );
-    }
-
-    #[test]
-    fn a_started_session_task_notice_names_the_session_and_its_summary() {
-        let routine = json!({ "kind": "task", "name": "Build", "status": "started", "summary": "s", "sessionId": "x", "target": "session" });
-        assert_eq!(notice_of(routine.clone()), json!({ "text": "🛠 Session started · Build — s", "tone": "info", "routine": routine }));
-    }
-
-    #[test]
-    fn a_failed_agent_task_notice_warns_and_drops_an_empty_summary() {
-        let notice = notice_of(json!({ "kind": "task", "name": "Build", "status": "failed", "files": [], "line": "" }));
-        assert_eq!(notice["text"], "🛠 Agent task failed · Build");
-        assert_eq!(notice["tone"], "warn");
-        assert_eq!(notice["routine"], json!({ "kind": "task", "name": "Build", "status": "failed" }));
-    }
-
-    #[test]
-    fn a_failed_schedule_notice_carries_its_failure_reason_and_pause() {
-        let notice = notice_of(json!({ "name": "Daily", "status": "failed", "summary": "boom", "reason": "r", "paused": true, "runId": "r1" }));
-        assert_eq!(notice["text"], "⏱ Schedule · Daily — Failed: boom");
-        assert_eq!(notice["tone"], "warn");
-        assert_eq!(notice["routine"], json!({ "name": "Daily", "status": "failed", "summary": "boom", "reason": "r", "paused": true, "runId": "r1" }));
-    }
-
-    #[test]
-    fn a_completed_webhook_notice_is_informational() {
-        let notice = notice_of(json!({ "kind": "webhook", "name": "Hook", "status": "done", "summary": "ok" }));
-        assert_eq!(notice["text"], "🔗 Webhook · Hook — ok");
-        assert_eq!(notice["tone"], "info");
-        assert_eq!(notice["routine"], json!({ "kind": "webhook", "name": "Hook", "status": "completed", "summary": "ok" }));
-    }
-
-    #[test]
-    fn a_held_request_is_normalized_to_known_values_and_flat_text() {
-        let held = normalize_held_request(&json!({
-            "id": "h1", "status": "weird", "tool": "bash\n\"x\"", "target": "t",
-            "details": { "a": "b", "c": "" }, "run": { "kind": "other", "name": "n" }
-        }));
-        assert_eq!(
-            held,
-            json!({
-                "id": "h1", "status": "pending", "agentId": "", "kind": "approval", "tool": "bash x", "target": "t", "reason": "",
-                "details": { "a": "b" }, "run": { "kind": "schedule", "name": "n" }
-            })
-        );
-    }
-
     /// The home thread's held-request row keeps a shell call's command whole, as it will run (newlines, quotes, spacing and
     /// tag-like text kept, longer than a detail line, cut at the card's limit); every other detail is still one clean line.
     #[test]

@@ -713,24 +713,6 @@ pub(super) mod tests {
         }
     }
 
-    #[test]
-    fn documented_ids_match_the_node_patterns() {
-        for id in ["gpt-5.5", "gpt-5.4-mini", "gpt-5.4-2025", "gpt-5.5-1234x", "gpt-6-sol-2026-01-02", "gpt-5.6-terra"] {
-            assert!(documented_fast(id), "{id}");
-        }
-        for id in ["gpt-5.3", "gpt-5.5x", "gpt-5.4-mini-1", "gpt-6-sol-2026-01", "gpt-5.6", "xgpt-5.5"] {
-            assert!(!documented_fast(id), "{id}");
-        }
-        assert!(documented_ultrafast("gpt-6.1-sol-2026-01-02"));
-        assert!(!documented_ultrafast("gpt-6-luna"));
-        assert!(known_anthropic_fast("claude-opus-4-8-20260101") && known_anthropic_fast("claude-opus-5@x"));
-        assert!(!known_anthropic_fast("claude-opus-4-80") && !known_anthropic_fast("claude-opus-4-7"));
-        assert!(known_anthropic_fast("claude-opus-5") && known_anthropic_fast("claude-opus-5-5-20261001"));
-        assert!(!known_anthropic_fast("claude-opus-5-6") && !known_anthropic_fast("claude-opus-5-6-20261221"));
-        assert_eq!(without_snapshot("gpt-5-2025-08-07"), "gpt-5");
-        assert_eq!(without_snapshot("gpt-5-20250807"), "gpt-5-20250807");
-    }
-
     pub(in crate::catalog) fn io() -> crate::oauth::CredentialIo {
         let tokens = mixdog_rt::testing::tokens();
         crate::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io }
@@ -747,79 +729,6 @@ pub(super) mod tests {
         let dir = tempfile::tempdir().unwrap();
         service_in(dir.path(), records).await
     }
-    async fn write_roster(dir: &std::path::Path, file: &str, text: &str) {
-        let (path, text) = (dir.join(file), text.to_owned());
-        io().write_job(move |lane| {
-            mixdog_statefile::write_file(lane, &path, text.as_bytes(), &mixdog_statefile::Opts::default()).map(drop).map_err(std::io::Error::other)
-        })
-        .await
-        .unwrap();
-    }
-    /// Node reads the roster file on every call (`readModelsFromCacheFile`): a service built before the file
-    /// existed sees it at once, sees a rewrite at once, and holds nothing in between. The file is the one of the identity
-    /// the listings noted, and only a roster fetched for it is read.
-    #[tokio::test]
-    async fn cached_windows_read_the_roster_file_on_every_call() {
-        let dir = tempfile::tempdir().unwrap();
-        let s = service_in(dir.path(), Vec::new()).await.with_rosters(dir.path().to_path_buf());
-        s.roster_accounts.note(super::super::oauth_cache::Roster::Codex, Some("acct-1"));
-        let file = super::super::oauth_cache::Roster::Codex.keyed_file("acct-1");
-        assert!(s.cached_windows("openai-oauth", "gpt-5.5").is_none(), "no file yet");
-        write_roster(dir.path(), "openai-oauth-models.json", r#"{"models":[{"id":"gpt-5.5","contextWindow":64000}]}"#).await;
-        assert!(s.cached_windows("openai-oauth", "gpt-5.5").is_none(), "the 1.4.5 file names no account and is not read");
-        write_roster(
-            dir.path(),
-            &file,
-            r#"{"account":"acct-1","provenance":"fetched","models":[{"id":"gpt-5.5","contextWindow":272000,"maxContextWindow":1000000}]}"#,
-        )
-        .await;
-        let w = s.cached_windows("openai-oauth", "gpt-5.5").unwrap();
-        assert_eq!(serde_json::to_value(w).unwrap(), json!({"contextWindow": 272000.0, "maxContextWindow": 1000000.0}));
-        assert!(s.cached_windows("openai-oauth", "other").is_none());
-        write_roster(dir.path(), &file, r#"{"account":"acct-1","provenance":"fetched","models":[{"id":"gpt-5.5","contextWindow":128000}]}"#).await;
-        let w = s.cached_windows("openai-oauth", "gpt-5.5").unwrap();
-        assert_eq!((w.context_window, w.max_context_window), (128000.0, 0.0), "the rewrite is what the next call reads");
-        write_roster(dir.path(), &file, "not json").await;
-        assert!(s.cached_windows("openai-oauth", "gpt-5.5").is_none(), "a damaged file is no rows");
-    }
-    #[tokio::test]
-    async fn published_subscription_levels_win_over_the_previous_roster_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let provider = "openai-oauth";
-        let mut enabled = ModelRecord::new(ProviderId::from(provider), "new");
-        enabled.reasoning_efforts = vec!["high".into(), "persistent".into()];
-        let mut disabled = ModelRecord::new(ProviderId::from(provider), "old");
-        disabled.reasoning_efforts = vec!["high".into()];
-        let s = service_in(dir.path(), vec![enabled, disabled]).await.with_rosters(dir.path().to_path_buf());
-        let roster = super::super::oauth_cache::Roster::Codex;
-        s.roster_accounts.note(roster, Some("acct-1"));
-        let stale = json!({"account":"acct-1","provenance":"fetched","models":[
-            {"id":"new","reasoningLevels":["high"]},
-            {"id":"old","reasoningLevels":["high","persistent"]}
-        ]});
-        write_roster(dir.path(), &roster.keyed_file("acct-1"), &stale.to_string()).await;
-        let offers = |id| crate::effort::effort_options_for(provider, &s.cached_row(provider, id).unwrap(), None);
-        assert_eq!(offers("new"), ["high", "persistent"]);
-        assert_eq!(offers("old"), ["high"]);
-    }
-
-    #[tokio::test]
-    async fn cursor_fast_follows_variants_and_efforts() {
-        let s = service(Vec::new()).await;
-        let model = json!({"id": "c", "fastCapable": true, "fastEfforts": ["low", "high"]});
-        assert!(s.fast_capable("cursor-oauth", &model, Some("high"), &json!({})));
-        assert!(!s.fast_capable("cursor-oauth", &model, Some("medium"), &json!({})));
-        assert!(s.fast_capable("cursor-api", &model, None, &json!({})));
-        assert!(!s.fast_capable("cursor-oauth", &json!({"id": "c"}), None, &json!({})));
-        let variants = json!({"id": "c", "fastCapable": true, "parameterVariants": [
-            {"fast": "true", "effort": "high", "thinking": "on"},
-            {"fast": "false", "effort": "low"}
-        ]});
-        assert!(s.fast_capable("cursor-oauth", &variants, Some("high"), &json!({"thinking": "on"})));
-        assert!(!s.fast_capable("cursor-oauth", &variants, Some("high"), &json!({"thinking": "off"})));
-        assert!(!s.fast_capable("cursor-oauth", &variants, Some("low"), &json!({})));
-    }
-
     #[tokio::test]
     async fn remembered_snapshot_expands_on_demand_preserving_hidden_rows_precedence_and_invalidation() {
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};

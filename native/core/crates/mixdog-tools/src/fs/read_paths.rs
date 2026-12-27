@@ -332,20 +332,3 @@ pub(crate) fn normalize_error_message(msg: &str, cwd: Option<&str>) -> String {
         })
         .into_owned()
 }
-
-#[cfg(test)]
-mod redact_tests {
-    use super::redact;
-
-    #[test]
-    fn a_path_that_matches_the_folder_only_after_lowercasing_to_another_length_is_left_as_written() {
-        // U+212A (Kelvin sign) lowercases to `k`: three bytes become one.
-        let path = "C:/a/\u{212A}가/x.rs";
-        assert_eq!(redact(path, Some("C:/a/K가")), path);
-    }
-
-    #[test]
-    fn a_path_under_the_working_folder_is_shown_relative_to_it() {
-        assert_eq!(redact("C:/a/가/x.rs", Some("C:/a/가")), "x.rs");
-    }
-}

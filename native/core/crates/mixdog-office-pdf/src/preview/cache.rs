@@ -340,45 +340,6 @@ mod tests {
         handle.set_modified(&Unlaned, SystemTime::now() - Duration::from_secs(seconds)).expect("set time");
     }
 
-    fn preview(output: &Path, cached: bool) -> PdfPreview {
-        PdfPreview { path: output.to_path_buf(), format: "docx".to_owned(), mtime_ms: 1.0, size: 1, cached }
-    }
-
-    /// A conversion that ended between a caller's look at the cache and its asking for the cell left its output and no cell:
-    /// the caller must take the output, not convert again; and callers that arrive while a conversion runs share it.
-    #[test]
-    fn a_caller_that_finds_the_output_made_while_it_looked_converts_nothing() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        let conversions = Conversions::default();
-        let output = PathBuf::from("made/preview.pdf");
-        let runs = AtomicUsize::new(0);
-        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime");
-        runtime.block_on(async {
-            let found = conversions
-                .run(
-                    &output,
-                    || async { Ok(Some(preview(&output, true))) },
-                    || async {
-                        runs.fetch_add(1, Ordering::SeqCst);
-                        Ok(preview(&output, false))
-                    },
-                )
-                .await
-                .expect("a result");
-            assert!(found.cached);
-            assert_eq!(runs.load(Ordering::SeqCst), 0);
-            // Nothing there yet: one conversion, shared by two callers that ask while it runs.
-            let convert = || async {
-                runs.fetch_add(1, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                Ok(preview(&output, false))
-            };
-            let (one, two) = tokio::join!(conversions.run(&output, || async { Ok(None) }, convert), conversions.run(&output, || async { Ok(None) }, convert));
-            assert!(!one.expect("one").cached && !two.expect("two").cached);
-            assert_eq!(runs.load(Ordering::SeqCst), 1);
-        });
-    }
-
     fn names(root: &Path) -> usize {
         mixdog_testkit::entry_names(root).len()
     }

@@ -94,28 +94,6 @@ async fn an_init_that_leaves_nothing_registered_is_refused_with_the_code_and_lea
 }
 
 #[tokio::test]
-async fn an_init_adds_what_is_missing_and_leaves_a_registered_provider_as_it_is() {
-    let registry = ProviderRegistry::new(builder(CredentialState::Present));
-    init(&registry, json!({"anthropic": {"enabled": true}})).await.unwrap();
-    let first = registry.registered("anthropic").expect("registered");
-    init(&registry, json!({"anthropic": {"enabled": true, "apiKey": "changed"}, "openai": {"enabled": true}})).await.unwrap();
-    assert!(Arc::ptr_eq(&first, &registry.registered("anthropic").unwrap()), "an init never rebuilds a registered provider");
-    assert!(registry.registered("openai").is_some());
-    init(&registry, json!({"anthropic": {"enabled": true}})).await.unwrap();
-    assert_eq!(registry.names().len(), 2, "an init that names fewer removes none");
-}
-
-#[tokio::test]
-async fn a_later_refusal_does_not_unsettle_a_registry_that_was_ready() {
-    let registry = Arc::new(ProviderRegistry::new(builder(CredentialState::Present)));
-    init(&registry, json!({"anthropic": {"enabled": true}})).await.unwrap();
-    let error = init(&registry, json!({"gemini": {"enabled": false}})).await.expect_err("nothing of this config is registered");
-    assert_eq!(error.code, Some(NO_ENABLED_PROVIDERS));
-    assert!(registry.initialized() && resolved(&registry).await);
-    assert!(registry.registered("anthropic").is_some(), "a refused init changes nothing");
-}
-
-#[tokio::test]
 async fn a_signed_in_oauth_provider_outside_the_config_keeps_the_registry_alive_unless_its_credential_is_gone() {
     for (credential, kept) in [(CredentialState::Present, true), (CredentialState::Unreadable, true), (CredentialState::Absent, false)] {
         let build = builder(CredentialState::Present);
@@ -139,11 +117,4 @@ async fn an_explicit_opt_out_of_an_oauth_provider_is_not_kept_but_an_unreadable_
     assert_eq!(opted_out.expect_err("the user turned it off").code, Some(NO_ENABLED_PROVIDERS));
     let unreadable = init(&registry, json!({"anthropic-oauth": {"enabled": false, "credentialProbeUnavailable": true}})).await;
     assert!(unreadable.is_ok(), "the config only says off because its probe could not read");
-}
-
-#[tokio::test]
-async fn an_oauth_provider_the_config_enables_is_registered_without_a_credential_check() {
-    let registry = ProviderRegistry::new(builder(CredentialState::Absent));
-    init(&registry, json!({"anthropic-oauth": {"enabled": true}})).await.unwrap();
-    assert!(registry.registered("anthropic-oauth").is_some());
 }

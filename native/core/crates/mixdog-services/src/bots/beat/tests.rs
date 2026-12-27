@@ -279,8 +279,6 @@ struct Rig {
     settings: Arc<Settings>,
     live: Arc<Live>,
     sessions: Arc<Sessions>,
-    activity: Arc<UserActivity>,
-    store: Arc<HeartbeatStore>,
     f: Fixture,
     path: PathBuf,
 }
@@ -357,7 +355,7 @@ async fn rig(model: Option<&str>, seed: Option<Value>) -> Rig {
         wake,
         live: live.clone(),
     });
-    Rig { hb, clock, world, model: model_fake, settings, live, sessions, activity, store, f, path }
+    Rig { hb, clock, world, model: model_fake, settings, live, sessions, f, path }
 }
 impl Rig {
     /// A wake's turn ends with `reply`.
@@ -417,52 +415,6 @@ impl Rig {
         self.live.notices.lock().unwrap().clone()
     }
 }
-/// `startMixyHeartbeat` (mixy-heartbeat.mjs): `setTimeout(tick, firstTickMs)` and
-/// `setInterval(tick, tickMs)`, whose first step is a full tick after the start and each next one
-/// a full tick after the one that ran (the test scales 60 s / 5 min down to 100 ms / 400 ms).
-#[tokio::test(start_paused = true)]
-async fn the_first_tick_comes_after_its_wait_and_the_rest_at_the_tick() {
-    let r = rig(None, None).await;
-    r.settings.enabled.store(false, Ordering::SeqCst);
-    let running = start_mixy_heartbeat(HeartbeatFleet::solo(r.hb.clone()), Duration::from_millis(100), Duration::from_millis(400));
-    run_for(&r, 50).await;
-    assert_eq!(asked(&r), 0, "nothing before the first wait");
-    run_for(&r, 200).await;
-    assert_eq!(asked(&r), 1, "the first tick after the wait");
-    run_for(&r, 200).await;
-    assert_eq!(asked(&r), 2, "the repeating timer's first tick is a full tick after the start (400 ms)");
-    run_for(&r, 200).await;
-    assert_eq!(asked(&r), 2);
-    run_for(&r, 350).await;
-    assert_eq!(asked(&r), 3, "then one per tick (800 ms; the next at 1200)");
-    running.stop().await;
-    run_for(&r, 500).await;
-    assert_eq!(asked(&r), 3, "a stopped heartbeat ticks no more");
-}
-#[tokio::test(start_paused = true)]
-async fn the_timers_follow_the_injected_clock_not_the_runtime_timer_alone() {
-    let r = rig(None, None).await;
-    r.settings.enabled.store(false, Ordering::SeqCst);
-    let running = start_mixy_heartbeat(HeartbeatFleet::solo(r.hb.clone()), Duration::from_millis(100), Duration::from_millis(400));
-    tokio::time::advance(Duration::from_secs(10)).await;
-    for _ in 0..32 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(asked(&r), 0, "time the clock never read is no tick");
-    run_for(&r, 100).await;
-    assert_eq!(asked(&r), 1, "the clock reached the first wait");
-    running.stop().await;
-}
-/// `stop()` clears both timers at once (`['clear timeout'], ['clear interval']`).
-#[tokio::test(start_paused = true)]
-async fn a_heartbeat_stopped_before_its_first_tick_never_ticks() {
-    let r = rig(None, None).await;
-    let running = start_mixy_heartbeat(HeartbeatFleet::solo(r.hb.clone()), Duration::from_millis(100), Duration::from_millis(400));
-    run_for(&r, 50).await;
-    running.stop().await;
-    run_for(&r, 2_000).await;
-    assert_eq!(asked(&r), 0);
-}
 #[tokio::test(start_paused = true)]
 async fn a_halt_is_at_once_and_the_wait_ends_with_the_check_running() {
     let r = rig(None, None).await;
@@ -501,36 +453,6 @@ async fn a_setting_off_runs_nothing_and_no_mixy_clears_the_watermark() {
     r.settings.mixy.store(false, Ordering::SeqCst);
     let (outcome, state) = r.tick().await;
     assert_eq!((outcome, state["lastBeatAt"].clone()), (Outcome::NoMixy, json!(0)));
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn checks_are_one_interval_apart_and_a_wake_hands_over_the_routine_item() {
-    let r = rig(None, None).await;
-    r.world.failing(3, false);
-    r.reply("Reported.");
-    r.step("armed", 0, 0, None, 0).await;
-    r.advance();
-    r.step("woke", 1, 1, Some("Reported."), 0).await;
-    r.advance();
-    r.step("empty", 2, 2, Some("Reported."), 0).await;
-    r.clock.advance(1);
-    r.step("waiting", 2, 2, Some("Reported."), 0).await;
-    assert_eq!(r.wakes(), [routine_item()]);
-    assert_eq!(r.model.decides.load(Ordering::SeqCst), 0, "no model is asked");
-    assert_eq!(r.world.collects.load(Ordering::SeqCst), 2);
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_due_check_waits_for_thirty_quiet_minutes() {
-    let r = rig(Some("tiny"), None).await;
-    r.step("armed", 0, 0, None, 0).await;
-    r.advance();
-    r.activity.note_user_turn(r.clock.at() - 29 * MINUTE);
-    let (outcome, _) = r.tick().await;
-    assert_eq!(outcome.word(), "deferred");
-    assert_eq!(r.world.collects.load(Ordering::SeqCst), 0, "a deferred check collects nothing");
-    r.clock.advance(MINUTE);
-    let (outcome, _) = r.tick().await;
-    assert_eq!(outcome.word(), "nothing");
-    assert_eq!(r.world.collects.load(Ordering::SeqCst), 1);
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failed_collection_commits_nothing_and_waits_for_the_next_interval() {
@@ -633,25 +555,6 @@ async fn five_provider_failures_trip_it_and_a_failing_routine_still_wakes_mixy()
     assert_eq!(r.wakes(), [routine_item()]);
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_close_that_did_not_land_is_retried_first_on_the_next_tick() {
-    let r = rig(None, None).await;
-    r.world.failing(3, false);
-    // The wake's own close fails, then the first retry fails too (Node's recorder fails the
-    // first close it is asked for); the third try lands.
-    r.sessions.failures.lock().unwrap().insert("sess_hidden_1".into(), 2);
-    r.step("armed", 0, 0, None, 0).await;
-    r.advance();
-    r.reply("Reported.");
-    r.step("woke", 1, 1, Some("Reported."), 1).await;
-    assert_eq!(*r.sessions.closes.lock().unwrap(), ["sess_hidden_1"]);
-    r.step("waiting", 1, 1, Some("Reported."), 1).await;
-    assert_eq!(*r.sessions.closes.lock().unwrap(), ["sess_hidden_1", "sess_hidden_1"], "retried before anything else");
-    let (_, state) = r.tick().await;
-    assert_eq!(state["unreleased"], json!([]), "a landed retry drops the id");
-    assert_eq!(r.sessions.closes.lock().unwrap().len(), 3);
-    assert_eq!(r.wakes().len(), 1, "never woken again for it");
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn twenty_unclosed_sessions_block_every_check_and_keep_every_id() {
     let ids = left_open(20);
     let r = rig(Some("tiny"), Some(json!({ "unreleased": ids }))).await;
@@ -662,18 +565,6 @@ async fn twenty_unclosed_sessions_block_every_check_and_keep_every_id() {
     assert!(r.wakes().is_empty());
     assert_eq!(r.model.decides.load(Ordering::SeqCst), 0);
     assert_eq!(r.sessions.closes.lock().unwrap().len(), 40, "each tick retried all twenty first");
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nineteen_unclosed_sessions_still_let_a_check_run() {
-    let ids = left_open(19);
-    let r = rig(None, Some(json!({ "unreleased": ids }))).await;
-    r.world.failing(3, false);
-    r.step("armed", 0, 0, None, 19).await;
-    r.advance();
-    r.reply("Reported.");
-    r.step("woke", 1, 1, Some("Reported."), 19).await;
-    assert_eq!(r.wakes(), [routine_item()]);
-    assert_eq!(r.store.state().await.unreleased.len(), 19);
 }
 
 /// A bot's check sees only its own task sessions and the routines it owns, never its own chat

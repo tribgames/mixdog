@@ -63,56 +63,10 @@ async fn a_restored_queue_entry_keeps_its_image_beside_an_empty_text_part() {
     assert_eq!(dequeued, [DequeueReason::Delivered]);
 }
 
-/// A restored queue entry that cannot be delivered is handed back to its sender under the submission id the sender registered
-/// (`options.clientSubmissionId`, what a composer's `wasSubmittedHere` knows), and leaves the queue as cancelled, not delivered.
-#[tokio::test(start_paused = true)]
-async fn a_refused_queue_entry_is_handed_back_under_its_client_submission_id() {
-    use mixdog_store::schema::blob::Slot;
-    use mixdog_store::schema::bounded::Text;
-    use mixdog_store::schema::record::{DequeueReason, QueueAction, QueueRecord, Record};
-    let rig = Rig::new();
-    let first = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&first).await;
-    let entry = json!({
-        "message": [{ "type": "text", "text": "look" }, { "type": "text", "attachmentRef": 5 }],
-        "options": { "clientSubmissionId": "desktop-submit-abc", "displayText": "look" },
-        "enqueuedAt": 1,
-        "priority": "next"
-    });
-    rig.store.append_record(
-        &handle.id,
-        Record::Queue(QueueRecord {
-            qid: Text::try_from("restored-2").unwrap(),
-            action: QueueAction::Enqueue,
-            reason: None,
-            op: None,
-            entry: Some(Slot::Inline(entry)),
-        }),
-    );
-    let second = SessionDirectory::new(rig.deps());
-    let reopened = second.open_handle(&handle.id, &CallContext::internal("test")).await.expect("open");
-    reopened.cell.deliver(super::super::control::Ctl::Resumed);
-    let restores = || -> Vec<Value> {
-        rig.feeds.frames(handle.id.as_str()).into_iter().filter(|(_, method, _)| method == "thread/promptRestore").map(|(_, _, value)| value).collect()
-    };
-    eventually_on!(&[&reopened.cell.stepped, &*rig.feeds.published], || (!restores().is_empty()).then_some(())).await;
-    let restore = restores().pop().unwrap();
-    assert_eq!(restore["value"]["ids"], json!(["desktop-submit-abc"]), "{restore}");
-    assert_eq!(restore["value"]["text"], "look", "{restore}");
-    let dequeued: Vec<DequeueReason> = rig
-        .store
-        .records(&handle.id)
-        .into_iter()
-        .filter_map(|(_, record)| match record {
-            Record::Queue(queue) if queue.action == QueueAction::Dequeue => queue.reason,
-            _ => None,
-        })
-        .collect();
-    assert_eq!(dequeued, [DequeueReason::Cancelled]);
-}
-
-/// One drain that refuses a prompt and hands back a slash command publishes one hand-back holding both, in queue order: the
-/// command's hand-back does not replace the refused prompt's in the session state's one slot.
+/// One drain that refuses a prompt and hands back a slash command publishes one hand-back holding both, in queue order, each under
+/// the submission id its sender registered (`options.clientSubmissionId`, what a composer's `wasSubmittedHere` knows): the
+/// command's hand-back does not replace the refused prompt's in the session state's one slot. Both leave the queue as cancelled,
+/// not delivered.
 #[tokio::test(start_paused = true)]
 async fn a_drain_hands_back_a_refused_prompt_and_a_command_together() {
     use mixdog_store::schema::blob::Slot;

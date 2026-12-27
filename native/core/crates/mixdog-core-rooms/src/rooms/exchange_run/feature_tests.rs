@@ -187,18 +187,10 @@ async fn the_called_member_speaks_the_supervisor_finishes_and_the_call_ends_done
     assert_eq!(host.tracked.load(Ordering::SeqCst), 1);
     assert!(host.persists.load(Ordering::SeqCst) >= 2, "saved at the start and at the end");
     assert!(run.calls().is_empty(), "no call is left waiting");
-}
-
-#[tokio::test]
-async fn the_supervisor_is_shown_the_room_members_by_name_and_the_rows() {
-    let host = Arc::new(Host::new(Vec::new()));
-    let dynamic: Arc<dyn RoomExchangeHost> = host.clone();
-    let (request, run, _status, _call) = request_to_ann();
-    run_exchange(&dynamic, &request, &run).await.unwrap();
     let steps = host.steps.lock().unwrap().clone();
     assert_eq!(steps.len(), 1, "one supervisor step ended the talk");
-    assert_eq!(steps[0].0, ["ANN", "BOB"]);
-    assert!(steps[0].1 >= 1);
+    assert_eq!(steps[0].0, ["ANN", "BOB"], "the supervisor is shown the members by name");
+    assert!(steps[0].1 >= 1, "and the rows");
 }
 
 #[tokio::test]

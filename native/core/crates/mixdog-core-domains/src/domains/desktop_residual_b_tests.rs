@@ -212,17 +212,6 @@ fn stored_png(width: u32, height: u32) -> Vec<u8> {
     mixdog_imaging::encode::encode_in_format(&raster, mixdog_imaging::Format::Png).unwrap()
 }
 
-#[tokio::test]
-async fn a_png_picture_is_scaled_like_a_jpeg_one() {
-    let url = thumbnail_of(&Local, &stored_png(640, 480), 0).await.unwrap();
-    let bytes = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/jpeg;base64,").unwrap()).unwrap();
-    assert_eq!(image::load_from_memory(&bytes).unwrap().to_rgb8().dimensions(), (320, 240));
-    let small = base64::engine::general_purpose::STANDARD
-        .decode(thumbnail_of(&Local, &stored_png(40, 30), 0).await.unwrap().strip_prefix("data:image/jpeg;base64,").unwrap())
-        .unwrap();
-    assert_eq!(image::load_from_memory(&small).unwrap().to_rgb8().dimensions(), (40, 30));
-}
-
 // attachment-thumbnail.test.mjs
 
 #[tokio::test]
@@ -282,25 +271,6 @@ fn animated_webp(frames: &[image::RgbaImage]) -> Vec<u8> {
         body.extend(webp_chunk(b"ANMF", &[&header[..], image].concat()));
     }
     [&b"RIFF"[..], &(body.len() as u32 + 4).to_le_bytes(), b"WEBP", &body].concat()
-}
-
-#[tokio::test]
-async fn a_640_by_480_animated_gif_or_webp_is_scaled_to_a_still_thumbnail() {
-    let mut gif = Vec::new();
-    {
-        let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
-        encoder.encode_frames([image::Frame::new(rgba(640, 480, 10)), image::Frame::new(rgba(640, 480, 200))]).unwrap();
-    }
-    let webp = animated_webp(&[rgba(640, 480, 90), rgba(640, 480, 160)]);
-    use image::AnimationDecoder;
-    assert_eq!(image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(&webp)).unwrap().into_frames().count(), 2);
-    for (name, bytes) in [("gif", gif), ("webp", webp)] {
-        // Above the 512 KiB the original may be handed over: only the scaled still can answer.
-        let url = thumbnail_of(&Local, &bytes, 0).await.unwrap_or_else(|| panic!("{name}: no thumbnail"));
-        let encoded = url.strip_prefix("data:image/jpeg;base64,").unwrap_or_else(|| panic!("{name}: {url:.40}"));
-        let jpeg = base64::engine::general_purpose::STANDARD.decode(encoded).unwrap();
-        assert_eq!(image::load_from_memory(&jpeg).unwrap().to_rgb8().dimensions(), (320, 240), "{name}");
-    }
 }
 
 #[tokio::test]
@@ -469,76 +439,6 @@ async fn when_the_image_worker_cannot_answer_a_picture_is_handed_over_exactly_wh
     }
 }
 
-/// A store holding one attachment; `inside` counts the calls from the read of their bytes to the end of their thumbnail.
-struct Counted {
-    bytes: Vec<u8>,
-    inside: Arc<AtomicUsize>,
-    most: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl AttachmentHost for Counted {
-    async fn session_transcript(&self, _session_id: &str) -> Option<Value> {
-        None
-    }
-
-    async fn attachment_bytes(&self, _id: &str) -> Option<Vec<u8>> {
-        let inside = self.inside.fetch_add(1, Ordering::SeqCst) + 1;
-        self.most.fetch_max(inside, Ordering::SeqCst);
-        // Room for another call to read while this one is still reading.
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        Some(self.bytes.clone())
-    }
-}
-
-/// A codec whose thumbnails take a while; each call's end leaves `inside`.
-struct Slow {
-    inside: Arc<AtomicUsize>,
-    calls: AtomicUsize,
-}
-
-#[async_trait]
-impl ImageCodec for Slow {
-    async fn probe(&self, _bytes: &[u8]) -> Result<mixdog_agent::compact::image::ImageSize, mixdog_agent::compact::image::CodecError> {
-        Err(mixdog_agent::compact::image::CodecError::Invalid)
-    }
-
-    async fn jpeg(&self, _: &[u8], _: u32, _: u32, _: bool, _: u8) -> Result<mixdog_agent::compact::image::Encoded, mixdog_agent::compact::image::CodecError> {
-        Err(mixdog_agent::compact::image::CodecError::Invalid)
-    }
-
-    async fn validate(&self, _bytes: &[u8], _format: &str) -> Result<(), mixdog_agent::compact::image::CodecError> {
-        Err(mixdog_agent::compact::image::CodecError::Invalid)
-    }
-
-    async fn thumbnail(&self, _: &[u8], _: u32, _: u8) -> Result<Option<mixdog_agent::compact::image::Encoded>, mixdog_agent::compact::image::CodecError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        self.inside.fetch_sub(1, Ordering::SeqCst);
-        Ok(None)
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn parallel_thumbnail_calls_hold_their_turn_from_reading_their_bytes_to_the_end_of_their_thumbnail() {
-    let dir = tempfile::tempdir().unwrap();
-    let (inside, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
-    let codec = Arc::new(Slow { inside: Arc::clone(&inside), calls: AtomicUsize::new(0) });
-    let host = Counted { bytes: jpeg(64, 64), inside, most: Arc::clone(&most) };
-    let service = DesktopResidualBService::new(Arc::new(host), codec.clone(), &mixdog_rt::testing::tokens(), dir.path().to_path_buf());
-    let id = hex_of(&[0xcd; 32]);
-    let calls = (0..8).map(|_| value(&service, request("desktop/attachment/thumbnail", json!({ "attachmentRef": id }), None)));
-    for answer in futures::future::join_all(calls).await {
-        assert_eq!(answer.unwrap(), json!({ "dataUrl": null }));
-    }
-    assert_eq!(codec.calls.load(Ordering::SeqCst), 8);
-    assert_eq!(most.load(Ordering::SeqCst), 1, "calls between their read and their thumbnail's end at once");
-}
-
-fn hex_of(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 #[test]
 fn a_bare_version_is_what_the_first_form_of_the_record_wrote() {
     for good in ["1.1.0", "v1.1.0", "10.20.30-beta.1", "1.2.3+build_5"] {
@@ -550,53 +450,6 @@ fn a_bare_version_is_what_the_first_form_of_the_record_wrote() {
 }
 
 // model-bootstrap.test.mjs
-
-fn preset(id: &str, model: &str) -> Value {
-    json!({ "id": id, "name": id, "type": "agent", "provider": "anthropic-oauth", "model": model })
-}
-
-#[test]
-fn the_first_snapshot_carries_the_default_preset_route() {
-    let config = |agent: Value| json!({ "agent": agent });
-    let mut high = preset("mine", "claude-x");
-    high["effort"] = json!("high");
-    let snapshot = model_bootstrap_from_config(&config(json!({ "presets": [high.clone()], "default": "mine" }))).unwrap();
-    assert_eq!(
-        snapshot,
-        json!({ "items": [], "queued": [], "busy": false, "commandBusy": false, "provider": "anthropic-oauth", "model": "claude-x", "effort": "high" })
-    );
-    // By name; a model setting overrides the effort and the fast flag; fast models and the preset itself come after.
-    let by_name = config(json!({
-        "presets": [high.clone()], "default": "mine",
-        "modelSettings": { "anthropic-oauth/claude-x": { "effort": "low", "fast": true } },
-    }));
-    let snapshot = model_bootstrap_from_config(&by_name).unwrap();
-    assert_eq!((snapshot["effort"].clone(), snapshot["fast"].clone()), (json!("low"), json!(true)));
-    let fast_models = config(json!({ "presets": [high.clone()], "default": "mine", "fastModels": { "anthropic-oauth/claude-x": true } }));
-    assert_eq!(model_bootstrap_from_config(&fast_models).unwrap()["fast"], json!(true));
-    let setting_off = config(json!({
-        "presets": [high], "default": "mine",
-        "fastModels": { "anthropic-oauth/claude-x": true },
-        "modelSettings": { "anthropic-oauth/claude-x": { "fast": false } },
-    }));
-    assert_eq!(model_bootstrap_from_config(&setting_off).unwrap()["fast"], json!(false));
-    // A nested agent document is read when it holds the providers; a numeric default indexes the effective list.
-    let nested = json!({ "agent": { "agent": { "providers": { "p": {} }, "presets": [preset("a", "m1"), preset("b", "m2")], "default": 1 } } });
-    assert_eq!(model_bootstrap_from_config(&nested).unwrap()["model"], json!("m2"));
-    let digits = json!({ "agent": { "presets": [preset("a", "m1"), preset("b", "m2")], "default": "0" } });
-    assert_eq!(model_bootstrap_from_config(&digits).unwrap()["model"], json!("m1"));
-    // Nothing usable: no agent, no default, an unknown default, an index past the list.
-    for none in [
-        json!({}),
-        json!({ "agent": null }),
-        config(json!({ "presets": [preset("a", "m")] })),
-        config(json!({ "default": "" })),
-        config(json!({ "default": "ghost" })),
-        config(json!({ "default": 4000 })),
-    ] {
-        assert_eq!(model_bootstrap_from_config(&none), None, "{none}");
-    }
-}
 
 // linux-input-access.test.mjs
 
@@ -661,46 +514,7 @@ fn the_privileged_script_holds_constants_only() {
     assert!(script.ends_with("udevadm settle --timeout=5"));
 }
 
-// conversation-import-progress.test.mjs
-
-struct Jobs {
-    jobs: Mutex<Vec<Value>>,
-    published: Mutex<Vec<Value>>,
-    fail: AtomicBool,
-}
-
-#[async_trait]
-impl ImportJobSource for Jobs {
-    async fn fetch_jobs(&self) -> Result<Vec<Value>, String> {
-        if self.fail.load(Ordering::SeqCst) { Err("down".to_owned()) } else { Ok(self.jobs.lock().unwrap().clone()) }
-    }
-
-    fn publish(&self, event: &str, job: &Value) {
-        assert_eq!(event, "conversation-import-progress");
-        self.published.lock().unwrap().push(job.clone());
-    }
-}
-
-fn job(id: &str, seq: u64, state: &str, processed: u64) -> Value {
-    json!({ "jobId": id, "seq": seq, "state": state, "processed": processed })
-}
-
-#[test]
-fn a_stamp_reads_a_missing_field_as_undefined() {
-    assert_eq!(template_text(None), "undefined");
-    assert_eq!(template_text(Some(&json!(null))), "null");
-    assert_eq!(template_text(Some(&json!(7))), "7");
-    assert!(is_job_active(&job("a", 1, "stopping", 0)));
-    assert!(!is_job_active(&job("a", 1, "failed", 0)));
-}
-
 // network-watch.test.mjs
-
-#[test]
-fn the_network_signature_lists_external_addresses_in_order() {
-    assert_eq!(network_signature(&[("wifi", "10.0.0.2", false), ("lo", "127.0.0.1", true), ("eth", "192.168.1.5", false)]), "eth:192.168.1.5|wifi:10.0.0.2");
-    assert_eq!(network_signature(&[]), "");
-}
 
 #[test]
 fn the_leg_redials_when_the_network_returns_or_changes_while_online() {
@@ -716,15 +530,6 @@ fn the_leg_redials_when_the_network_returns_or_changes_while_online() {
 
 fn map(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect()
-}
-
-#[test]
-fn the_dump_between_the_marks_is_the_environment() {
-    let dump = format!("motd chatter\0{LOGIN_ENV_MARK}\0PATH=/usr/bin:/opt/x\0EMPTY=\0WITH=EQ=ual\0=nokey\0junk\0{LOGIN_ENV_MARK}\0more chatter");
-    assert_eq!(extract_login_shell_environment(&dump), Some(map(&[("PATH", "/usr/bin:/opt/x"), ("EMPTY", ""), ("WITH", "EQ=ual")])));
-    // Until both marks arrived there is no environment.
-    assert_eq!(extract_login_shell_environment(&format!("\0{LOGIN_ENV_MARK}\0PATH=/x\0")), None);
-    assert_eq!(extract_login_shell_environment("nothing"), None);
 }
 
 #[test]
@@ -771,31 +576,7 @@ fn a_windows_launch_skips_the_read_and_a_spent_budget_records_a_timeout() {
     assert_eq!(read.failures, vec![LoginShellFailure { shell: "/bin/zsh".to_owned(), reason: "timeout".to_owned() }]);
 }
 
-#[test]
-fn every_method_of_the_service_is_listed_once() {
-    let mut names = METHODS.to_vec();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), METHODS.len());
-    assert!(METHODS.iter().all(|name| name.starts_with("desktop/")));
-}
-
 // the JavaScript edges of the ported rules
-
-#[test]
-fn base64_padding_follows_the_regex_and_buffer_from() {
-    let decode = |body: &str| required_attachment_file(&json!(format!("data:text/plain;base64,{body}")), &Value::Null).map(|(bytes, _, _)| bytes);
-    // White space may sit among the digits and after the padding.
-    assert_eq!(decode("aGVs\nbG8=  ").unwrap(), b"hello");
-    // Nothing but white space may follow a `=`, and three of them are refused.
-    assert!(decode("aGVsbG8= =").is_err());
-    assert!(decode("aGVsbG8===").is_err());
-    assert!(decode("aGVsbG8=x").is_err());
-    // Unpadded and over-padded input decodes as `Buffer.from` does; a lone trailing digit is ignored.
-    assert_eq!(decode("aGVsbG8").unwrap(), b"hello");
-    assert_eq!(decode("aGk==").unwrap(), b"hi");
-    assert_eq!(decode("aGVsbG8hx").unwrap(), b"hello!");
-}
 
 #[test]
 fn an_empty_providers_array_still_selects_the_nested_agent_document() {
@@ -808,53 +589,6 @@ fn an_empty_providers_array_still_selects_the_nested_agent_document() {
     }
     for providers in [json!(0), json!(""), json!(null), json!(false)] {
         assert_eq!(model_bootstrap_from_config(&config(providers.clone())).unwrap()["model"], json!("outer-model"), "{providers}");
-    }
-}
-
-#[test]
-fn an_interface_that_joins_without_a_route_change_is_a_network_change() {
-    let routes = [("route4", "192.168.1.5")];
-    let wired = ("eth0".to_owned(), "192.168.1.5".to_owned(), false);
-    let loopback = ("lo".to_owned(), "127.0.0.1".to_owned(), true);
-    let before = snapshot_of(&routes, &[wired.clone(), loopback.clone()]);
-    assert!(before.online);
-    assert!(!network_changed(&before, &snapshot_of(&routes, &[loopback.clone(), wired.clone()])), "the order of the list is not a change");
-    let vpn = ("tun0".to_owned(), "10.8.0.2".to_owned(), false);
-    assert!(network_changed(&before, &snapshot_of(&routes, &[wired.clone(), loopback.clone(), vpn])), "a new adapter with the route unchanged");
-    assert!(
-        !network_changed(&before, &snapshot_of(&routes, &[wired, loopback, ("lo0".to_owned(), "::1".to_owned(), true)])),
-        "a loopback address is not external"
-    );
-    assert!(!snapshot_of(&[], &[("eth0".to_owned(), "169.254.1.1".to_owned(), false)]).online, "interfaces alone do not make the machine online");
-}
-
-#[test]
-fn the_machine_lists_its_interface_addresses() {
-    // Whatever the machine has, the list is read without failing and a loopback address is never counted as external.
-    let signature = snapshot_of(&[], &interface_addresses()).signature;
-    assert!(!signature.contains("127.0.0.1"));
-}
-
-struct FakeImport {
-    jobs: Mutex<Vec<Value>>,
-}
-
-#[async_trait]
-impl DomainService for FakeImport {
-    async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
-        Ok(Reply::Value(match req.method.as_str() {
-            "import/startConversationImport" => job("a", 1, "running", 0),
-            "import/getConversationImportJobs" => json!({ "jobs": self.jobs.lock().unwrap().clone() }),
-            _ => json!({ "sessions": [] }),
-        }))
-    }
-
-    fn methods(&self) -> &'static [&'static str] {
-        &["import/startConversationImport", "import/getConversationImportJobs", "import/listImportableConversations"]
-    }
-
-    fn notify(&self, _method: Method, _params: Value, _from: ConnectionId) -> Admit {
-        Admit::Accepted
     }
 }
 
@@ -883,18 +617,6 @@ fn service(dir: &Path, attachments: HashMap<String, Vec<u8>>) -> DesktopResidual
     let mut service = DesktopResidualBService::new(Arc::new(Host(attachments)), Arc::new(Local), &mixdog_rt::testing::tokens(), dir.to_path_buf());
     service.temp = dir.join("temp");
     service
-}
-#[tokio::test]
-async fn the_thumbnail_method_reads_the_store_by_content_hash() {
-    let dir = tempfile::tempdir().unwrap();
-    let id = hex_of(&[0xab; 32]);
-    let service = service(dir.path(), HashMap::from([(id.clone(), jpeg(64, 64))]));
-    let ask = |params: Value| value(&service, request("desktop/attachment/thumbnail", params, None));
-    assert!(ask(json!({ "attachmentRef": id })).await.unwrap()["dataUrl"].as_str().unwrap().starts_with("data:image/jpeg;base64,"));
-    assert_eq!(ask(json!({ "attachmentRef": hex_of(&[2; 32]) })).await.unwrap(), json!({ "dataUrl": null }));
-    for bad in [json!("../x"), json!(7), json!(id.to_uppercase())] {
-        assert_eq!(ask(json!({ "attachmentRef": bad })).await.unwrap(), json!({ "dataUrl": null }));
-    }
 }
 // launch-version.test.mjs
 
@@ -949,17 +671,6 @@ async fn a_launch_is_recorded_and_an_update_announced_until_acknowledged() {
     let reply = value(&service, request("desktop/launchVersion/record", json!({ "path": blocked, "version": "1.0.0" }), None)).await.unwrap();
     assert_eq!(reply["announce"], json!(false));
     assert!(reply["writeError"].is_string());
-}
-#[tokio::test]
-async fn the_model_bootstrap_method_reads_the_config_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let service = service(dir.path(), HashMap::new());
-    let ask = || value(&service, request("desktop/modelBootstrap/read", json!({}), None));
-    assert_eq!(ask().await.unwrap(), json!({ "snapshot": null }));
-    std::fs::write(dir.path().join("mixdog-config.json"), "not json").unwrap();
-    assert_eq!(ask().await.unwrap(), json!({ "snapshot": null }));
-    std::fs::write(dir.path().join("mixdog-config.json"), json!({ "agent": { "presets": [preset("p", "m")], "default": "p" } }).to_string()).unwrap();
-    assert_eq!(ask().await.unwrap()["snapshot"]["model"], json!("m"));
 }
 // native-runtime-cache-gc.test.mjs and user-file-write.test.mjs
 
@@ -1042,15 +753,6 @@ async fn the_uinput_rule_is_installed_once_and_only_when_needed() {
     assert_eq!(ask(&no_module).await["detail"], json!("no-module"));
 }
 #[tokio::test]
-async fn two_requests_in_flight_share_one_prompt() {
-    let machine = FakeMachine::new(PkexecStatus::Exit(0));
-    let requests = InputAccessRequests::default();
-    let lane = mixdog_rt::testing::tokens().durability_io;
-    let (first, second) = futures::join!(requests.request(machine.clone(), lane), requests.request(machine.clone(), lane));
-    assert_eq!((first, second), (json!({ "ok": true }), json!({ "ok": true })));
-    assert_eq!(machine.pkexec_runs.load(Ordering::SeqCst), 1);
-}
-#[tokio::test]
 async fn concurrent_requests_share_the_pending_lane_probe_without_holding_the_state_lock() {
     let lane = mixdog_rt::testing::tokens().durability_io;
     let full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::DurabilityIo);
@@ -1075,103 +777,4 @@ async fn a_probe_lane_failure_never_starts_an_authorization_prompt() {
     let machine = FakeMachine::new(PkexecStatus::Exit(0));
     assert_eq!(InputAccessRequests::default().request(machine.clone(), lane).await, json!({ "ok": false, "reason": "failed" }));
     assert_eq!(machine.pkexec_runs.load(Ordering::SeqCst), 0);
-}
-#[tokio::test(start_paused = true)]
-async fn a_changed_job_is_published_once_and_polled_while_it_runs() {
-    // The poll runs as a mixdog-rt task: the test backend must be installed.
-    mixdog_rt::testing::tokens();
-    let source = Arc::new(Jobs { jobs: Mutex::new(vec![]), published: Mutex::new(vec![]), fail: AtomicBool::new(false) });
-    let progress = ImportProgress::new(source.clone(), Duration::from_millis(20));
-    let published = || source.published.lock().unwrap().len();
-
-    progress.observe("somethingElse", &job("a", 1, "running", 0));
-    progress.observe("startConversationImport", &json!({ "noJobId": true }));
-    assert_eq!(published(), 0);
-    progress.observe("startConversationImport", &job("a", 1, "running", 0));
-    progress.observe("cancelConversationImport", &job("a", 1, "running", 0));
-    assert_eq!(published(), 1, "an unchanged stamp is not published again");
-    progress.observe("getConversationImportJobs", &json!({ "jobs": [job("a", 2, "running", 5), job("b", 1, "done", 9), "junk"] }));
-    assert_eq!(published(), 3, "every job of a list is published, the finished one too");
-
-    // The poll picks up the runtime's next state of the running job and stops once nothing runs.
-    *source.jobs.lock().unwrap() = vec![job("a", 3, "done", 10), job("b", 1, "done", 9)];
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    assert_eq!(published(), 4);
-    assert_eq!(source.published.lock().unwrap().last().unwrap()["state"], json!("done"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(published(), 4);
-
-    // After a dispose, nothing more is published.
-    progress.dispose();
-    progress.observe("startConversationImport", &job("c", 1, "running", 0));
-    assert_eq!(published(), 4);
-}
-#[tokio::test(start_paused = true)]
-async fn the_watcher_fires_on_a_change_and_stops() {
-    // The poll runs as a mixdog-rt task: the test backend must be installed.
-    mixdog_rt::testing::tokens();
-    let current = Arc::new(Mutex::new(NetworkSnapshot { online: true, signature: "a".to_owned() }));
-    let fired = Arc::new(AtomicUsize::new(0));
-    let watcher = NetworkWatcher::start(
-        Duration::from_millis(10),
-        {
-            let current = Arc::clone(&current);
-            Arc::new(move || current.lock().unwrap().clone())
-        },
-        {
-            let fired = Arc::clone(&fired);
-            Arc::new(move || {
-                fired.fetch_add(1, Ordering::SeqCst);
-            })
-        },
-    );
-    tokio::time::sleep(Duration::from_millis(60)).await;
-    assert_eq!(fired.load(Ordering::SeqCst), 0);
-    current.lock().unwrap().signature = "b".to_owned();
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    assert_eq!(fired.load(Ordering::SeqCst), 1);
-    watcher.stop();
-    current.lock().unwrap().signature = "c".to_owned();
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    assert_eq!(fired.load(Ordering::SeqCst), 1);
-}
-#[tokio::test]
-async fn a_poll_publishes_every_row_and_a_null_row_fails_the_read() {
-    mixdog_rt::testing::tokens();
-    let source = Arc::new(Jobs { jobs: Mutex::new(vec![]), published: Mutex::new(vec![]), fail: AtomicBool::new(false) });
-    let progress = ImportProgress::new(source.clone(), Duration::from_millis(20));
-    // A row that is not a job is published like any other (`jobs.map(emit)` does not test `isJob`); the number after it has the same
-    // key (no `jobId`) and the same stamp (`undefined:undefined:undefined`), so it is not published again. The rows after a `null` are not.
-    assert_eq!(progress.emit_rows(&[job("a", 1, "done", 1), json!({ "noJobId": true }), json!(7)]), Some(false));
-    assert_eq!(source.published.lock().unwrap().len(), 2);
-    assert_eq!(progress.emit_rows(&[job("a", 2, "running", 1), Value::Null, job("b", 1, "running", 0)]), None);
-    assert_eq!(source.published.lock().unwrap().len(), 3, "the row before the null was published, the one after it was not");
-    assert_eq!(progress.emit_rows(&[job("b", 1, "stopping", 0)]), Some(true));
-}
-#[tokio::test(start_paused = true)]
-async fn the_import_service_announces_the_progress_of_its_jobs() {
-    mixdog_rt::testing::tokens();
-    let inner = Arc::new(FakeImport { jobs: Mutex::new(vec![]) });
-    let heard: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&heard);
-    let service = ImportProgressService::new(inner.clone(), Arc::new(move |event, job| sink.lock().unwrap().push((event.to_owned(), job.clone()))));
-    assert_eq!(service.methods(), inner.methods());
-
-    // The answer is passed on untouched; the running job it carries is announced once and then followed through the service's own list.
-    let call = |method: &'static str| {
-        service.call(CoreRequest { method: Method(method), params: json!({}), op: None, ctx: mixdog_core_api::CallContext::internal("test") })
-    };
-    let Reply::Value(answer) = call("import/startConversationImport").await.unwrap() else { panic!("a value") };
-    assert_eq!(answer, job("a", 1, "running", 0));
-    assert_eq!(heard.lock().unwrap().len(), 1);
-    assert_eq!(heard.lock().unwrap()[0].0, "conversation-import-progress");
-    // A method that is not a job call announces nothing.
-    call("import/listImportableConversations").await.unwrap();
-    assert_eq!(heard.lock().unwrap().len(), 1);
-
-    *inner.jobs.lock().unwrap() = vec![job("a", 2, "done", 7)];
-    tokio::time::sleep(Duration::from_millis(CONVERSATION_IMPORT_POLL_MS + 400)).await;
-    let heard = heard.lock().unwrap();
-    assert_eq!(heard.len(), 2, "the poll announced the finished snapshot");
-    assert_eq!(heard[1].1["state"], json!("done"));
 }

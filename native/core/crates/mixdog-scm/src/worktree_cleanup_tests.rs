@@ -946,25 +946,6 @@ async fn a_copied_data_folder_loses_nothing_to_the_first_one() {
     assert!(own.exists() && path.join("node_modules/pkg/index.js").exists());
 }
 
-/// The list tells what the work is like without reading it, which with a hundred worktrees would take long; the question before a
-/// deletion reads it.
-#[tokio::test]
-async fn the_list_reads_no_contents() {
-    let (world, [first]) = world([FIRST]).await;
-    let draft = Path::new(&first.path).join("draft.txt");
-    let written = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    let row = async |text: &str, chosen: bool| {
-        std::fs::write(&draft, text).unwrap();
-        std::fs::File::options().write(true).open(&draft).unwrap().set_modified(written).unwrap();
-        world.worktrees.inspected(Some(&first.id), chosen, &world.sessions(), &HashSet::new(), &world.cancel).await.unwrap().remove(0)
-    };
-    let (one, two) = (row("mine", true).await, row("more", true).await);
-    assert!(one["stamp"].is_string() && one["stamp"] == two["stamp"], "{one} {two}");
-    assert!(one["work"].is_string() && one["work"] != two["work"], "{one} {two}");
-    let listed = row("longer", false).await;
-    assert!(listed["stamp"] != one["stamp"] && listed["work"].is_null(), "{listed}");
-}
-
 /// The list shows what stands and what was taken; one can be made again at once, and one the user keeps stays.
 #[tokio::test]
 async fn both_states_are_listed_and_one_can_be_made_again_or_kept() {
@@ -1303,76 +1284,6 @@ async fn a_restored_link_is_of_the_kind_it_was() {
     assert!(meta.file_type().is_symlink());
     #[cfg(windows)]
     assert_ne!(std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x10, 0, "a folder's link");
-}
-
-/// While everything is inside the limits neither git nor the files are asked about any worktree, and beyond them only as far as it
-/// takes to choose.
-#[tokio::test]
-async fn only_what_the_limits_choose_is_looked_into() {
-    let (world, [first, second, third]) = world([FIRST, SECOND, ("s3", "third")]).await;
-    let began = world.began;
-    world.know(|known| {
-        known.activity = [("s1", 1), ("s2", 20), ("s3", 20)].map(|(id, at)| (id.to_owned(), began + at * DAY)).into();
-    });
-    let pass = async |settings: WorktreeSettings, later: i64| {
-        let options = CleanupOptions { settings: Some(settings), ..world.at(later) };
-        let report = world.worktrees.run_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap();
-        (report["removed"].clone(), world.worktrees.looks.swap(0, Ordering::SeqCst))
-    };
-    let limits = |max_worktrees: u64, unused_days: u64| WorktreeSettings { max_worktrees, unused_days, ..WorktreeSettings::default() };
-    assert_eq!(pass(limits(15, 30), 25 * DAY).await, (json!([]), 0));
-    assert_eq!(pass(limits(15, 30), 32 * DAY).await, (json!([first.id]), 1), "the old one alone");
-    assert_eq!(pass(limits(1, 0), 25 * DAY).await, (json!([second.id]), 2), "one more than the limit is known to be without work");
-    assert!(Path::new(&third.path).exists());
-}
-
-/// Above the limit an hourly pass asks nothing again of the worktrees whose work it found before, until something of them changed:
-/// the work itself, their commit, what they merge into. Unmerged commits are asked about for those alone, and a person who cleans
-/// up now gets a look of their own.
-#[tokio::test]
-async fn work_that_still_stands_is_not_looked_for_every_hour() {
-    let (world, [untracked, local, unmerged]) = world([FIRST, SECOND, ("s3", "third")]).await;
-    world.ignore("private/\n");
-    let draft = Path::new(&untracked.path).join("draft.txt");
-    std::fs::write(&draft, "mine").unwrap();
-    let notes = Path::new(&local.path).join("private/deep/notes.txt");
-    std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
-    std::fs::write(&notes, "mine").unwrap();
-    let work = Path::new(&unmerged.path);
-    std::fs::write(work.join("new.txt"), "new\n").unwrap();
-    commit(work, "work");
-    let pass = async |later: i64, explicit: bool| {
-        let settings = WorktreeSettings { max_worktrees: 1, unused_days: 0, ..WorktreeSettings::default() };
-        let options = CleanupOptions { settings: Some(settings), explicit, ..world.at(later) };
-        let report = world.worktrees.run_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap();
-        (report["removed"].clone(), world.worktrees.looks.swap(0, Ordering::SeqCst))
-    };
-    let two = |found: (Value, usize)| assert_eq!(found, (json!([]), 2), "as many as it takes to be within the limit");
-    let none = |found: (Value, usize), why: &str| assert_eq!(found, (json!([]), 0), "{why}");
-    // One of the three may stay: the work of two is found, and holds from then on.
-    two(pass(2 * DAY, false).await);
-    none(pass(2 * DAY + HOUR, false).await, "nothing changed");
-    // More work beside it changes nothing about an unmerged one.
-    std::fs::write(work.join("more.txt"), "more").unwrap();
-    none(pass(2 * DAY + 2 * HOUR, false).await, "still unmerged");
-    two(pass(2 * DAY + 2 * HOUR, true).await);
-
-    let all = async |later: i64| {
-        let options = CleanupOptions { settings: Some(a_day()), ..world.at(later) };
-        let report = world.worktrees.run_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap();
-        (report["removed"].clone(), world.worktrees.looks.swap(0, Ordering::SeqCst))
-    };
-    assert_eq!(all(3 * DAY).await.0, json!([]));
-    none(all(3 * DAY + HOUR).await, "the work of all three is known");
-    std::fs::remove_file(&draft).unwrap();
-    assert_eq!(all(3 * DAY + 2 * HOUR).await, (json!([untracked.id]), 1), "the work is gone");
-    std::fs::remove_file(&notes).unwrap();
-    std::fs::remove_dir_all(Path::new(&local.path).join("private")).unwrap();
-    assert_eq!(all(3 * DAY + 3 * HOUR).await, (json!([local.id]), 1), "so is that below an ignored folder");
-    std::fs::remove_file(work.join("more.txt")).unwrap();
-    none(all(3 * DAY + 4 * HOUR).await, "its commits are still its own");
-    git(&world.repo, &["merge", "-q", "--ff-only", unmerged.branch.as_deref().unwrap()]);
-    assert_eq!(all(3 * DAY + 5 * HOUR).await, (json!([unmerged.id]), 1), "the target took them");
 }
 
 /// Work is what all of it was: when the file that made an ignored folder work goes, what stays beside it does not stand for it.

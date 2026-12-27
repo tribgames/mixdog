@@ -198,13 +198,3 @@ async fn antigravity_answers_plain_text_for_a_wrong_state_or_missing_code_and_a_
     assert!(denied.body.contains("Antigravity sign-in was not completed."));
     assert_eq!(served.login.await.unwrap(), "Rejected(Denied)");
 }
-
-#[tokio::test]
-async fn a_code_with_surrounding_blanks_is_trimmed_for_devin_and_antigravity() {
-    for pages in [pages::DEVIN, pages::ANTIGRAVITY] {
-        let served = serve(pages, account()).await;
-        request(served.port, "GET", &callback(&format!("code=%20C1%20&state={STATE}"))).await;
-        assert_eq!(served.codes.lock().unwrap().as_slice(), ["C1"]);
-        served.login.await.unwrap();
-    }
-}

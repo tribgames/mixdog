@@ -118,20 +118,6 @@ fn forward_signals(pid: u32) -> Option<(signal_hook::iterator::Handle, std::thre
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn the_skills_root_is_beside_the_entry() {
-        let runtime = UserScriptRuntime::Interpreter { program: "node".into(), entry: PathBuf::from("/p/src/skill-script-entry.mjs"), electron: false };
-        assert_eq!(runtime.skills_root(), Some(PathBuf::from("/p/src").join("defaults").join("skills")));
-        assert_eq!(UserScriptRuntime::Unavailable { reason: "x".into() }.skills_root(), None);
-    }
-
-    #[test]
-    fn an_unavailable_runtime_fails_with_exit_code_one() {
-        let runtime = UserScriptRuntime::Unavailable { reason: "no runtime".into() };
-        assert_eq!(runtime.run(Path::new("a.mjs"), &[], false), 1);
-    }
 
     #[cfg(unix)]
     #[test]

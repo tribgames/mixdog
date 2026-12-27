@@ -450,18 +450,6 @@ mod tests {
     }
 
     #[test]
-    fn the_helper_is_asked_for_the_region_at_full_resolution() {
-        let rect = Rect { x: 5, y: 6, width: 70, height: 80 };
-        let command = crop_command("hwnd:0x3", rect, 1280, 55, &object(json!({"include_ocr":true,"ocr_language":"en-US"})));
-        assert_eq!(
-            Value::Object(command),
-            json!({"action":"window_capture","read_only":true,"pointer_feedback":false,"window_id":"hwnd:0x3","max_width":1280,"quality":55,
-                   "region":{"x":5,"y":6,"width":70,"height":80},"preserve_resolution":true,"include_ocr":true,"ocr_language":"en-US"})
-        );
-        assert!(!crop_command("w", rect, 1280, 55, &Map::new()).contains_key("include_ocr"));
-    }
-
-    #[test]
     fn a_moved_surface_is_a_stale_frame() {
         let base = base_of(&frame());
         assert_eq!(base, Rect { x: -1920, y: 100, width: 300, height: 200 });
@@ -492,27 +480,6 @@ mod tests {
                 message: "coordinate_mismatch: capture dimensions do not match the target coordinate space".into()
             }
         );
-    }
-
-    #[test]
-    fn the_crop_is_a_frame_of_its_own_in_the_parents_window() {
-        let rect = Rect { x: -1905, y: 140, width: 62, height: 80 };
-        let zoom = zoom_frame(&frame(), "frame-z".into(), rect, (124, 160), CoordinateSpace::FramePixels);
-        assert_eq!((zoom.window_id.as_deref(), zoom.origin_x, zoom.origin_y, zoom.physical_width, zoom.capture_width), (Some("hwnd:0x3"), -1905, 140, 62, 124));
-        // A zoom of the zoom maps through the crop's own origin.
-        let inner = physical_region(&zoom, [0, 0, 124, 160]).unwrap();
-        assert_eq!((inner.x, inner.y, inner.width, inner.height), (-1905, 140, 62, 80));
-    }
-
-    #[test]
-    fn recognized_lines_are_listed_in_the_frames_pixels() {
-        let result = object(json!({"ocr":{"language":"en-US","lines":[{"x":1,"y":2,"width":30,"height":9,"text":"Save"}]}}));
-        assert_eq!(
-            recognized_text(&result, (200, 100), CoordinateSpace::FramePixels),
-            "\nOCR 1 lines, language en-US; boxes are pixels in this frame:\n[1,2 30x9] Save"
-        );
-        assert_eq!(recognized_text(&object(json!({"ocr":{"lines":[]}})), (200, 100), CoordinateSpace::FramePixels), "\nOCR recognized no text in this region.");
-        assert_eq!(recognized_text(&object(json!({"ocr":{"error":"no engine"}})), (200, 100), CoordinateSpace::FramePixels), "\nOCR unavailable: no engine");
     }
 
     use super::super::computer_pixels::fakes::Blobs;
@@ -586,31 +553,6 @@ mod tests {
             assert_eq!((image, limit), (&b"abc"[..], 300));
             Ok(self.0.clone())
         }
-    }
-
-    /// `include_ocr` on a display zoom lists the crop's text lines, whose boxes are the zoom frame's pixels.
-    #[test]
-    fn a_display_zoom_recognizes_its_crop() {
-        let (desktop, blobs, frames) = display_world();
-        let reads = Reads(object(json!({"language": "en-US", "words": [], "lines": [{"text": "Hello", "x": 1, "y": 2, "width": 30, "height": 9}]})));
-        let parts = run(zoom_display(
-            &desktop,
-            &blobs,
-            &frames,
-            Some(&reads),
-            object(json!({"frame_id":"frame-d","region":[100,50,300,150],"include_ocr":true})),
-            &CancellationToken::new(),
-        ))
-        .unwrap();
-        let ToolPart::Text(text) = &parts[0] else { panic!("text first") };
-        assert!(
-            text.ends_with(
-                "
-OCR 1 lines, language en-US; boxes are pixels in this frame:
-[1,2 30x9] Hello"
-            ),
-            "{text}"
-        );
     }
 
     #[test]

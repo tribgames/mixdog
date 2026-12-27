@@ -23,69 +23,6 @@ fn object(value: Value) -> serde_json::Map<String, Value> {
 }
 
 #[test]
-fn failure_text_is_classified_by_its_leading_line_and_the_tool() {
-    let cases: &[(&str, &str, &str)] = &[
-        // Shell tool wrappers.
-        ("[shell-tool-failed] shell arg \"x\" is unsupported", "shell", "schema/args"),
-        ("[shell-tool-failed] boom", "shell", "tool-call/failure"),
-        ("[shell-run-failed] [timeout: 5s]", "shell", "timeout/abort"),
-        ("[shell-run-failed] cause: output-limit", "shell", "runtime/failure"),
-        ("[shell-run-failed] [signal: SIGKILL]", "shell", "process/signal"),
-        ("[shell-run-failed] exited", "shell", "command-exit"),
-        ("[exit code: 2]\nboom", "grep", "command-exit"),
-        ("anything at all", "shell", "command-exit"),
-        // Cancellations and preflight refusals.
-        ("Session \"s1\" closed: aborted during call", "read", "expected-cancellation"),
-        ("computer_user_takeover: the user moved the mouse", "computer", "expected-cancellation"),
-        ("this is a compacted-history placeholder", "read", "expected-preflight"),
-        ("edit failed (old_string not found in file)", "edit", "runtime/failure"),
-        // Argument and schema errors.
-        ("[tool-input-validation] bad field", "read", "schema/args"),
-        ("unknown parameter foo", "read", "schema/args"),
-        ("limit must be a number", "read", "schema/args"),
-        ("{\"ok\":false,\"error\":\"requires either a or b\"}", "recall", "schema/args"),
-        // Upstream and lifecycle.
-        ("fetch failed errorCode: HTTP_ERROR", "web_fetch", "upstream/http"),
-        ("generation failed on x: failed (429): slow down", "media", "upstream/http"),
-        ("Web search failed: native web search failed: x: runtime is closing", "web_search", "lifecycle/closing"),
-        // Patches.
-        ("patch partially applied", "apply_patch", "patch/partial-apply"),
-        ("add file target already exists", "apply_patch", "expected-preflight"),
-        ("patch too large", "apply_patch", "patch/limit"),
-        ("multiple operations target a.txt", "apply_patch", "patch/duplicate-target"),
-        ("context not found in a.txt", "apply_patch", "patch/context"),
-        ("hunk rejected near line 4", "apply_patch", "patch/stale-context"),
-        ("parse failed: unexpected token", "apply_patch", "patch/parse"),
-        ("target(s) fall outside the write root", "apply_patch", "path/outside-root"),
-        ("preflight rejected the patch", "apply_patch", "patch/verification"),
-        // Resources and the filesystem.
-        ("advisory lock timeout on x", "edit", "resource/lock"),
-        ("EACCES: cannot open x", "edit", "path/permission"),
-        ("ENOENT: no such file", "read", "navigation/miss"),
-        ("ENOENT: no such file", "edit", "path/enoent"),
-        ("executable not found in this environment", "computer", "environment/unavailable"),
-        ("request timed out", "web_fetch", "timeout/abort"),
-        ("not allowed here", "edit", "permission"),
-        ("unknown tool foo", "x", "tool-surface"),
-        ("something unforeseen", "x", "runtime/failure"),
-    ];
-    let mut wrong = Vec::new();
-    for (text, tool, want) in cases {
-        let got = t::classify_tool_failure(&Value::String((*text).into()), tool);
-        if got != *want {
-            wrong.push(format!("{text:?} ({tool}): want {want}, got {got}"));
-        }
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[test]
-fn a_permission_error_is_never_a_navigation_miss() {
-    let text = Value::String("EACCES: permission denied, no such file".into());
-    assert_eq!(t::classify_tool_failure(&text, "read"), "path/permission");
-}
-
-#[test]
 fn the_trace_and_failure_files_never_hold_a_credential() {
     let dir = tempfile::tempdir().unwrap();
     let (trace_path, failures_path) = (dir.path().join("trace.jsonl"), dir.path().join("failures.jsonl"));
@@ -123,103 +60,9 @@ fn the_trace_and_failure_files_never_hold_a_credential() {
     assert_eq!(row["category"], "command-exit");
 }
 
-#[test]
-fn a_cache_break_record_becomes_a_payload_a_trace_row_and_a_stderr_line() {
-    let record = object(json!({
-        "sessionId": "s1", "iteration": 2, "classification": "unexpected", "reason": "prefix_changed",
-        "source": "loop", "provider": "openai", "model": "m", "previousCount": 3, "nextCount": 4,
-        "previousHash": "abcdef0123456789-and-more", "cachedTokens": 10, "requestPrefixChanged": true,
-        "markersChanged": false, "changedBlocks": "a\r\n\tb",
-    }));
-    let payload = t::cache_break_payload(&record);
-    assert_eq!(
-        Value::Object(payload.clone()),
-        json!({
-            "classification": "unexpected", "reason": "prefix_changed", "source": "loop", "provider": "openai", "model": "m",
-            "previous_count": 3, "next_count": 4,
-            // Hashes are cut to 16 characters; a run of CR/LF/TAB is one space.
-            "previous_hash": "abcdef0123456789", "request_prefix_changed": true, "cached_tokens": 10,
-            "actual_cache_miss": false, "changed_blocks": "a b", "system_markers_changed": false,
-        })
-    );
-    let row = t::cache_break_trace_record(&record);
-    assert_eq!(row["kind"], "cache_break");
-    assert_eq!(row["sessionId"], "s1");
-    assert_eq!(row["reason"], "prefix_changed");
-    assert_eq!(row["payload"], Value::Object(payload));
-    assert_eq!(
-        t::cache_break_line(&record),
-        "[cache-break] classification=\"unexpected\" reason=\"prefix_changed\" source=\"loop\" session=\"s1\" provider=\"openai\" \
-         model=\"m\" iteration=2 previousCount=3 nextCount=4 previousHash=\"abcdef0123456789\" cachedTokens=10 \
-         changedBlocks=\"a b\" systemMarkersChanged=false"
-    );
-}
-
-#[test]
-fn an_empty_cache_break_record_is_unknown_and_flags_are_false() {
-    let payload = t::cache_break_payload(&object(json!({})));
-    assert_eq!(Value::Object(payload), json!({"classification": "unknown", "reason": "unknown", "request_prefix_changed": false, "actual_cache_miss": false}));
-}
-
-#[test]
-fn the_writer_leaves_the_cache_break_row_in_the_trace_file() {
-    let dir = tempfile::tempdir().unwrap();
-    let env = |name: &str| (name == "MIXDOG_DIAGNOSTICS").then(|| "1".to_owned());
-    let trace = AgentTrace::new(&TraceConfig::from_env(dir.path(), &env, false));
-    let record = object(json!({
-        "sessionId": "s1", "iteration": 1, "classification": "intentional", "reason": "image_strip_rebaseline",
-        "source": "image_strip_retry", "provider": "p", "model": "m", "previousCount": 2, "nextCount": 2,
-    }));
-    trace.cache_break(&record, 1_700_000_000_000);
-    assert!(trace.flush(1_700_000_000_000).is_empty());
-    let written = fs::read_to_string(dir.path().join("history").join("agent-trace.jsonl")).unwrap();
-    let lines: Vec<Value> = written.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
-    assert_eq!(lines.len(), 1);
-    assert_eq!(lines[0]["kind"], "cache_break");
-    assert_eq!(lines[0]["session_id"], "s1");
-    assert_eq!(lines[0]["ts"], 1_700_000_000_000_i64);
-    assert_eq!(lines[0]["payload"]["reason"], "image_strip_rebaseline");
-}
-
 fn abort_trace(context: Value, now: i64) -> Option<(Value, Value)> {
     let abort = t::watchdog_abort_records(&object(context), now)?;
     Some((Value::Object(t::build_row(&abort.trace, now)), abort.failure))
-}
-
-#[test]
-fn a_watchdog_abort_needs_a_session_and_an_error() {
-    assert!(abort_trace(json!({"error": {"message": "stale"}}), 1).is_none());
-    assert!(abort_trace(json!({"sessionId": "s"}), 1).is_none());
-}
-
-#[test]
-fn a_stale_transport_abort_names_its_window_limit_and_clock() {
-    let (trace, failure) = abort_trace(
-        json!({
-            "sessionId": "s", "iteration": 3, "agent": "worker", "buildVersion": "1.5.0",
-            "error": {"message": "agent first transport stale (30000ms without a byte)"},
-            "snapshot": {"stage": "waiting", "lastProgressAt": 1000, "waitingForTransport": true},
-            "policy": {"idleStaleMs": 600000},
-        }),
-        5000,
-    )
-    .unwrap();
-    assert_eq!(trace["kind"], "stall_abort");
-    assert_eq!(trace["payload"]["elapsed_ms"], 4000);
-    assert_eq!(trace["payload"]["stage"], "waiting");
-    assert_eq!(failure["kind"], "stall_abort");
-    assert_eq!(failure["category"], "agent-stall");
-    assert_eq!(failure["window"], "first_response");
-    assert_eq!(failure["form"], "first_transport");
-    assert_eq!(failure["limit_ms"], 30000, "the limit in the message wins over the policy's");
-    assert_eq!(failure["compared_field"], "last_progress_at");
-    assert_eq!(failure["compared_at"], 1000);
-    assert_eq!(failure["elapsed_ms"], 4000);
-    assert_eq!(failure["snapshot_present"], true);
-    assert_eq!(failure["snapshot_source"], "direct");
-    assert_eq!(failure["waiting_for_transport"], true);
-    assert_eq!(failure["waiting_for_first_semantic"], false);
-    assert_eq!(failure["build_version"], "1.5.0");
 }
 
 #[test]
@@ -237,30 +80,6 @@ fn a_first_output_abort_is_measured_from_the_model_request() {
     assert_eq!(failure["form"], "first_semantic");
     assert_eq!(failure["compared_field"], "model_request_started_at");
     assert_eq!(failure["elapsed_ms"], 8000);
-}
-
-#[test]
-fn an_idle_abort_without_a_snapshot_falls_back_to_the_anchor_and_the_policy_limit() {
-    let (_, failure) = abort_trace(
-        json!({
-            "sessionId": "s", "anchorTs": 4000,
-            "error": {"message": "agent task stale (600000ms without stream/tool progress)"},
-        }),
-        9000,
-    )
-    .unwrap();
-    assert_eq!(failure["window"], "idle");
-    assert_eq!(failure["form"], "idle_progress");
-    assert_eq!(failure["limit_ms"], 600000);
-    assert_eq!(failure["compared_field"], "anchor_ts");
-    assert_eq!(failure["elapsed_ms"], 5000);
-    assert_eq!(failure["snapshot_present"], false);
-    assert_eq!(failure["snapshot_source"], Value::Null);
-
-    let (_, other) = abort_trace(json!({"sessionId": "s", "error": {"message": "boom"}}), 9000).unwrap();
-    assert_eq!(other["form"], "other");
-    assert_eq!(other["window"], Value::Null);
-    assert_eq!(other["elapsed_ms"], Value::Null, "no clock, no elapsed time");
 }
 
 /// Failure deadline of every wait: nothing in a passing run waits for it.

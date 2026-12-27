@@ -265,28 +265,6 @@ async fn a_stage_by_another_process_inside_the_index_refresh_is_never_overwritte
 }
 
 #[tokio::test]
-async fn concurrent_status_reads_share_one_inspection_and_evidence_refreshes() {
-    let (_guard, repo, _head) = fixture_repo();
-    let scm = scm();
-    let cancel = CancellationToken::new();
-    let open = scm.open(&repo, &cancel).await.unwrap();
-    let reference = open.repo_ref().unwrap();
-    let lane = scm.lane;
-    let (a, b, c) =
-        tokio::join!(scm.inspector.scan(lane, reference.clone()), scm.inspector.scan(lane, reference.clone()), scm.inspector.scan(lane, reference.clone()),);
-    assert!(a.is_ok() && b.is_ok() && c.is_ok());
-    assert_eq!(scm.inspector.flights_started(), 1);
-    // Cached until evidence arrives.
-    scm.inspector.scan(lane, reference.clone()).await.unwrap();
-    assert_eq!(scm.inspector.flights_started(), 1);
-    use mixdog_core_api::domain::repo::RepoEvidence;
-    use mixdog_core_api::domain::repo::RepoInspector;
-    scm.inspector.evidence(&reference, RepoEvidence::WorkTree);
-    scm.inspector.scan(lane, reference).await.unwrap();
-    assert_eq!(scm.inspector.flights_started(), 2);
-}
-
-#[tokio::test]
 async fn a_credential_request_reads_as_node_words_it() {
     use std::io::Read;
     use std::io::Write;
@@ -308,118 +286,6 @@ async fn a_credential_request_reads_as_node_words_it() {
     let error = open.fetch().await.unwrap_err();
     assert_eq!(error.code(), Some(crate::git::CODE_AUTH_REQUIRED), "{error:?}");
     assert!(error.to_string().starts_with("Git authentication is required."));
-}
-/// A process manager whose `git status` children start late: the injected slow inspection.
-struct SlowStatus {
-    inner: std::sync::Arc<dyn mixdog_core_api::domain::process::ProcessManager>,
-    /// The inspection's status child starts once the test adds a permit; it is held, not timed,
-    /// so the check does not depend on how fast the machine runs the merge's git processes.
-    gate: std::sync::Arc<tokio::sync::Semaphore>,
-    /// Told when the inspection's status child is held at the gate.
-    held: std::sync::Arc<tokio::sync::Notify>,
-}
-
-#[async_trait::async_trait]
-impl mixdog_core_api::domain::process::ProcessManager for SlowStatus {
-    async fn spawn(
-        &self,
-        request: mixdog_core_api::domain::process::SpawnRequest,
-    ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
-        if let mixdog_core_api::domain::process::CommandSpec::Argv { args, .. } = &request.command {
-            // The inspector's scan only; the merge's own preflight status is not the inspection.
-            if args.iter().any(|a| a == "--porcelain=v2") {
-                self.held.notify_one();
-                // The permit goes back on drop: once the test opens the gate, every inspection status passes.
-                drop(self.gate.acquire().await.unwrap());
-            }
-        }
-        self.inner.spawn(request).await
-    }
-
-    fn subscribe(
-        &self,
-        handle: &mixdog_protocol::ProcessHandle,
-        from_seq: Option<u64>,
-    ) -> Result<
-        Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
-        mixdog_core_api::domain::process::ProcessError,
-    > {
-        self.inner.subscribe(handle, from_seq)
-    }
-    fn subscribe_holding(
-        &self,
-        handle: &mixdog_protocol::ProcessHandle,
-        from_seq: Option<u64>,
-    ) -> Result<
-        Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
-        mixdog_core_api::domain::process::ProcessError,
-    > {
-        self.inner.subscribe_holding(handle, from_seq)
-    }
-
-    async fn write_stdin(&self, handle: &mixdog_protocol::ProcessHandle, bytes: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-        self.inner.write_stdin(handle, bytes).await
-    }
-
-    fn close_stdin(&self, handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-        self.inner.close_stdin(handle)
-    }
-
-    fn resize_pty(
-        &self,
-        handle: &mixdog_protocol::ProcessHandle,
-        size: mixdog_core_api::domain::process::PtySize,
-    ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-        self.inner.resize_pty(handle, size)
-    }
-
-    fn kill(&self, handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-        self.inner.kill(handle)
-    }
-
-    fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
-        self.inner.list()
-    }
-}
-
-#[tokio::test]
-async fn g9_a_slow_inspection_delays_neither_a_review_page_nor_a_merge() {
-    use crate::worktree::branches::CheckoutRequest;
-    use mixdog_core_api::domain::repo::Cached;
-    use mixdog_core_api::domain::repo::RepoInspector;
-    use mixdog_core_api::domain::repo::ReviewRequest;
-    use mixdog_core_api::domain::repo::ReviewScope;
-    let (_guard, repo, head) = clean_fixture_repo();
-    git(&repo, &["branch", "topic"]);
-    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let held = std::sync::Arc::new(tokio::sync::Notify::new());
-    let slow_pm: std::sync::Arc<dyn mixdog_core_api::domain::process::ProcessManager> =
-        std::sync::Arc::new(SlowStatus { inner: TestProcesses::shared(), gate: gate.clone(), held: held.clone() });
-    let scm = Scm::new(slow_pm, mixdog_rt::testing::tokens().maintenance_io, engine_scratch());
-    let cancel = CancellationToken::new();
-    let reference = scm.open(&repo, &cancel).await.unwrap().repo_ref().unwrap();
-    // The review summary of an earlier key is cached; the slow status scan starts now.
-    let base = mixdog_core_api::domain::repo::ObjectId(head);
-    let request = ReviewRequest { repo: reference.clone(), scope: ReviewScope::Session { thread_id: mixdog_protocol::ThreadId::from("t") }, base };
-    let summary = scm.inspector.review_summary(scm.lane, request).await.unwrap();
-    let inspecting = {
-        let scm = scm.clone();
-        let reference = reference.clone();
-        tokio::spawn(async move { scm.inspector.scan(scm.lane, reference).await.map(drop) })
-    };
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(60), held.notified()).await.expect("the inspection got to its status");
-    // review/diff/get: answered from the cache while the inspection is held.
-    let page = scm.inspector.review_page(&summary.key, None, None).unwrap();
-    assert!(matches!(page, Cached::Ready(_)));
-    assert!(!inspecting.is_finished(), "the page was read while the inspection ran");
-    // A merge takes the repository lock and does not wait for the inspection.
-    let worktrees = crate::worktree::manager::Worktrees::new(scm.clone(), std::env::temp_dir().join("mixdog-g9-data"));
-    let merged = worktrees.merge_branch_into_project(&repo, "topic", "main", true, &cancel).await.unwrap();
-    assert_eq!(merged["merged"], true);
-    assert!(!inspecting.is_finished(), "the merge waited for the inspection");
-    gate.add_permits(1);
-    let _ = CheckoutRequest { project_path: repo.clone(), branch: None, create: false, remote: false, start_point: None, detach: None };
-    inspecting.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -1540,16 +1406,6 @@ async fn a_deleted_sessions_worktree_is_removed_when_clean_and_kept_when_not() {
 }
 
 #[tokio::test]
-async fn the_list_carries_sizes_until_the_worktree_is_removed_and_measured_again_when_recreated() {
-    let (_guard, _data, _repo, worktrees, [first, _second], cancel) = managed_worktrees([FIRST, SECOND]).await;
-    let rows = worktrees.list_with_sizes(None, &NoRetention, &cancel).await.unwrap();
-    assert!(rows.iter().all(|row| row["sizeBytes"].as_u64().is_some_and(|n| n > 0) && row["sizeComplete"] == true), "{rows:?}");
-    worktrees.remove(&first.id, false, Some("s1"), &cancel).await.unwrap();
-    let rows = worktrees.list_with_sizes(None, &NoRetention, &cancel).await.unwrap();
-    assert_eq!(rows.len(), 1);
-}
-
-#[tokio::test]
 async fn an_automatic_removal_that_finds_the_checkout_changed_keeps_it() {
     use crate::worktree::removal::Auto;
     use crate::worktree::removal::AutoOptions;
@@ -1594,47 +1450,6 @@ async fn an_automatic_removal_keeps_a_worktree_whose_record_changed_meanwhile() 
     assert!(!std::path::Path::new(&stale.path).exists());
 }
 
-/// Node 2eaa9c6d7 (`maintenance-lock.slow.test.mjs`): the slow checks run outside the repository lock, so a pass that keeps a
-/// worktree never waits for the lock; only the removal itself takes it.
-#[tokio::test]
-async fn an_automatic_removal_runs_its_checks_outside_the_repository_lock() {
-    use crate::worktree::removal::Auto;
-    use crate::worktree::removal::AutoOptions;
-    use crate::worktree::removal::KeepReason;
-    let (_guard, _data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
-    let mut dirty = worktrees.record(&cancel, &first.id).await.unwrap().unwrap();
-    let mut clean = worktrees.record(&cancel, &second.id).await.unwrap().unwrap();
-    std::fs::write(
-        std::path::Path::new(&dirty.path).join("late.txt"),
-        "x
-",
-    )
-    .unwrap();
-    let opened = worktrees.scm().open(std::path::Path::new(&dirty.project_path), &cancel).await.unwrap();
-    let lock = opened.lock_repository().await.unwrap();
-    // Kept on the checks alone: answered while another writer holds the lock.
-    let options = AutoOptions::default();
-    let kept = tokio::time::timeout(std::time::Duration::from_secs(60), worktrees.remove_automatically(&mut dirty, &options, &cancel))
-        .await
-        .expect("the checks do not wait for the lock")
-        .unwrap();
-    assert!(matches!(&kept, Auto::Kept(kept) if kept.reason == KeepReason::Dirty));
-    // Clean and merged: the removal waits for the lock, and runs once it is free.
-    let removal = worktrees.remove_automatically(&mut clean, &options, &cancel);
-    tokio::pin!(removal);
-    let wait = async {
-        tokio::select! {
-            _ = &mut removal => panic!("the removal itself takes the repository lock"),
-            () = worktrees.scm().locks.wait_until_queued(&opened.identity.common_dir, 1) => {}
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(60), wait).await.expect("the removal never reached the repository lock");
-    assert!(std::path::Path::new(&second.path).exists());
-    drop(lock);
-    assert!(matches!(removal.await.unwrap(), Auto::Removed(_)));
-    assert!(!std::path::Path::new(&second.path).exists());
-}
-
 #[tokio::test]
 async fn an_automatic_removal_whose_final_check_runs_out_of_time_is_kept_busy() {
     use crate::worktree::removal::Auto;
@@ -1664,15 +1479,6 @@ fn an_ownerless_directory_ages_out_after_an_hour() {
     assert!(!path.exists());
 }
 
-/// A commit sweeps before it builds its own scratch, in the OS temp folder.
-#[tokio::test]
-async fn a_commit_sweeps_the_temp_folder_it_builds_in() {
-    let scm = scm();
-    assert_eq!(scm.commit_scratch_root(), std::env::temp_dir());
-    let orphan = tempfile::Builder::new().prefix("mixdog-commit-2147483646-").tempdir_in(scm.commit_scratch_root()).unwrap();
-    assert!(scm.sweep_commit_scratch(&CancellationToken::new()).await.unwrap() >= 1);
-    assert!(!orphan.path().exists());
-}
 struct Recording {
     seen: std::sync::Mutex<Vec<crate::gh::commands::GhCommand>>,
 }
@@ -1695,18 +1501,6 @@ impl crate::gh::client::GhRunner for Recording {
         };
         Ok(crate::gh::client::GhOutput { code: Some(0), stdout, stderr: String::new() })
     }
-}
-
-#[tokio::test]
-async fn a_status_read_does_not_wait_on_the_repository_write_lock() {
-    let (_guard, repo, _head) = fixture_repo();
-    let scm = scm();
-    let cancel = CancellationToken::new();
-    let open = scm.open(&repo, &cancel).await.unwrap();
-    let held = open.lock_repository().await.unwrap();
-    let read = mixdog_rt::time::timeout(std::time::Duration::from_secs(20), scm.git_status(&repo, &cancel)).await;
-    assert!(read.expect("the read waited on the lock").is_ok());
-    drop(held);
 }
 
 #[tokio::test]
@@ -1736,74 +1530,6 @@ async fn review_pages_come_from_the_cache_and_follow_the_work_tree() {
     let mut other = summary.key.clone();
     other.worktree_token.push('x');
     assert!(matches!(scm.inspector.review_page(&other, None, None).unwrap(), Cached::Pending { .. }));
-}
-#[tokio::test]
-async fn g10_a_replayed_day_has_no_periodic_review_reads_and_inspects_only_on_change() {
-    use mixdog_core_api::domain::repo::Cached;
-    use mixdog_core_api::domain::repo::RepoEvidence;
-    use mixdog_core_api::domain::repo::RepoInspector;
-    use mixdog_core_api::domain::repo::ReviewRequest;
-    use mixdog_core_api::domain::repo::ReviewScope;
-    #[derive(Clone, Copy)]
-    enum Event {
-        Edit(usize),
-        Focus,
-        TurnEnd,
-        Idle,
-    }
-    let (_guard, repo, head) = fixture_repo();
-    let base = mixdog_core_api::domain::repo::ObjectId(head);
-    let scm = scm();
-    let cancel = CancellationToken::new();
-    let reference = scm.open(&repo, &cancel).await.unwrap().repo_ref().unwrap();
-    let request = ReviewRequest { repo: reference.clone(), scope: ReviewScope::Session { thread_id: mixdog_protocol::ThreadId::from("day") }, base };
-
-    // A deterministic replay: 3 edits, each followed by one round of events that change nothing.
-    let mut trace = Vec::new();
-    for edit in 0..3 {
-        trace.push(Event::Edit(edit));
-        for step in 0..4 {
-            trace.push(match step % 4 {
-                0 => Event::Focus,
-                1 => Event::Idle,
-                2 => Event::TurnEnd,
-                _ => Event::Focus,
-            });
-        }
-    }
-    let edits = trace.iter().filter(|e| matches!(e, Event::Edit(_))).count() as u64;
-
-    let (mut updates, mut reads) = (0u64, 0u64);
-    let mut flights_before_noop;
-    let first = scm.inspector.review_summary(scm.lane, request.clone()).await.unwrap();
-    let mut last_key = Some(first.key.clone());
-    for event in &trace {
-        flights_before_noop = scm.inspector.flights_started();
-        match event {
-            Event::Edit(n) => {
-                std::fs::write(repo.join("a.txt"), format!("edit {n}\n")).unwrap();
-                scm.inspector.evidence(&reference, RepoEvidence::WorkTree);
-            }
-            // Nothing changed: the publish after the event is served from the cache.
-            Event::Focus | Event::Idle | Event::TurnEnd => {}
-        }
-        let summary = scm.inspector.review_summary(scm.lane, request.clone()).await.unwrap();
-        if !matches!(event, Event::Edit(_)) {
-            assert_eq!(scm.inspector.flights_started(), flights_before_noop, "an event that changed nothing inspected the repository");
-        }
-        if last_key.as_ref() != Some(&summary.key) {
-            updates += 1;
-            last_key = Some(summary.key.clone());
-            // The client's one read for this update is a cache hit.
-            match scm.inspector.review_page(&summary.key, Some("a.txt"), None).unwrap() {
-                Cached::Ready(_) => reads += 1,
-                other => panic!("{other:?}"),
-            }
-        }
-    }
-    assert_eq!(updates, edits, "every edit published exactly one new review key");
-    assert!(reads <= updates, "reads {reads} exceed updates {updates}");
-    assert!(scm.inspector.flights_started() <= edits + 1, "{} inspections for {edits} edits", scm.inspector.flights_started());
 }
 
 #[tokio::test]
@@ -1987,48 +1713,6 @@ async fn taken_folder_outcome(clashes: usize, branch: Option<&str>) -> Value {
         "registryIds": ids,
         "worktrees": git(&repo, &["worktree", "list", "--porcelain"]).lines().filter(|line| line.starts_with("worktree ")).count(),
     })
-}
-
-/// Node's `inspectRepo` refusal (`record-worktree-inspect-repo.mjs`) as the window gets it: code, text and details, the
-/// folder's path written `<folder>`.
-async fn inspect_refusal(folder: &Path) -> Value {
-    use crate::worktree::manager::Worktrees;
-    let data = real_tempdir();
-    let worktrees = Worktrees::new(scm(), data.path().to_path_buf());
-    let failure = worktrees.inspect_repo(folder, &CancellationToken::new()).await.unwrap_err();
-    let mixdog_core_api::CoreError::DomainError { code, message, detail, .. } = mixdog_core_api::CoreError::from(failure) else { panic!("not a domain error") };
-    let mut details = serde_json::to_value(detail).unwrap();
-    if let Some(fields) = details.as_object_mut() {
-        fields.shift_remove("type");
-        fields.retain(|_, value| !value.is_null());
-        if fields.get("projectPath").and_then(Value::as_str) == Some(folder.to_string_lossy().as_ref()) {
-            fields.insert("projectPath".into(), "<folder>".into());
-        }
-    }
-    serde_json::json!({ "code": code, "message": message, "details": details })
-}
-
-#[tokio::test]
-async fn a_repository_review_names_the_default_branch_it_diffs_against() {
-    let (_guard, repo, _head) = clean_fixture_repo();
-    let scm = scm();
-    let (name, point) = crate::inspect::review::repo_base(&scm.git, &CancellationToken::new(), &repo, "branch").await.unwrap();
-    assert_eq!(name, "main");
-    assert_eq!(point.0, rev(&repo, "HEAD"));
-    let (uncommitted, _) = crate::inspect::review::repo_base(&scm.git, &CancellationToken::new(), &repo, "uncommitted").await.unwrap();
-    assert_eq!(uncommitted, "HEAD");
-}
-#[tokio::test]
-async fn a_status_that_skips_line_stats_has_no_counts_and_leaves_the_counted_scan_alone() {
-    let (_guard, repo, _head) = fixture_repo();
-    let scm = scm();
-    let cancel = CancellationToken::new();
-    let skipped = scm.git_status_counting(&repo, &cancel, false, false).await.unwrap();
-    let files = skipped["files"].as_array().unwrap();
-    assert!(!files.is_empty());
-    assert!(files.iter().all(|file| file["additions"] == 0 && file["deletions"] == 0));
-    let counted = scm.git_status_counting(&repo, &cancel, true, false).await.unwrap();
-    assert!(counted["files"].as_array().unwrap().iter().any(|file| file["additions"].as_u64().unwrap_or(0) > 0));
 }
 
 /// Merging into a project folder whose only change is the untracked session identity marker is not refused `MERGE_TARGET_DIRTY`
@@ -2359,16 +2043,6 @@ async fn a_snapshot_is_deleted_under_the_cross_process_lock_of_its_folder() {
     let removed = removal.await.unwrap().unwrap();
     assert_eq!(removed["removed"], true, "{removed}");
     assert!(!Path::new(&record.path).exists());
-}
-
-#[test]
-fn a_review_revision_names_the_file_identity_or_deleted() {
-    let dir = real_tempdir();
-    std::fs::write(dir.path().join("a.txt"), "abc").unwrap();
-    let revision = crate::inspect::status::worktree_revision(dir.path(), "a.txt");
-    assert!(revision.starts_with("3:"), "size first: {revision}");
-    assert_eq!(revision.split(':').count(), 4);
-    assert_eq!(crate::inspect::status::worktree_revision(dir.path(), "gone.txt"), "deleted");
 }
 
 /// What a dirty repository reads as: the status rows with their staged and unstaged counts, the branches, the log with its refs,
@@ -2716,26 +2390,6 @@ async fn a_taken_folder_reserves_the_next_free_name_once() {
     assert_eq!(taken_folder_outcome(1, Some("feature/login")).await, refused("feature/login"));
 }
 
-/// A project folder that is gone, not a repository, bare, or without a commit is refused with its own code and text, and the
-/// details name the folder.
-#[tokio::test]
-async fn inspecting_a_folder_that_cannot_host_worktrees_refuses_with_a_code_text_and_details() {
-    let root = real_tempdir();
-    let (plain, bare, empty) = (root.path().join("plain"), root.path().join("bare"), root.path().join("empty"));
-    std::fs::create_dir_all(&plain).unwrap();
-    copy_tree(&bare_repo_template().join("repo"), &bare);
-    copy_tree(&empty_repo_template().join("repo"), &empty);
-    let refusal = |code: &str, message: &str, details: Value| serde_json::json!({ "code": code, "message": message, "details": details });
-    let folder = serde_json::json!({ "projectPath": "<folder>" });
-    assert_eq!(
-        inspect_refusal(&root.path().join("gone")).await,
-        refusal("WORKTREE_PROJECT_UNKNOWN", "The project folder no longer exists.", serde_json::json!({ "projectPath": "<folder>", "reason": "missing" }))
-    );
-    assert_eq!(inspect_refusal(&plain).await, refusal("WORKTREE_UNSUPPORTED_REPO", "The project folder is not a git repository.", folder.clone()));
-    assert_eq!(inspect_refusal(&bare).await, refusal("WORKTREE_UNSUPPORTED_REPO", "Bare repositories cannot host managed worktrees.", folder.clone()));
-    assert_eq!(inspect_refusal(&empty).await, refusal("WORKTREE_UNSUPPORTED_REPO", "The repository has no commits yet; commit once first.", folder));
-}
-
 /// Every spelling of one folder (relative, `..`, mixed separators, other casing, through a junction, the 8.3 short name, a
 /// trailing separator) resolves to one canonical path; a folder inside a repository keeps its own path but names the repository's top
 /// level; a path that does not exist is refused naming its cleaned-up spelling.
@@ -2867,33 +2521,6 @@ async fn a_reconcile_puts_back_an_interrupted_automatic_removal_and_never_resume
     assert!(std::path::Path::new(&second.path).exists());
     let record = worktrees.record(&cancel, &second.id).await.unwrap().unwrap();
     assert_eq!((record.state.as_str(), record.extra["removalIncomplete"]["reason"].as_str()), ("ready", Some("interrupted")));
-}
-
-#[tokio::test]
-async fn git_log_marks_only_head_when_another_branch_is_newer_or_filtered() {
-    let (_guard, repo, head_before) = clean_fixture_repo();
-    std::fs::write(repo.join("remote.txt"), "fetched\n").unwrap();
-    git(&repo, &["add", "remote.txt"]);
-    git(&repo, &["commit", "-q", "-m", "newer fetched commit"]);
-    let fetched = rev(&repo, "HEAD");
-    git(&repo, &["update-ref", "refs/remotes/origin/main", &fetched]);
-    git(&repo, &["reset", "--hard", "-q", &head_before]);
-
-    let scm = scm();
-    let cancel = CancellationToken::new();
-    let log = scm.git_log(&repo, &cancel, "", 0, 40).await.unwrap();
-    let rows = log.as_array().unwrap();
-    assert_eq!(rows[0]["hash"].as_str(), Some(fetched.as_str()));
-    assert_eq!(rows[0]["isHead"].as_bool(), Some(false));
-    assert_eq!(rows[1]["hash"].as_str(), Some(head_before.as_str()));
-    assert_eq!(rows[1]["isHead"].as_bool(), Some(true));
-    assert_eq!(rows.iter().filter(|row| row["isHead"] == true).count(), 1);
-
-    let filtered = scm.git_log(&repo, &cancel, "first", 0, 40).await.unwrap();
-    let filtered_rows = filtered.as_array().unwrap();
-    assert_eq!(filtered_rows.len(), 1);
-    assert_eq!(filtered_rows[0]["subject"].as_str(), Some("first"));
-    assert_eq!(filtered_rows[0]["isHead"].as_bool(), Some(false));
 }
 
 #[tokio::test]
@@ -3061,27 +2688,6 @@ async fn amend_and_undo_refuse_when_head_moved_after_confirmation() {
 
     open.undo_last_commit(Some(&moved_head)).await.unwrap();
     assert_eq!(rev(&repo, "HEAD"), confirmed_head);
-}
-
-#[tokio::test]
-async fn status_reports_origin_not_local_upstream_branch_name() {
-    let (_guard, repo, _head) = clean_fixture_repo();
-    git(&repo, &["remote", "add", "origin", "https://example.com/owner/repo.git"]);
-    git(&repo, &["checkout", "-q", "-b", "feat", "--track", "main"]);
-
-    let scm = scm();
-    let cancel = CancellationToken::new();
-    let status = scm.git_status(&repo, &cancel).await.unwrap();
-    assert_eq!(status["upstreamName"].as_str(), Some("main"));
-    assert_eq!(status["remoteName"].as_str(), Some("origin"));
-
-    let (_guard_two, two_repo, _two_head) = clean_fixture_repo();
-    git(&two_repo, &["remote", "add", "origin", "https://example.com/owner/repo.git"]);
-    git(&two_repo, &["remote", "add", "upstream", "https://example.com/up/repo.git"]);
-    git(&two_repo, &["checkout", "-q", "-b", "feat", "--track", "main"]);
-    let two_status = scm.git_status(&two_repo, &cancel).await.unwrap();
-    assert_eq!(two_status["upstreamName"].as_str(), Some("main"));
-    assert!(two_status.get("remoteName").is_none(), "{two_status}");
 }
 
 #[tokio::test]

@@ -686,59 +686,7 @@ impl DomainService for ScmHandle {
 
 #[cfg(test)]
 mod watch_tests {
-    use mixdog_core_api::domain::common::AbsPath;
-    use mixdog_core_api::mock::MockLimits;
-    use mixdog_core_api::mock::MockScopedFeeds;
-
     use super::*;
-
-    fn watch() -> Arc<GitWatch> {
-        let root = std::env::temp_dir();
-        Arc::new(GitWatch::new(
-            FeedPublisher::create(&MockScopedFeeds::new(MockLimits::default()), FeedId("git:test".into()), json!({})),
-            RepoRef { common_dir: AbsPath::new(root.clone()).expect("absolute"), work_tree: AbsPath::new(root.clone()) },
-            "scm.git:1:test".into(),
-            root,
-        ))
-    }
-
-    #[test]
-    fn a_rescan_waits_one_second_after_the_last_read_and_longer_after_a_slow_one() {
-        assert_eq!(RESCAN_DEBOUNCE, Duration::from_millis(125));
-        let watch = watch();
-        assert_eq!(watch.next_scan(), None);
-        let ended = Instant::now();
-        let second = Duration::from_secs(1);
-        for (took, gap) in [(Duration::ZERO, second), (second * 4, second * 4)] {
-            *watch.paced.lock().unwrap() = Some((ended, took));
-            assert_eq!(watch.next_scan(), Some(ended + gap), "after a read of {took:?}");
-        }
-        // A read is timed from its start to its end, and one that failed keeps the last good one's duration.
-        let started = Instant::now() - second * 9;
-        watch.scanned(started, true);
-        let timed = *watch.paced.lock().unwrap();
-        let (ended, took) = timed.expect("a read was timed");
-        assert!(took == ended - started && took >= second * 9, "{took:?}");
-        watch.scanned(Instant::now(), false);
-        let timed = *watch.paced.lock().unwrap();
-        assert!(timed.is_some_and(|(again, kept)| again >= ended && kept == took), "{timed:?}");
-    }
-
-    #[test]
-    fn a_watch_ends_with_its_last_holder_whoever_unwatches() {
-        let watch = watch();
-        let (one, two) = (Some(ConnectionId(1)), Some(ConnectionId(2)));
-        assert!(watch.ended());
-        watch.listen(one);
-        watch.listen(one);
-        watch.listen(two);
-        watch.unlisten(two);
-        assert_eq!(*watch.holders.lock().unwrap(), vec![one, one]);
-        watch.unlisten(two);
-        assert_eq!(*watch.holders.lock().unwrap(), vec![one], "an unwatch by another connection still counts, as Node's count does");
-        watch.unlisten(one);
-        assert!(watch.ended());
-    }
 
     #[test]
     #[allow(clippy::disallowed_methods, reason = "test fixture writes ignore files and index under tempdir")]

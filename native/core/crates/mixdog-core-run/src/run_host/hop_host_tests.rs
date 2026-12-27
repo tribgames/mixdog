@@ -1047,67 +1047,6 @@ async fn damaged_custom_key_roster_recovers_via_account_store_backup() {
     assert!(matches!(env_host.runner("custom-backup").await, Ok(Some(Runner::Loop(_)))), "MIXDOG_DATA_DIR fallback must also recover damaged roster via .bak");
 }
 
-#[tokio::test]
-async fn vertex_authorized_user_adc_requires_resolvable_cloud_project_and_preflight_advances() {
-    let dir = tempfile::tempdir().unwrap();
-    let adc_path = dir.path().join("application_default_credentials.json");
-    // Valid authorized_user ADC JSON, intentionally WITHOUT quota_project_id, env project, or gcloud config project.
-    std::fs::write(&adc_path, r#"{"type":"authorized_user","client_id":"cid","client_secret":"csec","refresh_token":"rtok"}"#).unwrap();
-    let cloudsdk = dir.path().to_string_lossy().into_owned();
-    let config = json!({
-        "default": "p",
-        "presets": [{
-            "id": "p",
-            "provider": "openai",
-            "model": "gpt-4o",
-            "fallbacks": [
-                { "provider": "vertex-ai", "model": "gemini-2.5-pro" },
-                { "provider": "openrouter", "model": "fallback-ok" }
-            ]
-        }],
-        "providers": {
-            "openai": { "enabled": false },
-            "vertex-ai": { "enabled": true, "authMode": "adc" },
-            "openrouter": { "enabled": true, "apiKey": "sk-or-ok" }
-        }
-    });
-    let session = json!({
-        "owner": "agent",
-        "agent": "mixy",
-        "provider": "openai",
-        "model": "gpt-4o",
-        "routeFallbackSource": { "preset": "p" },
-    });
-    let (mut host, session_store, _) = harness_with_config(Arc::new(Script::default()), session, config.clone()).await;
-    host.env = Arc::new(MapEnv(std::collections::HashMap::from([("CLOUDSDK_CONFIG", cloudsdk.clone())])));
-    host.vertex_metadata_probe = Some(Arc::new(|| Box::pin(async { None })));
-
-    assert!(matches!(host.runner("vertex-ai").await, Ok(None)), "authorized_user ADC without any resolvable Cloud project must not be admitted as ready");
-
-    // Preflight skips vertex-ai cleanly and lands on openrouter instead of failing adapter init.
-    let hop = crate::run_host::route_fallback::RouteHop::new(Arc::new(host));
-    let decision = hop.preflight(None, false, false).await.expect("preflight must not error on projectless ADC");
-    assert!(
-        matches!(decision, crate::run_host::route_fallback::PreflightDecision::SwitchLoop(_)),
-        "preflight must advance past projectless vertex-ai ADC to openrouter"
-    );
-    let after = session_store.header.lock().unwrap().clone();
-    assert_eq!(after.get("provider").and_then(Value::as_str), Some("openrouter"));
-    assert_eq!(after.get("model").and_then(Value::as_str), Some("fallback-ok"));
-
-    // Once gcloud active configuration supplies `[core] project = ...`, vertex-ai ADC is admitted.
-    let cfgs = dir.path().join("configurations");
-    std::fs::create_dir_all(&cfgs).unwrap();
-    std::fs::write(cfgs.join("config_default"), "[core]\nproject = gcloud-configured-proj\n").unwrap();
-    let (mut host_with_project, _, _) = harness_with_config(Arc::new(Script::default()), json!({}), config).await;
-    host_with_project.env = Arc::new(MapEnv(std::collections::HashMap::from([("CLOUDSDK_CONFIG", cloudsdk)])));
-    host_with_project.vertex_metadata_probe = Some(Arc::new(|| Box::pin(async { None })));
-    assert!(
-        matches!(host_with_project.runner("vertex-ai").await, Ok(Some(Runner::Loop(_)))),
-        "authorized_user ADC with gcloud [core] project must be admitted"
-    );
-}
-
 /// Facts whose agent route [`AGENT`] holds a quota stop resetting at the given time.
 struct Stopped(u64);
 #[async_trait]

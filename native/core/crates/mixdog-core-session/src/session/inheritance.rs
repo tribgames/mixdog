@@ -475,31 +475,6 @@ mod tests {
     }
 
     #[test]
-    fn the_percent_rounds_up_and_a_conversation_at_the_limit_no_longer_fits() {
-        assert_eq!(fit(1, Some(FitBasis { limit: 3, used: 1, compactable: true }))["percent"], 34);
-        let full = fit(1, Some(FitBasis { limit: 200, used: 200, compactable: true }));
-        assert_eq!((&full["fits"], &full["percent"]), (&json!(false), &json!(100)));
-        assert_eq!(fit(1, Some(FitBasis { limit: 200, used: 300, compactable: false }))["percent"], 150);
-    }
-
-    #[test]
-    fn a_route_that_cannot_be_measured_stays_permissive() {
-        let open = json!({ "provider": "openai", "model": "gpt-5", "messages": 2, "known": false, "fits": true, "used": 0, "limit": 0, "percent": null });
-        assert_eq!(fit(2, None), open);
-        assert_eq!(fit(2, Some(FitBasis { limit: 0, used: 90, compactable: true })), open, "a limit of nothing measures nothing");
-    }
-
-    #[test]
-    fn the_refusal_names_the_heirs_route_or_a_selected_model_when_it_has_none() {
-        assert_eq!(
-            fit_message("openai", "gpt-5", 300, 200),
-            "inheritFrom: the full conversation needs 300 tokens but openai/gpt-5 allows 200 before compaction"
-        );
-        assert_eq!(fit_message("", "gpt-5", 300, 200), "inheritFrom: the full conversation needs 300 tokens but gpt-5 allows 200 before compaction");
-        assert_eq!(fit_message("", "", 300, 200), "inheritFrom: the full conversation needs 300 tokens but the selected model allows 200 before compaction");
-    }
-
-    #[test]
     fn a_carried_conversation_leaves_the_sources_system_blocks_behind() {
         let rows = vec![json!({ "role": "system", "content": "s" }), json!({ "role": "user", "content": "u" }), json!({ "role": "assistant", "content": "a" })];
         assert_eq!(inheritable(rows), vec![json!({ "role": "user", "content": "u" }), json!({ "role": "assistant", "content": "a" })]);

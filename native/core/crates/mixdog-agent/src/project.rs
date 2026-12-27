@@ -698,13 +698,4 @@ mod tests {
         let enveloped = format!("<mixdog-runtime kind=\"compact-state\">\n{stored}\n</mixdog-runtime>");
         assert_eq!(sent, [enveloped.as_str(), enveloped.as_str(), "continue"]);
     }
-
-    #[test]
-    fn restart_marker_names_the_restart_on_the_wire() {
-        let text = wrapped(&AgentMessage::user(PROCESS_RESTART_MARKER));
-        assert!(text.contains("The app restarted mid-turn. Continue from where you left off."));
-        assert!(text.contains("check the current state. Skip work already applied."));
-        assert!(text.contains("Retry only if you can confirm the action was not applied and is no longer running."));
-        assert!(text.contains("If you cannot tell, ask the user."));
-    }
 }

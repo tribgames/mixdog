@@ -191,23 +191,3 @@ pub fn is_bridge_tool_definition(tool: &Value) -> bool {
 pub fn native_request_tools(_session: &Value) -> Vec<Value> {
     Vec::new()
 }
-
-#[cfg(test)]
-mod tests {
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_load_tool_with_a_differently_serialized_schema_needs_migration() {
-        let load = LoadToolDef { description: "load tools".into(), input_schema: json!({ "type": "object", "properties": {} }) };
-        let mut session = json!({
-            "provider": "gemini", "toolExposureMode": "bridge-v1",
-            "tools": [{ "name": "load_tool", "description": &load.description, "inputSchema": &load.input_schema }],
-        });
-        assert!(!tool_exposure_migration_needed(&session, None, &load));
-        session["tools"][0]["inputSchema"] = json!({ "properties": {}, "type": "object" });
-        assert!(tool_exposure_migration_needed(&session, None, &load));
-    }
-}

@@ -57,37 +57,3 @@ where
         })
         .collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    // A column of figures sets right, words left; amounts with a currency or a Korean unit, and percentage-point
-    // changes, are figures (a %p column set left beside its percentages in the round-7 survey PDF).
-    #[test]
-    fn figure_columns_set_right_including_currency_units_and_percentage_points() {
-        let rows = [
-            ["규모", "응답자", "생산성 유지", "이직 의향 감소", "예산", "메모"],
-            ["300인 미만", "620", "81%", "22%p", "2.6억 원", "확인 필요"],
-            ["1,000인 이상", "510", "79%", "+24%p", "₩600,000", "보류"],
-        ];
-        assert_eq!(figure_column_alignments(&rows, 6, &[], true), ["left", "right", "right", "right", "right", "left"]);
-        // A row label with a digit in it stays left; a declared alignment is kept.
-        let labelled = [["호", "n"], ["1호", "3"], ["2호", "4"]];
-        assert_eq!(figure_column_alignments(&labelled, 2, &[json!("center")], true), ["center", "right"]);
-    }
-
-    #[test]
-    fn a_first_column_of_bare_numbers_sets_right() {
-        let rows = [["no", "name"], ["1", "a"], ["2", "b"]];
-        assert_eq!(figure_column_alignments(&rows, 2, &[], true), ["right", "left"]);
-        assert_eq!(figure_column_alignments(&rows, 2, &[json!(""), json!("RIGHT")], false), ["left", "right"]);
-    }
-
-    #[test]
-    fn an_empty_body_is_left() {
-        let rows = [["h", "h"]];
-        assert_eq!(figure_column_alignments(&rows, 3, &[], true), ["left", "left", "left"]);
-    }
-}

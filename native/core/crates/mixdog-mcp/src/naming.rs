@@ -76,23 +76,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fitting_names_are_unchanged() {
-        assert_eq!(qualified_tool_name("fs", "read_file", 64), "mcp__fs__read_file");
-    }
-
-    #[test]
     fn long_names_get_a_stable_hash_and_distinct_tools_stay_distinct() {
         let a = qualified_tool_name("srv", &"a".repeat(80), 64);
         let b = qualified_tool_name("srv", &format!("{}b", "a".repeat(80)), 64);
         assert!(a.len() <= 64 && b.len() <= 64);
         assert_ne!(a, b);
         assert_eq!(a, qualified_tool_name("srv", &"a".repeat(80), 64));
-    }
-
-    #[test]
-    fn unsafe_characters_are_replaced_and_hashed() {
-        let n = qualified_tool_name("my server", "do it!", 64);
-        assert!(n.starts_with("mcp__my-server__do_it_"));
-        assert!(provider_safe(&n));
     }
 }

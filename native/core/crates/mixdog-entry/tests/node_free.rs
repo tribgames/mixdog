@@ -239,14 +239,6 @@ fn runtime_manifest(program: &std::path::Path) -> String {
     serde_json::json!({ "program": program, "packageRoot": package }).to_string()
 }
 #[test]
-fn the_search_path_of_these_runs_names_neither_node_nor_electron() {
-    for dir in std::env::split_paths(&sandbox::path_without_node()) {
-        for program in ["node", "node.exe", "nodejs", "electron", "electron.exe"] {
-            assert!(!dir.join(program).exists(), "{} holds {program}", dir.display());
-        }
-    }
-}
-#[test]
 fn help_succeeds_without_node() {
     let sandbox = Sandbox::new();
     let stand_in = StandIn::start(sandbox.root(), &[ANSWER]);

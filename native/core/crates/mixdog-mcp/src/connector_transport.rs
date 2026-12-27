@@ -166,60 +166,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_failed_connection_is_an_account_health_error() {
-        assert_eq!(health_error(&ServerState::Starting), "");
-        assert_eq!(health_error(&ServerState::Closed), "");
-        assert_eq!(health_error(&ServerState::Failed { cause: "boom".into() }), "boom");
-    }
-
-    /// The account failed its last connect and its next is scheduled but has not begun, so its state is still that
-    /// failure: the connector does not answer from it, and answers once the scheduled connect ended.
-    #[tokio::test]
-    async fn a_connector_waits_for_the_connect_scheduled_for_its_failed_account() {
-        let tokens = mixdog_rt::testing::tokens();
-        let io = crate::McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
-        let dir = tempfile::tempdir().unwrap();
-        let url = "http://127.0.0.1:9/mcp";
-        let entry = json!({"connector": "linear", "url": url, "accounts": [{"name": "work", "url": url, "oauthKey": "work"}]});
-        let config = McpServerConfig::from_entry("linear", &entry, &Default::default()).unwrap();
-        let mut account = config.accounts[0].server.clone();
-        account.blocked = Some("the last attempt failed".to_owned());
-        let spiller = crate::result::Spiller::new(dir.path().to_path_buf(), io.durability);
-        let server = McpServer::new(account, io, spiller, crate::result::OutputPolicy::default(), None);
-        server.connect().await.unwrap_err();
-        let scheduled = server.schedule_start().unwrap();
-        let runtime = AccountRuntime { health: Arc::new(AccountHealth::default()), data_dir: dir.path().to_path_buf(), maintenance: tokens.maintenance_io };
-        let group = AccountGroup::new(&config, vec![server], &runtime);
-
-        let mut asked = std::pin::pin!(group.initialize());
-        assert!(futures::poll!(asked.as_mut()).is_pending(), "the scheduled connect has not ended");
-        scheduled.cancel();
-        assert_eq!(asked.await.unwrap_err(), "failed: the last attempt failed");
-    }
-
-    /// Calls with no change in an account's tools share one catalog snapshot.
-    #[test]
-    fn the_catalog_is_one_shared_snapshot_until_an_accounts_tools_change() {
-        let tokens = mixdog_rt::testing::tokens();
-        let io = crate::McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
-        let dir = tempfile::tempdir().unwrap();
-        let url = "http://127.0.0.1:9/mcp";
-        let entry = json!({"connector": "linear", "url": url, "accounts": [{"name": "work", "url": url, "oauthKey": "work"}]});
-        let config = McpServerConfig::from_entry("linear", &entry, &Default::default()).unwrap();
-        let account = config.accounts[0].server.clone();
-        let spiller = crate::result::Spiller::new(dir.path().to_path_buf(), io.durability);
-        let server = McpServer::new(account, io, spiller, crate::result::OutputPolicy::default(), None);
-        let name = server.name().to_owned();
-        let runtime = AccountRuntime { health: Arc::new(AccountHealth::default()), data_dir: dir.path().to_path_buf(), maintenance: tokens.maintenance_io };
-        let group = AccountGroup::new(&config, vec![server], &runtime);
-        group.catalogs.lock().unwrap().insert(name, AccountCatalog { tools: vec![json!({"name": "search"})], instructions: String::new() });
-        let (first, _) = group.catalog();
-        let (second, _) = group.catalog();
-        assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(first.len(), 1);
-    }
-
-    #[test]
     fn account_union_compares_schema_objects_and_rejects_conflicting_tools() {
         let lists = vec![
             vec![

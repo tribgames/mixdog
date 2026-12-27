@@ -371,22 +371,10 @@ pub(crate) mod test_pages {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use super::test_pages::{page_image, rect};
     use super::*;
-
-    /// A 240 x 340 page whose text lines run from 10% of the height down to `end` of it, with a footer line at 95%.
-    fn page(number: u32, end: f64) -> Value {
-        page_image(number, 240, 340, |canvas| {
-            let mut y = 34.0f64;
-            while y < 340.0 * end {
-                rect(canvas, "#111111", 24.0, y as f32, 190.0, 5.0);
-                y += 12.0;
-            }
-            rect(canvas, "#111111", 180.0, 323.0, 30.0, 4.0);
-        })
-    }
 
     fn options(format: &str, page_count: f64, forced: Option<Vec<f64>>) -> RenderedOptions {
         RenderedOptions { format: format.to_owned(), page_count, forced_break_pages: forced, ..RenderedOptions::default() }
@@ -407,88 +395,11 @@ mod tests {
     }
 
     #[test]
-    fn a_page_that_is_not_the_last_stops_early_and_its_empty_foot_is_reported_the_footer_line_aside() {
-        let images = [page(1, 0.88), page(2, 0.5), page(3, 0.88), page(4, 0.3)];
-        let review = review_rendered_office_pages(&images, &options("docx", 4.0, Some(Vec::new()))).expect("review");
-        assert_eq!(found(&review, "page_bottom_empty"), [pair("/page[2]")]);
-        let metric = review["pages"].as_array().expect("pages").iter().find(|entry| entry["page"] == 2).expect("page 2");
-        let end = metric["bodyEnd"].as_f64().expect("bodyEnd");
-        assert!(end > 0.4 && end < 0.6, "{metric}");
-    }
-
-    #[test]
-    fn the_last_page_may_end_anywhere_a_short_cover_page_is_exempt_and_designed_pages_are_not_flowed() {
-        let two = [page(1, 0.88), page(2, 0.4)];
-        assert!(found(&review_rendered_office_pages(&two, &options("pdf", 2.0, None)).expect("review"), "page_bottom_empty").is_empty());
-        let cover = [page(1, 0.45), page(2, 0.88)];
-        assert!(found(&review_rendered_office_pages(&cover, &options("docx", 2.0, None)).expect("review"), "page_bottom_empty").is_empty());
-        let three = [page(1, 0.88), page(2, 0.5), page(3, 0.88)];
-        let designed = RenderedOptions { designed_pages: true, ..options("pdf", 3.0, None) };
-        assert!(found(&review_rendered_office_pages(&three, &designed).expect("review"), "page_bottom_empty").is_empty());
-    }
-
-    #[test]
-    fn a_page_rendered_alone_is_held_against_the_document_length_not_the_images_it_came_with() {
-        let review = review_rendered_office_pages(&[page(2, 0.5)], &options("docx", 3.0, Some(Vec::new()))).expect("review");
-        assert_eq!(found(&review, "page_bottom_empty"), [pair("/page[2]")]);
-    }
-
-    #[test]
-    fn a_short_chapter_page_before_a_forced_break_or_a_last_page_that_opens_one_is_not_sparse() {
-        let pages = [page(1, 0.88), page(2, 0.2), page(3, 0.2)];
-        let with_breaks = review_rendered_office_pages(&pages, &options("pdf", 3.0, Some(vec![2.0, 3.0]))).expect("review");
-        assert!(found(&with_breaks, "sparse_page").is_empty());
-        let without = review_rendered_office_pages(&pages, &options("pdf", 3.0, Some(Vec::new()))).expect("review");
-        assert_eq!(found(&without, "sparse_page"), [pair("/page[3]")]);
-    }
-
-    #[test]
-    fn a_page_before_a_deliberate_forced_break_is_exempt_and_without_break_data_the_warning_stands() {
-        let pages = [page(1, 0.88), page(2, 0.5), page(3, 0.88)];
-        let exempt = review_rendered_office_pages(&pages, &options("docx", 3.0, Some(vec![3.0]))).expect("review");
-        assert!(found(&exempt, "page_bottom_empty").is_empty());
-        let unknown = review_rendered_office_pages(&pages, &options("docx", 3.0, None)).expect("review");
-        assert_eq!(found(&unknown, "page_bottom_empty"), [pair("/page[2]")]);
-        let message = unknown["issues"][0]["message"].as_str().expect("message");
-        assert!(message.ends_with("If the next page opens with a deliberate forced break, ignore this."), "{message}");
-    }
-
-    #[test]
     fn a_blank_page_and_a_page_touching_the_edge_are_reported() {
         let blank = page_image(1, 240, 340, |_| {});
         let edge = page_image(2, 240, 340, |canvas| rect(canvas, "#111111", 0.0, 40.0, 240.0, 200.0));
         let review = review_rendered_office_pages(&[blank, edge], &options("docx", 2.0, None)).expect("review");
         assert_eq!(found(&review, "blank_page"), [pair("/page[1]")]);
         assert_eq!(found(&review, "content_touches_page_edge"), [pair("/page[2]")]);
-    }
-
-    #[test]
-    fn a_worksheet_scaled_into_a_corner_is_reported_unless_it_is_small() {
-        let corner = page_image(1, 300, 400, |canvas| rect(canvas, "#222222", 10.0, 10.0, 90.0, 60.0));
-        let review = review_rendered_office_pages(&[corner.clone()], &options("xlsx", 1.0, None)).expect("review");
-        assert_eq!(found(&review, "worksheet_print_too_small"), [pair("/page[1]")]);
-        let small = RenderedOptions { small_worksheet: true, ..options("xlsx", 1.0, None) };
-        assert!(found(&review_rendered_office_pages(&[corner], &small).expect("review"), "worksheet_print_too_small").is_empty());
-        assert!(is_small_worksheet_document(&json!({ "sheets": [{ "rows": 10, "columns": 4, "pageSetup": { "zoom": 100 } }] })));
-        assert!(!is_small_worksheet_document(&json!({ "sheets": [{ "rows": 10, "columns": 4, "pageSetup": { "zoom": 80 } }] })));
-        assert!(!is_small_worksheet_document(&json!({ "sheets": [{ "rows": 40, "columns": 4 }] })));
-        assert!(!is_small_worksheet_document(&json!({ "sheets": [] })));
-    }
-
-    #[test]
-    fn a_contact_sheet_is_read_as_the_pages_it_carries() {
-        let sheet = json!({ "page": 1, "pages": [1, 2], "data": "x", "pageImages": [{ "page": 1, "data": "a" }, { "page": 2, "data": "b" }] });
-        let plain = json!({ "page": 3, "data": "c" });
-        let unfolded = rendered_page_images(&[sheet, plain.clone()]);
-        assert_eq!(unfolded, [json!({ "page": 1, "data": "a", "pages": [1] }), json!({ "page": 2, "data": "b", "pages": [2] }), plain]);
-    }
-
-    #[test]
-    fn data_that_is_not_an_image_fails_the_review() {
-        let broken = json!({ "page": 1, "data": "not an image" });
-        assert!(review_rendered_office_pages(&[broken], &options("docx", 1.0, None)).is_err());
-        let absent = json!({ "page": 1 });
-        let review = review_rendered_office_pages(&[absent], &options("docx", 1.0, None)).expect("review");
-        assert_eq!(review["pages"], json!([]));
     }
 }

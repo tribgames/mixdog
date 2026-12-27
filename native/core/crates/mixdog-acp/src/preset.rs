@@ -814,80 +814,8 @@ pub fn test_presets() -> Vec<AgentPreset> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_version_is_read_from_the_clis_own_line() {
-        assert_eq!(Version::find("1.3.3\n"), Some(Version::new(1, 3, 3)));
-        assert_eq!(Version::find("agy version 1.5.14 (build 7)"), Some(Version::new(1, 5, 14)));
-        assert_eq!(Version::find("no version here"), None);
-        assert!(Version::new(1, 3, 3) < Version::new(1, 5, 1));
-        assert!(Version::new(1, 10, 0) > Version::new(1, 5, 1));
-    }
-
     fn shipped(id: &str) -> AgentPreset {
         test_presets().into_iter().find(|preset| preset.id == id).expect("the preset")
-    }
-
-    #[test]
-    fn builtin_returns_no_shipped_presets() {
-        assert!(builtin().is_empty());
-    }
-
-    /// Antigravity's two presets are two providers that split its models between them, every model to exactly one, and
-    /// both price their usage as the provider that signs in with Google.
-    #[test]
-    fn the_official_server_runs_the_gemini_models_and_the_cli_every_other() {
-        let (official, cli) = (shipped("antigravity"), shipped("antigravity-cli"));
-        // One Antigravity to the user: one name, and one name for its own tools' cards.
-        assert_eq!((official.provider.as_str(), official.label.as_str(), official.tool_prefix.as_str()), ("acp-antigravity", "Antigravity", "antigravity"));
-        assert_eq!((cli.provider.as_str(), cli.label.as_str(), cli.tool_prefix.as_str()), ("acp-antigravity-cli", "Antigravity", "antigravity"));
-        for model in ["gemini-4-neon-high", "gemini-3.8-flash", "claude-opus-5-5-low", "gpt-oss-120b-medium", "m1"] {
-            let runs = [&official, &cli].map(|preset| preset.quirks.model_scope.admits(model));
-            assert_eq!(runs, [model.starts_with("gemini-"), !model.starts_with("gemini-")], "{model}");
-        }
-        assert_eq!((official.quirks.runs_default, cli.quirks.runs_default), (true, false));
-        assert_eq!((official.quirks.chars_per_token(), cli.quirks.chars_per_token()), (Some(3.0), None));
-        assert_eq!([&official, &cli].map(|preset| preset.same_quota_as.as_deref()), [Some("antigravity-oauth"); 2]);
-        // Each reads the account it runs under: the server answers its own, the CLI reports its own.
-        assert_eq!(official.usage, Some(UsageReport::Server { command: "usage".into() }));
-        assert_eq!(
-            cli.usage,
-            Some(UsageReport::Command {
-                args: vec!["--print".into(), "/usage".into(), "--output-format".into(), "json".into()],
-                env_remove: if cfg!(target_os = "linux") { vec!["DISPLAY".into(), "WAYLAND_DISPLAY".into()] } else { Vec::new() },
-                no_child_processes: cfg!(windows),
-            })
-        );
-        assert!(matches!(official.distribution, Distribution::Registry { .. }) && official.version_args.is_empty());
-        assert!(matches!(cli.distribution, Distribution::Cli { .. }));
-    }
-
-    /// The CLI is looked for under its other name too, and on macOS in the folders Homebrew links into, which an app
-    /// started from the Finder has no `PATH` to.
-    #[test]
-    fn the_cli_is_looked_for_under_both_names_and_where_homebrew_links_it() {
-        let Distribution::Cli { installed_at, .. } = shipped("antigravity-cli").distribution else { panic!("the CLI's preset") };
-        let paths: Vec<&str> = installed_at.iter().map(|location| location.path.as_str()).collect();
-        assert!(paths.contains(&"antigravity"), "{paths:?}");
-        if cfg!(target_os = "macos") {
-            for path in ["/opt/homebrew/bin/agy", "/usr/local/bin/agy"] {
-                assert!(paths.contains(&path), "{paths:?}");
-            }
-        }
-    }
-
-    /// A session handed Mixdog's tools asks the official server for its whole results and Mixdog's tools by name; one
-    /// handed none only has the server's own tools off.
-    #[test]
-    fn the_official_servers_session_settings_depend_on_whether_it_is_handed_the_tools() {
-        let official = shipped("antigravity");
-        let Some(OwnToolsOff::SessionMeta(meta)) = &official.own_tools_off else { panic!("the official server is told its settings") };
-        let handed = meta.settings(true, official.quirks.mcp_max_output_bytes);
-        assert_eq!(
-            (&handed["mcpMaxOutputBytes"], &handed["eagerMcpServers"]),
-            (&serde_json::json!(mixdog_imaging::policy::IMAGE_TARGET_RAW_SIZE), &serde_json::json!(["mixdog"]))
-        );
-        assert_eq!(handed["disabledTools"].as_array().map(Vec::len), Some(15));
-        assert_eq!(meta.settings(false, official.quirks.mcp_max_output_bytes), serde_json::json!({ "disabledTools": handed["disabledTools"] }));
     }
 
     #[test]

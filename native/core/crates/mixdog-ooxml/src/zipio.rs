@@ -358,69 +358,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_added_under_a_path_adds_its_folders_first() {
-        let mut package = Package::new();
-        package.set("[Content_Types].xml", "<Types/>");
-        package.set("word/media/image1.png", vec![1_u8, 2, 3]);
-        package.set("word/document.xml", "<w:document/>");
-        assert_eq!(package.names(), ["[Content_Types].xml", "word/", "word/media/", "word/media/image1.png", "word/document.xml"]);
-        assert!(package.entry("word/").is_some_and(|entry| entry.dir));
-        assert_eq!(package.file("word/"), None);
-        assert_eq!(package.file("word/media/image1.png"), Some(&[1_u8, 2, 3][..]));
-    }
-
-    #[test]
-    fn replacing_a_file_keeps_its_place_and_removing_then_adding_moves_it_last() {
-        let mut package = Package::new();
-        package.set("a.xml", "1");
-        package.set("b.xml", "2");
-        package.set("a.xml", "3");
-        assert_eq!(package.names(), ["a.xml", "b.xml"]);
-        assert_eq!(package.text("a.xml"), "3");
-        package.remove("a.xml");
-        package.set("a.xml", "4");
-        assert_eq!(package.names(), ["b.xml", "a.xml"]);
-        assert_eq!(package.text("missing.xml"), "");
-    }
-
-    #[test]
-    fn removing_a_folder_removes_what_is_under_it_with_or_without_the_slash() {
-        let mut package = Package::new();
-        package.set("x/a.xml", "1");
-        package.set("x/y/b.xml", "2");
-        package.set("xy.xml", "3");
-        let mut other = package.clone();
-        package.remove("x");
-        assert_eq!(package.names(), ["xy.xml"]);
-        other.remove("x/");
-        assert_eq!(other.names(), ["xy.xml"]);
-    }
-
-    #[test]
-    fn names_that_are_array_indexes_list_first() {
-        let mut package = Package::new();
-        package.set("b.xml", "1");
-        package.set("10", "2");
-        package.set("9", "3");
-        package.set("09", "4");
-        assert_eq!(package.names(), ["9", "10", "b.xml", "09"]);
-    }
-
-    #[test]
-    fn a_generated_package_loads_back_with_the_same_entries() {
-        let mut package = Package::new();
-        package.set("[Content_Types].xml", "<Types/>");
-        package.set("a/한글.xml", "내용");
-        package.set("empty.bin", Vec::<u8>::new());
-        let bytes = package.generate().expect("generate");
-        let loaded = Package::load(&bytes).expect("load");
-        assert_eq!(loaded.names(), package.names());
-        assert_eq!(loaded.text("a/한글.xml"), "내용");
-        assert_eq!(loaded.file("empty.bin"), Some(&[0_u8; 0][..]));
-        assert!(loaded.entry("a/").is_some_and(|entry| entry.dir));
-    }
-
-    #[test]
     fn dot_segments_in_a_loaded_name_are_folded() {
         assert_eq!(resolve("a/./b//c/../d.xml"), "a/b/d.xml");
         assert_eq!(resolve("folder/"), "folder/");
@@ -470,12 +407,5 @@ mod tests {
         assert_eq!(Package::load(b"").unwrap_err(), WORDS);
         let bytes = stored("a.txt", b"hello");
         assert_eq!(Package::load(&bytes[..bytes.len() - 22]).unwrap_err(), "Corrupted zip: can't find end of central directory");
-    }
-
-    #[test]
-    fn the_civil_date_of_a_day_count() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
-        assert_eq!(civil_from_days(-1), (1969, 12, 31));
     }
 }

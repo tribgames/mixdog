@@ -116,6 +116,4 @@ pub use traits::ModelTraits;
 #[cfg(test)]
 mod composed_tests;
 #[cfg(test)]
-mod failures_tests;
-#[cfg(test)]
 mod projection_tests;

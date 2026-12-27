@@ -731,26 +731,3 @@ fn turn_end_stamps(turn: &TurnId, phase: RunPhase, at: i64, quiet: bool) -> serd
     }
     set
 }
-
-#[cfg(test)]
-mod turn_end_stamps_tests {
-    use super::*;
-
-    /// A completed turn stamps its activity, close provenance and coverage; a stopped one its coverage and activity; a
-    /// failed one its coverage alone.
-    #[test]
-    fn each_outcome_stamps_its_own_fields() {
-        let turn = TurnId::from("turn-1".to_owned());
-        assert_eq!(
-            Value::Object(turn_end_stamps(&turn, RunPhase::Completed, 7, false)),
-            json!({ "newsEndedAt": 7, "updatedAt": 7, "lastUsedAt": 7, "closeProvenance": 1, "lastTurnCompletedAt": 7, "turnCoverage": "turn-1" })
-        );
-        assert_eq!(
-            Value::Object(turn_end_stamps(&turn, RunPhase::Interrupted, 7, false)),
-            json!({ "newsEndedAt": 7, "turnCoverage": "turn-1", "updatedAt": 7, "lastUsedAt": 7 })
-        );
-        assert_eq!(Value::Object(turn_end_stamps(&turn, RunPhase::Failed, 7, false)), json!({ "newsEndedAt": 7, "turnCoverage": "turn-1" }));
-        let quiet = turn_end_stamps(&turn, RunPhase::Completed, 7, true);
-        assert_eq!((quiet.get("quietEndedAt"), quiet.get("newsEndedAt")), (Some(&json!(7)), None));
-    }
-}

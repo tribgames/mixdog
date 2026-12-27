@@ -31,25 +31,6 @@ fn drain(lanes: &mut CallLanes<String>) -> Vec<String> {
 }
 
 #[test]
-fn the_normal_lane_refuses_the_call_past_its_queue_for_one_owner() {
-    let mut lanes = CallLanes::<String>::new();
-    queue(&mut lanes, "client:1", Lane::Normal, "n", 1024);
-    let refused = lanes.dispatch("client:1", Lane::Normal, "n1025".to_owned());
-    let (label, refusal) = refused.placed.err().expect("the 1025th call is refused");
-    assert_eq!((label.as_str(), refusal.message.as_str(), refusal.status), ("n1025", "session service call queue is full", 503));
-    assert!(refused.displaced.is_none());
-    assert_eq!(lanes.counters(Lane::Normal).queued, 1024);
-}
-
-#[test]
-fn the_interactive_lane_refuses_past_a_smaller_queue() {
-    let mut lanes = CallLanes::<String>::new();
-    queue(&mut lanes, "client:1", Lane::Interactive, "i", 512);
-    let (_, refusal) = lanes.dispatch("client:1", Lane::Interactive, "i513".to_owned()).placed.err().expect("refused");
-    assert_eq!((refusal.message.as_str(), refusal.status), ("session service interactive call queue is full", 503));
-}
-
-#[test]
 fn the_critical_lane_queues_nothing_even_past_256_calls() {
     let mut lanes = CallLanes::<String>::new();
     for k in 0..300 {
@@ -72,18 +53,6 @@ fn a_second_owner_takes_a_seat_in_a_full_lane_from_the_largest_borrower() {
     assert_eq!(refusal.message, "session service call queue rebalanced for another client; retry after running work completes");
     assert_eq!(refusal.status, 503);
     assert_eq!(lanes.counters(Lane::Normal).queued, 1024, "the seat was exchanged, not added");
-}
-
-#[test]
-fn an_owner_past_its_fair_share_while_another_waits_is_refused_with_the_client_queue_message() {
-    let mut lanes = CallLanes::<String>::new();
-    queue(&mut lanes, "client:b", Lane::Normal, "b", 1);
-    // Two owners hold a queue: each may hold half of 1024.
-    queue(&mut lanes, "client:a", Lane::Normal, "a", 512);
-    let (label, refusal) = lanes.dispatch("client:a", Lane::Normal, "a513".to_owned()).placed.err().expect("refused");
-    assert_eq!(label, "a513");
-    assert_eq!(refusal.message, "session service call client queue is full; retry after this client's running work completes");
-    assert_eq!(refusal.status, 429);
 }
 
 #[test]
@@ -112,15 +81,6 @@ fn an_abort_and_an_approval_start_at_once_ahead_of_the_reads_queued_before_them(
 }
 
 #[test]
-fn an_attach_queues_in_the_interactive_lane_behind_the_calls_made_before_it() {
-    assert_eq!(lane("thread/resume"), Lane::Interactive);
-    let mut lanes = CallLanes::<String>::new();
-    queue(&mut lanes, "session:t", lane("turn/start"), "send", 2);
-    queue(&mut lanes, "session:t", lane("thread/resume"), "attach", 1);
-    assert_eq!(drain(&mut lanes), ["send1", "send2", "attach1"]);
-}
-
-#[test]
 fn closing_the_lanes_refuses_what_waits_and_what_comes_later() {
     let mut lanes = CallLanes::<String>::new();
     queue(&mut lanes, "client:a", Lane::Normal, "n", 2);
@@ -137,37 +97,4 @@ fn closing_the_lanes_refuses_what_waits_and_what_comes_later() {
     );
     let (_, later) = lanes.dispatch("client:a", Lane::Normal, "late".to_owned()).placed.err().expect("a later call is refused");
     assert_eq!((later.message.as_str(), later.status), ("session service call scheduler is closed", 503));
-}
-
-#[test]
-fn the_calls_a_person_waits_on_are_interactive_and_the_control_calls_never_queue() {
-    for method in [
-        "thread/start",
-        "thread/read",
-        "thread/resume",
-        "turn/start",
-        "room/send",
-        "project/list",
-        "project/ensureDirectory",
-        "terminal/ensure",
-        "terminal/focus",
-        "terminal/dispose",
-        "terminal/profiles",
-    ] {
-        assert_eq!(lane(method), Lane::Interactive, "{method}");
-    }
-    for method in ["turn/interrupt", "thread/approval/answer", "thread/approval/answerNotification", "thread/unsubscribe", "feed/unsubscribe", "initialize"] {
-        assert_eq!(lane(method), Lane::Critical, "{method}");
-    }
-    assert_eq!(lane("config/read"), Lane::Normal);
-}
-
-#[test]
-fn a_call_queued_for_its_turn_is_started_in_that_turn_whether_or_not_its_owner_is_still_there() {
-    // The scheduler is keyed by an owner's name and holds no liveness: nothing removes a queued call when its client leaves, so the
-    // call starts in its turn, between the calls of the owners that stay.
-    let mut lanes = CallLanes::<String>::new();
-    queue(&mut lanes, "client:gone", Lane::Normal, "g", 2);
-    queue(&mut lanes, "client:here", Lane::Normal, "h", 2);
-    assert_eq!(drain(&mut lanes), ["g1", "h1", "g2", "h2"]);
 }

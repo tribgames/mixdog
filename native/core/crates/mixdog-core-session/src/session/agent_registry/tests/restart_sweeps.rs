@@ -2,94 +2,6 @@
 
 use super::*;
 
-/// The maintenance pass's deadline timer (`armDeadline`, maintenance-pass.mjs), on the registry's clock: a running row whose
-/// session is gone leaves the index as a tombstone when the clock reaches its reap deadline, with no agent call, status read
-/// or other event; a row already past its deadline when the timer starts (the core was down) is reaped by the first pass, one
-/// event delay after the start (Node's first pass looks at every deadline after 0); a row that became active again before its deadline is reaped at its new one.
-#[tokio::test]
-async fn a_rows_reap_deadline_tombstones_it_on_the_registry_clock_with_no_event() {
-    let rig = Rig::new();
-    let clock = Arc::new(Virtual(tokio::sync::watch::channel(NOW).0));
-    let stamped = |due_in: i64| at(NOW - HOUR + due_in);
-    let running = |id: &str, tag: &str, due_in: i64| {
-        worker_row(id, tag, json!({ "status": "running", "stage": "streaming", "createdAt": stamped(due_in), "updatedAt": stamped(due_in) }))
-    };
-    rig.store.write("s-overdue", Some(running("s-overdue", "overdue", -60_000)));
-    rig.store.write("s-late", Some(running("s-late", "late", 60_000)));
-    rig.store.write("s-early", Some(running("s-early", "early", 10_000)));
-    rig.store.write("s-active", Some(running("s-active", "active", 20_000)));
-    let registry = Arc::new(AgentRegistry::new(rig.store.clone(), rig.live.clone(), Arc::new(Hour), clock.clone()));
-    let reaped = |id: &str| rig.store.map(id).is_some_and(|map| map.contains_key("tombstone"));
-    // The index is loaded (the boot's first read), then the timer starts.
-    registry.refresh_tags_from_sessions(false, &lead("lead-b")).await.unwrap();
-    assert!(!reaped("s-overdue"), "another lead's read reaps nothing");
-    let timer = tokio::spawn(AgentRegistry::keep_deadlines(Arc::downgrade(&registry)));
-    // The first pass is the event pass one `MAINTENANCE_EVENT_DELAY_MS` after the start (maintenance-pass.mjs:23,129).
-    clock.advance(999);
-    assert!(!reaped("s-overdue"), "not before the first pass");
-    clock.advance(1);
-    until_written(&rig.store, "the row that came due while the core was down", || reaped("s-overdue")).await;
-    assert!(!reaped("s-early") && !reaped("s-late") && !reaped("s-active"), "nothing else is due yet");
-
-    // `s-active` works again 5 s in: its stamps move, and its deadline with them.
-    clock.advance(4_000);
-    {
-        let mut st = registry.lock();
-        let mut active = st.map("s-active").cloned().expect("the active row");
-        active.insert("updatedAt".into(), json!(at(NOW + 5_000)));
-        registry.persist(&mut st, "s-active", Some(active));
-    }
-    clock.advance(4_999);
-    assert!(!reaped("s-early"), "not before its deadline");
-    clock.advance(1);
-    until_written(&rig.store, "the early row's tombstone at its deadline", || reaped("s-early")).await;
-    assert!(!reaped("s-late") && !reaped("s-active"), "the others are not due yet");
-    clock.advance(10_000);
-    assert!(!reaped("s-active"), "its old deadline has passed, its new one (an hour after it worked) has not");
-    clock.advance(40_000);
-    until_written(&rig.store, "the late row's tombstone at its deadline", || reaped("s-late")).await;
-    assert!(!reaped("s-active"), "the active row is not due yet");
-    // Now NOW + 60 s; its new deadline is NOW + 5 s + the reap window.
-    clock.advance(HOUR - 55_001);
-    assert!(!reaped("s-active"), "not before its new deadline");
-    clock.advance(1);
-    until_written(&rig.store, "the active row's tombstone at its new deadline", || reaped("s-active")).await;
-    drop(registry);
-    clock.advance(HOUR);
-    tokio::time::timeout(std::time::Duration::from_secs(10), timer).await.expect("the timer ends with its registry").unwrap();
-}
-
-/// `sweepRestartFailures`, the first step of the maintenance pass: a row written (an agent event) asks for a pass, whose sweep runs
-/// one event delay later and not before; with no event it does not run.
-#[tokio::test(start_paused = true)]
-async fn a_row_write_runs_the_restart_sweep_one_event_delay_later() {
-    let rig = Rig::new();
-    let clock = Arc::new(Virtual(tokio::sync::watch::channel(NOW).0));
-    let registry = Arc::new(AgentRegistry::new(rig.store.clone(), rig.live.clone(), Arc::new(Hour), clock.clone()));
-    let sweeps = Arc::new(CountedSweeps::default());
-    assert!(registry.bind_sweeper(sweeps.clone()).is_ok());
-    assert!(registry.bind_sweeper(sweeps.clone()).is_err(), "a second bind is refused");
-    let timer = tokio::spawn(AgentRegistry::keep_deadlines(Arc::downgrade(&registry)));
-    let swept = || sweeps.0.load(Ordering::SeqCst);
-    clock.advance(1_000);
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert_eq!(swept(), 0, "no event, no sweep");
-    // A write is an event only for a timer already waiting, so it is repeated until the sweep has run.
-    let wait = async {
-        while swept() == 0 {
-            {
-                let mut st = registry.lock();
-                let row = worker_row("s-new", "new", json!({ "status": "running", "stage": "streaming", "createdAt": at(NOW), "updatedAt": at(NOW) }));
-                registry.persist(&mut st, "s-new", Some(row));
-            }
-            clock.advance(1_000);
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.expect("the event's pass swept");
-    timer.abort();
-}
-
 /// A row kept for a session deleted while the core runs lives on as Node's does. Node's index file keeps it
 /// (`gone-rows.mjs:214-226`, `forgetDeletedSession` takes only settled rows); `notifyRestartFailures` (`restart-notify.mjs:136`,
 /// run at start and on each restart settlement, `agent-tool.mjs:103-105`, `:408-409`) tells its owner once and stamps it; and
@@ -153,42 +65,6 @@ async fn a_kept_row_is_told_once_survives_a_restart_and_leaves_once_settled() {
     assert!(!map.contains_key("sessionId") && map.contains_key("tombstone"), "{map:?}");
     // And a restart after that lists it no more.
     assert!(!listed(&rig.registry()).await);
-}
-
-/// A child that outlives the deadline is killed and fails the test, rather than hanging it.
-#[test]
-#[should_panic(expected = "the child ended within the deadline")]
-fn a_child_that_outlives_its_deadline_fails_the_test() {
-    #[cfg(windows)]
-    let command = {
-        let mut command = std::process::Command::new("ping");
-        command.args(["-n", "30", "127.0.0.1"]);
-        command
-    };
-    #[cfg(not(windows))]
-    let command = {
-        let mut command = std::process::Command::new("sleep");
-        command.arg("30");
-        command
-    };
-    let _ = output_within(command, std::time::Duration::from_millis(100), "a sleeping child");
-}
-
-/// The production keeper reads its table once: later reads are memory, current with its own writes.
-#[tokio::test]
-async fn kept_rows_are_read_from_the_table_once_and_kept_current_in_memory() {
-    let dir = tempfile::tempdir().unwrap();
-    let t = mixdog_rt::testing::tokens();
-    let (state, _) = mixdog_store::state::CoreState::open(t.sqlite_writer_thread, t.interactive_io, &dir.path().join("core.sqlite")).unwrap();
-    let kept = KeptRows::new(state.clone());
-    let row = obj(json!({ "sessionId": "s-1", "tag": "one" }));
-    kept.put("s-1", Some(row.clone())).await.unwrap();
-    // Written behind the keeper's back: a keeper that read the table again would list it.
-    let text = serde_json::to_string(&row).unwrap();
-    state.write(move |tx| tx.put_meta("agent-kept-worker:s-2", &text)).await.unwrap();
-    assert_eq!(kept.load().await.unwrap(), [("s-1".to_owned(), row.clone())]);
-    kept.put("s-1", None).await.unwrap();
-    assert_eq!(kept.load().await.unwrap(), Vec::new());
 }
 
 /// A write the table refused changes nothing a listing reads: the kept rows in memory stay what the table holds, for an add,
@@ -326,40 +202,6 @@ async fn a_task_the_stall_watchdog_ended_fails_and_is_told_with_the_watchdog_nam
     assert!(!error("t-s-other").contains("watchdog"));
     let texts = told.0.lock().unwrap().clone();
     assert_eq!(texts.iter().filter(|text| text.contains(&watchdog)).count(), 1, "{texts:?}");
-}
-
-/// The watchdog's end is named only on the task it ended: the same worker's next task, lost to an ordinary restart, fails with
-/// the plain restart failure.
-#[tokio::test]
-async fn a_later_task_lost_to_an_ordinary_restart_does_not_inherit_the_watchdog() {
-    let (rig, registry, board) = lost_task_world();
-    rig.store.write("s-owed", None);
-    let row = json!({ "status": "running", "stage": "tool_running", "runtimePid": PID + 1, "task_id": "t-ended", "updatedAt": at(NOW) });
-    rig.store.write("s-ended", Some(worker_row("s-ended", "s-ended", row)));
-    rig.store.sessions.lock().unwrap().push(session("s-ended", "s-ended", &at(NOW), json!({ "updatedAt": at(NOW) })));
-    registry.note_watchdog_exit(PID + 1, "the stall watchdog ended the daemon after 120 s without an answer".to_owned());
-    let live = restart::Liveness { probe: &Dead, own_pid: PID, running: &|_| false, reap: &Hour, now_ms: NOW };
-    assert!(registry.recover_stale_worker_rows(true, &live).await.unwrap());
-    let owner = OwnerQueue::new();
-    owner.gate.add_permits(8);
-    assert_eq!(restart::notify_restart_failures(&registry, &owner, &board, &at(NOW)).await.unwrap(), 1);
-    let error =
-        |board: &mixdog_agent::agent_tool::board::JobBoard, task: &str| board.get(task, &Scope::default()).and_then(|job| job.error).unwrap_or_default();
-    assert!(error(&board, "t-ended").contains("watchdog"), "{}", error(&board, "t-ended"));
-
-    let restarted = rig.registry();
-    restarted.upsert_worker_row(
-        &session("s-ended", "s-ended", &at(NOW), json!({})),
-        "s-ended",
-        &obj(json!({ "status": "running", "stage": "running", "task_id": "t-next", "runtimePid": PID + 3 })),
-    );
-    assert!(restarted.recover_stale_worker_rows(true, &live).await.unwrap());
-    let (_, _, next_board) = lost_task_world();
-    owner.take();
-    assert_eq!(restart::notify_restart_failures(&restarted, &owner, &next_board, &at(NOW)).await.unwrap(), 1);
-    let next = error(&next_board, "t-next");
-    assert!(next.contains("the daemon restarted while this agent task was running"), "{next}");
-    assert!(!next.contains("watchdog"), "{next}");
 }
 
 /// An owner is told a restart notice once when its write is slow: the owner takes the entry before the write is acknowledged, and

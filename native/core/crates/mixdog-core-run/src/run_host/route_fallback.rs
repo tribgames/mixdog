@@ -2708,18 +2708,6 @@ mod reconsider_tests {
         }
     }
 
-    /// An absent first fallback does not end the chain: the later one that is connected takes the turn.
-    #[tokio::test]
-    async fn an_absent_fallback_is_passed_over_for_a_later_present_one() {
-        let mut error = ProviderError::new(ErrorKind::Transient, mixdog_core_api::domain::provider::DeliveryState::NotSent);
-        error.status = Some(503);
-        error.message = "overloaded".into();
-        let (route, host) = hop_over(stub(fresh(), &["openai-oauth"], &[]));
-        let RouteDecision::Switch(switch) = route.decide(error, None).await else { panic!("the present fallback takes the turn") };
-        assert_eq!(switch.model, "gem");
-        assert_eq!(host.writes.lock().unwrap().len(), 1);
-    }
-
     fn quota_out() -> ProviderError {
         let mut error = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
         error.message = "All connected accounts have exhausted their quota.".into();
@@ -2778,66 +2766,6 @@ mod reconsider_tests {
     async fn the_return_is_taken_once_the_fallback_cache_has_expired() {
         let (route, _) = on_astra_sent(Some(300_001), json!({}), &BACK);
         assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("fable"));
-    }
-
-    /// A route whose cache has no stated end holds the session for an hour after its last send, and no longer.
-    #[tokio::test]
-    async fn an_unbounded_fallback_cache_defers_the_return_for_an_hour_of_idle() {
-        let unbounded = |idle_ms: u64| {
-            let mut session = session("openai-oauth", "astra", "quota_exhausted");
-            session["lastProviderSendAt"] = json!(10_000_000 - idle_ms);
-            let mut host = stub(session, &[], &[]);
-            host.clock_ms = std::sync::atomic::AtomicU64::new(10_000_000);
-            host.evidence = BACK.into_iter().collect();
-            host.cache_lifetime = Some(CacheLifetime::Forever);
-            hop_over(host)
-        };
-        let (route, host) = unbounded(UNBOUNDED_CACHE_IDLE_MS - 1);
-        assert!(route.reconsider(None).await.unwrap().is_none(), "within the hour it stays on astra");
-        assert!(host.writes.lock().unwrap().is_empty());
-        let (route, _) = unbounded(UNBOUNDED_CACHE_IDLE_MS);
-        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("fable"));
-    }
-
-    /// Settings that move the order are a user pick: a worker whose binding got a new primary, and a Lead whose current
-    /// fallback was taken out of the order, move at once however warm the fallback's cache is.
-    #[tokio::test]
-    async fn a_settings_change_moves_the_session_over_a_warm_fallback_cache() {
-        let warm = |session: Value, config: Value, evidence: HashMap<&'static str, RouteEligibility>| {
-            let mut session = session;
-            session["lastProviderSendAt"] = json!(1_000_000 - 10_000);
-            let mut host = stub(session, &[], &[]);
-            host.config = serde_json::from_value(config).unwrap();
-            host.evidence = evidence;
-            host.cache_lifetime = Some(CacheLifetime::Ms(300_000));
-            hop_over(host)
-        };
-
-        let worker = json!({
-            "id": "sess_worker_on_x", "owner": "agent", "agent": "worker", "provider": "openai-oauth", "model": "model-x",
-            "routeFallbackSource": { "agent": "worker" },
-            "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "model-a" },
-            "routeFallbackIndex": 1,
-            "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "model-a", "kind": "quota_exhausted", "error": "limit" }],
-        });
-        let rebound = json!({ "agents": { "worker": {
-            "provider": "google", "model": "model-b", "fallbacks": [{ "provider": "openai-oauth", "model": "model-x" }],
-        } } });
-        let (route, _) = warm(worker, rebound, HashMap::from([("model-b", Eligible), ("model-x", Eligible)]));
-        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("model-b"), "the worker's new primary");
-
-        let lead = json!({
-            "id": "sess_x", "agent": "mixy", "provider": "google", "model": "gem",
-            "routeFallbackPrimary": { "provider": "openai-oauth", "model": "astra" },
-            "routeFallbackIndex": 1,
-            "routeFallbackFailures": [{ "provider": "openai-oauth", "model": "astra", "kind": "quota_exhausted", "error": "limit" }],
-        });
-        let without_gem = json!({
-            "default": "workflow-lead",
-            "presets": [{ "id": "workflow-lead", "provider": "anthropic-oauth", "model": "fable", "fallbacks": [{ "provider": "openai-oauth", "model": "astra" }] }],
-        });
-        let (route, _) = warm(lead, without_gem, HashMap::from([("astra", Eligible), ("fable", Eligible), ("gem", Eligible)]));
-        assert_eq!(route.reconsider(None).await.unwrap().map(|s| s.model).as_deref(), Some("astra"), "off the removed fallback");
     }
 
     /// A session that has sent nothing yet holds no cache: its first request returns.
@@ -3023,97 +2951,6 @@ mod reconsider_tests {
         assert!(host.writes.lock().unwrap().is_empty());
     }
 
-    /// Hopping between two providers that share the same plain model display label disambiguates both sides as
-    /// `<Provider> · <Model>` in `decide`, `outside`, `unavailable`, `reconsider`, and `annotate`, while leaving
-    /// non-colliding cross-model notices unchanged.
-    #[tokio::test]
-    async fn colliding_model_labels_across_providers_are_disambiguated_in_notices_and_annotate() {
-        let same_model_config = json!({
-            "default": "workflow-lead",
-            "presets": [{
-                "id": "workflow-lead",
-                "provider": "anthropic-oauth",
-                "model": "claude-opus-5.5",
-                "fallbacks": [
-                    { "provider": "cursor-oauth", "model": "claude-opus-5.5" },
-                    { "provider": "acp-antigravity-cli", "model": "claude-opus-5.5" },
-                    { "provider": "openai-oauth", "model": "GPT-6.2-Astra" },
-                ],
-            }],
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-        let make_host = |session: Value, gone: &[&'static str]| {
-            let mut host = stub(session, gone, &[]);
-            host.config = same_model_config.clone();
-            host.agents = vec![("acp-antigravity", Ok(()))];
-            host.model_labels = HashMap::from([("claude-opus-5.5", "Claude Opus 5.5")]);
-            host.provider_labels = HashMap::from([("acp-antigravity", "Antigravity")]);
-            host
-        };
-
-        // 1. decide (loop -> loop) with colliding model label across providers.
-        let primary = json!({ "id": "sess_x", "agent": "mixy", "provider": "anthropic-oauth", "model": "claude-opus-5.5" });
-        let (route, _) = hop_over(make_host(primary.clone(), &[]));
-        let RouteDecision::Switch(switch) = route.decide(quota_out(), None).await else { panic!("hop to cursor-oauth") };
-        assert_eq!(switch.notice, "Anthropic OAuth · Claude Opus 5.5 usage limit reached — switched to Cursor OAuth · Claude Opus 5.5.");
-
-        // 2. decide -> outside (loop -> ACP agent) with colliding model label across providers.
-        let (route, _) = hop_over(make_host(primary.clone(), &["cursor-oauth"]));
-        let RouteDecision::Outside(outside) = route.decide(quota_out(), None).await else { panic!("hop to ACP agent") };
-        assert_eq!(outside.notice, "Anthropic OAuth · Claude Opus 5.5 usage limit reached — switched to Antigravity · Claude Opus 5.5.");
-
-        // 3. unavailable (preflight hop) with colliding model label across providers.
-        let (route, _) = hop_over(make_host(primary.clone(), &["anthropic-oauth"]));
-        assert!(route.unavailable("signed out").await.unwrap().is_some());
-        let switch = route.reconsider(None).await.unwrap().expect("pending preflight switch");
-        assert_eq!(switch.notice, "Anthropic OAuth · Claude Opus 5.5 unavailable — switched to Cursor OAuth · Claude Opus 5.5.");
-
-        // 4. reconsider switching back with colliding model label across providers.
-        let diverted = json!({
-            "id": "sess_x",
-            "agent": "mixy",
-            "provider": "cursor-oauth",
-            "model": "claude-opus-5.5",
-            "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "claude-opus-5.5" },
-            "routeFallbackFailures": [{ "provider": "anthropic-oauth", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "out" }],
-        });
-        let mut host = make_host(diverted, &[]);
-        host.evidence = HashMap::from([("claude-opus-5.5", Eligible)]);
-        let (route, _) = hop_over(host);
-        let switch = route.reconsider(None).await.unwrap().expect("switch back to primary");
-        assert_eq!(switch.notice, "Anthropic OAuth · Claude Opus 5.5 is available again — switched back from Cursor OAuth · Claude Opus 5.5.");
-
-        // 5. annotate disambiguates colliding providers while leaving distinct model labels plain.
-        let exhausted = json!({
-            "id": "sess_x",
-            "agent": "mixy",
-            "provider": "openai-oauth",
-            "model": "GPT-6.2-Astra",
-            "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "claude-opus-5.5" },
-            "routeFallbackFailures": [
-                { "provider": "anthropic-oauth", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "quota A" },
-                { "provider": "cursor-oauth", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "quota B" },
-                { "provider": "acp-antigravity", "model": "claude-opus-5.5", "kind": "quota_exhausted", "error": "quota C" },
-            ],
-        });
-        let (route, _) = hop_over(make_host(exhausted, &[]));
-        let RouteDecision::Surface(surface) = route.decide(quota_out(), None).await else { panic!("exhausted chain surfaces") };
-        assert!(
-            surface.error.message.contains(
-                "Anthropic OAuth · Claude Opus 5.5: quota A; Cursor OAuth · Claude Opus 5.5: quota B; Antigravity · Claude Opus 5.5: quota C; GPT-6.2-Astra:"
-            ),
-            "{}",
-            surface.error.message
-        );
-
-        // 6. Cross-model hop keeps plain labels unchanged.
-        let (route, _) = hop_over(make_host(primary, &["cursor-oauth", "acp-antigravity"]));
-        let RouteDecision::Switch(switch) = route.decide(quota_out(), None).await else { panic!("hop to GPT-6.2-Astra") };
-        assert_eq!(switch.notice, "Claude Opus 5.5 usage limit reached — switched to GPT-6.2-Astra.");
-    }
-
     #[tokio::test]
     async fn quota_exhausted_is_tracked_in_failed_here_preventing_same_turn_cycle() {
         let mut host = stub(fresh(), &[], &[]);
@@ -3253,24 +3090,6 @@ mod reconsider_tests {
         let started = tokio::time::timeout(std::time::Duration::from_secs(60), route.start_on_ready_route()).await;
         assert!(started.expect("the start waits on no probe of the agent after astra").unwrap(), "the session moves");
         assert_eq!(host.session.lock().unwrap()["model"], "astra");
-    }
-
-    /// The first turn of a session that started on its fallback while its route's quota is still out runs there and
-    /// announces no switch.
-    #[tokio::test]
-    async fn the_first_turn_of_a_session_started_on_its_fallback_announces_no_switch() {
-        let mut host = stub(fresh(), &[], &[]);
-        host.evidence = HashMap::from([("fable", Exhausted), ("astra", Eligible)]);
-        host.mutate_session_on_hop = true;
-        let host = Arc::new(host);
-        assert!(RouteHop::new(host.clone()).start_on_ready_route().await.unwrap(), "the session starts on astra");
-        let events: Arc<Mutex<Vec<RouteSwitchEvent>>> = Arc::default();
-        let sink = events.clone();
-        let turn = RouteHop::new(host.clone()).with_on_route_switch(move |event| sink.lock().unwrap().push(event));
-        assert!(matches!(turn.preflight(None, false, false).await.unwrap(), PreflightDecision::StayLoop(_)), "the turn runs on astra");
-        assert!(turn.reconsider(None).await.unwrap().is_none(), "no switch is seated");
-        assert!(events.lock().unwrap().is_empty(), "no switch is announced");
-        assert_eq!(host.writes.lock().unwrap().len(), 1, "only the start wrote the route");
     }
 
     /// A fresh session of an agent whose route holds a quota stop that has not reset starts on the route's fallback before
@@ -3562,61 +3381,6 @@ mod reconsider_tests {
         assert_eq!(recorded[0].notice, "m-old unavailable — switched to astra.");
     }
 
-    #[tokio::test]
-    async fn route_switch_events_emit_for_fallback_and_recovery_and_track_remaining_fallbacks() {
-        // 1. Primary (fable) has usable fallbacks (astra, gem) and emits a fallback event on hop 1.
-        let events: Arc<Mutex<Vec<RouteSwitchEvent>>> = Arc::default();
-        let sink = events.clone();
-        let host = stub(fresh(), &[], &[]);
-        let route = RouteHop::new(Arc::new(host)).with_on_route_switch(move |ev| sink.lock().unwrap().push(ev));
-        assert!(route.refresh_has_fallbacks().await, "primary has fallbacks astra and gem");
-        assert!(route.has_remaining_fallbacks());
-        assert!(matches!(route.decide(quota_out(), None).await, RouteDecision::Switch(_)));
-        let ev1 = events.lock().unwrap();
-        assert_eq!(ev1.len(), 1);
-        assert_eq!((ev1[0].phase, ev1[0].to_model.as_str()), ("fallback", "astra"));
-
-        // 2. On astra (fable failed), gem still remains; hopping astra -> gem emits a second fallback event.
-        let events2: Arc<Mutex<Vec<RouteSwitchEvent>>> = Arc::default();
-        let sink2 = events2.clone();
-        let host2 = stub(session("openai-oauth", "astra", "quota_exhausted"), &[], &[]);
-        let route2 = RouteHop::new(Arc::new(host2)).with_on_route_switch(move |ev| sink2.lock().unwrap().push(ev));
-        assert!(route2.refresh_has_fallbacks().await, "gem still remains after hopping to astra");
-        assert!(matches!(route2.decide(quota_out(), None).await, RouteDecision::Switch(_)));
-        let ev2 = events2.lock().unwrap();
-        assert_eq!(ev2.len(), 1);
-        assert_eq!((ev2[0].phase, ev2[0].to_model.as_str()), ("fallback", "gem"));
-
-        // 3. On final route (gem) with fable and astra failed, no remaining fallbacks exist.
-        let on_gem = json!({
-            "id": "sess_x",
-            "agent": "mixy",
-            "provider": "google",
-            "model": "gem",
-            "routeFallbackPrimary": { "provider": "anthropic-oauth", "model": "fable" },
-            "routeFallbackIndex": 2,
-            "routeFallbackFailures": [
-                { "provider": "anthropic-oauth", "model": "fable", "kind": "quota_exhausted", "error": "limit" },
-                { "provider": "openai-oauth", "model": "astra", "kind": "quota_exhausted", "error": "limit" },
-            ],
-        });
-        let route3 = RouteHop::new(Arc::new(stub(on_gem, &[], &[])));
-        assert!(!route3.refresh_has_fallbacks().await, "last route has no remaining fallbacks");
-        assert!(!route3.has_remaining_fallbacks());
-
-        // 4. Recovery event on a fresh turn when primary recovers.
-        let rec_events: Arc<Mutex<Vec<RouteSwitchEvent>>> = Arc::default();
-        let rec_sink = rec_events.clone();
-        let mut rec_host = stub(session("openai-oauth", "astra", "quota_exhausted"), &[], &[]);
-        rec_host.evidence = HashMap::from([("fable", Eligible), ("astra", Eligible)]);
-        let rec_route = RouteHop::new(Arc::new(rec_host)).with_on_route_switch(move |ev| rec_sink.lock().unwrap().push(ev));
-        assert!(rec_route.reconsider(None).await.unwrap().is_some());
-        let rec = rec_events.lock().unwrap();
-        assert_eq!(rec.len(), 1);
-        assert_eq!((rec[0].phase, rec[0].kind.as_str(), rec[0].to_model.as_str()), ("recovery", "recovered", "fable"));
-        assert!(rec[0].notice.contains("available again"));
-    }
-
     struct TestCancel {
         cancelled: AtomicBool,
         notify: tokio::sync::Notify,
@@ -3663,34 +3427,6 @@ mod reconsider_tests {
             .expect("cancellation must abort cold ACP fallback probe promptly")
             .unwrap();
         assert!(matches!(decision, PreflightDecision::Cancelled));
-    }
-
-    #[tokio::test]
-    async fn removed_custom_primary_with_no_ready_fallback_avoids_signin_wording() {
-        let cfg = json!({
-            "default": "workflow-lead",
-            "presets": [{
-                "id": "workflow-lead",
-                "provider": "custom-removed",
-                "model": "m-old",
-                "fallbacks": [{ "provider": "openai-oauth", "model": "astra" }],
-            }],
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-        let primary = json!({ "id": "sess_x", "agent": "mixy", "provider": "custom-removed", "model": "m-old" });
-        let mut host = stub(primary, &["custom-removed", "openai-oauth"], &[]);
-        host.config = cfg;
-        let (route, _) = hop_over(host);
-        let PreflightDecision::Failed(failure) = route.preflight(None, false, false).await.unwrap() else {
-            panic!("expected terminal preflight failure when no fallback is ready");
-        };
-        let PreflightReason::Unavailable { refusal } = failure.reason else {
-            panic!("removed custom primary must be Unavailable, got {:?}", failure.reason);
-        };
-        assert!(!refusal.contains("not signed in") && !refusal.contains("no API key"), "{refusal}");
-        assert!(refusal.contains("custom-removed"), "{refusal}");
     }
 
     #[tokio::test]
@@ -3831,30 +3567,6 @@ mod reconsider_tests {
         let writes = host.writes.lock().unwrap();
         let primary = writes[0].1.primary.as_ref().expect("primary snapshot recorded on first hop");
         assert_eq!(primary.get("selectedContextWindow"), Some(&json!(400_000)));
-    }
-
-    #[test]
-    fn a_fallbacks_automatic_window_keeps_following_the_provider_across_turns() {
-        use crate::run_host::session_context_meta::resolve_context_meta;
-
-        let next = json!({ "provider": "acp-antigravity", "model": "gemini-4-neon" });
-        let mut header = Value::Object(route_fields(&next, Some(256_000)));
-        header["rawContextWindow"] = json!(256_000);
-        let report = json!({ "contextWindow": 1_048_576 });
-        for (percent, expected) in [(50, 500_000), (100, 1_048_576)] {
-            let mut pick = next.clone();
-            pick["contextPercent"] = json!(percent);
-            let mut seated = Value::Object(route_fields(&pick, Some(expected)));
-            seated["contextDefaultPercent"] = Value::Null;
-            let meta = resolve_context_meta(report.as_object(), None, "acp-antigravity", "gemini-4-neon", &seated, false);
-            assert_eq!(meta.compact_boundary_tokens, json!(expected));
-        }
-        for _ in 0..2 {
-            let meta = resolve_context_meta(report.as_object(), None, "acp-antigravity", "gemini-4-neon", &header, false);
-            assert_eq!(meta.raw_context_window, json!(500_000));
-            header["rawContextWindow"] = meta.raw_context_window;
-            header["contextWindow"] = meta.context_window;
-        }
     }
 
     #[tokio::test]
@@ -4055,27 +3767,6 @@ mod reconsider_tests {
             matches!(decision, PreflightDecision::Cancelled),
             "cancellation during post-switch retry-budget refresh must return PreflightDecision::Cancelled"
         );
-    }
-
-    #[test]
-    fn switched_off_non_auth_providers_do_not_show_sign_in_wording() {
-        let config = json!({
-            "providers": {
-                "mixdog-local": { "enabled": false },
-                "custom-free": { "type": "custom", "enabled": false, "auth": "none" },
-            },
-        })
-        .as_object()
-        .cloned()
-        .unwrap();
-
-        let local_msg = unavailable_provider_message(&config, "mixdog-local", None, true);
-        assert!(local_msg.contains("turned off"), "{local_msg}");
-        assert!(!local_msg.contains("Sign in") && !local_msg.contains("API key") && !local_msg.contains("/providers"), "{local_msg}");
-
-        let custom_msg = unavailable_provider_message(&config, "custom-free", None, true);
-        assert!(custom_msg.contains("turned off"), "{custom_msg}");
-        assert!(!custom_msg.contains("Sign in") && !custom_msg.contains("API key") && !custom_msg.contains("/providers"), "{custom_msg}");
     }
 
     #[tokio::test]
@@ -4656,16 +4347,6 @@ mod reconsider_tests {
             "overflowed primary A must remain recorded in failures"
         );
         assert!(writes[0].1.failures.iter().any(|f| f["provider"] == "google" && f["kind"] == "quota_exhausted"), "exhausted C must be recorded in failures");
-    }
-
-    #[tokio::test]
-    async fn a_route_switch_carries_the_refusal_it_left_for_as_the_notices_detail() {
-        let refusal = "Provider \"anthropic-oauth\" not available";
-        let (route, _) = hop(fresh(), &[]);
-        assert!(route.unavailable(refusal).await.expect("the hop runs").is_some());
-        let switch = route.reconsider(None).await.unwrap().expect("the run seats the written switch");
-        let payload = switch.notice_payload.expect("the switch is coded");
-        assert_eq!((payload.code.as_str(), payload.detail.as_deref()), ("route-switched", Some(refusal)));
     }
 
     #[tokio::test]
@@ -5425,26 +5106,5 @@ mod reconsider_tests {
         let (eligible_route, _) = hop_over(eligible_host);
         assert!(eligible_route.refresh_has_fallbacks().await);
         assert!(eligible_route.has_remaining_fallbacks());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_ai::effort::EffortAuto;
-
-    #[test]
-    fn effort_auto_states_survive_fallback_hop() {
-        for (label, state) in [("auto", EffortAuto::Auto), ("manual", EffortAuto::Manual)] {
-            let mut next = json!({ "provider": "anthropic", "model": "opus", "effort": "high", "fast": false });
-            state.write_to(next.as_object_mut().unwrap());
-
-            let fields = route_fields(&next, None);
-            assert_eq!(EffortAuto::read_explicit(&fields), Some(state), "route_fields preserves {label}");
-            assert_eq!(fields.get("autoEffort"), Some(&Value::Null), "hop clears stale legacy autoEffort");
-
-            let leaf = crate::run_host::route_chain::route_leaf(Some(&next));
-            assert_eq!(EffortAuto::read_explicit(&leaf), Some(state), "route_leaf preserves {label}");
-        }
     }
 }

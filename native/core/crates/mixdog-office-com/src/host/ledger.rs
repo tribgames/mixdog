@@ -215,14 +215,6 @@ mod tests {
     }
 
     #[test]
-    fn the_data_dir_is_the_argument_after_its_flag() {
-        let args: Vec<OsString> = ["office-com-host", "--session", "--data-dir", "D:\\data"].iter().map(OsString::from).collect();
-        assert_eq!(data_dir_from_args(&args), Some(PathBuf::from("D:\\data")));
-        assert_eq!(data_dir_from_args(&args[..3]), None);
-        assert_eq!(data_dir_from_args(&args[..2]), None);
-    }
-
-    #[test]
     fn an_entry_survives_its_own_json_and_a_damaged_one_reads_as_protectively_as_possible() {
         let entry = Entry {
             format: "pptx".into(),

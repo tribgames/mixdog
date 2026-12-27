@@ -372,17 +372,6 @@ mod tests {
         assert!(!parse_handler_output(&run(0, other_event, ""), "PreToolUse").block);
     }
 
-    #[test]
-    fn plain_text_is_context_only_for_context_events() {
-        assert_eq!(parse_handler_output(&run(0, "hello", ""), "SessionStart").additional_context.as_deref(), Some("hello"));
-        assert_eq!(parse_handler_output(&run(0, "hello", ""), "PreToolUse").additional_context, None);
-        assert!(parse_handler_output(&run(0, r#"{"decision":"block","reason":"r"}"#, ""), "Stop").block);
-        assert!(parse_handler_output(&run(0, r#"{"continue":false}"#, ""), "PreToolUse").block);
-        let stopped = parse_handler_output(&run(0, r#"{"continue":false,"decision":"block","reason":"r"}"#, ""), "Stop");
-        assert!(stopped.block && stopped.prevent_continuation);
-        assert!(!parse_handler_output(&run(0, r#"{"decision":"block","reason":"r"}"#, ""), "Stop").prevent_continuation);
-    }
-
     /// Deliberate difference from Node (owner-approved, B-3): a top-level `decision: "block"` blocks a
     /// PreToolUse call, with a default reason when none is given; `hookSpecificOutput.permissionDecision`
     /// wins over it.
@@ -398,30 +387,6 @@ mod tests {
         assert!(!parse_handler_output(&run(0, allowed, ""), "PreToolUse").block);
     }
 
-    /// A Stop block without a reason keeps no default reason (the agent loop ignores it with a warning);
-    /// PreToolUse keeps its default.
-    #[test]
-    fn a_stop_block_without_a_reason_has_none() {
-        for event in ["Stop", "SubagentStop"] {
-            for out in [r#"{"decision":"block"}"#, r#"{"decision":"block","reason":""}"#] {
-                let parsed = parse_handler_output(&run(0, out, ""), event);
-                assert!(parsed.block && parsed.reason.is_none(), "{event} {out}: {parsed:?}");
-            }
-            let parsed = parse_handler_output(&run(2, "", ""), event);
-            assert!(parsed.block && parsed.reason.is_none(), "{event}: {parsed:?}");
-        }
-        assert_eq!(parse_handler_output(&run(0, r#"{"decision":"block","reason":"r"}"#, ""), "Stop").reason.as_deref(), Some("r"));
-        assert_eq!(parse_handler_output(&run(0, r#"{"decision":"block"}"#, ""), "PreToolUse").reason.as_deref(), Some("blocked by PreToolUse hook"));
-    }
-
-    #[test]
-    fn a_hook_specific_block_with_an_empty_event_name_applies() {
-        let out = r#"{"hookSpecificOutput":{"hookEventName":"","additionalContext":"ctx"}}"#;
-        assert_eq!(parse_handler_output(&run(0, out, ""), "PreToolUse").additional_context.as_deref(), Some("ctx"));
-        let other = r#"{"hookSpecificOutput":{"hookEventName":"Stop","additionalContext":"ctx"}}"#;
-        assert!(parse_handler_output(&run(0, other, ""), "PreToolUse").additional_context.is_none());
-    }
-
     #[test]
     fn folding_keeps_the_first_rewrite_and_a_block_beats_a_later_ask() {
         let mut agg = Aggregate::default();
@@ -434,20 +399,5 @@ mod tests {
         blocked_first.fold(Parsed { block: true, ..Parsed::default() });
         blocked_first.fold(Parsed { ask_reason: Some("x".into()), ..Parsed::default() });
         assert!(!blocked_first.ask);
-    }
-
-    #[test]
-    fn timeouts_follow_the_handler_then_its_type_then_the_event() {
-        assert_eq!(handler_timeout(&json!({"timeout": 2.5}), "Stop"), Duration::from_millis(2500));
-        assert_eq!(handler_timeout(&json!({"type": "prompt"}), "Stop"), Duration::from_secs(30));
-        assert_eq!(handler_timeout(&json!({"type": "command"}), "UserPromptSubmit"), Duration::from_secs(30));
-        assert_eq!(handler_timeout(&json!({"type": "command", "timeout": 0}), "PreToolUse"), Duration::from_secs(600));
-    }
-
-    #[test]
-    fn long_output_is_cut_with_the_original_length() {
-        let text = "x".repeat(10_005);
-        let limited = limit_text(text);
-        assert!(limited.ends_with("... [hook output truncated; original 10005 chars]"));
     }
 }

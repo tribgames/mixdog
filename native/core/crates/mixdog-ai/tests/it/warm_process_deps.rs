@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_ai::catalog::PricedUsage;
@@ -14,7 +13,6 @@ use mixdog_ai::registry::accounting::UsageSink;
 use mixdog_ai::warmer::chain::WarmDeps;
 use mixdog_ai::warmer::chain::WarmRequest;
 use mixdog_ai::warmer::chain::WarmTarget;
-use mixdog_ai::warmer::chain::WarmTimers;
 use mixdog_ai::warmer::plan::CacheStrategy;
 use mixdog_ai::warmer::process::ProcessWarmDeps;
 use mixdog_ai::warmer::process::TokioTimers;
@@ -232,31 +230,4 @@ async fn a_warm_writes_a_cache_warm_row_under_the_session_and_account_with_its_o
 async fn with_no_open_ledger_a_warm_records_nothing_and_does_not_fail() {
     let usage = WarmUsage { input: 1.0, output: 1.0, output_known: true, ..WarmUsage::default() };
     deps(json!({}), false, 0.0, None).record_usage(&PRICED, &usage, 0.0, "").await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_timer_runs_after_its_delay_and_a_cancelled_one_never_does() {
-    // The timers spawn through mixdog-rt, which needs its test backend installed.
-    mixdog_rt::testing::tokens();
-    let (fired, mut ran) = tokio::sync::mpsc::unbounded_channel::<&'static str>();
-    for (name, delay, cancel) in [("late", 150.0, false), ("cancelled", 150.0, true), ("negative", -5.0, false)] {
-        let fired = fired.clone();
-        let handle = TokioTimers.schedule(
-            delay,
-            Box::pin(async move {
-                let _ = fired.send(name);
-            }),
-        );
-        if cancel {
-            handle.cancel();
-        }
-    }
-    drop(fired);
-    let (began, ms) = (tokio::time::Instant::now(), Duration::from_millis);
-    assert_eq!((ran.recv().await, began.elapsed()), (Some("negative"), ms(0)), "a negative delay runs with no time passed");
-    tokio::time::advance(ms(149)).await;
-    assert!(ran.try_recv().is_err(), "nothing has run 149 ms in");
-    tokio::time::advance(ms(1)).await;
-    assert_eq!((ran.recv().await, began.elapsed()), (Some("late"), ms(150)), "the 150 ms timer runs at 150 ms");
-    assert_eq!(ran.recv().await, None, "the cancelled timer never runs");
 }

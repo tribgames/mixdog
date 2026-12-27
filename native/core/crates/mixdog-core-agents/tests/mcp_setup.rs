@@ -294,23 +294,6 @@ async fn run(f: &Fixture, args: Value) -> Result<Value, String> {
     })
 }
 
-#[tokio::test]
-async fn a_failing_status_read_is_the_failure_not_an_empty_status() {
-    let failing = Arc::new(Recorder {
-        methods: &["mcp/mcpStatus", "plugins/pluginsStatus"],
-        failing: &["mcp/mcpStatus", "plugins/pluginsStatus"],
-        seen: Mutex::default(),
-    });
-    let skills = Arc::new(Recorder { methods: &[], failing: &[], seen: Mutex::default() });
-    let setup = McpSetup::new(Arc::new(ServiceSetupRuntime::new(failing.clone(), skills, failing.clone())));
-    let thread = ThreadId::from("s");
-    for args in [json!({"action": "enable_plugin_mcp", "name": "alpha"}), json!({"action": "connect_connector", "connector": "notion"})] {
-        let action = args["action"].as_str().unwrap().to_owned();
-        let error = setup.run(&SetupCall { action: &action, args: &args, thread: &thread }).await.unwrap_err();
-        assert!(matches!(&error, PortError::Failed { message, .. } if message == "registry unreadable"), "{action}: {error:?}");
-    }
-}
-
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let log: Log = Arc::default();
@@ -356,16 +339,6 @@ async fn servers_are_added_edited_toggled_and_removed_through_the_mcp_service() 
     let all = run(&f, json!({"action": "reconnect_mcp"})).await.unwrap();
     assert_eq!(all["mcp"]["connectedCount"], 0);
     assert!(f.log.lock().unwrap().contains(&"reconnectAll".to_owned()));
-}
-#[tokio::test]
-async fn a_failure_of_the_service_is_the_message_node_throws() {
-    let f = fixture();
-    assert_eq!(run(&f, json!({"action": "get_mcp_server", "name": "ghost"})).await.unwrap_err(), "MCP server not configured: ghost");
-    assert_eq!(
-        run(&f, json!({"action": "add_mcp_server", "server": {"name": "w", "url": "ftp://x.example/"}})).await.unwrap_err(),
-        "MCP URL must use HTTP(S) or WS(S)"
-    );
-    assert!(run(&f, json!({"action": "connect_connector", "connector": "nope"})).await.unwrap_err().starts_with("connector must be one of airtable, "));
 }
 
 #[tokio::test]

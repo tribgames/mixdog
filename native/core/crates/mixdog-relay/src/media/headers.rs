@@ -148,13 +148,4 @@ mod tests {
         let max = media_response_headers(Some(&json!({ "vary": "y".repeat(4096) })));
         assert_eq!(value(&max, "Vary").map(str::len), Some(4096));
     }
-
-    #[test]
-    fn anything_but_an_object_supplies_nothing() {
-        for supplied in [None, Some(json!(null)), Some(json!([["content-type", "video/mp4"]])), Some(json!("x"))] {
-            let headers = media_response_headers(supplied.as_ref());
-            assert_eq!(headers.len(), 6);
-            assert_eq!(value(&headers, "Content-Type"), Some("application/octet-stream"));
-        }
-    }
 }

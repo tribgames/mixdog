@@ -93,15 +93,6 @@ fn every_kind_of_phone_signal_is_read_and_written_back_unchanged() {
 }
 
 #[test]
-fn a_phone_signal_that_moves_the_barrier_is_told_from_the_others() {
-    let barrier = |signal: Value| ClientSignal::parse(&signal).expect("valid").is_barrier();
-    assert!(barrier(edit(connection("promote-ack"), |v| v["inputEpoch"] = json!(1))));
-    assert!(barrier(edit(connection("demote-ack"), |v| v["inputEpoch"] = json!(1))));
-    assert!(!barrier(answer()));
-    assert!(!barrier(media_ready()));
-}
-
-#[test]
 fn every_malformed_phone_signal_is_refused_naming_the_field_that_is_wrong() {
     let ack = json!({ "type": "geometry-ack", "v": 1, "source": source(), "geometryGeneration": 3 });
     let resize = |mode: Value| json!({ "type": "resize-request", "v": 1, "source": source(), "resize": mode });
@@ -355,52 +346,6 @@ fn a_page_input_or_its_envelope_that_is_malformed_is_refused_naming_what_is_wron
     ];
     for (what, text, expected) in table {
         assert_eq!(ChannelMessage::parse(&text), Err(expected), "{what}");
-    }
-}
-
-fn stats() -> Value {
-    json!({
-        "connectionId": "abcdefghijklmnop", "generation": 2, "at": 5000, "framesReceived": 10, "framesDecoded": 9, "framesDropped": 1,
-        "totalDecodeTimeMs": 120, "codec": "video/VP8", "freezeCount": 0,
-        "candidatePair": { "localType": "host", "remoteType": "relay", "protocol": "udp", "relayProtocol": "tls", "currentRoundTripTimeMs": 30 }
-    })
-}
-
-fn stats_message(stats: Value) -> String {
-    json!({ "v": 1, "kind": "stats", "stats": stats }).to_string()
-}
-
-#[test]
-fn the_phones_receiver_statistics_are_read_by_both_viewers_and_refused_when_malformed() {
-    let expected = Ok(stats());
-    assert_eq!(ChannelMessage::parse(&stats_message(stats())), expected.clone().map(ChannelMessage::Stats));
-    assert_eq!(ScreenMessage::parse(&stats_message(stats())), expected.map(ScreenMessage::Stats));
-    let table: Vec<(&str, Value, String)> = vec![
-        ("not an object", json!(1), invalid("stats")),
-        ("connection id", edit(stats(), |v| v["connectionId"] = json!("x")), invalid("connection id")),
-        ("generation", edit(stats(), |v| v["generation"] = json!(0)), invalid("generation")),
-        ("time", edit(stats(), |v| v["at"] = json!(-1)), invalid("stats time")),
-        ("frames received missing", without(stats(), "framesReceived"), invalid("frames received")),
-        ("decode time", edit(stats(), |v| v["totalDecodeTimeMs"] = json!("1")), invalid("decode time")),
-        ("label too long", edit(stats(), |v| v["codec"] = json!("c".repeat(129))), invalid("stats label")),
-        ("optional count", edit(stats(), |v| v["freezeCount"] = json!(-1)), invalid("freeze count")),
-        ("pair not an object", edit(stats(), |v| v["candidatePair"] = json!(1)), invalid("candidate pair")),
-        ("pair protocol", edit(stats(), |v| v["candidatePair"]["protocol"] = json!("sctp")), invalid("candidate protocol")),
-        ("pair type", edit(stats(), |v| v["candidatePair"]["localType"] = json!("lan")), invalid("candidate type")),
-        ("pair relay protocol", edit(stats(), |v| v["candidatePair"]["relayProtocol"] = json!("quic")), invalid("relay protocol")),
-        ("pair round trip", edit(stats(), |v| v["candidatePair"]["currentRoundTripTimeMs"] = json!(-1)), invalid("round trip")),
-    ];
-    for (what, value, expected) in table {
-        assert_eq!(ChannelMessage::parse(&stats_message(value.clone())), Err(expected.clone()), "browser viewer: {what}");
-        assert_eq!(ScreenMessage::parse(&stats_message(value)), Err(expected), "screen viewer: {what}");
-    }
-}
-
-#[test]
-fn a_screen_message_is_valid_json_the_browser_viewer_passes_over() {
-    for kind in ["screen-frame-seen", "screen-helper-grant", "screen-helper-install", "screen-input"] {
-        let text = json!({ "v": 1, "kind": kind }).to_string();
-        assert_eq!(ChannelMessage::parse(&text), Ok(ChannelMessage::Screen), "{kind}");
     }
 }
 

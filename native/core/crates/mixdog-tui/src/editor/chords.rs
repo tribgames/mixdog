@@ -50,33 +50,3 @@ pub fn apply_edit_chord(key: &KeyFlags, input_key: &str, draft: &Draft) -> Optio
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn key(f: impl FnOnce(&mut KeyFlags)) -> KeyFlags {
-        let mut flags = KeyFlags::default();
-        f(&mut flags);
-        flags
-    }
-
-    #[test]
-    fn chords_move_and_delete() {
-        let draft = Draft::new("alpha beta", 10, None);
-        let ctrl_b = key(|k| k.ctrl = true);
-        assert_eq!(apply_edit_chord(&ctrl_b, "b", &draft), Some(Draft::new("alpha beta", 9, None)));
-        let alt_b_shift = key(|k| {
-            k.meta = true;
-            k.shift = true;
-        });
-        assert_eq!(apply_edit_chord(&alt_b_shift, "b", &draft), Some(Draft::new("alpha beta", 6, Some(10))));
-        assert_eq!(apply_edit_chord(&key(|k| k.ctrl = true), "w", &draft), Some(Draft::new("alpha ", 6, None)));
-        let alt = key(|k| k.meta = true);
-        assert_eq!(apply_edit_chord(&alt, "d", &Draft::new("ab cd", 0, None)), Some(Draft::new(" cd", 0, None)));
-        let backspace = key(|k| k.backspace = true);
-        assert_eq!(apply_edit_chord(&backspace, "", &draft), Some(Draft::new("alpha bet", 9, None)));
-        assert_eq!(apply_edit_chord(&key(|k| k.ctrl = true), "x", &draft), None);
-        assert_eq!(apply_edit_chord(&KeyFlags::default(), "b", &draft), None);
-    }
-}

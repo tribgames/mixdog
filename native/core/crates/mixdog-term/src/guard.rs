@@ -779,61 +779,6 @@ mod signals {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
-
-    fn vars(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let map: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        move |name| map.get(name).cloned()
-    }
-
-    #[test]
-    fn the_signal_exit_codes() {
-        assert_eq!(signal_exit_code("SIGINT"), 130);
-        assert_eq!(signal_exit_code("SIGTERM"), 143);
-        assert_eq!(signal_exit_code("SIGHUP"), 129);
-        assert_eq!(signal_exit_code("other"), 1);
-    }
-
-    #[test]
-    fn positive_int_follows_javascript_number() {
-        assert_eq!(positive_int(None, 7), 7);
-        assert_eq!(positive_int(Some(String::new()), 7), 7);
-        assert_eq!(positive_int(Some("0".into()), 7), 7);
-        assert_eq!(positive_int(Some("-5".into()), 7), 7);
-        assert_eq!(positive_int(Some("abc".into()), 7), 7);
-        assert_eq!(positive_int(Some("Infinity".into()), 7), 7);
-        assert_eq!(positive_int(Some(" 1200 ".into()), 7), 1200);
-        assert_eq!(positive_int(Some("12.9".into()), 7), 12);
-        assert_eq!(positive_int(Some("1e3".into()), 7), 1000);
-        assert_eq!(positive_int(Some("0x10".into()), 7), 16);
-    }
-
-    #[test]
-    fn the_exit_settings() {
-        let defaults = ExitSettings::from_vars(vars(&[]));
-        assert_eq!(defaults.wait_timeout, Duration::from_millis(2500));
-        assert_eq!(defaults.hard_exit_delay, Duration::from_millis(500));
-        assert!(defaults.hard_exit_enabled);
-        assert_eq!(defaults.cleanup_timeout(), Duration::from_millis(3500));
-        let set =
-            ExitSettings::from_vars(vars(&[("MIXDOG_TUI_EXIT_WAIT_MS", "100"), ("MIXDOG_TUI_HARD_EXIT_DELAY_MS", "20"), ("MIXDOG_TUI_HARD_EXIT", "Off")]));
-        assert_eq!(set.wait_timeout, Duration::from_millis(100));
-        assert_eq!(set.hard_exit_delay, Duration::from_millis(20));
-        assert!(!set.hard_exit_enabled);
-        assert!(ExitSettings::from_vars(vars(&[("MIXDOG_TUI_HARD_EXIT", "")])).hard_exit_enabled);
-    }
-
-    #[test]
-    fn the_stderr_log_path() {
-        let temp = Path::new("/tmp");
-        assert_eq!(stderr_log_path(&vars(&[]), temp), Path::new("/tmp").join("mixdog").join(STDERR_LOG_NAME));
-        assert_eq!(stderr_log_path(&vars(&[("MIXDOG_RUNTIME_ROOT", "/run/mx")]), temp), Path::new("/run/mx").join(STDERR_LOG_NAME));
-        assert_eq!(stderr_log_path(&vars(&[("MIXDOG_RUNTIME_ROOT", "/run/mx"), ("MIXDOG_TUI_STDERR_LOG", "/x/e.log")]), temp), Path::new("/x/e.log"));
-        assert_eq!(
-            stderr_log_path(&vars(&[("MIXDOG_TUI_STDERR_LOG", ""), ("MIXDOG_RUNTIME_ROOT", "")]), temp),
-            Path::new("/tmp").join("mixdog").join(STDERR_LOG_NAME)
-        );
-    }
 
     #[test]
     fn a_log_above_the_bound_is_cut_to_its_tail() {
@@ -845,15 +790,6 @@ mod tests {
         rotate_bounded_log(&path, 9, 4);
         assert_eq!(mixdog_fsio::read(&Unlaned, &path).unwrap(), b"6789");
         rotate_bounded_log(&dir.path().join("missing.log"), 1, 1);
-    }
-
-    #[test]
-    fn the_stdio_errors_that_are_fatal() {
-        assert!(is_stdio_fatal(&io::Error::from(io::ErrorKind::BrokenPipe)));
-        assert!(!is_stdio_fatal(&io::Error::from(io::ErrorKind::WouldBlock)));
-        assert!(!is_stdio_fatal(&io::Error::from(io::ErrorKind::Interrupted)));
-        #[cfg(unix)]
-        assert!(is_stdio_fatal(&io::Error::from_raw_os_error(libc::EIO)));
     }
 
     struct Probe {

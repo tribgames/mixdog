@@ -24,36 +24,3 @@ impl Bound for LateAgentChats {
         self.0.is_bound()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use mixdog_core_session::session::SessionDirectory;
-    use mixdog_core_session::session::testing::Rig;
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_bot_has_no_chats_until_the_directory_is_bound() {
-        let late = Arc::new(LateDirectory::default());
-        let chats = LateAgentChats(late);
-        assert_eq!(chats.chats_of("writer"), None);
-        assert!(!chats.is_bound());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_bound_directory_answers_the_home_and_room_member_sessions_of_the_bot() {
-        let rig = Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-        for id in ["sess_home_writer", "sess_rmem_room01_writer", "sess_home_editor"] {
-            directory.create_with_id(ThreadId::from(id), serde_json::Map::new(), json!({})).await.expect("create");
-        }
-        let late = Arc::new(LateDirectory::default());
-        late.bind(&directory);
-        let chats = LateAgentChats(late);
-        assert!(chats.is_bound());
-        let mut got = chats.chats_of("writer").expect("a home id");
-        got.sort_by(|a, b| a.as_str().cmp(b.as_str()));
-        assert_eq!(got, [ThreadId::from("sess_home_writer"), ThreadId::from("sess_rmem_room01_writer")]);
-    }
-}

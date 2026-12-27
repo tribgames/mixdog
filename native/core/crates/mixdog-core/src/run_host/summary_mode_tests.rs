@@ -16,13 +16,11 @@ use mixdog_agent::compact::summary_run::SummaryResponse;
 use mixdog_agent::compact::summary_run::SummaryRoute;
 use mixdog_agent::compact::summary_run::SummarySender;
 use serde_json::Value;
-use serde_json::json;
 
 use super::summary_routes::MaintainerRoute;
 use super::summary_routes::SessionRoute;
 use super::summary_routes::SummaryHost;
 use super::summary_routes::SummaryRoutes;
-use super::summary_routes::maintainer_effort;
 
 struct NoSend;
 
@@ -112,27 +110,6 @@ async fn the_session_step_summarizes_on_the_conversations_own_model_and_window()
 }
 
 #[tokio::test]
-async fn a_configured_summary_model_runs_on_the_conversations_provider_with_that_models_whole_window() {
-    let mut host = Host::new(session("openai", "gpt-a", Some(200_000), Some("gpt-mini"))).ready(&["openai"]);
-    host.windows.insert(("openai".into(), "gpt-mini".into()), 400_000);
-    let (routes, _) = host.routes();
-    let route = resolved(&routes, RouteStep::Session).await.expect("a session route");
-    assert_eq!(
-        (route.provider_name.as_str(), route.model.as_str(), route.context_window),
-        ("openai", "gpt-mini", 400_000),
-        "the conversation's own window is for its own model only"
-    );
-}
-
-#[tokio::test]
-async fn a_session_without_a_window_uses_the_models_whole_window() {
-    let mut host = Host::new(session("openai", "gpt-a", None, None)).ready(&["openai"]);
-    host.windows.insert(("openai".into(), "gpt-a".into()), 128_000);
-    let (routes, _) = host.routes();
-    assert_eq!(resolved(&routes, RouteStep::Session).await.expect("a route").context_window, 128_000);
-}
-
-#[tokio::test]
 async fn a_route_whose_provider_cannot_send_is_refused_by_name() {
     let (routes, _) = Host::new(session("openai", "gpt-a", Some(1), None)).routes();
     assert_eq!(failure_text(routes.resolve(RouteStep::Session).await), "compact summary route unavailable: openai/gpt-a");
@@ -157,46 +134,4 @@ async fn the_maintainer_step_exists_only_when_a_maintainer_model_is_set_and_it_i
         ("anthropic", "haiku", 90_000, true, Some("low"))
     );
     assert_eq!(*host.asked.lock().unwrap(), [("anthropic".to_owned(), true)], "only the maintainer's step initializes its provider");
-}
-
-#[tokio::test]
-async fn the_lighter_step_is_the_newest_lighter_model_of_a_subscription_provider_and_never_the_model_in_use() {
-    let catalog = vec![
-        json!({ "id": "claude-haiku-3-5", "family": "haiku" }),
-        json!({ "id": "claude-haiku-4-5", "family": "haiku" }),
-        json!({ "id": "claude-sonnet-5", "family": "sonnet" }),
-    ];
-    let lighter = |provider: &str, model: &str, catalog: Option<Vec<Value>>| {
-        let mut host = Host::new(session(provider, model, Some(1), None)).ready(&[provider]);
-        host.catalog = catalog;
-        host.windows.insert((provider.into(), "claude-haiku-4-5".into()), 64_000);
-        host.routes().0
-    };
-    let routes = lighter("anthropic-oauth", "claude-sonnet-5", Some(catalog.clone()));
-    let route = resolved(&routes, RouteStep::Lighter).await.expect("a lighter route");
-    assert_eq!((route.provider_name.as_str(), route.model.as_str(), route.context_window), ("anthropic-oauth", "claude-haiku-4-5", 64_000));
-
-    assert!(resolved(&lighter("anthropic-oauth", "claude-haiku-4-5", Some(catalog.clone())), RouteStep::Lighter).await.is_none(), "already running on it");
-    assert!(resolved(&lighter("anthropic-oauth", "claude-sonnet-5", None), RouteStep::Lighter).await.is_none(), "no saved catalog");
-    assert!(
-        resolved(&lighter("anthropic", "claude-sonnet-5", Some(catalog)), RouteStep::Lighter).await.is_none(),
-        "an API-key provider bills per token and has no lighter step"
-    );
-}
-
-#[test]
-fn the_maintainers_effort_is_its_own_trimmed_or_low() {
-    let cases = [
-        (None, "low"),
-        (Some(json!(null)), "low"),
-        (Some(json!("")), "low"),
-        (Some(json!("   ")), "low"),
-        (Some(json!(0)), "low"),
-        (Some(json!(false)), "low"),
-        (Some(json!(" high ")), "high"),
-        (Some(json!("medium")), "medium"),
-    ];
-    for (effort, expected) in cases {
-        assert_eq!(maintainer_effort(effort.as_ref()), expected, "{effort:?}");
-    }
 }

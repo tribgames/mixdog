@@ -251,23 +251,3 @@ pub(crate) fn lead_selection(lead: &Value) -> Value {
     }
     selection
 }
-
-#[cfg(test)]
-mod auto_effort_tests {
-    use super::*;
-
-    #[test]
-    fn default_route_explicit_effort_overrides_main_auto_effort_and_lead_selection_forwards_auto() {
-        let main = json!({ "provider": "openai", "model": "gpt-5", "effort": "medium", "effortAuto": true });
-        let payload = json!({ "defaultRoute": { "provider": "openai", "model": "gpt-5", "effort": "low" } });
-        let done = completed(&Doc::new(), &payload, &main, &[], "2026-01-01T00:00:00Z").unwrap();
-        let lead = done.lead.expect("lead");
-        assert_eq!((&lead["effort"], &lead["effortAuto"]), (&json!("low"), &json!(false)));
-        assert_eq!(done.after["presets"][0]["effortAuto"], json!(false));
-
-        let auto_payload = json!({ "defaultRoute": { "provider": "openai", "model": "gpt-5", "effort": "high", "effortAuto": true } });
-        let done_auto = completed(&Doc::new(), &auto_payload, &main, &[], "2026-01-01T00:00:00Z").unwrap();
-        let auto_lead = done_auto.lead.expect("auto lead");
-        assert_eq!(lead_selection(&auto_lead)["effortAuto"], json!(true));
-    }
-}

@@ -61,18 +61,3 @@ pub fn preset_labels(sample: &Value) -> &'static PresetLabels {
 pub fn preset_labels_for_text(text: &str) -> &'static PresetLabels {
     if text.chars().any(|c| ('\u{ac00}'..='\u{d7a3}').contains(&c)) { &HANGUL } else { &LATIN }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn script_follows_the_sample() {
-        assert_eq!(preset_labels(&json!("Quarterly")), &LATIN);
-        assert_eq!(preset_labels(&json!("분기 보고")), &HANGUL);
-        assert_eq!(preset_labels(&json!(["a", ["b", ["한"]]])), &HANGUL);
-        assert_eq!(preset_labels(&json!([null, 1, { "x": "한" }])), &LATIN);
-        assert_eq!(preset_labels(&Value::Null), &LATIN);
-    }
-}

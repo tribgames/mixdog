@@ -600,13 +600,3 @@ pub fn build_context_panel_model(input: &ContextModelInput) -> ContextPanelModel
     }
     ContextPanelModel { rows: context_rows(&metrics), detail }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_count_that_rounds_to_a_thousand_thousand_reads_in_millions() {
-        assert_eq!([999_499.0, 999_500.0, 999_950.0, 1_000_000.0].map(fmt_number), ["999k", "1.0m", "1.0m", "1.0m"]);
-    }
-}

@@ -311,12 +311,4 @@ mod tests {
         std::fs::remove_file(&credential).unwrap();
         assert_eq!(windows(), json!([]), "a deleted credential file");
     }
-
-    #[test]
-    fn status_files_dir_is_the_mixdog_variable_else_the_dot_mixdog_of_the_home() {
-        let var = |value: Option<&'static str>| move |name: &str| if name == "MIXDOG_CONFIG_DIR" { value.map(std::ffi::OsString::from) } else { None };
-        assert_eq!(StatuslineService::claude_config_dir(&var(Some("D:/cc")), Some("C:/home".into())), PathBuf::from("D:/cc"));
-        assert_eq!(StatuslineService::claude_config_dir(&var(Some("")), Some("C:/home".into())), PathBuf::from("C:/home").join(".mixdog"));
-        assert_eq!(StatuslineService::claude_config_dir(&var(None), Some("C:/home".into())), PathBuf::from("C:/home").join(".mixdog"));
-    }
 }

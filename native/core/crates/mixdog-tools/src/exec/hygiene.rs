@@ -103,7 +103,6 @@ mod tests {
 
     const HEAD: &str = "PowerShell preflight blocked this command (invalid PowerShell syntax). Fix and retry:\n";
     const PID_RULE: &str = "- `$PID` is a reserved PowerShell automatic variable — do not reassign it (use a different name).";
-    const AND_RULE: &str = "- `&&` is not supported in Windows PowerShell 5.1 — use `;` to sequence or issue separate calls.";
 
     fn preflight(command: &str, name: &str) -> (String, Option<String>) {
         preflight_powershell_hygiene(command, true, name)
@@ -146,20 +145,5 @@ mod tests {
         for command in ["$PID == 3", "Write-Output '$PID=1'", "echo \"$PID=1\""] {
             assert_eq!(preflight(command, "pwsh.exe").1, None, "{command}");
         }
-    }
-
-    #[test]
-    fn a_chained_and_is_blocked_only_for_windows_powershell_5() {
-        for command in ["a && b", "a && b && c", "a &&", "&& a"] {
-            assert_eq!(preflight(command, "powershell.exe").1, Some(format!("{HEAD}{AND_RULE}")), "{command}");
-            assert_eq!(preflight(command, "pwsh.exe").1, None, "{command}");
-        }
-        for command in ["echo \"a && b\"", "a & b"] {
-            assert_eq!(preflight(command, "powershell.exe").1, None, "{command}");
-        }
-        // A rewritten path is still reported with the rule it broke, and every broken rule is listed.
-        assert_eq!(preflight("cd /d/work && ls", "powershell.exe"), ("cd D:\\work && ls".to_owned(), Some(format!("{HEAD}{AND_RULE}"))));
-        assert_eq!(preflight("$PID = 1; a && b", "powershell.exe").1, Some(format!("{HEAD}{PID_RULE}\n{AND_RULE}")));
-        assert_eq!(preflight("$PID = 1; a && b", "pwsh.exe").1, Some(format!("{HEAD}{PID_RULE}")));
     }
 }

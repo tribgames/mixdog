@@ -516,12 +516,6 @@ impl SqliteStore {
         }
     }
 
-    /// The sessions repaired so far, in the order their repairs ended.
-    #[cfg(test)]
-    pub(crate) fn repair_order(&self) -> Vec<String> {
-        self.shared.gate.order()
-    }
-
     /// The sessions the repair threads took so far, in the order they were handed out: a rebuild repairs on several
     /// threads, so the order repairs end in is not the order they were given.
     #[cfg(test)]

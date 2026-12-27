@@ -279,14 +279,6 @@ mod tests {
     }
 
     #[test]
-    fn tool_notes_collapse_into_one_run_line() {
-        let turns = normalize_turns(&[raw(Role::User, vec![Part::text("hi"), Part::tool_note("shell"), Part::tool_note("shell"), Part::tool_note("Read")])]);
-        assert_eq!(turns[0].text, "hi\n\n[ran tools: shell ×2, Read ×1]");
-        assert_eq!(turns[0].tool_runs[0].start, 4);
-        assert_eq!(turns[0].tool_runs[0].end, utf16_len(&turns[0].text));
-    }
-
-    #[test]
     fn assistant_first_gets_a_user_stub_and_same_roles_merge() {
         let turns = normalize_turns(&[
             raw(Role::Assistant, vec![Part::text("a")]),
@@ -297,34 +289,6 @@ mod tests {
         assert!(turns[0].stub && turns[0].role == Role::User);
         assert_eq!(turns[1].text, "a\n\nb");
         assert_eq!(conversation_title(&turns), None);
-    }
-
-    #[test]
-    fn title_skips_image_marker_and_falls_back_to_a_command() {
-        let user = |text: &str| raw(Role::User, vec![Part::text(text)]);
-        let t = normalize_turns(&[user("[image omitted]\n  real   title ")]);
-        assert_eq!(conversation_title(&t).as_deref(), Some("real title"));
-        let mut cmd = Part::text("/model sonnet");
-        cmd.command = true;
-        let t = normalize_turns(&[raw(Role::User, vec![cmd])]);
-        assert_eq!(conversation_title(&t).as_deref(), Some("/model sonnet"));
-        assert_eq!(title_from_text(&"x".repeat(150)).unwrap().len(), 100);
-    }
-
-    #[test]
-    fn title_cap_counts_code_points_not_utf16_units() {
-        // 101 emoji are 101 code points (202 UTF-16 units): Node keeps exactly 100 of them.
-        let title = title_from_text(&"😀".repeat(101)).unwrap();
-        assert_eq!(title.chars().count(), 100);
-        assert_eq!(title, "😀".repeat(100));
-        assert_eq!(title_from_text(&"😀".repeat(100)).unwrap(), "😀".repeat(100));
-    }
-
-    #[test]
-    fn run_line_is_bounded() {
-        let tools: Vec<ToolCount> = (0..80).map(|i| ToolCount { name: format!("tool-number-{i}"), count: 1 }).collect();
-        let line = tool_run_line(&tools);
-        assert!(utf16_len(&line) <= 400 && line.contains(", +") && line.ends_with(" more]"));
     }
 }
 

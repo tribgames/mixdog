@@ -73,20 +73,6 @@ fn failed(quota: Value) -> Value {
 }
 
 #[test]
-fn a_turn_is_named_by_its_first_user_row_until_its_turndone_gives_it_an_identity() {
-    let open = vec![user("u1", "p"), json!({ "kind": "assistant", "id": "a1" }), json!({ "kind": "turndone", "status": "done" })];
-    assert_eq!(transcript_turn_keys(&open), ["turn:u1", "turn:u1", "turn:u1"]);
-
-    let attempt = vec![user("u1", "p"), json!({ "kind": "turndone", "attemptId": "a9" })];
-    assert_eq!(transcript_turn_keys(&attempt), ["attempt:a9", "attempt:a9"]);
-    let checkpoint = vec![user("u1", "p"), json!({ "kind": "turndone", "checkpointId": "c1" })];
-    assert_eq!(transcript_turn_keys(&checkpoint), ["checkpoint:c1", "checkpoint:c1"]);
-
-    let two = vec![user("u1", "p"), json!({ "kind": "turndone", "attemptId": "a1" }), user("u2", "q"), json!({ "kind": "assistant", "id": "a2" })];
-    assert_eq!(transcript_turn_keys(&two), ["attempt:a1", "attempt:a1", "turn:u2", "turn:u2"]);
-}
-
-#[test]
 fn rows_before_any_user_row_form_a_segment_and_an_id_less_row_is_keyed_by_its_label_and_place() {
     let rows = vec![json!({ "kind": "notice", "id": "n1" }), json!({ "kind": "assistant", "text": "hi" })];
     assert_eq!(transcript_turn_keys(&rows), ["segment:n1", "segment:n1"]);

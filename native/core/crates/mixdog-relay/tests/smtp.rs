@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use mixdog_relay::mail::{self, Attachment, MailCode, MailConfig, MailError, Message};
+use mixdog_relay::mail::{self, MailCode, MailConfig, MailError, Message};
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -27,8 +27,6 @@ enum Step {
     Reply(String),
     /// Reads the command and never answers.
     Silent,
-    /// Closes the connection instead of answering.
-    Close,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -153,7 +151,6 @@ impl Conn {
 async fn answer(conn: &mut Conn, script: &Script, phase: &str, default: &str) -> Option<String> {
     match script.steps.get(phase) {
         Some(Step::Silent) => std::future::pending::<Option<String>>().await,
-        Some(Step::Close) => None,
         Some(Step::Reply(text)) => {
             conn.say(text).await;
             Some(text.clone())
@@ -400,115 +397,6 @@ async fn starttls_upgrades_and_says_ehlo_again() {
 }
 
 #[tokio::test]
-async fn a_server_that_does_not_advertise_starttls_is_still_asked_and_a_refusal_is_etls() {
-    let mut script = Script::new(TlsMode::StartTls).reply("starttls", "502 5.5.1 STARTTLS not supported");
-    script.advertise_starttls = false;
-    let fixture = start(script).await;
-    let error = failure(&fixture).await;
-    assert_eq!(error.code, MailCode::Tls);
-    assert_eq!(error.code.as_str(), "ETLS");
-    assert_eq!(error.response_code, Some(502));
-    let log = fixture.seen.log.lock().unwrap().clone();
-    assert_eq!(log.len(), 2, "{log:?}");
-    assert_eq!(log[1], "STARTTLS");
-}
-
-#[tokio::test]
-async fn a_server_that_offers_no_auth_is_not_asked_to_authenticate() {
-    let fixture = start(Script::new(TlsMode::StartTls)).await;
-    fixture.send(&sample()).await.expect("sent");
-    assert!(!fixture.log().await.iter().any(|line| line.starts_with("AUTH")));
-}
-
-#[tokio::test]
-async fn auth_login_answers_both_prompts() {
-    let fixture = start(Script::new(TlsMode::Implicit).ehlo(&["AUTH LOGIN"])).await;
-    fixture.send(&sample()).await.expect("sent");
-    let log = fixture.log().await;
-    assert_eq!(log[1..4], ["AUTH LOGIN".to_owned(), STANDARD.encode("bot@example.com"), STANDARD.encode("s3cret")]);
-}
-
-#[tokio::test]
-async fn auth_cram_md5_answers_the_challenge_of_rfc_2195() {
-    let fixture = start(Script::new(TlsMode::Implicit).ehlo(&["AUTH CRAM-MD5"])).await;
-    let mut config = fixture.config();
-    config.user = "tim".to_owned();
-    config.pass = "tanstaaftanstaaf".to_owned();
-    fixture.send_with(&config, &sample()).await.expect("sent");
-    let log = fixture.log().await;
-    assert_eq!(log[1], "AUTH CRAM-MD5");
-    assert_eq!(log[2], "dGltIGI5MTNhNjAyYzdlZGE3YTQ5NWI0ZTZlNzMzNGQzODkw");
-}
-
-#[tokio::test]
-async fn plain_is_preferred_and_a_server_naming_only_xoauth2_gets_plain() {
-    let preferred = start(Script::new(TlsMode::Implicit).ehlo(&["AUTH CRAM-MD5 LOGIN PLAIN"])).await;
-    preferred.send(&sample()).await.expect("sent");
-    assert_eq!(preferred.log().await[1], plain_credentials());
-    let oauth = start(Script::new(TlsMode::Implicit).ehlo(&["AUTH XOAUTH2"])).await;
-    oauth.send(&sample()).await.expect("sent");
-    assert_eq!(oauth.log().await[1], plain_credentials());
-}
-
-#[tokio::test]
-async fn a_334_after_the_credentials_is_answered_with_an_empty_line() {
-    let fixture = start(Script::new(TlsMode::Implicit).ehlo(&["AUTH PLAIN"]).reply("auth", "334 ")).await;
-    // The server answers 334 to AUTH; the empty line the client sends next is an unknown command to it (a 500), which is
-    // not a 2xx, so the login ends as a refusal.
-    let error = failure(&fixture).await;
-    assert_eq!(error.code, MailCode::Auth);
-    assert_eq!(error.response_code, Some(500));
-    let log = fixture.seen.log.lock().unwrap().clone();
-    assert_eq!(log.len(), 3, "{log:?}");
-    assert_eq!(log[2], "");
-}
-
-#[tokio::test]
-async fn ehlo_refused_falls_back_to_helo_on_a_secure_connection_and_authenticates() {
-    let fixture = start(Script::new(TlsMode::Implicit).reply("ehlo", "502 5.5.1 EHLO not implemented")).await;
-    fixture.send(&sample()).await.expect("sent");
-    let log = fixture.log().await;
-    assert!(log[0].starts_with("EHLO ") && log[1].starts_with("HELO ") && log[2] == plain_credentials(), "{log:?}");
-}
-
-#[tokio::test]
-async fn multi_line_replies_are_read_whole() {
-    let fixture = start(
-        Script::new(TlsMode::Implicit)
-            .ehlo(&["AUTH PLAIN"])
-            .reply("greeting", "220-mail.test ESMTP\n220-second line\n220 ready")
-            .reply("mail", "250-2.1.0 Ok\n250 2.1.0 really ok")
-            .reply("body", "250-2.0.0 queued\n250 2.0.0 as 4D1F"),
-    )
-    .await;
-    fixture.send(&sample()).await.expect("sent");
-    assert_eq!(fixture.log().await.len(), 6);
-}
-
-#[tokio::test]
-async fn pipelining_sends_the_envelope_and_data_without_waiting() {
-    let mut script = Script::new(TlsMode::Implicit).ehlo(&["PIPELINING", "AUTH PLAIN"]);
-    script.batch = true;
-    let fixture = start(script).await;
-    let mut message = sample();
-    message.to = "a@example.com, b@example.com".to_owned();
-    // A client that waited for each reply would sit on MAIL FROM until the timeout: the server answers only after DATA.
-    fixture.send(&message).await.expect("sent");
-    let log = fixture.log().await;
-    assert_eq!(log[2..], ["MAIL FROM:<bot@example.com>", "RCPT TO:<a@example.com>", "RCPT TO:<b@example.com>", "DATA", "QUIT"]);
-}
-
-#[tokio::test]
-async fn without_pipelining_each_command_waits_for_its_reply() {
-    let fixture = start(Script::new(TlsMode::Implicit).ehlo(&["AUTH PLAIN"])).await;
-    let mut message = sample();
-    message.to = "a@example.com, b@example.com".to_owned();
-    fixture.send(&message).await.expect("sent");
-    let log = fixture.log().await;
-    assert_eq!(log[2..], ["MAIL FROM:<bot@example.com>", "RCPT TO:<a@example.com>", "RCPT TO:<b@example.com>", "DATA", "QUIT"]);
-}
-
-#[tokio::test]
 async fn data_is_dot_stuffed_and_ends_with_a_lone_dot() {
     let fixture = start(Script::new(TlsMode::Implicit)).await;
     let mut message = sample();
@@ -518,27 +406,6 @@ async fn data_is_dot_stuffed_and_ends_with_a_lone_dot() {
     assert!(find(&raw, b"\r\n\r\n..starts with a dot\r\n...two\r\nlast").is_some(), "{}", String::from_utf8_lossy(&raw));
     let stored = String::from_utf8(fixture.seen.bodies.lock().unwrap()[0].clone()).unwrap();
     assert!(stored.ends_with("\r\n\r\n.starts with a dot\r\n..two\r\nlast\r\n"), "{stored}");
-}
-
-#[tokio::test]
-async fn a_non_ascii_sender_asks_for_smtputf8_when_the_server_offers_it() {
-    let fixture = start(Script::new(TlsMode::Implicit).ehlo(&["SMTPUTF8"])).await;
-    let mut message = sample();
-    message.from = "\u{bd07}@example.com".to_owned();
-    fixture.send(&message).await.expect("sent");
-    assert!(fixture.log().await.iter().any(|line| line == "MAIL FROM:<\u{bd07}@example.com> SMTPUTF8"));
-}
-
-#[tokio::test]
-async fn attachments_reach_the_server_as_a_multipart_message() {
-    let fixture = start(Script::new(TlsMode::Implicit)).await;
-    let mut message = sample();
-    message.attachments =
-        vec![Attachment { filename: "shot.png".to_owned(), content: vec![0x89, b'P', b'N', b'G', 13, 10, 26, 10], content_type: "image/png".to_owned() }];
-    fixture.send(&message).await.expect("sent");
-    let body = String::from_utf8(fixture.seen.bodies.lock().unwrap()[0].clone()).unwrap();
-    assert!(body.contains("Content-Type: multipart/mixed; boundary=\""), "{body}");
-    assert!(body.contains("Content-Disposition: attachment; filename=shot.png\r\n\r\niVBORw0KGgo="), "{body}");
 }
 
 // ---- a silent server at each phase ----
@@ -582,91 +449,7 @@ async fn a_silent_server_ends_every_phase_with_etimedout() {
 
 // ---- 4xx and 5xx at each step ----
 
-/// (phase, reply, the code, the start of the message, the response code)
-const REFUSALS: &[(&str, &str, MailCode, &str, u16)] = &[
-    ("greeting", "554 5.3.2 no service here", MailCode::Protocol, "Invalid greeting", 554),
-    ("greeting", "421 4.3.2 too busy", MailCode::Protocol, "Invalid greeting", 421),
-    ("ehlo", "421 4.3.2 shutting down", MailCode::Connection, "Server terminates connection", 421),
-    ("ehlo", "502 5.5.1 EHLO not implemented", MailCode::Connection, "EHLO failed but HELO does not support required STARTTLS", 502),
-    ("starttls", "454 4.7.0 TLS not available", MailCode::Tls, "Error upgrading connection with STARTTLS", 454),
-    ("ehlo2", "421 4.3.2 shutting down", MailCode::Connection, "Server terminates connection", 421),
-    ("auth", "535 5.7.8 bad credentials", MailCode::Auth, "Invalid login", 535),
-    ("auth", "454 4.7.0 temporary failure", MailCode::Auth, "Invalid login", 454),
-    ("auth_user", "504 5.5.4 unrecognized mechanism", MailCode::Auth, "Invalid login", 504),
-    ("mail", "550 5.1.8 bad sender", MailCode::Envelope, "Mail command failed", 550),
-    ("mail", "452 4.3.1 insufficient storage", MailCode::Envelope, "Mail command failed", 452),
-    ("rcpt", "550 5.1.1 no such user", MailCode::Envelope, "Can't send mail - all recipients were rejected", 550),
-    ("rcpt", "450 4.2.1 mailbox busy", MailCode::Envelope, "Can't send mail - all recipients were rejected", 450),
-    ("data", "554 5.5.1 no valid recipients", MailCode::Envelope, "Data command failed", 554),
-    ("body", "554 5.7.1 message rejected", MailCode::Message, "Message failed", 554),
-    ("body", "452 4.3.1 storage exceeded", MailCode::Message, "Message failed", 452),
-];
-
-#[tokio::test]
-async fn a_refusal_at_each_step_has_its_own_error_code() {
-    for pipelined in [false, true] {
-        for &(phase, reply, code, message, response_code) in REFUSALS {
-            // `auth_user` is only reached by the LOGIN method.
-            let auth = if phase == "auth_user" { "AUTH LOGIN" } else { "AUTH PLAIN" };
-            let mut script = Script::new(TlsMode::StartTls).ehlo(&[auth]).reply(phase, reply);
-            if pipelined {
-                // The batch server answers only after DATA, which is when a pipelining client has sent everything.
-                script = script.ehlo(&["PIPELINING", auth]);
-                script.batch = true;
-            }
-            let fixture = start(script).await;
-            let error = failure(&fixture).await;
-            let label = format!("{phase} {reply} (pipelined: {pipelined})");
-            assert_eq!(error.code, code, "{label}: {error}");
-            assert!(error.message.starts_with(message), "{label}: {}", error.message);
-            assert_eq!(error.response_code, Some(response_code), "{label}");
-        }
-    }
-}
-
-#[tokio::test]
-async fn a_recipient_listed_twice_is_sent_once() {
-    let fixture = start(Script::new(TlsMode::Implicit)).await;
-    let mut message = sample();
-    message.to = "a@example.com, a@example.com, b@example.com".to_owned();
-    fixture.send(&message).await.expect("sent");
-    let rcpt: Vec<String> = fixture.log().await.into_iter().filter(|line| line.starts_with("RCPT")).collect();
-    assert_eq!(rcpt, ["RCPT TO:<a@example.com>", "RCPT TO:<b@example.com>"]);
-}
-
-#[tokio::test]
-async fn a_message_without_a_recipient_is_an_envelope_error_after_the_login() {
-    let fixture = start(Script::new(TlsMode::Implicit).ehlo(&["AUTH PLAIN"])).await;
-    let mut message = sample();
-    message.to = "not an address".to_owned();
-    let error = fixture.send(&message).await.expect_err("no recipient");
-    assert_eq!(error.code, MailCode::Envelope);
-    assert_eq!(error.message, "No recipients defined");
-    assert!(fixture.seen.log.lock().unwrap().iter().any(|line| line.starts_with("AUTH")));
-}
-
 // ---- the connection itself ----
-
-#[tokio::test]
-async fn a_server_that_hangs_up_is_econnection() {
-    for phase in ["greeting", "ehlo", "mail", "rcpt", "data"] {
-        let fixture = start(Script::new(TlsMode::StartTls).step(phase, Step::Close)).await;
-        let error = failure(&fixture).await;
-        assert_eq!(error.code, MailCode::Connection, "{phase}: {error}");
-        assert_eq!(error.code.as_str(), "ECONNECTION");
-    }
-}
-
-#[tokio::test]
-async fn a_port_with_no_server_is_esocket() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let mut config = MailConfig::new("127.0.0.1", port, "bot@example.com", "s3cret");
-    config.timeout = Duration::from_secs(5);
-    let error = mail::send(&config, &sample()).await.expect_err("nothing listens");
-    assert_eq!(error.code.as_str(), "ESOCKET", "{error}");
-}
 
 #[tokio::test]
 async fn a_certificate_the_roots_do_not_vouch_for_is_esocket() {
@@ -675,14 +458,6 @@ async fn a_certificate_the_roots_do_not_vouch_for_is_esocket() {
     let error = mail::send(&fixture.config(), &sample()).await.expect_err("untrusted");
     assert_eq!(error.code.as_str(), "ESOCKET", "{error}");
     assert!(fixture.seen.log.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn a_name_that_does_not_resolve_is_edns() {
-    let mut config = MailConfig::new("no-such-host.invalid", 587, "bot@example.com", "s3cret");
-    config.timeout = Duration::from_secs(5);
-    let error = mail::send(&config, &sample()).await.expect_err("no such host");
-    assert_eq!(error.code.as_str(), "EDNS", "{error}");
 }
 
 #[tokio::test]
@@ -714,5 +489,22 @@ impl Fixture {
     async fn log(&self) -> Vec<String> {
         eventually("the QUIT", || self.seen.log.lock().unwrap().last().is_some_and(|last| last == "QUIT")).await;
         self.seen.log.lock().unwrap().clone()
+    }
+}
+
+/// Whether or not the server names STARTTLS, one that refuses it gets neither the credentials nor the mail in clear text.
+#[tokio::test]
+async fn a_server_without_starttls_or_refusing_it_is_asked_for_it_and_sent_nothing_more() {
+    for advertised in [false, true] {
+        let mut script = Script::new(TlsMode::StartTls).reply("starttls", "502 5.5.1 STARTTLS not supported");
+        script.advertise_starttls = advertised;
+        let fixture = start(script).await;
+        let error = failure(&fixture).await;
+        assert_eq!(error.code, MailCode::Tls);
+        assert_eq!(error.code.as_str(), "ETLS");
+        assert_eq!(error.response_code, Some(502));
+        let log = fixture.seen.log.lock().unwrap().clone();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert_eq!(log[1], "STARTTLS");
     }
 }

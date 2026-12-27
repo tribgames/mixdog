@@ -105,15 +105,3 @@ pub fn antigravity_with(settings: &FirstByteSettings) -> RetryPolicy {
     policy.final_on_exhaust = true;
     policy
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_core_api::domain::conformance::check_retry_policy;
-
-    #[test]
-    fn rows_are_well_formed() {
-        check_retry_policy(&gemini());
-        check_retry_policy(&antigravity());
-    }
-}

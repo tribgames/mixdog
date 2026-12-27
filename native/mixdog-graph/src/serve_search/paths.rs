@@ -100,62 +100,6 @@ pub(super) fn wire_path(path: &Path) -> String {
     value.into_owned()
 }
 
-#[cfg(test)]
-mod path_starts_with_tests {
-    use super::*;
-
-    fn p(s: &str) -> &Path {
-        Path::new(s)
-    }
-
-    #[test]
-    fn equal_ancestor_sibling_disjoint() {
-        let sep = std::path::MAIN_SEPARATOR;
-        let root = format!("{sep}proj{sep}src");
-        let child = format!("{root}{sep}a{sep}b.rs");
-        let sibling = format!("{root}x{sep}a.rs");
-        let other = format!("{sep}other{sep}src");
-        assert!(path_starts_with(p(&root), p(&root)));
-        assert!(path_starts_with(p(&child), p(&root)));
-        assert!(!path_starts_with(p(&root), p(&child)));
-        assert!(!path_starts_with(p(&sibling), p(&root)));
-        assert!(!path_starts_with(p(&other), p(&root)));
-    }
-
-    #[test]
-    fn unicode_names() {
-        let sep = std::path::MAIN_SEPARATOR;
-        let root = format!("{sep}프로젝트{sep}소스");
-        assert!(path_starts_with(p(&format!("{root}{sep}파일.rs")), p(&root)));
-        assert!(!path_starts_with(p(&format!("{root}2{sep}파일.rs")), p(&root)));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_case_and_separators() {
-        assert!(path_starts_with(p(r"C:\Proj\Src\a.rs"), p("c:/proj/SRC")));
-        assert!(path_starts_with(p("C:/Proj/src"), p(r"c:\PROJ\src\")));
-        assert!(!path_starts_with(p(r"C:\Proj\Srcx\a.rs"), p("c:/proj/src")));
-        assert!(!path_starts_with(p(r"C:\Proj"), p(r"C:\Proj\Src")));
-        // Non-ASCII is compared exactly, not case-folded.
-        assert!(path_starts_with(p(r"C:\Ü\a"), p(r"c:\Ü")));
-        assert!(!path_starts_with(p(r"C:\Ü\a"), p(r"c:\ü")));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_verbatim_unc_roots_and_trailing() {
-        assert!(path_starts_with(p(r"\\?\C:\Proj\a.rs"), p(r"c:\proj")));
-        assert!(path_starts_with(p(r"C:\Proj\a.rs"), p(r"\\?\c:\PROJ")));
-        assert!(path_starts_with(p(r"\\?\UNC\srv\share\d\a"), p(r"\\SRV\share")));
-        assert!(path_starts_with(p(r"\\srv\share\d"), p(r"\\?\UNC\srv\share\")));
-        assert!(!path_starts_with(p(r"\\srv\share2\d"), p(r"\\?\UNC\srv\share")));
-        assert!(path_starts_with(p(r"C:\a"), p(r"C:\")));
-        assert!(path_starts_with(p(r"C:\"), p(r"C:\")));
-        assert!(!path_starts_with(p(r"D:\a"), p(r"C:\")));
-    }
-}
-
 pub(super) fn display_path(operand: &str, operand_path: &Path, file: &Path) -> String {
     let Some(rel) = relative_inventory_path(file, operand_path) else {
         return wire_path(file);

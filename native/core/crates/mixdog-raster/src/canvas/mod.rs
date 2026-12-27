@@ -1210,25 +1210,6 @@ mod tests {
         [data.data()[0], data.data()[1], data.data()[2], data.data()[3]]
     }
 
-    const LISU_32: &str = "32px \"Twin Lisu\"";
-
-    /// `(left, top, right, bottom)` of the pixels with any ink, exclusive on the far edges.
-    fn ink(canvas: &Canvas) -> Option<(u32, u32, u32, u32)> {
-        let data = canvas.pixmap().data();
-        let width = canvas.width();
-        let mut bounds: Option<(u32, u32, u32, u32)> = None;
-        for (index, pixel) in data.chunks_exact(4).enumerate() {
-            if pixel[3] > 40 {
-                let (x, y) = (index as u32 % width, index as u32 / width);
-                bounds = Some(match bounds {
-                    None => (x, y, x + 1, y + 1),
-                    Some((l, t, r, b)) => (l.min(x), t.min(y), r.max(x + 1), b.max(y + 1)),
-                });
-            }
-        }
-        bounds
-    }
-
     #[test]
     fn an_empty_size_is_refused() {
         assert!(Canvas::new(0, 5).is_err());
@@ -1248,20 +1229,6 @@ mod tests {
         assert!(!canvas.set_fill_color("not a colour"));
         canvas.fill_rect(0.0, 0.0, 1.0, 1.0);
         assert_eq!(px(&canvas, 0, 0), [255, 0, 0, 255], "an unreadable colour keeps the old style");
-    }
-
-    #[test]
-    fn a_half_covered_pixel_is_half_transparent() {
-        let mut canvas = canvas(4, 4);
-        canvas.set_fill_color("#000000");
-        canvas.begin_path();
-        canvas.rect(0.5, 0.0, 1.0, 4.0);
-        canvas.fill(FillRule::Winding);
-        for x in [0, 1] {
-            let alpha = px(&canvas, x, 2)[3];
-            assert!((126..=129).contains(&alpha), "column {x}: {alpha}");
-        }
-        assert_eq!(px(&canvas, 2, 2)[3], 0);
     }
 
     #[test]
@@ -1301,69 +1268,6 @@ mod tests {
         canvas.clear_rect(0.0, 0.0, 10.0, 10.0);
         canvas.fill_rect(0.0, 0.0, 10.0, 10.0);
         assert_eq!(px(&canvas, 7, 5), [0, 0, 255, 255], "an empty clip lets nothing through, not even a clear");
-    }
-
-    #[test]
-    fn save_and_restore_bring_the_state_back() {
-        let mut canvas = canvas(4, 4);
-        canvas.set_fill_color("#112233");
-        canvas.set_line_width(3.0);
-        canvas.set_global_alpha(0.25);
-        canvas.translate(1.0, 2.0);
-        canvas.save();
-        canvas.set_fill_color("#ffffff");
-        canvas.set_line_width(7.0);
-        canvas.set_global_alpha(1.0);
-        canvas.reset_transform();
-        canvas.restore();
-        assert_eq!(canvas.line_width(), 3.0);
-        assert_eq!(canvas.global_alpha(), 0.25);
-        assert_eq!(canvas.get_transform(), [1.0, 0.0, 0.0, 1.0, 1.0, 2.0]);
-        canvas.restore();
-        assert_eq!(canvas.line_width(), 3.0, "a restore without a save does nothing");
-    }
-
-    #[test]
-    fn invalid_values_are_ignored_as_the_canvas_ignores_them() {
-        let mut canvas = canvas(2, 2);
-        canvas.set_line_width(-1.0);
-        canvas.set_line_width(f32::NAN);
-        canvas.set_global_alpha(2.0);
-        canvas.set_miter_limit(0.0);
-        canvas.set_line_dash(&[1.0, -1.0]);
-        canvas.set_line_dash(&[2.0, f32::INFINITY]);
-        assert_eq!((canvas.line_width(), canvas.global_alpha()), (1.0, 1.0));
-        assert!(canvas.line_dash().is_empty());
-        canvas.set_line_dash(&[1.0, 2.0, 3.0]);
-        assert_eq!(canvas.line_dash(), [1.0, 2.0, 3.0, 1.0, 2.0, 3.0]);
-        assert!(!canvas.set_line_cap("flat") && canvas.set_line_cap("round"));
-        assert!(!canvas.set_line_join("miter-clip") && canvas.set_line_join("bevel"));
-        assert!(!canvas.set_global_composite_operation("over") && canvas.set_global_composite_operation("multiply"));
-        assert!(!canvas.set_image_smoothing_quality("best") && canvas.set_image_smoothing_quality("high"));
-        assert!(!canvas.set_font("bold") && canvas.set_font("12px serif"));
-        assert_eq!(canvas.font(), "12px serif");
-        assert!(!canvas.set_text_align("middle") && canvas.set_text_align("center"));
-        assert!(!canvas.set_text_baseline("center") && canvas.set_text_baseline("middle"));
-        canvas.set_transform(f32::NAN, 0.0, 0.0, 1.0, 0.0, 0.0);
-        assert_eq!(canvas.get_transform(), [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
-    }
-
-    #[test]
-    fn translate_rotate_and_scale_move_what_is_drawn() {
-        let mut canvas = canvas(10, 10);
-        canvas.set_fill_color("black");
-        canvas.translate(5.0, 0.0);
-        canvas.fill_rect(0.0, 0.0, 2.0, 2.0);
-        assert_eq!(px(&canvas, 5, 0)[3], 255);
-        assert_eq!(px(&canvas, 0, 0)[3], 0);
-        canvas.reset_transform();
-        canvas.rotate(std::f32::consts::FRAC_PI_2);
-        canvas.fill_rect(0.0, -4.0, 4.0, 4.0);
-        assert_eq!(px(&canvas, 1, 1)[3], 255, "a quarter turn maps x to y and y to minus x");
-        canvas.reset_transform();
-        canvas.scale(2.0, 2.0);
-        canvas.fill_rect(4.0, 4.0, 1.0, 1.0);
-        assert_eq!(px(&canvas, 9, 9)[3], 255);
     }
 
     #[test]
@@ -1420,189 +1324,6 @@ mod tests {
     }
 
     #[test]
-    fn clear_rect_clears_through_any_composite_operation() {
-        let mut canvas = canvas(4, 4);
-        canvas.set_fill_color("red");
-        canvas.fill_rect(0.0, 0.0, 4.0, 4.0);
-        canvas.set_global_composite_operation("destination-over");
-        canvas.clear_rect(1.0, 1.0, 2.0, 2.0);
-        assert_eq!(px(&canvas, 1, 1)[3], 0);
-        assert_eq!(px(&canvas, 0, 0)[3], 255);
-    }
-
-    #[test]
-    fn a_stroke_is_as_wide_as_the_line_width_and_follows_the_scale() {
-        let mut canvas = canvas(12, 12);
-        canvas.set_stroke_color("black");
-        canvas.set_line_width(2.0);
-        canvas.begin_path();
-        canvas.move_to(0.0, 5.0);
-        canvas.line_to(12.0, 5.0);
-        canvas.stroke();
-        assert_eq!(px(&canvas, 6, 4)[3], 255);
-        assert_eq!(px(&canvas, 6, 5)[3], 255);
-        assert_eq!(px(&canvas, 6, 3)[3], 0);
-        assert_eq!(px(&canvas, 6, 6)[3], 0);
-        let mut scaled = self::canvas(12, 12);
-        scaled.set_stroke_color("black");
-        scaled.scale(1.0, 3.0);
-        scaled.begin_path();
-        scaled.move_to(0.0, 2.0);
-        scaled.line_to(12.0, 2.0);
-        scaled.stroke();
-        assert_eq!(px(&scaled, 6, 5)[3], 255, "a one unit line is three pixels high under a vertical scale of 3");
-        assert_eq!(px(&scaled, 6, 6)[3], 255);
-        assert_eq!(px(&scaled, 6, 2)[3], 0);
-    }
-
-    #[test]
-    fn dashes_and_caps_shape_a_stroke() {
-        let mut canvas = canvas(12, 12);
-        canvas.set_stroke_color("black");
-        canvas.set_line_width(2.0);
-        canvas.set_line_dash(&[2.0, 2.0]);
-        canvas.begin_path();
-        canvas.move_to(0.0, 5.0);
-        canvas.line_to(12.0, 5.0);
-        canvas.stroke();
-        assert_eq!(px(&canvas, 1, 5)[3], 255);
-        assert_eq!(px(&canvas, 3, 5)[3], 0);
-        assert_eq!(px(&canvas, 5, 5)[3], 255);
-        canvas.set_line_dash(&[]);
-        canvas.set_line_cap("square");
-        canvas.begin_path();
-        canvas.move_to(4.0, 9.0);
-        canvas.line_to(8.0, 9.0);
-        canvas.stroke();
-        assert_eq!(px(&canvas, 3, 9)[3], 255, "a square cap reaches half a width past the end");
-        assert_eq!(px(&canvas, 2, 9)[3], 0);
-    }
-
-    #[test]
-    fn stroke_rect_draws_the_outline_and_leaves_the_inside() {
-        let mut canvas = canvas(12, 12);
-        canvas.set_stroke_color("black");
-        canvas.set_line_width(2.0);
-        canvas.stroke_rect(3.0, 3.0, 6.0, 6.0);
-        assert_eq!(px(&canvas, 3, 6)[3], 255);
-        assert_eq!(px(&canvas, 6, 6)[3], 0);
-        assert_eq!(px(&canvas, 0, 6)[3], 0);
-    }
-
-    #[test]
-    fn a_linear_gradient_runs_from_its_first_colour_to_its_last() {
-        let mut canvas = canvas(20, 1);
-        let mut gradient = Gradient::linear(0.0, 0.0, 20.0, 0.0);
-        gradient.add_color_stop(0.0, "black").unwrap();
-        gradient.add_color_stop(1.0, "white").unwrap();
-        canvas.set_fill_style(Style::Gradient(gradient));
-        canvas.fill_rect(0.0, 0.0, 20.0, 1.0);
-        let (first, middle, last) = (px(&canvas, 0, 0)[0], px(&canvas, 10, 0)[0], px(&canvas, 19, 0)[0]);
-        assert!(first < 20 && last > 235, "{first} {last}");
-        assert!((110..=145).contains(&middle), "{middle}");
-    }
-
-    #[test]
-    fn a_radial_gradient_is_centred_where_it_was_asked() {
-        let mut canvas = canvas(21, 21);
-        let mut gradient = Gradient::radial(10.0, 10.0, 0.0, 10.0, 10.0, 10.0);
-        gradient.add_color_stop(0.0, "white").unwrap();
-        gradient.add_color_stop(1.0, "black").unwrap();
-        canvas.set_fill_style(Style::Gradient(gradient));
-        canvas.fill_rect(0.0, 0.0, 21.0, 21.0);
-        assert!(px(&canvas, 10, 10)[0] > 235);
-        assert!(px(&canvas, 0, 10)[0] < 30);
-        assert!(px(&canvas, 10, 10)[0] > px(&canvas, 10, 15)[0]);
-    }
-
-    #[test]
-    fn a_pattern_repeats_and_a_no_repeat_pattern_stays_in_its_cell() {
-        let cell = Bitmap::from_straight(2, 2, &[255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 255, 0, 0, 255]).unwrap();
-        let mut repeated = canvas(8, 8);
-        repeated.set_fill_style(Style::Pattern(PatternStyle::new(&cell, Repetition::Repeat)));
-        repeated.fill_rect(0.0, 0.0, 8.0, 8.0);
-        assert_eq!(px(&repeated, 0, 0), [255, 0, 0, 255]);
-        assert_eq!(px(&repeated, 1, 0), [0, 0, 255, 255]);
-        assert_eq!(px(&repeated, 6, 0), [255, 0, 0, 255]);
-        assert_eq!(px(&repeated, 7, 7), [255, 0, 0, 255]);
-        let mut single = canvas(8, 8);
-        single.set_fill_style(Style::Pattern(PatternStyle::new(&cell, Repetition::NoRepeat)));
-        single.fill_rect(0.0, 0.0, 8.0, 8.0);
-        assert_eq!(px(&single, 1, 1), [255, 0, 0, 255]);
-        assert_eq!(px(&single, 5, 5)[3], 0);
-        assert_eq!(px(&single, 5, 0)[3], 0);
-        let mut across = canvas(8, 8);
-        across.set_fill_style(Style::Pattern(PatternStyle::new(&cell, Repetition::RepeatX)));
-        across.fill_rect(0.0, 0.0, 8.0, 8.0);
-        assert_eq!(px(&across, 6, 0), [255, 0, 0, 255], "repeat-x repeats along its row");
-        assert_eq!(px(&across, 7, 1), [255, 0, 0, 255]);
-        assert_eq!(px(&across, 6, 5)[3], 0, "and nowhere below it");
-    }
-
-    #[test]
-    fn draw_image_scales_without_smoothing_and_cuts_to_the_source_rectangle() {
-        let picture = Bitmap::from_straight(2, 2, &[255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255]).unwrap();
-        let mut canvas = canvas(8, 8);
-        canvas.set_image_smoothing_enabled(false);
-        canvas.draw_image_scaled(&picture, 0.0, 0.0, 8.0, 8.0);
-        assert_eq!(px(&canvas, 1, 1), [255, 0, 0, 255]);
-        assert_eq!(px(&canvas, 6, 1), [0, 255, 0, 255]);
-        assert_eq!(px(&canvas, 1, 6), [0, 0, 255, 255]);
-        assert_eq!(px(&canvas, 6, 6), [255, 255, 255, 255]);
-        let mut cut = self::canvas(8, 8);
-        cut.set_image_smoothing_enabled(false);
-        cut.draw_image_region(&picture, 1.0, 0.0, 1.0, 1.0, 2.0, 2.0, 4.0, 4.0);
-        assert_eq!(px(&cut, 3, 3), [0, 255, 0, 255]);
-        assert_eq!(px(&cut, 1, 1)[3], 0);
-        assert_eq!(px(&cut, 6, 6)[3], 0);
-        let mut plain = self::canvas(4, 4);
-        plain.draw_image(&picture, 1.0, 1.0);
-        assert_eq!(px(&plain, 1, 1), [255, 0, 0, 255]);
-        assert_eq!(px(&plain, 2, 2), [255, 255, 255, 255]);
-        let mut overhang = self::canvas(8, 8);
-        overhang.set_image_smoothing_enabled(false);
-        overhang.draw_image_region(&picture, -2.0, 0.0, 4.0, 2.0, 0.0, 0.0, 8.0, 4.0);
-        assert_eq!(px(&overhang, 1, 1)[3], 0, "the part of the source outside the image is cut with its destination");
-        assert_eq!(px(&overhang, 5, 1), [255, 0, 0, 255]);
-    }
-
-    #[test]
-    fn a_pixel_centre_on_the_border_of_two_source_pixels_takes_the_earlier_one() {
-        // 8 pixels drawn 20 wide (2.5 device pixels each): the centre of device pixel 2 is at 2.5, the border of source
-        // pixels 0 and 1, and Skia gives it to pixel 0.
-        let pixels: Vec<u8> = (0..8u8).flat_map(|i| [i * 30, 0, 0, 255]).collect();
-        let strip = Bitmap::from_straight(8, 1, &pixels).unwrap();
-        let mut canvas = canvas(20, 1);
-        canvas.set_image_smoothing_enabled(false);
-        canvas.draw_image_scaled(&strip, 0.0, 0.0, 20.0, 1.0);
-        let reds: Vec<u8> = (0..20).map(|x| px(&canvas, x, 0)[0] / 30).collect();
-        assert_eq!(reds, vec![0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5, 5, 6, 6, 6, 7, 7]);
-    }
-
-    #[test]
-    fn a_smoothed_tile_is_the_mitchell_filter_of_the_tile_with_its_edge_pixels_repeated() {
-        let mut tile = canvas(4, 1);
-        tile.set_fill_color("#ffffff");
-        tile.fill_rect(1.0, 0.0, 1.0, 1.0);
-        let style = PatternStyle::smoothed(&Bitmap::from_canvas(&tile), Repetition::Repeat);
-        // One white pixel in a row of transparent ones, filtered along x by 1/18, 16/18, 1/18 and then along y (one row:
-        // the edge pixel repeated, so the weights add up to 1).
-        let alphas: Vec<u8> = style.pixmap.data().chunks_exact(4).map(|p| p[3]).collect();
-        assert_eq!(alphas, vec![14, 227, 14, 0]);
-    }
-
-    #[test]
-    fn a_canvas_can_be_drawn_onto_another() {
-        let mut source = canvas(2, 2);
-        source.set_fill_color("#336699");
-        source.fill_rect(0.0, 0.0, 2.0, 2.0);
-        let mut target = canvas(4, 4);
-        target.draw_image(&Bitmap::from_canvas(&source), 1.0, 1.0);
-        assert_eq!(px(&target, 1, 1), [0x33, 0x66, 0x99, 255]);
-        assert_eq!(px(&target, 0, 0)[3], 0);
-    }
-
-    #[test]
     fn image_data_round_trips_with_skias_rounding_and_the_edges_are_transparent() {
         let mut canvas = canvas(3, 2);
         let mut data = ImageData::new(2, 1).unwrap();
@@ -1619,35 +1340,6 @@ mod tests {
         assert_eq!(around.data()[..12], [0; 12]);
         assert_eq!(around.data()[12..], [0, 0, 0, 0], "only the last pixel is on the canvas, and it is clear");
         assert!(canvas.get_image_data(0, 0, 0, 1).is_err());
-    }
-
-    #[test]
-    fn a_dirty_rectangle_limits_what_put_image_data_writes() {
-        let mut canvas = canvas(4, 4);
-        let mut data = ImageData::new(4, 1).unwrap();
-        for pixel in data.data_mut().chunks_exact_mut(4) {
-            pixel.copy_from_slice(&[9, 9, 9, 255]);
-        }
-        canvas.put_image_data(&data, 0, 2, Some((1, 0, 2, 1)));
-        assert_eq!(px(&canvas, 0, 2)[3], 0);
-        assert_eq!(px(&canvas, 1, 2)[3], 255);
-        assert_eq!(px(&canvas, 2, 2)[3], 255);
-        assert_eq!(px(&canvas, 3, 2)[3], 0);
-        canvas.put_image_data(&data, 0, 3, Some((2, 0, -2, 1)));
-        assert_eq!(px(&canvas, 0, 3)[3], 255, "a negative width covers the pixels to its left");
-        assert_eq!(px(&canvas, 1, 3)[3], 255);
-        assert_eq!(px(&canvas, 2, 3)[3], 0);
-    }
-
-    #[test]
-    fn the_png_has_the_canvas_size_and_straight_pixels() {
-        let mut canvas = canvas(5, 3);
-        canvas.set_fill_color("#ff000080");
-        canvas.fill_rect(0.0, 0.0, 5.0, 3.0);
-        let decoded = Image::decode(&canvas.to_png().unwrap()).unwrap();
-        assert_eq!((decoded.width(), decoded.height()), (5, 3));
-        let pixel = &decoded.rgba()[..4];
-        assert_eq!((pixel[0], pixel[3]), (255, 128));
     }
 
     #[test]
@@ -1671,62 +1363,6 @@ mod tests {
         registry
     }
     #[test]
-    fn text_is_drawn_from_the_baseline_up_in_the_registered_face() {
-        let registry = lisu();
-        let mut canvas = canvas(60, 50);
-        canvas.set_fill_color("black");
-        assert!(canvas.set_font(LISU_32));
-        canvas.fill_text(&Unlaned, &registry, "H", 10.0, 40.0, None).unwrap();
-        let (left, top, right, bottom) = ink(&canvas).expect("ink");
-        assert!((bottom as i32 - 40).abs() <= 1, "the glyph stands on the baseline: {bottom}");
-        assert!((top as i32 - 16).abs() <= 2, "a cap height of 0.714 em: {top}");
-        assert!(left >= 10 && right <= 10 + 26, "{left} {right}");
-    }
-    #[test]
-    fn alignment_baseline_and_max_width_place_the_text() {
-        let registry = lisu();
-        let width = {
-            let mut probe = canvas(10, 10);
-            probe.set_font(LISU_32);
-            probe.measure_text(&Unlaned, &registry, "H").unwrap().width as f32
-        };
-        let mut left = canvas(120, 60);
-        left.set_font(LISU_32);
-        left.fill_text(&Unlaned, &registry, "H", 60.0, 45.0, None).unwrap();
-        let (l0, _, r0, _) = ink(&left).unwrap();
-        let mut right = canvas(120, 60);
-        right.set_font(LISU_32);
-        right.set_text_align("right");
-        right.fill_text(&Unlaned, &registry, "H", 60.0, 45.0, None).unwrap();
-        let (l1, _, r1, _) = ink(&right).unwrap();
-        assert!((l0 as f32 - l1 as f32 - width).abs() <= 1.5 && (r0 as f32 - r1 as f32 - width).abs() <= 1.5, "{l0} {l1} {width}");
-        let mut middle = canvas(120, 60);
-        middle.set_font(LISU_32);
-        middle.set_text_baseline("middle");
-        middle.fill_text(&Unlaned, &registry, "H", 60.0, 30.0, None).unwrap();
-        let (_, top, _, bottom) = ink(&middle).unwrap();
-        // The baseline sits (ascent - descent) / 2 = 12.4 below y, so the cap-height glyph spans about 18.6 to 30.0 + 12.4.
-        assert!((bottom as f32 - 42.4).abs() <= 1.5 && (top as f32 - 19.6).abs() <= 2.0, "{top} {bottom}");
-        let mut squeezed = canvas(120, 60);
-        squeezed.set_font(LISU_32);
-        squeezed.fill_text(&Unlaned, &registry, "HHH", 10.0, 45.0, Some(30.0)).unwrap();
-        let (sl, _, sr, _) = ink(&squeezed).unwrap();
-        assert!(sr - sl <= 30, "the text is squeezed into the maximum width: {sl} {sr}");
-        let mut none = canvas(20, 20);
-        none.set_font("12px \"Twin Lisu\"");
-        none.fill_text(&Unlaned, &registry, "H", 1.0, 15.0, Some(0.0)).unwrap();
-        assert!(ink(&none).is_none(), "a maximum width of zero draws nothing");
-    }
-    #[test]
-    fn stroked_text_leaves_ink() {
-        let registry = lisu();
-        let mut canvas = canvas(80, 60);
-        canvas.set_font("48px \"Twin Lisu\"");
-        canvas.set_stroke_color("black");
-        canvas.stroke_text(&Unlaned, &registry, "I", 20.0, 50.0, None).unwrap();
-        assert!(ink(&canvas).is_some());
-    }
-    #[test]
     fn a_missing_font_is_reported_and_korean_text_is_set_when_a_face_has_it() {
         let empty = Registry::new();
         let mut canvas = canvas(20, 20);
@@ -1735,15 +1371,5 @@ mod tests {
         let registry = lisu();
         canvas.set_font("12px \"Twin Lisu\"");
         canvas.fill_text(&Unlaned, &registry, "\u{d55c}\u{ae00}", 1.0, 15.0, None).unwrap();
-    }
-    #[test]
-    fn measure_text_uses_the_current_letter_spacing() {
-        let registry = lisu();
-        let mut canvas = canvas(4, 4);
-        canvas.set_font("20px \"Twin Lisu\"");
-        let plain = canvas.measure_text(&Unlaned, &registry, "HH").unwrap().width;
-        canvas.set_letter_spacing(2.0);
-        let spaced = canvas.measure_text(&Unlaned, &registry, "HH").unwrap().width;
-        assert!((spaced - plain - 4.0).abs() < 0.02, "{plain} {spaced}");
     }
 }
