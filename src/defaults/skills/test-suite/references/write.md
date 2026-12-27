@@ -4,8 +4,8 @@ Read before adding or changing a test, also when it is only part of a fix.
 
 ## Does the change need one
 
-Verify every change, but proof is not a permanent test. A one-off check, a run
-or a picture proves most changes, and "no new test" is the normal result: say
+Proof is not a permanent test. A one-off check, a run or a picture proves most
+changes, and "no new test" is the normal result: say
 in one line what you checked and what you saw. One-off checks and reproductions
 live in a temp directory outside the repository, are never committed, and are
 deleted when the task ends.

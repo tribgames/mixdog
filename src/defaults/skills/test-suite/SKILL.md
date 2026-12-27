@@ -63,12 +63,12 @@ Tests run on the user's working machine. These hold in every mode.
 
 ## Run
 
-1. Run the covering file(s) only. Result: the selected count matches the files
-   you meant.
-2. Run a broader lane once after the last edit only if the change touches a
-   shared contract or an integration point; otherwise stop at the covering
-   file. Reuse an earlier pass only when no later edit touched the code it
-   checks.
+1. Reuse valid passes and run only the covering files without one. A pass, an
+   agent's too, is valid until a later edit touches the code it checks. Result:
+   the selected count matches the files you meant.
+2. For a shared contract or an integration point, Lead, or whoever works alone,
+   runs the broader lane once after every piece is in; otherwise stop at the
+   covering file.
 
 ## Resources
 

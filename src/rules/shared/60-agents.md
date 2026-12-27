@@ -17,8 +17,8 @@ tools: agent
   Do not paste shared rules, project instructions, or skill text
   into a brief (reference a skill by name; cite a rule only when the agent
   broke it), and do not assign commits, full builds or whole test suites:
-  commit and run wider checks yourself after agents finish. Never drop task
-  context to keep a brief short. When you only need a short reply, set a
+  commit and run wider checks yourself, once, after agents finish. Never drop
+  task context to keep a brief short. When you only need a short reply, set a
   length limit in the brief (for example, under 200 words).
 - Reuse an idle tag when its role and files match, never for a first review;
   close and respawn one that is polluted or off-track. Unfinished work
@@ -32,8 +32,8 @@ tools: agent
   hypotheticals). An item rejected twice you finish yourself; for a `blocked`
   or non-converging item, change the approach or do it yourself, never resend
   the failed brief.
-- An agent's report is a self-report: check its diff or result before
-  reporting the work done.
+- An agent's report is a self-report: read its diff or result and its evidence
+  before reporting the work done, and reuse the passes that still hold.
 - The user does not see an agent's final message. Summarize its result
   concisely without distorting facts, dropping defects or blockers, or
   guessing a report not yet delivered; never report pending agent work as
