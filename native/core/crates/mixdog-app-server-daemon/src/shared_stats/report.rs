@@ -18,7 +18,7 @@ use super::catalogue::Id;
 pub(super) const UNTOLD: &str = "untold";
 /// The number of the way the figures are measured. It goes up with every change of what one of them means: the server can then
 /// leave out those that were measured wrongly.
-const MEASURE: u32 = 3;
+const MEASURE: u32 = 4;
 /// The server takes no larger report than 32 KB, the revision ([`sent`]) included.
 const MAX_BYTES: usize = 32 * 1024 - 64;
 /// So many languages of a day go by their names, those with the most lines.
@@ -61,7 +61,7 @@ pub struct ModelRow {
     pub ttft_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_tokens: Option<u64>,
-    /// What a task is worth at API prices.
+    /// What a task is worth at API prices, of those that ran at standard speed alone, as a plan's `usd_per_pct` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_usd: Option<f64>,
     /// How long a task takes, without its waits on the person and the PC's sleep.
@@ -70,7 +70,8 @@ pub struct ModelRow {
 }
 
 /// The lines an agent wrote seven days before the day of the report, how many of them stand, and what the tasks that wrote them
-/// took together. A task that wrote in several languages is shared out by its lines.
+/// took together. A task that wrote in several languages is shared out by its lines. `usd` is none where one of them ran at a paid
+/// speed.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CodeRow {
     pub role: Id,
@@ -154,7 +155,7 @@ struct ModelTally {
     ttft_ms: Vec<f64>,
 }
 
-/// What a task came to; a figure is none where one of its requests has none.
+/// What a task came to; a figure is none where one of its requests has none, and its worth where one ran at a paid speed.
 #[derive(Debug)]
 struct Task {
     /// None for a task that went on with another model: it is neither's.
@@ -257,7 +258,7 @@ impl Tally {
         }
         // A request that failed without a bill used nothing.
         let none = row.failed.then_some(0.0);
-        let (tokens, usd) = (row.tokens.or(none), row.usd.or(none));
+        let (tokens, usd) = (row.tokens.or(none), row.usd.or(none).filter(|_| !row.paid_speed));
         if !row.turn.is_empty() {
             let task = self.tasks.entry(row.turn).or_insert_with(|| {
                 let (role, provider, model, effort) = (row.role, row.provider, row.model, row.effort);
@@ -346,6 +347,16 @@ pub fn sent(body: &str, revision: u64) -> String {
         Some(rest) if revision > 0 => format!("{{\"{REVISION}\":{revision},{rest}"),
         _ => body.to_owned(),
     }
+}
+
+/// Whether the figures in `told`, the body of an earlier report, were measured the way this app measures.
+pub fn is_measured_alike(told: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Body {
+        #[serde(default)]
+        measure: u32,
+    }
+    serde_json::from_str::<Body>(told).is_ok_and(|body| body.measure == MEASURE)
 }
 
 /// The plans in `told`, the body of an earlier report.

@@ -82,8 +82,8 @@ fn share_tag(header: Option<&Header>, options: &RequestOptions) -> Option<ShareT
         auto = EffortAuto::resolve(header, true).is_auto();
         agent
     };
-    // A search is one task under an id of its own; the requests of an exploration cannot be told from another's.
-    let turn = turn.or_else(|| options.session_id.clone());
+    // An explorer states its task; a search is one under the id of its own session.
+    let turn = turn.or_else(|| options.usage_task_id.clone()).or_else(|| options.session_id.clone());
     Some(ShareTag { role, effort: options.effort.clone().unwrap_or_default(), auto, turn: turn.unwrap_or_default(), ..ShareTag::default() })
 }
 
@@ -185,6 +185,14 @@ mod tests {
             role(Value::Null, |options| (options.thread, options.source_type) = (None, Some("native-web-search".into()))).as_deref(),
             Some("web-search")
         );
+
+        let explorer = RequestOptions {
+            usage_session_id: Some("sess_1:explore".into()),
+            usage_task_id: Some("exploration-1".into()),
+            source_type: Some("explore".into()),
+            ..RequestOptions::default()
+        };
+        assert_eq!(share_tag(None, &explorer).map(|tag| (tag.role, tag.turn)), Some(("explore".to_owned(), "exploration-1".to_owned())));
 
         assert_eq!(role(lead.clone(), |options| options.request_kind = Some("compact".into())), None, "a summary is nobody's work");
         assert_eq!(role(lead.clone(), |options| options.thread = None), None);

@@ -136,6 +136,16 @@ fn a_request_sent_as_priority_gets_the_priority_price_of_its_time() {
     ];
     // (10,000 x 8 + 1,000 x 40 + 50,000 x 0.4 + 2,000 x 10) / 1,000,000
     becomes(&[&kept[..], &[sent("wrong", 0.16, standard)]].concat(), &[&kept[..], &[sent("wrong", 0.32, priority)]].concat(), 1);
+
+    // What the shared statistics counted of it follows, its speed included.
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = ledger(dir.path(), &[sent("wrong", 0.16, standard)]);
+    let key = format!("share:row:{NOON:015}:wrong");
+    conn.execute("INSERT INTO metadata VALUES (?1,?2)", [&key, &json!({ "turn": "t", "request": true, "usd": 0.16 }).to_string()]).unwrap();
+    assert_eq!(correct(&mut conn), 1);
+    let counted: String = conn.query_row("SELECT value FROM metadata WHERE key=?1", [&key], |r| r.get(0)).unwrap();
+    let counted: Value = serde_json::from_str(&counted).unwrap();
+    assert_eq!((&counted["usd"], &counted["paidSpeed"]), (&json!(0.32), &json!(true)));
 }
 
 #[test]

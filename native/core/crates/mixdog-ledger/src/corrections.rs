@@ -494,12 +494,13 @@ pub fn apply(conn: &mut Connection, step: &[Correction]) -> Result<()> {
                 rewrite(&tx, id, &record, signature, None, &mut moved)?;
             }
         }
-        let priced = if let To::Priced { cost, .. } = to { Some(*cost) } else { None };
+        let (priced, paid_speed) =
+            if let To::Priced { cost, signature, .. } = to { (Some(*cost), crate::share::paid_speed(&tx, signature)?) } else { (None, false) };
         crate::share::recount(&tx, record.ts, &decode_usage_id(id), |counted| {
             if priced.is_none() {
                 (counted.request, counted.tokens, counted.speed, counted.ttft_ms) = (false, Some(0.0), None, None);
             }
-            counted.usd = Some(priced.unwrap_or(0.0));
+            (counted.usd, counted.paid_speed) = (Some(priced.unwrap_or(0.0)), paid_speed);
         })?;
         if priced.is_none() && counts_a_session(signature) {
             *uncounted.entry((record.day.clone(), record.session)).or_default() += record.input + record.output + record.cache_read + record.cache_write;

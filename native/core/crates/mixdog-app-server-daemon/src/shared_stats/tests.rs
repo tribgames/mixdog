@@ -646,6 +646,16 @@ async fn every_connected_account_has_a_row_in_every_report_used_or_not() {
     rig.minutes(61).await;
     assert_eq!(rig.reports().len(), told.len());
 
+    // After an update that measures another way they are read anew, though the day is not over.
+    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
+    let other = r#"UPDATE metadata SET value=replace(value,'\"measure\":','\"measure\":9') WHERE key='share:ctl:state'"#;
+    assert_eq!(conn.execute(other, []).unwrap(), 1);
+    drop(conn);
+    rig.request("e").await;
+    rig.minutes(61).await;
+    assert_eq!(PLANS_READ.load(Ordering::Relaxed), 2 * accounts.len());
+    let told = rig.reports();
+
     // Joining again, the day that was told stays as it was; one that was not has the accounts of now.
     rig.house.set_sharing(false).await.unwrap();
     rig.request("c").await;
@@ -1028,6 +1038,54 @@ async fn figures_with_another_signature_are_not_shown() {
     assert_eq!([opens(&[&key]), opens(&[&key, &other]), opens(&[&other, &key]), opens(&[&other]), opens(&[])], [true, true, true, false, false]);
 }
 
+#[tokio::test]
+async fn a_task_with_a_request_at_a_paid_speed_tells_no_worth_and_neither_does_its_code() {
+    let rig = Rig::new("http://stats");
+    worked(&[NOON - DAY, NOON - DAY + HOUR]);
+    // Two tasks a day: one with a request at standard speed and one at a paid speed, and one at standard speed.
+    let sent = |name: &str, at: i64, turn: &str, paid: bool| {
+        let mut row = record(name, at);
+        row.rates = paid.then(|| json!({ "sentSpeedTier": "priority" }).to_string());
+        row.cost_usd = Some(if paid { 0.4 } else { 0.1 });
+        row.share.as_mut().unwrap().turn = turn.to_owned();
+        row
+    };
+    for (name, at, paid) in [("a", 0, false), ("b", MINUTE, true), ("c", HOUR, false)] {
+        rig.record(sent(name, NOON - DAY + at, "", paid)).await;
+    }
+    rig.join_telling().await;
+    for (name, turn, paid) in [("d", "turn-1", true), ("e", "turn-1", false), ("f", "turn-2", false)] {
+        rig.record(sent(name, NOON, turn, paid)).await;
+    }
+    let (_, before) = rig.reports().into_iter().find(|(day, _)| day == "2026-03-09").unwrap();
+    let live: Value = serde_json::from_str(&rig.house.preview().await.unwrap().unwrap().body).unwrap();
+    for body in [before, live] {
+        let row = &body["models"][0];
+        assert_eq!((&row["requests"], &row["taskTokens"], &row["taskUsd"]), (&json!(3), &json!(1500), &json!(0.1)), "{body}");
+    }
+
+    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
+    let state = share::control(&conn).unwrap().state.unwrap();
+    let mut tally = Tally::default();
+    share::counted(&conn, &state, NOON.div_euclid(DAY), |_, row| tally.add(row)).unwrap();
+    let tasks = tally.spent(&["turn-1", "turn-2"].map(str::to_owned).into());
+    let file = |turn: &str, path: &str| Standing { turn: turn.to_owned(), path: path.to_owned(), written: 4, kept: 4 };
+    let rows = code_rows(&[file("turn-1", "a.rs"), file("turn-2", "b.py")], &tasks);
+    let mut rows: Vec<_> = rows.into_iter().map(|row| (row.tokens, row.ms, row.usd)).collect();
+    rows.sort_by_key(|(tokens, ..)| *tokens);
+    assert_eq!(rows, [(Some(1000), Some(9000), Some(0.1)), (Some(2000), Some(9000), None)]);
+}
+
+#[test]
+fn an_exploration_that_ended_is_no_task_the_person_gave() {
+    let mut tally = Tally::default();
+    tally.add(counted(|row| row.role = "explore".to_owned()));
+    tally.add(end("turn-1", 9000.0));
+    assert!(!tally.has_ended());
+    tally.add(counted(|row| row.turn = "turn-2".to_owned()));
+    assert!(tally.has_ended());
+}
+
 fn texts<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
     match value {
         Value::String(text) => out.push(text),
@@ -1061,7 +1119,11 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     }
     tally.add(counted(|row| (row.provider, row.model) = (own("-relay"), "grok-4.7-build-fast".to_owned())));
     tally.add(counted(|row| (row.role, row.turn) = ("cycle1-agent".to_owned(), own("-cycle"))));
-    for turn in ["turn-1".to_owned(), own("-turn"), own("-other"), own("-search"), own("-cycle")] {
+    // Of two explorations each is a task; one counted before they were has none.
+    for (turn, tokens) in [(own("-explore-1"), 900.0), (own("-explore-2"), 1100.0), (String::new(), 7000.0)] {
+        tally.add(counted(|row| (row.role, row.turn, row.tokens) = ("explore".to_owned(), turn, Some(tokens))));
+    }
+    for turn in ["turn-1".to_owned(), own("-turn"), own("-other"), own("-search"), own("-cycle"), own("-explore-1"), own("-explore-2")] {
         tally.add(end(&turn, 9000.0));
     }
     let subscription = |name: &str| catalogue::provider(name);
@@ -1087,14 +1149,17 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     let run = |role: &str, provider: &str, model: &str, effort: &str| json!({ "role": role, "provider": provider, "model": model, "effort": effort, "requests": 1, "tokS": 50, "ttftMs": 700, "taskTokens": 1000, "taskUsd": 0.02, "taskMs": 9000 });
     let mut search = run("web-search", "xai", "grok-4.7", "high");
     search["requests"] = json!(2);
+    let mut explore = run("explore", "anthropic", "claude-opus-4-5", "high");
+    explore["requests"] = json!(3);
     let expected = json!({
         "v": 1,
-        "measure": 3,
+        "measure": 4,
         "models": [
             run("lead", "anthropic", "claude-opus-4-5", "high"),
             run("lead", "api", "gpt-5.5", "high"),
             run("reviewer", "openai", "gpt-5.5", "none"),
             search,
+            explore,
             run("maintainer", "anthropic", "claude-opus-4-5", "high"),
         ],
         "code": [

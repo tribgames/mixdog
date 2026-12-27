@@ -142,6 +142,28 @@ impl Drop for QuestionTransport {
     }
 }
 
+/// An explorer's run as one task of the shared statistics, under an id nobody else has: a call id can come twice. However the
+/// run is left, the task is over; only one that `finished` tells its time.
+struct Exploration {
+    id: String,
+    /// Epoch ms.
+    finished: Option<i64>,
+}
+
+impl Exploration {
+    fn begin() -> Self {
+        let id = mixdog_ai::registry::accounting::random_uuid();
+        mixdog_rt::uses::task_started(&id, "");
+        Self { id, finished: None }
+    }
+}
+
+impl Drop for Exploration {
+    fn drop(&mut self) {
+        mixdog_rt::uses::task_ended(&self.id, self.finished.unwrap_or_default(), self.finished.is_some());
+    }
+}
+
 impl AgentExplorer {
     /// `env` supplies the clock, jitter, retry wait and decider; `tool_env` the
     /// shared tool plumbing (its thread and cwd are replaced per query).
@@ -300,7 +322,8 @@ impl ExploreRunner for AgentExplorer {
         system.message.role = Role::System;
         let messages = vec![system, AgentMessage::user(run.query)];
 
-        let options = request_options(&route, run.thread.as_str());
+        let mut exploration = Exploration::begin();
+        let options = request_options(&route, run.thread.as_str(), &exploration.id);
         let mut tool_env = self.tool_env.clone();
         tool_env.thread_id = run.thread.clone();
         tool_env.turn_id = run.turn_id.clone();
@@ -338,7 +361,11 @@ impl ExploreRunner for AgentExplorer {
         let late = fired.load(Ordering::SeqCst);
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
 
-        answer_of(outcome, late, &streamed.text(), streamed.usage(duration_ms), run.cwd)
+        let answer = answer_of(outcome, late, &streamed.text(), streamed.usage(duration_ms), run.cwd);
+        if answer.as_ref().is_ok_and(|answer| !answer.late && !answer.text.is_empty()) {
+            exploration.finished = Some(self.env.clock.now_ms());
+        }
+        answer
     }
 }
 
@@ -353,7 +380,7 @@ pub fn explorer_model_parameters(provider_id: &str, mut model_parameters: Option
     model_parameters
 }
 
-fn request_options(route: &ExplorerRoute, caller_thread: &str) -> mixdog_core_api::domain::provider::RequestOptions {
+fn request_options(route: &ExplorerRoute, caller_thread: &str, task: &str) -> mixdog_core_api::domain::provider::RequestOptions {
     let caller = route.owner_session_id.clone().unwrap_or_else(|| caller_thread.to_owned());
     mixdog_core_api::domain::provider::RequestOptions {
         effort: route.effort.clone(),
@@ -362,6 +389,7 @@ fn request_options(route: &ExplorerRoute, caller_thread: &str) -> mixdog_core_ap
         // An agent's session of the caller's, as the ledger keeps any agent it runs.
         usage_session_id: Some(format!("{caller}:{SOURCE_TYPE}")),
         usage_owner_session_id: Some(caller.clone()),
+        usage_task_id: Some(task.to_owned()),
         source_type: Some(SOURCE_TYPE.to_owned()),
         parent_session_id: Some(caller),
         prompt_cache_scope: Some(crate::cache_scope::SHARED.to_owned()),

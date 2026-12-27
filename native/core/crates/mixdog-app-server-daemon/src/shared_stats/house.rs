@@ -54,6 +54,7 @@ use super::report::Tally;
 use super::report::UNTOLD;
 use super::report::account_plans_in;
 use super::report::code_rows;
+use super::report::is_measured_alike;
 use super::report::plan_rows;
 use super::report::plans_in;
 use super::report::sent;
@@ -310,9 +311,10 @@ fn placed(sessions: &mut HashMap<i64, Option<Past>>, Earlier { at, session, rout
     Some(Counted { role, turn, effort, ..row })
 }
 
-/// The plans whose limits were read last, while what a percent of them is worth holds: a day.
+/// The plans whose limits were read last, while what a percent of them is worth holds: a day, and until an update measures it
+/// another way.
 fn known_plans(last: Option<&Told>, now: i64) -> Vec<AccountPlan> {
-    let last = last.filter(|last| (0..DAY_MS).contains(&(now - last.planned)));
+    let last = last.filter(|last| (0..DAY_MS).contains(&(now - last.planned)) && is_measured_alike(&last.body));
     let mut known = last.map(|last| account_plans_in(&last.plans)).unwrap_or_default();
     // An earlier build kept no account with them.
     known.retain(|plan| !plan.account.is_empty());

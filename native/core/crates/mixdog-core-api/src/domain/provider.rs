@@ -1587,6 +1587,9 @@ pub struct RequestOptions {
     /// The session a request's own session works for (a web search's, an explorer's), for its ledger row alone: no
     /// provider is told. The header of the request's session is read first.
     pub usage_owner_session_id: Option<String>,
+    /// The task of a request that belongs to no turn (an explorer's), for the shared statistics on this PC alone: no
+    /// provider is told, and the ledger row does not name it.
+    pub usage_task_id: Option<String>,
     /// Node `opts.sourceType`: the ledger source of a request that is not a kind the provider is told (a title call is `session-title` while the provider sees a plain request). `request_kind` is the fallback.
     pub source_type: Option<String>,
     /// Node `opts.onToolExcluded`: where a tool the adapter leaves out of this request is reported.

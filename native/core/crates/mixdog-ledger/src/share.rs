@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::append::UsageRecord;
 use crate::append::decode_usage_id;
+use crate::append::route_signature;
 use crate::db::Connection;
 use crate::db::OptionalExtension;
 use crate::db::Transaction;
@@ -21,7 +22,9 @@ use crate::db::TransactionBehavior;
 use crate::db::params;
 use crate::error::Result;
 use crate::measure::NO_USAGE_COST_SOURCE;
+use crate::measure::SpeedTier;
 use crate::measure::is_unmeasuring_provider;
+use crate::measure::speed_tier_sql;
 use crate::requests::NOT_ABANDONED;
 
 pub const DAY_MS: i64 = 86_400_000;
@@ -96,6 +99,9 @@ pub struct Counted {
     /// What it is worth at API prices.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usd: Option<f64>,
+    /// It ran at a speed that costs more, so `usd` does not compare with what a plan's limit is worth.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub paid_speed: bool,
     /// Output and run time of a request that measured both (the pair tokens per second are made of).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<(f64, f64)>,
@@ -144,6 +150,13 @@ impl Counted {
     }
 }
 
+/// Whether the requests of the route with `signature` ran at a paid speed. Rates that cannot be read tell of none.
+pub(crate) fn paid_speed(conn: &Connection, signature: &str) -> Result<bool> {
+    let sql = format!("SELECT CASE WHEN json_valid(json_extract(?1,'$[5]')) THEN {} ELSE 'standard' END", speed_tier_sql("?1"));
+    let tier: SpeedTier = conn.prepare_cached(&sql)?.query_row([signature], |r| r.get(0))?;
+    Ok(tier != SpeedTier::Standard)
+}
+
 fn row_key(ts: i64) -> String {
     format!("{ROW}{:015}", ts.max(0))
 }
@@ -154,7 +167,8 @@ pub(crate) fn count(tx: &Transaction, row: &UsageRecord) -> Result<()> {
     let joined = tx.prepare_cached("SELECT 1 FROM metadata WHERE key=?1")?.exists([STATE])?;
     mixdog_rt::uses::listen(joined);
     if joined {
-        insert(tx, row.ts, &row.id, &Counted::of(row, tag, mixdog_rt::uses::take()))?;
+        let paid_speed = paid_speed(tx, &route_signature(row)?)?;
+        insert(tx, row.ts, &row.id, &Counted { paid_speed, ..Counted::of(row, tag, mixdog_rt::uses::take()) })?;
         count_ends(tx, mixdog_rt::uses::take_ended())?;
     }
     Ok(())
@@ -598,11 +612,13 @@ pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, O
     while let Some(row) = rows.next()? {
         (read, last) = (read + 1, row.get(0)?);
         let (number, abandoned) = (row.get::<_, i64>(2)?, !row.get::<_, bool>(12)?);
-        let route = match routes.entry(number) {
+        let (route, paid_speed) = match routes.entry(number) {
             std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
             std::collections::hash_map::Entry::Vacant(new) => {
                 let route = conn.prepare_cached("SELECT signature FROM usage_routes WHERE id=?1")?.query_row([*new.key()], |r| r.get::<_, String>(0))?;
-                new.insert(serde_json::from_str::<Vec<Value>>(&route).unwrap_or_default())
+                let parts = serde_json::from_str::<Vec<Value>>(&route).unwrap_or_default();
+                let paid_speed = !parts.is_empty() && paid_speed(conn, &route)?;
+                new.insert((parts, paid_speed))
             }
         };
         let part = |at: usize| route.get(at).and_then(Value::as_str).unwrap_or_default().to_owned();
@@ -622,6 +638,7 @@ pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, O
             request: status != "cancelled" && !abandoned,
             failed: status == "failed",
             usd: row.get(7)?,
+            paid_speed: *paid_speed,
             ttft_ms: row.get::<_, Option<f64>>(10)?.filter(|ms| *ms > 0.0),
             ..Counted::measured(provider, part(1), known, tokens, output, duration)
         };

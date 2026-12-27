@@ -71,6 +71,7 @@ struct Provider {
     /// The cache scope of every request sent.
     scopes: Mutex<Vec<Option<String>>>,
     transports: Mutex<Vec<Option<String>>>,
+    tasks: Mutex<Vec<String>>,
     released: Mutex<Vec<String>>,
     answer_only: Mutex<Vec<bool>>,
     /// The model parameters (where the breakpoint strategy rides) of every request sent.
@@ -95,6 +96,7 @@ impl Provider {
             script: Mutex::new(script.into()),
             scopes: Mutex::new(Vec::new()),
             transports: Mutex::new(Vec::new()),
+            tasks: Mutex::new(Vec::new()),
             released: Mutex::new(Vec::new()),
             answer_only: Mutex::new(Vec::new()),
             parameters: Mutex::new(Vec::new()),
@@ -123,6 +125,7 @@ impl ProviderAdapter for Provider {
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         self.scopes.lock().unwrap().push(request.options.prompt_cache_scope.clone());
         self.transports.lock().unwrap().push(request.options.transport_scope.clone());
+        self.tasks.lock().unwrap().extend(request.options.usage_task_id.clone());
         self.answer_only.lock().unwrap().push(request.options.tool_choice.as_deref() == Some("none"));
         self.parameters.lock().unwrap().push(request.options.model_parameters.clone());
         let (events, hang) = self.script.lock().unwrap().pop_front().expect("provider script exhausted");
@@ -242,13 +245,68 @@ fn backend() {
 }
 
 async fn explore(provider: Arc<Provider>, deadline: Duration) -> Result<mixdog_tools::orch::explore::ExploreAnswer, ExploreFailure> {
+    explore_until(provider, deadline, &CancellationToken::new()).await
+}
+
+async fn explore_until(
+    provider: Arc<Provider>,
+    deadline: Duration,
+    cancel: &CancellationToken,
+) -> Result<mixdog_tools::orch::explore::ExploreAnswer, ExploreFailure> {
     backend();
     let explorer = AgentExplorer::new(Arc::new(Host(provider, None)), &env(), tool_env());
     let thread = ThreadId::from("t");
     let turn_id = TurnId::from("explore:test:1");
     let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap();
-    let cancel = CancellationToken::new();
-    explorer.explore(ExploreRun { query: "where?", thread: &thread, turn_id: &turn_id, cwd: &cwd, cancel: &cancel, deadline: Instant::now() + deadline }).await
+    explorer.explore(ExploreRun { query: "where?", thread: &thread, turn_id: &turn_id, cwd: &cwd, cancel, deadline: Instant::now() + deadline }).await
+}
+
+#[tokio::test(start_paused = true)]
+async fn explorers_running_at_once_are_a_task_each_and_one_that_was_cut_tells_no_time() {
+    use mixdog_rt::uses;
+
+    uses::offer();
+    uses::listen(true);
+    let call = || {
+        let call = mixdog_core_api::domain::provider::ToolCall { id: "c1".into(), name: "nope".into(), arguments: serde_json::json!({}), native_type: None };
+        let events = vec![StreamEvent::ToolCallDone(call), StreamEvent::Completed { stop: Some(StopReason::ToolUse), pricing_model: None, request_ms: None }];
+        (events, false)
+    };
+    let done = || {
+        let end = StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None };
+        (vec![StreamEvent::TextDelta("done".into()), end], false)
+    };
+    let (one, two) = (Provider::scripted(vec![call(), done()]), Provider::scripted(vec![call(), done()]));
+    // Both have the same thread and turn id.
+    let (first, second) = tokio::join!(explore(one.clone(), Duration::from_secs(60)), explore(two.clone(), Duration::from_secs(60)));
+    assert!(first.is_ok() && second.is_ok());
+    let task = |provider: &Provider| {
+        let mut tasks = provider.tasks.lock().unwrap().clone();
+        assert_eq!(tasks.len(), 2);
+        tasks.dedup();
+        assert_eq!(tasks.len(), 1, "every request of an explorer is of its task");
+        tasks.remove(0)
+    };
+    let mut expected = [task(&one), task(&two)];
+    let mut ended: Vec<String> = uses::take_ended().into_iter().map(|end| end.turn).collect();
+    expected.sort();
+    ended.sort();
+    assert_ne!(expected[0], expected[1]);
+    assert_eq!(ended, expected);
+
+    let cut = || Provider::new(vec![StreamEvent::TextDelta("src/a.rs:1 foo".into())], true);
+    let (cancelled, late, dropped, cancel) = (cut(), cut(), cut(), CancellationToken::new());
+    let (answer, ()) = tokio::join!(explore_until(cancelled.clone(), Duration::from_secs(60), &cancel), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        cancel.cancel();
+    });
+    assert!(answer.is_err());
+    assert!(explore(late.clone(), Duration::from_secs(60)).await.unwrap().late);
+    assert!(tokio::time::timeout(Duration::from_secs(1), explore(dropped.clone(), Duration::from_secs(60))).await.is_err());
+    assert_eq!(uses::take_ended(), []);
+    for provider in [cancelled, late, dropped] {
+        assert_eq!(uses::task(&provider.tasks.lock().unwrap()[0]), None, "it is over");
+    }
 }
 
 #[tokio::test(start_paused = true)]
