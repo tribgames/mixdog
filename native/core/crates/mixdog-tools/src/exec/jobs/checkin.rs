@@ -4,9 +4,9 @@
 //! turn at the latest. One check-in waits in the owner's queue at a time, and a job's end takes its check-in back out; the
 //! silence it waits for doubles per check-in, from [`CHECK_IN_FIRST_MS`] to [`CHECK_IN_LONGEST_MS`], until the owner's user
 //! sends a new turn. A silent shell whose processes work ([`super::activity`]) gets none before [`CHECK_IN_LONGEST_MS`]: it
-//! is only looked at again an interval later. The shell of an agent that has ended its turn gets one after
-//! [`LEFT_WORKING_MS`] already: nobody else looks at it, and a loop that polls uses CPU time as a build does. The two are not
-//! told apart: the check-in says that the processes are active and leaves it to the agent, which knows what the command is for.
+//! is only looked at again an interval later. The shell of an agent that has ended its turn gets them as an idle one does:
+//! nobody else looks at it, and a loop that polls uses CPU time as a build does. The two are not told apart: the check-in says
+//! that the processes are active and leaves it to the agent, which knows what the command is for.
 
 use mixdog_rt::LaneToken;
 
@@ -16,8 +16,6 @@ use super::*;
 pub const CHECK_IN_FIRST_MS: u64 = 10 * 60_000;
 /// The longest silence a check-in waits for.
 pub const CHECK_IN_LONGEST_MS: u64 = 80 * 60_000;
-/// The silence after which a working shell of an agent that has ended its turn gets a check-in.
-const LEFT_WORKING_MS: u64 = 20 * 60_000;
 /// The status a check-in's notification carries: the task is not over.
 pub const CHECK_IN_STATUS: &str = "check-in";
 /// How long a silent shell is watched when its last reading is from before its silence, so what it used since may be from then.
@@ -305,7 +303,6 @@ impl ExecRuntime {
         silent.sort_by_key(|(_, _, counted)| std::cmp::Reverse(*counted));
         let interval = check_in_interval_ms(entry.sent);
         let left = self.config.wake.agent_left(owner);
-        let patience = if left { LEFT_WORKING_MS } else { CHECK_IN_LONGEST_MS };
         let due = silent.iter().take_while(|(_, _, counted)| *counted >= interval).count();
         // The next look: when the next shell falls due, or when one found working is looked at again.
         let mut again = silent.get(due).map_or(interval, |(_, _, counted)| interval - counted);
@@ -336,7 +333,7 @@ impl ExecRuntime {
             }
             let wait = match seen {
                 Seen::Unsure => CONFIRM_MS,
-                Seen::Working if *counted < patience => interval.min(patience - counted),
+                Seen::Working if !left && *counted < CHECK_IN_LONGEST_MS => interval.min(CHECK_IN_LONGEST_MS - counted),
                 Seen::Idle | Seen::Working => {
                     sent.get_or_insert(index);
                     continue;

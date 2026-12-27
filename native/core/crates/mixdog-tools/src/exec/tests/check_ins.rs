@@ -242,11 +242,11 @@ async fn a_silent_background_shell_gets_check_ins_that_back_off_and_reset() {
     assert_eq!(notices.check_ins().len(), 3);
 }
 
-/// A silent shell that works, left by an agent that has ended its turn, gets its check-in after 20 minutes and then after 20 and
-/// 40 more: it says that the processes are active and that the agent may no longer need it. While the agent runs a turn, the shell
-/// is told of as any other.
+/// A silent shell that works, left by an agent that has ended its turn, gets its check-ins as an idle one does: after 10 minutes,
+/// then after 20 more. It says that the processes are active and that the agent may no longer need it. While the agent runs a
+/// turn, the shell is told of as any other.
 #[tokio::test]
-async fn a_working_shell_an_agent_left_is_checked_in_after_twenty_minutes() {
+async fn a_working_shell_an_agent_left_is_checked_in_as_an_idle_one() {
     let rig = rig();
     let now = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
     let notices = Arc::new(CheckInNotices::default());
@@ -262,8 +262,7 @@ async fn a_working_shell_an_agent_left_is_checked_in_after_twenty_minutes() {
         used.cpu_seconds(1 + minutes * 6);
         (runtime.check_in(&owner).await.map(|ms| ms / MIN), notices.check_ins().len())
     };
-    assert_eq!(look(10).await, (Some(10), 0));
-    assert_eq!(look(20).await, (Some(20), 1));
+    assert_eq!(look(10).await, (Some(20), 1));
     let text = notices.check_ins()[0].1.clone();
     assert!(
         text.contains("This is a check-in; the task is still running. Its processes are active: ")
@@ -272,9 +271,9 @@ async fn a_working_shell_an_agent_left_is_checked_in_after_twenty_minutes() {
     );
     let short = mixdog_protocol::short_note::short_note(&text).expect("a check-in");
     assert!(short.contains("endless loop. You ended your turn while it runs: "), "{short}");
-    assert_eq!(look(40).await, (Some(40), 2));
+    assert_eq!(look(30).await, (Some(40), 2));
     queue.left.store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(look(80).await, (Some(40), 2), "the agent works again and looks after its own");
+    assert_eq!(look(70).await, (Some(40), 2), "the agent works again and looks after its own");
 }
 
 /// A shell whose last line is a prompt is told of once, when nothing followed for half a minute and its processes were idle over
