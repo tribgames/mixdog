@@ -5,23 +5,26 @@ test by what it asserts, not by its title.
 
 ## The bar
 
-Is what the test prevents worth preventing? At least one yes:
+Is what the test prevents worth preventing? At least one yes, asked in this
+order:
 
-1. **Would we drop our work to fix it?** Ordinary users meet it and cannot go
+1. **Is the harm large or hard to undo?** However rare: lost or wrong data,
+   money, permissions, secrets, failed recovery, runaway work, stored formats,
+   protocols between versions, results that are silently wrong.
+2. **Would we drop our work to fix it?** Ordinary users meet it and cannot go
    on: no start, a crash, a hang, a main function that does not work.
-2. **Is the harm large or hard to undo?** Lost or wrong data, money,
-   permissions, secrets, runaway work, stored formats, protocols between
-   versions, results that are silently wrong.
 3. **Did the same fault come back?** The history shows an earlier fix of the
    same behaviour.
 
 Three times no: no permanent test, even if it is correct, fast and the only one
-of its kind. When you hesitate, take question 1 literally. Usually below the
-bar: looks, wording, order, focus and hover; remembered view settings; labels
-and side counts; empty and loading states; rare input or races with a harmless
-end; passed-on props and callbacks; what types or a schema guarantee; plain
-getters, defaults and conversions; refusals of input nobody can send; comfort
-of development scripts; tests of test helpers.
+of its kind. When you hesitate between looks and use, take question 2
+literally. Usually below the bar: looks, wording, order, focus and hover;
+remembered view settings; labels and side counts; empty and loading states;
+rare input or races with a harmless end; passed-on props and callbacks; what
+types or a schema guarantee; plain getters, defaults and conversions; refusals
+of input nobody can send; comfort of development scripts; tests of test
+helpers. Never on that list: trust boundaries (paths, input from a model, web
+page, other device or server), defaults that fail closed, corrupt input.
 
 ## Does it prove anything
 

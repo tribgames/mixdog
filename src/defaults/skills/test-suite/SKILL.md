@@ -1,7 +1,7 @@
 ---
 name: test-suite
 description: Write only the tests a change needs, run them, and find out why tests fail.
-when_to_use: 'Before adding or changing any test, even in a fix; run tests; failing or flaky tests; not clearing.'
+when_to_use: 'Add or change any test, even in a fix; run tests; failing, flaky; too many, useless if no code-tidy.'
 dependencies:
   tools:
     - type: tool
@@ -13,12 +13,16 @@ dependencies:
 # Test suite
 
 Owns which tests a change gets, how they are written, checked before handover,
-run during a change, and diagnosed when they fail. The project's own commands,
-lanes and conventions win over every default here; this skill supplies the
-judgement and procedure around them. Clearing tests that have piled up belongs
-to the skill `code-tidy`; when that skill is not offered, follow
-`${MIXDOG_SKILL_DIR}/../code-tidy/references/clear-tests.md`. Driving a running
-app or device by hand is outside.
+run during a change, and diagnosed when they fail. The project's own rules for
+tests, commands, lanes and conventions win over every default here, the bar
+included; this skill supplies the judgement and procedure around them. Driving
+a running app or device by hand is outside.
+
+Clearing useless or too many tests belongs to the skill `code-tidy`. Only when
+it is not offered, follow
+`${MIXDOG_SKILL_DIR}/../code-tidy/references/clear-tests.md`; its inventory
+command is
+`${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/../code-tidy/scripts/inventory.mjs" <project-root>`.
 
 ## Pick the mode
 

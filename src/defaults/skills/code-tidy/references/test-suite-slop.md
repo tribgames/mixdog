@@ -1,8 +1,8 @@
 # Removing tests
 
-Read when tests are in scope. The bar and the kinds of junk are in the list
-`SKILL.md` §1 names; this file says when a test may go. The project's own test
-rules win.
+Read when tests are in scope. The bar and the kinds of junk are in
+`../../test-suite/references/junk.md`, from this file's folder; this file says
+when a test may go. The project's own test rules win.
 
 An ordinary cleanup looks only at the tests of the code it touches. There a
 removal is CAREFUL, and a test that needs repair or lies below the bar is

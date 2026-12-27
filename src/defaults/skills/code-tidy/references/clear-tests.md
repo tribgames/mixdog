@@ -1,19 +1,22 @@
 # Clear a test suite
 
 Read only when the user asks to clear or review the tests of a project or a
-large area, or to keep them from growing back. Each removal follows
-`references/test-suite-slop.md`; the sequence is here. A request to review ends
-after step 1 with the inventory table and proposed batches. A request to clear
-covers every removal within the rules, not a commit.
+large area, or to keep them from growing back. Paths here start at this file's
+folder. Each removal follows `test-suite-slop.md`, the bar and the kinds of junk
+are in `../../test-suite/references/junk.md`; the sequence is here. A request to
+review ends after step 1 with the inventory table and proposed batches. A
+request to clear covers every removal and repair within the rules, not a commit.
 
 ## 1. Baseline and target
 
-Run the inventory script `SKILL.md` names. It gives files, lanes, skips and
+Run the inventory command of the `SKILL.md` that led here
+(`../scripts/inventory.mjs`; `--json` for data). It gives files, lanes, skips and
 risk markers per area for JS/TS, Python, Go and Rust; count others by hand.
 Markers are leads, not verdicts: a timer in a test about timers is correct.
 Skips it calls `untracked`, `tracked` or `expired` hide a defect; report them.
 
-At one named commit, in a record outside the repository, write down:
+At one named commit, in a record that is a scratch file outside the repository
+and the only file written about the work, note:
 
 - the number of tests as the runner counts them (`pytest --collect-only -q`,
   `go test -list . ./...`, `cargo test -- --list`, `vitest list`, or the
@@ -88,9 +91,9 @@ stands beside the target.
 ## 6. Stop and report
 
 Stop when the target is met, or report the gap as a number with its reason.
-Report tests, lines and coverage before and after with product lines apart, the
-kinds removed, how many stay by each question of the bar, main functions
-without a test, the spot checks with their results, the defects found, and the
+Report in the conversation: tests, lines and coverage before and after with
+product lines apart, the kinds removed, how many stay by each question of the
+bar, main functions without a test, the spot checks with their results, the defects found, and the
 contract tests above the bar you would drop but may not without the user's
 word.
 

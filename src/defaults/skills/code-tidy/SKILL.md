@@ -38,11 +38,10 @@ fields; this file owns scope, order, and boundaries.
 - **Tests.** An ordinary cleanup judges only the tests of the code it touches
   (`references/test-suite-slop.md`) and never starts clearing the suite. Only
   when the user asks to clear or review tests, follow
-  `references/clear-tests.md` in place of §§3–4; §§1, 2 and 5–7 still hold.
-  Its inventory is
-  `${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/scripts/inventory.mjs" <project-root>`
-  (read-only; `--json` for data). Both judge tests by the bar and the kinds in
-  `${MIXDOG_SKILL_DIR}/../test-suite/references/junk.md`.
+  `references/clear-tests.md`. It replaces §§3, 4 and 7 and the first rule of
+  this section for tests: clearing repairs them and reports its own way. The
+  rest holds. Its inventory command is
+  `${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/scripts/inventory.mjs" <project-root>`.
 
 ## 2. Scope
 
