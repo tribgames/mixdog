@@ -526,6 +526,24 @@ function PromptRail(props: PromptNavProps) {
     };
   }, [sessionKey, shown, viewport]);
 
+  // The heights the rail and its list are placed by (prompt-nav.css), written only as they change: as container units they
+  // had the whole navigator laid out again at every key typed below the transcript.
+  useLayoutEffect(() => {
+    const nav = zoneRef.current;
+    const pane = viewport.current && paneOf(viewport.current);
+    if (!shown || !nav || !pane) return undefined;
+    const observer = new ResizeObserver((entries) => {
+      for (const { target, contentRect } of entries)
+        nav.style.setProperty(
+          target === nav ? '--prompt-nav-shell-height' : '--prompt-nav-pane-height',
+          `${contentRect.height}px`
+        );
+    });
+    observer.observe(pane);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [shown, viewport]);
+
   const setHover = useCallback((index: number | null, centre = true) => {
     setHoverState(index);
     if (index !== null && centre) setWindowStart(promptWindowStart(index, promptsRef.current.length));

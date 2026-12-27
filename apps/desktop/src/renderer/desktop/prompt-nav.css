@@ -2,16 +2,14 @@
    design/mockups/prompt-nav-options). Inside the transcript shell, which ends at the dock's top edge. */
 .prompt-nav {
   --prompt-nav-list-left: 44px;
-  /* Measured from the conversation's own height (22-markdown.css), not the shell's: the dock changes height with what the
+  /* Measured from the conversation's own height (prompt-nav.tsx), not the shell's: the dock changes height with what the
      side panel takes from it and with every line, row and card it holds. 64px: half a resting dock. */
-  --prompt-nav-centre: round(50cqh - 64px, 1px);
+  --prompt-nav-centre: round(var(--prompt-nav-pane-height, 0px) / 2 - 64px, 1px);
   position: absolute;
   inset: 0;
   /* Over the shell's fades and the jump-to-latest chip, under the loading cover (18-surface-states.css). */
   z-index: 10;
   pointer-events: none;
-  /* The list reads the shell's height as 100cqh. */
-  container-type: size;
 }
 /* The gutter's width, as tall as its dots (prompt-nav-model.ts). Placed by its top: a transform could set the dots
    between two pixels. Only a dock that reaches it moves it, up to the header at most. */
@@ -88,7 +86,7 @@
   visibility: hidden;
   pointer-events: auto;
   overscroll-behavior: contain;
-  transform: translateY(clamp(8px, var(--prompt-nav-centre) - 50%, 100cqh - 100% - 8px));
+  transform: translateY(clamp(8px, var(--prompt-nav-centre) - 50%, var(--prompt-nav-shell-height, 0px) - 100% - 8px));
   transition:
     opacity 120ms ease-out,
     visibility 120ms;
