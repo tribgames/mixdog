@@ -493,7 +493,6 @@
   top: 6px;
   right: 6px;
 }
-.transcript-artifact-preview > img,
 .transcript-artifact-preview > video {
   display: block;
   max-width: 90vw;
@@ -601,7 +600,7 @@ html[data-mixdog-mobile-tabs] .image-lightbox {
 html[data-mixdog-mobile-tabs] .transcript-artifact-preview {
   padding-top: calc(var(--mx-touch) + 8px);
 }
-html[data-mixdog-mobile-tabs] .transcript-artifact-preview > :is(img, video) {
+html[data-mixdog-mobile-tabs] .transcript-artifact-preview > video {
   max-width: 100%;
   max-height: calc(var(--mx-visible-height, 100dvh) - 120px);
 }
@@ -848,14 +847,6 @@ html[data-mixdog-mobile-tabs]
 .transcript-computer-readiness {
   margin: 8px 0 4px;
 }
-.tool-card {
-  width: 100%;
-  padding: 4px 0;
-  overflow: visible;
-  border-radius: 0;
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-}
 .tool-activity {
   width: 100%;
   padding: 4px 0;
@@ -1036,32 +1027,20 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
     opacity: 1;
   }
 }
-.tool-activity[data-surface="desktop"] .tool-activity-title b,
-.tool-activity[data-surface="desktop"] .tool-activity-title small {
-  font-family: var(--mx-font-sans);
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-}
 /* Level 1 of three (summary → call rows → call detail), in the weight and ink the working line has in its place. Its ink
    is muted: in full ink it read as transcript body text. */
 .tool-activity[data-surface="desktop"] .tool-activity-title b {
   color: var(--mx-text-muted);
+  font-family: var(--mx-font-sans);
+  font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
-}
-.tool-activity[data-surface="desktop"] .tool-activity-title small {
-  flex: 0 0 auto;
-  color: var(--mx-text-faint);
-  font-weight: var(--mx-weight-regular);
+  line-height: var(--mx-line-ui);
 }
 .tool-activity-content {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  padding: 4px 0 0 20px;
-}
-.tool-activity-content > .tool-card {
-  padding: 2px 0;
 }
 /* Level 2: the calls are one list card — a hairline frame with a divider
    between rows — instead of rows hanging off a rail.
@@ -1434,9 +1413,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-title.tool-activity-item-title b {
   transition: color var(--mx-motion-ink);
 }
-.tool-activity-item-header:focus-visible .tool-activity-item-title b {
-  color: var(--mx-text);
-}
 @media (prefers-reduced-motion: reduce) {
   .tool-title.tool-activity-item-title b {
     transition: none;
@@ -1472,8 +1448,8 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 }
 /* ONE surface for every expanded tool body:
    a file read, a written file, a terminal run, a search result and a JSON
-   payload all sit on the same card — the fenced code card's plate with the
-   diff card's hairline — with one height cap and one copy control. */
+   payload all sit on the shared item surface (30-dialogs.css) with no
+   hairline, one height cap and one copy control. */
 .tool-panel {
   --tool-panel-max: 320px;
   position: relative;
@@ -1483,9 +1459,8 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   background: transparent;
   box-shadow: none;
 }
-/* Caption row: the full path of the file (the row above shows only its name)
-   or the section label, with the copy control parked at its right end. A
-   quiet line of the plate itself, not a second band on it. */
+/* Caption row: the section's label ("Before", "Prompt"), clear of the copy
+   control at its right end. A quiet line, not a second band. */
 .tool-panel-header {
   min-width: 0;
   min-height: 28px;
@@ -1651,7 +1626,7 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 }
 /* A file change: the full path on one quiet line, fixed, with the copy at
    the far right (the path opens the side diff pane where there is one); the
-   diff below sits in an outlined frame inset 10px that scrolls on its own. */
+   diff below scrolls on its own. */
 .tool-diff-path {
   min-width: 0;
   min-height: 24px;
@@ -1686,7 +1661,7 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   text-decoration: underline;
   text-underline-offset: 2px;
 }
-/* The block takes its own insets (path 10px, frame 10px), not the section's. */
+/* The path takes its own inset (10px) and the diff none, not the section's. */
 .tool-activity-item-body-inner .tool-activity-item-section.tool-diff-block {
   padding-inline: 0;
 }
@@ -1946,9 +1921,7 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
 .tool-activity-structured-row[data-status="completed"] .tool-activity-structured-marker {
   color: var(--mx-success);
 }
-.tool-activity-structured-row[data-status="in_progress"] .tool-activity-structured-marker,
-.tool-activity-structured-row[data-status="running"] .tool-activity-structured-marker,
-.tool-activity-structured-row[data-status="active"] .tool-activity-structured-marker {
+.tool-activity-structured-row[data-status="in_progress"] .tool-activity-structured-marker {
   color: var(--mx-accent);
 }
 .tool-activity-structured-row[data-status="completed"] .tool-activity-structured-content {
@@ -2098,19 +2071,9 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
 .tool-activity-markdown .markdown-table-frame {
   margin: 4px 0;
 }
-.tool-activity:not([data-surface="desktop"]).failed > .tool-activity-header .tool-icon,
-.tool-activity:not([data-surface="desktop"]).failed > .tool-activity-header .tool-activity-title b {
-  color: var(--mx-danger);
-}
-.tool-activity:not([data-surface="desktop"]).warning > .tool-activity-header .tool-icon,
-.tool-activity:not([data-surface="desktop"]).warning > .tool-activity-header .tool-activity-title b {
-  color: var(--mx-warning);
-}
-.tool-activity-item.error > .tool-activity-item-header .tool-icon,
 .tool-activity-item.error > .tool-activity-item-header .tool-activity-item-title b {
   color: var(--mx-danger);
 }
-.tool-activity-item.warning > .tool-activity-item-header .tool-icon,
 .tool-activity-item.warning > .tool-activity-item-header .tool-activity-item-title b {
   color: var(--mx-warning);
 }
@@ -2120,7 +2083,7 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
   padding: 0;
   border-radius: var(--mx-radius-hair);
   cursor: pointer;
-  /* Hit target hugs the actual text (icon + title + chevron) instead of the
+  /* Hit target hugs the actual text (title + chevron) instead of the
      full transcript row — clicking the empty right side of the line must not
      toggle the card. Ellipsis truncation still applies via
      the max-width cap. */
@@ -2136,25 +2099,8 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
   outline-offset: 2px;
 }
 .tool-header:hover:not(:disabled) .tool-chevron,
-.tool-header:focus-visible .tool-icon,
 .tool-header:focus-visible .tool-chevron {
   color: var(--mx-icon);
-}
-.tool-icon {
-  width: 14px;
-  height: 20px;
-  flex: 0 0 14px;
-  align-self: center;
-  display: grid;
-  place-items: center;
-  line-height: 0;
-  color: var(--mx-icon-muted);
-}
-.tool-icon > svg {
-  width: 14px;
-  height: 14px;
-  display: block;
-  margin: 0;
 }
 .tool-title {
   min-width: 0;
@@ -2219,14 +2165,6 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
 .tool-title small {
   color: var(--mx-text-muted);
 }
-.tool-state {
-  flex: 0 0 auto;
-  gap: 3px;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-ui);
-}
 .tool-chevron {
   width: 20px;
   height: 20px;
@@ -2250,7 +2188,6 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
 }
 .tool-header:hover:not(:disabled) .tool-chevron,
 .tool-header:focus-visible .tool-chevron,
-.tool-card[data-open="true"] > .tool-header .tool-chevron,
 .tool-activity[data-open="true"] > .tool-activity-header .tool-chevron,
 .tool-activity-item[data-open="true"] > .tool-activity-item-header .tool-chevron {
   opacity: 1;
@@ -2267,60 +2204,9 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
     transition: none;
   }
 }
-.tool-card[data-open="true"] > .tool-header .tool-chevron svg,
 .tool-activity[data-open="true"] > .tool-activity-header .tool-chevron svg,
 .tool-activity-item[data-open="true"] > .tool-activity-item-header .tool-chevron svg {
   transform: rotate(90deg);
-}
-/* Manual expansion adds exactly one summary row
-   (355 lines / Failed · cause / Running · 12s). */
-.tool-detail-line {
-  display: flex;
-  gap: 7px;
-  min-width: 0;
-  align-items: baseline;
-  /* A quiet plain summary line indented to
-     the title column — no tree glyph. */
-  padding: 2px 8px 0 20px;
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-code);
-  line-height: var(--mx-line-ui);
-  color: var(--mx-text-muted);
-  /* Toggle smoothness: a
-     short fade-in settles the text in place; position stability itself comes
-     from the click-anchor scroll correction in Conversation. */
-  animation: tool-detail-enter var(--mx-motion-chrome);
-}
-@keyframes tool-detail-enter {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .tool-detail-line {
-    animation: none;
-  }
-}
-.tool-detail-line .tool-detail-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tool-detail-line .tool-detail-text[data-placeholder] {
-  color: var(--mx-text-faint);
-}
-.tool-detail-line em {
-  font-style: normal;
-}
-.tool-detail-line em[data-delta="+"] {
-  color: var(--mx-success);
-}
-.tool-detail-line em[data-delta="-"] {
-  color: var(--mx-danger);
 }
 .tool-detail-copy {
   width: 24px;

@@ -45,7 +45,6 @@ import { CopyControl } from './transcript-primitives';
 import { useTranscriptTextReveal } from './use-transcript-text-reveal';
 import { CompletionStatus, ModelSwitchDivider, useTurnEndWaiting } from './transcript-status';
 import { replyEndedAt, useTurnLoopEnd } from './turn-loop';
-import { ToolCard } from './transcript-tool-ui';
 import { SteerStatus } from './transcript-steer-status';
 import { AppliedSkills, SkillMentionText, appliedSkillsOf } from './composer-skill-mentions';
 // biome-ignore format: @ts-expect-error must precede the specifier
@@ -619,7 +618,6 @@ export const TranscriptRow = memo(
     completion,
     completionActivityKey = '',
     attachedUser = false,
-    disclosureScope = '',
     revealKey = '',
     paced = false,
     followed = false,
@@ -666,7 +664,6 @@ export const TranscriptRow = memo(
       rowRef
     );
     const { menuProps, menuElement, pressOf } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
-    if (item.kind === 'tool') return <ToolCard item={item} disclosureScope={disclosureScope} />;
     if (item.kind === 'statusdone' || item.kind === 'turndone') {
       return <CompletionStatus item={item} />;
     }
