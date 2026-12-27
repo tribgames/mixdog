@@ -12,7 +12,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HANDLE, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{CreateEventW, GetCurrentThreadId, SetEvent, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, GetCurrentThreadId, SetEvent, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GUITHREADINFO, GetGUIThreadInfo, GetMessageW, HHOOK, KBDLLHOOKSTRUCT, KillTimer, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
@@ -317,6 +319,8 @@ fn confirm_quiet(shared: &Shared, clock: &Instant) {
 /// Run: the hook thread. It serves the hooks, answers drains, and while a gap
 /// is open or a hook is missing, works on a timer to get the observation back.
 unsafe fn run(shared: &Shared, hub: &Hub, started: std::sync::mpsc::Sender<()>) {
+    // Windows holds the person's pointer until the hook has returned, so this thread goes before whatever fills the processors.
+    let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
     let mut message = MSG::default();
     // The thread needs its queue before a reader may post to it.
     let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
