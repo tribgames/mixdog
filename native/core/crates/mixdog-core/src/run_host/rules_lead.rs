@@ -400,7 +400,7 @@ fn build_language_section(paths: &LeadPaths, shared_format_active: bool, system_
         if !shared_format_active {
             lines.push("- Keep identifiers, paths, commands, API names, product names, and exact errors verbatim.".to_owned());
         }
-        lines.push("- Write technical terms as native-speaking developers do, loanwords in the native script; prefer a common native word and never insert English for what the language says plainly. Explain a term only if the reader may not know it.".to_owned());
+        lines.push("- Call a technical term what native-speaking developers already call it, loanwords in the native script, and never translate one literally. Say everything else in plain native words, without inserted English. Explain a term only if the reader may not know it.".to_owned());
     }
     format!("# Language\n\n{}", lines.join("\n"))
 }
