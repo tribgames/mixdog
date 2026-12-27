@@ -14,11 +14,11 @@ Fixes #
 
 ## Testing
 
-<!-- The test that fails before this change and passes after it, and the commands you ran. Attach screenshots for visible changes. -->
+<!-- What you ran and what you saw, before and after the change. Attach screenshots for visible changes. -->
 
 ## Checklist
 
 - [ ] This pull request fixes one problem and links its issue.
-- [ ] It includes a test that fails before the change and passes after it.
+- [ ] It shows how I checked the change; a new test only where CONTRIBUTING.md asks for one.
 - [ ] I understand every line and ran it myself.
-- [ ] `npm test`, `npm test --prefix apps/desktop` and `npm run typecheck --prefix apps/desktop` pass.
+- [ ] The tests my edits reach and the type check pass (commands in CONTRIBUTING.md).
