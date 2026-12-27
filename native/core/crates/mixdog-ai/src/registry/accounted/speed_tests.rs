@@ -33,6 +33,7 @@ use crate::catalog::CatalogPricing;
 use crate::catalog::CatalogService;
 use crate::catalog::CatalogSnapshot;
 use crate::catalog::LITELLM_CACHE_FILE;
+use crate::catalog::MODELS_DEV_CACHE_FILE;
 use crate::catalog::ModelsDevSource;
 use crate::catalog::PricedUsage;
 use crate::catalog::UsageArgs;
@@ -43,6 +44,8 @@ use crate::registry::accounting::UsageSink;
 use crate::transport::Exchange;
 use crate::transport::HttpResponse;
 use crate::transport::HttpSend;
+
+mod prices;
 
 /// Prices by tokens alone and keeps the pricing tier each call was priced under.
 #[derive(Default)]
@@ -184,10 +187,15 @@ impl HttpSend for Offline {
     }
 }
 
-#[allow(clippy::disallowed_methods, reason = "test fixture write")]
 async fn catalog(litellm: Value) -> (Arc<CatalogService>, tempfile::TempDir) {
+    catalog_of(litellm, json!({})).await
+}
+
+#[allow(clippy::disallowed_methods, reason = "test fixture write")]
+async fn catalog_of(litellm: Value, models_dev: Value) -> (Arc<CatalogService>, tempfile::TempDir) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join(LITELLM_CACHE_FILE), json!({"fetchedAt": 1, "data": litellm}).to_string()).unwrap();
+    std::fs::write(dir.path().join(MODELS_DEV_CACHE_FILE), json!({"fetchedAt": 1, "data": models_dev}).to_string()).unwrap();
     let tokens = mixdog_rt::testing::tokens();
     let io = || CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
     let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());

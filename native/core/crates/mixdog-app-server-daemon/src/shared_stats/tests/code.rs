@@ -342,7 +342,7 @@ async fn the_code_of_a_day_is_in_the_report_of_a_week_later_and_goes() {
     let date = chrono::DateTime::from_timestamp_millis((day + 7) * DAY).unwrap().format("%Y-%m-%d").to_string();
     assert!(sent[1].url.ends_with(&date), "{}", sent[1].url);
     let code = json!([{ "role": "lead", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "lang": "rust", "written": 4, "kept": 4, "usd": 0.1, "ms": 9000, "tokens": 1000 }]);
-    assert_eq!(bodies[1], json!({ "rev": 3, "v": 1, "measure": 1, "models": [], "code": code, "plans": [], "providers": [] }));
+    assert_eq!(bodies[1], json!({ "rev": 3, "v": 1, "measure": 2, "models": [], "code": code, "plans": [], "providers": [] }));
     assert!(rig.stored("share:code:").is_empty() && rig.stored("share:spent:").is_empty());
 }
 

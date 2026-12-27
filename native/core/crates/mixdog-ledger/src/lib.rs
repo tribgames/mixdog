@@ -9,6 +9,7 @@
 
 pub mod append;
 pub mod bucket;
+pub mod corrections;
 pub mod db;
 #[cfg(test)]
 mod dst_tests;

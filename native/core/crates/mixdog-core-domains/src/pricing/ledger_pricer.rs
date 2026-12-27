@@ -61,7 +61,7 @@ impl Pricer for CatalogPricer {
 
 impl CatalogPricer {
     fn priced(&self, request: &PriceRequest, aggregate: bool) -> Priced {
-        let priced = self.catalog.price_usage(&UsageArgs {
+        let args = UsageArgs {
             provider: request.provider.clone(),
             model: request.model.clone(),
             requested_model: request.requested_model.clone(),
@@ -79,6 +79,10 @@ impl CatalogPricer {
             historical: request.historical,
             historical_aggregate: aggregate,
             ..UsageArgs::default()
+        };
+        let priced = self.catalog.price_usage(&match &request.stored_rates {
+            Some(rates) => args.with_stored_counts(rates),
+            None => args,
         });
         Priced { cost_usd: priced.cost_usd, rates: Some(priced.rates_json()) }
     }
@@ -98,6 +102,12 @@ mod tests {
     use mixdog_core_api::domain::provider::ErrorKind;
     use mixdog_core_api::domain::provider::ProviderError;
     use mixdog_core_api::domain::provider::WireRequest;
+    use mixdog_ledger::reader::UsageReader;
+    use mixdog_ledger::refresh::UsageRefresher;
+    use mixdog_ledger::requests::RequestQuery;
+    use mixdog_ledger::writer::UsageWriter;
+    use serde_json::Value;
+    use serde_json::json;
 
     use super::*;
 
@@ -150,6 +160,7 @@ mod tests {
             kind: "api".into(),
             ts: 1_800_000_000_000,
             historical: true,
+            stored_rates: None,
         };
         let got = pricer.price(&request).unwrap();
         let direct = service.pricing().unwrap().price_usage(&UsageArgs {
@@ -164,5 +175,60 @@ mod tests {
         });
         assert_eq!(got.cost_usd, direct.cost_usd);
         assert_eq!(got.rates.as_deref(), Some(direct.rates_json().as_str()));
+    }
+
+    #[tokio::test]
+    async fn a_record_priced_later_costs_what_it_would_have_at_once() {
+        let empty = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let table = json!({ "fetchedAt": 1, "data": {
+            "claude-x": { "litellm_provider": "anthropic", "mode": "chat", "input_cost_per_token": 3e-6, "output_cost_per_token": 1.5e-5 },
+            "gemini/gemini-x": { "litellm_provider": "gemini", "mode": "chat", "input_cost_per_token": 3e-7, "input_cost_per_audio_token": 1e-6,
+                "cache_read_input_token_cost": 3e-8, "cache_read_input_audio_token_cost": 1e-7, "output_cost_per_token": 2.5e-6 },
+            "image-x": { "litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 5e-6,
+                "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5 },
+        } });
+        std::fs::write(dir.path().join(LITELLM_CACHE_FILE), table.to_string()).unwrap();
+        std::fs::write(dir.path().join(MODELS_DEV_CACHE_FILE), r#"{"fetchedAt":1,"data":{}}"#).unwrap();
+        let (without, with) = (catalog(empty.path()).await, catalog(dir.path()).await);
+        let picture = json!({ "inputImageTokens": 2_000, "outputImageTokens": 1_756 });
+        let cases = [
+            // 100k * $3 + 10k * $15 + 3 searches * $10 per 1,000.
+            ("anthropic", "claude-x", [100_000, 0, 10_000], json!({ "webSearches": 3 }), Value::Null, Some(0.48)),
+            // Text 600k * $0.3 + audio 400k * $1 + cached 50k * $0.03 and 50k * $0.1 + 100k * $2.5.
+            (
+                "gemini",
+                "gemini-x",
+                [1_000_000, 100_000, 100_000],
+                json!({ "audioInputTokens": 400_000, "audioCacheReadTokens": 50_000 }),
+                Value::Null,
+                Some(0.8365),
+            ),
+            // 1k words * $5 + 2k picture tokens * $8 + 1,756 drawn * $30.
+            ("openai", "image-x", [3_000, 0, 1_756], json!({}), picture, Some(0.07368)),
+            ("openai", "gpt-image-2", [0, 0, 0], json!({}), json!({}), None),
+        ];
+        for (provider, model, [input, cached, output], reported, media, cost) in cases {
+            let args: UsageArgs = serde_json::from_value(json!({ "provider": provider, "model": model, "kind": "api", "uncachedInputTokens": input,
+                "cacheReadTokens": cached, "outputTokens": output, "reported": reported, "media": media }))
+            .unwrap();
+            let at_once = with.pricing().unwrap().price_usage(&args);
+            let unpriced = without.pricing_unchecked().price_usage(&args);
+            assert_eq!((at_once.cost_usd, unpriced.cost_usd), (cost, None), "{model}");
+
+            let tokens = mixdog_rt::testing::tokens();
+            let ledger = tempfile::tempdir().unwrap();
+            let path = ledger.path().join("ledger.sqlite");
+            let writer = UsageWriter::open(tokens.sqlite_writer_thread, tokens.maintenance_io, &path).unwrap();
+            let reader = UsageReader::new(&path, tokens.interactive_io, tokens.maintenance_io);
+            let row = json!({ "id": model, "ts": 1_000, "day": "2026-01-01", "provider": provider, "model": model, "kind": "api", "sessionId": "s",
+                "sourceType": "user", "input": input, "output": output, "cacheRead": cached, "cacheWrite": 0, "costUsd": null, "costSource": "unpriced",
+                "origin": "live", "durationMs": 1, "rates": unpriced.rates_json() });
+            writer.record_queued(serde_json::from_value(row).unwrap()).await.unwrap();
+            let refresher = UsageRefresher::new(Arc::new(CatalogPricer::new(&with).unwrap()), tokens.cpu_bulk);
+            refresher.refresh(&writer, &reader, 5_000).await.unwrap();
+            let page = reader.requests_page(RequestQuery { to_ms: 5_000, ..RequestQuery::default() }).await.unwrap();
+            assert_eq!(page["requests"][0]["costUsd"].as_f64(), cost, "{model}: {page}");
+        }
     }
 }

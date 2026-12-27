@@ -333,9 +333,12 @@ impl SessionActor {
         let change = super::super::usage_books::settled_change(&self.projected.header, &settled, self.usage_incremental, books.as_ref(), now as f64);
         self.accept_header(change);
         let (estimated_tokens, turn_effort) = super::super::usage_books::gateway_facts(&self.projected.header, &settled, books.as_ref());
+        // The log reads an input by its provider's name, whichever way the ask's adapter counts the cache.
+        let excludes = !super::super::gateway_usage::event::is_inclusive(self.projected.header.get("provider"));
+        let usage = mixdog_agent::compact::summary_run::restated_usage(settled.chat_usage.clone(), settled.input_excludes_cache, excludes);
         self.deps.gateway_usage.record_ask(&super::super::gateway_usage::Ask {
             header: &self.projected.header,
-            usage: &settled.chat_usage,
+            usage: &usage,
             response_model: &settled.response_model,
             tool_calls_total: settled.tool_calls_total,
             message_count: settled.transcript.len(),

@@ -120,6 +120,7 @@ impl LedgerSource {
         refresher.enable_history(self.plugin_data.clone(), self.lanes.maintenance_io);
         let ledger = Arc::new(UsageLedger { writer, reader, refresher });
         usage_stats_feed::spawn_feeds(&ledger, changes, &self.push);
+        ledger.correct_behind(mixdog_rt::time::now_ms());
         Ok(ledger)
     }
 

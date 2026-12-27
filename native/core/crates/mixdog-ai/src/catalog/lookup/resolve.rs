@@ -14,6 +14,7 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::rates::AUDIO_KEYS;
 use super::rates::Obj;
 use super::rates::RATE_KEYS;
 use super::rates::litellm_media_pricing;
@@ -54,7 +55,7 @@ const GUESSED_FLAGS: [&str; 7] = [
 ];
 /// The audio and video flags, whose `false` is a statement too: a signed-in account's list outranks the catalogue both ways.
 const MEDIA_FLAGS: [&str; 2] = ["supportsAudioInput", "supportsVideoInput"];
-const PRICING_FIELDS: [&str; 17] = [
+const PRICING_FIELDS: [&str; 20] = [
     "inputCostPerM",
     "outputCostPerM",
     "cacheReadCostPerM",
@@ -64,6 +65,9 @@ const PRICING_FIELDS: [&str; 17] = [
     "ultrafastPricing",
     "flexPricing",
     "offPeakMultiplier",
+    "inputAudioCostPerM",
+    "cacheReadAudioCostPerM",
+    "inputImageCostPerM",
     "outputImageCostPerM",
     "outputVideoCostPerM",
     "outputCostPerImage",
@@ -234,6 +238,17 @@ fn merge_metadata(base: Option<Obj>, overlay: Option<Obj>, preserve_costs: bool,
         let value = if !preserve_costs && nn(overlay.get(key)) { overlay.get(key) } else { base.get(key) };
         put(&mut out, key, value.cloned());
     }
+    if !preserve_costs {
+        // A source without a rate of its own for audio may repeat its text rate there, which says less than another's own
+        // audio rate. With no audio rate left, audio costs the text rate.
+        for (key, text) in AUDIO_KEYS.into_iter().zip(["inputCostPerM", "cacheReadCostPerM"]) {
+            let own = |meta: &Obj| meta.get(key).filter(|rate| Some(*rate) != meta.get(text)).cloned();
+            match own(&overlay).or_else(|| own(&base)) {
+                Some(rate) => out.insert(key.into(), rate),
+                None => out.shift_remove(key),
+            };
+        }
+    }
     let tiers = if !preserve_costs && is_array_nonempty(overlay.get("pricingTiers")) {
         overlay["pricingTiers"].clone()
     } else {
@@ -342,13 +357,10 @@ fn listed_rates(row: &Value) -> Obj {
 }
 
 fn scaled_rates(row: Option<&Value>, factor: f64) -> Obj {
-    RATE_KEYS
-        .iter()
-        .map(|k| {
-            let scaled = row.and_then(|r| r.get(*k)).filter(|v| !v.is_null()).map_or(Value::Null, |v| jnum(number(Some(v)) * factor));
-            ((*k).to_owned(), scaled)
-        })
-        .collect()
+    let scaled = |key: &str| row.and_then(|r| r.get(key)).filter(|v| !v.is_null()).map(|v| jnum(number(Some(v)) * factor));
+    let mut out: Obj = RATE_KEYS.iter().map(|k| ((*k).to_owned(), scaled(k).unwrap_or(Value::Null))).collect();
+    out.extend(AUDIO_KEYS.iter().filter_map(|k| scaled(k).map(|rate| ((*k).to_owned(), rate))));
+    out
 }
 
 /// `modelsDevDisplayName`: the label without marketing tails such as
@@ -689,6 +701,7 @@ impl Lookup<'_> {
         }
         let source_provider = source.as_ref().map_or("", |s| s.provider.as_str());
         meta = self.with_variant_rates(meta, provider, source_provider, &id);
+        meta = self.with_vendor_rates(meta, source_provider, &id);
         meta = with_cursor_pricing(meta, source_provider, &id);
         // On the Gemini wire a ladder the provider states outranks one it does not, and a saved row of the exact id outranks
         // its undated alias's; elsewhere the lookup resolves as v1.5.0 did and states no ladder.
@@ -767,6 +780,7 @@ impl Lookup<'_> {
         let Some(base) = self.lookup(&variant.base, provider, None).filter(|base| RATE_KEYS.iter().any(|k| nn(base.get(*k)))) else { return meta };
         let multiplier = variant.row_multiplier.and_then(|k| base.get(k)).filter(|v| truthy(Some(v)));
         let factor = multiplier.map_or(variant.rate_multiplier, |v| number(Some(v)));
+        let long_factor = variant.long_rate_multiplier.unwrap_or(factor);
         let scaled = |set: &Value| {
             let mut out = scaled_rates(Some(set), factor);
             let tiers: Vec<Value> = set
@@ -777,7 +791,7 @@ impl Lookup<'_> {
                         .iter()
                         .map(|tier| {
                             let mut t = tier.as_object().cloned().unwrap_or_default();
-                            t.extend(scaled_rates(Some(tier), factor));
+                            t.extend(scaled_rates(Some(tier), long_factor));
                             Value::Object(t)
                         })
                         .collect()
@@ -795,6 +809,17 @@ impl Lookup<'_> {
         }
         put(&mut m, "pricingSource", base.get("pricingSource").cloned());
         put(&mut m, "supportsPromptCaching", base.get("supportsPromptCaching").cloned());
+        Some(m)
+    }
+
+    /// A relayed model that costs its vendor's own price ([`registry::vendor_priced`]): the vendor's row in place of the
+    /// relay's rates.
+    fn with_vendor_rates(&self, meta: Option<Obj>, source_provider: &str, id: &str) -> Option<Obj> {
+        let Some((vendor, model)) = registry::vendor_priced(source_provider, id) else { return meta };
+        let Some(row) = self.catalog_metadata(model, Some(vendor)).filter(|row| has_rates(Some(row))) else { return meta };
+        let mut m = meta.unwrap_or_else(blank);
+        m.extend(pricing_fields(&row));
+        m.insert("pricingProvider".into(), json!(vendor));
         Some(m)
     }
 }
