@@ -68,17 +68,15 @@ export type TranscriptRowModel =
       /** The keys of those that show whole under the closed line. */
       shown?: readonly string[];
       open: boolean;
-      /** The turn is at work in it: its working line stands here. */
+      /** The turn is at work in it: the line tells what it works on. */
       line?: true;
       /** With `line`: the calls and thoughts it tells of, whether words came after them, and whether they still come. */
       work?: ToolActivityRow;
       over?: true;
       writing?: true;
-      /** Once over: the turn's end where the turn ended in it, else how long the turn had worked by then. */
-      end?: TranscriptItem;
-      ms?: number;
-      /** How many calls it made, and whether it held thoughts alone. */
+      /** Once over: how many calls it made. */
       tools?: number;
+      /** It held thoughts alone. */
       thoughts?: true;
       /** What the runtime sent that woke the turn. */
       woke?: WokenBy;
@@ -100,8 +98,9 @@ export type TranscriptRowModel =
       line?: boolean;
       /** Reports of what failed in the background, which stand in a row of their own whatever comes around them. */
       apart?: true;
-      /** The row stands in the turn's work opened over its line (`TurnWork`), as its thoughts alone where they are all of it. */
+      /** The row stands in the turn's work opened over its line (`TurnWork`). */
       inside?: true;
+      /** It has no header of its own: what it holds stands open. */
       bare?: true;
       /** The work is folded: the row shows only what its calls made for the person. */
       made?: true;
@@ -117,8 +116,8 @@ export type TranscriptRowModel =
       /** What the turn does now, for a line of the band's own: the group it ends in, or the text it is writing. */
       work?: ToolActivityRow;
       writing?: true;
-      /** The working line stands over the turn's folded work (`TurnWork`): under its words the band keeps its room alone. */
-      above?: true;
+      /** The line of the turn's folded work, which tells what goes on there: the band has the mark, the time and the tokens. */
+      fold?: TurnWorkRow;
     }
   | {
       /** The working band's room once no turn runs, at the transcript's live end alone: what the status line of the last

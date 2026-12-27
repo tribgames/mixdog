@@ -317,17 +317,15 @@ fn session_auto_delete_checkpoints_write_read_and_invalid_handling() {
 }
 
 #[test]
-fn the_reply_style_is_one_of_three_and_reads_as_the_short_one_until_chosen() {
+fn the_reply_style_is_one_of_two_and_reads_as_the_short_one_until_chosen() {
     let key = mixdog_protocol::config::keys::DESKTOP_REPLY_STYLE;
     let dir = tempfile::tempdir().unwrap();
     let (config, _) = open(&dir, None);
-    for style in ["full", "answer"] {
-        config.write(key, json!(style), replace()).unwrap();
-        assert_eq!(on_disk(&dir)["desktop"]["replyStyle"], json!(style));
-    }
+    config.write(key, json!("full"), replace()).unwrap();
+    assert_eq!(on_disk(&dir)["desktop"]["replyStyle"], json!("full"));
     for bad in [json!("brief"), json!(1), json!(true)] {
         assert!(matches!(config.write(key, bad.clone(), replace()), Err(ConfigError::InvalidParams { .. })), "{bad}");
-        assert_eq!(on_disk(&dir)["desktop"]["replyStyle"], json!("answer"), "{bad}");
+        assert_eq!(on_disk(&dir)["desktop"]["replyStyle"], json!("full"), "{bad}");
     }
     config.write(key, json!("concise"), replace()).unwrap();
     assert!(on_disk(&dir)["desktop"].get("replyStyle").is_none(), "the default is not stored");

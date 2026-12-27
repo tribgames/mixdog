@@ -82,6 +82,7 @@ import { useLeavingRows } from './transcript-list-leaving-rows';
 import { keysBehind, wholeRows } from './turn-fold';
 import { createTranscriptRowNodes } from './transcript-list-row-nodes';
 import { useSelectionDrag, useSelectionPin } from './transcript-list-selection-pin';
+import { useSendRise } from './transcript-list-send-rise';
 import { useStreamingFloors } from './transcript-list-streaming-floors';
 import { useTouchScrollDeviation } from './transcript-list-touch-deviation';
 import { continueFlowWindow } from './transcript-list-window-continuity';
@@ -178,14 +179,15 @@ function beginsTurn(rows: readonly TranscriptRowModel[], at: number): boolean {
 }
 
 /** What the rows of the last turn among `before` that folded away gave up: its words and its line, with the step the row
- *  under that took from it, the gap over a turn that left nothing, and the working band where the line stands in its place
- *  and nothing else does. */
+ *  under that took from it, the gap over a turn that left nothing, and the working band where no row comes in its place. */
 function foldedAway(
   before: readonly TranscriptRowModel[],
   rows: readonly TranscriptRowModel[],
   given: (key: unknown) => number
 ): number {
-  const bandFolds = lastBand(rows) < 0 && rows.at(-1)?._tag !== 'BandRest';
+  const end = rows.at(-1);
+  const bandFolds =
+    lastBand(rows) < 0 && end?._tag !== 'BandRest' && before.findLastIndex((row) => row.key === end?.key) >= 0;
   const folds = (row: TranscriptRowModel, at: number): boolean =>
     row._tag === 'Thinking'
       ? bandFolds
@@ -452,6 +454,8 @@ export function TranscriptList({
   const answered = folds ? lineAnswered(bandRowsRef.current, rows, (key) => model.indexOfKey(key)) : undefined;
 
   const { arrivalsRef, bandTaker } = useLiveArrivals(model, rows, sessionKey, history);
+  const sendRise = useSendRise(spacer);
+  const promptCame = [...arrivalsRef.current].some((key) => rows[model.indexOfKey(key)]?._tag === 'UserMessage');
   const bandHeight =
     bandTaker && (easingPaintedRef.current.get(bandTaker.from) ?? exactRowHeightsRef.current.get(bandTaker.from));
 
@@ -481,13 +485,13 @@ export function TranscriptList({
     return scrollInsetRef.current;
   }, []);
 
+  const layOutEndRoomRef = useRef<() => void>(() => {});
   const {
     roomRef: endRoomRef,
     giveEndRoom,
     holdEndRoom,
     easeHeldRoom,
     foldEndRoom,
-    dropEndRoom,
     scrollFromEnd,
     leaveEndRoom,
     fillEndRoom,
@@ -503,6 +507,7 @@ export function TranscriptList({
     topRef: domTop,
     readScrollInset,
     shown,
+    layOut: layOutEndRoomRef,
   });
   // The spacers bring the rows, and the end of the scrolled content, to whole device pixels: the browser rounds that
   // end to one, and an end halfway between two would go to either.
@@ -828,10 +833,9 @@ export function TranscriptList({
     [deviation]
   );
   const keepReaderRowsRef = useRef<() => void>(() => {});
-  const layOutEndRoomRef = useRef<() => void>(() => {});
   const releasePressedLine = useCallback(() => {
     pressedLineRef.current?.land();
-    easeHeldRoom(() => layOutEndRoomRef.current());
+    easeHeldRoom();
   }, [easeHeldRoom]);
   /** Lets the pressed line go once no row behind it eases or has text to parse. Shut where the view had stopped at its
    *  opening, and at the end again, the view follows it on. */
@@ -998,6 +1002,7 @@ export function TranscriptList({
   // it comes first. What stands under the live end is held to only when nothing
   // else shows.
   const captureLiveAnchor = useCallback((): LiveAnchor | null => {
+    sendRise.land();
     const element = viewport.current;
     const win = windowRef.current;
     const currentRows = rowsRef.current;
@@ -1074,7 +1079,7 @@ export function TranscriptList({
     }
     anchorRef.current = candidates;
     return candidates[0] ?? null;
-  }, [deviation, viewport, widthPending]);
+  }, [deviation, sendRise, viewport, widthPending]);
 
   /** Moves the reader's view `drift` px from `logicalTop`, so a row whose place above shifted stays where it is on
    *  screen: held while a finger owns the scroll, unless `forceNative`. */
@@ -1255,13 +1260,8 @@ export function TranscriptList({
     viewport,
     spacer,
     bottomInset,
-    onInset: (change, stripClosed) => {
+    onInset: (change) => {
       if (change > 0) giveEndRoom(-change);
-      else {
-        // Under a pixel is rounding: a shrink that is the strip's alone.
-        if (-change - stripClosed >= 1) dropEndRoom();
-        if (viewport.current?.style.visibility !== 'hidden') giveEndRoom(Math.min(-change, stripClosed));
-      }
     },
     onChange: () => {
       applySpacers();
@@ -1917,7 +1917,9 @@ export function TranscriptList({
       // Rows at the pane's foot begin wherever their height leaves them.
       if (spacer.current?.parentElement?.dataset.rowsAtFoot === 'true') readScrollInset(true);
       if (followingRef.current) {
+        const stood = domTop.current;
         pinEndNow(false);
+        if (promptCame && wasLaidOut && !followingChanged && stood !== null) sendRise.rise(element.scrollTop - stood);
       } else if (pendingPlace) {
         if (landPendingPlace()) pendingPlaceRef.current = false;
       } else {
@@ -2046,12 +2048,11 @@ export function TranscriptList({
     for (const [key, group] of groups) {
       const boxes = easingRowsRef.current.get(key) ?? new Set<HTMLElement>();
       const row = currentRows[group.index];
-      // The band's room, kept for a turn that has not come or under words that folded away, stays under a coding
-      // transcript's rows as the end's: they do not come down for it.
+      // The band's room, kept for a turn that has not come, goes over to a coding transcript's end, which closes it.
       const roomLeaves =
         surfaceRef.current === 'coding' &&
         leaving.has(key) &&
-        (row?._tag === 'BandRest' || (row?._tag === 'Thinking' && (!row.active || row.above)));
+        (row?._tag === 'BandRest' || (row?._tag === 'Thinking' && !row.active));
       for (const step of group.steps) {
         if (roomLeaves) giveEndRoom(Math.max(0, step.before - step.height));
         else if (step.box.matches('[data-line="over"] > .tool-activity-work')) foldEndRoom(step.before - step.height);

@@ -421,21 +421,25 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-after-changes="true"] {
   padding-top: 20px;
 }
-/* The work opened under a turn's line: each stretch begins at a sign of what it did, and a hairline joins the signs. */
+/* The work opened under a turn's line, its text under the working line's words: each stretch begins at a sign of what it
+   did, and a hairline joins the signs. */
 .transcript-virtual-row-content[data-inside] {
   --sign-top: 8px;
   --sign-line: var(--mx-line-body);
   --rail-over: transparent;
   --rail-under: transparent;
   position: relative;
-  padding-left: calc(var(--pane-inset) + var(--transcript-text-inset) + 28px);
+  padding-left: calc(var(--pane-inset) + var(--transcript-text-inset) + 24px);
 }
 .transcript-virtual-row-content[data-inside][data-after-changes="true"] {
   --sign-top: 20px;
 }
-/* A group's header with the room around it (13-tool-cards.css). */
+/* The first line of the row: a call's own height, or a thought's words (13-tool-cards.css). */
 .transcript-virtual-row-content[data-inside][data-tag="ToolActivity"] {
-  --sign-line: 30px;
+  --sign-line: 28px;
+}
+.transcript-virtual-row-content[data-inside][data-sign="think"] {
+  --sign-line: var(--mx-line-ui);
 }
 .transcript-virtual-row-content[data-rail~="over"] {
   --rail-over: var(--mx-border);
@@ -480,8 +484,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-band-seat="true"] .compaction-divider {
   min-height: 24px;
   padding-block: 0;
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
 }
 /* It splits the thread, so the row under it stands a full 24px away (data-divider-step) where a part steps 8px,
    and a turn gap under it grows to the same 24px. Above, it stands as the band stood (16px lead): with the room
@@ -747,7 +749,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
    too; after the status it takes the status detail's quiet middot. */
 .response-time {
   flex: none;
-  color: var(--mx-text-time);
+  color: var(--mx-text-faint);
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
@@ -887,27 +889,26 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   font-size: var(--mx-font-micro);
   text-align: end;
 }
-/* The date above the first message of a local day (transcript-message-time.tsx): the bot chat's day pill
-   (agent-chat.css .mx-chat-day). It is part of that message's row, so the row is measured, pinned and anchored
-   with it. */
+/* The date above the first message of a local day (transcript-message-time.tsx), on the thread's dividing line
+   (14-live-activity.css .compaction-divider). It is part of that message's row, so the row is measured, pinned and
+   anchored with it. */
 .transcript-day-divider {
   display: flex;
-  justify-content: center;
+  align-items: center;
+  gap: 12px;
   padding: 4px 0 14px;
   user-select: none;
 }
 .transcript-day-divider > time {
-  padding: 3px 12px;
-  border-radius: var(--mx-radius-pill);
+  padding-block: 3px;
   color: var(--mx-text-muted);
-  background: color-mix(in srgb, var(--mx-text) 7%, transparent);
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
 }
-/* A prompt's send time in its foot line, always shown, on the bot chat's time ink (.mx-chat-time). */
+/* A prompt's send time in its foot line, always shown. */
 .message.user .message-time {
   flex: none;
-  color: var(--mx-text-time);
+  color: var(--mx-text-faint);
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-meta);
   font-variant-numeric: tabular-nums;
@@ -957,7 +958,7 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   line-height: var(--mx-line-meta);
 }
 /* With no time between them the steer line follows the actions directly: the foot's 6px gap becomes the actions' 2px. */
-.message.user .message-user-actions + .message-steer:not([data-steer="read"]) {
+.message.user .message-user-actions + .message-steer {
   margin-inline-start: -4px;
 }
 .message-steer-note {
@@ -981,11 +982,6 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
 .message-steer[data-touch] .message-steer-slot {
   width: 28px;
   height: 44px;
-}
-/* The ✓ is no tap target: its slot is the glyph's own 14px, so the glyph ends flush with the bubble's right edge
-   (as a reply's status ✓ starts flush with its left) and sits one gap from the actions. */
-.message.user .message-steer[data-steer="read"] .message-steer-slot {
-  width: 14px;
 }
 .message-steer[data-steer="failed"] .message-steer-note {
   color: var(--mx-danger);
@@ -1053,11 +1049,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row:has(:is(.message-user-foot
 .message-steer-action:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
-}
-.message.user .message-steer-read {
-  display: inline-flex;
-  color: var(--mx-icon-muted);
-  opacity: 0.7;
 }
 .message-steer[data-touch] .message-steer-action {
   min-height: 44px;

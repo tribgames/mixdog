@@ -162,14 +162,18 @@ test('a message waiting for the next turn stands still from the end of one turn 
   assertStill([...ended, ...started], 'A:A-q0', 'between two turns');
   assert.equal(ended.at(-1).line, undefined, 'no line stands while nothing runs');
   assertStill([running.at(-1), started.at(-1)], 'line', 'the next turn');
-  // The next turn does not come (an update holds the queue, the core is gone): the message stands where it stood.
+  // The next turn does not come (an update holds the queue, the core is gone): the room kept for it closes, and the message
+  // comes down with it, once.
   const waiting = await painted(p, ({ core }) => {
     core.queue('A', [{ id: 'A-q1', text: 'Not yet', at: Date.now() }]);
     core.stream('A', 'All done.', undefined, 'A-s2');
   });
   const held = await painted(p, finish, 180);
   assert.equal(held.at(-1).line, undefined, 'no line is left behind');
-  assertStill([waiting.at(-1), ...held], 'A:A-q1', 'no turn comes');
+  assert.ok(
+    assertOneWay([waiting.at(-1), ...held], 'A:A-q1', 'no turn comes').whole < 45,
+    'by the room of the line alone'
+  );
 });
 
 const QUESTIONS = { questions: [{ question: 'Which one?', options: [{ label: 'Red' }, { label: 'Blue' }] }] };

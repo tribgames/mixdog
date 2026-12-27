@@ -90,6 +90,7 @@ function setOffByReader(box: HTMLElement): boolean {
 /** The row-height motion ("height only"), on the composer island slot's clock and curve (composer-island-layout.ts
  *  SLOT_MOTION): rows the dock pushes or pulls move in step with it, and the curve takes no large first step. */
 export const HEIGHT_MOTION_MS = 200;
+export const HEIGHT_MOTION_EASING = 'cubic-bezier(0.2, 0, 0, 1)';
 const ease = cubicBezier(0.2, 0, 0, 1);
 
 /** The progress a CSS `cubic-bezier(x1, y1, x2, y2)` timing function gives at `x` of its clock. */

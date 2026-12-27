@@ -957,16 +957,19 @@ export function transcriptRowNode(
   if (row._tag === 'TurnWork') return <TurnWorkLine row={row} line={line ?? undefined} />;
   if (row._tag === 'Thinking') {
     if (row.hosted) return null;
-    if (row.above) return <div className="live-activity-slot" data-busy="true" />;
+    const line = (
+      <LiveActivity
+        snapshot={snapshot}
+        optimisticStartedAt={optimisticActivityStartedAt}
+        turnKey={submissionIdentity(row.turnKey)}
+        work={row.work}
+        writing={row.writing}
+        fold={row.fold}
+      />
+    );
     return (
       <div className="live-activity-slot" data-busy="true">
-        <LiveActivity
-          snapshot={snapshot}
-          optimisticStartedAt={optimisticActivityStartedAt}
-          turnKey={submissionIdentity(row.turnKey)}
-          work={row.work}
-          writing={row.writing}
-        />
+        {line}
       </div>
     );
   }

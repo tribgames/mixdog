@@ -587,10 +587,27 @@ export function useTranscriptRows({
   folder.current ??= createTurnFolder();
   const fold = folder.current;
   const transcriptRows = useMemo(() => {
-    const rows = fold(allRows, { style: folds ? style : 'full', chosen, waits: !following, rest: bandRest });
+    const rows = fold(allRows, {
+      style: folds ? style : 'full',
+      chosen,
+      waits: !following,
+      compacting,
+      rest: bandRest,
+    });
     if (rows !== allRows) noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
     return rows;
-  }, [allRows, bandRest, chosen, fold, folds, following, style, trailingTurnRunning, trailingCheckpointShown]);
+  }, [
+    allRows,
+    bandRest,
+    chosen,
+    compacting,
+    fold,
+    folds,
+    following,
+    style,
+    trailingTurnRunning,
+    trailingCheckpointShown,
+  ]);
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
     preLifecycle.ranPast === nextRanPast &&

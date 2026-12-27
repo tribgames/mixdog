@@ -789,7 +789,7 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
 .utility-dock .agent-chat-time {
   flex: none;
   margin-left: auto;
-  color: var(--mx-text-time);
+  color: var(--mx-text-faint);
   font-size: var(--mx-font-micro);
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;

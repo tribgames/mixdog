@@ -295,7 +295,7 @@ async function launchSendFixture(t, surface) {
 }
 
 for (const surface of ['phone', 'desktop']) {
-  test(`${surface}: the sent bubble shows whole where it rests in the frame the composer clears`, async (t) => {
+  test(`${surface}: the sent bubble comes whole in the frame the composer clears, and rises to its rest`, async (t) => {
     const { page, errors } = await launchSendFixture(t, surface);
     const before = await page.evaluate(async () => (await window.sampleFrames(2, 'fixture:sent-1')).at(-1));
     const frames = await page.evaluate(async () => {
@@ -317,15 +317,16 @@ for (const surface of ['phone', 'desktop']) {
       `${surface}: the bubble's row lands at its full height (${frames[landed].row.height} of ${resting.row.height}px)`
     );
 
-    // From there nothing rides: the bubble, the history and the composer stay put, and the end is kept in every frame.
+    // From there the bubble and the history rise as one, and only up; the composer stays put, and the end is kept in
+    // every frame.
+    let left = Number.POSITIVE_INFINITY;
     for (const [index, frame] of frames.slice(landed).entries()) {
       const at = landed + index;
-      for (const part of ['row', 'last', 'composer']) {
-        assert.ok(
-          Math.abs(frame[part].top - resting[part].top) <= 1,
-          `${surface}: ${part} moved ${frame[part].top - resting[part].top}px at frame ${at}`
-        );
-      }
+      const [row, last, composer] = ['row', 'last', 'composer'].map((part) => frame[part].top - resting[part].top);
+      assert.ok(Math.abs(composer) <= 1, `${surface}: the composer moved ${composer}px at frame ${at}`);
+      assert.ok(Math.abs(row - last) <= 1, `${surface}: the bubble is ${row - last}px off the history at frame ${at}`);
+      assert.ok(row >= -1 && row <= left + 0.5, `${surface}: the bubble went from ${left} to ${row}px at frame ${at}`);
+      left = row;
       assert.ok(Math.abs(frame.gap) <= 1, `${surface}: the transcript left its end (${frame.gap}) at frame ${at}`);
     }
     // At rest, through the host's acknowledgement and the durable row replacing the optimistic one.

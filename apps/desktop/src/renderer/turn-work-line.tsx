@@ -1,32 +1,24 @@
 import { ChevronRight } from 'lucide-react';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
-import type { ReplyStyle } from '../shared/reply-style';
 import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { t } from './i18n';
-import { useReplyStyle } from './reply-style-store';
-import { formatTurnDuration } from './text-format';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { BandDividerContext, isCompactionDivider } from './transcript-primitives';
-import { groupSteps, isThought, type TurnWorkRow } from './transcript-rows';
-import { finishedTurnMs, LiveActivityIcon } from './transcript-status';
-import { chooseWork, slideAfterWords, thoughtSummary, type WorkingLine } from './working-line';
+import { groupSteps, type TurnWorkRow } from './transcript-rows';
+import { chooseWork, slideAfterWords, type WorkingLine } from './working-line';
 
-/** What the line says once its work is over: how long that took, what woke its turn, how many tools it used. */
-export function turnWorkLabel(row: TurnWorkRow, style: ReplyStyle): string {
-  if (row.thoughts)
-    return thoughtSummary(row.rows.flatMap((own) => (own._tag === 'ToolActivity' ? groupSteps(own) : [])));
-  const elapsed = formatTurnDuration((row.end ? finishedTurnMs(row.end) : row.ms) || 0);
+/** What the line says once its work is over: what woke its turn, how many tools it used. */
+export function turnWorkLabel(row: TurnWorkRow): string {
+  if (row.thoughts) return t('Thought (group)', { defaultValue: 'Thought' });
   const { tools = 0 } = row;
-  const used = tools > 0 ? t('{{count}} tools used', { count: tools }) : '';
   const { agent = 0, shell = 0, other = 0 } = row.woke ?? {};
   const said = [
-    elapsed ? t('Worked for {{elapsed}}', { elapsed }) : '',
     agent > 0 ? t('{{count}} agent replies', { count: agent }) : '',
     shell > 0 ? t('{{count}} commands finished', { count: shell }) : '',
     other > 0 ? t('{{count}} background tasks', { count: other }) : '',
-    style === 'concise' ? used : '',
+    tools > 0 ? t('{{count}} tools used', { count: tools }) : '',
   ].filter(Boolean);
-  return said.join(' · ') || used || t('Complete');
+  return said.join(' · ') || t('Complete');
 }
 
 /** What stands behind the closed line alone. */
@@ -40,15 +32,11 @@ function findText(row: TurnWorkRow): string {
     .join('\n');
 }
 
-/** The one line of a stretch of a turn's work, which opens it: the working line while the turn is at work there. */
+/** The one line of a stretch of a turn's work, which opens it: what goes on there while the turn is at work in it. */
 export const TurnWorkLine = memo(function TurnWorkLine({ row, line }: { row: TurnWorkRow; line?: WorkingLine }) {
-  const style = useReplyStyle();
   const button = useRef<HTMLButtonElement | null>(null);
   const said = useRef<HTMLSpanElement | null>(null);
   const saidId = useId();
-  const markId = useId().replace(/:/g, '');
-  const worked = useRef(false);
-  if (line) worked.current = true;
   const landing = useRef<(() => void) | null>(null);
   const land = useCallback(() => {
     const landed = landing.current;
@@ -70,53 +58,32 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, line }: { row: Tur
     const last = row.rows.findLast((own) => own._tag === 'AssistantPart' && isCompactionDivider(own.item));
     return last?._tag === 'AssistantPart' ? String(last.item.id ?? last.key) : '';
   }, [row.rows]);
-  // Its provider keeps the words of a redacted thought to itself: a line over those alone opens nothing.
-  const plain = row.rows.every(
-    (own) => own._tag === 'ToolActivity' && groupSteps(own).every((step) => isThought(step) && step.redacted === true)
-  );
   const title = line ? (
     <BandDividerContext.Provider value={divider}>{line(said)}</BandDividerContext.Provider>
   ) : (
-    <>
-      {worked.current && (
-        <span className="turn-work-mark" aria-hidden="true">
-          <LiveActivityIcon gradientId={markId} />
-        </span>
-      )}
-      <span className="tool-title tool-activity-title turn-work-words" data-changed={worked.current ? '' : undefined}>
-        <b>{turnWorkLabel(row, style)}</b>
-      </span>
-    </>
+    <span className="tool-title tool-activity-title turn-work-words">
+      <b>{turnWorkLabel(row)}</b>
+    </span>
   );
   return (
     <div className="live-activity-slot" data-busy="true">
       <div className="tool-activity turn-work" data-surface="desktop" data-open={row.open ? 'true' : 'false'}>
         {line && <span className="sr-only" role="status" id={saidId} ref={said} />}
-        {plain ? (
-          <div
-            className="tool-header tool-activity-header"
-            data-disclosure="false"
-            aria-hidden={line ? true : undefined}
-          >
-            {title}
-          </div>
-        ) : (
-          <button
-            ref={button}
-            type="button"
-            className="tool-header tool-activity-header"
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={toggle}
-            aria-expanded={row.open}
-            aria-labelledby={line ? saidId : undefined}
-          >
-            {title}
-            <FoldedFindHint folded={!row.open} text={() => findText(row)} />
-            <span className="tool-chevron" aria-hidden="true">
-              <ChevronRight size={16} />
-            </span>
-          </button>
-        )}
+        <button
+          ref={button}
+          type="button"
+          className="tool-header tool-activity-header"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={toggle}
+          aria-expanded={row.open}
+          aria-labelledby={line ? saidId : undefined}
+        >
+          {title}
+          <FoldedFindHint folded={!row.open} text={() => findText(row)} />
+          <span className="tool-chevron" aria-hidden="true">
+            <ChevronRight size={16} />
+          </span>
+        </button>
       </div>
     </div>
   );

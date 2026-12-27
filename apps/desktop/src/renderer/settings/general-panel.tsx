@@ -368,7 +368,6 @@ function ReplyStyleChoice({ pending }: Pick<PanelContext, 'pending'>) {
         options={[
           { value: 'concise', label: t('Concise') },
           { value: 'full', label: t('Full') },
-          { value: 'answer', label: t('Answer only') },
         ]}
         onChange={(next) => {
           setError('');

@@ -1,4 +1,4 @@
-import { Check, CircleAlert, X } from 'lucide-react';
+import { CircleAlert, X } from 'lucide-react';
 import { useContext, type ReactNode } from 'react';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
@@ -8,10 +8,11 @@ import { touchPrimaryPointer } from './surface-input-focus';
 
 export function SteerStatus({ item }: { item: TranscriptItem }) {
   const steer = useContext(SteerContext);
-  if (!item.steer && item.steered !== true && item.fromQueue !== true) return null;
+  // One the model has read stands as any other: with its time.
+  if (!item.steer) return null;
   // Touch has no hover: there ✕ always shows, beside Send now.
   const touch = touchPrimaryPointer() || isPhoneSurfaceMarked();
-  // One line of one fixed height for every state (waiting, sending, read), its
+  // One line of one fixed height for every state (waiting, sending, not sent), its
   // control in a fixed slot BEFORE the text: the line ends on the bubble's
   // right edge with the text, so the hover-only ✕ never shifts it.
   const line = (state: string, lead: ReactNode, control: ReactNode) => (
@@ -20,16 +21,6 @@ export function SteerStatus({ item }: { item: TranscriptItem }) {
       {lead}
     </div>
   );
-  if (!item.steer) {
-    const label = t('Read by the model');
-    return line(
-      'read',
-      null,
-      <span className="message-steer-read" role="img" aria-label={label} data-tooltip={label}>
-        <Check size={14} aria-hidden="true" />
-      </span>
-    );
-  }
   // The turn is stopping to read it: nothing left to act on.
   if (item.steer === 'sending') return line('sending', null, null);
   const id = String(item.id ?? '');
