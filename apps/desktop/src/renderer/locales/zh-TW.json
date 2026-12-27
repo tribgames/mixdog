@@ -5883,7 +5883,6 @@
   "Segmented bar": "分段長條",
   "Select": "選取",
   "Select {{kind}}: {{prompt}}": "選取{{kind}}：{{prompt}}",
-  "Select a category to list its entries here.": "在左側選擇一個分類，其項目會顯示在這裡。",
   "Select a project to review changes.": "選擇專案以審閱變更。",
   "Select account for {{provider}}": "選擇 {{provider}} 的帳戶",
   "Select all": "全選",

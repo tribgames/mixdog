@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import { nonNegativeNumber, resolveContextDisplayUsage } from './context-usage';
 import { t } from './i18n';
 import { record } from './record-utils';
@@ -11,7 +11,6 @@ import {
   type Entry,
 } from './ContextInspector';
 import {
-  floorFigure,
   floorNote,
   hitRateNote,
   statsCount,
@@ -97,48 +96,94 @@ export function ContextReading({ status, snapshot }: { status: unknown; snapshot
   );
 }
 
+/** `floor`: the figure counts only what was reported, and is marked as the lower bound it is. */
+type Figure = { label: string; value: string; note?: string; floor?: boolean };
+
+/** Marks the table `data-folded` where nine columns do not hold their own words and figures: how wide those are depends
+ *  on the language and the session, which no width in the stylesheet knows. */
+function useFoldedColumns() {
+  const ref = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const table = ref.current;
+    const card = table?.parentElement;
+    if (!table || !card) return undefined;
+    const last = table.lastElementChild as HTMLElement;
+    const fit = () => {
+      table.removeAttribute('data-folded');
+      // `scrollWidth` leaves out what runs into the table's own padding.
+      const end = table.offsetLeft + table.clientWidth - Number.parseFloat(getComputedStyle(table).paddingInlineEnd);
+      table.toggleAttribute('data-folded', last.offsetLeft + last.offsetWidth > end + 1);
+    };
+    fit();
+    document.fonts?.addEventListener('loadingdone', fit);
+    // The card, whose size no fold changes: observing the table would be a resize loop.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    observer?.observe(card);
+    return () => {
+      observer?.disconnect();
+      document.fonts?.removeEventListener('loadingdone', fit);
+    };
+  });
+  return ref;
+}
+
 /** What this session has spent from its first request, compactions included,
- *  in the statistics surface's terms. One quiet line: spacing and text tone
- *  separate the figures, no rules or dots. */
+ *  in the statistics surface's terms: a table of nine figures in three groups
+ *  (the conversation, its tokens, its cache), every one always in its place. */
 function SessionUsageFooter({ usage, compactions }: { usage: unknown; compactions: number }) {
+  const table = useFoldedColumns();
   const totals = record(usage);
   if (!(statsNumber(totals.turns) > 0)) return null;
   const floor = usageFloor(totals);
-  const marked = (label: string, value: string, isFloor = floor): [string, string, string | undefined] =>
-    isFloor && value !== '—' ? [label, floorFigure(value, true), floorNote()] : [label, value, undefined];
+  const marked = (label: string, value: string, isFloor = floor): Figure =>
+    isFloor && value !== '—' ? { label, value, note: floorNote(), floor: true } : { label, value };
   const hit = statsPercent(totals.cacheHitRate);
   const costFloor = floor || unpricedTurns(totals) > 0;
   // A floor of nothing is no figure, as for the tokens.
   const cost = costFloor && !(statsNumber(totals.costUsd) > 0) ? '—' : statsMoney(totals);
-  const figures: [string, string, string | undefined][] = [
-    marked(t('API value'), cost, costFloor),
-    [t('Cache hit rate'), hit, floor && hit !== '—' ? hitRateNote() : undefined],
-    marked(t('Input'), statsTokens(totals.input, floor)),
-    marked(t('Output'), statsTokens(totals.output, floor)),
-    marked(t('Cache read'), statsTokens(totals.cacheRead, floor)),
-    marked(t('Cache write'), statsTokens(totals.cacheWrite, floor)),
+  const speed = statsSpeed(totals.outputTokensPerSecond);
+  const groups: [string, Figure[]][] = [
+    [
+      'conversation',
+      [
+        marked(t('API value'), cost, costFloor),
+        { label: t('Turns'), value: statsCount(totals.turns) },
+        { label: t('Compactions'), value: statsCount(compactions) },
+      ],
+    ],
+    [
+      'tokens',
+      [
+        marked(t('Input'), statsTokens(totals.input, floor)),
+        marked(t('Output'), statsTokens(totals.output, floor)),
+        { label: t('Speed'), value: speed === '—' ? speed : `${speed} tok/s` },
+      ],
+    ],
+    [
+      'cache',
+      [
+        marked(t('Cache read'), statsTokens(totals.cacheRead, floor)),
+        marked(t('Cache write'), statsTokens(totals.cacheWrite, floor)),
+        { label: t('Cache hit rate'), value: hit, note: floor && hit !== '—' ? hitRateNote() : undefined },
+      ],
+    ],
   ];
-  // Only once a timed request produced output: an unknown speed is no figure.
-  if (totals.outputTokensPerSecond != null)
-    figures.push([t('Speed'), `${statsSpeed(totals.outputTokensPerSecond)} tok/s`, undefined]);
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the footer keeps its tag; the label names the session usage summary
-    <footer className="context-session-usage" aria-label={t('Session usage')}>
-      {figures.map(([label, value, note]) => (
-        <span key={label} title={note}>
-          {label} <strong>{value}</strong>
-        </span>
+    <footer ref={table} className="context-session-usage" aria-label={t('Session usage')}>
+      {groups.map(([group, figures]) => (
+        <dl key={group}>
+          {figures.map(({ label, value, note, floor: isFloor }) => (
+            <div key={label} title={note}>
+              <dt>{label}</dt>
+              <dd>
+                {isFloor && <small>≥ </small>}
+                {value}
+              </dd>
+            </div>
+          ))}
+        </dl>
       ))}
-      <span className="context-session-usage-end">
-        <span>
-          {t('Turns')} <strong>{statsCount(totals.turns)}</strong>
-        </span>
-        {compactions > 0 && (
-          <span>
-            {t('Compactions')} <strong>{statsCount(compactions)}</strong>
-          </span>
-        )}
-      </span>
     </footer>
   );
 }
@@ -607,17 +652,10 @@ export function ContextBody({
   const usedPercent = contextPercent(used, windowTokens) || 0;
   const label = readingLabel(usage.source, agent);
   const mix = contextMix(status, windowTokens, held, agent, used !== null);
-  const { inspection, categorized: categorizedTokens, unattributed: unattributedTokens } = mix;
+  const { inspection, categorized: categorizedTokens } = mix;
   const measuredCategories = rankContextCategories(mix.categories);
   const measuredCategoryTotal = tokenTotal(measuredCategories);
-  const barSegments =
-    unattributedTokens > 0
-      ? [...measuredCategories, { key: 'used', label: t('Unattributed'), tokens: unattributedTokens, estimated: true }]
-      : measuredCategories;
-  const barTotal = measuredCategoryTotal + unattributedTokens;
-  // With an unattributed part the list's percentages are of the window, so the bar's say the same.
-  const barShare = (tokens: number) =>
-    unattributedTokens > 0 && windowTokens > 0 ? tokens / windowTokens : tokens / barTotal;
+  const barShare = (tokens: number) => tokens / measuredCategoryTotal;
   const barPercent = (tokens: number) => Math.round(barShare(tokens) * 1000) / 10;
   const measuredBarDescription =
     used != null && measuredCategories.some((category) => category.estimated)
@@ -627,6 +665,9 @@ export function ContextBody({
   // Without a reading, every category is 0. Say the breakdown is still being
   // measured instead of showing an empty estimate list as fact.
   const measuring = loading && !inspection && categorizedTokens <= 0;
+  // The inspector's block map is the picture of the window; the bar stands in where there is none.
+  const showsBar = !inspection && !measuring;
+  const [entriesOpened, setEntriesOpened] = useState(false);
 
   let breakdown: ReactNode;
   if (inspection) {
@@ -636,16 +677,14 @@ export function ContextBody({
         windowTokens={windowTokens}
         measuredUsage={agent ? null : held}
         request={inspectRequest}
+        onOpened={setEntriesOpened}
       />
     );
   } else if (measuring) {
     breakdown = (
-      <section className="context-mix" aria-labelledby="context-mix-title">
-        <h3 id="context-mix-title">{t('Estimated usage by category')}</h3>
-        <p className="settings-loading mx-empty-state mx-loading-delayed" ref={emptyStateHost} role="status">
-          {t('Loading…')}
-        </p>
-      </section>
+      <p className="settings-loading mx-empty-state mx-loading-delayed" ref={emptyStateHost} role="status">
+        {t('Loading…')}
+      </p>
     );
   } else {
     breakdown = <EstimatedMix categories={measuredCategories} windowTokens={categoryWindowTokens} />;
@@ -654,53 +693,55 @@ export function ContextBody({
   return (
     <div className="context-surface-view">
       <div className="context-card">
-        <section
-          className="context-usage-overview"
-          aria-label={t('Context usage')}
-          data-reading={readingInHeader ? 'header' : undefined}
-        >
-          {!readingInHeader && (
-            <div className="context-usage-heading">
-              <strong>{label}</strong>
-              <span>
-                {used == null ? '—' : compactTokens(used)} / {compactTokens(windowTokens)}
-                {usage.percent != null ? ` · ${usage.percent}%` : ''}
-              </span>
-            </div>
-          )}
-          <div
-            className="context-main-bar"
-            role="img"
-            aria-label={
-              usage.percent == null
-                ? measuredBarDescription
-                : `${t('{{percent}}% context used', { percent: usage.percent })} ${measuredBarDescription}`
-            }
-            title={measuredBarDescription}
-          >
-            <span style={{ width: `${usedPercent}%` }}>
-              {used != null &&
-                measuredCategoryTotal > 0 &&
-                barSegments.map((category) => (
-                  <b
-                    key={category.key}
-                    data-context-key={category.key}
-                    style={{ width: `${(category.tokens / barTotal) * 100}%` }}
-                    title={`${category.label} · ${
-                      category.estimated
-                        ? t('Estimated share: {{percent}}%', { percent: barPercent(category.tokens) })
-                        : `${barPercent(category.tokens)}%`
-                    }`}
-                  />
-                ))}
-            </span>
-          </div>
-        </section>
+        {(showsBar || !readingInHeader) && (
+          <section className="context-usage-overview" aria-label={t('Context usage')}>
+            {!readingInHeader && (
+              <div className="context-usage-heading">
+                <strong>{label}</strong>
+                <span>
+                  {used == null ? '—' : compactTokens(used)} / {compactTokens(windowTokens)}
+                  {usage.percent != null ? ` · ${usage.percent}%` : ''}
+                </span>
+              </div>
+            )}
+            {showsBar && (
+              <div
+                className="context-main-bar"
+                role="img"
+                aria-label={
+                  usage.percent == null
+                    ? measuredBarDescription
+                    : `${t('{{percent}}% context used', { percent: usage.percent })} ${measuredBarDescription}`
+                }
+                title={measuredBarDescription}
+              >
+                <span style={{ width: `${usedPercent}%` }}>
+                  {used != null &&
+                    measuredCategoryTotal > 0 &&
+                    measuredCategories.map((category) => (
+                      <b
+                        key={category.key}
+                        data-context-key={category.key}
+                        style={{ width: `${barShare(category.tokens) * 100}%` }}
+                        title={`${category.label} · ${
+                          category.estimated
+                            ? t('Estimated share: {{percent}}%', { percent: barPercent(category.tokens) })
+                            : `${barPercent(category.tokens)}%`
+                        }`}
+                      />
+                    ))}
+                </span>
+              </div>
+            )}
+          </section>
+        )}
         {breakdown}
-        <SessionUsageFooter
-          usage={sessionUsage}
-          compactions={nonNegativeNumber(record(context.compaction).compactCount)}
-        />
+        {!entriesOpened && (
+          <SessionUsageFooter
+            usage={sessionUsage}
+            compactions={nonNegativeNumber(record(context.compaction).compactCount)}
+          />
+        )}
       </div>
     </div>
   );

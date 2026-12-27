@@ -5883,7 +5883,6 @@
   "Segmented bar": "칸 막대",
   "Select": "선택",
   "Select {{kind}}: {{prompt}}": "{{kind}} 선택: {{prompt}}",
-  "Select a category to list its entries here.": "카테고리를 선택하면 항목이 표시됩니다.",
   "Select a project to review changes.": "변경 사항을 리뷰하려면 프로젝트를 선택하세요.",
   "Select account for {{provider}}": "{{provider}} 계정 선택",
   "Select all": "모두 선택",
