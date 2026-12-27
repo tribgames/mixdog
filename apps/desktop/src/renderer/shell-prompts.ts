@@ -34,7 +34,7 @@ export function shellPromptSessionIds(): ReadonlySet<string> {
 export const subscribeShellPrompts = (listener: () => void): (() => void) =>
   windowSectionStore()?.subscribe(SECTION, listener) ?? (() => undefined);
 
-const SHOWN_LINES = 5;
+const SHOWN_LINES = 12;
 const TAIL_BYTES = 4_096;
 
 function lastLines(text: string, question: string): string[] {
@@ -88,20 +88,26 @@ function readOutputs(prompts: readonly ShellPrompt[]): void {
 }
 
 /** The questions that wait in `sessionId`'s conversation, in the order they were asked, and the output above the first:
- *  undefined until it is read, so its card comes up whole. */
-export function useShellPrompts(sessionId: string): {
+ *  undefined until it is read, so its card comes up whole. A command that only may be asking stands apart (`maybe`) until
+ *  the person takes it up (`opened`, its id) or it surely asks. */
+export function useShellPrompts(
+  sessionId: string,
+  opened: string
+): {
   prompts: readonly ShellPrompt[];
   output: readonly string[] | undefined;
+  maybe: ShellPrompt | undefined;
 } {
   const value = useSection<ShellPrompts>(SECTION);
   useEffect(() => readOutputs(value?.prompts ?? NO_PROMPTS), [value]);
-  const prompts = useMemo(
-    () => (sessionId ? value?.prompts.filter((prompt) => sessionsOf(prompt).includes(sessionId)) : null) ?? NO_PROMPTS,
-    [value, sessionId]
-  );
+  const { prompts, maybe } = useMemo(() => {
+    const own = (sessionId && value?.prompts.filter((prompt) => sessionsOf(prompt).includes(sessionId))) || NO_PROMPTS;
+    const unsure = (prompt: ShellPrompt) => prompt.certainty === 'maybe' && prompt.promptId !== opened;
+    return { prompts: own.filter((prompt) => !unsure(prompt)), maybe: own.find(unsure) };
+  }, [value, sessionId, opened]);
   const first = prompts[0]?.promptId ?? '';
   const read = useCallback(() => outputs.get(first), [first]);
-  return { prompts, output: useSyncExternalStore(subscribeOutputs, read, read) };
+  return { prompts, output: useSyncExternalStore(subscribeOutputs, read, read), maybe };
 }
 
 export type ShellPromptReply = { answer: string } | { secret: string } | { act: ShellPromptAction };
@@ -124,14 +130,12 @@ export async function replyToShellPrompt(promptId: string, reply: ShellPromptRep
 const END_ICONS: Partial<Record<ShellPromptEnded['reason'], ComposerIslandFlash['icon']>> = {
   answered: 'check',
   runInteractively: 'check',
-  expired: 'clock',
 };
 
 /** What the island says of a prompt's end; '' for one that says nothing (closed here, or the command went on by itself). */
 function endText({ reason, device }: ShellPromptEnded, viewerDevice: string | null): string {
   const elsewhere = isOtherDevice(device, viewerDevice) ? device : undefined;
   if (reason === 'answered') return elsewhere ? t('Done on {{device}}', { device: elsewhere }) : t('Done');
-  if (reason === 'expired') return t('Expired');
   let word = '';
   if (reason === 'stopped') word = t('Stopped');
   else if (reason === 'runInteractively') word = t('Run again');

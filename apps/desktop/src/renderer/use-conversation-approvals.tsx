@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { isAgentHomeSessionId } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { BROWSER_SECRET_SELF_DECISION } from '../shared/contract-browser';
 import { isOtherDevice } from '../shared/session-devices';
@@ -22,7 +31,7 @@ import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { approvalInstanceKey } from './renderer-logic.mjs';
-import { ShellPromptCard } from './ShellPromptCard';
+import { ShellPromptCard, ShellPromptSegment } from './ShellPromptCard';
 import { useShellPromptFlash, useShellPrompts } from './shell-prompts';
 import { RETIRED_APPROVAL_MS, type RetiredApproval, useRetiredApproval } from './use-retired-approval';
 import { useRelayedQuestion } from './use-relayed-question';
@@ -128,7 +137,19 @@ export function useConversationApprovals(
   }, [resolvedApprovalId, shownResultId, pendingApprovalId]);
 
   const browserPrompts = useBrowserApprovals(docked ? decidedSessionId : '');
-  const { prompts: shellPrompts, output: shellOutput } = useShellPrompts(docked ? decidedSessionId : '');
+  const [openedPrompt, setOpenedPrompt] = useState('');
+  const {
+    prompts: shellPrompts,
+    output: shellOutput,
+    maybe: maybePrompt,
+  } = useShellPrompts(docked ? decidedSessionId : '', openedPrompt);
+  const commandInput = useMemo(
+    () =>
+      maybePrompt && (
+        <ShellPromptSegment prompt={maybePrompt} onOpen={() => setOpenedPrompt(maybePrompt.promptId)} />
+      ),
+    [maybePrompt]
+  );
   const shellPromptFlash = useShellPromptFlash(docked ? decidedSessionId : '', viewerDevice);
   // The command's question that stands in the dock: what comes after it waits behind it.
   const dockedShellPrompt = useRef('');
@@ -319,6 +340,7 @@ export function useConversationApprovals(
   }
   return {
     approvalDock,
+    commandInput,
     questionCard,
     /** The question that waits here for the user, the conversation's own or a handed-off session's; '' without one. */
     questionId: dismissQuestion ? pendingApprovalId : (relay?.id ?? ''),

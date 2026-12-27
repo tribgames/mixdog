@@ -6404,7 +6404,11 @@ originThreadId?: ThreadId,
 /**
  * The background task id the command has or would get (`thread/backgroundTerminals/output` reads its output).
  */
-taskId: string, command: string, cwd: string,
+taskId: string,
+/**
+ * What the agent says the command does, in the user's language, when its call said it.
+ */
+description?: string, command: string, cwd: string,
 /**
  * The program's own words, the line its cursor stands on.
  */
@@ -6412,15 +6416,11 @@ question: string,
 /**
  * The last line the program wrote between the previous answer and this question ("wrong password").
  */
-reply?: string, kind: ShellPromptKind,
+reply?: string, kind: ShellPromptKind, certainty: ShellPromptCertainty,
 /**
  * `false`: an ordinary command found waiting. It takes no answer and is only stopped or, with `canRunInteractively`, run again.
  */
-interactive: boolean, canRunInteractively: boolean, askedAt: number,
-/**
- * When the command is ended unanswered.
- */
-expiresAt?: number, };
+interactive: boolean, canRunInteractively: boolean, askedAt: number, };
 
 export type ShellPromptActParams = { promptId: string, action: ShellPromptAction, };
 
@@ -6431,7 +6431,12 @@ export type ShellPromptAction = "dismiss" | "stop" | "runInteractively";
  */
 export type ShellPromptAnswerParams = { promptId: string, text: string, };
 
-export type ShellPromptEndReason = "answered" | "dismissed" | "stopped" | "runInteractively" | "expired" | "withdrawn";
+/**
+ * How surely the command asks.
+ */
+export type ShellPromptCertainty = "asked" | "maybe";
+
+export type ShellPromptEndReason = "answered" | "dismissed" | "stopped" | "runInteractively" | "withdrawn";
 
 export type ShellPromptEnded = { promptId: string, reason: ShellPromptEndReason,
 /**

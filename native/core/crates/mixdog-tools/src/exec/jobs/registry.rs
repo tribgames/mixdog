@@ -207,8 +207,6 @@ pub struct ExecRuntime {
     /// Whether the expired logs of the spill directory were swept.
     swept: std::sync::atomic::AtomicBool,
     kill_verify_ms: std::sync::atomic::AtomicU64,
-    /// [`ask::ANSWER_WAIT`], shorter in a test.
-    pub(super) answer_wait_ms: std::sync::atomic::AtomicU64,
     /// How [`Self::reconcile_lost_jobs`] ended, `None` until it has: `true` when it told every owner of a job an earlier
     /// runtime left running, and from then on a job whose completion can still be delivered is one this runtime holds.
     reconciled: tokio::sync::watch::Sender<Option<bool>>,
@@ -405,7 +403,6 @@ impl ExecRuntime {
             reaped: Mutex::new(ReapedState::default()),
             swept: std::sync::atomic::AtomicBool::new(false),
             kill_verify_ms: std::sync::atomic::AtomicU64::new(super::super::KILL_VERIFY.as_millis() as u64),
-            answer_wait_ms: std::sync::atomic::AtomicU64::new(ask::ANSWER_WAIT.as_millis() as u64),
             reconciled: tokio::sync::watch::Sender::new(None),
             sweep: Mutex::new(None),
             artifacts: Mutex::new(Vec::new()),
@@ -837,15 +834,6 @@ impl ExecRuntime {
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_kill_verify(&self, duration: Duration) {
         self.kill_verify_ms.store(duration.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub(super) fn answer_wait(&self) -> Duration {
-        Duration::from_millis(self.answer_wait_ms.load(std::sync::atomic::Ordering::Relaxed))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_answer_wait(&self, duration: Duration) {
-        self.answer_wait_ms.store(duration.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Spawns the process, or claims the parked `standby` taken for it, registers the task and starts the collector on a
