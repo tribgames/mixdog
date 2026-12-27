@@ -34,16 +34,17 @@ fn copy_tree_inner(from: &Path, to: &Path) {
     }
 }
 
-fn refresh_copied_index(copied_repo: &Path) {
-    let index_path = copied_repo.join(".git").join("index");
+/// Gives each index entry of `repo` whose file `clean` answers for the stat of that file as it is there now.
+fn stamp_index(repo: &Path, clean: impl Fn(&gix::index::entry::Stat, &str) -> bool) {
+    let index_path = repo.join(".git").join("index");
     if !index_path.is_file() {
         return;
     }
     let mut index = gix::index::File::at(&index_path, gix::hash::Kind::Sha1, false, gix::index::decode::Options::default()).unwrap();
     for (entry, rel) in index.entries_mut_with_paths() {
         if let Ok(rel_str) = std::str::from_utf8(rel.as_ref())
-            && let Ok(meta) = gix::index::fs::Metadata::from_path_no_follow(&copied_repo.join(rel_str))
-            && let Ok(new_stat) = gix::index::entry::Stat::from_fs(&meta)
+            && clean(&entry.stat, rel_str)
+            && let Some(new_stat) = file_stat(&repo.join(rel_str))
         {
             entry.stat = new_stat;
         }
@@ -51,9 +52,15 @@ fn refresh_copied_index(copied_repo: &Path) {
     index.write(gix::index::write::Options::default()).unwrap();
 }
 
+fn file_stat(file: &Path) -> Option<gix::index::entry::Stat> {
+    gix::index::entry::Stat::from_fs(&gix::index::fs::Metadata::from_path_no_follow(file).ok()?).ok()
+}
+
+/// Copies a repository; the files its index knows as unchanged are so in the copy too, a changed one stays changed.
 pub(super) fn copy_tree(from: &Path, to: &Path) {
     copy_tree_inner(from, to);
-    refresh_copied_index(to);
+    let options = gix::index::entry::stat::Options::default();
+    stamp_index(to, |known, rel| file_stat(&from.join(rel)).is_some_and(|now| known.matches(&now, options)));
 }
 
 fn write_worktree_tree(git: &gix::Repository, dir: &Path, autocrlf: bool) -> gix::hash::ObjectId {
@@ -90,7 +97,7 @@ pub(super) fn commit_all(repo: &Path) {
     let who = gix::actor::SignatureRef { name: "test".into(), email: "test@example.com".into(), time: "1700000000 +0000" };
     git.commit_as(who, who, "HEAD", "init\n", tree, std::iter::empty::<gix::hash::ObjectId>()).unwrap();
     git.index_from_tree(&tree).unwrap().write(gix::index::write::Options::default()).unwrap();
-    refresh_copied_index(repo);
+    stamp_index(repo, |_, _| true);
 }
 
 /// Builds a fixture template once per test binary under a cross-process file lock and renames it
@@ -191,7 +198,8 @@ pub(super) fn reviewed_template<F: Future<Output = ()>>(name: &str, repo: &Path,
             let runtime = || tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
             scope.spawn(move || runtime().block_on(make(ws, data))).join().unwrap();
         });
-        copy_tree_inner(&base, root);
+        copy_tree(&ws, &root.join("ws"));
+        copy_tree_inner(&data, &root.join("data"));
         let file_id = super::recovery_fs::capture_root(&plain(&ws), "git").unwrap().file_id;
         let told = serde_json::json!({ "base": base.to_str().unwrap(), "fileId": file_id.to_string() });
         std::fs::write(root.join("made.json"), told.to_string()).unwrap();
@@ -211,11 +219,13 @@ pub(super) fn copy_reviewed(template: &Path, ws: &Path, data: &Path) {
     std::fs::rename(shadow(&old), shadow(&new)).unwrap();
 
     let file_id = super::recovery_fs::capture_root(&new, "git").unwrap().file_id;
-    let mut moved = vec![(told["fileId"].as_str().unwrap().to_owned(), file_id.to_string())];
+    let mut moved = Vec::new();
     for spelled in [|path: &str| path.replace('\\', "\\\\"), |path: &str| path.to_owned(), |path: &str| path.replace('\\', "/"), |path: &str| shadow_key(path)]
     {
         moved.push((spelled(&old), spelled(&new)));
     }
+    let identity = |id: &str| format!("\"file_id\":\"{id}\"");
+    moved.push((identity(told["fileId"].as_str().unwrap()), identity(&file_id.to_string())));
     let mut files = vec![shadow(&new).join(super::shadow::SHADOW_OWNERSHIP_FILE), shadow(&new).join("objects/info/alternates")];
     let mut folders = vec![data.join("turn-snapshots")];
     while let Some(folder) = folders.pop() {

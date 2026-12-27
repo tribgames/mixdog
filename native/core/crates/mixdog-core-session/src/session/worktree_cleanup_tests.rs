@@ -75,29 +75,57 @@ async fn next_turn(rig: &Rig) -> Result<Option<JsonValue>, ScmFailure> {
     rig.ws.prepare_turn_workspace("lead", TurnStart::default(), &CancellationToken::new()).await
 }
 
-#[tokio::test]
-async fn what_works_in_the_folder_keeps_it() {
-    let (rig, _, cwd) = entered().await;
-    let folder = cwd.to_string_lossy().into_owned();
-    let session = |id: &str, active: bool| LiveSession { id: id.into(), cwd: Some(folder.clone()), active, ..LiveSession::default() };
-
-    let lives_at = folder.clone();
-    let turn = rig.ws.admit_turn("lead", Arc::new(move || lives_at.clone()), &CancellationToken::new()).await.unwrap();
-    assert_eq!(a_day_later(&rig).await, json!([]), "a turn runs in it");
-    drop(turn);
-    rig.state.lock().unwrap().live = vec![session("lead", false), session("worker", true)];
-    assert_eq!(a_day_later(&rig).await, json!([]), "a worker runs in it");
-    rig.state.lock().unwrap().live[1].active = false;
-    rig.state.lock().unwrap().sharing_shell_jobs = 1;
-    assert_eq!(a_day_later(&rig).await, json!([]), "a background command of a session there runs");
-    rig.state.lock().unwrap().sharing_shell_jobs = 0;
-    rig.state.lock().unwrap().terminals = vec![cwd.join("sub").to_string_lossy().into_owned()];
-    assert_eq!(a_day_later(&rig).await, json!([]), "a terminal is open in it");
-    rig.state.lock().unwrap().terminals.clear();
-    let spawn = rig.ws.gate().enter_worker_spawn(&["lead"]).unwrap();
-    assert_eq!(a_day_later(&rig).await, json!([]), "a worker is being started for it");
-    drop(spawn);
+/// What `hold` puts into the folder keeps it from the cleanup, and once `release` has taken it out again the cleanup takes the folder.
+async fn keeps_the_folder_while_there<T>(hold: impl AsyncFnOnce(&Rig, &Path) -> T, release: impl FnOnce(&Rig, T)) {
+    let (rig, id, cwd) = entered().await;
+    let held = hold(&rig, &cwd).await;
+    assert_eq!(a_day_later(&rig).await, json!([]), "in use");
     assert!(cwd.join("f.txt").exists());
+    release(&rig, held);
+    assert_eq!(a_day_later(&rig).await, json!([id]), "released");
+    assert!(!cwd.exists());
+}
+
+fn session_in(folder: &Path, id: &str, active: bool) -> LiveSession {
+    LiveSession { id: id.into(), cwd: Some(folder.to_string_lossy().into_owned()), active, ..LiveSession::default() }
+}
+
+#[tokio::test]
+async fn a_turn_keeps_its_folder_until_it_ends() {
+    let hold = async |rig: &Rig, folder: &Path| {
+        let folder = folder.to_string_lossy().into_owned();
+        rig.ws.admit_turn("lead", Arc::new(move || folder.clone()), &CancellationToken::new()).await.unwrap()
+    };
+    keeps_the_folder_while_there(hold, |_, turn| drop(turn)).await;
+}
+
+/// The worker is still there after it, idle.
+#[tokio::test]
+async fn a_worker_keeps_its_folder_while_it_works() {
+    let hold = async |rig: &Rig, folder: &Path| rig.state.lock().unwrap().live = vec![session_in(folder, "lead", false), session_in(folder, "worker", true)];
+    keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().live[1].active = false).await;
+}
+
+#[tokio::test]
+async fn a_background_command_of_a_session_there_keeps_the_folder_until_it_ends() {
+    let hold = async |rig: &Rig, folder: &Path| {
+        let mut state = rig.state.lock().unwrap();
+        state.live = vec![session_in(folder, "lead", false)];
+        state.sharing_shell_jobs = 1;
+    };
+    keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().sharing_shell_jobs = 0).await;
+}
+
+#[tokio::test]
+async fn a_terminal_keeps_its_folder_until_it_is_closed() {
+    let hold = async |rig: &Rig, folder: &Path| rig.state.lock().unwrap().terminals = vec![folder.join("sub").to_string_lossy().into_owned()];
+    keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().terminals.clear()).await;
+}
+
+#[tokio::test]
+async fn a_worker_being_started_keeps_the_folder_until_the_start_ends() {
+    let hold = async |rig: &Rig, _: &Path| rig.ws.gate().enter_worker_spawn(&["lead"]).unwrap();
+    keeps_the_folder_while_there(hold, |_, spawn| drop(spawn)).await;
 }
 
 #[tokio::test]

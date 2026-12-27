@@ -369,6 +369,16 @@ async fn a_prompt_is_withdrawn_when_the_command_goes_on_by_itself() {
     assert!(shown.contains("skipped") && !shown.contains("[input:"), "{shown}");
 }
 
+/// The process manager counts a limit on whatever the command waits for, so an interactive command is started without one: its job keeps it.
+#[tokio::test]
+async fn an_interactive_command_is_started_without_its_run_limit() {
+    let rig = super::rig();
+    for (call, interactive) in [("i1", true), ("i2", false)] {
+        rig.shell.call(&ctx(&rig, call), serde_json::json!({ "command": "echo hi", "interactive": interactive, "timeout_ms": 60_000 })).await.unwrap();
+    }
+    assert_eq!(*rig.processes.spawn_limits.lock().unwrap(), [None, Some(Duration::from_secs(60))]);
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn a_run_limit_and_the_hold_stand_still_while_the_user_is_asked() {

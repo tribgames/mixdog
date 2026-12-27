@@ -92,6 +92,26 @@ fn copy_one_turn(ws: &Path, data: &Path) {
     copy_reviewed(&template, ws, data);
 }
 
+/// The copy of a finished turn is what the turn left, for Git too: its changed file is a change.
+#[test]
+fn a_copied_turns_changed_file_is_a_change_for_git() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = PathBuf::from(plain(&dir.path().canonicalize().unwrap()));
+    let ws = base.join("ws");
+    copy_one_turn(&ws, &base.join("data"));
+    // Git reads a file anew that is as young as the index; one dated later makes it trust the index's stat.
+    let index = std::fs::File::options().write(true).open(ws.join(".git/index")).unwrap();
+    index.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+    drop(index);
+    let status = mixdog_scm::git_launch::std_command()
+        .envs(super::tests::REPOSITORY_CONFIG_ONLY)
+        .args(["--no-optional-locks", "status", "--porcelain"])
+        .current_dir(&ws)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout), " M a.txt\n?? untracked.txt\n");
+}
+
 fn read_manifest_json(shadow_dir: &Path) -> Value {
     let bytes = std::fs::read(shadow_dir.join(SHADOW_OWNERSHIP_FILE)).unwrap();
     serde_json::from_slice(&bytes).unwrap()

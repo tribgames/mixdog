@@ -120,6 +120,14 @@ impl ProcessManager for FakeProcesses {
         self.spawned.notify_one();
         Ok(SpawnedProcess { handle: request.handle, pid: 1 })
     }
+    /// Nothing the process prints reaches the terminal's filter.
+    async fn spawn_subscribed_filtered(
+        &self,
+        request: SpawnRequest,
+        _: Box<dyn mixdog_core_api::domain::process::OutputFilter>,
+    ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        self.spawn_subscribed(request).await
+    }
 
     fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
         self.subscribe(handle, from_seq)
