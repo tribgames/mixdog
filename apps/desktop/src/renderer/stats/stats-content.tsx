@@ -157,16 +157,8 @@ export function StatsTools({
   many?: boolean;
   children: ReactNode;
 }) {
-  // The shared choice has no word of its own for what an option means.
-  const row = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    for (const option of row.current?.querySelectorAll<HTMLElement>('.mx-segments [data-value]') ?? []) {
-      const fact = speedFacts()[option.dataset.value as TrendFact];
-      if (fact) option.dataset.tooltip = fact.tip;
-    }
-  });
   return (
-    <div ref={row} className="pubstats-tools" data-line={line ? '' : undefined} data-many={many ? '' : undefined}>
+    <div className="pubstats-tools" data-line={line ? '' : undefined} data-many={many ? '' : undefined}>
       {children}
     </div>
   );
@@ -200,14 +192,16 @@ export function useStatsContent({
   const [model, setModel] = useState<string | null>(null);
   const routes = person?.routes ?? NOBODY;
 
-  const { title, hint, choices: offered, curves, noDay = curves, has } = PAGES[page];
+  const { title, hint, choices: offered, curves, noDay, has } = PAGES[page];
   const days = curves ? (spans[page] ?? LONGEST) : noDay && period === 1 ? 7 : period;
+  // One day has no course of its own: its curves are the end of the seven days'.
+  const from = curves && days === 1 ? 7 : days;
   // With nothing for the page in this period, the longest one tells whether there is any at all.
   const [isBare, setBare] = useState(false);
-  const wanted: StatsPeriod[] = page === 'dashboard' && days === 1 ? [1, 7] : [days];
-  if (isBare && days !== LONGEST) wanted.push(LONGEST);
+  const wanted: StatsPeriod[] = page === 'dashboard' && days === 1 ? [1, 7] : [from];
+  if (isBare && from !== LONGEST) wanted.push(LONGEST);
   const figures = useFigures(person?.api, wanted);
-  const found = figures.of(days);
+  const found = figures.of(from);
   const bare = typeof found === 'object' && !has(found);
   if (bare !== isBare) setBare(bare);
   const longest = figures.of(LONGEST);
@@ -326,7 +320,7 @@ export function useStatsContent({
           />
         );
       case 'speedTrend':
-        return <SpeedTrendPage figures={view.figures} fact={trend} opened={model} />;
+        return <SpeedTrendPage figures={view.figures} days={days} fact={trend} opened={model} />;
       case 'sweet':
         return <SweetPage view={view} />;
       case 'plans':
@@ -344,7 +338,7 @@ export function useStatsContent({
           />
         );
       case 'valueTrend':
-        return <ValueTrendPage figures={view.figures} opened={opened} />;
+        return <ValueTrendPage figures={view.figures} days={days} opened={opened} />;
       case 'extensions':
         return <ExtensionsPage figures={view.figures} api={person?.api} onInstall={() => person?.onLeave('plugins')} />;
       case 'connectors':
@@ -357,13 +351,16 @@ export function useStatsContent({
     switch (which) {
       case 'view':
         return (
-          <Segmented
+          <Select<TrendFact>
             key={which}
             label={t('View')}
+            width={width}
             value={trend}
-            fill={phone}
-            options={facts.map((key) => ({ value: key, label: speedFacts()[key].name }))}
-            onChange={(key) => setFact(key)}
+            options={facts.map((key) => {
+              const { name, tip } = speedFacts()[key];
+              return { value: key, label: name, description: tip };
+            })}
+            onChange={setFact}
           />
         );
       case 'period': {

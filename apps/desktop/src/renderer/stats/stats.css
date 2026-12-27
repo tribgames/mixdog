@@ -202,16 +202,6 @@
 .pubstats-tools[data-line] > .mx-pick-room.is-own {
   flex: 1 1 auto;
 }
-.pubstats-tools[data-line] > .mx-segments:not(#_) {
-  flex: none;
-}
-.pubstats-tools[data-line] > .mx-segments + .mx-pick-room {
-  flex: none;
-}
-[data-fill] .pubstats-tools[data-line] > .mx-segments:not(#_) {
-  flex: 1 1 0;
-  width: 0;
-}
 [data-fill] .pubstats-tools[data-line] {
   margin-top: -8px;
   padding: 4px 16px 12px;
@@ -219,9 +209,6 @@
 [data-fill] .pubstats-tools[data-line][data-many] {
   display: grid;
   grid-template-columns: 1fr 1fr;
-}
-[data-fill] .pubstats-tools[data-line] > .mx-segments + * {
-  width: 84px;
 }
 
 /* The page: it runs to the lower edge of the window. */

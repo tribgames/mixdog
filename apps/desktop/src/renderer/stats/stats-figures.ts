@@ -550,6 +550,14 @@ export function valueOn(days: readonly CurveDay[], ago: number): number | null {
 export const levelOn = ({ was, changes }: PlanValue, ago: number) =>
   changes.findLast((change) => change.ago >= ago)?.factor ?? was;
 
+/** A plan as its line runs from `since` days before the last one. */
+export const latelyOf = (plan: PlanValue, since: number): PlanValue => ({
+  ...plan,
+  was: levelOn(plan, since),
+  changes: plan.changes.filter(({ ago }) => ago < since),
+  days: plan.days.filter(({ ago }) => ago <= since),
+});
+
 function planValue({ tier, usd, factor, course = [] }: ValueRow, open: boolean): PlanValue {
   const [first, ...changes] = levelsOf(course);
   const days = evenedOf(course, open);

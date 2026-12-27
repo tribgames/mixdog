@@ -47,11 +47,10 @@ export default function StatsWindow({
   };
 
   const count = choices.length;
-  const views = choices.includes('view');
   // The choices take a line of their own where the title leaves them no room.
   const ownLine = count > (phone || size === 'tight' ? 1 : size === 'full' ? 4 : 3);
   // On that line two share it, and more have what their words need; four stand in pairs on a phone.
-  const shared = ownLine && (views ? phone : count < 3 || (phone && count > 3));
+  const shared = ownLine && (count < 3 || (phone && count > 3));
   const width = shared ? undefined : ownLine && count > 2 ? 72 : phone ? 88 : count > 3 ? 132 : 148;
   const tools = (
     <StatsTools line={ownLine} many={count > 3}>

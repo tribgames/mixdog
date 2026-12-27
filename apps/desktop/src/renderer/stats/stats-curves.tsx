@@ -141,19 +141,14 @@ const FIRST_WORD = 84;
 
 /** The days told under a chart, `ago` each: every one where they have room, else even steps from the last one and the
  *  first. */
-export function daysTold(span: number, last: number, wide: number): number[] {
-  const long = span - last;
+export function daysTold(span: number, wide: number): number[] {
   const room = (days: number) => (days * wide) / span;
-  const steps = last ? (long <= 8 ? [7] : [10]) : [3, 10, 15];
-  const step = room(1) >= DAY_WORD ? 1 : (steps.find((days) => room(days) >= 90) ?? Math.max(long, 1));
+  const step = room(1) >= DAY_WORD ? 1 : ([3, 10, 15].find((days) => room(days) >= 90) ?? span);
   const told: number[] = [];
-  for (let ago = last; ago < span; ago += step) told.push(ago);
-  if (step > 1) {
-    const isNear = () => room(span - (told.at(-1) ?? 0)) < FIRST_WORD;
-    if (told.length > 1 && isNear()) told.pop();
-    if (!isNear()) told.push(span);
-  }
-  if (last && room(last) >= DAY_WORD) told.unshift(0);
+  for (let ago = 0; ago < span; ago += step) told.push(ago);
+  const isNear = () => room(span - (told.at(-1) ?? 0)) < FIRST_WORD;
+  if (step > 1 && told.length > 1 && isNear()) told.pop();
+  if (!isNear()) told.push(span);
   return told;
 }
 
@@ -163,7 +158,7 @@ export function CurveChart({
   label,
   figures,
   span,
-  last = 0,
+  later = 0,
   curves,
   scale: { base = 0, top, step, tick },
   side,
@@ -178,10 +173,10 @@ export function CurveChart({
   id: string;
   label: string;
   figures: StatsFigures;
-  /** From how many days before the last one of the figures: the first that is known. */
+  /** From how many days before the last one: the first that is known. */
   span: number;
-  /** The last day there can be a figure for. */
-  last?: number;
+  /** How many days before the last one of the figures its own last day is. */
+  later?: number;
   curves: readonly Curve[];
   scale: CurveScale;
   /** The room for the names, in px. */
@@ -205,21 +200,21 @@ export function CurveChart({
   const slim = right - left < 340;
   const x = (ago: number) => cut(left + (1 - ago / span) * (right - left));
   const y = (value: number) => cut(foot - ((value - base) / (top - base)) * (foot - 8));
-  const stop = x(last);
+  const told = (ago: number) => dated(figures, ago + later);
   const on = ({ days }: Curve, ago: number) => {
     const value = valueOn(days, ago);
     return value === null ? null : y(value);
   };
   const way = ({ days }: Curve) => curved(days.map(({ ago, value }) => [x(ago), y(value)] as const));
   const steps = Array.from({ length: Math.floor((top - base) / step + 0.001) + 1 }, (_, index) => base + index * step);
-  const ticks = daysTold(span, last, right - left);
+  const ticks = daysTold(span, right - left);
 
   // The names at the ends keep a line's distance.
   const ends = curves
     .map((curve) => {
       const till = curve.days.at(-1);
       const end = y(till ? till.value : curve.end);
-      return { curve, x: x(till?.ago ?? last), y: end, at: end };
+      return { curve, x: x(till?.ago ?? 0), y: end, at: end };
     })
     .sort((a, b) => a.y - b.y);
   ends.forEach((end, index) => {
@@ -246,12 +241,12 @@ export function CurveChart({
     );
   // Those of a day are told together, equal ones once, where neither a line nor another day's words run.
   const placed: Array<{ x: number; y: number; broad: number; tall: number }> = [];
-  const told = [...new Set(changes.map(({ ago }) => ago))].flatMap((ago) => {
+  const moves = [...new Set(changes.map(({ ago }) => ago))].flatMap((ago) => {
     const all = changes.filter((change) => change.ago === ago);
     const [lead] = all;
     if (!lead) return [];
     const lines = [...new Set([...all].sort((a, b) => b.to - a.to).map(({ text }) => text))];
-    const date = dated(figures, ago);
+    const date = told(ago);
     const stacked = slim || lines.length > 1;
     const wide = Math.max(...lines.map((text) => penned(text, 600)));
     const broad = stacked ? Math.max(wide, penned(date, 500)) : penned(date, 500) + wide + 6;
@@ -307,11 +302,11 @@ export function CurveChart({
     return [{ ago, date, spot, stacked, lines: lines.map((text) => ({ text, isFront: leads.has(text) })) }];
   });
 
-  const first = Math.max(...curves.map(({ days }) => days[0]?.ago ?? last));
-  const within = (ago: number) => Math.max(last, Math.min(first, ago));
+  const first = Math.max(...curves.map(({ days }) => days[0]?.ago ?? 0));
+  const within = (ago: number) => Math.max(0, Math.min(first, ago));
   const point = (event: PointerEvent<HTMLDivElement>) => {
     const spot = event.clientX - event.currentTarget.getBoundingClientRect().left;
-    const over = spot > stop + 8 || (event.target as Element).closest('button');
+    const over = spot > right + 8 || (event.target as Element).closest('button');
     onDay(over ? null : within(Math.round(span * (1 - (spot - left) / (right - left)))));
   };
   if (!front) return null;
@@ -342,7 +337,7 @@ export function CurveChart({
       {/* biome-ignore lint/a11y/useSemanticElements: a drawing with its days under the arrow keys */}
       <div
         className="pubstats-chart"
-        style={{ height: high, '--side': `${width - stop}px` } as CSSProperties}
+        style={{ height: high, '--side': `${width - right}px` } as CSSProperties}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the arrows go through its days
         tabIndex={0}
         role="group"
@@ -358,7 +353,7 @@ export function CurveChart({
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
           event.preventDefault();
-          onDay(within((day ?? last - 1) + (event.key === 'ArrowLeft' ? 1 : -1)));
+          onDay(within((day ?? -1) + (event.key === 'ArrowLeft' ? 1 : -1)));
         }}
       >
         <svg width={width} height={high} aria-hidden="true">
@@ -369,7 +364,7 @@ export function CurveChart({
             </linearGradient>
           </defs>
           {steps.map((value) => (
-            <path key={value} className="pubstats-grid" d={`M${left} ${y(value)}H${stop}`} />
+            <path key={value} className="pubstats-grid" d={`M${left} ${y(value)}H${right}`} />
           ))}
           {front.days[0] && (
             <path fill={`url(#pubstats-under-${id})`} d={`${way(front)}V${foot}H${x(front.days[0].ago)}Z`} />
@@ -390,7 +385,7 @@ export function CurveChart({
               <path
                 key={curve.id}
                 className="pubstats-end-tie"
-                d={`M${till + 1} ${from}H${stop + 1}C${stop + 7} ${from} ${stop + 5} ${cut(at)} ${stop + 11} ${cut(at)}`}
+                d={`M${till + 1} ${from}H${right + 1}C${right + 7} ${from} ${right + 5} ${cut(at)} ${right + 11} ${cut(at)}`}
               />
             ))}
           {changes.map((change) => (
@@ -416,10 +411,10 @@ export function CurveChart({
             data-first={ago === span ? '' : undefined}
             style={{ left: x(ago) }}
           >
-            <Word>{dated(figures, ago)}</Word>
+            <Word>{told(ago)}</Word>
           </small>
         ))}
-        {told.map(({ ago, date, spot, stacked, lines }) => (
+        {moves.map(({ ago, date, spot, stacked, lines }) => (
           <p
             key={ago}
             data-stacked={stacked ? '' : undefined}
@@ -435,7 +430,7 @@ export function CurveChart({
           </p>
         ))}
         {side > 0 && (
-          <ol style={{ left: stop + 16, width: side - 16 }}>
+          <ol style={{ left: right + 16, width: side - 16 }}>
             {ends.map(({ curve, at }) => (
               <li key={curve.id} data-front={lead(curve)} style={{ top: cut(at) }}>
                 {name(curve)}
@@ -460,7 +455,7 @@ export function CurveChart({
               })}
             </div>
             <PointCard
-              title={dated(figures, day)}
+              title={told(day)}
               rows={rows}
               front={front.id}
               place={({ offsetWidth: wide }) => ({

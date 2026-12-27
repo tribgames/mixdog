@@ -411,38 +411,35 @@ const roundTime = (ms: number) => {
 /** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed stands in front. */
 export function SpeedTrendPage({
   figures,
+  days,
   fact,
   opened,
 }: {
   figures: StatsFigures;
+  /** How far back the curves begin. */
+  days: number;
   fact: TrendFact;
   opened: string | null;
 }) {
   const { tight, height } = useStatsLayout();
   const [front, setFront] = useState(opened ?? undefined);
   const [day, setDay] = useState<number | null>(null);
-  const all = figures.trend
-    .filter((row) => hasDays(row[fact]))
-    .sort(byLead(figures))
-    .filter(({ model }, index) => index < TREND_MODELS || model === front);
-  if (!all.length) return collecting();
+  if (!figures.trend.some((row) => hasDays(row[fact]))) return collecting();
   const words = speedFacts();
   const say = { kept: percent, taskMs: (value: number) => words.taskMs.say(roundTime(value)), tokS: words.tokS.say }[
     fact
   ];
-  const last = fact === 'kept' ? KEPT_LATER : 0;
-  const curves = all.map((row) => {
-    const line = evenedOf(row[fact] ?? [], endsToday(figures)).map(({ ago, value }) => ({ ago: ago + last, value }));
-    const end = line.at(-1)?.value ?? 0;
-    return {
-      id: row.model,
-      name: statsModelName(row.model),
-      ink: statsInk(row.maker),
-      days: line,
-      end,
-      said: say(end),
-    };
-  });
+  const curves = [...figures.trend]
+    .sort(byLead(figures))
+    .flatMap((row) => {
+      const line = evenedOf(row[fact] ?? [], endsToday(figures)).filter(({ ago }) => ago <= days);
+      const end = line.at(-1)?.value;
+      if (end === undefined) return [];
+      const name = statsModelName(row.model);
+      return [{ id: row.model, name, ink: statsInk(row.maker), days: line, end, said: say(end) }];
+    })
+    .filter(({ id }, index) => index < TREND_MODELS || id === front);
+  if (!curves.length) return <Empty text={t('No data in this period')} />;
   const values = curves.flatMap(({ days: line }) => line.map(({ value }) => value));
   const top = Math.max(...values) * 1.12 || 1;
   const scale = {
@@ -468,7 +465,7 @@ export function SpeedTrendPage({
           label={words[fact].name}
           figures={figures}
           span={spanOf(curves.map(({ days }) => days))}
-          last={last}
+          later={fact === 'kept' ? KEPT_LATER : 0}
           curves={curves}
           scale={scale}
           side={tight ? 0 : 212}
