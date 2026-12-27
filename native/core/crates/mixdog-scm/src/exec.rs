@@ -112,12 +112,18 @@ static NEXT_HANDLE: AtomicU64 = AtomicU64::new(0);
 pub struct Exec {
     processes: Arc<dyn ProcessManager>,
     prefix: String,
+    background: bool,
 }
 
 impl Exec {
     pub fn new(processes: Arc<dyn ProcessManager>) -> Self {
         crate::seam::start();
-        Self { processes, prefix: format!("scm-{}", std::process::id()) }
+        Self { processes, prefix: format!("scm-{}", std::process::id()), background: false }
+    }
+
+    /// One whose children, and theirs, run below normal priority: work nobody waits for.
+    pub fn in_background(processes: Arc<dyn ProcessManager>) -> Self {
+        Self { background: true, ..Self::new(processes) }
     }
 
     fn handle(&self) -> ProcessHandle {
@@ -163,9 +169,13 @@ impl Exec {
         let spawned = self.processes.spawn(request).await;
         let timing = SpawnTiming { queue_ms: starting.duration_since(asked).as_secs_f64() * 1000.0, spawn_ms: starting.elapsed().as_secs_f64() * 1000.0 };
         attempt.spawned(spawned.is_ok());
-        spawned.map_err(|error| spawn_failure(error, &program, timing))?;
+        let child = spawned.map_err(|error| spawn_failure(error, &program, timing))?;
+        if self.background {
+            lower_priority(child.pid);
+        }
         let events = self.processes.subscribe_holding(&handle, Some(0)).map_err(|error| spawn_failure(error, &program, timing))?;
-        if let Some(input) = spec.stdin {
+        let feed = async {
+            let Some(input) = spec.stdin else { return };
             // A child that exits before reading its input reports through its exit status. Input that did not all
             // arrive is never closed as if it had: the child would run on a part of it.
             let written = tokio::select! {
@@ -173,8 +183,9 @@ impl Exec {
                 () = cancel.cancelled() => false,
             };
             let _ = if written { self.processes.close_stdin(&handle) } else { self.processes.kill(&handle) };
-        }
-        let drained = self.drain(&handle, events, cancel, deadline, spec.max_output, timing).await;
+        };
+        // Both at once: a child that answers while it reads waits for its output to be taken before it reads on.
+        let (drained, ()) = tokio::join!(self.drain(&handle, events, cancel, deadline, spec.max_output, timing), feed);
         let Drained { mut out, exit, cancelled, too_large, limit_reached } = drained;
         if cancelled {
             return Err(ScmFailure::Cancelled);
@@ -237,6 +248,28 @@ impl Exec {
             }
         }
         drained
+    }
+}
+
+/// Best effort: a refusal leaves the default priority.
+fn lower_priority(pid: u32) {
+    #[cfg(unix)]
+    {
+        // SAFETY: setpriority on the pid of a child just started; failure is ignored.
+        unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as _, 10) };
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_SET_INFORMATION, SetPriorityClass};
+        // SAFETY: the handle is opened, used and closed here.
+        unsafe {
+            let handle = OpenProcess(PROCESS_SET_INFORMATION, 0, pid);
+            if !handle.is_null() {
+                SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS);
+                CloseHandle(handle);
+            }
+        }
     }
 }
 
@@ -419,5 +452,25 @@ mod tests {
         assert!(!text.contains("io error None"), "{text}");
         assert!(!text.contains("HandleInUse"), "{text}");
         assert!(!text.contains("git.exe"), "{text}");
+    }
+
+    #[test]
+    fn a_child_of_the_background_runs_below_normal_priority() {
+        let (program, args) = if cfg!(windows) { ("cmd.exe", ["/d", "/q"].as_slice()) } else { ("cat", [].as_slice()) };
+        let pipe = std::process::Stdio::piped;
+        let mut child = std::process::Command::new(program).args(args).stdin(pipe()).stdout(pipe()).spawn().unwrap();
+        lower_priority(child.id());
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass};
+            // SAFETY: the child's own open handle.
+            assert_eq!(unsafe { GetPriorityClass(child.as_raw_handle() as _) }, BELOW_NORMAL_PRIORITY_CLASS);
+        }
+        #[cfg(unix)]
+        // SAFETY: getpriority on a live child.
+        assert_eq!(unsafe { libc::getpriority(libc::PRIO_PROCESS, child.id() as _) }, 10);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 }

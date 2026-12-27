@@ -515,16 +515,19 @@ export function levelsOf(course: ReadonlyArray<number | null>): Array<{ ago: num
 const REACH = [3, 2, 1];
 
 /** The days as a line: each evened with the two on either side, the nearest weighing most. It runs from the first day
- *  that has a figure to the last; one between them that lacks it is made of its neighbours. */
-export function evenedOf(course: ReadonlyArray<number | null>): CurveDay[] {
+ *  that has a figure to the last; one between them that lacks it is made of its neighbours. With `open` the last day is
+ *  not over yet: it stands as it is, and evens no other. */
+export function evenedOf(course: ReadonlyArray<number | null>, open = false): CurveDay[] {
+  const over = open ? course.length - 1 : course.length;
   const first = course.findIndex((value) => value !== null);
   const last = course.findLastIndex((value) => value !== null);
-  return course.flatMap((_, at) => {
+  return course.flatMap((own, at) => {
     if (first < 0 || at < first || at > last) return [];
+    if (at === over) return own === null ? [] : [{ ago: 0, value: own }];
     let total = 0;
     let weight = 0;
     for (let step = -2; step <= 2; step++) {
-      const value = course[at + step] ?? null;
+      const value = at + step < over ? (course[at + step] ?? null) : null;
       const part = REACH[Math.abs(step)] ?? 0;
       if (value === null) continue;
       total += value * part;
@@ -547,9 +550,9 @@ export function valueOn(days: readonly CurveDay[], ago: number): number | null {
 export const levelOn = ({ was, changes }: PlanValue, ago: number) =>
   changes.findLast((change) => change.ago >= ago)?.factor ?? was;
 
-function planValue({ tier, usd, factor, course = [] }: ValueRow): PlanValue {
+function planValue({ tier, usd, factor, course = [] }: ValueRow, open: boolean): PlanValue {
   const [first, ...changes] = levelsOf(course);
-  const days = evenedOf(course);
+  const days = evenedOf(course, open);
   const now = changes.at(-1)?.factor;
   // The published factor is the period's median; where the limit changed within it, what it is now counts.
   return first && now !== undefined
@@ -560,10 +563,11 @@ function planValue({ tier, usd, factor, course = [] }: ValueRow): PlanValue {
 /** The providers by their best plan, each with its plans by factor. */
 export function valuesOf(figures: StatsFigures): ProviderValue[] {
   const found = new Map<string, PlanValue[]>();
+  const open = endsToday(figures);
   for (const row of figures.value) {
     const plans = found.get(row.provider);
-    if (plans) plans.push(planValue(row));
-    else found.set(row.provider, [planValue(row)]);
+    if (plans) plans.push(planValue(row, open));
+    else found.set(row.provider, [planValue(row, open)]);
   }
   return [...found]
     .map(([provider, plans]) => ({
@@ -573,9 +577,11 @@ export function valuesOf(figures: StatsFigures): ProviderValue[] {
     .sort((a, b) => (b.plans[0]?.factor ?? 0) - (a.plans[0]?.factor ?? 0));
 }
 
-/** How many days the last day of the figures lies back: they end the day before yesterday, or when they were kept. */
+/** How many days the last day of the figures lies back: they end today, or when they were kept. */
 export const daysBehind = ({ to }: StatsFigures, now = Date.now()) =>
   Math.max(0, Math.floor((now - dayStart(to)) / DAY));
+/** Whether their last day is not over yet. */
+export const endsToday = (figures: StatsFigures) => daysBehind(figures) === 0;
 
 /** The date `ago` days before the last day of the figures. */
 export const dayOf = ({ to }: StatsFigures, ago: number, locale: string) =>

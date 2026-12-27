@@ -86,6 +86,8 @@ occupied, reuse the running dev app or choose another port with
 On Windows, `npm run e2e:direct` and `npm run e2e:direct:source` also use isolated
 profiles and port `9342` (override with `-- -Port 9343`).
 
+`npm run build:stats-page -- <checkout of the statistics server>` puts the statistics pages into the operator's web page.
+
 Both packages discover `*.test.mjs` and `*-test.mjs` under their `src/` and
 `scripts/` directories. Fast, slow, and live tests run in separate lanes;
 live checks need their corresponding built artifacts or services. See
