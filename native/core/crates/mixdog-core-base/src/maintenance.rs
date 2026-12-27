@@ -93,6 +93,12 @@ impl TaskRegistration {
         let (Some(schedule), Some(task)) = (self.schedule.upgrade(), self.task.upgrade()) else { return };
         schedule.state.lock().unwrap_or_else(|e| e.into_inner()).tasks.retain(|t| !Arc::ptr_eq(t, &task));
     }
+
+    /// The schedule it is on, while anything still keeps that.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn schedule(&self) -> Option<Arc<MaintenanceSchedule>> {
+        self.schedule.upgrade()
+    }
 }
 
 /// Removes the idle probe it came from.

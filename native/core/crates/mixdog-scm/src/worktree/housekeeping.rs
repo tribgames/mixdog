@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use mixdog_protocol::RemovalRemnant;
 use mixdog_workspace::pathguard::canonical_path;
+use mixdog_workspace::pathguard::is_within;
 use sha2::Digest;
 use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
@@ -17,8 +18,11 @@ use crate::error::ScmFailure;
 use crate::locks::path_key;
 use crate::repo::on_lane;
 use crate::worktree::errors;
+use crate::worktree::isolated::ISOLATED_STORE_DIR;
+use crate::worktree::isolated::REPO_MARKER;
 use crate::worktree::manager::GitWorktree;
 use crate::worktree::manager::Worktrees;
+use crate::worktree::registry::STORE_DIR;
 use crate::worktree::registry::WorktreeRecord;
 
 const EDITOR_RECOVERY: &str = "editor-recovery";
@@ -29,12 +33,38 @@ pub(crate) fn repo_cwd(record: &WorktreeRecord) -> PathBuf {
     if project.exists() { project } else { PathBuf::from(&record.repo_common_dir) }
 }
 
-/// True only when `path` definitely does not exist; an unreadable location is not "gone".
+/// True only when `path` is known not to exist: an unreadable location is not "gone", nor is one whose drive or share is away,
+/// which answers "not found" as well. What tells them apart is a parent that can be read.
 pub(crate) fn is_gone(path: &Path) -> bool {
-    match std::fs::symlink_metadata(path) {
-        Ok(_) => false,
-        Err(error) => matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
+    let absent = |error: &std::io::Error| matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory);
+    if !std::fs::symlink_metadata(path).is_err_and(|error| absent(&error)) {
+        return false;
     }
+    for parent in path.ancestors().skip(1) {
+        match std::fs::metadata(parent) {
+            Ok(_) => return true,
+            // A link or mount point that leads nowhere is still there itself.
+            Err(error) if absent(&error) && std::fs::symlink_metadata(parent).is_err() => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// [`is_gone`] for a checkout in a store of Mixdog's own: only while `mark`, a file that store alone holds, is there. Of a volume that is
+/// not mounted an empty folder can stay behind, in which nothing is.
+pub(crate) fn is_gone_from(mark: &Path, checkout: &Path) -> bool {
+    mark.is_file() && is_gone(checkout)
+}
+
+/// The mark of the managed worktrees' store.
+pub(crate) fn store_mark(data_dir: &Path) -> PathBuf {
+    data_dir.join(STORE_DIR).join("registry.json")
+}
+
+/// The mark of the folder an isolated worker's checkout lies in.
+pub(crate) fn isolated_mark(checkout: &Path) -> PathBuf {
+    checkout.with_file_name(REPO_MARKER)
 }
 
 /// A linked-worktree admin dir with the checkout its `gitdir` points at.
@@ -63,9 +93,9 @@ pub(crate) fn admin_registrations(common_dir: &Path) -> Vec<AdminRegistration> {
 }
 
 /// Drops the git admin dir of a registration whose checkout is definitely gone. A `locked`
-/// registration stays unless `allow_locked`.
-pub(crate) fn prune_registration(common_dir: &Path, worktree_path: &Path, allow_locked: bool) -> bool {
-    if !is_gone(worktree_path) {
+/// registration stays unless `allow_locked`. `mark`: that of its store.
+pub(crate) fn prune_registration(mark: &Path, common_dir: &Path, worktree_path: &Path, allow_locked: bool) -> bool {
+    if !is_gone_from(mark, worktree_path) {
         return false;
     }
     let mut pruned = false;
@@ -83,6 +113,27 @@ pub(crate) fn prune_registration(common_dir: &Path, worktree_path: &Path, allow_
         }
     }
     pruned
+}
+
+/// The unlocked registrations of checkouts in Mixdog's own stores whose folder is gone. Anybody else's keep their HEAD and their
+/// staged files in the registration, and are not Mixdog's to drop.
+pub(crate) fn own_gone_registrations(common_dir: &Path, data_dir: &Path) -> Vec<AdminRegistration> {
+    let [managed, isolated] = [STORE_DIR, ISOLATED_STORE_DIR].map(|store| canonical_path(&data_dir.join(store)));
+    let mark = |checkout: &Path| {
+        let at = canonical_path(checkout);
+        if is_within(&managed, &at) { Some(store_mark(data_dir)) } else { is_within(&isolated, &at).then(|| isolated_mark(checkout)) }
+    };
+    admin_registrations(common_dir)
+        .into_iter()
+        .filter(|r| mark(&r.worktree_path).is_some_and(|mark| is_gone_from(&mark, &r.worktree_path)) && is_gone(&r.admin.join("locked")))
+        .collect()
+}
+
+/// Drops them; the checkouts they were of.
+pub(crate) fn prune_own_registrations(common_dir: &Path, data_dir: &Path) -> Vec<PathBuf> {
+    let mut gone = own_gone_registrations(common_dir, data_dir);
+    gone.retain(|r| std::fs::remove_dir_all(&r.admin).is_ok());
+    gone.into_iter().map(|r| r.worktree_path).collect()
 }
 
 /// After the last worktree of a repository is gone, its empty store folder goes (rmdir only,
@@ -199,11 +250,21 @@ mod tests {
         std::fs::create_dir_all(&admin).unwrap();
         std::fs::write(admin.join("gitdir"), format!("{}\n", gone.join(".git").display())).unwrap();
         std::fs::write(admin.join("locked"), "").unwrap();
-        assert!(!prune_registration(&common, &gone, false), "locked stays");
-        assert!(prune_registration(&common, &gone, true));
+        let data = dir.path().join("data");
+        let mark = store_mark(&data);
+        std::fs::create_dir_all(mark.parent().unwrap()).unwrap();
+        assert!(!prune_registration(&mark, &common, &gone, true), "the empty folder of a volume that is away knows nothing");
+        std::fs::write(&mark, "{}").unwrap();
+        assert!(!prune_registration(&mark, &common, &gone, false), "locked stays");
+        assert!(prune_registration(&mark, &common, &gone, true));
         assert!(!admin.exists());
         std::fs::create_dir_all(&gone).unwrap();
-        assert!(!prune_registration(&common, &gone, true), "an existing checkout is never pruned");
+        assert!(!prune_registration(&mark, &common, &gone, true), "an existing checkout is never pruned");
+        let mount = dir.path().join("mount");
+        crate::golden_tests::link_dir(&gone, &mount);
+        assert!(is_gone(&mount.join("checkout")));
+        std::fs::remove_dir(&gone).unwrap();
+        assert!(!is_gone(&mount.join("checkout")), "a volume that is away says nothing of what is on it");
     }
 
     #[test]
@@ -264,8 +325,13 @@ impl Worktrees {
     }
 
     pub(crate) async fn prune_registration(&self, record: &WorktreeRecord, allow_locked: bool, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
-        let (common, path) = (PathBuf::from(&record.repo_common_dir), PathBuf::from(&record.path));
-        on_lane(self.scm().lane, cancel, move || prune_registration(&common, &path, allow_locked)).await
+        let (mark, common, path) = (store_mark(self.data_dir()), PathBuf::from(&record.repo_common_dir), PathBuf::from(&record.path));
+        on_lane(self.scm().lane, cancel, move || prune_registration(&mark, &common, &path, allow_locked)).await
+    }
+
+    /// Whether `path`, a managed checkout or something in it, is known not to exist.
+    pub(crate) fn is_gone(&self, path: &Path) -> bool {
+        is_gone_from(&store_mark(self.data_dir()), path)
     }
 
     pub(crate) async fn prune_empty_repo_root(&self, repo_common_dir: &str, cancel: &CancellationToken) -> Result<(), ScmFailure> {

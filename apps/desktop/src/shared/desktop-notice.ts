@@ -9,7 +9,6 @@ export const DESKTOP_NOTICE_CODES = [
   'conversation-save-failed',
   'offload-prune-blocked',
   'worktrees-first-cleanup',
-  'worktrees-removed-for-space',
   'memory-runtime-preparing',
   'remote-restore-declined',
   'disk-low',

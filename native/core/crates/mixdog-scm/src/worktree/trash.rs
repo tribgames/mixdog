@@ -206,9 +206,12 @@ pub(crate) fn remove_tree(root: &Path, folder: &Path, last: Last) -> Cleared {
             total.blocked = Some((String::new(), why.into()));
             return total;
         }
-        let Ok(meta) = std::fs::symlink_metadata(folder) else {
-            total.blocked = None;
-            return total;
+        let meta = match std::fs::symlink_metadata(folder) {
+            Ok(meta) => meta,
+            Err(error) => {
+                total.blocked = (!crate::worktree::housekeeping::is_gone_from(&root.join("registry.json"), folder)).then(|| (String::new(), error.to_string()));
+                return total;
+            }
         };
         // The verbatim form reaches names the plain one cannot (`nul`, a trailing dot, long paths); a link is not resolved.
         let real = if meta.is_dir() { std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()) } else { folder.to_path_buf() };

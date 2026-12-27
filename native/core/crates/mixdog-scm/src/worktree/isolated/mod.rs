@@ -32,6 +32,7 @@ use crate::worktree::carry::UNTRACKED_MAX_FILES;
 use crate::worktree::manager::Worktrees;
 
 pub use store::ISOLATED_STORE_DIR;
+pub(crate) use store::REPO_MARKER;
 
 /// Untracked dirt limits checked before snapshotting a Lead checkout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

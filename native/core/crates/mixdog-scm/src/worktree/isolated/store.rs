@@ -25,6 +25,8 @@ use super::IsolationError;
 use super::IsolationReason;
 
 pub const ISOLATED_STORE_DIR: &str = "isolated-workers";
+/// Beside a repository's checkouts: its common dir.
+pub(crate) const REPO_MARKER: &str = ".repo-common-dir";
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
