@@ -562,6 +562,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
         yields && this.context
           ? laidOutLength(Math.max(0, initialHeight - takenAbove(box, this.context)))
           : initialHeight + (roomHanded.get(box) ?? 0);
+      roomHanded.delete(box);
       this.ease(from, Boolean(leads));
     }
   }

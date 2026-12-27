@@ -2,12 +2,12 @@ import { logTranscriptScroll } from './transcript-scroll-diagnostics';
 
 export const GESTURE_WINDOW_MS = 250;
 // Keep reader ownership alive between native wheel/touch/scrollbar frames.
-// Unlike virtual-core's isScrolling this excludes the timeline's own writes,
-// so late idle measurements can still compensate in a continuous burst.
+// The timeline's own writes do not prolong it, so late idle measurements can
+// still compensate in a continuous burst.
 export const READER_SCROLL_IDLE_MS = 180;
-// A virtualized transcript must have exactly one geometry authority.
-// Browser anchoring and virtual-core both compensate rows that resize above
-// the viewport, so enabling both makes upward reader motion oscillate.
+// A virtualized transcript must have exactly one geometry authority: the list
+// keeps the reader's rows in place itself as rows above the viewport resize,
+// and browser anchoring beside it makes upward reader motion oscillate.
 export const TRANSCRIPT_OVERFLOW_ANCHOR = 'none';
 // Within this distance of the end an upward scroll is never a leave (a clamp
 // to a shrunken extent lands here), and a pinned resnap needs more than this.
@@ -435,7 +435,7 @@ interface ScrollMetrics {
  *  read) the timeline's cached offset stands in: an animation frame or
  *  observer callback runs after React commits, where a scrollTop read forced
  *  a layout of the whole list. */
-export function transcriptScrollPosition(
+export function scrollMetrics(
   element: HTMLElement,
   observedViewportHeight?: number,
   observedTop?: number
@@ -446,8 +446,6 @@ export function transcriptScrollPosition(
     observedTop ?? (geometry ? Math.min(Math.max(0, geometry.scrollTop()), extent.maxScrollTop) : element.scrollTop);
   return { top, ...extent };
 }
-
-export const scrollMetrics = transcriptScrollPosition;
 
 export function distanceFromBottom(metrics: ScrollMetrics): number {
   return metrics.maxScrollTop - metrics.top;

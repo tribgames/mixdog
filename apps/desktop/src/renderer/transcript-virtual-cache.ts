@@ -31,7 +31,7 @@ const TRANSCRIPT_VIRTUAL_CACHE_LIMIT = 16;
 const WIDTH_BUCKETS_PER_SESSION = 3;
 /** Rows whose sizes are remembered over all sessions and widths: some twenty long conversations, about 3 MB. The least
  *  recently left go first; of one longer than that alone, its last rows stay, where it is opened. */
-export const TRANSCRIPT_VIRTUAL_ROWS_LIMIT = 20_000;
+const TRANSCRIPT_VIRTUAL_ROWS_LIMIT = 20_000;
 /** What a remembered row is counted as in the cache budget, beside its key: five fields of an object. */
 const ROW_CHARS = 32;
 const WIDTH_MATCH_TOLERANCE_PX = 2;

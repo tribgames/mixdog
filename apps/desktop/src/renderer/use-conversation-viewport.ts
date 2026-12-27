@@ -13,7 +13,7 @@ export function useConversationViewport({
   const conversation = useRef<HTMLElement>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
-  const scrollToEndRef = useRef<(behavior?: ScrollBehavior) => void>(() => {});
+  const scrollToEndRef = useRef<() => void>(() => {});
   // Reader intent must reach the virtual timeline's anchor in the same task it
   // is decided in; React state gets there a render later.
   const setTranscriptAnchorBottomRef = useRef<(bottom: boolean, held?: boolean) => void>(() => {});

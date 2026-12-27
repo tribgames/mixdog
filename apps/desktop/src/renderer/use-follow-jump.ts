@@ -17,7 +17,7 @@ export function useJumpPin({
 }: {
   viewport: RefObject<HTMLDivElement | null>;
   followingRef: RefObject<boolean>;
-  scrollToEndRef?: MutableRefObject<(behavior?: ScrollBehavior) => void>;
+  scrollToEndRef?: MutableRefObject<() => void>;
 }) {
   const jumpPinFrame = useRef(0);
   const jumpPinUntil = useRef(0);
@@ -41,7 +41,7 @@ export function useJumpPin({
         cancelJumpPin();
         return;
       }
-      if (distanceFromBottom(scrollMetrics(root)) < 2) {
+      if (distanceFromBottom(scrollMetrics(root)) < END_TOLERANCE_PX) {
         jumpPinSettled.current += 1;
         if (jumpPinSettled.current >= JUMP_PIN_SETTLE_FRAMES) {
           cancelJumpPin();
@@ -49,7 +49,7 @@ export function useJumpPin({
         }
       } else {
         jumpPinSettled.current = 0;
-        scrollToEndRef?.current?.('auto');
+        scrollToEndRef?.current?.();
       }
       jumpPinFrame.current = window.requestAnimationFrame(step);
     };

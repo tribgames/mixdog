@@ -84,7 +84,8 @@ function transcriptVariantsChangedBefore(
   return first;
 }
 
-const paintsNothing = (row: TranscriptRowModel, variant: string, surface: TranscriptRowSurface) =>
+/** Whether what a row says already tells that it paints nothing, before it is drawn. */
+const knownBlank = (row: TranscriptRowModel, variant: string, surface: TranscriptRowSurface) =>
   variant === 'hidden' ||
   (row._tag === 'AssistantPart' && (roomPassIsQuiet(row.item) || routineReplyIsQuiet(row.item))) ||
   (row._tag === 'Thinking' && (surface === 'room' || row.hosted === true) && !variant) ||
@@ -149,7 +150,7 @@ export function useTranscriptRowEstimates({
           // A row measured before is as tall as it was: what other rows seated under it (a turn's cards, a member's
           // questions, a child's line) is in that height and in nothing the row says.
           if (
-            paintsNothing(row, variant, surface) &&
+            knownBlank(row, variant, surface) &&
             !transcriptRowHeightStore().remembers(row, timelineWidth.current, surface, variant)
           ) {
             heldEstimates.current.set(row.key, 0);
@@ -189,8 +190,8 @@ export function useTranscriptRowEstimates({
       ),
     [rowsRef, viewport, surfaceRef]
   );
-  // The sizes kept are those of the rows the list holds: once they outnumber the rows (the window let rows go), a row
-  // that left takes its estimate, its variant and its measured size with it. It is measured again if it is read again.
+  // What is kept by row is for the rows the list holds: once it outnumbers them (the window let rows go), a row that
+  // left takes its estimate and its variant with it. It is estimated again if it comes back.
   useLayoutEffect(() => {
     const rows = rowsRef.current;
     const kept = [heldEstimates.current, heldVariants.current, fallbackEstimates.current];
@@ -252,8 +253,6 @@ export function useTranscriptRowEstimates({
   );
   return {
     timelineWidth,
-    heldEstimates,
-    fallbackEstimates,
     relearnFrame,
     estimateRow,
     learnRowSizeAt,
