@@ -1,7 +1,8 @@
 # Testing
 
 Repository mechanics for contributors and CI. Judgement on what and how to
-test lives in the built-in `test-suite` skill, not here.
+test lives in the built-in `test-suite` skill, and on clearing out tests in
+`code-tidy`, not here.
 
 ## Discovery and lanes
 

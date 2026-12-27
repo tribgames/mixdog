@@ -17,6 +17,11 @@ export function mediaKindLabel(kind: MediaKind): string {
   return kind === 'video' ? t('Video') : t('Image');
 }
 
+/** What an account has left to spend, which it reports as a number or as its own text. */
+export function creditsLeftText(balance: number | string): string {
+  return Number.isFinite(Number(balance)) ? Number(balance).toLocaleString() : String(balance);
+}
+
 /** How many results of a kind one run returns, in words. */
 export function mediaCountLabel(kind: MediaKind, count: number): string {
   if (kind === 'audio') return t('{{count}} clips', { count });

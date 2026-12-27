@@ -4,7 +4,10 @@ import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { usePhoneSurfaceMarked } from './mobile-surface';
+import { OpenSelect } from './OpenSelect';
 import type { StudioBoard } from './studio-boards';
+import { studioChipFace } from './studio-option-select';
 
 /** Every board's mark: one glyph in the Sessions row slot (16px, muted ink). */
 export function StudioBoardIcon() {
@@ -66,9 +69,36 @@ export function StudioBoardNameInput({
   );
 }
 
-/** The composer line's left control: the board new runs join. It opens a
- *  list of "전체" (no board) and every board, upward like the model picker. */
-export function StudioBoardPicker({
+/** The composer line's left control: the board new runs join. */
+export function StudioBoardPicker(props: {
+  boards: readonly StudioBoard[];
+  openId: string;
+  onSelect(boardId: string): void;
+}) {
+  const phone = usePhoneSurfaceMarked();
+  if (!phone) return <StudioBoardMenu {...props} />;
+  const { boards, openId, onSelect } = props;
+  const current = boards.find((board) => board.id === openId);
+  const label = current?.name ?? t('No board');
+  return studioChipFace(
+    phone,
+    current ? <Images size={14} aria-hidden="true" /> : <LayoutGrid size={14} aria-hidden="true" />,
+    (className) => (
+      <OpenSelect
+        className={className}
+        ariaLabel={t('Board: {{name}}', { name: label })}
+        tooltip={t('Target board')}
+        value={current?.id ?? ''}
+        displayValue={label}
+        options={[{ value: '', label: t('No board') }, ...boards.map(({ id, name }) => ({ value: id, label: name }))]}
+        onChange={onSelect}
+      />
+    )
+  );
+}
+
+/** On a PC it opens a list of "전체" (no board) and every board, upward like the model picker. */
+function StudioBoardMenu({
   boards,
   openId,
   onSelect,

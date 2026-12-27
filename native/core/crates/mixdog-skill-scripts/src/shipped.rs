@@ -48,7 +48,7 @@ pub const SHIPPED: &[Shipped] = &[
         native: Some(Native::ValidateSkill),
     },
     Shipped {
-        path: "test-suite/scripts/inventory.mjs",
+        path: "code-tidy/scripts/inventory.mjs",
         sha256: "25eb95e83134506369882c8454fa33e8f2bcefa25304688932d18cb2fe44b737",
         native: Some(Native::Inventory),
     },
@@ -172,16 +172,16 @@ mod tests {
     #[test]
     fn a_byte_identical_copy_elsewhere_is_known_by_its_content() {
         let copy = tempfile::tempdir().expect("temp dir");
-        let bytes = mixdog_testkit::read(skills_root().join("test-suite/scripts/inventory.mjs"));
+        let bytes = mixdog_testkit::read(skills_root().join("code-tidy/scripts/inventory.mjs"));
         let target = copy.path().join("renamed.mjs");
         mixdog_testkit::write(&target, &bytes);
         let other_root = copy.path().join("skills");
         mixdog_testkit::create_dir_all(&other_root);
         let found = shipped_script(&Unlaned, &target, &other_root).expect("known by content");
-        assert_eq!(found.path, "test-suite/scripts/inventory.mjs");
+        assert_eq!(found.path, "code-tidy/scripts/inventory.mjs");
         let crlf = String::from_utf8(bytes).expect("utf8").replace('\n', "\r\n");
         mixdog_testkit::write(&target, crlf);
-        assert_eq!(shipped_script(&Unlaned, &target, &other_root).map(|shipped| shipped.path), Some("test-suite/scripts/inventory.mjs"));
+        assert_eq!(shipped_script(&Unlaned, &target, &other_root).map(|shipped| shipped.path), Some("code-tidy/scripts/inventory.mjs"));
         mixdog_testkit::write(&target, "console.log('not shipped');");
         assert_eq!(shipped_script(&Unlaned, &target, &other_root), None);
     }

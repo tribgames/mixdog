@@ -378,53 +378,58 @@ html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .route-context-slid
   padding: 0 20px 8px;
 }
 /* The model list in its tall sheet: the search field and its two actions,
-   then each group's name over full-width rows. */
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-catalog-list {
+   then each group's name over full-width rows. The Studio's list is the sheet
+   itself (studio-model-select.tsx). */
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-catalog-list {
   gap: 0;
   padding: 0;
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search-wrapper {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-search-wrapper {
   gap: 2px;
   margin: 0;
   padding: 2px 8px 8px 16px;
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-search {
   height: var(--mx-touch);
   padding: 0 12px;
   border-radius: var(--mx-radius-lg);
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-search input {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-search input {
   font-size: var(--mx-font-body);
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] :is(.model-list, .model-group, .model-items) {
+html[data-mixdog-mobile-tabs]
+  :is(.route-sheet, .model-catalog-panel)[data-phone-sheet]
+  :is(.model-list, .model-group, .model-items) {
   gap: 0;
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-list {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-list {
   padding: 0 0 8px;
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-group h3 {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-group h3 {
   min-height: 0;
   padding: 16px 20px 6px;
   background: var(--mx-popup-bg);
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-group h3::after {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-group h3::after {
   content: none;
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-option-row {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-option-row {
   min-height: var(--mx-sheet-row);
   padding: 0 20px;
   border-radius: 0;
   font-size: var(--mx-font-body);
   line-height: var(--mx-line-body);
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-row-copy strong {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-row-copy strong {
   font-size: var(--mx-font-body);
   line-height: var(--mx-line-body);
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] .model-row-source {
+html[data-mixdog-mobile-tabs] :is(.route-sheet, .model-catalog-panel)[data-phone-sheet] .model-row-source {
   font-size: var(--mx-font-ui);
 }
-html[data-mixdog-mobile-tabs] .route-sheet[data-phone-sheet] :is(.model-empty, .model-notice) {
+html[data-mixdog-mobile-tabs]
+  :is(.route-sheet, .model-catalog-panel)[data-phone-sheet]
+  :is(.model-empty, .model-notice) {
   margin: 8px 16px;
 }
 
@@ -663,6 +668,56 @@ html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] > .mx-menu-
 }
 html[data-mixdog-mobile-tabs] .remote-pc-card-menu[data-phone-sheet] > .remote-pc-sep {
   margin: 6px 0;
+}
+
+/* The Studio's + menu: Choose a file over the recent files, five a row. */
+html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] > .studio-attach-menu-choose {
+  display: flex;
+  height: auto;
+  min-height: var(--mx-sheet-row);
+  gap: 14px;
+  padding: 0 20px;
+  border-radius: 0;
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-body);
+}
+html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] > .studio-attach-menu-choose > svg {
+  width: 20px;
+  height: 20px;
+}
+html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] > .studio-attach-menu-sep {
+  margin: 6px 0;
+}
+html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] > .studio-attach-menu-title {
+  margin: 0;
+  text-align: left;
+  padding: 12px 20px 8px;
+  font-size: var(--mx-font-meta);
+}
+html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] > .studio-recent-row {
+  gap: 8px;
+  margin: 0;
+  padding: 0 20px 12px;
+}
+html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] .studio-recent-pick {
+  grid-template-columns: none;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border-radius: var(--mx-radius-md);
+}
+/* An 18px disc in a 28px target, over the corner of its file. */
+html[data-mixdog-mobile-tabs] .studio-attach-menu[data-phone-sheet] .studio-recent-x {
+  grid-template-columns: none;
+  top: -2px;
+  right: -2px;
+  width: 28px;
+  height: 28px;
+  min-height: 0;
+  padding: 5px;
+  border-radius: 50%;
+  color: var(--mx-grey-100);
+  background: var(--mx-media-scrim) content-box;
 }
 
 /* The + menu (ComposerAddMenu): rows led by their 20px glyph, a title over

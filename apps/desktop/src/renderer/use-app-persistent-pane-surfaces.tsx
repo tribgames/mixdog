@@ -137,8 +137,6 @@ export function useAppPersistentPaneSurfaces({
   openFileTab,
   openPreviewToSide,
   latestEditorLocation,
-  sidebarOpen,
-  toggleSidebar,
 }: {
   /** Absent where there is no side dock to host the preview. */
   openPreviewToSide?(leafId: string, project: string, rel: string, accessToken?: string): void;
@@ -153,8 +151,6 @@ export function useAppPersistentPaneSurfaces({
   ): void;
   openFileTab(project: string, rel: string, line?: number, accessToken?: string): void;
   latestEditorLocation: MutableRefObject<EditorNavigationLocation | null>;
-  sidebarOpen: boolean;
-  toggleSidebar(): void;
 }) {
   const pruneActivationLatch = (latched: Set<string>, owns: (selection: WorkspaceSelection) => boolean): void => {
     const openKeys = new Set<string>();
@@ -355,8 +351,6 @@ export function useAppPersistentPaneSurfaces({
           tabKey={key}
           paneLeafId={leafId}
           focused={descriptor.focused}
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={toggleSidebar}
           onOpenFile={openFileTab}
         />
       );

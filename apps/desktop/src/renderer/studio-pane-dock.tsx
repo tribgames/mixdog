@@ -2,10 +2,11 @@ import type { RefObject } from 'react';
 
 import type { StudioModelEntry, StudioOptionRow, StudioSliderRow } from './studio-route-menu-model';
 import { t } from './i18n';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import type { StudioSlotTarget } from './studio-attachments';
 import type { StudioBoard } from './studio-boards';
 import { type StudioCleanupRequest, StudioSelectionBar } from './studio-cleanup';
-import { StudioComposer } from './studio-composer';
+import { StudioComposer, StudioPhoneLine } from './studio-composer';
 import { type StudioNotice, StudioNoticeLine } from './studio-composer-notice';
 import type { StudioReference } from './studio-media-types';
 import type { StudioRecentItem } from './studio-pane-references';
@@ -26,6 +27,7 @@ export function StudioPaneDock({
   active,
   activeModel,
   allChecked,
+  balance,
   block,
   boardId,
   boards,
@@ -50,6 +52,7 @@ export function StudioPaneDock({
   keptCount,
   keptItems,
   kind,
+  kindsOffered,
   lane,
   modelEmptyText,
   modelEntries,
@@ -57,6 +60,7 @@ export function StudioPaneDock({
   moveToNewBoard,
   onAddFiles,
   onForgetRecent,
+  onKindChange,
   onOpenReference,
   onPromptChange,
   onSelectBoard,
@@ -85,6 +89,8 @@ export function StudioPaneDock({
   active: boolean;
   activeModel: string;
   allChecked: boolean;
+  /** The credits a connector account has left. */
+  balance: number | string | null;
   block: StudioNotice | null;
   boardId: string;
   boards: readonly StudioBoard[];
@@ -109,6 +115,7 @@ export function StudioPaneDock({
   keptCount: number;
   keptItems: StudioKeptItem[];
   kind: MediaKind;
+  kindsOffered: readonly MediaKind[];
   lane: MediaLane | null;
   modelEmptyText: string;
   modelEntries: StudioModelEntry[];
@@ -116,6 +123,7 @@ export function StudioPaneDock({
   moveToNewBoard: (ids: readonly string[]) => Promise<boolean>;
   onAddFiles: (files: FileList | File[], replace?: boolean, target?: StudioSlotTarget | null) => Promise<void>;
   onForgetRecent: (entry: StudioRecentItem) => void;
+  onKindChange: (kind: MediaKind) => void;
   onOpenReference: (reference: StudioReference, index: number) => Promise<void>;
   onPromptChange: (value: string) => void;
   onSelectBoard: (boardId: string) => void;
@@ -141,9 +149,10 @@ export function StudioPaneDock({
   warningNotice: StudioNotice | null;
   wayChoice: StudioWayChoice | null;
 }) {
+  const phone = usePhoneSurfaceMarked();
   return (
     <>
-      <div className="studio-dock">
+      <div className={phone ? 'studio-dock composer-region' : 'studio-dock'}>
         {/* Progress AND job failures live on the pending tile; the composer's top edge holds only
               pane-level notices, over the selection bar while it has the composer's place. */}
         {selecting && (
@@ -173,7 +182,7 @@ export function StudioPaneDock({
               }
               onExit={exitSelection}
             />
-            <div className="studio-composer-controls" />
+            {phone ? <StudioPhoneLine /> : <div className="studio-composer-controls" />}
           </>
         )}
         <StudioComposer
@@ -186,6 +195,8 @@ export function StudioPaneDock({
           keptCount={keptCount}
           kept={keptItems}
           kind={kind}
+          kindsOffered={kindsOffered}
+          balance={balance}
           price={price}
           priceOver={Boolean(spend)}
           lane={lane?.id || ''}
@@ -207,6 +218,7 @@ export function StudioPaneDock({
           onForgetRecent={onForgetRecent}
           onAttach={openAttach}
           onClearKept={handleClearKept}
+          onKindChange={onKindChange}
           onFiles={onAddFiles}
           onPickedFiles={handlePickedFiles}
           onGenerate={() => void generate()}

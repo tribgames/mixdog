@@ -9,6 +9,7 @@ import {
 } from 'react';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { isPhoneSurfaceMarked } from './mobile-surface';
 import { ProgressSpinner } from './ProgressSpinner';
 import type { StudioEdit, StudioEditEngine } from './studio-support';
 
@@ -204,8 +205,10 @@ export function StudioAreaEditor({
   }, [draft, tool, size, marks, undone, instruction]);
 
   useMobileBack(true, onCancel, 'modal');
+  // On a phone the keyboard would take the room of the picture to paint before anything is painted.
   useEffect(() => {
-    promptRef.current?.focus({ preventScroll: true });
+    if (isPhoneSurfaceMarked()) editorRef.current?.focus({ preventScroll: true });
+    else promptRef.current?.focus({ preventScroll: true });
   }, []);
   useEffect(() => {
     setPicture(null);
@@ -305,7 +308,8 @@ export function StudioAreaEditor({
   const begin = (event: ReactPointerEvent<HTMLCanvasElement>) => {
     if (event.button !== 0 || stroke.current) return;
     const canvas = event.currentTarget;
-    canvas.focus({ preventScroll: true });
+    // On a phone it takes the focus after the stroke: the keyboard put away by it moves the picture under the finger.
+    if (!isPhoneSurfaceMarked()) canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
     const scale = canvas.width / canvas.getBoundingClientRect().width;
     stroke.current = { pointer: event.pointerId, mark: { tool, size: size * scale, points: [pointAt(event)] } };
@@ -324,6 +328,7 @@ export function StudioAreaEditor({
     const current = stroke.current;
     if (!current || current.pointer !== event.pointerId) return;
     stroke.current = null;
+    if (isPhoneSurfaceMarked()) event.currentTarget.focus({ preventScroll: true });
     setMarks([...marks, current.mark]);
     setUndone([]);
   };

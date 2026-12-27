@@ -8,7 +8,7 @@ import { base64Bytes, type MediaBytes, mediaFile } from './studio-pane-support';
 import { callCapability, mediaUrl, type MediaAsset, type MediaAssetRead, type StudioApi } from './studio-support';
 import { rawNotice, type ScreenNotice, WordedError } from './ErrorNotice';
 
-type AssetUrl = (id: string, variant: 'original') => string;
+type AssetUrl = (id: string, variant: 'original' | 'display') => string;
 type MediaOpenApi = StudioApi | undefined;
 
 /** A server window's asset lives on the server: its original's server path,
@@ -126,6 +126,20 @@ export function createStudioMediaActions({
     return { bytes: base64Bytes(result.base64), mime: result.mime || asset.mime };
   };
 
+  /** A picture in the size the detail view shows, as a Blob address of its bytes: the byte lane's, which no cache keeps,
+   *  else over RPC, whose answer '' says there is none. */
+  const readDisplayPicture = async (asset: MediaAsset): Promise<string> => {
+    const url = assetUrl(asset.id, 'display');
+    const lane = url ? await fetch(url).catch(() => null) : null;
+    if (lane?.ok) return URL.createObjectURL(await lane.blob());
+    const result = (await callCapability(api, 'readMediaAsset', [
+      asset.id,
+      { variant: 'display', allowOriginal: false },
+    ])) as MediaAssetRead | null;
+    if (!result?.base64) return '';
+    return URL.createObjectURL(new Blob([base64Bytes(result.base64)], { type: result.mime || asset.mime }));
+  };
+
   // Web app Save: the phone app's native save, else the device share sheet
   // (Photos and Files on a phone) or a download link.
   const saveAsset = async (asset: MediaAsset) => {
@@ -187,5 +201,14 @@ export function createStudioMediaActions({
 
   const dispose = () => cancelCopyPromptSetter(setCopiedAssetId);
 
-  return { copyPrompt, dispose, hoverPreview, openAsset, openAssetFolder, readOriginalMedia, saveAsset };
+  return {
+    copyPrompt,
+    dispose,
+    hoverPreview,
+    openAsset,
+    openAssetFolder,
+    readDisplayPicture,
+    readOriginalMedia,
+    saveAsset,
+  };
 }
