@@ -257,16 +257,17 @@ const TOOL_NAMED_UNITS: Record<string, () => string> = {
 const AGENT_CALL_UNIT = 'Agent|call';
 const AGENT_REPLY_UNIT = 'Agent|reply';
 const COMMAND_REPORT_UNIT = 'Shell|Finished|command';
+const CHECK_IN_UNIT = 'Shell|Running|command';
 
-/** What a call counts as in its group: the report that a command ended in the background is no command run. */
+/** What a call counts as in its group: the report that a command ended in the background, or still runs, is no command run. */
 function summaryUnit(
   item: TranscriptItem,
   kind: StartedTaskKind | undefined
 ): ReturnType<typeof desktopToolActivityUnit> {
   const unit = desktopToolActivityUnit(item.name, item.args, kind, item.result);
   const { type, status } = asRecord(item.args) ?? {};
-  const ended = unit.category === 'Shell' && type === 'result' && status !== 'check-in';
-  return ended ? { ...unit, unitKey: COMMAND_REPORT_UNIT } : unit;
+  if (unit.category !== 'Shell' || type !== 'result') return unit;
+  return { ...unit, unitKey: status === 'check-in' ? CHECK_IN_UNIT : COMMAND_REPORT_UNIT };
 }
 
 /** What a call of the agent tool did, whoever the agent was: its details name it. */
@@ -724,6 +725,7 @@ const WORK_WORDS: Readonly<Record<string, (count: number) => string>> = {
   [AGENT_CALL_UNIT]: (count) => t('called agents {{count}} times', { count }),
   [AGENT_REPLY_UNIT]: (count) => t('{{count}} agent replies', { count }),
   [COMMAND_REPORT_UNIT]: (count) => t('{{count}} commands finished', { count }),
+  [CHECK_IN_UNIT]: (count) => t('{{count}} background tasks', { count }),
 };
 
 /** The kinds that come before others for the last place of a summary: edits, commands, reads, searches. */

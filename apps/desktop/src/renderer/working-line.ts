@@ -71,19 +71,19 @@ export const callsIn = (rows: readonly TranscriptRowModel[]): readonly Transcrip
 
 const thoughtWords = (): string => t('Thought (group)', { defaultValue: 'Thought' });
 
-/** What the line over a stretch of a turn's work says of it, at work or over: what its calls do, else what woke its turn. */
+/** What the line over a stretch of a turn's work says of it, at work or over: its calls and the reports that came among
+ *  them, all that stands under it once it is open. */
 export function turnWorkLabel(row: TurnWorkRow): string {
   // Without how long a thought took: beside the turn's own time it would be a second one.
   if (row.thoughts) return thoughtWords();
-  const calls = callsIn(row.rows);
-  if (calls.length > 0 || row.tools) return toolWorkSummary(calls, { total: row.tools ?? 0 });
-  const { agent = 0, shell = 0, other = 0 } = row.woke ?? {};
-  const said = [
-    agent > 0 ? t('{{count}} agent replies', { count: agent }) : '',
-    shell > 0 ? t('{{count}} commands finished', { count: shell }) : '',
-    other > 0 ? t('{{count}} background tasks', { count: other }) : '',
-  ].filter(Boolean);
-  return said.join(' · ') || (row.line ? thoughtWords() : t('Complete'));
+  const steps = row.rows.flatMap((own) => (own._tag === 'ToolActivity' ? flattenedToolActivityItems(own.items) : []));
+  if (steps.length > 0 || row.tools) {
+    const reports = steps.length - callsIn(row.rows).length;
+    return toolWorkSummary(steps, { total: (row.tools ?? 0) + reports });
+  }
+  const replies = row.woke?.agent ?? 0;
+  if (replies > 0) return t('{{count}} agent replies', { count: replies });
+  return row.line ? thoughtWords() : t('Complete');
 }
 
 /** How long thoughts took, where each states when it began and ended. */

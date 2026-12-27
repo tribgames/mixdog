@@ -119,6 +119,8 @@ test('a reply a report came after stands as it would had the report come once th
   const items = [user('u'), read('t1'), said('a1'), read('t2'), said('a2'), report('r1'), report('r2', 'shell')];
   const running = (count) => shape(fold(rowsOf(items.slice(0, count), { live: true })));
   assert.deepEqual(running(7), ['u', 'at work', 'a2', 'band'], 'the turn may end before it takes the reports up');
+  const [, line] = fold(rowsOf(items, { live: true }));
+  assert.deepEqual(shape(line.rows), ['t1', 'a1', 't2', 'a2'], 'nor are they counted in its line');
   items.push(thought('h'), read('t3'));
   assert.deepEqual(running(8), ['u', 'line 2', 'a2', 'at work woke 1/1/0', 'band']);
   assert.deepEqual(running(9), ['u', 'line 2', 'a2', 'at work woke 1/1/0', 'band']);

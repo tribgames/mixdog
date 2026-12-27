@@ -466,7 +466,7 @@ function foldRun(
       _tag: 'TurnWork',
       key,
       turnKey: entries[0]?.row.turnKey ?? '',
-      rows: entries.map(({ row }) => row),
+      rows: entries.filter((entry) => !unseen.has(entry)).map(({ row }) => row),
       open,
       ...(shown.length > 0 ? { shown: shown.map(({ row }) => row.key) } : {}),
       ...(thoughts ? { thoughts } : {}),

@@ -143,7 +143,7 @@ test('a group says what was done by kind: the two that came first, the best rank
   );
 });
 
-test('the line over the work says the same of calls that run as of calls that are over, and what woke a turn with none', () => {
+test('the line over the work says the same of calls that run as of calls that are over, and counts the reports among them', () => {
   const runs = (item) => ({ ...item, result: undefined, completedAt: undefined });
   const calls = [call('read', { file_path: 'a.ts' }), call('grep', { pattern: 'x' }), call('shell', { command: 'x' })];
   const row = (items, more) => ({ rows: [{ _tag: 'ToolActivity', items }], ...more });
@@ -151,9 +151,15 @@ test('the line over the work says the same of calls that run as of calls that ar
   assert.equal(turnWorkLabel(row(calls.map(runs), { line: true })), says);
   assert.equal(turnWorkLabel(row([calls[0], ...calls.slice(1).map(runs)], { line: true })), says);
   assert.equal(turnWorkLabel(row(calls, { tools: 3 })), says);
-  const woke = { agent: 2, shell: 1, other: 0 };
+  const report = (name, status = 'completed') => call(name, { type: 'result', status, task_id: 't1', surface: name });
+  const reports = [report('agent'), report('agent'), report('shell')];
+  const joined = `${says} and made 3 more tool calls`;
+  assert.equal(turnWorkLabel(row([...calls.map(runs), ...reports], { line: true })), joined);
+  assert.equal(turnWorkLabel(row([...calls, ...reports], { tools: 3 })), joined);
   for (const state of [{ line: true }, { tools: 0 }])
-    assert.equal(turnWorkLabel(row([], { woke, ...state })), '2 agent replies · 1 command finished');
+    assert.equal(turnWorkLabel(row(reports, state)), '2 agent replies, 1 command finished');
+  assert.equal(turnWorkLabel(row([report('shell', 'check-in')], { line: true })), '1 background task');
+  assert.equal(turnWorkLabel(row([], { woke: { agent: 1, shell: 0, other: 0 }, tools: 0 })), '1 agent reply');
   assert.equal(turnWorkLabel(row([], { line: true })), 'Thought');
 });
 
