@@ -31,7 +31,7 @@ Questa versione ti permette di personalizzare il campo di input su PC e telefono
 - **Vista della risposta** — Aggiunta la compressione del lavoro di ogni turno in una sola riga sopra la risposta con tempo trascorso e numero di strumenti. Scegli «Concisa» (predefinita), «Completa» o «Solo risposta» in Impostazioni → Generale → Vista della risposta.
 - **Visualizzazione del ragionamento** — Aggiunta la possibilità di mantenere compresso il ragionamento del modello sopra la risposta per espanderlo quando serve.
 - **Archiviazione** — Aggiunta la sezione Impostazioni → Archiviazione per vedere cosa occupa spazio, visualizzare in anteprima cosa verrà rimosso ed eliminare gli elementi uno per uno o con «Pulisci tutto». Anche i nuovi download e la generazione di immagini o video si mettono in pausa quando lo spazio libero su disco scarseggia.
-- **Statistiche** — Aggiunta la finestra Statistiche per confrontare modelli popolari, abbonamenti e prestazioni. Include solo gli utenti che aderiscono al messaggio una tantum «Partecipa alle statistiche» (disattivato finché non accetti), non raccoglie mai dati personali, chat, codice o file, e apre ogni pagina non appena partecipano abbastanza utenti.
+- **Statistiche** — Aggiunta la finestra Statistiche per confrontare modelli popolari, abbonamenti e prestazioni; un popup chiede una sola volta se partecipare, conteggiando subito gli ultimi 7 giorni e mostrando i dati fin dal primo partecipante. Raccoglie solo cifre di utilizzo — mai dati personali né il contenuto di chat, codice o file — e puoi disattivare la partecipazione in Impostazioni → Generale in qualsiasi momento, mentre il numero di connessioni e la versione dell’app vengono conteggiati indipendentemente dalla partecipazione.
 - **Layout del campo di input** — Aggiunti layout separati per il campo di input su PC e telefono, e per Nuova attività e chat. In Impostazioni → Campo di input, scegli tra Utilizzo, Contesto, Ora, Progetto, Altre conversazioni, PR, Risultati, Pianificazioni e Studio; ciascuno si apre subito sopra il campo di input.
 - **Modalità finestra separata** — Aggiunte finestre separate per conversazioni, terminale, browser, Visualizza, Studio e Impostazioni, anche su un altro monitor. Trascina una scheda o il titolo di un pannello verso l’esterno per aprirlo e verso l’interno per riportarlo indietro; chiudere la finestra di un terminale staccato termina il terminale (#420).
 - **Pannelli flessibili** — Aggiunta la possibilità di impilare, riordinare e staccare pannelli come File e Utilizzo tra pannelli laterali e riquadri divisi trascinandone le icone o i titoli.
@@ -49,7 +49,7 @@ Questa versione ti permette di personalizzare il campo di input su PC e telefono
 - I comandi del terminale in attesa di input (come `sudo`, password o `y/n`) ora chiedono risposta con lo stesso stile di scheda delle schede di approvazione, così puoi rispondere subito.
 - Gli aggiornamenti che includono nuove funzionalità aprono ora una volta un piccolo popup con le novità principali.
 - Popup, campi di testo, caselle di controllo e pulsanti condividono ora un aspetto uniforme su PC e telefono.
-- Le schede di approvazione chiedono ora in parole chiare e mostrano per primi il comando o il contenuto. Su PC e telefono «Nega», «Consenti sempre» e «Consenti una volta» restano affiancati e nessuna azione irreversibile viene evidenziata.
+- Le schede di approvazione chiedono ora in parole chiare e mostrano per primi il comando o il contenuto. Accanto a «Nega» e «Consenti una volta» compare al massimo un pulsante per mantenere il permesso, come «Consenti per questa conversazione», in base alla richiesta; nessuna azione irreversibile viene evidenziata.
 - Le sessioni su PC si aprono ora per impostazione predefinita in «Scheda singola» per risparmiare memoria; puoi tornare a «Più schede» in Impostazioni → Schermo → Schede delle sessioni.
 - Le conversazioni riaperte caricano prima i messaggi visibili, e l’app per telefono mostra subito l’ultima conversazione locale crittografata e l’elenco delle chat mentre si connette al PC.
 - Per i comandi di lunga durata l’agente controlla di tanto in tanto e resta in silenzio quando non c’è nulla da segnalare. L’elenco in background mostra i comandi solo dopo 5 secondi.
@@ -57,17 +57,21 @@ Questa versione ti permette di personalizzare il campo di input su PC e telefono
 - In Contesto i valori dei token per sezione restano più vicini all’utilizzo effettivo ove supportato e non mostrano più un simbolo di approssimazione davanti ai numeri.
 - L’elenco Utilizzo e Impostazioni → Provider condividono ora lo stesso ordine personalizzato dei provider; trascina i nomi dei provider per riordinarli.
 - La selezione automatica delle skill legge ora fino a 250 caratteri della descrizione di ciascuna skill anziché 100 (#570).
+- Studio sul telefono è ora organizzato come una conversazione, con gli strumenti di dimensione, selezione e pulizia in alto, e mostra le immagini grandi nitide anziché sfocate.
 
 ### Correzioni di bug
 
 - Risolto il problema dell’indicatore di completamento dell’agente che scompariva e riappariva.
 - Risolto il mancato avvio di Visualizza dopo che l’app era rimasta aperta a lungo.
 - Risolti i ricordi di conversazioni eliminate che rimanevano, i valori sensibili esposti nell’output e il comportamento incoerente modificando ripetutamente documenti o usando schede del terminale condivise (#702).
+- Risolto il problema per cui chiudere o aggiornare l’app eliminava i messaggi in attesa in coda e metteva in pausa un obiettivo attivo; ora entrambi proseguono dopo il riavvio (#705).
+- Risolto il problema dei messaggi riportati nel campo di input che perdevano allegati con lo stesso nome o mescolavano dettagli dell’immagine nel testo.
 - Risolta una voce 0.0% che compariva brevemente e scompariva nell’elenco Contesto lasciando uno spazio vuoto.
 - Risolto il problema per cui elementi creati, modificati o eliminati in Bot, Progetti, Pianificazioni, Webhook o Skill sul telefono non comparivano sul PC (e viceversa) finché non si riapriva la vista; ora le modifiche appaiono subito.
-- Risolti gli elenchi a discesa nel browser integrato che non si aprivano o non permettevano di selezionare voci, e lo schermo del telefono che andava a scatti su connessioni lente o manteneva la pagina precedente dopo il cambio scheda.
+- Risolti gli elenchi a discesa nel browser integrato che non si aprivano o non permettevano di selezionare voci, gli indirizzi `localhost` e IP digitati nella barra degli indirizzi che fallivano perché aperti in `https`, e lo schermo del telefono che andava a scatti su connessioni lente o manteneva la pagina precedente dopo il cambio scheda.
 - Risolte le conversazioni che si bloccavano con un errore dopo aver cambiato provider, account o modello nel mezzo della chat.
-- Risolto l’errore delle chiavi OpenAI API di organizzazioni non verificate con i modelli di ragionamento.
+- Risolto l’errore delle chiavi OpenAI API di organizzazioni non verificate con i modelli di ragionamento, e quello dei provider personalizzati sull’endpoint compatibile con OpenAI di Google non appena un modello Gemini usava uno strumento.
+- Risolto il calcolo errato di alcuni costi di utilizzo, tra cui ricerche web, input audio, modalità veloce, richieste lunghe di Grok Fast e immagini create con un abbonamento ChatGPT. Anche gli importi passati che la cronologia mostra errati, come ricerche web conteggiate due volte o una tariffa sbagliata, vengono corretti una sola volta.
 - Risolti i tasti del terminale illeggibili nel tema chiaro sul telefono e il tema scuro non applicato al campo di input mobile.
 - Risolto il salto della posizione di lettura ridimensionando la finestra, durante la scrittura di una risposta lunga o al termine di uno strumento o di una risposta, e il testo che continuava a scorrere dopo un leggero scorrimento verso l’alto durante una risposta.
 - Risolto il taglio del lato destro dell’elenco delle sessioni in una finestra stretta.
@@ -77,12 +81,13 @@ Questa versione ti permette di personalizzare il campo di input su PC e telefono
 - Risolti gli spazi vuoti al posto del ramo o dei file sopra il campo di input sul telefono al ritorno nell’app; le letture interrotte da una perdita di connessione ora riprovano anziché mostrare errori.
 - Risolto Visualizza su telefono che non si apriva mentre il PC calcolava le modifiche, copriva un altro pannello laterale aperto al termine di una risposta o non mostrava immagine né versione sulla scheda Visualizza nelle conversazioni mobili.
 - Risolta l’impossibilità di cambiare «Vista Markdown predefinita» in Impostazioni → Generale sul telefono.
-- Risolta la sovrapposizione del testo digitato al percorso della cartella a inizio riga su Windows dopo aver spostato un terminale in uno spazio più stretto o averne ridimensionato la larghezza.
+- Risolto il terminale posizionato in fondo che scorreva verso l’alto al variare delle dimensioni o dello zoom, e la sovrapposizione del testo digitato al percorso della cartella a inizio riga su Windows dopo aver spostato un terminale in uno spazio più stretto o averne ridimensionato la larghezza.
 - Risolti i crash su Windows dopo un’elaborazione prolungata di immagini (#699) e la chiusura del processo in background quando Windows nega memoria per un nuovo thread.
 - Risolti un crash all’avvio su macOS 15 nel processo in background e le risposte che ignoravano la lingua preferita di macOS, anche all’avvio dal Dock (#695).
-- Risolti Pianificazioni che non mostrava il prossimo orario di esecuzione di una pianificazione appena salvata e gli orari dei commit nella cronologia di Controllo del codice sorgente mostrati sempre in inglese.
+- Risolti Pianificazioni che non mostrava il prossimo orario di esecuzione di una pianificazione appena salvata, gli orari dei commit nella cronologia di Controllo del codice sorgente mostrati sempre in inglese e le particelle coreane che non corrispondevano alla pronuncia del nome inglese precedente.
 - Risolti i comandi `gh api` di sola lettura inviati in pipe a un altro programma che chiedevano l’approvazione per l’eliminazione (#697).
-- Risolti i documenti Word creati da HTML che lasciavano un PDF di verifica nella stessa cartella (#338).
+- Risolti i documenti Word creati da HTML che lasciavano un PDF di verifica nella stessa cartella e i documenti modificati salvati con un altro nome che vi lasciavano una copia di lavoro (#338).
+- Risolto il mancato avvio degli agenti che lavorano in una copia separata del progetto quando non è possibile installarne le dipendenze.
 
 ## v1.5.9 - 2026-12-24
 
