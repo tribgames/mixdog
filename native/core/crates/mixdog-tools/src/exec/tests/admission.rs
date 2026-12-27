@@ -191,6 +191,3 @@ async fn running_background_jobs_do_not_count_toward_shell_limit() {
         rig.task.call(&ctx(&rig, &format!("c-{id}")), serde_json::json!({"action": "cancel", "task_id": id})).await.unwrap();
     }
 }
-
-#[cfg(unix)]
-type PriorityRaw = Option<i32>;

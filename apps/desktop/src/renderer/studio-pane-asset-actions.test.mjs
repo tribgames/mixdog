@@ -1027,6 +1027,7 @@ const galleryProps = (asset, refActionState, overrides = {}) => ({
   rowHeight: 160,
   selectedId: '',
   selecting: false,
+  sharpOf() {},
   thumbs: {},
   tileSize: 3,
   tileSizes: [2, 3, 4],

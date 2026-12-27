@@ -311,7 +311,7 @@ diverge('model', 'open', [
   'route/set|contextPercent 0 (the runtime snaps it to a 10% step from 10 to 100, as the phone sent it)',
 ]);
 diverge('model', 'wording', ['route/set|model null', 'route/set|model too long']);
-diverge('prompt', 'wording', ['turn/start|text null only']);
+diverge('prompt', 'wording', ['turn/start|text null only', 'thread/start|worktree newWorktree beside a mode']);
 diverge('prompt', 'open', [
   'turn/start|stored text part',
   'turn/start|image stored by reference',

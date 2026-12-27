@@ -740,11 +740,12 @@ mod search_audit_tests {
 
     use super::super::read::ReadTool;
     use super::super::tests::{context_seeded, context_seeded_local, small_dir, text_of};
-    use super::{FindTool, GlobTool};
+    use super::FindTool;
 
     #[cfg(windows)]
     #[tokio::test]
     async fn glob_matches_case_insensitively_on_windows() {
+        use super::GlobTool;
         let (_dir, root) = small_dir();
         let ctx = context_seeded_local(
             &root,

@@ -403,7 +403,6 @@ fn a_core_of_the_requested_build_and_mode_is_still_attached_to_and_nothing_is_st
 #[cfg(unix)]
 mod peer {
     use super::super::peer_closed;
-    use std::os::fd::AsRawFd;
 
     fn pipe() -> (i32, i32) {
         let mut fds = [0; 2];

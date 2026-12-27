@@ -432,13 +432,12 @@ fn serve(desktop_confirmation_pipe: bool, owner_stdin: bool) -> ExitCode {
     ExitCode::from(mixdog_app_server_daemon::crash_record::serve_recorded(start) as u8)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
     /// Regression: Ctrl+C stopped no command of a terminal whose core was started in a process group of its own. The test runs
     /// itself as that core, which runs it again as the command.
-    #[cfg(windows)]
     #[test]
     fn a_command_of_a_detached_core_ends_on_ctrl_c() {
         use std::os::windows::process::CommandExt;

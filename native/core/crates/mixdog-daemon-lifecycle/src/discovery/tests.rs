@@ -63,19 +63,6 @@ fn denied() -> io::Error {
 }
 
 #[cfg(unix)]
-const RETRY_TABLE: &[(i32, Option<bool>)] = &[
-    (libc::EPERM, Some(true)),
-    (libc::EACCES, Some(true)),
-    (libc::EBUSY, Some(false)),
-    (libc::EEXIST, Some(false)),
-    (libc::ENOENT, None),
-    (libc::EROFS, None),
-    (libc::EXDEV, None),
-    (libc::ENOSPC, None),
-    (libc::EAGAIN, None),
-];
-
-#[cfg(unix)]
 #[test]
 fn discovery_is_owner_only() {
     use std::os::unix::fs::PermissionsExt;

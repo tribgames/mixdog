@@ -116,10 +116,10 @@ fn forward_signals(pid: u32) -> Option<(signal_hook::iterator::Handle, std::thre
     Some((handle, thread))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
+    use super::exit_code;
 
-    #[cfg(unix)]
     #[test]
     fn a_signal_death_is_128_plus_the_signal() {
         use std::os::unix::process::ExitStatusExt;
