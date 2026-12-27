@@ -677,7 +677,6 @@ function toolActivityRowNode(
     quietTools,
     turnCards,
     line,
-    goesOn,
   }: {
     disclosureScope: string;
     settledItems: readonly TranscriptItem[];
@@ -687,9 +686,8 @@ function toolActivityRowNode(
     cardKey?: string;
     quietTools: boolean;
     turnCards?: TurnCardsSeat;
-    /** `ToolActivityGroup`'s `line` and `goesOn`. */
+    /** `ToolActivityGroup`'s `line`. */
     line?: WorkingLine | null;
-    goesOn?: boolean;
   }
 ): ReactNode {
   // Questions leave the tool roll-up: a waiting one is the live card, an
@@ -717,7 +715,6 @@ function toolActivityRowNode(
             liveOutput={row.open === true ? liveOutput : undefined}
             line={line}
             running={row.open === true}
-            goesOn={goesOn}
             made={row.made}
             bare={row.bare || row.apart}
           />
@@ -876,12 +873,9 @@ export function transcriptRowNode(
     dayDividerAt,
     tail = true,
     line,
-    goesOn,
   }: {
     /** The working line, where the row is the group the turn is at work in (transcript-rows.ts `line`). */
     line?: WorkingLine | null;
-    /** Something came after the row, a group the turn is not at work in (transcript-rows.ts `goesOnAfter`). */
-    goesOn?: boolean;
     /** The row, or the reply a `BandRest` row follows, is the transcript's last but its working band (default): only its
      *  text reveals paced, and only its status line stands in the band's room. */
     tail?: boolean;
@@ -970,7 +964,6 @@ export function transcriptRowNode(
       quietTools,
       turnCards,
       line,
-      goesOn,
     });
   }
   return assistantRowNode(row, {

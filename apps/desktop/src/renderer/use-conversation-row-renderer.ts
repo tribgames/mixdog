@@ -72,7 +72,6 @@ import type { ConversationProps } from './conversation-pane-props';
 import { hostedLineNode, type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import {
-  goesOnAfter,
   groupSteps,
   lastTurnEnd,
   type ToolActivityRow,
@@ -647,13 +646,10 @@ export function useConversationRowRenderer({
           questionCard,
           cardKey,
         };
-        if (targetRow._tag === 'ToolActivity') {
-          if (targetRow.line === undefined) options.goesOn = goesOnAfter(whole, own);
-          else
-            options.line = targetRow.line
-              ? (said) => createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed, said })
-              : null;
-        }
+        if (targetRow._tag === 'ToolActivity' && targetRow.line !== undefined)
+          options.line = targetRow.line
+            ? (said) => createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed, said })
+            : null;
         return targetRow._tag === 'Thinking' && !targetRow.hosted
           ? createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed })
           : transcriptRowNode(targetRow, options);

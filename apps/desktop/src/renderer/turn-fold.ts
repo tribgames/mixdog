@@ -23,10 +23,11 @@ type BandRow = Extract<Row, { _tag: 'Thinking' }>;
 
 // The rows of a turn with its work behind one line. A run (a prompt, or what the runtime woke the model with, to the next)
 // is cut into stretches by what always stands outside: the person's messages, questions, errors, the dividers of the
-// conversation; and where a reply had ended when a report set the model to work again, as if that had begun a turn of its
-// own. The line of a stretch takes the place of its rows and tells what was used there; what they made for the person, the
-// words that answer a message sent meanwhile and the newest words stand under it. How the turn goes, and how long it took,
-// is told under all of it: by the band, and by the end that takes its place.
+// conversation; where a reply had ended when a report set the model to work again, as if that had begun a turn of its own;
+// and after words that answer the person's message before any call is made, which stand like the end of a turn. The line of
+// a stretch takes the place of its rows and tells what was used there; what they made for the person and the newest words
+// stand under it. How the turn goes, and how long it took, is told under all of it: by the band, and by the
+// end that takes its place.
 
 const inRun = (row: Row | undefined): boolean =>
   row?._tag === 'UserMessage' && Boolean(row.item.steered || row.item.steer);
@@ -182,9 +183,8 @@ const itemsOf = (row: Row): readonly TranscriptItem[] => {
 /** The same, each call of a card that holds several by itself. */
 const stepsOf = (row: Row): readonly TranscriptItem[] => itemsOf(row).flatMap(toolCallsOf);
 
-/** `kept`: a row that stands outside the line without ending its stretch. `answers`: words that answer a message sent while
- *  the turn ran. `woken`: words of a stretch a report began. */
-type Entry = { row: Row; does: 'work' | 'text' | 'kept' | 'aside'; answers?: true; woken?: true };
+/** `kept`: a row that stands outside the line without ending its stretch. `woken`: words of a stretch a report began. */
+type Entry = { row: Row; does: 'work' | 'text' | 'kept' | 'aside'; woken?: true };
 type Part = { entries: Entry[]; woken?: true; row?: undefined } | { entries?: undefined; row: Row; divides: boolean };
 
 export interface TurnFoldInput {
@@ -206,11 +206,11 @@ const isReportEntry = ({ row, does }: Entry): boolean => does === 'work' && step
 function readRun(run: Rows) {
   const parts: Part[] = [];
   let entries: Entry[] | null = null;
-  // A message of the person was read, and the words that come next answer it.
-  let answers = false;
   // Where the reports begin that came right after words, which had ended the reply: no call of theirs stands between.
   let heard = -1;
   let woken = false;
+  // No call was made yet since the person's message.
+  let answers = false;
   let end: TranscriptItem | undefined;
   let stopped = false;
   let prompted = false;
@@ -221,6 +221,7 @@ function readRun(run: Rows) {
     parts.push({ entries, woken: true });
     heard = -1;
     woken = true;
+    answers = false;
   };
   const outside = (row: Row, divides = false) => {
     entries = null;
@@ -228,24 +229,25 @@ function readRun(run: Rows) {
     woken = false;
     parts.push({ row, divides });
   };
-  const behind = (row: Row, does: Entry['does'], own?: Pick<Entry, 'answers'>) => {
+  const behind = (row: Row, does: Entry['does']) => {
     if (entries && does !== 'aside' && (heard >= 0 || entries.at(-1)?.does === 'text')) {
       const [first, ...others] = stepsOf(row);
       if (heard < 0 && first && isReport(first)) heard = entries.length;
       if (first && !(isReport(first) && others.every(isReport))) wake();
     }
+    if (answers && does === 'work' && heard < 0 && entries?.some((entry) => entry.does === 'text')) entries = null;
+    if (isCalls(row)) answers = false;
     if (!entries) {
       entries = [];
       parts.push({ entries });
     }
-    entries.push({ row, does, ...own, ...(woken && does === 'text' ? { woken } : {}) });
+    entries.push({ row, does, ...(woken && does === 'text' ? { woken } : {}) });
   };
   for (const row of run) {
     if (row._tag === 'UserMessage') {
-      const read = Boolean(row.item.steered);
       if (!inRun(row)) prompted = true;
-      answers ||= read;
-      outside(row, read);
+      outside(row, Boolean(row.item.steered));
+      answers = true;
     } else if (row._tag === 'Error') {
       end ??= row.item;
       stopped = true;
@@ -259,13 +261,13 @@ function readRun(run: Rows) {
           if (part.items.some(holdsAskUser)) {
             wake();
             outside(part, true);
+            answers = false;
           } else behind(part, 'work');
         }
     } else if (row._tag !== 'AssistantPart') outside(row);
     else if (row.item.kind === 'assistant') {
       if (end) outside(row);
-      else behind(row, 'text', answers ? { answers } : undefined);
-      answers = false;
+      else behind(row, 'text');
       end ??= row.completion;
     } else if (row.item.kind === 'turndone') {
       end = row.item;
@@ -412,6 +414,7 @@ function foldRun(
   const goesOn = !end && band?._tag === 'Thinking';
   const live = goesOn && band.active;
   const stretches = parts.filter((part) => part.entries?.some(({ does }) => does === 'work'));
+  const calling = parts.filter((part) => part.entries?.some(({ row }) => isCalls(row)));
   const last = parts.findLastIndex((part) => part.entries);
   const after = parts.slice(last + 1).flatMap((part) => (part.row && part.divides ? [part.row] : []));
   const lastOpen = last >= 0 && after.every(isDivider);
@@ -435,17 +438,17 @@ function foldRun(
       out.push(part.row);
       continue;
     }
-    const { entries } = part;
     const isLast = index === last && lastOpen;
     const working = live && isLast && !divided;
     // A report that comes under the words waits unseen: the turn may end before it takes that up.
-    const waiting = goesOn && isLast ? entries.slice(entries.findLastIndex(({ does }) => does === 'text') + 1) : [];
-    const unseen = new Set(waiting.length < entries.length && waiting.every(isReportEntry) ? waiting : []);
-    if (!entries.some((entry) => entry.does === 'work' && !unseen.has(entry))) {
+    const come = part.entries;
+    const told = goesOn && isLast ? come.findLastIndex(({ does }) => does === 'text') + 1 : 0;
+    const entries = told > 0 && come.slice(told).every(isReportEntry) ? come.slice(0, told) : come;
+    if (!entries.some(({ does }) => does === 'work')) {
       for (const entry of entries) {
         const { row, does } = entry;
         const shows = does === 'text' && !isWord(entry) ? cardRow(row, run, prompted) : row;
-        if (shows && !unseen.has(entry)) out.push(shows);
+        if (shows) out.push(shows);
       }
       continue;
     }
@@ -456,7 +459,7 @@ function foldRun(
     // The newest words of every stretch stand: what came last before a message of the person is what he answered.
     const newest = entries.findLast(isWord)?.row;
     const stands = (entry: Entry) =>
-      entry.does === 'kept' || (isWord(entry) && (entry.answers || entry.row === newest || stays.has(entry.row.key)));
+      entry.does === 'kept' || (isWord(entry) && (entry.row === newest || stays.has(entry.row.key)));
     const shown = open ? [] : entries.filter(stands);
     const tail = entries.findLast(({ does }) => does !== 'kept');
     const trailing = isLast && tail?.does === 'text' ? tail.row : undefined;
@@ -466,7 +469,7 @@ function foldRun(
       _tag: 'TurnWork',
       key,
       turnKey: entries[0]?.row.turnKey ?? '',
-      rows: entries.filter((entry) => !unseen.has(entry)).map(({ row }) => row),
+      rows: entries.map(({ row }) => row),
       open,
       ...(shown.length > 0 ? { shown: shown.map(({ row }) => row.key) } : {}),
       ...(thoughts ? { thoughts } : {}),
@@ -479,7 +482,8 @@ function foldRun(
       if (trailing?._tag === 'AssistantPart' && trailing.live) own.writing = true;
     } else {
       own.tools = callsIn(own.rows).length;
-      const alone = stretches.length === 1 && !parts.some((other) => other.row && other.divides);
+      const [counted, ...others] = calling.length > 0 ? calling : stretches;
+      const alone = part === counted && others.length === 0 && !parts.some((other) => other.row && other.divides);
       if (alone && end) own.tools = Math.max(own.tools, Number(end.toolCount) || 0);
     }
     const was = held.get(key);

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 installTestDom(null, {
@@ -105,6 +106,30 @@ test('Show full output: loading, retry after a failure, then the full text repla
   assert.equal(again.button().textContent, 'Show full output');
   assert.equal(reads.length, 2, 'no read until asked');
   await again.unmount();
+});
+
+test('a cut thought reads the rest by itself as it opens, and never offers the button for it', async () => {
+  resetFullToolOutputs();
+  const pending = deferred();
+  let reads = 0;
+  window.mixdogDesktop = {
+    readTranscriptItem: () => {
+      reads += 1;
+      return pending.promise;
+    },
+  };
+  const thought = { ...CUT, id: 'thought-1', kind: 'thought', name: undefined };
+  const first = renderToStaticMarkup(React.createElement(Harness, { item: thought, wanted: true }));
+  assert.match(first, /Loading…/u, 'before its read has begun');
+  const view = await mount(thought);
+  assert.equal(reads, 0, 'shut, it reads nothing');
+  await view.render({ item: thought, wanted: true });
+  assert.equal(reads, 1);
+  assert.equal(view.button().textContent, 'Loading…');
+  await act(async () => pending.resolve({ id: 'thought-1', result: FULL }));
+  assert.equal(view.result(), FULL);
+  assert.equal(view.button(), null);
+  await view.unmount();
 });
 
 test('a row that changed is never shown a text fetched for its earlier revision', async () => {

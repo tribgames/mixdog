@@ -29,7 +29,7 @@ import { requestReaderReturn } from './transcript-jump';
 import { type ReaderPlace, readerPlaceNow } from './transcript-list-reader-place';
 import { TOOL_DISCLOSURES, toolDisclosuresOf } from './transcript-tool-ui';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { adoptLentWork, lentWork, openedWorkOf, setOpenedWork } from './working-line';
+import { adoptLentWork, lentWork } from './working-line';
 import { arriveTakes, leaveTakes } from './use-composer-dictation';
 import { stoppedSubmission } from './use-composer-submission';
 import {
@@ -54,8 +54,6 @@ export interface ConversationHandover {
   /** Null for a reader who follows the end. */
   place: ReaderPlace | null;
   parts: [string, unknown][];
-  /** The turn whose work the reader has open over its line. */
-  openedWork: string;
   /** The stretches of its turns' work the reader opened or shut (working-line.ts). */
   chosenWork?: [string, boolean][];
   submissionIds: string[];
@@ -100,7 +98,6 @@ export async function collectConversation(sessionId: string): Promise<SeparateHa
       string,
       unknown,
     ][],
-    openedWork: openedWorkOf(sessionId),
     chosenWork: lentWork(sessionId),
     submissionIds: ownSubmissionIdsNow(),
     promptRestores: appliedPromptRestores.get(sessionId) ?? null,
@@ -211,7 +208,6 @@ export function restoreConversation(sessionId: string, handover: SeparateHandove
   adoptReplyQuotes(sessionId, handover.quotes);
   adoptVisualizeFeedback(sessionId, handover.feedback);
   adoptHandedOver(sessionId, handover.parts);
-  setOpenedWork(sessionId, handover.openedWork);
   adoptLentWork(sessionId, handover.chosenWork ?? []);
   if (handover.undoOffer) updateSessionUndo(sessionId, { offer: handover.undoOffer });
   if (handover.undoFailure) updateSessionUndo(sessionId, { failure: handover.undoFailure });

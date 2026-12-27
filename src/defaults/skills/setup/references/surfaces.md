@@ -47,9 +47,10 @@ The app that shows the conversation opens it and returns `opened:true`. There is
   Reply style is here too (`set_appearance` `replyStyle`).
 - Settings → Display: display language, time format, start screen, side panels
   and their position, session tabs, link preview, markdown default view, plus
-  desktop-only "Expand tool activity" (collapsed / commands and edits /
-  everything; `set_appearance` `toolActivityExpansion`, saved per device;
-  `Ctrl+O` toggles everything open for the current window).
+  desktop-only "Expand tool activity" (which groups of calls start open, each
+  call shut: collapsed / commands and edits / everything; `set_appearance`
+  `toolActivityExpansion`, saved per device; `Ctrl+O` toggles every call open
+  for the current window).
 - Settings → AI behavior (rail section): Context, Work style, and Worktrees;
   Output style and Delegation mode moved to Settings → Harness configuration.
 - Settings → Work style: Web search (Load instruction files moved to

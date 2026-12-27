@@ -403,7 +403,7 @@ export function useTranscriptRows({
     Boolean(busy || commandBusy || liveItem) &&
     !liveOfEndedTurn &&
     (tentativeIdleEnd === endId || (timed && !activityOfEndedTurn) || Boolean(liveItem));
-  // Keep the 40px band slot mounted and hold turn-end cards while any assistant row in the trailing turn
+  // Keep the band's slot mounted and hold turn-end cards while any assistant row in the trailing turn
   // (including before a standalone tool-ending `turndone`) is still visually draining paced text or
   // awaiting its final off-thread parse.
   const closingAssistantKeysSig =

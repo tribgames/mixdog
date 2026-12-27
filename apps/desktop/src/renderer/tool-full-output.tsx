@@ -488,9 +488,9 @@ function mergeFullOutput(item: TranscriptItem, loaded: LoadedToolOutput, memberR
 /** The host cuts a long tool output from a phone's copy of the transcript
  *  (`remoteOutputTruncated`; an older row's output to its first lines) and
  *  sends an edit's diff as a digest (`uiDiffSummary`). `readTranscriptItem`
- *  returns the uncut text. Digest-only diffs and previously requested full
- *  output reload on expansion (`wanted`); an unread cut output waits for the
- *  button unless the idle prefetch already filled it. */
+ *  returns the uncut text. Digest-only diffs, a thought's words and previously
+ *  requested full output load on expansion (`wanted`); an unread cut output waits
+ *  for the button unless the idle prefetch already filled it. */
 export function useFullToolOutput(sessionId: string, item: TranscriptItem, wanted: boolean): FullToolOutput {
   const surfaceActive = useSurfaceActive();
   const outputCut = toolOutputCut(item);
@@ -530,8 +530,8 @@ export function useFullToolOutput(sessionId: string, item: TranscriptItem, wante
       if (failure) failure.manual = true;
     }
   }, [key, loaded, status, wanted, surfaceActive]);
-  const autoLoad =
-    surfaceActive && wanted && (diffCut || readKeys.get(key)?.viewed === true) && load !== null && status === 'idle';
+  const loadsOpen = diffCut || item.kind === 'thought' || readKeys.get(key)?.viewed === true;
+  const autoLoad = surfaceActive && wanted && loadsOpen && load !== null && status === 'idle';
   // \key\ re-arms the load when the row changes while it stays open.
   // biome-ignore lint/correctness/useExhaustiveDependencies: \key\ is the trigger, not a value the effect reads
   useEffect(() => {
@@ -541,7 +541,8 @@ export function useFullToolOutput(sessionId: string, item: TranscriptItem, wante
     item: merged,
     outputCut,
     copyPending: outputCut && !loaded,
-    loading: status === 'loading',
+    // What loads by itself says so from its first frame: the read starts after that one.
+    loading: status === 'loading' || autoLoad,
     failed: status === 'failed',
     load,
   };
@@ -560,13 +561,13 @@ export function FullToolOutputButton({ output }: { output: FullToolOutput }) {
       onPointerDown={(event) => event.stopPropagation()}
       onClick={output.load}
     >
-      {fullOutputButtonLabel(output, t('Show full output'))}
+      {fullOutputButtonLabel(output)}
     </button>
   );
 }
 
-export function fullOutputButtonLabel(output: FullToolOutput, ask: string): string {
+function fullOutputButtonLabel(output: FullToolOutput): string {
   if (output.loading) return t('Loading…');
   if (output.failed) return t('Retry');
-  return ask;
+  return t('Show full output');
 }

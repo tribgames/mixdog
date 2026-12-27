@@ -845,8 +845,8 @@ function usePacedPhase(phase: string): { shown: string; nowMs: number } {
   return { shown: known.shown, nowMs };
 }
 
-/** The time and the output count to name; 0 names none. */
-function liveActivityMeta(elapsedMs: number, tokens: number): ReactNode {
+/** The time and the output count to name; 0 names none. `then`: what is said after them. */
+function liveActivityMeta(elapsedMs: number, tokens: number, then = ''): ReactNode {
   const elapsed = formatTurnDuration(elapsedMs);
   const meta = buildSpinnerMeta({ outputTokens: tokens });
   const tokensLabel = meta.showTokens ? t('{{tokens}} tokens', { tokens: meta.tokensCount }) : '';
@@ -863,6 +863,7 @@ function liveActivityMeta(elapsedMs: number, tokens: number): ReactNode {
           {tokensLabel}
         </span>
       ) : null}
+      {then && ` · ${then}`}
     </span>
   );
 }
@@ -933,10 +934,10 @@ function resolveActivityClock(
   return { startedAt: state.startedAt, reset: false };
 }
 
-function LineLabel({ text, tool, unseen, kind, still }: LineWords) {
+function LineLabel({ text, unseen, kind, still }: LineWords) {
   if (unseen) return <span className="sr-only">{text}</span>;
   return (
-    <span className="live-activity-words" data-tool={tool ? '' : undefined}>
+    <span className="live-activity-words">
       <TextShimmer text={text} active={!still} kind={kind} />
     </span>
   );
@@ -1096,7 +1097,11 @@ export function LiveActivity({
   useLayoutEffect(() => {
     const status = statusRef.current;
     const words = status?.querySelector('.live-activity-words');
-    if (!status || !words) {
+    // That the model thinks may stand behind the numbers, in their box.
+    const boxes = words
+      ? [...words.children].map((part) => part.firstElementChild ?? part)
+      : [...(status?.querySelectorAll('.live-activity-meta') ?? [])];
+    if (!status || boxes.length === 0) {
       status?.removeAttribute('data-tight');
       fitted.current = '';
       return;
@@ -1105,10 +1110,7 @@ export function LiveActivity({
     if (fitted.current === shown) return;
     fitted.current = shown;
     status.removeAttribute('data-tight');
-    status.toggleAttribute(
-      'data-tight',
-      [...words.children].some((part) => cutsWords(part.firstElementChild ?? part))
-    );
+    status.toggleAttribute('data-tight', boxes.some(cutsWords));
   });
   if (!activeTurn) {
     heldActivityRef.current = null;
@@ -1167,10 +1169,10 @@ export function LiveActivity({
   else if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
   else if (startedAt) elapsedMs = Math.max(0, nowMs - startedAt - personWaitMs(activity, nowMs));
   const asked = folds && phase === 'tool-approval' ? asRecord(snapshot.toolApproval) : null;
-  let words: LineWords | null = verb === null ? lineWords : { text: verb, tool: true };
+  let words: LineWords | null = verb === null ? lineWords : { text: verb };
   if (asked) {
     const text = asked.kind === 'question' ? t('Waiting for your answer') : t('Waiting for approval');
-    words = { text, tool: true, still: true };
+    words = { text, still: true };
   }
   let metaActivity = activity;
   if (activity) {
@@ -1182,7 +1184,10 @@ export function LiveActivity({
   // the person, whose wait its time leaves out.
   const metaShown = elapsedMs >= LIVE_META_AFTER_MS;
   const waitingOnPerson = compactingSince === 0 && Number(asRecord(metaActivity)?.pausedSince) > 0;
-  const activityMeta = liveActivityMeta(metaShown && !waitingOnPerson ? elapsedMs : 0, metaShown ? tokens : 0);
+  // Where work folds, that the model thinks stands behind the numbers: they keep their place as it comes and goes.
+  const thinks = folds && verb === null && !asked ? lineWords?.text : undefined;
+  const activityMeta = liveActivityMeta(metaShown && !waitingOnPerson ? elapsedMs : 0, metaShown ? tokens : 0, thinks);
+  const behind = activityMeta ? thinks : undefined;
   // `quiet` uses the fixed verb without duplicating the wait text; `waiting` leaves the quiet cue visible since meta holds the turn total.
   const hideQuietText = stalledResponse === 'quiet' && responseQuietCovered;
   const showQuietCue = Boolean(quietParts && (!hideQuietText || (quietParts.escalated && liveSessionId)));
@@ -1198,12 +1203,12 @@ export function LiveActivity({
       ) : (
         <LiveActivityIcon gradientId={logoGradientId} />
       )}
-      {words ? (
+      {words && !behind ? (
         <LineLabel {...words} />
       ) : (
         // The line over folded work says itself what is done there.
-        <span className="sr-only" aria-hidden={fold && !writing ? true : undefined}>
-          {writing ? t('Writing') : t('Working')}
+        <span className="sr-only" aria-hidden={fold && !writing && !behind ? true : undefined}>
+          {behind || (writing ? t('Writing') : t('Working'))}
         </span>
       )}
       {activityMeta ? (

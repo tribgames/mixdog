@@ -66,7 +66,7 @@ function rowSteps(
   const next = rows[nextIndex];
   const before = rows[above];
   const previous = blank ? undefined : before?._tag;
-  // The live band under a reply part or tool card is the same 40px status
+  // The live band under a reply part or tool card is the same 32px status
   // slot as the completion footer that replaces it (12-transcript.css): the
   // row above it takes no step, the band leads in itself (`leadsBand`).
   // A turn's end standing on its own (no reply to close) or the error that ended it takes the band's place: it has the
@@ -247,7 +247,6 @@ const FlowRow = memo(function FlowRow({
       data-step-before={stepBefore ? 'true' : undefined}
       data-after-changes={afterChanges ? 'true' : undefined}
       data-inside={inside || undefined}
-      data-sign={sign}
       data-rail={rail || undefined}
       data-divider-step={dividerStep ? 'true' : undefined}
       data-divider-gap={dividerGap ? 'true' : undefined}
@@ -277,6 +276,7 @@ const FlowRow = memo(function FlowRow({
       data-timeline-key={String(rowKey)}
       data-offscreen={offscreen ? 'true' : undefined}
       data-pinned-outside={pinnedOutside ? 'true' : undefined}
+      data-leaving={onLeft ? tag : undefined}
       ref={bind}
     >
       <HeightSeat

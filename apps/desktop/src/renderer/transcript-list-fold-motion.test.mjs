@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom';
 import { noteCarried } from './list-carry.ts';
 import { TRANSCRIPT_DISCLOSURE_TOGGLE_EVENT } from './transcript-disclosure-toggle.ts';
 import { bindDisclosureToggleAnchor } from './transcript-list-disclosure-anchor.ts';
-import { heldFoldCuts } from './transcript-list-held-folds.ts';
+import { heldFoldCuts, replyWritten } from './transcript-list-held-folds.ts';
 import { nextLeaving } from './transcript-list-leaving-rows.ts';
 import { towardLowerEnd } from './transcript-list-reading-anchor.ts';
 import { createTurnFolder, noteFoldedAs } from './turn-fold.ts';
@@ -21,6 +21,16 @@ test('a line of a reply is taken once out of the folds over it, however many hol
     for (const [at, { cut }] of cuts.entries()) heights[at] -= cut;
     assert.equal(heights[0] + heights[1] + reply, 240, `the rows stand after ${reply}px of the reply`);
   }
+});
+
+test('what the newest words take the place of waits for them only until the work goes on, though their message is not over', () => {
+  const reply = { _tag: 'AssistantPart', key: 'a', live: true };
+  const old = { _tag: 'AssistantPart', key: 'old' };
+  const rows = (line) => [{ _tag: 'TurnWork', key: 'work', line: true, ...line }, old, reply, { _tag: 'Thinking' }];
+  const leaving = new Set(['old']);
+  assert.equal(replyWritten(rows({ over: true, writing: true }), leaving), 2);
+  assert.equal(replyWritten(rows({}), leaving), -1, 'its calls are being made');
+  assert.equal(replyWritten([old, reply], leaving), 1, 'no work stands over it');
 });
 
 test('the view goes toward an end the shutting rows leave above it, for those under the place kept and never past its beginning', () => {

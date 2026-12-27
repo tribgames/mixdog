@@ -6,7 +6,6 @@ import {
   useMemo,
   useReducer,
   useRef,
-  useState,
   useSyncExternalStore,
 } from 'react';
 import { thinkingLabel } from './activity-verbs';
@@ -16,16 +15,13 @@ import { useToolOutcomeUnknown } from './connection-link-store';
 import { connectorCardIds } from './connectors-model';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { t } from './i18n';
-import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
+import { useSessionLaneSelector } from './session-lane-store';
 import { formatTurnDuration } from './text-format';
-import { thoughtReader, thoughtTitle } from './thought-text';
-import { type ToolActivityExpansion, toolActivityCallExpands } from './tool-activity-expansion';
+import { type ToolActivityView, toolActivityGroupExpands } from './tool-activity-expansion';
 import { transcriptArtifacts } from './transcript-artifacts';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 import {
-  groupSteps,
   isTaskReportCard,
-  isThought,
   type ToolActivityRow,
   type TranscriptRowModel,
   type TurnWorkRow,
@@ -37,11 +33,10 @@ import {
 } from './transcript-tool-core';
 import { flattenedToolActivityItems, startedTask, toolItemDone } from './transcript-tool-model';
 
-/** What the working line says of the turn: the title of the thought the model is at, or what its calls do (`tool`).
- *  `unseen`: words for a screen reader alone, over a text that says itself what goes on. */
+/** What the working line says of the turn. `unseen`: words for a screen reader alone, over a text that says itself what goes
+ *  on. */
 export interface LineWords {
   text: string;
-  tool?: true;
   unseen?: true;
   /** A sentence with a number in it, whatever the number: that changes in place. */
   kind?: string;
@@ -114,36 +109,21 @@ export function leavesCards(items: readonly TranscriptItem[]): boolean {
 
 /** Whether the working line can stand in the header of `group`, with nothing of the group under it: calls that leave a card
  *  under their round, or wait for an answer, or stand open by the reader's setting, have the line stand under them. */
-export function hostsWorkingLine({ items }: ToolActivityRow, mode: ToolActivityExpansion): boolean {
-  if (mode === 'all') return false;
-  if (mode !== 'collapsed' && flattenedToolActivityItems(items).some((item) => toolActivityCallExpands(item, mode)))
-    return false;
+export function hostsWorkingLine({ items }: ToolActivityRow, mode: ToolActivityView['mode']): boolean {
+  if (mode !== 'collapsed' && toolActivityGroupExpands(flattenedToolActivityItems(items), mode)) return false;
   return !items.some(holdsAskUser) && !leavesCards(items);
-}
-
-/** The turn whose work the reader has open over its line, by session: what comes next in that turn stands open too, until
- *  they fold it or another turn runs. */
-const openedWork = new Map<string, string>();
-const openedWorkListeners = new Set<() => void>();
-const onOpenedWork = (listener: () => void): (() => void) => {
-  openedWorkListeners.add(listener);
-  return () => openedWorkListeners.delete(listener);
-};
-
-/** The turn whose work stands open in the session, '' for none: it goes along as the conversation moves between windows. */
-export const openedWorkOf = (sessionId: string): string => openedWork.get(sessionId) ?? '';
-
-export function setOpenedWork(sessionId: string, turn: string): void {
-  if (turn) openedWork.set(sessionId, turn);
-  else openedWork.delete(sessionId);
-  for (const listener of openedWorkListeners) listener();
 }
 
 /** The stretches of turns' work the reader opened or shut over their line, by the keys of their rows (turn-fold.ts). */
 let chosenWork: ReadonlyMap<string, boolean> = new Map();
+const chosenWorkListeners = new Set<() => void>();
+const onChosenWork = (listener: () => void): (() => void) => {
+  chosenWorkListeners.add(listener);
+  return () => chosenWorkListeners.delete(listener);
+};
 const readChosenWork = () => chosenWork;
 export const useChosenWork = (): ReadonlyMap<string, boolean> =>
-  useSyncExternalStore(onOpenedWork, readChosenWork, readChosenWork);
+  useSyncExternalStore(onChosenWork, readChosenWork, readChosenWork);
 
 const ofSession = (key: string, sessionId: string): boolean => key.startsWith(`${transcriptRowNamespace(sessionId)}:`);
 export const chosenWorkOf = (sessionId: string): [string, boolean][] =>
@@ -151,7 +131,7 @@ export const chosenWorkOf = (sessionId: string): [string, boolean][] =>
 
 function writeChosenWork(next: ReadonlyMap<string, boolean>): void {
   chosenWork = next;
-  for (const listener of openedWorkListeners) listener();
+  for (const listener of chosenWorkListeners) listener();
 }
 export function chooseWork(chosen: Iterable<readonly [string, boolean]>): void {
   const entries = [...chosen];
@@ -167,25 +147,6 @@ export function adoptLentWork(sessionId: string, lent: readonly (readonly [strin
 export function forgetChosenWork(sessionId: string): void {
   const kept = [...chosenWork].filter(([key]) => !ofSession(key, sessionId));
   if (kept.length < chosenWork.size) writeChosenWork(new Map(kept));
-}
-
-/** `turnKey`: the turn, where the session's lane names none. */
-export function useOpenedWork(sessionId: string, turnKey: string): [open: boolean, toggle: () => void] {
-  const turn = () => String(defaultSessionLaneStore.get(sessionId)?.turnId || turnKey);
-  const read = () => openedWork.has(sessionId) && openedWork.get(sessionId) === turn();
-  const open = useSyncExternalStore(onOpenedWork, read, read);
-  return [open, () => setOpenedWork(sessionId, read() ? '' : turn())];
-}
-
-/** Reads the title of the thought it is given, as far as that one has come. */
-function titleReader(): (thought: TranscriptItem) => string {
-  const read = thoughtReader();
-  let last: { thought: TranscriptItem; title: string } | undefined;
-  return (thought) => {
-    if (last?.thought !== thought)
-      last = { thought, title: thoughtTitle(String(thought.text ?? ''), thought.streaming === true, read) };
-    return last.title;
-  };
 }
 
 export const liveThoughtOf = (lane: Snapshot | null, id: unknown): TranscriptItem | undefined =>
@@ -209,11 +170,10 @@ export function useLiveThought<T>(
   });
 }
 
-/** How long the line's words stand before others take their place, and how long nothing is told before it says that the
- *  model thinks: over a turn's folded work (`TurnWorkRow`), once a thought has gone on for a while. */
+/** How long the line's words stand before others take their place, and how long nothing is told before it, or the band under
+ *  a turn's folded work (`TurnWorkRow`), says that the model thinks. */
 const WORDS_STAND_MS = 650;
 const SILENCE_MS = 1_000;
-const THOUGHT_MS = 5_000;
 
 /** `null`: the model thinks. */
 type Shown = LineWords | null;
@@ -234,8 +194,6 @@ type Said = RefObject<HTMLElement | null>;
 /** The lines on screen, by session: one that leaves a row for another in the same commit goes on with the words it had.
  *  `stretch`: the work it tells of. */
 const lines = new Map<string, { pace: Pace; rows: number; said?: Said; stretch?: string }>();
-
-export const lineStands = (sessionId: string): boolean => lines.has(sessionId);
 
 /** `moved`: the line stood in another row until the commit that mounted this one. A line that goes on without the work it
  *  told of leaves its words there: the model reads what came in between. */
@@ -297,21 +255,16 @@ export function paceWords(pace: Pace, told: LineWords | null, now: number): numb
 }
 
 /** Whether the band under a turn's folded work says that the model thinks (`pace.thinks`): not while a call runs or a text
- *  is written (`busy`), else once a thought has gone on for `THOUGHT_MS`: from `thoughtAt`, or since nothing else went on.
- *  Gives the wait left until then (0: none). `rests`: the line over the work tells of a stretch that is over, or that no
- *  call was made in yet. */
-export function paceThinking(
-  pace: Pace,
-  { busy, rests, thoughtAt }: { busy: boolean; rests: boolean; thoughtAt: number },
-  now: number
-): number {
+ *  is written (`busy`), else once nothing else has gone on for `SILENCE_MS`. Gives the wait left until then (0: none).
+ *  `rests`: the line over the work tells of a stretch that is over, or that no call was made in yet. */
+export function paceThinking(pace: Pace, { busy, rests }: { busy: boolean; rests: boolean }, now: number): number {
   if (busy) {
     pace.silentSince = 0;
     pace.thinks = false;
     return 0;
   }
-  pace.silentSince = thoughtAt || pace.silentSince || now;
-  const wait = pace.silentSince + THOUGHT_MS - now;
+  pace.silentSince ||= now;
+  const wait = pace.silentSince + SILENCE_MS - now;
   if (wait <= 0) pace.thinks = true;
   else if (rests) pace.thinks = false;
   // A turn that begins with nothing told of says so: the model reads what it was sent.
@@ -336,22 +289,17 @@ export function useLineWords(
   const outcomeUnknown = useToolOutcomeUnknown();
   const made = useMemo(() => (fold ? callsIn(fold.rows) : work ? callsMade(work.items) : []), [fold, work]);
   const running = made.some((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
-  const last = work && groupSteps(work).at(-1);
-  const thought = isThought(last) ? last : undefined;
-  const [titleOf] = useState(titleReader);
-  const title = useLiveThought(sessionId, folds ? undefined : thought, titleOf);
   let wait: number;
   if (folds) {
     const rests = fold !== undefined && (fold.over === true || made.length === 0);
-    const thoughtAt = thought?.streaming === true && !fold?.over ? Number(thought.startedAt) || 0 : 0;
-    wait = paceThinking(pace, { busy: running || writing, rests, thoughtAt }, Date.now());
+    wait = paceThinking(pace, { busy: running || writing, rests }, Date.now());
   } else {
     let told: LineWords | null = null;
     if (writing) told = { text: t('Writing'), unseen: true };
     else if (running && work) {
       const text = toolWorkSummary(work.items, { startedKindOf: (item) => startedTask(sessionId, item)?.kind });
-      told = { text, kind: 'calls', tool: true };
-    } else if (title) told = { text: title };
+      told = { text, kind: 'calls' };
+    }
     wait = paceWords(pace, told, Date.now());
   }
   const [, wake] = useReducer((count: number) => count + 1, 0);
@@ -360,7 +308,7 @@ export function useLineWords(
     const timer = setTimeout(wake, wait);
     return () => clearTimeout(timer);
   });
-  const thinking = { text: thinkingLabel(), tool: true } as const;
+  const thinking = { text: thinkingLabel() };
   if (folds) return { words: pace.thinks ? thinking : null, moved };
   return { words: pace.shown ?? thinking, moved };
 }

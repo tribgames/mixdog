@@ -58,7 +58,10 @@ export function useConversationTranscriptIdentity({
   if (disclosureVisitKey.current !== transcriptSessionKey) {
     disclosureVisitKey.current = transcriptSessionKey;
     resetToolDisclosureScope(transcriptSessionKey);
-    adoptToolDisclosures(takeHandedOver<[string, boolean][]>(transcriptSessionKey, TOOL_DISCLOSURES) ?? []);
+    adoptToolDisclosures(
+      transcriptSessionKey,
+      takeHandedOver<[string, boolean][]>(transcriptSessionKey, TOOL_DISCLOSURES) ?? []
+    );
   }
   useEffect(() => holdToolDisclosureScope(transcriptSessionKey), [transcriptSessionKey]);
   return { transcriptIdentity, promotedOwnDraft, showTranscriptTimeline };

@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React, { act } from 'react';
+import { installTestDom } from './test-support/test-dom.mjs';
 import { projectSettledTranscriptRows } from './transcript-rows.ts';
 import { lineCountsOf } from './tool-line-counts.tsx';
 import { toolWorkSummary } from './transcript-tool-core.ts';
@@ -158,31 +160,135 @@ test('the line over the work says the same of calls that run as of calls that ar
   assert.equal(turnWorkLabel(row([...calls, ...reports], { tools: 3 })), joined);
   for (const state of [{ line: true }, { tools: 0 }])
     assert.equal(turnWorkLabel(row(reports, state)), '2 agent replies, 1 command finished');
-  assert.equal(turnWorkLabel(row([report('shell', 'check-in')], { line: true })), '1 background task');
+  for (const task of [report('shell', 'check-in'), report('task')])
+    assert.equal(turnWorkLabel(row([task], { line: true })), '1 background task');
   assert.equal(turnWorkLabel(row([], { woke: { agent: 1, shell: 0, other: 0 }, tools: 0 })), '1 agent reply');
   assert.equal(turnWorkLabel(row([], { line: true })), 'Thought');
 });
 
-test('the band says that the model thinks at once as a turn begins, else after 5 s of silence or of one thought', () => {
+test('the band says that the model thinks at once as a turn begins, else after 1 s in which nothing else goes on', () => {
   const band = () => {
     const pace = { shown: undefined, since: 0, silentSince: 0 };
-    return (now, { busy = false, rests = false, thoughtAt = 0 } = {}) => [
-      paceThinking(pace, { busy, rests, thoughtAt }, now),
-      pace.thinks,
-    ];
+    return (now, { busy = false, rests = false } = {}) => [paceThinking(pace, { busy, rests }, now), pace.thinks];
   };
   const turn = band();
-  assert.deepEqual(turn(1_000), [5_000, true], 'nothing told yet');
+  assert.deepEqual(turn(1_000), [1_000, true], 'nothing told yet');
   assert.deepEqual(turn(2_000, { busy: true }), [0, false], 'a call runs or a text is written');
-  assert.deepEqual(turn(3_000), [5_000, false]);
-  assert.deepEqual(turn(7_999), [1, false]);
-  assert.deepEqual(turn(8_000), [0, true]);
-  assert.deepEqual(turn(9_000, { busy: true }), [0, false]);
-  assert.deepEqual(turn(9_100, { thoughtAt: 9_050 }), [4_950, false]);
-  assert.deepEqual(turn(14_050, { thoughtAt: 9_050 }), [0, true]);
+  assert.deepEqual(turn(3_000), [1_000, false]);
+  assert.deepEqual(turn(3_999), [1, false], 'a pause between two calls says nothing');
+  assert.deepEqual(turn(4_000), [0, true]);
+  assert.deepEqual(turn(5_000, { busy: true }), [0, false]);
   const woken = band();
-  assert.deepEqual(woken(1_000, { rests: true }), [5_000, false], 'the line over it says what woke the turn');
-  assert.deepEqual(woken(6_000, { rests: true }), [0, true]);
+  assert.deepEqual(woken(1_000, { rests: true }), [1_000, false], 'the line over it says what woke the turn');
+  assert.deepEqual(woken(2_000, { rests: true }), [0, true]);
+});
+
+test('a thought left open shows all its words once the turn goes on, and the find opens one shut under an earlier search', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const { ToolActivityGroup } = await import('./transcript-tool-ui.tsx');
+  const { ConversationFindQueryContext } = await import('./conversation-find-hint.tsx');
+  const { toggleToolActivityExpandAll } = await import('./tool-activity-expansion.ts');
+  const thought = { kind: 'thought', id: 'h1', text: 'Here stands a zebra.', startedAt: 1_000, at: 4_000 };
+  const draw = (props, query = '') =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          ConversationFindQueryContext.Provider,
+          { value: query },
+          React.createElement(ToolActivityGroup, { key: props.groupKey, disclosureScope: 's', ...props })
+        )
+      )
+    );
+  const words = () => document.querySelector('.thought-words');
+  const short = () => words().closest('.thought-live') !== null;
+  toggleToolActivityExpandAll();
+  for (const items of [[thought], [call('grep', { pattern: 'x' }), thought]]) {
+    const group = { items, groupKey: `all-${items.length}` };
+    await draw({ ...group, running: true });
+    assert.ok(short(), 'the turn is at it');
+    // jsdom counts no selection that ends inside the node asked about.
+    document.getSelection().selectAllChildren(document.body);
+    await draw(group);
+    assert.ok(short(), 'the reader has text selected in it');
+    await act(async () => {
+      document.getSelection().removeAllRanges();
+      document.dispatchEvent(new window.Event('selectionchange'));
+    });
+    assert.ok(!short(), 'whole');
+  }
+  await act(async () => toggleToolActivityExpandAll());
+  const group = { items: [thought], groupKey: 'found', bare: true };
+  await draw(group, 'zebra');
+  const toggle = document.querySelector('.tool-activity-item-toggle');
+  const open = () => toggle.getAttribute('aria-expanded');
+  assert.equal(open(), 'true');
+  await act(async () => toggle.click());
+  assert.equal(open(), 'false', 'the reader shuts it');
+  await draw(group);
+  await draw(group, 'zebra');
+  assert.equal(open(), 'true');
+});
+
+test('a group opened while the turn is at work in it stays as the reader has it, and opens none of those after it', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const { ToolActivityGroup } = await import('./transcript-tool-ui.tsx');
+  const line = (said) => React.createElement('span', { ref: said }, 'at work');
+  const draw = (...groups) =>
+    act(async () =>
+      root.render(
+        groups.map((props) =>
+          React.createElement(ToolActivityGroup, { key: props.groupKey, disclosureScope: 's', turnKey: 'turn', ...props })
+        )
+      )
+    );
+  const headers = () => [...document.querySelectorAll('button.tool-activity-header')];
+  const open = () => headers().map((header) => header.getAttribute('aria-expanded'));
+  const first = { items: [call('read', { file_path: 'a.ts' })], groupKey: 'one' };
+  const second = { items: [call('grep', { pattern: 'x' })], groupKey: 'two' };
+  await draw({ ...first, running: true, line });
+  assert.deepEqual(open(), ['false']);
+  await act(async () => headers()[0].click());
+  assert.deepEqual(open(), ['true']);
+  await draw(first, { ...second, running: true, line });
+  assert.deepEqual(open(), ['true', 'false']);
+  await act(async () => headers()[0].click());
+  assert.deepEqual(open(), ['false', 'false']);
+
+  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
+  await act(async () => setToolActivityExpansion('commands'));
+  const third = { ...first, groupKey: 'three' };
+  await draw({ ...third, running: true, line });
+  await act(async () => headers()[0].click());
+  await draw();
+  await draw({ ...third, items: [...first.items, call('shell', { command: 'npm test' })], running: true });
+  assert.deepEqual(open(), ['true'], 'a call the setting opens joins it as it is drawn again');
+  assert.equal(document.querySelectorAll('.tool-activity-work, .tool-activity-reveal').length, 1);
+  await act(async () => headers()[0].click());
+  assert.deepEqual(open(), ['false'], 'one press shuts it');
+  await act(async () => setToolActivityExpansion('collapsed'));
+});
+
+test('the setting opens a group as a press on its line does, each call shut', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root' });
+  const { ToolActivityGroup } = await import('./transcript-tool-ui.tsx');
+  const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
+  const command = call('shell', { command: 'npm test' }, { result: 'ok' });
+  const groups = [[call('read', { file_path: 'a.ts' })], [call('grep', { pattern: 'x' }), command]];
+  const elements = groups.map((items, index) =>
+    React.createElement(ToolActivityGroup, { key: index, disclosureScope: 's', items, groupKey: `set-${index}` })
+  );
+  await act(async () => root.render(elements));
+  const states = (selector) =>
+    [...document.querySelectorAll(selector)].map((button) => button.getAttribute('aria-expanded'));
+  for (const [setting, open] of [
+    ['commands', ['false', 'true']],
+    ['all', ['true', 'true']],
+    ['collapsed', ['false', 'false']],
+  ]) {
+    await act(async () => setToolActivityExpansion(setting));
+    assert.deepEqual(states('button.tool-activity-header'), open, setting);
+    assert.ok(!states('.tool-activity-item-toggle').includes('true'), 'each call shut');
+  }
 });
 
 test('the total of a group adds up each of its edits once, as their rows have them', () => {

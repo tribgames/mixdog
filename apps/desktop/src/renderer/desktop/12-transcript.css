@@ -358,6 +358,11 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   overflow-x: visible;
   overflow-y: clip;
 }
+/* Words that newer ones take the place of run out at their foot as they shut: the edge would cut through a line. */
+.transcript-virtual-row[data-leaving="AssistantPart"] {
+  -webkit-mask-image: linear-gradient(to top, transparent, #000 var(--mx-line-prose));
+  mask-image: linear-gradient(to top, transparent, #000 var(--mx-line-prose));
+}
 /* The lead grows above an existing status line, not across its text. */
 .transcript-virtual-row[data-disclosure-animating]:has(> [data-tag="Thinking"]) {
   display: flex;
@@ -430,12 +435,9 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-inside][data-after-changes="true"] {
   --sign-top: 20px;
 }
-/* The first line of the row: a call's own height, or a thought's words (13-tool-cards.css). */
+/* The first line of the row: a call's or a thought's own height (13-tool-cards.css). */
 .transcript-virtual-row-content[data-inside][data-tag="ToolActivity"] {
   --sign-line: 28px;
-}
-.transcript-virtual-row-content[data-inside][data-sign="think"] {
-  --sign-line: var(--mx-line-ui);
 }
 .transcript-virtual-row-content[data-rail~="over"] {
   --rail-over: var(--mx-border);
@@ -469,11 +471,11 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
   align-items: center;
   color: var(--mx-text-muted);
 }
-/* The live band under a reply part or tool card is a 40px slot: the row above
-   it takes no step, the band leads in 16px over its 24px row. Under a prompt it keeps the prompt's
-   own 36px breathing room instead. A turn end or error that takes the band's place leads in the same 16px. */
+/* The live band under a reply part or tool card is a 32px slot: the row above
+   it takes no step, the band leads in 8px over its 24px row, the step a part takes. Under a prompt it keeps the prompt's
+   own 36px breathing room instead. A turn end or error that takes the band's place leads in the same 8px. */
 .transcript-virtual-row-content[data-band-lead="true"] {
-  padding-top: 16px;
+  padding-top: 8px;
 }
 /* A divider (a compaction's, or a session-level change's) stands in the band's seat (data-band-seat): the band's
    own 24px row with nothing of its own around it. */
@@ -704,16 +706,16 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   gap: 6px;
   color: var(--mx-text-faint);
 }
-/* A status phrase ("Worked for", what the turn waits on) stands where the working line stood: 16px under the text, in the
-   live band's 40px slot. The end time alone sits flush under the text, like a user prompt's foot line. */
+/* A status phrase ("Worked for", what the turn waits on) stands where the working line stood: 8px under the text, in the
+   live band's 32px slot. The end time alone sits flush under the text, like a user prompt's foot line. */
 .response-footer:has(> .turn-status) {
-  margin-top: 16px;
+  margin-top: 8px;
 }
 /* A phrase gave way to the time over a row that is not the live end's (transcript-row.tsx): its room stays, under the
    line. */
 .response-footer[data-keeps-room] {
   box-sizing: content-box;
-  padding-bottom: 16px;
+  padding-bottom: 8px;
 }
 /* The footer stays one line. The status takes the room the others leave, up to its whole phrase, so it gives way
    first, cut with an ellipsis down to its 16px mark; then the changes pill cuts its label; the time and copy keep

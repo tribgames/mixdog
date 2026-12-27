@@ -211,7 +211,7 @@ const HARNESS = `
           // The header of a tool group, as it is painted, and what stands open over it.
           header: header ? header.getBoundingClientRect().top - rising : null,
           work: node.querySelector('.tool-activity-work')?.getBoundingClientRect().height ?? 0,
-          thought: node.querySelector('.tool-activity-work .thought-item:last-child .thought-words')?.getBoundingClientRect().height ?? 0,
+          thought: node.querySelector('.tool-activity-work .thought-live .thought-words')?.getBoundingClientRect().height ?? 0,
           words: node.querySelector('.live-activity-words')?.textContent ?? null,
           // A turn's end drawn as the footer of a reply.
           footer: Boolean(node.querySelector('.response-footer .turn-status, .response-footer-trailing .turn-status')),

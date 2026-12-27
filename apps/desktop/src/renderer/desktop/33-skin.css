@@ -453,11 +453,6 @@ html[data-mixdog-skin]
   ) {
   padding-block: 6px;
 }
-/* The band's plate has the roll-up's own inset: the working line changes one for the other in place. */
-html[data-mixdog-skin] .tool-activity[data-surface="desktop"]:not(.message.assistant *, .mx-chat-row *) {
-  --tool-line-over: 0px;
-  --tool-line-more: 0px;
-}
 /* The plates stay inside their row's box: every transcript row clips to its
    box, so a plate grown outward (a negative margin) lost its top and bottom
    wherever no neighbour's spacing sat under it (the live band, a cancelled

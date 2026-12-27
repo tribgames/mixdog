@@ -30,8 +30,9 @@
   align-items: center;
   gap: 8px;
   /* Muted like the tool rows: in full ink the verb read as transcript body
-     text. */
+     text. In the reply's size, as every line between its parts is. */
   color: var(--mx-text-muted);
+  font-size: var(--mx-font-reply);
 }
 /* Only ongoing work has an entrance: completed statuses remain static.
    The fade belongs to work that STARTS on screen, never to a band
@@ -145,7 +146,7 @@
   /* Same size as the verb beside it (and as the settled row's clock): a
      smaller face centred in the same row cannot share the verb's baseline,
      and the leftover fraction snapped visibly at 125%/150%. */
-  font-size: var(--mx-font-ui);
+  font-size: var(--mx-font-reply);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -163,7 +164,7 @@
   margin-right: 7px;
   color: var(--mx-text-faint);
 }
-/* Under a text being written the mark stands with its time alone. */
+/* With no words in front of the numbers they stand next to the mark. */
 .live-activity-icon + .sr-only + :is(.live-activity-meta, .live-activity-quiet)::before {
   content: none;
 }
@@ -171,14 +172,11 @@
 .tool-activity-header > .live-activity {
   min-width: 0;
 }
-/* What the turn does now: a thought's title one step brighter than what its calls do. */
+/* What the turn does now. */
 .live-activity-words {
   min-width: 0;
   display: flex;
   align-items: center;
-  color: var(--mx-text-soft);
-}
-.live-activity-words[data-tool] {
   color: var(--mx-text-muted);
 }
 /* The one line of a turn's work: its words and the arrow. */
@@ -252,7 +250,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   gap: 8px;
   padding: 0;
   line-height: var(--mx-line-ui);
-  font-size: var(--mx-font-ui);
+  font-size: var(--mx-font-reply);
   font-weight: var(--mx-weight-medium);
 }
 .turn-status.complete {
@@ -262,7 +260,7 @@ html[data-pet-over-transcript] .live-activity-tokens,
   font-weight: var(--mx-weight-regular);
   /* The phrase keeps the live band's size, so the band settling into it changes no size; only the end time beside it
      (.response-time) is the smaller metadata face. */
-  font-size: var(--mx-font-ui);
+  font-size: var(--mx-font-reply);
   line-height: var(--mx-line-ui);
   font-variant-numeric: tabular-nums;
 }

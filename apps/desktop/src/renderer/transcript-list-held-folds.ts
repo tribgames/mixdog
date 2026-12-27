@@ -2,13 +2,16 @@ import { type MutableRefObject, useCallback, useRef } from 'react';
 import type { TranscriptFlowModel } from './transcript-flow-virtualizer';
 import { holdHeight } from './transcript-height-motion';
 import { endRowOnPixel, rowBox } from './transcript-list-geometry';
-import type { TranscriptRowModel } from './transcript-rows';
+import type { TranscriptRowModel, TurnWorkRow } from './transcript-rows';
 
-/** The place of the reply being written at the end of the rows that stay, or -1. */
+/** The place of the reply being written at the end of the rows that stay, or -1. One the turn's work already goes on after is
+ *  written, though its message is not over: the calls stand behind the line over it, and may take long to be made. */
 export function replyWritten(rows: readonly TranscriptRowModel[], leaving: ReadonlySet<unknown>): number {
   const at = rows.findLastIndex((row) => row._tag !== 'Thinking' && !leaving.has(row.key));
   const last = rows[at];
-  return last?._tag === 'AssistantPart' && last.live ? at : -1;
+  if (last?._tag !== 'AssistantPart' || !last.live) return -1;
+  const line = rows.findLast((row): row is TurnWorkRow => row._tag === 'TurnWork' && row.line === true);
+  return line && !line.writing ? -1 : at;
 }
 
 /** What each fold over a reply being written gives up now, and what is to stand from the top of its row to the rows' end from

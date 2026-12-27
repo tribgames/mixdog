@@ -18,9 +18,9 @@ export const TRANSCRIPT_VIRTUAL_OVERSCAN = 10;
 export const TRANSCRIPT_MIN_ROW_PX = 24;
 /** Deterministic initial row height priors for coding transcripts (12-transcript.css / 14-live-activity.css). */
 export const TRANSCRIPT_THINKING_ROW_PX = 24;
-export const TRANSCRIPT_BAND_LEAD_PX = 16;
+export const TRANSCRIPT_BAND_LEAD_PX = 8;
 export const TRANSCRIPT_LIVE_ASSISTANT_ROW_PX = 24;
-export const TRANSCRIPT_COLLAPSED_TOOL_ROW_PX = 30;
+export const TRANSCRIPT_COLLAPSED_TOOL_ROW_PX = 24;
 export const TRANSCRIPT_PART_STEP_PX = 8;
 export const TRANSCRIPT_AFTER_CHANGES_STEP_PX = 20;
 export const TRANSCRIPT_DIVIDER_STEP_PX = 24;

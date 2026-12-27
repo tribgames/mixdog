@@ -99,6 +99,21 @@ async function streamingPane(t, options = {}) {
   ]);
   return p;
 }
+/** The same, once the turn has replied and made a call: the words streaming (`tx2`) are ones the next take the place of. */
+async function workingPane(t) {
+  const p = await streamingPane(t, { replyStyle: 'concise' });
+  await watch(p, 1500, [
+    [0, (core) => core.settleText('A')],
+    [50, (core) => core.started('A', 's0', { name: 'shell', input: { command: 'git log' } })],
+    [150, (core) => core.step('A', ['tx1', 's0'], () => ({ command: 'git log' }))],
+    [250, (core) => core.answered('A', 's0')],
+    [
+      400,
+      (core) => core.stream('A', 'A few more words of the reply come in here and go on a little. ', undefined, 'tx2'),
+    ],
+  ]);
+  return p;
+}
 const glides = (frame) => Object.values(frame.rows).some(({ lower }) => lower !== 0);
 
 test('lines of a followed reply bring the rows up in one glide: the end is kept, the working line stands, nothing shows over it', async (t) => {
@@ -215,11 +230,11 @@ test('with reduced motion a line lands at once', async (t) => {
 });
 
 test('an answer that begins as the work over it folds takes the room of its words: the working line does not rise', async (t) => {
-  const p = await streamingPane(t, { replyStyle: 'concise' });
+  const p = await workingPane(t);
   const frames = await watch(p, 3200, [
     [0, (core) => core.settleText('A')],
     [100, (core) => core.started('A', 's1', { name: 'shell', input: { command: 'git status' } })],
-    [500, (core) => core.step('A', ['tx1', 's1'], () => ({ command: 'git status' }))],
+    [500, (core) => core.step('A', ['tx2', 's1'], () => ({ command: 'git status' }))],
     [800, (core) => core.answered('A', 's1')],
     [1500, (core) => core.stream('A', 'The answer begins. ', undefined, 'answer')],
     [1900, (core) => core.stream('A', 'It goes on in the same words. ', undefined, 'answer')],
@@ -232,12 +247,12 @@ test('an answer that begins as the work over it folds takes the room of its word
 });
 
 test('the words an answer comes in place of go line for line as it is written: no row moves, no room shows, and what is left of them closes in one motion', async (t) => {
-  const p = await streamingPane(t, { replyStyle: 'concise' });
+  const p = await workingPane(t);
   const frames = await watch(p, 6400, [
     ...Array.from({ length: 5 }, (_, at) => [at * 100, streams]),
     [1000, (core) => core.settleText('A')],
     [1100, (core) => core.started('A', 's1', { name: 'shell', input: { command: 'git status' } })],
-    [1500, (core) => core.step('A', ['tx1', 's1'], () => ({ command: 'git status' }))],
+    [1500, (core) => core.step('A', ['tx2', 's1'], () => ({ command: 'git status' }))],
     [1800, (core) => core.answered('A', 's1')],
     [
       2500,
@@ -258,7 +273,7 @@ test('the words an answer comes in place of go line for line as it is written: n
   const stood = frames.findLast(({ at }) => at < 2500);
   const answered = frames.filter(({ order }) => order.includes('A:answer'));
   assert.ok(
-    answered.some(({ order }) => order.includes('A:tx1')),
+    answered.some(({ order }) => order.includes('A:tx2')),
     'the words before it go as it comes'
   );
   for (const [index, frame] of answered.entries()) {
@@ -275,5 +290,5 @@ test('the words an answer comes in place of go line for line as it is written: n
     if (index > 0) assert.ok(printed(last) - printed(frame) <= 1, `${at}: some of the answer goes`);
   }
   const closed = answered.at(-1).rows[PROMPT].top - stood.rows[PROMPT].top;
-  assert.ok(closed > 20 && !answered.at(-1).order.includes('A:tx1'), `what is left of them closes (${closed}px)`);
+  assert.ok(closed > 20 && !answered.at(-1).order.includes('A:tx2'), `what is left of them closes (${closed}px)`);
 });
