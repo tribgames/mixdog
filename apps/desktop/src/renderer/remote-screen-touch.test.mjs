@@ -77,10 +77,6 @@ test('every touch action maps to the right screen messages', () => {
   }
 });
 
-test('points off the picture are kept on it', () => {
-  assert.deepEqual(messages({ type: 'move', at: { x: -5, y: 99999 } }), [pointer('move', 0, 1080)]);
-});
-
 test('the trackpad cursor takes the PC report in at a touch start, not mid-drag', () => {
   let pc = { x: 400, y: 300 };
   const store = createScreenCursorStore(() => pc);
@@ -184,16 +180,6 @@ function rig(strategy) {
   });
   return { gestures, sent, store };
 }
-
-test('direct: a tap lands under the finger at the zoom the view has', () => {
-  const { gestures, sent, store } = rig('direct');
-  gestures.down(1, 200, 300);
-  gestures.up(1, 200, 300);
-  const scale = store.view().scale;
-  const x = (200 - store.view().x) / scale;
-  const y = (300 - store.view().y) / scale;
-  assert.deepEqual(sent, [pointer('move', x, y), pointer('down', x, y, 'left'), pointer('up', x, y, 'left')]);
-});
 
 test('trackpad: a tap clicks at the cursor, wherever the finger is', () => {
   const { gestures, sent } = rig('trackpad');

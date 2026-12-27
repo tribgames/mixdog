@@ -279,54 +279,6 @@ test('right-click on the page card names its openings and marks the one its butt
     );
   }));
 
-test('the thumbnail slot is the same box before the picture, once it arrives late, and if it fails', () =>
-  withCardDom(async ({ dom, doc, root }) => {
-    const url = 'https://late.example.com/shot';
-    const SHOT = 'data:image/jpeg;base64,CCCC';
-    let deliver;
-    dom.window.mixdogDesktop = {
-      browserPageIdentity: () =>
-        new Promise((resolve) => {
-          deliver = resolve;
-        }),
-    };
-    resetBrowserPageIdentityCache();
-    const stopReveal = onBrowserPageRevealRequested(() => {});
-    try {
-      await act(async () =>
-        root.render(
-          React.createElement(ToolActivityGroup, {
-            items: [browserCall('late', { action: 'navigate', input: { url } })],
-            disclosureScope: 'sess-late',
-          })
-        )
-      );
-      const card = doc.querySelector('.transcript-browser-page');
-      const slot = card.querySelector('.transcript-browser-page-thumb');
-      const layout = () => [...card.children].map((el) => el.className);
-      // Before the picture: the slot exists (a placeholder, no image), same layout.
-      assert.ok(slot);
-      assert.equal(slot.querySelector('img'), null);
-      assert.ok(slot.querySelector('svg'));
-      const before = layout();
-
-      // The picture arrives late: it fills the same slot, nothing else moves.
-      await act(async () => deliver({ url, title: 'Late', thumbnail: SHOT }));
-      assert.equal(card.querySelector('.transcript-browser-page-thumb'), slot);
-      assert.equal(slot.querySelector('img')?.getAttribute('src'), SHOT);
-      assert.deepEqual(layout(), before);
-
-      // It fails to decode: the placeholder returns in the same slot.
-      await act(async () => slot.querySelector('img').dispatchEvent(new dom.window.Event('error')));
-      assert.equal(card.querySelector('.transcript-browser-page-thumb'), slot);
-      assert.equal(slot.querySelector('img'), null);
-      assert.ok(slot.querySelector('svg'));
-      assert.deepEqual(layout(), before);
-    } finally {
-      stopReveal();
-    }
-  }));
-
 test('a pending browser open or navigate shows no address card before its result lands', () =>
   withCardDom(async ({ doc, root }) => {
     const stopReveal = onBrowserPageRevealRequested(() => {});

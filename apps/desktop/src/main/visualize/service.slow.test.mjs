@@ -21,7 +21,7 @@ import { filePreviewServable, registerFilePreview, resolveFilePreview } from '..
 import { createCoreLocalPages, setCoreLocalPages } from '../core-local-pages.ts';
 import { localPageUrl, pageAssetType } from './test-fixtures/page-server-stand-in.ts';
 import { VisualizeBridgeServer } from './bridge-server.ts';
-import { createDesktopVisualize, REMOTE_ONLY_ANNOTATE } from './host.ts';
+import { createDesktopVisualize } from './host.ts';
 import { createVisualizeService } from './service.ts';
 import {
   buildProblem,
@@ -503,32 +503,6 @@ const opening = (service, cwd, url) =>
 const published = async (panel, count) => {
   while (panel.published.length < count) await new Promise((resolve) => setImmediate(resolve));
 };
-
-test('a user "+" while a URL open waits does not answer it; the open gets its own tab', async () => {
-  const { cwd, cleanup } = workspace();
-  const url = 'http://127.0.0.1:8765/index.html';
-  const { deps, panel, serve } = fakePanelDeps();
-  const service = createVisualizeService(deps);
-  try {
-    const pending = opening(service, cwd, url);
-    await published(panel, 1);
-    assert.ok(panel.published[0].openRequestId, 'the pane is told which request the tab is for');
-    // The user's "+" makes p9 with no request id: it resolves nobody (the
-    // host ignores an unnamed tab), so the open is still waiting.
-    panel.pages.push({ id: 'p9', url: 'about:blank' });
-    let settled = false;
-    pending.then(() => {
-      settled = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    assert.equal(settled, false);
-    serve(panel.published[0], 'p10');
-    assert.match((await pending).text, /as page p10;/);
-  } finally {
-    service.dispose();
-    cleanup();
-  }
-});
 
 test('opens A then B coalesced by the pane: A gets the fallback, B its own page', async () => {
   const { cwd, cleanup } = workspace();
@@ -1772,7 +1746,6 @@ test('annotate needs the tab on screen, like capture', async () => {
     assert.match((await annotate()).text, /drawn on the paired device/);
     screen.minimized = false;
     assert.deepEqual(injected, []);
-    assert.equal(REMOTE_ONLY_ANNOTATE.length > 0, true);
 
     // Shown on the desktop too: no change, the marks are drawn there.
     screen.bodyShown = true;

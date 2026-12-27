@@ -10,8 +10,7 @@ import {
   parseDialogBridgeRequest,
 } from './dialog-bridge.ts';
 
-test('dialog bridge uses a same-origin reserved path and parses any HTTP origin', () => {
-  assert.match(DIALOG_BRIDGE_SCRIPT, /location\.href/);
+test('the reserved path is parsed as a dialog request on any HTTP origin, typed and bounded', () => {
   assert.deepEqual(
     parseDialogBridgeRequest(
       `http://127.0.0.1:8137${DIALOG_BRIDGE_PATH}?type=prompt&message=Hello&defaultPrompt=Default`

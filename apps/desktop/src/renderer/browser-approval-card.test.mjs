@@ -694,35 +694,17 @@ test('an approval answered on another device flashes "<action> · Allowed from <
     'DESKTOP-7'
   );
   assert.equal(fromPhone.text, 'Send an email · Denied from Pixel 9');
+  assert.equal(fromPhone.icon, 'close-small');
   // Answered on this PC (device ''): the same one line, briefly, without a device.
   const shell = { id: 's1', kind: 'approval', name: 'shell', args: { command: 'ls' } };
-  assert.equal(
-    conversationIslandFlash({ approval: shell, outcome: { approved: true, device: '' } }, null, 'DESKTOP-7').text,
-    'Run a command · Allowed'
-  );
-  assert.equal(
-    conversationIslandFlash({ approval: shell, outcome: { approved: false, device: '' } }, null, null).text,
-    'Run a command · Denied'
-  );
+  const flash = (outcome) => {
+    const { text, icon } = conversationIslandFlash({ approval: shell, outcome }, null, 'DESKTOP-7');
+    return [text, icon];
+  };
+  assert.deepEqual(flash({ approved: true, device: '' }), ['Run a command · Allowed', 'check']);
+  assert.deepEqual(flash({ approved: false, device: '' }), ['Run a command · Denied', 'close-small']);
   // A request that timed out unanswered says so, on any device.
-  assert.equal(
-    conversationIslandFlash(
-      { approval: shell, outcome: { approved: false, device: '', expired: true } },
-      null,
-      'DESKTOP-7'
-    ).text,
-    'Run a command · Expired'
-  );
-});
-
-test('the flash glyph matches the outcome: a deny is never drawn with the allow check', async () => {
-  const { conversationIslandFlash } = await import('./use-conversation-approvals.tsx');
-  const shell = { id: 's1', kind: 'approval', name: 'shell', args: { command: 'ls' } };
-  const glyph = (outcome) => conversationIslandFlash({ approval: shell, outcome }, null, 'DESKTOP-7').icon;
-  assert.equal(glyph({ approved: true, device: '' }), 'check');
-  assert.equal(glyph({ approved: false, device: '' }), 'close-small');
-  assert.equal(glyph({ approved: false, device: 'Pixel 9' }), 'close-small');
-  assert.equal(glyph({ approved: false, device: '', expired: true }), 'clock');
+  assert.deepEqual(flash({ approved: false, device: '', expired: true }), ['Run a command · Expired', 'clock']);
 });
 
 test("a question, or this device's own answer, leaves no flash", async () => {

@@ -98,15 +98,6 @@ test('a cold entry mounts the composer and cover in the tap commit and the list 
   for (const cover of next.covers) assert.ok(next.shell.contains(cover), 'any cover left is in the shell');
 });
 
-test('a lane arriving after the frame mounts the list as it lands', async (t) => {
-  const p = await phone(t);
-  await p.show('a');
-  await p.frame();
-  p.state();
-  await p.deliver('a');
-  assert.ok(p.state().list, 'the list mounts with the lane');
-});
-
 test('a warm lane mounts its list in the tap commit, with no extra frame', async (t) => {
   const p = await phone(t);
   await p.deliver('a');
@@ -170,11 +161,12 @@ test('data arriving while the list is held still uncovers once the list has moun
   assert.ok(done.list, 'over a mounted list');
 });
 
-test('a lane landing after the frame also uncovers', async (t) => {
+test('a lane landing after the frame mounts the list as it lands, and uncovers', async (t) => {
   const p = await phone(t);
   await p.show('a');
   await p.frame();
   await p.deliver('a');
+  assert.ok(p.state().list, 'the list mounts with the lane');
   await p.uncover();
   assert.equal(p.state().covers.length, 0);
 });

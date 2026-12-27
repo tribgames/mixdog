@@ -1,4 +1,4 @@
-// The base chat API (createChatApi, which the host adapter wraps: its blank-input check is remote-chat-host-calls.test.mjs) over what a
+// The base chat API (createChatApi, which the host adapter wraps: its blank-input check is remote-chat-host.test.mjs) over what a
 // running mixdogd said (remote-protocol-chat-refusals.core: the core's own refusal replies), a retried start of an already accepted task,
 // and the requests two calls write. Every expected outcome below is written here.
 import assert from 'node:assert/strict';

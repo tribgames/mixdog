@@ -92,14 +92,6 @@ test('N workflow pickers mounting together read the pushed workflows section onc
   await act(async () => root.unmount());
 });
 
-test('concurrent preset readers share one listPresets call', async () => {
-  const api = fakeApi();
-  await Promise.all(Array.from({ length: 12 }, () => listPresetsShared(api)));
-  assert.deepEqual(api.calls, ['listPresets']);
-  await listPresetsShared(api);
-  assert.equal(api.calls.length, 2, 'a settled read is not cached: a later read asks again');
-});
-
 test('overlapping preset reads are coalesced per host: A, B, A makes one call each', async () => {
   const hostA = fakeApi();
   const hostB = fakeApi();

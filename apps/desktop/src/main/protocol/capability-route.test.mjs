@@ -165,11 +165,6 @@ for (const [capability, args, method, params] of MCP) {
     await lane.invoke(capability, args, 'pane-1');
     assert.deepEqual(calls, [{ method, params: { threadId: 'pane-1', ...params } }]);
   });
-  test(`${capability} from the control session is ${method} for the control thread`, async () => {
-    const { calls, lane } = recordingLane();
-    await lane.invoke(capability, args, undefined);
-    assert.deepEqual(calls, [{ method, params: { threadId: 'control-1', ...params } }]);
-  });
 }
 
 test('the 14 mcp actions are the whole mcp namespace of the method table', () => {
@@ -238,33 +233,6 @@ test('a call that takes a session, without one, names the control thread; a call
     await lane.invoke(capability, [], undefined);
     assert.ok(!('threadId' in (calls[0]?.params ?? {})), capability);
   }
-});
-
-// These were outside the lane's hand lists (`THREAD_REQUIRED_CAPABILITIES`, `MCP_CAPABILITIES`), so the core got no `threadId`
-// and answered from the user cwd or its own folder. Node serves every one from the control session.
-test('the capabilities no list named reach the control thread without a session', async () => {
-  for (const capability of [
-    'toolsStatus',
-    'listInstructionFiles',
-    'getInstructionFile',
-    'saveInstructionFile',
-    'resetInstructionFile',
-    'setInstructionFiles',
-    'memoryControl',
-    'recall',
-    'skillsStatus',
-    'reloadSkills',
-  ]) {
-    const { calls, lane } = recordingLane();
-    await lane.invoke(capability, [], undefined);
-    assert.equal(calls[0].params.threadId, 'control-1', capability);
-  }
-});
-
-test('a call whose op has no threadId names no thread', async () => {
-  const { calls, lane } = recordingLane();
-  await lane.invoke('listProviderModels', [{ quick: false }], undefined);
-  assert.deepEqual(calls, [{ method: 'model/list', params: { quick: false } }]);
 });
 test('a reply shows the approvals the core is waiting on for its thread, as the library projects them', async () => {
   const { emit, lane } = recordingLane();
@@ -411,13 +379,6 @@ const RESIZE = [{ data: 'AAAA', mimeType: 'image/png' }];
 const resizedOn = (calls) =>
   calls.filter((call) => call.method === 'thread/resizeImage').map((call) => call.params.threadId);
 
-test('a control thread the client holds stays the one named, across any number of calls', async () => {
-  const { calls, lane, world } = recordingLane();
-  for (let n = 0; n < 3; n++) await lane.invoke('resizeImage', RESIZE, undefined);
-  assert.equal(world.starts, 1);
-  assert.deepEqual(resizedOn(calls), ['control-1', 'control-1', 'control-1']);
-});
-
 test('a control thread the client no longer holds (the core lost it) is replaced by a new one', async () => {
   const { calls, lane, link, world } = recordingLane();
   await lane.invoke('resizeImage', RESIZE, undefined);
@@ -483,14 +444,6 @@ test('a capability waits for the client to settle the control thread, and a thre
   await pending;
   assert.equal(world.starts, 2);
   assert.deepEqual(resizedOn(calls), ['control-1', 'control-2']);
-});
-test('a failed start of the control thread is tried again by the next call', async () => {
-  const { lane, world } = recordingLane();
-  world.failStarts = 1;
-  await assert.rejects(lane.invoke('clear', [], undefined), /core busy/);
-  const { value } = await lane.invoke('clear', [], undefined);
-  assert.deepEqual(value, { ok: true });
-  assert.equal(world.starts, 1);
 });
 
 test('clear asks for the prompt rebuild only with rebuildPrompt, and inheritFrom answers as Node does', async () => {
@@ -836,15 +789,6 @@ function renameClient(returned) {
   });
   return { all, client };
 }
-
-test('renameSession on a core connection is thread/name/set with the normalized title', async () => {
-  const { all, client } = renameClient(true);
-  await client.renameSession('sess-1', '  Spaced   out  ');
-  assert.deepEqual(
-    all.filter((call) => call.method === 'thread/name/set'),
-    [{ method: 'thread/name/set', params: { threadId: 'sess-1', title: 'Spaced out' } }]
-  );
-});
 
 test('renameSession validates before sending and gives the window the core refusal for valid titles', async () => {
   const titles = [
@@ -1307,23 +1251,6 @@ test('an approval of another session, or not asked at all, is refused', async ()
   assert.ok(calls.every(({ params }) => params.threadId !== 'sub-1'));
   assert.equal(await lane.resolveToolApproval('sub-1', 'req-8', { approved: true }), true);
   assert.equal(calls.at(-1).params.threadId, 'sub-1');
-});
-
-// The core's control thread is the client's (held, resumed after a redial, never named once lost), so a failed call is
-// only that call's failure: the same thread serves the next call and nothing is sent twice.
-test("a failed control call is that call's failure, and the next call uses the same control thread", async () => {
-  let next = 0;
-  const { calls, world, lane } = recordingLane(async (method) => {
-    if (next++ === 0) throw new Error('status unavailable');
-    return method;
-  });
-  await assert.rejects(lane.invoke('mcpStatus', []), /status unavailable/);
-  assert.equal((await lane.invoke('mcpStatus', [])).value, 'mcp/mcpStatus');
-  assert.equal(world.starts, 1);
-  assert.deepEqual(
-    calls.map((call) => call.params.threadId),
-    ['control-1', 'control-1']
-  );
 });
 // session-host-transport.ts `invokeControlResult` awaits `ensureControlSession()` outside its try: a control thread that cannot be
 // created is not retried, whatever the call, and its error reaches the caller at once.

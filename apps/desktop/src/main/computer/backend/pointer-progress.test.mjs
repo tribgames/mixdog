@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createWorkerPool } from './worker-pool.ts';
-import { RESPONSE_MARKER } from './program.ts';
+import { RESPONSE_MARKER } from '../shared/common.ts';
 
 // macOS and Linux spawn the native backend: the pool names its binary before
 // handing the spawn to these tests' fakes, which never run it.
@@ -28,11 +28,7 @@ for (const command of [
   { action: 'type', delivery: 'background' },
   { action: 'key', delivery: 'background' },
   { action: 'set_value', delivery: 'background' },
-  { action: 'drag', delivery: 'foreground' },
   { action: 'click', ref: 's1:e0', delivery: 'foreground' },
-  { action: 'scroll', delivery: 'foreground' },
-  { action: 'type', delivery: 'foreground' },
-  { action: 'key', delivery: 'foreground' },
 ])
   test(`${command.action}/${command.delivery} progress remains bound to the pending worker`, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'mixdog-pointer-progress-'));

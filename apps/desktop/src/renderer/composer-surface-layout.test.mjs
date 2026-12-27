@@ -27,13 +27,6 @@ const held = (layout, surface) =>
       .map(([place, capsules]) => [place, capsules.map((capsule) => capsule.join(' '))])
   );
 
-test('a conversation with nothing of its own draws the layout as it is', () => {
-  for (const places of Object.values(PRESETS)) {
-    const layout = layoutOf(places);
-    assert.equal(composerView(layout, {}).layout, layout);
-  }
-});
-
 test('a new task keeps its pickers, and those its layout leaves out lead below left', () => {
   const pickers = ['project', 'route', 'branch'];
   assert.deepEqual(composerView(detail, { draft: true }).keep, [...pickers, 'model']);

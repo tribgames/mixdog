@@ -51,13 +51,6 @@ const home = (agentHome, overrides = {}) => ({
 });
 const work = { id: 'lead-a', title: 'Fix the release', preview: '', updatedAt: 1, messageCount: 1 };
 
-test('contacts are only the agents the user made: no shipped starter or Maintainer', () => {
-  assert.deepEqual(
-    contactAgentRows(AGENTS).map((row) => row.id),
-    ['github-watcher', 'translator']
-  );
-});
-
 test('only a kind: bot agent is a contact; a Workflows-page agent or an unmarked custom agent never is', () => {
   const rows = [
     ...AGENTS,
@@ -747,23 +740,10 @@ test('the row exposes data-unread on its time column whatever status badge shows
   await render();
   const aside = (id) => document.querySelector(`[data-agent-contact="${id}"] .agent-contact-aside`);
   assert.equal(aside('translator').querySelector('.agent-chat-status').dataset.kind, 'running');
+  assert.equal(aside('translator').querySelectorAll('.agent-chat-status').length, 1, 'running outranks unread');
+  assert.ok(aside('translator').querySelector('.agent-chat-time').textContent.trim(), 'time stays while running');
   assert.equal(aside('translator').dataset.unread, 'true', 'running badge, unread time');
   assert.equal(aside('github-watcher').querySelector('.agent-chat-status').dataset.kind, 'unread');
   assert.equal(aside('github-watcher').dataset.unread, 'true');
   assert.equal(aside('lead')?.dataset.unread, undefined, 'a read row carries no flag');
-});
-
-test('a running contact keeps its time and shows exactly one status: the spinner', async (t) => {
-  const sessions = [
-    work,
-    home('github-watcher', { lastMessagePreview: 'Reviewing', working: true, messageCount: 9, readMessageCount: 2 }),
-  ];
-  const { document, render } = mount(t, { sessions });
-  await render();
-  await render();
-  const watcher = document.querySelector('[data-agent-contact="github-watcher"]');
-  assert.ok(watcher.querySelector('.agent-chat-time').textContent.trim(), 'time stays while running');
-  const statuses = watcher.querySelectorAll('.agent-chat-status');
-  assert.equal(statuses.length, 1);
-  assert.equal(statuses[0].dataset.kind, 'running', 'running outranks unread');
 });

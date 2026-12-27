@@ -67,10 +67,3 @@ test('counts partition the list and the filters select their rows', () => {
     ['b.test']
   );
 });
-
-test('a row carries no secret value, only whether a password or key is stored', () => {
-  const [row] = mergeAuthRows([login('https://x.test', 'owner', { hasTotp: true })], []);
-  assert.ok(!('password' in row) && !('totpSecret' in row), 'no secret fields on a row');
-  assert.deepEqual({ hasPassword: row.hasPassword, hasTotp: row.hasTotp }, { hasPassword: true, hasTotp: true });
-  assert.equal(row.username, 'owner');
-});

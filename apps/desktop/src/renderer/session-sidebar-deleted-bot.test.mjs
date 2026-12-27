@@ -72,14 +72,10 @@ async function mountDeletedBot(t) {
   return { document, view, row, calls, invoked };
 }
 
-test("a deleted bot's archived chat shows the face and name the bot left", async (t) => {
-  const { row } = await mountDeletedBot(t);
+test("a deleted bot's archived chat shows the face and name it left and restores with its bot, from the row button and from its menu", async (t) => {
+  const { document, view, row, calls, invoked } = await mountDeletedBot(t);
   assert.ok(row.querySelector('.session-row-bot-face'), 'the face the bot left');
   assert.match(row.textContent, /Probe/);
-});
-
-test("a deleted bot's archived chat restores with its bot, from the row button and from its menu", async (t) => {
-  const { document, view, row, calls, invoked } = await mountDeletedBot(t);
   const restores = () => invoked.filter(([name]) => name === 'restoreAgentDefinition');
   await act(async () => row.querySelector('.session-row-restore').click());
   await settle();

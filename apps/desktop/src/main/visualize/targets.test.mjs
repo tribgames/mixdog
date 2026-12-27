@@ -27,19 +27,11 @@ function tree() {
   return { base, cwd };
 }
 
-test('an agent open takes a supported file inside the project, rooted in the project', async () => {
+test("an agent open takes a supported file in the project, rooted in it, and one outside, rooted in the file's own folder only", async () => {
   const { base, cwd } = tree();
   try {
-    const target = await resolveVisualizeTarget(cwd, 'site/index.html');
-    assert.deepEqual([target.kind, target.path, target.root], ['html', join(cwd, 'site', 'index.html'), cwd]);
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});
-
-test("an agent open takes a supported file outside the project too, rooted in the file's own folder only", async () => {
-  const { base, cwd } = tree();
-  try {
+    const inside = await resolveVisualizeTarget(cwd, 'site/index.html');
+    assert.deepEqual([inside.kind, inside.path, inside.root], ['html', join(cwd, 'site', 'index.html'), cwd]);
     const target = await resolveVisualizeTarget(cwd, '../elsewhere/page.html');
     assert.equal(target.path, join(base, 'elsewhere', 'page.html'));
     assert.equal(

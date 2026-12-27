@@ -47,7 +47,7 @@ const POOL = [
 
 // Agents are hidden by default: unless a test is about the fresh default
 // (`fresh: true`), it opts in the way a user does, with a stored `shown:agents`.
-function mount(t, { sessions = [ROOM, CODING], pool = POOL, stored = [], mixy = true, fresh = false } = {}) {
+function mount(t, { sessions = [ROOM, CODING], pool = POOL, stored = [], fresh = false } = {}) {
   orderStore.resetBotOrder();
   resetMixyStatus();
   publishAgentModeSessions([]);
@@ -78,7 +78,7 @@ function mount(t, { sessions = [ROOM, CODING], pool = POOL, stored = [], mixy = 
     invokeCapability: async ({ capability, args }) => {
       host.calls.push([capability, ...args]);
       if (capability === 'listAgents') return { value: [] };
-      if (capability === 'getLeadStatus') return { value: { created: mixy } };
+      if (capability === 'getLeadStatus') return { value: { created: true } };
       if (capability === 'getBotOrder') return { value: { order: host.order } };
       if (capability === 'setBotOrder') {
         host.order = args[0];
@@ -126,26 +126,6 @@ test('default: Mixy first, then Bots and Rooms with one hairline; Agents stay hi
     [],
     'nothing stored until a change'
   );
-});
-
-test('with Agents shown the order is Bots, Rooms, Agents with one hairline between sections', async (t) => {
-  const m = mount(t);
-  await m.render();
-  assert.deepEqual(m.layout(), ['bots', 'hr', 'rooms', 'hr', 'agents']);
-  assert.equal(m.document.querySelector('[data-agent-contact]').dataset.agentContact, 'lead', 'Mixy is on top');
-  assert.deepEqual(orderStore.paneSectionOrder(), ['bots', 'rooms', 'agents']);
-});
-
-test('the sections have no heading rows and the "…" menu has no Section order item', async (t) => {
-  const m = mount(t);
-  await m.render();
-  assert.equal(m.document.querySelector('.agent-section-header'), null);
-  assert.doesNotMatch(m.document.querySelector('.agent-activity-page').textContent, /Reorder/);
-  await act(async () => m.document.querySelector('.agent-activity-page .row-overflow-trigger').click());
-  assert.equal(m.document.querySelector('[data-action-id="order-agent-sections"]'), null);
-  assert.doesNotMatch(m.document.querySelector('.row-overflow-menu').textContent, /Section order/);
-  assert.ok(m.document.querySelector('[data-action-id="show-groups"]'), 'the toggles stay');
-  assert.ok(m.document.querySelector('[data-action-id="keep-finished-agents"]'), 'Keep finished agents stays');
 });
 
 test('a synced value applies live and on first read; bot order and section order share one list', async (t) => {
@@ -196,19 +176,9 @@ test('only Bots present: no divider whatever the order', async (t) => {
   const m = mount(t, { sessions: [], pool: [], stored: ['section:agents', 'section:rooms', 'section:bots'] });
   await m.render();
   assert.deepEqual(m.layout(), ['bots']);
-});
-
-test('no Lead block, and no divider for it, before Mixy exists', async (t) => {
-  const m = mount(t, { mixy: false, stored: ['section:agents', 'section:bots', 'section:rooms'] });
-  await m.render();
-  assert.equal(m.document.querySelector('[data-agent-lead]'), null);
-  assert.equal(m.document.querySelector('[data-agent-section="leads"]'), null);
-  assert.equal(
-    m.document.querySelector('.agent-chat-divider:not(.agent-room-section-divider)'),
-    null,
-    'no Lead divider'
-  );
-  assert.ok(m.document.querySelector('.mixy-empty'), 'the create prompt shows');
+  assert.ok(m.document.querySelector('[data-agent-contact="lead"]'), 'Mixy is listed');
+  assert.equal(m.document.querySelector('.agent-activity-empty'), null, 'no centred empty state under contacts');
+  assert.doesNotMatch(m.document.body.textContent, /No agents are running/);
 });
 
 // Show/hide groups: the check items of the "…" menu's Show groups submenu; hidden ones ride in the same stored list as `hidden:<id>`.
@@ -294,14 +264,6 @@ test('each toggle hides only its group, with no double or missing hairline', asy
   assert.deepEqual(rooms.host.order, ['shown:agents']);
 });
 
-test('hiding a shown Agents section leaves Bots and Rooms with one hairline', async (t) => {
-  const agents = mount(t);
-  await agents.render();
-  await toggle(agents, 'agents');
-  assert.deepEqual(agents.layout(), ['bots', 'hr', 'rooms']);
-  assert.deepEqual(agents.host.order, []);
-});
-
 test('hiding the representative bot removes only the Mixy row', async (t) => {
   const rep = mount(t);
   await rep.render();
@@ -329,18 +291,12 @@ test('Connectors: the foot bar shows by default, hides on toggle, persists, and 
   assert.ok(all.document.querySelector('.connectors-pill'), 'the bar stays when only the lists are hidden');
 });
 
-test('hiding Bots keeps the Mixy row', async (t) => {
-  const bots = mount(t);
-  await bots.render();
-  await toggle(bots, 'bots');
-  assert.ok(bots.document.querySelector('[data-agent-contact="lead"]'), 'Mixy stays when only Bots is hidden');
-  assert.equal(roomCount(bots), 1);
-});
-
 test('the choice persists across a remount (host-stored) and the section order survives it', async (t) => {
   const first = mount(t, { stored: ['section:agents', 'section:bots', 'section:rooms'] });
   await first.render();
   await toggle(first, 'bots');
+  assert.ok(first.document.querySelector('[data-agent-contact="lead"]'), 'Mixy stays when only Bots is hidden');
+  assert.equal(roomCount(first), 1);
   const saved = first.host.order;
   assert.deepEqual(saved, ['shown:agents', 'section:agents', 'section:bots', 'section:rooms', 'hidden:bots']);
   const second = mount(t, { fresh: true, stored: saved });
@@ -373,11 +329,12 @@ test('all four hidden: a short hint instead of a blank pane; a search still find
   assert.doesNotMatch(m.document.querySelector('.agent-activity-page').textContent, /All groups are hidden/);
 });
 
-test('a search no row matches says so instead of leaving a blank pane', async (t) => {
+test('a search no row matches says so; Escape closes the field and hands focus back to the Search button', async (t) => {
   const m = mount(t);
   await m.render();
   assert.deepEqual(m.layout(), ['bots', 'hr', 'rooms', 'hr', 'agents']);
-  await act(async () => m.document.querySelector('.agent-activity-page [aria-label="Search"]').click());
+  const button = m.document.querySelector('.agent-activity-page [aria-label="Search"]');
+  await act(async () => button.click());
   const input = m.document.querySelector('.agent-search input');
   const setter = Object.getOwnPropertyDescriptor(m.window.HTMLInputElement.prototype, 'value').set;
   await act(async () => {
@@ -386,19 +343,11 @@ test('a search no row matches says so instead of leaving a blank pane', async (t
   });
   assert.deepEqual(m.layout(), []);
   assert.match(m.document.querySelector('.agent-activity-page').textContent, /No results/);
-});
-
-test('Escape closes the search field and hands focus back to the Search button', async (t) => {
-  const m = mount(t);
-  await m.render();
-  const button = m.document.querySelector('.agent-activity-page [aria-label="Search"]');
-  await act(async () => button.click());
-  const input = m.document.querySelector('.agent-search input');
   await act(async () => {
     input.dispatchEvent(new m.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
-  assert.equal(m.document.querySelector('.agent-search input'), null);
-  assert.equal(m.document.activeElement, button);
+  assert.equal(m.document.querySelector('.agent-search input'), null, 'Escape closes the field');
+  assert.equal(m.document.activeElement, button, 'focus is back on the Search button');
 });
 
 test('a room whose members are speaking says only that, without the last speaker', async (t) => {

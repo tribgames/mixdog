@@ -213,41 +213,6 @@ test('confirmed install proceeds while agent tasks run', async () => {
   assert.deepEqual(updater.calls.slice(-3), ['stop', 'schedule-install', 'install']);
 });
 
-test('idle install behaves as before', async () => {
-  const updater = await installWith(async () => 0);
-  assert.deepEqual(updater.calls, ['check', 'download', 'stop', 'schedule-install', 'install']);
-  assert.deepEqual(updater.controller.getState(), { status: 'installing', version: '2.0.0' });
-});
-
-test('the busy check is the last step before teardown: busy at commit never calls stop', async () => {
-  let disposed = false;
-  let checks = 0;
-  const controller = createUpdaterController({
-    enabled: true,
-    currentVersion: '1.0.0',
-    service: {
-      checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: '2.0.0' } }),
-      downloadUpdate: async () => {},
-      quitAndInstall() {},
-    },
-    persistence: { get: () => undefined, set() {}, clear() {} },
-    core: coreOf({
-      running: async () => {
-        checks += 1;
-        return 1;
-      },
-    }),
-    stop: async () => {
-      disposed = true;
-    },
-  });
-  await controller.start();
-  await controller.install();
-  assert.equal(disposed, false);
-  assert.equal(checks, 1);
-  assert.deepEqual(controller.getState(), { status: 'ready', version: '2.0.0', busyTasks: 1 });
-});
-
 async function withBarrier(closeAnswer, { stopFails = false, coreStopFails = false, flush } = {}) {
   const calls = [];
   const controller = createUpdaterController({

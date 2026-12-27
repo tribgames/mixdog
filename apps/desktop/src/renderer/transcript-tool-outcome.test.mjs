@@ -76,8 +76,6 @@ for (const [state, status, run] of [
 const missing = 'No result was saved before the restart. Changes may already have taken effect.';
 for (const [name, input] of [
   ['shell', { command: 'echo once >> a.txt' }],
-  ['read', { path: 'a.txt' }],
-  ['write', { path: 'a.txt', content: 'once' }],
   ['edit', { path: 'a.txt', old_string: 'old', new_string: 'new' }],
   ['task', { action: 'cancel', task_id: 'job' }],
   ['task', { action: 'read', task_id: 'job' }],

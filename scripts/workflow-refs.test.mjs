@@ -102,17 +102,6 @@ test('every npm script a workflow runs exists in the package it runs it in', () 
   assert.deepEqual(missing, []);
 });
 
-test('no workflow names the deleted Node core pieces', () => {
-  const REMOVED = /supervisor|build:tui|build:daemon|release-paths|shipped-history|google-oauth-client\.mjs/;
-  const found = workflowFiles().flatMap((file) =>
-    read(file)
-      .split('\n')
-      .map((line, index) => (REMOVED.test(line) ? `${file}:${index + 1} ${line.trim()}` : null))
-      .filter(Boolean)
-  );
-  assert.deepEqual(found, []);
-});
-
 // In an unquoted value ` #` starts a comment: YAML cuts an expression there and GitHub refuses the whole workflow file.
 test('no expression of a workflow is cut short by a YAML comment', () => {
   const cut = [];

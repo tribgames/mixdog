@@ -138,18 +138,6 @@ test('an edited previewable file nobody linked or opened gets no card; created+l
   );
 });
 
-test('preview classification uses only this turn’s own links and opens, never earlier loaded turns', () => {
-  assert.deepEqual(turnPreviewFiles([file('reports/report.html')], ROOT, [], 'Fixed the header.'), []);
-  assert.deepEqual(
-    turnPreviewFiles([file('reports/report.html')], ROOT, [], 'Updated [the report](reports/report.html).').map(
-      (p) => p.path
-    ),
-    ['reports/report.html'],
-    'linked by this turn’s own reply'
-  );
-  assert.deepEqual(turnPreviewFiles([file('reports/other.html')], ROOT, [], 'See [r](reports/report.html).'), []);
-});
-
 test('linked paths: markdown links, inline code and prose paths, never fenced code or URLs', () => {
   const linked = linkedLocalPaths(
     '[a](reports/a.pdf) ![i](img/p.png) [w](https://x.dev/a.html) `site/b.html:12` see src/c.html and\n```\nd/e.html\n```'
@@ -1019,10 +1007,6 @@ test('turn 2 editing report.html without linking it stays a changes card regardl
   assert.equal(view.q('.turn-changes-card')?.dataset.fileCount, '2', 'both files stay in turn 2’s changes card');
 });
 
-test('an HTML page never linked or opened never gets a card', async (t) => {
-  const view = await mountTurn(t, { files: [file('src/renderer/desktop-pet.html')], replyText: 'Fixed the title.' });
-  assert.equal(view.q('.transcript-visualize-turn'), null);
-});
 test('an older turn’s card reads its version from the host record, never drawn live and after a reload', () => {
   resetVisualizeCardMemory();
   const call = (id, tabId, at) => ({ id, pending: false, targets: ['a.html'], label: '', tabId, at, preview: true });

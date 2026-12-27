@@ -33,7 +33,6 @@ const { routineLoginRequiredText } = await import(
 );
 const { useConversationRowRenderer } = await import('./use-conversation-row-renderer.ts');
 const { transcriptRowVariant } = await import('./transcript-list-estimates.ts');
-const { transcriptRowNode } = await import('./conversation-support.tsx');
 const { publishAgentRooms } = await import('./agent-room-store.ts');
 const { publishSessionGlances } = await import('./session-glance-store.ts');
 const { publishCatalogApprovalSessions } = await import('./session-catalog-approvals.ts');
@@ -794,52 +793,6 @@ test('a task session card’s "Open session" opens the task session', async (t) 
   assert.deepEqual(opened, ['sess_task_9']);
 });
 
-test('coding mode renders its rows exactly as before; agent mode frames them', async (t) => {
-  const render = rowHarness(t);
-  const rows = [user('u1', DAY1), reply('a1', DAY1)];
-  const options = {
-    snapshot: { sessionId: 'sess_task_1' },
-    disclosureScope: 'sess_task_1',
-    readOnly: true,
-    transitioning: false,
-    renderAssistantRow: undefined,
-    onOpenSettings() {},
-    settledItems: rows.map((row) => row.item),
-    settledTurnKeys: [],
-    optimisticActivityStartedAt: 0,
-    submit: async () => true,
-    questionCard: null,
-  };
-  function Rows({ agentMode }) {
-    const { renderTranscriptRow } = useConversationRowRenderer({ ...options, agentMode });
-    return React.createElement(
-      React.Fragment,
-      null,
-      rows.map((row, index) => React.createElement('div', { key: row.key }, renderTranscriptRow(row, index, rows)))
-    );
-  }
-  function Before() {
-    const shared = {
-      ...options,
-      retryDisabled: false,
-      latestCompletion: undefined,
-      onRetryTurn() {},
-    };
-    return React.createElement(
-      React.Fragment,
-      null,
-      rows.map((row) => React.createElement('div', { key: row.key }, transcriptRowNode(row, shared)))
-    );
-  }
-  const before = await render(React.createElement(Before));
-  const coding = await render(React.createElement(Rows, { agentMode: false }));
-  assert.equal(coding, before);
-  assert.doesNotMatch(coding, /mx-chat/);
-  const agent = await render(React.createElement(Rows, { agentMode: true }));
-  assert.match(agent, /class="mx-chat-row" data-side="user"/);
-  assert.match(agent, /class="mx-chat-row" data-side="agent"/);
-});
-
 const finishedReply = {
   ...reply('a1', DAY1),
   completion: { kind: 'turndone', id: 'd1', status: 'done', elapsedMs: 3000 },
@@ -993,27 +946,19 @@ test('the room band’s name is one truncated line, the same box whether it name
   assert.deepEqual(box(nobody), box(named), 'nobody deciding keeps the named box');
 });
 
-for (const phone of [false, true]) {
-  test(`a room band keeps its rendered footprint named → deciding → named (${phone ? 'phone' : 'desktop'})`, async (t) => {
-    const bandOf = roomBandOf(rowHarness(t));
-    const [prompt, s1] = [roomPrompt, roomS1];
-    if (phone) document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
-    t.after(() => document.documentElement.removeAttribute('data-mixdog-mobile-tabs'));
-    const named = await bandOf([prompt.item, roomTyping('ty-a', 'alpha')]);
-    const handOff = await bandOf([prompt.item, s1.item, roomDeciding]);
-    const next = await bandOf([prompt.item, s1.item, roomTyping('ty-b', 'beta')]);
-    assert.deepEqual(
-      handOff.footprint,
-      named.footprint,
-      phone ? 'phone: hand-off footprint' : 'desktop: hand-off footprint'
-    );
-    assert.deepEqual(next.footprint, named.footprint);
-    assert.ok(handOff.footprint.includes('mx-chat-name'), 'the name line is there');
-    // Its own status, not "<nobody> is typing".
-    assert.equal(handOff.status, 'Choosing who speaks next…');
-    assert.match(named.status, /alpha is typing…/);
-  });
-}
+test('a room band keeps its rendered footprint named → deciding → named', async (t) => {
+  const bandOf = roomBandOf(rowHarness(t));
+  const [prompt, s1] = [roomPrompt, roomS1];
+  const named = await bandOf([prompt.item, roomTyping('ty-a', 'alpha')]);
+  const handOff = await bandOf([prompt.item, s1.item, roomDeciding]);
+  const next = await bandOf([prompt.item, s1.item, roomTyping('ty-b', 'beta')]);
+  assert.deepEqual(handOff.footprint, named.footprint, 'hand-off footprint');
+  assert.deepEqual(next.footprint, named.footprint);
+  assert.ok(handOff.footprint.includes('mx-chat-name'), 'the name line is there');
+  // Its own status, not "<nobody> is typing".
+  assert.equal(handOff.status, 'Choosing who speaks next…');
+  assert.match(named.status, /alpha is typing…/);
+});
 
 function composerProps(calls, overrides = {}) {
   return {

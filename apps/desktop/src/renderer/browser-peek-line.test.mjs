@@ -151,17 +151,6 @@ const tabControl = (controls) => async (sessionId, input) => {
   if (input.tabId !== 'p4') throw new Error(`Error invoking remote method: ${BROWSER_TAB_GONE_MESSAGE}`);
 };
 
-test('a failed open leaves no "보기" line', async (t) => {
-  const view = await mountPeek(t);
-  await view.render(
-    React.createElement(ToolActivityGroup, {
-      items: [opened('f', 'Error: Could not show the page in the browser panel: blocked', { isError: true })],
-      disclosureScope: 'sess-1',
-    })
-  );
-  assert.equal(view.peek(), null);
-});
-
 test('a successful open reveals its tab by id, loading nothing', async (t) => {
   const controls = [];
   const view = await mountPeek(t, {
@@ -188,12 +177,14 @@ test('a tab that is gone (closed, or lost to a restart) is said so and opens not
   assert.deepEqual(view.revealed, [], 'no panel opened onto a blank');
 });
 
-test('a draft has no pane to open, so a line naming a page is hidden', async (t) => {
+test('a draft has no pane to open, so a line is hidden whether or not it names a page', async (t) => {
   const view = await mountPeek(t);
   await view.render(
     React.createElement(BrowserPeekLine, { sessionId: 'new-task', page: { tabId: 'p4', title: 'A', url: '' } })
   );
   assert.equal(view.peek(), null);
+  await view.render(React.createElement(BrowserPeekLine, { sessionId: 'new-task' }));
+  assert.equal(view.peek(), null, 'no page named');
 });
 
 const OWNED_PAGE = {
@@ -258,17 +249,6 @@ test("the viewer's own page clears the borrowed one", async (t) => {
   assert.equal(borrowedBrowserTab('bot-home'), null);
 });
 
-test('browser work that opened no page leaves no line', async (t) => {
-  const view = await mountPeek(t);
-  await view.render(
-    React.createElement(ToolActivityGroup, {
-      items: [call('c', 'browser', { action: 'click', input: { ref: 'e1' } })],
-      disclosureScope: 'sess-1',
-    })
-  );
-  assert.equal(view.peek(), null);
-});
-
 test('a line naming no page still opens the session panel on its current page', async (t) => {
   const view = await mountPeek(t);
   await view.render(React.createElement(BrowserPeekLine, { sessionId: 'sess-1' }));
@@ -276,10 +256,4 @@ test('a line naming no page still opens the session panel on its current page', 
   await view.click(view.peek());
   assert.deepEqual(view.revealed, [{ sessionId: 'sess-1' }]);
   assert.deepEqual(view.addresses, [], 'the press loads no address');
-});
-
-test('a draft with no page named has no line either', async (t) => {
-  const view = await mountPeek(t);
-  await view.render(React.createElement(BrowserPeekLine, { sessionId: 'new-task' }));
-  assert.equal(view.peek(), null);
 });

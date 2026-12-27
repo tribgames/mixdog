@@ -53,7 +53,9 @@ test('all_keys_present', async () => {
     bootContext: { kind: 'x' },
     connection: { id: 'local', kind: 'local', name: 'pc' },
   });
-  for (const group of Object.values(DIRECT_KEYS)) for (const key of group) assert.ok(key in api, `direct ${key}`);
+  for (const [name, group] of Object.entries(DIRECT_KEYS))
+    for (const key of group)
+      assert.equal(typeof api[key], name === 'sections' ? 'object' : 'function', `direct ${key}`);
   for (const group of Object.values(HOST_KEYS)) for (const key of group) assert.ok(key in api, `host ${key}`);
   assert.equal(api.connection.kind, 'local');
   assert.deepEqual(api.bootContext, { kind: 'x' });

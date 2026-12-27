@@ -89,30 +89,7 @@ test('idle pages close five minutes after their turn finished, or after ten minu
   assert.deepEqual(closed, ['live/page', 'finished/page'], 'five minutes after the turn finished its page closes');
 });
 
-test('a session at its own cap is told its count and to close its own tabs', () => {
-  const pages = [...facts('a', 6), ...facts('b', 2)];
-  assert.deepEqual(planBackgroundAdmission({ sessionId: 'b', adding: 1, pages, now: 5_000 }), []);
-  assert.throws(
-    () => planBackgroundAdmission({ sessionId: 'a', adding: 1, pages, now: 5_000 }),
-    /this session already has 6 background tabs open \(at most 6 per session\): "a-0" .* "a-5".*close_tab/
-  );
-  assert.throws(() => planBackgroundAdmission({ sessionId: 'b', adding: 5, pages, now: 5_000 }), /already has 2/);
-});
-
-test('at the global ceiling the least recently used evictable page of another session goes', () => {
-  const pages = [
-    ...facts('a', 6),
-    ...facts('b', 6),
-    ...facts('c', 6),
-    ...facts('d', 4),
-    { sessionId: 'e', name: 'old', lastUsedAt: 10, blocker: '' },
-    { sessionId: 'e', name: 'older', lastUsedAt: 5, blocker: 'turn in progress' },
-  ];
-  assert.equal(pages.length, 24);
-  assert.deepEqual(planBackgroundAdmission({ sessionId: 'd', adding: 1, pages, now: 5_000 }), [
-    { sessionId: 'e', name: 'old' },
-  ]);
-  // The requester's own pages are never the victims.
+test('at the global ceiling the pages of the session that asks are never the victims', () => {
   const ownOnly = [
     ...facts('a', 6, { blocker: 'kept for the user' }),
     ...facts('b', 6, { blocker: 'kept for the user' }),

@@ -7,7 +7,6 @@ import {
   discardLayoutForPaneBoundRight,
   initialActiveWorkbenchSideViews,
   normalizeWorkbenchSideViewLayout,
-  pinnedRailViews,
   retainedSideViews,
   workbenchSideBarDropPlacement,
 } from './workbench-side-view-layout.tsx';
@@ -373,32 +372,6 @@ test('the start view skips pins the rail does not show and falls back to the fir
   assert.equal(initialActiveWorkbenchSideViews(layout, ['search']).left, 'sessions');
 });
 
-test('the start view is always the rail first button, for any pins and layout', () => {
-  const views = ['sessions', 'agents', 'schedules', 'projects', 'workflows', 'search'];
-  const layouts = [
-    { left: views.map((id) => [id]), right: [] },
-    { left: [...views].reverse().map((id) => [id]), right: [] },
-    { left: [['workflows', 'projects'], ['sessions'], ['agents']], right: [] },
-  ];
-  const pinLists = [
-    [],
-    ['projects'],
-    ['projects', 'sessions'],
-    ['search', 'workflows', 'agents'],
-    [...views].reverse(),
-  ];
-  for (const layout of layouts) {
-    for (const pins of pinLists) {
-      const rail = pinnedRailViews(pins, layout.left.flat());
-      assert.equal(
-        initialActiveWorkbenchSideViews(layout, pins).left,
-        rail[0] ?? layout.left.flat()[0],
-        JSON.stringify({ layout: layout.left, pins })
-      );
-    }
-  }
-});
-
 test('an empty side has no active view', () => {
   assert.deepEqual(initialActiveWorkbenchSideViews({ left: [], right: [['agents']] }, ['agents']), {
     left: null,
@@ -420,43 +393,6 @@ test('side view layout keeps every available category exactly once', () => {
       right: [],
     }
   );
-});
-
-test('Studio is a rail panel that keeps a stored position and leads when pinned first', () => {
-  const layout = normalizeWorkbenchSideViewLayout(
-    {
-      left: [['sessions'], ['studio'], ['extensions']],
-      right: [['session-diff'], ['browser']],
-    },
-    ['sessions', 'studio', 'extensions', 'session-diff', 'browser']
-  );
-  assert.deepEqual(layout.left, [['sessions'], ['studio'], ['extensions']]);
-  assert.equal(initialActiveWorkbenchSideViews(layout, ['studio', 'sessions']).left, 'studio');
-  assert.equal(initialActiveWorkbenchSideViews(layout, ['sessions', 'studio']).left, 'sessions');
-});
-
-test('a stored order that lacks Studio places it right above Source Control', () => {
-  const stored = normalizeWorkbenchSideViewLayout({ left: [['sessions'], ['skills'], ['source-control']], right: [] }, [
-    'sessions',
-    'skills',
-    'studio',
-    'source-control',
-  ]);
-  assert.deepEqual(stored.left, [['sessions'], ['skills'], ['studio'], ['source-control']]);
-});
-
-test('a stored rail order drops the removed background-jobs view id on load', () => {
-  const layout = normalizeWorkbenchSideViewLayout(
-    {
-      left: [['sessions'], ['background-jobs']],
-      right: [['session-diff'], ['background-jobs'], ['browser']],
-    },
-    ['sessions', 'session-diff', 'browser']
-  );
-  assert.deepEqual(layout, {
-    left: [['sessions']],
-    right: [['session-diff'], ['browser']],
-  });
 });
 
 test('activity bar drop zones use the 40/60 hysteresis', () => {

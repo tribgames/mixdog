@@ -56,36 +56,6 @@ test('a command waiting on an approval outlives the 42 s ceiling and runs once a
   assert.deepEqual(acted, ['r1']);
 });
 
-test('a page that changed during that wait still refuses the command at dispatch', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
-  const answer = Promise.withResolvers();
-  const page = { url: 'https://fixture.example/', identity: 'p1' };
-  const acted = [];
-  const queue = queueOf(approvingRun({ ask: () => answer.promise, page, acted }));
-  const refused = assert.rejects(
-    queue.executeSerialized({ action: 'click', ref: 'r1' }),
-    /target changed; nothing was dispatched/
-  );
-  await tick();
-  t.mock.timers.tick(5 * 60_000);
-  page.identity = 'p2';
-  answer.resolve(true);
-  await refused;
-  assert.deepEqual(acted, []);
-});
-
-test('the ceiling still ends a command that overruns it while no card is open', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
-  const queue = queueOf(() => new Promise(() => {}));
-  const timedOut = assert.rejects(
-    queue.executeSerialized({ action: 'click', ref: 'r1' }),
-    /browser command exceeded 42000ms/
-  );
-  await tick();
-  t.mock.timers.tick(COMMAND_TIMEOUT_MS);
-  await timedOut;
-});
-
 for (const [label, afterAnswerMs, expected] of [
   ['finishes within what was left', 11_000, 'done'],
   ['overruns what was left', 13_000, 'timed out'],

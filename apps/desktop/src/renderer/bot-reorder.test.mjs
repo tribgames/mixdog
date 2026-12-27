@@ -343,17 +343,6 @@ test('a new bot goes to the end, a deleted one drops out, unknown ids are ignore
   assert.deepEqual(m.ids(m.sideRows()), ['lead', 'gamma', 'alpha', 'beta']);
 });
 
-test('a deleted bot drops out of the stored order; one created since goes last', async (t) => {
-  const agents = [
-    ...AGENTS.filter((row) => row.id !== 'gamma'),
-    { id: 'delta', custom: true, kind: 'bot', label: 'Delta' },
-  ];
-  const m = mount(t, { agents, stored: ['gamma', 'beta', 'alpha'] });
-  await m.render();
-  assert.deepEqual(m.ids(m.paneRows()), ['lead', 'beta', 'alpha', 'delta']);
-  assert.deepEqual(m.ids(m.sideRows()), ['lead', 'beta', 'alpha', 'delta']);
-});
-
 test('a bot dropped among agents, or an agent among bots, is refused', async (t) => {
   const m = mount(t);
   await m.render();

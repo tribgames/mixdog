@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { press } from './test-support/pointer-press.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { SidebarUsage, usagePinEntries } from './SidebarUsage.tsx';
 import { supportsProviderAccounts, useUsageAccountPools } from './usage-account-pools.ts';
@@ -241,37 +240,7 @@ test('Grok, Muse Code and MiMo together each show their own quota', () => {
   );
 });
 
-test('other providers retain their existing quota-window selection', () => {
-  const entries = usagePinEntries({
-    rows: [
-      {
-        id: 'openai-oauth',
-        group: 'oauth',
-        windows: [
-          { label: '5H', usedPct: 90 },
-          { label: '7D', usedPct: 20 },
-        ],
-      },
-      {
-        id: 'cursor-oauth',
-        group: 'oauth',
-        windows: [
-          { label: 'Basic', usedPct: 10 },
-          { label: 'API', usedPct: 50 },
-        ],
-      },
-    ],
-  });
-  assert.deepEqual(
-    entries.map(({ key, percent, bars }) => [key, percent, bars.map((bar) => bar.label)]),
-    [
-      ['codex', 20, ['7D']],
-      ['cursor', 10, ['Basic']],
-    ]
-  );
-});
-
-async function renderUsage(t, windows, props = {}) {
+async function renderUsage(t, windows) {
   const now = Date.now;
   Date.now = () => NOW;
   const { dom } = installTestDom(null, {
@@ -296,8 +265,7 @@ async function renderUsage(t, windows, props = {}) {
       return { value: { selectedId: 'a', auto: true, accounts: [] } };
     },
   };
-  await act(async () => root.render(React.createElement(SidebarUsage, { api, ...props })));
-  return { root, api };
+  await act(async () => root.render(React.createElement(SidebarUsage, { api })));
 }
 
 function meterRows() {
@@ -307,27 +275,6 @@ function meterRows() {
     row.querySelector('em').textContent,
   ]);
 }
-
-test('the pin toggle lives in the ··· menu and keeps its toggle action', async (t) => {
-  let toggles = 0;
-  const props = {
-    pinned: false,
-    onTogglePin: () => {
-      toggles++;
-    },
-  };
-  const { root, api } = await renderUsage(t, [], props);
-  assert.equal(document.querySelector('.sidebar-usage-pin'), null);
-  const button = document.querySelector('.sidebar-usage-menu');
-  assert.equal(button.getAttribute('aria-label'), 'Usage menu');
-  await press(button);
-  const item = document.querySelector('[role="menuitemcheckbox"]');
-  assert.equal(item.getAttribute('aria-checked'), 'false');
-  await press(item);
-  assert.equal(toggles, 1);
-  await act(async () => root.render(React.createElement(SidebarUsage, { api, ...props, pinned: true })));
-  assert.equal(document.querySelector('[role="menuitemcheckbox"]').getAttribute('aria-checked'), 'true');
-});
 
 test('Antigravity meters show distinct server 5H and 7D usage and reset times', async (t) => {
   await renderUsage(t, [

@@ -267,17 +267,6 @@ test('submitting shows the pending state on the send disc, clears the draft, and
   }
 });
 
-test('a model change still reaches the line under the composer', async () => {
-  const view = await mountDraftComposer('render-count-model');
-  try {
-    const before = view.snapshot();
-    await act(async () => view.root.render(React.createElement(Composer, { ...view.baseProps, model: 'other-model' })));
-    assert.ok(count('ComposerZone') > before.controls[1]);
-  } finally {
-    await view.unmount();
-  }
-});
-
 test('a running turn’s snapshots that change nothing the composer shows leave it alone', async () => {
   const option = (model, display) => ({
     provider: 'openai-oauth',

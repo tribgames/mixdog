@@ -295,20 +295,6 @@ test('with no turn hold, check, inspect, capture and export of a verify tab stay
   }
 });
 
-test('a verify tab from a hold-less open closes at the next turn end', async () => {
-  const t = setup();
-  try {
-    await t.run('open', { targets: ['site/a.html'], verify: true });
-    await t.service.setTurnActive(SESSION, true);
-    assert.ok(t.alive('v1'), 'a turn starting does not close it');
-    await t.service.setTurnActive(SESSION, false);
-    assert.ok(!t.alive('v1'));
-    assert.equal(t.reveals().length, 0);
-  } finally {
-    t.cleanup();
-  }
-});
-
 test('a verify tab from a hold-less open closes when its session leaves the roster', async () => {
   const t = setup();
   try {
@@ -352,31 +338,18 @@ test('verify then a plain open of the same target: it is a shown tab and stays',
   }
 });
 
-test('a verify open after a plain open of the same target leaves it shown', async () => {
-  const t = setup();
-  try {
-    await t.service.setTurnActive(SESSION, true);
-    await t.run('open', { targets: ['site/a.html'] });
-    const again = await t.run('open', { targets: ['site/a.html'], verify: true });
-    assert.match(again.text, /already open and stays as it is/);
-    await t.service.setTurnActive(SESSION, false);
-    assert.deepEqual(t.tabIds(), ['v1']);
-    assert.equal(t.reveals().at(-1).tab, 'v1');
-  } finally {
-    t.cleanup();
-  }
-});
-
-test('a verify open of a tab the user already has shown neither hides nor closes it', async () => {
+test('a verify open of a tab already shown, or opened plainly in the same turn, neither hides nor closes it', async () => {
   const t = setup();
   try {
     await t.run('open', { targets: ['site/a.html'] });
     assert.equal(t.state().active, 'v1');
     await t.service.setTurnActive(SESSION, true);
     t.events.length = 0;
-    await t.run('open', { targets: ['site/a.html'], verify: true });
-    await t.run('open', { content: { kind: 'svg', source: '<svg/>', title: 'Flow' } });
-    await t.run('open', { content: { kind: 'svg', source: '<svg/>', title: 'Flow' }, verify: true });
+    const flow = { content: { kind: 'svg', source: '<svg/>', title: 'Flow' } };
+    const again = [await t.run('open', { targets: ['site/a.html'], verify: true })];
+    await t.run('open', flow);
+    again.push(await t.run('open', { ...flow, verify: true }));
+    for (const result of again) assert.match(result.text, /already open and stays as it is/);
     await t.service.setTurnActive(SESSION, false);
     assert.deepEqual(t.tabIds(), ['v1', 'v2']);
     assert.equal(t.reveals().length, 1, 'only the plain open of the new tab is revealed');
@@ -423,17 +396,6 @@ test('a file change of a verify tab does not keep a version or reload it at the 
     await t.service.setTurnActive(SESSION, false);
     assert.ok(!t.alive('v1'));
     assert.equal(t.reveals().length, 0);
-  } finally {
-    t.cleanup();
-  }
-});
-
-test('a verify open outside a turn reveals nothing', async () => {
-  const t = setup();
-  try {
-    await t.run('open', { targets: ['site/a.html'], verify: true });
-    assert.equal(t.reveals().length, 0);
-    assert.ok(t.events.every((event) => !event.reveal && !event.held));
   } finally {
     t.cleanup();
   }
@@ -610,6 +572,7 @@ test('idle roster pushes and row edges keep a background sub-agent verify tab al
     assert.ok(t.alive('v1'));
     await t.service.observeTurnEdge({ id: SESSION, leadWorking: false });
     assert.ok(!t.alive('v1'), 'next turn end closes the hold-less verify tab');
+    assert.equal(t.reveals().length, 0);
   } finally {
     t.cleanup();
   }

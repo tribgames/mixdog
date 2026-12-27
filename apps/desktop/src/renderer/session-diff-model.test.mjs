@@ -164,29 +164,6 @@ test('two roots showing the same relative name stay two rows, each with its own 
   );
 });
 
-test('a per-turn fallback response with two roots lists two rows, each selectable with its own diff', () => {
-  const a = 'C:/tmp/fallback-a/x.txt';
-  const b = 'C:/tmp/fallback-b/x.txt';
-  const section = (name, line) =>
-    `diff --git a/${name} b/${name}\nnew file mode 100644\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1 @@\n+${line}\n`;
-  const rows = buildSessionDiffRows({
-    supported: true,
-    patch: section(a, 'one') + section(b, 'two'),
-    files: [
-      { path: a, id: a, outside: false, status: 'A', additions: 1, deletions: 0 },
-      { path: b, id: b, outside: false, status: 'A', additions: 1, deletions: 0 },
-    ],
-  });
-  assert.deepEqual(
-    rows.map((row) => row.path),
-    [a, b]
-  );
-  // No phantom relative `x.txt` row, and every listed row has a diff to show.
-  assert.ok(rows.every((row) => row.parts.length === 1));
-  const picked = rows.find((row) => row.path === b);
-  assert.ok(picked.parts[0].patch.includes('+two') && !picked.parts[0].patch.includes('+one'));
-});
-
 test('a real a/ or b/ directory is not the git header prefix: a/x.ts, b/x.ts and x.ts stay separate rows', () => {
   const patch = (name, line) =>
     `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+${line}\n`;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { argValue, hasFlag, intArg, numArg, positionalArgs } from './cli-args.mjs';
+import { argValue, hasFlag, intArg } from './cli-args.mjs';
 
 test('argValue reads both the separated and the joined option form', () => {
   const argv = ['node', 'bench.mjs', '--model', 'opus', '--round=3', '--trailing'];
@@ -37,28 +37,4 @@ test('intArg accepts positive integers and keeps the fallback otherwise', () => 
   assert.equal(intArg('--limit', 30, ['node', 'diag.mjs', '--limit', '-4']), 30);
   // parseInt stops at the first non-digit, as the CLIs have always accepted.
   assert.equal(intArg('--limit', 30, ['node', 'diag.mjs', '--limit', '7x']), 7);
-});
-
-test('numArg keeps a deliberate 0 and falls back only on missing or non-numeric values', () => {
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs', '--budget', '0']), 0);
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs', '--budget=0']), 0);
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs', '--budget', '2500']), 2500);
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs', '--budget', '0.5']), 0.5);
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs']), 16000);
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs', '--budget=']), 16000);
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs', '--budget', 'lots']), 16000);
-  assert.equal(numArg('--budget', 16000, ['node', 'bench.mjs', '--budget']), 16000);
-});
-
-test('positionalArgs never lets a boolean flag or a joined value swallow a positional', () => {
-  const booleans = new Set(['--render']);
-  assert.deepEqual(positionalArgs(['--render', 'deck.js', 'deck.pptx', '--mode', 'auto'], booleans), [
-    'deck.js',
-    'deck.pptx',
-  ]);
-  assert.deepEqual(positionalArgs(['--mode=auto', 'deck.js', 'deck.pptx'], booleans), ['deck.js', 'deck.pptx']);
-  assert.deepEqual(positionalArgs(['deck.js', '--out', 'result.json', 'deck.pptx', '--render'], booleans), [
-    'deck.js',
-    'deck.pptx',
-  ]);
 });

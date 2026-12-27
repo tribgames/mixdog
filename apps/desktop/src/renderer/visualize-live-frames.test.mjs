@@ -626,33 +626,27 @@ for (const [name, entry] of Object.entries({
   });
 }
 
-for (const [name, revision, expected] of [
-  ['the same revision gets the texts back', 0, ['fill', 'scroll-to']],
-  ['a changed file gets its scroll place only', 1, ['scroll-to']],
-]) {
-  test(`a page let go and shown again: ${name}`, async (t) => {
-    const id = `rev${revision}`;
-    const panels = await openWindow(t, ['u'], 'real');
-    await panels.show('u', [id], id);
-    await panels.render();
-    await panels.load(id);
-    await panels.say(id, { type: 'ready' });
-    await panels.say(id, { type: 'scrolled', x: 0, y: 200, height: 500 });
-    await panels.say(id, { type: 'filled', held: true, untold: false, fields: [field] });
-    await panels.render({ u: 'gone' });
-    await act(async () =>
-      applyVisualizeEvent({ sessionId: 'u', state: { sessionId: 'u', tabs: [tab(id, revision)], active: id } })
-    );
-    await panels.render({ u: true });
-    const sent = [];
-    frame(id).contentWindow.postMessage = (message) => sent.push(message.type);
-    await panels.say(id, { type: 'ready' });
-    assert.deepEqual(
-      sent.filter((type) => type === 'fill' || type === 'scroll-to'),
-      expected
-    );
-  });
-}
+test('a page let go whose file changed gets its scroll place only when it is shown again', async (t) => {
+  const panels = await openWindow(t, ['u'], 'real');
+  await panels.show('u', ['rev1'], 'rev1');
+  await panels.render();
+  await panels.load('rev1');
+  await panels.say('rev1', { type: 'ready' });
+  await panels.say('rev1', { type: 'scrolled', x: 0, y: 200, height: 500 });
+  await panels.say('rev1', { type: 'filled', held: true, untold: false, fields: [field] });
+  await panels.render({ u: 'gone' });
+  await act(async () =>
+    applyVisualizeEvent({ sessionId: 'u', state: { sessionId: 'u', tabs: [tab('rev1', 1)], active: 'rev1' } })
+  );
+  await panels.render({ u: true });
+  const sent = [];
+  frame('rev1').contentWindow.postMessage = (message) => sent.push(message.type);
+  await panels.say('rev1', { type: 'ready' });
+  assert.deepEqual(
+    sent.filter((type) => type === 'fill' || type === 'scroll-to'),
+    ['scroll-to']
+  );
+});
 
 test('a file that changes under a filled page takes none of its texts', async (t) => {
   const panels = await openWindow(t, ['u'], 'real');

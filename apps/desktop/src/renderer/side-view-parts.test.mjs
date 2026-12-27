@@ -159,22 +159,18 @@ const columnOf = (document) =>
     (element) => element.dataset.sidePart ?? '|'
   );
 
-test('attached views stand under the session sections, a line between each two, and stay where there are none', async (t) => {
+test('attached views stand under the session sections, a line between each two, and stay where there are none; with none attached the sections stand alone', async (t) => {
   const { document, render } = mount(t);
   const parts = [part('usage'), part('terminal')];
+  await render(card({}));
+  assert.deepEqual(columnOf(document), ['session']);
+  assert.equal(document.querySelector('.session-rail-body').style.flexBasis, '');
   await render(card({ parts }));
   assert.deepEqual(columnOf(document), ['session', '|', 'usage', '|', 'terminal']);
   await render(card({ parts, sessionId: '' }));
   assert.deepEqual(columnOf(document), ['usage', '|', 'terminal']);
   assert.equal(document.querySelector('.session-rail-body').hidden, true);
   assert.equal(document.querySelector('.session-rail').dataset.sections, 'none');
-});
-
-test('with nothing attached the panel is its sections alone', async (t) => {
-  const { document, render } = mount(t);
-  await render(card({}));
-  assert.deepEqual(columnOf(document), ['session']);
-  assert.equal(document.querySelector('.session-rail-body').style.flexBasis, '');
 });
 
 test('the line between two parts moves by the arrow keys, and the heights are kept for that group', async (t) => {

@@ -20,13 +20,11 @@ import { MarkdownSessionContext } from './MarkdownLink';
 import {
   assertKept,
   heldLiveDocument,
-  lostFrom,
   owedLetters,
   lettersShown,
   shownOf,
   shownTextOf,
   viewOf,
-  waitingFrom,
 } from './test-support/live-markdown-reveal.mjs';
 import { TranscriptRow } from './transcript-row';
 import { REVEAL_END_MS } from './use-transcript-text-reveal';
@@ -1174,153 +1172,6 @@ test('a code block streamed a few characters at a time, its parse lagging and th
   assert.ok(code.endsWith('let a = 1;\n\n   \n``x;\n  b();'), JSON.stringify(code.slice(-40)));
 });
 
-test('I2’s oracle lets syntax go only as its structure forms, a destination or title only with its link', (t) => {
-  const { document } = installTestDom(t, { rootId: 'root' });
-  const shown = (html) => {
-    const element = document.getElementById('root');
-    element.innerHTML = html;
-    return shownOf(element);
-  };
-  const allowed = (before, after) => lostFrom(shown(before), shown(after)) === -1;
-  const cases = [
-    ['<p>Total\n42 </p>', '<p>Total</p>', false, 'a bare number'],
-    ['<p>Total\n42. x</p>', '<p>Total</p><ol start="42"><li>x</li></ol>', true, 'an item number with its item'],
-    ['<p>a **b**</p>', '<p>a <strong>b</strong></p>', true, 'emphasis markers with their emphasis'],
-    ['<p>a ** b</p>', '<p>a b</p>', false, 'emphasis markers without emphasis'],
-    ['<p>Intro\n- item</p>', '<p>Intro</p><ul><li>item</li></ul>', true, 'a bullet with its item'],
-    ['<p>a [docs](https://e.co/x</p>', '<p>a <a>docs</a></p>', false, 'a destination with an inert link'],
-    ['<p>a [docs](</p>', '<p>a <a>docs</a></p>', true, 'brackets with an inert link'],
-    [
-      '<p>a [docs](https://e.co/x)</p>',
-      '<p>a <a href="https://e.co/x">docs</a></p>',
-      true,
-      'a destination with its link',
-    ],
-    [
-      '<p>or a |</p>',
-      '<p>or a <span class="markdown-source">\\| b</span></p>',
-      true,
-      'an escape shown as written again',
-    ],
-    ['<p>or a |</p>', '<p>or a <span class="markdown-source">\\ b</span></p>', false, 'an escaped pipe gone'],
-    ['<p>or a |</p>', '<p>or a \\| b</p>', false, 'an escape parsed, not shown as written'],
-    [
-      '<p>or a |</p>',
-      '<p>or a <span class="markdown-source">\\<code>|</code> b</span></p>',
-      false,
-      'a pipe moved into code',
-    ],
-    ['<p>or a |</p>', '<p>or a <span class="markdown-source">\\<br>| b</span></p>', false, 'a backslash a line before'],
-    [
-      '<p>Total\n42. </p>',
-      '<p>Total\n<span class="markdown-source">\\42. x</span></p>',
-      false,
-      'a backslash before a digit',
-    ],
-    [
-      '<p>[a](https://e.co</p>',
-      '<p>[a](<span class="markdown-source">\\https://e.co x</span></p>',
-      false,
-      'a backslash before a destination letter',
-    ],
-    ['<p>[a](https://e.co "Tip"</p>', '<p>[a](https://e.co</p>', false, 'a title without its link'],
-    [
-      '<p>[a](https://e.co "Tip")</p>',
-      '<p><a href="https://e.co" title="Tip">a</a></p>',
-      true,
-      'a title with its link',
-    ],
-    ['<p>see ![plot](https://e.co/c.png</p>', '<p>see plot</p>', false, 'an image destination without the image'],
-    [
-      '<p>see ![plot](https://e.co/c.png)</p>',
-      '<p>see <img src="https://e.co/c.png" alt="plot"></p>',
-      true,
-      'an image',
-    ],
-    ['<pre><code>x\n\n</code></pre>', '<pre><code>x\n</code></pre>', false, 'a blank line in code'],
-    ['<pre><code>  x</code></pre>', '<pre><code>x</code></pre>', false, 'indentation in code'],
-    ['<pre><code>a**b</code></pre>', '<pre><code>ab</code></pre>', false, 'syntax characters in code'],
-    ['<p>a <code>[l](https://x.y)</code></p>', '<p>a <code>[l]</code></p>', false, 'a URL in inline code'],
-    ['<p>a\n  b</p>', '<p>a b</p>', true, 'white space outside code'],
-    ['<p>a <img src="https://e.co/c.png" alt="i"> b</p>', '<p>a ![i](https://e.co/c.png) b</p>', false, 'a picture'],
-  ];
-  for (const [before, after, expected, what] of cases) assert.equal(allowed(before, after), expected, what);
-});
-
-test('I2’s oracle names one more change: cells past a table’s declared columns go as the table forms', (t) => {
-  const { document } = installTestDom(t, { rootId: 'root' });
-  const shown = (html) => {
-    const element = document.getElementById('root');
-    element.innerHTML = html;
-    return shownOf(element);
-  };
-  const allowed = (before, after) => lostFrom(shown(before), shown(after)) === -1;
-  const written = '<p>| a | b |\n| --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 |</p>';
-  const table = (first, second) =>
-    `<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr>${first}</tr><tr>${second}</tr></tbody></table>`;
-  const cases = [
-    [
-      written,
-      table('<td>1</td><td>2</td>', '<td>4</td><td>5</td>'),
-      true,
-      'a row’s third cell under a two-column head',
-    ],
-    [written, table('<td>2</td>', '<td>4</td><td>5</td>'), false, 'a declared cell'],
-    [written, table('<td>1</td><td>2</td>', '<td>5</td>'), false, 'the next row’s first cell'],
-    [written, '<p>| a | b |\n| --- | --- |\n| 1 | 2 |\n| 4 | 5 |</p>', false, 'a third cell with no table formed'],
-    [
-      '<p>a b c</p>',
-      '<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>',
-      false,
-      'prose that was never a row',
-    ],
-    [
-      '<table><tbody><tr><td>a</td><td>b<span class="markdown-source"> | c</span></td></tr></tbody></table>',
-      '<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>',
-      true,
-      'a row run on as written past its last cell, after a separator',
-    ],
-    [
-      '<table><tbody><tr><td>a</td><td>b<span class="markdown-source"> c</span></td></tr></tbody></table>',
-      '<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>',
-      false,
-      'the last cell run on as written, no separator',
-    ],
-    [
-      '<table><tbody><tr><td>a</td><td>b<span class="markdown-source"> \\| c</span></td></tr></tbody></table>',
-      '<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>',
-      false,
-      'the last cell run on with an escaped pipe',
-    ],
-    [
-      '<table><tbody><tr><td>a</td><td>b c</td></tr></tbody></table>',
-      '<table><tbody><tr><td>a</td><td>b</td></tr></tbody></table>',
-      false,
-      'a parsed cell’s text',
-    ],
-  ];
-  for (const [before, after, expected, what] of cases) assert.equal(allowed(before, after), expected, what);
-});
-
-test('the delivery check waits only for a line the healer may hold as a table head', () => {
-  const lead = 'Run this:\n';
-  const owedWhole = (text, what) => assert.equal(waitingFrom(text), text.length, what);
-  assert.equal(waitingFrom(`${lead}a | b`), lead.length, 'a bare pipe may head a table');
-  assert.equal(waitingFrom(`${lead}| a`), lead.length, 'a leading pipe may head a table');
-  owedWhole(`${lead}\`ls | wc -l\` counts`, 'a pipe in inline code');
-  owedWhole(`${lead}a \\| b`, 'an escaped pipe');
-  owedWhole('| a | b |\n| --- | --- |\n| 1 | 2', 'rows under a formed head');
-  owedWhole(`${lead}a | b\n--- | ---`, 'a head with its delimiter row, before any body row');
-  owedWhole(`${lead}a | b\n--- | ---\n`, 'a head with its delimiter row and its line break');
-  assert.equal(
-    waitingFrom(`${lead}a | b\n--- | --- | ---`),
-    lead.length,
-    'a delimiter row with more cells than its head'
-  );
-  assert.equal(waitingFrom(`${lead}a | b\n--- | :`), lead.length, 'a delimiter row still being written');
-  assert.equal(waitingFrom(`${lead}see s://e`), lead.length + 4, 'a path still being written');
-});
-
 const OPEN_LIST = Array.from(
   { length: 70 },
   (_, index) => `- item ${index}: words with **bold** and [a link](https://e.co/${index})`
@@ -1455,6 +1306,9 @@ test('an escaped pipe shown parsed keeps showing when its line grows by more tha
     await show();
     check('a later answer', steps.at(-1).text, live.pending.length > 0);
   }
-  assert.ok(shownTextOf(before).endsWith(`ora|ba${longer.replaceAll(' ', '')}astext.After.`), shownTextOf(before).slice(-30));
+  assert.ok(
+    shownTextOf(before).endsWith(`ora|ba${longer.replaceAll(' ', '')}astext.After.`),
+    shownTextOf(before).slice(-30)
+  );
   live.doc.retire();
 });

@@ -84,18 +84,6 @@ function bar() {
 
 const bodyOf = (value) => value.split(SEND_BAR_SENTINEL).join('');
 
-test('typing, a composing Korean syllable and a paste send nothing until send', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('hi ');
-  b.compose('ㅎ');
-  b.compose('하');
-  b.endComposition('한');
-  b.compose('ㄱ');
-  assert.deepEqual(b.sent, []);
-  assert.equal(bodyOf(b.element.value), 'hi 한');
-});
-
 test('send delivers the exact full text once, clears the bar, keeps focus and presses no Enter', () => {
   const b = bar();
   b.element.focus();
@@ -124,18 +112,6 @@ test('send mid-composition commits the running syllable into the text first', ()
   assert.equal(b.text.composing, false);
   // The IME's late end of the same composition adds nothing.
   b.text.compositionEnd(b.element);
-  assert.equal(b.sent.length, 1);
-});
-
-test('the soft keyboard’s Enter in the bar sends the text; the newline it also inserts is dropped', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('ls');
-  assert.equal(b.text.keyDown({ key: 'Enter' }, b.element), true);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'ls' }]);
-  b.element.value += '\n';
-  b.text.input(b.element, false);
-  assert.equal(bodyOf(b.element.value), '');
   assert.equal(b.sent.length, 1);
 });
 
@@ -180,39 +156,6 @@ test('Backspace with text in the bar edits the bar and sends nothing', () => {
 });
 
 const IME = { key: 'Process', keyCode: 229 };
-
-test('Gboard: keydown 229, compositionend, then beforeinput insertLineBreak sends the full text once, no Enter', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('hi ');
-  b.compose('한');
-  assert.equal(b.text.keyDown(IME, b.element), false);
-  b.endComposition('한');
-  assert.equal(b.text.beforeInput({ inputType: 'insertLineBreak' }, b.element), true);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'hi 한' }]);
-  assert.equal(bodyOf(b.element.value), '');
-  // The newline lands anyway (the event was not cancelable) and is dropped.
-  b.element.value += '\n';
-  b.text.input(b.element, false);
-  b.text.keyUp();
-  assert.equal(b.sent.length, 1);
-  assert.equal(bodyOf(b.element.value), '');
-});
-
-test('Samsung: keydown 229, compositionend, then an input with a trailing newline sends once', () => {
-  const b = bar();
-  b.element.focus();
-  b.compose('한');
-  b.text.keyDown(IME, b.element);
-  b.element.value += '한\n';
-  b.text.compositionEnd(b.element);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: '한' }]);
-  assert.equal(b.sent.length, 1);
-  // Same keyboard without a composition: the newline arrives as input.
-  b.sent.length = 0;
-  b.type('ls\n');
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'ls' }]);
-});
 
 test('a line break arriving as beforeinput after a named Enter does not send twice', () => {
   const b = bar();

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { annotateSpan, createSlowSpans, markPhase, notePhase, shortId, timePhase } from './slow-span.mjs';
+import { annotateSpan, createSlowSpans, markPhase, notePhase, timePhase } from './slow-span.mjs';
 
 function fixture(options = {}) {
   let t = 0;
@@ -81,11 +81,6 @@ test('a throwing call is still recorded and rethrown', async () => {
     /x/
   );
   assert.equal(spans.recent[0].label, 'boom');
-});
-
-test('shortId truncates and tolerates missing ids', () => {
-  assert.equal(shortId('0123456789abcdef'), '01234567');
-  assert.equal(shortId(undefined), '');
 });
 
 test('noted phases sum per name, may overlap, and follow the sequential ones in the slow line', async () => {

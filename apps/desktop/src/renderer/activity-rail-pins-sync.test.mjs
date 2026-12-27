@@ -237,21 +237,6 @@ test('an interrupted save restores the shared order and asks to check the connec
   assert.equal(toasts.at(-1).text, 'Sidebar: Check the connection, then try again.');
 });
 
-test('a successful read with nothing stored means the host default for remote clients too', async (t) => {
-  const shared = hub();
-  const web = { ...shared.api('web'), readActivityRailPins: async () => null };
-  const values = await mount(t, shared, { web });
-  assert.deepEqual(values.web.pins, [
-    'sessions',
-    'agents',
-    'schedules',
-    'workflows',
-    'projects',
-    'extensions',
-    'skills',
-  ]);
-});
-
 const DEFAULT_PINS = ['sessions', 'agents', 'schedules', 'workflows', 'projects', 'extensions', 'skills'];
 
 test('a failed save after an absent read rolls back to the default list', async (t) => {

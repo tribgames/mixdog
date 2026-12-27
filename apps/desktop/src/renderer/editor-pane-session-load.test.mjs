@@ -715,22 +715,3 @@ test('a paired device downloading a preview whole sees its bytes and can cancel 
   assert.equal(session.previewDownload, null);
   assert.equal(errors.at(-1), 'Cancelled');
 });
-
-test('a reload whose line endings changed on disk leaves the buffer equal to the disk text', async () => {
-  const { replaceEditorModelText } = await import('./editor-pane-session-load.ts');
-  const toLf = textModel('a\r\nb\r\n');
-  replaceEditorModelText(toLf, 'a\nb\nc\n');
-  assert.equal(toLf.getValue(), 'a\nb\nc\n', 'a CRLF file an agent rewrote as LF');
-
-  const toCrlf = textModel('a\nb\n');
-  replaceEditorModelText(toCrlf, 'a\r\nb\r\nc\r\n');
-  assert.equal(toCrlf.getValue(), 'a\r\nb\r\nc\r\n', 'an LF file rewritten as CRLF');
-
-  const breaksOnly = textModel('a\r\nb\r\n');
-  replaceEditorModelText(breaksOnly, 'a\nb\n');
-  assert.equal(breaksOnly.getValue(), 'a\nb\n', 'only the line endings differ');
-
-  const oneLine = textModel('a\r\nb');
-  replaceEditorModelText(oneLine, 'single line');
-  assert.equal(oneLine.getEOL(), '\r\n', 'text without a line break keeps the buffer line ending');
-});

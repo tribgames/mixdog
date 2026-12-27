@@ -52,7 +52,7 @@ test('a loading cover without a cancel handler shows no cancel button', async ()
   await act(async () => root.unmount());
 });
 
-test('a cancellable loading cover is left by its named button', async () => {
+test('a cancellable loading cover is left by its named button, a tap on the dim or Escape', async () => {
   const { dom, document, cancelled, unmount } = await mountCancellableCover();
   const button = document.querySelector('.desktop-loading-cancel');
   assert.ok(button, 'cancel button present');
@@ -61,25 +61,15 @@ test('a cancellable loading cover is left by its named button', async () => {
     button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   });
   assert.equal(cancelled.count, 1, 'button cancels');
-  await unmount();
-});
-
-test('a cancellable loading cover is left by a tap on the dim', async () => {
-  const { dom, document, cancelled, unmount } = await mountCancellableCover();
   await act(async () => {
     const dim = document.querySelector('.desktop-loading-surface');
     dim.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true }));
     dim.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   });
-  assert.equal(cancelled.count, 1, 'a tap on the dim cancels');
-  await unmount();
-});
-
-test('a cancellable loading cover is left by Escape', async () => {
-  const { dom, document, cancelled, unmount } = await mountCancellableCover();
+  assert.equal(cancelled.count, 2, 'a tap on the dim cancels');
   await act(async () => {
     document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
-  assert.equal(cancelled.count, 1, 'Escape cancels');
+  assert.equal(cancelled.count, 3, 'Escape cancels');
   await unmount();
 });

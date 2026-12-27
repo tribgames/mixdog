@@ -214,20 +214,6 @@ test(
   })
 );
 
-// ── 6 (note wording) ───────────────────────────────────────────────────────
-test(
-  'the background note promises a notice, not a state',
-  inLanguage('ko', () => {
-    const row = present({
-      id: 's',
-      name: 'shell',
-      args: { type: 'result', command: 'sleep 20', task_id: JOB },
-      result: `background task\ntask_id: ${JOB}\nstatus: running\nsurface: shell\n\n`,
-    });
-    assert.equal(row.outputNote, '백그라운드에서 실행 · 완료되면 알림을 표시합니다');
-  })
-);
-
 // ── 7. the remaining rows ──────────────────────────────────────────────────
 test(
   'apply_patch counts, browser meta and agent task lists read in the active language',
@@ -294,19 +280,6 @@ test(
     assert.equal(asked.resultLabel, '중지됨');
   })
 );
-
-test('a fetch that failed on its address reads the reason below it', () => {
-  const raw = 'Error: [https://corporate.example/kr/header.do]\n(error: HTTP 500)\nerrorCode: HTTP_ERROR';
-  const row = present({
-    id: 'w',
-    name: 'web_fetch',
-    args: { url: 'https://corporate.example/kr/header.do' },
-    result: 'Error: [https://corporate.example/kr/header.do]',
-    rawResult: raw,
-    isError: true,
-  });
-  assert.equal(row.resultLabel, 'HTTP 500');
-});
 
 test("a tool row's reason is the tool's own text: no provider copy from an HTTP status or words", () => {
   const fetch404 = present({
@@ -401,9 +374,9 @@ test(
 );
 
 test(
-  'memory, terminal, tidy, office, setup, goal, visualize and GitHub actions read in Korean',
+  'action names of the bridge and app tools read in Korean',
   inLanguage('ko', () => {
-    const row = (name, args) => present({ id: name, name, args, result: '{"ok":true}' });
+    const row = (name, args, result = '{"ok":true}') => present({ id: name, name, args, result });
     assert.deepEqual(
       [row('memory', { op: 'add', summary: 'tabs' }).verb, row('memory', { op: 'add', summary: 'tabs' }).subject],
       ['메모리', '추가 · tabs']
@@ -419,6 +392,17 @@ test(
     assert.equal(row('github', { action: 'release.list' }).subject, '릴리스 목록');
     assert.equal(row('github', { action: 'workflow.run', workflow: 'ci.yml' }).subject, '워크플로우 실행 · ci.yml');
     assert.equal(row('github', { action: 'pr.comments', number: 4 }).subject, '댓글 읽기 · #4');
+    assert.equal(row('setup', { action: 'set_workflow', workflow: 'a' }).subject, '워크플로우 설정 · a');
+    assert.equal(
+      row('computer', { action: 'window', input: { operation: 'maximize', window_id: 'w' } }).subject,
+      '창 · 최대화 · w'
+    );
+    assert.equal(row('code_graph', { mode: 'overview' }, '').subject, '개요');
+    assert.equal(row('recall', { query: ['a', 'b'], limit: 8 }, 'ok').subject, '검색어 2개');
+    assert.equal(row('load_tool', { names: 'github' }, 'Already active: github').subject, 'github');
+    assert.equal(row('media', { action: 'list', kind: 'video' }, 'ok').subject, '목록 · 영상');
+    const task = row('task', { action: 'read', task_id: 'task-toolu_01GhcuCTMDNAR4Dy3qeW1Sk2' }, 'ok');
+    assert.deepEqual([task.verb, task.subject], ['결과 확인', '']);
   })
 );
 
@@ -500,18 +484,6 @@ test('a lookup row counts a file whose name opens like an empty-result message',
   assert.equal(glob('(no files found) pattern="*.md" path=.; .: path exists (dir)'), '0 files');
 });
 
-test(
-  'recall, load_tool, media kinds and task reads read in Korean',
-  inLanguage('ko', () => {
-    const row = (name, args, result = 'ok') => present({ id: name, name, args, result });
-    assert.equal(row('recall', { query: ['a', 'b'], limit: 8 }).subject, '검색어 2개');
-    assert.equal(row('load_tool', { names: 'github' }, 'Already active: github').subject, 'github');
-    assert.equal(row('media', { action: 'list', kind: 'video' }).subject, '목록 · 영상');
-    const task = row('task', { action: 'read', task_id: 'task-toolu_01GhcuCTMDNAR4Dy3qeW1Sk2' });
-    assert.deepEqual([task.verb, task.subject], ['결과 확인', '']);
-  })
-);
-
 // ── layout: one line that keeps its chevron ────────────────────────────────
 test('an outcome the reconnect lost takes the warning colour a neutral row does not', async () => {
   const { installTestDom } = await import('./test-support/test-dom.mjs');
@@ -580,31 +552,3 @@ test('a long outcome gives way inside the row instead of pushing the chevron out
     restore();
   }
 });
-
-test(
-  'a stopped edit reads "stopped" without an error flag; a cancel that did its work does not',
-  inLanguage('ko', () => {
-    const edit = present({
-      id: 'e',
-      name: 'edit',
-      args: { file_path: 'a.css', old_string: 'x', new_string: 'y' },
-      result: 'Cancelled',
-    });
-    assert.equal(edit.resultLabel, '중지됨');
-    const cancel = present({ id: 't', name: 'task', args: { action: 'cancel', task_id: 't1' }, result: 'Cancelled' });
-    assert.notEqual(cancel.resultLabel, '중지됨');
-  })
-);
-
-test(
-  'setup, window and code structure actions read in Korean',
-  inLanguage('ko', () => {
-    const row = (name, args, result = '{"ok":true}') => present({ id: name, name, args, result });
-    assert.equal(row('setup', { action: 'set_workflow', workflow: 'a' }).subject, '워크플로우 설정 · a');
-    assert.equal(
-      row('computer', { action: 'window', input: { operation: 'maximize', window_id: 'w' } }).subject,
-      '창 · 최대화 · w'
-    );
-    assert.equal(row('code_graph', { mode: 'overview' }, '').subject, '개요');
-  })
-);

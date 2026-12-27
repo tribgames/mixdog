@@ -581,7 +581,7 @@ const withRows = (extra = {}) => ({ ...CUSTOM, models: ROWS, ...extra });
 // Consistent with ROWS, as the runtime's effective rows always are.
 const OVERRIDDEN = { 'acme-1': { maxOutputTokens: 9, reasoning: { levels: ['low', 'high'] } } };
 
-test('keyless provider disables the key field and saves auth none without a key', async (t) => {
+test('keyless provider disables the key field and its source control, and saves auth none without a key', async (t) => {
   const calls = [];
   const { render } = mount(t, {
     calls,
@@ -593,7 +593,10 @@ test('keyless provider disables the key field and saves auth none without a key'
   await type(field('Base URL'), 'http://localhost:11434/v1');
   await submit();
   assert.match(alerts(), /No API key/);
+  assert.equal(button('Direct input').disabled, false);
   await act(async () => document.querySelector('input[aria-label="No authentication (local server)"]').click());
+  assert.equal(button('Direct input').disabled, true);
+  assert.equal(button('Environment variable').disabled, true);
   assert.equal(field('API key').disabled, true);
   assert.equal(field('API key').required, false);
   await submit();
@@ -689,17 +692,6 @@ test('env mode with an unset variable still saves when discovery fails; direct m
   const save = calls.find((c) => c.capability === 'saveCustomProvider').args[0];
   assert.equal(save.apiKeyEnv, 'UNSET_KEY');
   assert.equal(customForm(), null);
-});
-
-test('keyless disables the key source control', async (t) => {
-  const calls = [];
-  const { render } = mount(t, { calls });
-  await render();
-  await click(button('Add custom provider'));
-  assert.equal(button('Direct input').disabled, false);
-  await act(async () => document.querySelector('input[aria-label="No authentication (local server)"]').click());
-  assert.equal(button('Direct input').disabled, true);
-  assert.equal(button('Environment variable').disabled, true);
 });
 
 test('editing an env-key provider opens in env mode; switching to direct clears it', async (t) => {

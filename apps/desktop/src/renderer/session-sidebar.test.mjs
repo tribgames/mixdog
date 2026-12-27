@@ -69,7 +69,7 @@ test('auxiliary sidebars omit duplicate lists while a visited Sessions surface k
   assert.equal(scroller.scrollTop, 47);
 });
 
-test('the header + starts a task and no launcher rows remain', async () => {
+test('the header + starts a task, right of the search and the ⋯ menu', async () => {
   const { restore } = installDom();
 
   const { SessionSidebar } = await import('./session-sidebar.tsx');
@@ -106,8 +106,6 @@ test('the header + starts a task and no launcher rows remain', async () => {
         })
       )
     );
-    assert.equal(document.querySelector('.session-sidebar-launchers'), null, 'no launcher block');
-    assert.equal(document.querySelector('nav[aria-label="New"]'), null);
     const actions = [...document.querySelectorAll('.session-panel-header-actions > :is(button, .row-overflow)')];
     assert.equal(actions.length, 3);
     assert.ok(actions[0].classList.contains('session-search-open'), 'search first');

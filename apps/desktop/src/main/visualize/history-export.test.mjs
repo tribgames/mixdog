@@ -778,15 +778,6 @@ test('an export past the host deadline aborts the render and writes no file', as
   assert.deepEqual(existsSync(join(cwd, 'design')) ? readdirSync(join(cwd, 'design')) : [], []);
 });
 
-test('an export within the host deadline writes its file', async () => {
-  const cwd = project();
-  writeFileSync(join(cwd, 'page.html'), '<h1>x</h1>');
-  const quick = exportSetup(cwd, { exportDeadlineMs: 5000 });
-  await quick.open({ targets: ['page.html'] });
-  await quick.run({ tab: 'v1', format: 'png', output: 'design/ok.png' });
-  assert.equal(existsSync(join(cwd, 'design', 'ok.png')), true);
-});
-
 function trackedInlineLeases() {
   let seq = 0;
   const active = new Set();

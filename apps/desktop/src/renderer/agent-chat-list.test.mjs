@@ -269,18 +269,6 @@ test('the pane lists agents, then group rooms, without ordinary session work', a
   assert.deepEqual(opened.at(-1), ['agent', 'sess_room_abc123']);
 });
 
-test('under the contacts, an empty work list shows nothing', async (t) => {
-  // A profile with Mixy (the host's answer): she is listed.
-  resetMixyStatus({ created: true });
-  t.after(() => resetMixyStatus());
-  const { document, render } = mount(t, []);
-  await render();
-  assert.ok(document.querySelector('[data-agent-contact="lead"]'), 'Mixy is listed');
-  assert.equal(document.querySelector('.agent-activity-empty'), null, 'no centred empty state under contacts');
-  assert.equal(document.querySelector('.agent-chat-divider'), null, 'no divider without work');
-  assert.doesNotMatch(document.body.textContent, /No agents are running/);
-});
-
 function touch(window, type, target, { x = 10, y = 10 } = {}) {
   const event = new window.Event(type, { bubbles: true, cancelable: true });
   Object.defineProperties(event, {

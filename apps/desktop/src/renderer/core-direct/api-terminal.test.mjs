@@ -6,7 +6,6 @@ import test from 'node:test';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 
-import { DIRECT_KEYS } from '../../shared/desktop-api-split.ts';
 import { createTerminalApi } from './api-terminal.ts';
 import { createTerminalFeed } from './terminal-feed.ts';
 
@@ -86,11 +85,6 @@ const delta = (tab, text, seq = 1) => ({
   },
 });
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-test('every key of the terminal group is a member', () => {
-  const { api } = setup();
-  for (const key of DIRECT_KEYS.terminal) assert.equal(typeof api[key], 'function', key);
-});
 
 test('the requests equal the ones main sent for the same IPC calls', async () => {
   const { api, calls, notes } = setup({

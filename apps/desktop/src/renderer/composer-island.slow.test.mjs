@@ -1507,35 +1507,6 @@ test('a revisited session reserves its resting island height until its segments 
   assert.equal(presence(), 'open');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
   assert.equal(moving(), false, 'the arriving segments move nothing');
-  assert.equal(slot().hasAttribute('data-entry'), false, 'coming back to its island replays no entry fade');
-});
-
-test('an island never sets data-entry on appearance, revisit, or inside a retained conversation', async (t) => {
-  const { root, document, window } = mount(t);
-  const { slot } = slotFixture(t, window, document);
-  const { ComposerIsland } = await import('./ComposerIsland.tsx');
-  const { IslandSegmentPending } = await import('./composer-island-state');
-  const segment = React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'files');
-  const pending = React.createElement(IslandSegmentPending, { kind: 'files' });
-  const render = (sessionId, files) =>
-    act(async () => root.render(React.createElement(ComposerIsland, { key: sessionId, sessionId, files })));
-  const entry = () => slot().hasAttribute('data-entry');
-  await render('appear-a', pending);
-  await firstFrame();
-  await render('appear-a', segment);
-  assert.equal(entry(), false, 'a first appearance draws in place without entry fade');
-  await render('appear-b', null);
-  await firstFrame();
-  await render('appear-a', pending);
-  await firstFrame();
-  await render('appear-a', segment);
-  assert.equal(entry(), false, 'a revisit does not animate');
-  document.body.setAttribute('data-retained', '');
-  t.after(() => document.body.removeAttribute('data-retained'));
-  await render('appear-c', pending);
-  await firstFrame();
-  await render('appear-c', segment);
-  assert.equal(entry(), false, 'no fade inside a retained conversation');
 });
 
 test('a first entry reserves the resting height of the island it replaces in the dock', async (t) => {
@@ -1559,7 +1530,6 @@ test('a first entry reserves the resting height of the island it replaces in the
   assert.equal(presence(), 'open');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
   assert.equal(moving(), false, 'the arriving segments move nothing');
-  assert.equal(slot().hasAttribute('data-entry'), false, 'its first appearance draws in place without fade');
 });
 
 // Entering a chat from a
@@ -1637,45 +1607,6 @@ test('a dock awaiting its session’s lane keeps the island slot at the reserved
   );
   assert.equal(presence(), 'grace', 'the composer does not drop while the lane is read');
   assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px');
-});
-
-test('opening and closing the slot snap at once without motion or reduced-motion listeners', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const { root, window, document } = mount(t);
-  const { slot, presence, moving } = slotFixture(t, window, document);
-  const { ComposerIsland, ISLAND_COLLAPSE_GRACE_MS } = await import('./ComposerIsland.tsx');
-  const listeners = new Set();
-  const query = {
-    matches: false,
-    addEventListener: (type, listener) => type === 'change' && listeners.add(listener),
-    removeEventListener: (type, listener) => type === 'change' && listeners.delete(listener),
-  };
-  window.matchMedia = () => query;
-  const render = (shown) =>
-    act(async () =>
-      root.render(
-        React.createElement(ComposerIsland, {
-          sessionId: 'motion-session',
-          files: shown
-            ? React.createElement('button', { type: 'button', className: 'composer-island-seg' }, 'f')
-            : null,
-        })
-      )
-    );
-  await render(false);
-  assert.equal(listeners.size, 0, 'no reduced-motion listener is registered');
-  await elapse(t, 40);
-  await render(true);
-  assert.equal(moving(), false, 'opening does not animate');
-  assert.equal(presence(), 'open');
-  assert.equal(slot().style.getPropertyValue('--island-slot-height'), '46px', 'at its target height');
-  await render(false);
-  assert.equal(presence(), 'grace', 'the grace is a hold, not motion');
-  await elapse(t, ISLAND_COLLAPSE_GRACE_MS + 50);
-  assert.equal(presence(), 'closed', 'the collapse closes cleanly without motion');
-  assert.equal(moving(), false);
-  await act(async () => root.render(null));
-  assert.equal(listeners.size, 0);
 });
 
 // The scripts of the pages the browser cases draw, all in one bundle (realPage): Chrome compiles the app once for them.
@@ -3515,29 +3446,23 @@ test('the branch tab lives in the island: search, branches with ✓, footer acti
   );
 });
 
-test('the ✕ closes the branch tab and hands focus back', async (t) => {
-  const { document, island, segment, panel, open } = await mountBranchTab(t);
+test('the ✕, an outside press and Escape each close the branch tab; the ✕ hands focus back', async (t) => {
+  const { document, window, island, segment, panel, open } = await mountBranchTab(t);
   await open();
   await act(async () => panel().querySelector('.composer-island-close').click());
-  assert.equal(panel(), null);
+  assert.equal(panel(), null, 'the ✕ closes it');
   assert.equal(island().dataset.expanded, undefined);
   assert.equal(document.activeElement, segment());
-});
-
-test('an outside press closes the branch tab', async (t) => {
-  const { document, window, panel, open } = await mountBranchTab(t);
   await open();
+  assert.ok(panel());
   await act(async () =>
     document.body.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, button: 0 }))
   );
-  assert.equal(panel(), null);
-});
-
-test('Escape closes the branch tab', async (t) => {
-  const { document, window, panel, open } = await mountBranchTab(t);
+  assert.equal(panel(), null, 'an outside press closes it');
   await open();
+  assert.ok(panel());
   await act(async () => document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' })));
-  assert.equal(panel(), null);
+  assert.equal(panel(), null, 'Escape closes it');
 });
 
 test('a press inside the branch tab keeps it; a branch row switches and the tab collapses', async (t) => {
@@ -3666,21 +3591,6 @@ test('the branch list is ready before the tab opens: its rows render in the firs
   gate.resolve();
   await tick();
   assert.equal(document.querySelectorAll('.composer-island-branch-panel [data-kind="branch"]').length, 3);
-});
-
-test('a stub snapshot workspace falls back to the menu read, which also brings the segment', async (t) => {
-  const { root, document, window } = mount(t);
-  let reads = 0;
-  window.mixdogDesktop.invokeCapability = async (request) => {
-    if (request.capability !== 'getBranchMenu') return { value: null };
-    reads += 1;
-    return { value: projectMenu() };
-  };
-  const stub = projectWorkspace({ branch: null, repoCommonDir: null });
-  await act(async () => root.render(React.createElement(ComposerDock, dockProps({ workspace: stub }))));
-  await tick();
-  assert.equal(reads, 1);
-  assert.equal(document.querySelector('.composer-island-seg-branch .composer-island-seg-label').textContent, 'main');
 });
 
 test('a failed read keeps the last good menu and is retried with backoff', async (t) => {

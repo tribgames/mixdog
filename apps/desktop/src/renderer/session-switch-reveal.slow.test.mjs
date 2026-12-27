@@ -439,14 +439,6 @@ test('phone: a long live table opens at its parsed position without waiting for 
   assert.ok(await p.run(() => Boolean(document.querySelector('.message.streaming table'))));
 });
 
-test('a session kept with its sizes: shown in the first frame, and no row of it moves', async (t) => {
-  const p = await docked(t);
-  await p.act(() => window.rig.ws.open(window.rig.ws.session('A')));
-  await p.act(() => window.rig.ws.open(window.rig.ws.session('B')));
-  const seen = assertStillAfterReveal(t, await switchFrames(p, open('A')), 'A', 'warm A');
-  assert.equal(seen.revealed, 1, 'a warm session is shown in the frame of the switch');
-});
-
 test('a cold session: the pane shows what it showed while the lane is read, and past 400 ms it is covered whole with the indicator, no composer but its own drawn', async (t) => {
   const p = await docked(t);
   await p.act(() => window.rig.ws.open(window.rig.ws.session('A')));

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { createFileSnapshotService, snapshotKind, snapshotRequestAllowed } from './file-snapshot.ts';
-import { projectEntryPathIn } from './project-files.ts';
+import { projectEntryPathIn } from './project-entry-path.ts';
 import { makeTempDirSync } from '../../../../scripts/lib/scoped-temp.mjs';
 
 const project = () => {

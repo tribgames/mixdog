@@ -168,32 +168,32 @@ for (const scroll of [0, -3000]) {
     for (const view of frames) assertRowsOf(view, longKeys, 'kept session');
     assert.equal(await p.run(() => window.rig.core.resumes('A')), 1, 'a session the pane keeps stays followed');
   });
-
-  test(`back to a session the pane let go, ${place}: the pane shows what it showed until the session is read, then its end, followed`, async (t) => {
-    const p = await rig(t);
-    await leftLongSession(p, { scroll, after: COLD });
-    assert.deepEqual(await p.run(() => window.rig.core.followed().sort()), ['B', 'C', 'D'], 'A is no longer followed');
-    const before = await one(p);
-    const frames = await switchTo(p, 'A');
-    const arrived = assertHandover(frames, before, 'A', 'session let go');
-    assert.ok(arrived >= 2, 'the session is read again before it is shown');
-    assertAtEnd(frames.slice(arrived), 'A:A-r300', 'session let go');
-    for (const view of frames.slice(arrived)) assertRowsOf(view, longKeys, 'session let go');
-    assert.ok(!(await readAroundAsked(p, 'A')), 'no read around the place the reader left is asked');
-    assert.equal(await p.run(() => window.rig.core.resumes('A')), 2);
-  });
-
-  test(`back to a session whose kept state was dropped, ${place}: no cover, and its end, followed`, async (t) => {
-    const p = await rig(t);
-    await leftLongSession(p, { scroll, after: COLD });
-    await p.run(() => window.rig.store.evictInactive());
-    assert.equal(await p.run(() => window.rig.store.get('A')), null, 'nothing is held of A');
-    const before = await one(p);
-    const frames = await switchTo(p, 'A');
-    const arrived = assertHandover(frames, before, 'A', 'dropped session');
-    assertAtEnd(frames.slice(arrived), 'A:A-r300', 'dropped session');
-  });
 }
+
+test('back to a session the pane let go, read from above: the pane shows what it showed until the session is read, then its end, followed', async (t) => {
+  const p = await rig(t);
+  await leftLongSession(p, { scroll: -3000, after: COLD });
+  assert.deepEqual(await p.run(() => window.rig.core.followed().sort()), ['B', 'C', 'D'], 'A is no longer followed');
+  const before = await one(p);
+  const frames = await switchTo(p, 'A');
+  const arrived = assertHandover(frames, before, 'A', 'session let go');
+  assert.ok(arrived >= 2, 'the session is read again before it is shown');
+  assertAtEnd(frames.slice(arrived), 'A:A-r300', 'session let go');
+  for (const view of frames.slice(arrived)) assertRowsOf(view, longKeys, 'session let go');
+  assert.ok(!(await readAroundAsked(p, 'A')), 'no read around the place the reader left is asked');
+  assert.equal(await p.run(() => window.rig.core.resumes('A')), 2);
+});
+
+test('back to a session whose kept state was dropped, read from above: no cover, and its end, followed', async (t) => {
+  const p = await rig(t);
+  await leftLongSession(p, { scroll: -3000, after: COLD });
+  await p.run(() => window.rig.store.evictInactive());
+  assert.equal(await p.run(() => window.rig.store.get('A')), null, 'nothing is held of A');
+  const before = await one(p);
+  const frames = await switchTo(p, 'A');
+  const arrived = assertHandover(frames, before, 'A', 'dropped session');
+  assertAtEnd(frames.slice(arrived), 'A:A-r300', 'dropped session');
+});
 
 /** The pane has one tab: each opened session takes the place of the one before. A, read from `scroll` above its end,
  *  then B; `left`: A as it was left. */

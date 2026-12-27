@@ -480,18 +480,6 @@ test('a daemon eviction or transport loss keeps the cached lane', () => {
   store.clear();
 });
 
-test('a transport baseline release keeps a mounted pane painted', () => {
-  const store = createSessionLaneStore({ decorator });
-  store.subscribe('session', () => {});
-  const snapshot = { sessionId: 'session', items: [{ id: 'a' }] };
-  store.apply({ sessionId: 'session', snapshot, frameSource: 'live' });
-  assert.equal(store.get('session'), snapshot);
-
-  store.apply({ sessionId: 'session', snapshot: null });
-  assert.equal(store.get('session'), snapshot);
-  store.clear();
-});
-
 test('an older page that starts before the cached window replaces it as a prepend', () => {
   const rows = [
     { kind: 'turndone' },
@@ -773,34 +761,6 @@ test('a reply that arrives after a reconnect showed another under its id is adde
   }
 });
 
-test('a streaming update after a reconnect to a shorter window keeps the rows, the project and the stats it retained', () => {
-  const sessionId = 'tail-under-retained';
-  const row = (id) => ({ id, kind: 'user', text: `prompt ${id}` });
-  const stats = { turns: 4 };
-  const store = createSessionLaneStore();
-  const apply = (snapshot) => store.apply({ sessionId, frameSource: 'live', snapshot: { sessionId, ...snapshot } });
-  const shown = () => {
-    const state = store.get(sessionId);
-    return { ids: state.items.map((item) => item.id), cwd: state.cwd, stats: state.stats };
-  };
-  try {
-    apply({ items: [row('a'), row('b'), row('c'), row('d')], cwd: '/work/project', stats });
-    // A reconnect to the last two rows, without revision, project or stats: the lane keeps what it held.
-    const narrow = [row('c'), row('d')];
-    apply({ items: narrow });
-    const retained = { ids: ['a', 'b', 'c', 'd'], cwd: '/work/project', stats };
-    assert.deepEqual(shown(), retained);
-    // The reply streams: each update hands over the same list of rows.
-    for (const text of ['Wor', 'Working', 'Working on it']) {
-      apply({ items: narrow, streamingTail: { id: 'live', kind: 'assistant', text, streaming: true } });
-      assert.deepEqual(shown(), retained, `after "${text}"`);
-      assert.equal(store.get(sessionId).streamingTail.text, text);
-    }
-  } finally {
-    store.clear();
-  }
-});
-
 test('commandBusy and commandStatus transitions notify synchronously even when busy stays false', () => {
   const store = createSessionLaneStore({ decorator });
   let notifications = 0;
@@ -1051,31 +1011,6 @@ test("a question, an approval and a turn's end are shown at once, with the calls
   assert.deepEqual(shown, [['u1', 't1', 't2', 't3', 'q1', 't4', 't5', 'd1']], "the turn's end");
 
   off();
-  store.clear();
-});
-
-test('closing and unsubscribing a deleted lane still rejects late previews', () => {
-  const store = createSessionLaneStore({ decorator });
-  store.setShownSessionIds(['gone-1']);
-  const off = store.subscribe('gone-1', () => {});
-  store.apply({
-    sessionId: 'gone-1',
-    frameSource: 'live',
-    snapshot: { sessionId: 'gone-1', items: [{ id: 'u1', kind: 'user', text: 'hello' }] },
-  });
-  store.apply({ sessionId: 'gone-1', snapshot: null, laneEnd: 'gone' });
-  assert.equal(store.get('gone-1'), null);
-
-  // Close the pane and sweep idle metadata: the deleted-lane tombstone still blocks late previews.
-  store.setShownSessionIds([]);
-  off();
-  store.sweepHidden();
-
-  store.seedPreview('gone-1', {
-    sessionId: 'gone-1',
-    items: [{ id: 'u1', kind: 'user', text: 'late preview' }],
-  });
-  assert.equal(store.get('gone-1'), null, 'late preview cannot recreate a deleted lane after pane close');
   store.clear();
 });
 

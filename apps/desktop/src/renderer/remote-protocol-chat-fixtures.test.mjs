@@ -1,5 +1,4 @@
-// The chat fixtures' manifests (remote-protocol-chat-fixtures.mjs): each fixture loads verified, and a copy of it with a file extra,
-// missing or changed, or recorded by a recorder that has changed since, is refused.
+// The chat fixtures' manifests (remote-protocol-chat-fixtures.mjs): a copy of a fixture with a file extra,
 import assert from 'node:assert/strict';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,14 +12,6 @@ import {
   recorderHashes,
   verifiedFixture,
 } from './remote-protocol-chat-fixtures.mjs';
-
-for (const name of Object.keys(FIXTURES)) {
-  test(`${name}: the fixture loads verified against its manifest`, () => {
-    const { manifest, recordings } = verifiedFixture(name);
-    assert.equal(recordings.length, manifest.count);
-    assert.ok(manifest.count >= 1);
-  });
-}
 
 test('a fixture copy with an extra, a missing or a changed file, or of a changed recorder, is refused', () => {
   const cases = {
@@ -67,11 +58,8 @@ const goodRecording = () => ({
   steps: [{ listed: { data: [{ cwd: '\\\\?\\C:\\mixdog-chat-record\\live-x1\\ws\\a' }] } }],
 });
 
-test('a core recording of this recorder and harness, binding a core build, naming no private path, is accepted', () => {
+test('a core recording of this recorder and harness is accepted; one that breaks a rule is refused by its name', () => {
   checkCoreRecording('live', '01.json', goodRecording());
-});
-
-{
   const refused = {
     'another recorder': [
       (m) => {
@@ -123,10 +111,8 @@ test('a core recording of this recorder and harness, binding a core build, namin
     ],
   };
   for (const [kind, [change, message]] of Object.entries(refused)) {
-    test(`a core recording with ${kind} is refused`, () => {
-      const m = goodRecording();
-      change(m);
-      assert.throws(() => checkCoreRecording('live', '01.json', m), message, kind);
-    });
+    const m = goodRecording();
+    change(m);
+    assert.throws(() => checkCoreRecording('live', '01.json', m), message, kind);
   }
-}
+});

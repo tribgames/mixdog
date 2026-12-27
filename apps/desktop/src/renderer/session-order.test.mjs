@@ -3,7 +3,6 @@ import test from 'node:test';
 
 import {
   applySessionOrder,
-  commitVisibleOrder,
   listOrderId,
   normalizeCustomOrders,
   normalizeOrderPrefs,
@@ -37,10 +36,6 @@ test('syncCustomOrders prepends new ids and keeps identity when unchanged', () =
   assert.deepEqual(next.recent, ['c', 'a', 'b']);
   assert.equal(syncCustomOrders(next, [{ key: 'recent', ids: ['a', 'c'] }]), next);
   assert.deepEqual(syncCustomOrders({}, [{ key: 'favorites', ids: ['x', 'y'] }]).favorites, ['x', 'y']);
-});
-
-test('commitVisibleOrder keeps paged-out rows below the reordered head', () => {
-  assert.deepEqual(commitVisibleOrder(['a', 'b', 'c', 'd'], 3, ['c', 'a', 'b']), ['c', 'a', 'b', 'd']);
 });
 
 test('list-scoped ids round-trip and normalizeCustomOrders drops junk', () => {

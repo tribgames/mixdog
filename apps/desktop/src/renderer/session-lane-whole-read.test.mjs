@@ -146,6 +146,7 @@ test('a reply streaming after a reconnect to a shorter window keeps the rows, th
       const { carried, whole } = lane.shown();
       assert.deepEqual(lane.whole(), ['a', 'b', 'c', 'd']);
       assert.equal(whole.cwd, fields.cwd);
+      assert.equal(whole.streamingTail.text, text);
       assert.deepEqual(whole.stats, fields.stats);
       assert.deepEqual(carried, whole, `after "${text}"`);
     }

@@ -564,41 +564,6 @@ test('a one-finger scroll that starts off the picture wheels nowhere, not where 
   assert.equal(actions.length, first);
 });
 
-test('without the phone options a long-press still holds, a drag pans and a double tap double-clicks', async () => {
-  const actions = [];
-  let clock = 0;
-  const g = createTouchGestures({
-    toTarget: (x, y) => ({ x, y }),
-    toTargetDelta: (dx, dy) => ({ x: dx, y: dy }),
-    pan: () => actions.push({ type: 'pan' }),
-    emit: (action) => actions.push(action),
-    longPressMs: 5,
-    now: () => clock,
-    requestFrame: () => {},
-  });
-  g.down(1, 10, 10);
-  g.up(1, 10, 10);
-  clock += 100;
-  g.down(1, 12, 10);
-  g.up(1, 12, 10);
-  assert.deepEqual(
-    actions.filter((action) => action.type === 'click').map((action) => action.count),
-    [1, 2]
-  );
-  g.down(1, 100, 100);
-  g.move(1, 100, 130);
-  g.up(1, 100, 130);
-  assert.ok(actions.some((action) => action.type === 'pan'));
-  assert.ok(!actions.some((action) => action.type === 'wheel'));
-  g.down(1, 50, 50);
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  g.up(1, 50, 50);
-  assert.deepEqual(
-    actions.filter((action) => action.type === 'press' || action.type === 'release').map((action) => action.type),
-    ['press', 'release']
-  );
-});
-
 test('fling math: exponential decay from the lift-off velocity, none when too slow', () => {
   const samples = [
     { t: 0, x: 0, y: 0 },

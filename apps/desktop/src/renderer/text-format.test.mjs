@@ -3,75 +3,20 @@ import test from 'node:test';
 import { formatCompactElapsed, formatElapsed } from './text-format.ts';
 import { uiTimeUnit } from './ui-format.ts';
 
-test('elapsed time preserves sub-hour output, switches to hours at 60 minutes and to days at 24 hours', () => {
-  const cases = [
-    [0, []],
-    [999, []],
-    [1_000, [[1, 'second']]],
-    [60_000, [[1, 'minute']]],
-    [
-      3_599_999,
-      [
-        [59, 'minute'],
-        [59, 'second'],
-      ],
-    ],
-    [3_600_000, [[1, 'hour']]],
-    [
-      3_601_000,
-      [
-        [1, 'hour'],
-        [0, 'minute', true],
-        [1, 'second', true],
-      ],
-    ],
-    [
-      3_660_000,
-      [
-        [1, 'hour'],
-        [1, 'minute', true],
-      ],
-    ],
-    [
-      8_785_000,
-      [
-        [2, 'hour'],
-        [26, 'minute', true],
-        [25, 'second', true],
-      ],
-    ],
-    [
-      90_000_000,
-      [
-        [1, 'day'],
-        [1, 'hour', true],
-      ],
-    ],
-    [86_400_000, [[1, 'day']]],
-    [
-      273_900_000,
-      [
-        [3, 'day'],
-        [4, 'hour', true],
-        [5, 'minute', true],
-      ],
-    ],
-  ];
-  for (const [elapsedMs, units] of cases) {
-    assert.equal(
-      formatElapsed(elapsedMs),
-      units.map(([value, unit, pad]) => uiTimeUnit(value, unit, pad)).join(' '),
-      `elapsedMs=${elapsedMs}`
-    );
-  }
-});
-
 test('the standard form names seconds, zero-pads seconds once minutes show, and adds hours and days', () => {
+  assert.equal(formatElapsed(0), '');
+  assert.equal(formatElapsed(999), '');
   assert.equal(formatElapsed(5_000), '5s');
   assert.equal(formatElapsed(53_900), '53s');
+  assert.equal(formatElapsed(60_000), '1m');
   assert.equal(formatElapsed(65_000), '1m 05s');
   assert.equal(formatElapsed(600_000), '10m');
+  assert.equal(formatElapsed(3_599_999), '59m 59s');
+  assert.equal(formatElapsed(3_600_000), '1h');
+  assert.equal(formatElapsed(3_601_000), '1h 00m 01s');
+  assert.equal(formatElapsed(3_660_000), '1h 01m');
   assert.equal(formatElapsed(3_725_000), '1h 02m 05s');
+  assert.equal(formatElapsed(86_400_000), '1d');
   assert.equal(formatElapsed(273_600_000), '3d 04h');
   assert.equal(formatElapsed(259_500_000), '3d 00h 05m');
 });

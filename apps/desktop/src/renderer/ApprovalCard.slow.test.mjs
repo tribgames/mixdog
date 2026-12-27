@@ -156,22 +156,6 @@ test("a held request row offers the scopes the gate gave it: a room seat's row c
   }
 });
 
-test('이 에이전트에 허용 resolves with the agent scope and shows no toast', async () => {
-  const toasts = [];
-  const onToast = (event) => toasts.push(event.detail);
-  dom.window.addEventListener('mixdog:desktop-toast', onToast);
-  const c = card({ ...comment, id: 'a2' });
-  const ui = await mount(c.element);
-  try {
-    await ui.click(ui.button('Allow for this agent'));
-    assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
-    assert.deepEqual(toasts, []);
-  } finally {
-    dom.window.removeEventListener('mixdog:desktop-toast', onToast);
-    await ui.done();
-  }
-});
-
 test('email shows account, to, cc, subject and the body', async () => {
   const mail = card({
     ...comment,
@@ -568,6 +552,7 @@ test('a settled takeover says Done / Cancelled on the device, not Allowed / Deni
   const ui = await mount(card(comment, { settled: { approved: true, device: 'Pixel 9' } }).element);
   try {
     assert.equal(ui.doc.querySelector('.approval-status').textContent, 'Allowed from Pixel 9');
+    assert.deepEqual(ui.rows(), [], 'answered: no buttons');
   } finally {
     await ui.done();
   }
@@ -1000,21 +985,9 @@ test("an external agent's lasting-only call omits Allow just once, disables bare
   }
 });
 
-const knownApprovalReasons = [
-  'This sends or posts on your behalf; it needs your approval.',
-  "This agent's permission blocks this action.",
-  'This connector tool is set to ask before it runs for this agent.',
-];
-
-test("a known reason reads in the UI language and an agent's own reason stays as written", async () => {
-  const { approvalReasonText } = await import('./ApprovalCard.tsx');
-  const known = knownApprovalReasons;
-  assert.equal(approvalReasonText(known[0]), known[0]);
-  assert.equal(approvalReasonText('The review team asked for it.'), 'The review team asked for it.');
-});
-
 test('an outbound card shows neither a reason nor a danger note', async () => {
-  const reasoned = await mount(card({ ...comment, id: 'pr1', reason: knownApprovalReasons[0] }).element);
+  const reason = 'This sends or posts on your behalf; it needs your approval.';
+  const reasoned = await mount(card({ ...comment, id: 'pr1', reason }).element);
   try {
     assert.equal(reasoned.doc.querySelector('.approval-reason'), null);
     assert.doesNotMatch(reasoned.doc.querySelector('.approval-prompt').textContent, /needs your approval/);
@@ -1042,17 +1015,6 @@ test('an outbound card shows neither a reason nor a danger note', async () => {
   }
 });
 
-test('answered on another device: no buttons, saying who answered', async () => {
-  const c = card({ ...comment, id: 's1' }, { settled: { approved: true, device: 'Pixel' } });
-  const ui = await mount(c.element);
-  try {
-    assert.equal(ui.doc.querySelector('.approval-status').textContent, 'Allowed from Pixel');
-    assert.deepEqual(ui.rows(), []);
-  } finally {
-    await ui.done();
-  }
-});
-
 test("a sub-agent's request shown in the top-level chat names its chain, links its session; always-allow names the root bot", async () => {
   // As the runtime copies it into the bot's home chat: the bot's identity, the chain to the asking agent.
   const delegated = {
@@ -1065,6 +1027,9 @@ test("a sub-agent's request shown in the top-level chat names its chain, links i
   const { ApprovalOpenSessionContext } = await import('./approval-prompt.tsx');
   const opened = [];
   const c = card(delegated, { agentMode: true });
+  const toasts = [];
+  const onToast = (event) => toasts.push(event.detail);
+  dom.window.addEventListener('mixdog:desktop-toast', onToast);
   let ui = await mount(
     React.createElement(ApprovalOpenSessionContext.Provider, { value: (id) => opened.push(id) }, c.element)
   );
@@ -1079,7 +1044,9 @@ test("a sub-agent's request shown in the top-level chat names its chain, links i
     );
     await ui.click(ui.button('Allow for this agent'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
+    assert.deepEqual(toasts, []);
   } finally {
+    dom.window.removeEventListener('mixdog:desktop-toast', onToast);
     await ui.done();
   }
   // The same request in the sub-agent's own chat: no link to the chat it is already in.

@@ -121,13 +121,6 @@ test('an update is pending until marked seen, and then shows once', () => {
   assert.equal(peekWhatsNew(storage, '2.1.1'), 'already-shown');
 });
 
-test('1.1.0 -> 1.1.1 with the stored mark intact announces 1.1.1 once', () => {
-  const storage = memoryStorage('1.1.0');
-  assert.equal(peekWhatsNew(storage, '1.1.1', true), 'pending');
-  markWhatsNewSeen(storage, '1.1.1');
-  assert.equal(peekWhatsNew(storage, '1.1.1', true), 'already-shown');
-});
-
 test('1.2.0 -> 1.2.1 after localStorage was lost still announces, instead of passing for a fresh install', () => {
   const storage = memoryStorage();
   assert.equal(peekWhatsNew(storage, '1.2.1', true), 'pending');
@@ -142,14 +135,6 @@ test('only a newer version is announced; a downgrade leaves the newer mark alone
   assert.equal(storage.data.get(SEEN_VERSION_KEY), '3.1.0');
   assert.equal(peekWhatsNew(memoryStorage('3.2.0-beta.2'), '3.2.0-beta.10'), 'pending', 'prereleases by precedence');
   assert.equal(peekWhatsNew(memoryStorage('3.3.0'), '3.3.0-rc.1', true), 'downgrade');
-});
-
-test('a failed prepare never marks the version, so the next mount retries', () => {
-  const storage = memoryStorage('2.2.0');
-  assert.equal(peekWhatsNew(storage, '2.2.1'), 'pending');
-  // import/prepare fails here: markWhatsNewSeen is never called.
-  assert.equal(peekWhatsNew(storage, '2.2.1'), 'pending', 'remount retries');
-  assert.equal(storage.data.get(SEEN_VERSION_KEY), '2.2.0');
 });
 
 test('a remount in the same session does not show the notice twice, even if the mark cannot be stored', () => {

@@ -310,7 +310,8 @@ test('remote_access_calls_send_the_operation_params', async () => {
   assert.deepEqual(await api.setRemoteAccessEnabled(true), { enabled: true, name: 'x', defaultName: 'y' });
   await api.setRemotePcName('Desk');
   await api.setRemotePcName(7);
-  assert.equal(await api.setRemoteClientAlias('c1', 'Phone'), undefined);
+  assert.equal(await api.setRemoteClientAlias('c1', 'Mom’s iPhone'), undefined);
+  await api.setRemoteClientAlias('c1', '');
   assert.deepEqual(
     sent.map((call) => [call.method, call.params]),
     [
@@ -322,7 +323,8 @@ test('remote_access_calls_send_the_operation_params', async () => {
       ['remoteAccess/setEnabled', { enabled: true }],
       ['remoteAccess/setName', { name: 'Desk' }],
       ['remoteAccess/setName', { name: '' }],
-      ['remoteAccess/setClientAlias', { clientId: 'c1', alias: 'Phone' }],
+      ['remoteAccess/setClientAlias', { clientId: 'c1', alias: 'Mom’s iPhone' }],
+      ['remoteAccess/setClientAlias', { clientId: 'c1', alias: '' }],
     ]
   );
 });
@@ -520,18 +522,5 @@ test('a_core_refusal_of_a_setting_write_rejects_the_call_and_reads_nothing_back'
   assert.deepEqual(
     sent.map((call) => call.method),
     ['config/value/write']
-  );
-});
-
-test('a_device_alias_is_sent_as_given_and_an_empty_string_clears_it', async () => {
-  const { api, sent } = world({});
-  await api.setRemoteClientAlias('cred-1', 'Mom’s iPhone');
-  await api.setRemoteClientAlias('cred-1', '');
-  assert.deepEqual(
-    sent.map((call) => [call.method, call.params]),
-    [
-      ['remoteAccess/setClientAlias', { clientId: 'cred-1', alias: 'Mom’s iPhone' }],
-      ['remoteAccess/setClientAlias', { clientId: 'cred-1', alias: '' }],
-    ]
   );
 });

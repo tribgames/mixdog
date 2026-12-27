@@ -441,24 +441,6 @@ test('the buttons read the same whether or not the composer has the caret', asyn
   }
 });
 
-test('the composer keeps Enter: a draft there turns the keys off', async () => {
-  const doc = dom.window.document;
-  const { row, input } = composerRow(doc);
-  const c = card({ ...comment, id: 'sc1' });
-  const ui = await mount(c.element);
-  try {
-    await settle();
-    input.value = 'half a thought';
-    await focusOn(input);
-    await ui.key('Enter', {}, input);
-    await ui.key('Escape', {}, input);
-    assert.deepEqual(c.decisions, []);
-  } finally {
-    await ui.done();
-    row.remove();
-  }
-});
-
 test('focus in another pane gives this pane no key', async () => {
   const doc = dom.window.document;
   const paneA = doc.createElement('section');
@@ -678,6 +660,7 @@ test('desktop: a composer holding a draft keeps focus and the card answers no ke
     try {
       assert.equal(doc.activeElement, input, 'the draft keeps the caret');
       await settle();
+      await ui.key('Enter', {}, input);
       await ui.key('Escape', {}, input);
       assert.deepEqual(c.decisions, []);
     } finally {

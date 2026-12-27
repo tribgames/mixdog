@@ -7,12 +7,6 @@ const SPAN_RING_CAPACITY = 64;
 
 const current = runtimeAsyncLocalStorage();
 
-/** Short, log-safe id of a session id. */
-export function shortId(id) {
-  const text = String(id ?? '');
-  return text ? text.slice(0, 8) : '';
-}
-
 /** Appends detail (e.g. the action name) to the label of the span the caller runs in. */
 export function annotateSpan(detail) {
   const span = current.getStore();

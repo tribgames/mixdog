@@ -31,7 +31,7 @@ const { ComputerUseCoordinator } = await import('../session/coordinator.ts');
 const { computeComputerWindowTransition } = await import('../shared/window-transition.ts');
 const { createWindowReads } = await import('./window-reads.ts');
 const { createWorkerPool } = await import('../backend/worker-pool.ts');
-const { RESPONSE_MARKER } = await import('../backend/program.ts');
+const { RESPONSE_MARKER } = await import('../shared/common.ts');
 const { WINDOW_ARRIVALS_SESSION_ID } = await import('../shared/common.ts');
 
 function record(id, title, overrides = {}) {

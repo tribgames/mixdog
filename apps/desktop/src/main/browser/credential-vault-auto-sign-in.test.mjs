@@ -94,15 +94,6 @@ test('PAT on the page, Pat and pat saved: no guess — nothing is read, filled o
   assert.deepEqual(run.log, { read: [], filled: [], submits: 0, used: [] });
 });
 
-test('the same with an email identifier and with an unrelated account saved last', async (t) => {
-  const email = await signInWith(t, ['Pat@example.com', 'pat@example.com'], 'PAT@example.com');
-  assert.ok(handedOff(email), email.reply.text);
-  assert.deepEqual(email.log, { read: [], filled: [], submits: 0, used: [] });
-  const crowded = await signInWith(t, ['Pat', 'pat', 'zed'], 'PAT');
-  assert.ok(handedOff(crowded), crowded.reply.text);
-  assert.deepEqual(crowded.log.filled, []);
-});
-
 test('the exact username Pat signs in as Pat, though pat exists', async (t) => {
   const run = await signInWith(t, ['Pat', 'pat'], 'Pat');
   assert.ok(signedIn(run), run.reply.text);

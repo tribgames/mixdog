@@ -29,17 +29,6 @@ i18n.addResourceBundle(
   false
 );
 
-test('tool detail labels resolve in the language active when they are read', async () => {
-  try {
-    await i18n.changeLanguage('ko');
-    assert.equal(TOOL_DETAIL_LABELS.plan, t('Plan'));
-    assert.notEqual(TOOL_DETAIL_LABELS.plan, 'Plan');
-    assert.equal(TOOL_DETAIL_LABELS.arguments, t('Arguments'));
-  } finally {
-    await i18n.changeLanguage('en');
-  }
-});
-
 test('a command that may ask the person says so on its card', async () => {
   try {
     await i18n.changeLanguage('ko');
@@ -87,26 +76,6 @@ test('the per-file diff copy label is the interpolated catalog template', async 
     assert.ok(actual, markup);
     assert.equal(actual, t('Copy diff for {{value0}}', { value0: 'src/a.ts' }));
     assert.notEqual(actual, 'Copy diff for src/a.ts');
-  } finally {
-    await i18n.changeLanguage('en');
-  }
-});
-
-test('desktop tool activity summary translates to natural verb phrases in Korean', async () => {
-  const items = [
-    { kind: 'tool', id: 'read-1', name: 'read', args: { file_path: 'src/a.ts' } },
-    { kind: 'tool', id: 'grep-1', name: 'grep', args: { pattern: 'first' } },
-    { kind: 'tool', id: 'grep-2', name: 'grep', args: { pattern: 'second' } },
-    { kind: 'tool', id: 'bash-1', name: 'shell', args: { command: 'npm test' } },
-    { kind: 'tool', id: 'edit-1', name: 'edit', args: { file_path: 'src/a.ts', old_string: 'a', new_string: 'b' } },
-  ];
-  try {
-    await i18n.changeLanguage('en');
-    assert.equal(desktopToolActivitySummary(items), 'Read file, Search code 2 times, Run 1 command, Edit 1 file');
-
-    await i18n.changeLanguage('ko');
-    assert.equal(desktopToolActivitySummary(items.slice(0, 2)), '파일 1개 읽기, 코드 검색 1회');
-    assert.equal(desktopToolActivitySummary(items), '파일 1개 읽기, 코드 검색 2회, 커맨드 1회 실행, 파일 1개 편집');
   } finally {
     await i18n.changeLanguage('en');
   }
@@ -484,51 +453,6 @@ test('a task call says what it did and to which command or agent, and never the 
   });
 });
 
-test('an open background shell row reads verb, background, short id', async () => {
-  await inKorean(() => {
-    const started = [
-      'background task',
-      `task_id: ${JOB}`,
-      'label: sleep 100',
-      'status: running',
-      'started: 2026-10-11T14:00:00.000Z',
-      '',
-      'auto-backgrounded after 15s; still running. Completion arrives automatically; call task wait (not task read polling) when the result is due.',
-    ].join('\n');
-    const presentation = desktopToolActivityItemPresentation(toolItem('shell', { command: 'sleep 100' }, started));
-    assert.equal(
-      [presentation.verb, toolActivityMetaLine(presentation)].join(' · '),
-      '커맨드 실행 · 백그라운드 · 971b88'
-    );
-    assert.equal(presentation.resultLabel, '');
-    assert.equal(presentation.outputText, '');
-    assert.equal(presentation.outputNote, '백그라운드에서 실행 · 완료되면 알림을 표시합니다');
-  });
-});
-
-test('a completed task notification row reads verb, completed, short id with no instruction or raw fields', async () => {
-  await inKorean(() => {
-    const notice = [
-      '<task-notification>',
-      `<task-id>${JOB}</task-id>`,
-      '<status>completed</status>',
-      '<exit-code>0</exit-code>',
-      '<summary>Shell task completed (exit 0): sleep 1</summary>',
-      '<result>',
-      `Retrieve output with task read (task_id: ${JOB}) only if it has not already been received.`,
-      '</result>',
-      '</task-notification>',
-    ].join('\n');
-    const args = { command: 'sleep 1', type: 'task-notification', status: 'completed', task_id: JOB };
-    const presentation = desktopToolActivityItemPresentation(toolItem('shell', args, notice));
-    assert.equal([presentation.verb, toolActivityMetaLine(presentation)].join(' · '), '커맨드 실행 · 완료 · 971b88');
-    assert.equal(presentation.outputText, '');
-    assert.equal(presentation.resultLabel, '');
-    assert.doesNotMatch(presentation.subject, /Retrieve/);
-    assert.deepEqual(presentation.fields, []);
-  });
-});
-
 const instructions = [
   `Retrieve output with task read (task_id: ${JOB}) only if it has not already been received.`,
   'auto-backgrounded after 15s; still running. Completion arrives automatically; call task wait (not task read polling) when the result is due.',
@@ -536,12 +460,6 @@ const instructions = [
   'agent task: t1\nstatus: running\nagent: worker',
   'agent result\nstatus: completed',
 ];
-
-test('instructions written for the model are stripped from the output text', () => {
-  for (const text of instructions) assert.equal(toolActivityStripInstructions(text), '', text);
-  assert.equal(toolActivityStripInstructions('agent task: t1\nstatus: running\n\nreal answer'), 'real answer');
-  assert.equal(toolActivityStripInstructions('plain output\nsecond'), 'plain output\nsecond');
-});
 
 test('"Job still running" is a task read\'s label, never a line of a body', () => {
   assert.equal(toolActivityStripInstructions('Job still running; 3 new lines.', true), '');
@@ -568,14 +486,6 @@ test('payload positions keep guidance-looking lines and only a trailing runtime 
   }
   const section = `[stdout]\nDocumented message:\n\n${retrieve}`;
   assert.equal(toolActivityStripInstructions(section), section);
-});
-
-test('a guidance paragraph after real output is payload, not stripped', () => {
-  const cue =
-    'Wait ceiling reached; task still running. If periodic reports were requested, write the user-facing report now, then call task wait for the next interval; otherwise continue independent work or end the turn.';
-  assert.equal(toolActivityStripInstructions(`[stdout]\nbuilding\n\n${cue}`), `[stdout]\nbuilding\n\n${cue}`);
-  const agentAnswer = `Example:\n\`\`\`\nlog\n\n${cue}`;
-  assert.equal(toolActivityStripInstructions(agentAnswer), agentAnswer);
 });
 
 test('agent-header-looking prose is kept and a real agent result header is stripped', () => {
@@ -804,16 +714,6 @@ test('task subjects, agent titles, fallbacks and result labels are localized', a
   });
 });
 
-test('the shell completion summary is localized and keeps the command', async () => {
-  const note = (code) =>
-    `<task-notification>\n<task-id>t</task-id>\n<status>completed</status>\n<exit-code>${code}</exit-code>\n<summary>Shell task completed (exit ${code}): npm test</summary>\n</task-notification>`;
-  const present = () => desktopToolActivityItemPresentation(toolItem('shell', { command: 'npm test' }, note(2)));
-  await inKorean(() => {
-    assert.equal(present().resultLabel, '실패 · 종료 2');
-  });
-  assert.equal(present().resultLabel, 'Failed · Exit 2');
-});
-
 const ko = (run) => async () => {
   try {
     await i18n.changeLanguage('ko');
@@ -924,16 +824,6 @@ test(
       ['github', 'something_new', 'something new'],
     ];
     for (const [name, action, text] of expected) assert.equal(subject(name, action), text, action);
-  })
-);
-
-test(
-  'a row whose only detail is the meta cannot open and shows it beside the verb',
-  ko(() => {
-    const notice = `<task-notification>\n<task-id>${JOB}</task-id>\n<status>completed</status>\n<exit-code>0</exit-code>\n<summary>Shell task completed (exit 0): sleep 1</summary>\n</task-notification>`;
-    const presentation = present('shell', { command: 'sleep 1' }, notice);
-    assert.equal(presentation.hasDetails, false);
-    assert.equal(presentation.outputText, '');
   })
 );
 

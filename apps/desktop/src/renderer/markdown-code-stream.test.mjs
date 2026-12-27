@@ -25,31 +25,28 @@ const markupOf = (prefix, timeline) => {
 };
 const textOf = (markup) => markup.replace(/<[^>]*>/g, '');
 
-function* prefixes(step) {
-  for (let end = 1; end <= REPLY.length; end += step) yield REPLY.slice(0, end);
-  yield REPLY;
+function* prefixes() {
+  for (let end = 1; end <= REPLY.length; end += 1) yield REPLY.slice(0, end);
 }
 
-for (const step of [1, 3, 7]) {
-  test(`code block streamed ${step} char(s) at a time arrives whole and in order`, () => {
-    const timeline = new StreamFadeTimeline();
-    for (const prefix of prefixes(step)) {
-      const markup = markupOf(prefix, timeline);
-      const shown = textOf(markup);
-      assert.ok(!shown.includes('```'), `raw fence in ${JSON.stringify(prefix)}`);
-      assert.ok(!shown.includes('`'), `raw backtick in ${JSON.stringify(prefix)}`);
-      for (const block of markup.matchAll(/<pre[\s\S]*?<\/pre>/g)) {
-        assert.ok(textOf(block[0]).trim(), `empty code box in ${JSON.stringify(prefix)}`);
-        assert.ok(!block[0].includes('<mx-fade'), `code fades word by word in ${JSON.stringify(prefix)}`);
-      }
-      for (const code of markup.matchAll(/<code[\s\S]*?<\/code>/g)) {
-        assert.ok(!code[0].includes('<mx-fade'), `code fades word by word in ${JSON.stringify(prefix)}`);
-      }
-      // Nothing after the block shows before the block has closed.
-      if (!prefix.includes('build\n```')) assert.ok(!shown.includes('Then'), JSON.stringify(prefix));
+test('a code block streamed a character at a time arrives whole and in order', () => {
+  const timeline = new StreamFadeTimeline();
+  for (const prefix of prefixes()) {
+    const markup = markupOf(prefix, timeline);
+    const shown = textOf(markup);
+    assert.ok(!shown.includes('```'), `raw fence in ${JSON.stringify(prefix)}`);
+    assert.ok(!shown.includes('`'), `raw backtick in ${JSON.stringify(prefix)}`);
+    for (const block of markup.matchAll(/<pre[\s\S]*?<\/pre>/g)) {
+      assert.ok(textOf(block[0]).trim(), `empty code box in ${JSON.stringify(prefix)}`);
+      assert.ok(!block[0].includes('<mx-fade'), `code fades word by word in ${JSON.stringify(prefix)}`);
     }
-  });
-}
+    for (const code of markup.matchAll(/<code[\s\S]*?<\/code>/g)) {
+      assert.ok(!code[0].includes('<mx-fade'), `code fades word by word in ${JSON.stringify(prefix)}`);
+    }
+    // Nothing after the block shows before the block has closed.
+    if (!prefix.includes('build\n```')) assert.ok(!shown.includes('Then'), JSON.stringify(prefix));
+  }
+});
 
 test('prose around a code block still fades', () => {
   const timeline = new StreamFadeTimeline();

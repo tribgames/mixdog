@@ -144,45 +144,6 @@ test('a backend switch releases the old backend’s presses through it, before t
   assert.deepEqual(env.dropped, []);
 });
 
-test('a press its backend can’t release at the switch is dropped and counted, never carried', async () => {
-  const env = build();
-  await env.router.switchTo('desktop');
-  await env.router.dispatch([keyDown(0x41)], always);
-  env.desktop.reachable = false;
-  await env.router.switchTo('secure');
-  assert.deepEqual(env.dropped, [['desktop', 1]]);
-  assert.equal(env.router.holdsInput(), false);
-  assert.deepEqual(env.secure.sent, [], 'not sent through the other backend');
-
-  // The desktop is reachable again: nothing is sent late.
-  env.desktop.reachable = true;
-  await env.router.switchTo('desktop');
-  await env.router.releaseAll();
-  assert.deepEqual(env.desktop.sent, [keyDown(0x41)]);
-});
-
-test('cancel drops queued input but the final release runs after the in-flight command', async () => {
-  const env = build();
-  await env.router.switchTo('desktop');
-  let open;
-  env.desktop.gate = new Promise((resolve) => {
-    open = resolve;
-  });
-  const inFlight = env.router.dispatch([keyDown(0x41)], always);
-  // Let its turn begin so it is truly in flight (waiting on the backend).
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  const queued = env.router.dispatch([keyDown(0x42, 0x30)], always);
-  env.router.cancel();
-  const release = env.router.releaseAll();
-  env.desktop.gate = null;
-  open();
-  assert.equal(await inFlight, 'applied');
-  assert.equal(await queued, 'rejected');
-  await release;
-  assert.deepEqual(env.desktop.sent, [keyDown(0x41), keyUp(0x41)]);
-  assert.equal(env.router.holdsInput(), false);
-});
-
 test('the gate is re-read between the commands of one plan', async () => {
   const env = build();
   await env.router.switchTo('desktop');

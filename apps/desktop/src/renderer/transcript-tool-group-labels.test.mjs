@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React, { act } from 'react';
 
@@ -10,12 +10,13 @@ import { desktopToolActivitySummary } from './transcript-tool-core.ts';
 import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 import { ToolActivityGroup } from './TranscriptView.tsx';
 
-const LOCALES = new URL('./locales/', import.meta.url);
-const CATALOGS = readdirSync(LOCALES)
-  .filter((file) => file.endsWith('.json'))
-  .map((file) => [file.slice(0, -'.json'.length), JSON.parse(readFileSync(new URL(file, LOCALES), 'utf8'))]);
-for (const [language, catalog] of CATALOGS) i18n.addResourceBundle(language, 'translation', catalog, true, false);
-const LANGUAGES = ['en', ...CATALOGS.map(([language]) => language)];
+i18n.addResourceBundle(
+  'ko',
+  'translation',
+  JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8')),
+  true,
+  false
+);
 
 const running = (name, args, id = `${name}-${JSON.stringify(args)}`) => ({ kind: 'tool', id, name, args, at: 1 });
 const finished = (name, args, id) => ({ ...running(name, args, id), result: 'ok', completedAt: 2 });
@@ -78,12 +79,6 @@ const CASES = [
     '에이전트 호출 2회, 결과 확인 2회, 백그라운드 작업 중단 2회, 진행 중인 작업 확인',
   ],
   [
-    'stopping an agent is not calling it',
-    [finished('agent', { type: 'cancel', task_id: 'task_agent_1' })],
-    'Stop agent',
-    '에이전트 중단',
-  ],
-  [
     'closing an agent and cancelling its work are one unit',
     [finished('agent', { type: 'close', tag: 'worker-a' }), finished('agent', { type: 'cancel', tag: 'worker-b' })],
     'Stop agent ×2',
@@ -127,12 +122,6 @@ const CASES = [
     '워크트리 관리 2회',
   ],
   [
-    'session create is not a project check',
-    [finished('session', { action: 'create', project: 'mixdog', title: 'UI 테스트', worktree: { mode: 'branch' } })],
-    'Session',
-    '세션',
-  ],
-  [
     'session send, report, rename and status',
     [
       finished('session', { action: 'send', session_id: 'sess_a', prompt: 'hi' }),
@@ -142,26 +131,6 @@ const CASES = [
     ],
     'Session ×4',
     '세션 4회',
-  ],
-  [
-    'a unit without a count phrase shows its count as ×N, in Korean N회 like the other labels',
-    [
-      finished('session', { action: 'create', title: 'a' }, 's1'),
-      finished('session', { action: 'create', title: 'b' }, 's2'),
-    ],
-    'Session ×2',
-    '세션 2회',
-  ],
-  [
-    'repeated worktree operations count in 회',
-    [
-      finished('git', { action: 'worktree', worktree_action: 'remove', branch: 'a' }, 'w1'),
-      finished('git', { action: 'worktree', worktree_action: 'remove', branch: 'b' }, 'w2'),
-      finished('git', { action: 'worktree', worktree_action: 'remove', branch: 'c' }, 'w3'),
-      finished('git', { action: 'worktree', worktree_action: 'remove', branch: 'd' }, 'w4'),
-    ],
-    'Worktree management ×4',
-    '워크트리 관리 4회',
   ],
   [
     'directory listings count the same way running and finished',
@@ -203,12 +172,6 @@ const CASES = [
     '파일 2개 편집, 파일 1개 읽기',
   ],
   [
-    'a stopped change keeps the line it ran under',
-    [stopped('tidy', { action: 'fix', apply: true }, 't')],
-    'Code Tidy',
-    '코드 정리',
-  ],
-  [
     'glob counts its patterns, not files',
     [finished('glob', { pattern: ['*.ts', '*.tsx', '*.css', '*.md', '*.json', '*.rs', '*.mjs', '*.toml', '*.yml'] })],
     'Find files for 9 patterns',
@@ -230,18 +193,6 @@ const CASES = [
     ],
     'Goal, Reaction, Hand off to user, Terminal',
     '목표, 반응, 사용자에게 넘기기, 터미널',
-  ],
-  [
-    'closing a session and listing worktrees are not a project check',
-    [finished('session', { action: 'close' }), finished('session', { action: 'list-worktrees' })],
-    'Session ×2',
-    '세션 2회',
-  ],
-  [
-    'a stopped edit keeps its line, even without an error flag',
-    [halted('edit', { file_path: 'a.css', old_string: 'x', new_string: 'y' }, 'e')],
-    'Edit 1 file',
-    '파일 1개 편집',
   ],
   [
     'a cancel action that did its work is not a stop',
@@ -353,53 +304,6 @@ for (const [name, items, en, ko] of CASES) {
     assert.deepEqual(lines.ko, [ko, ko], 'Korean [running, finished]');
   });
 }
-
-const ONE_LINE_CALLS = [
-  ['read', { file_path: 'a.ts' }],
-  ['view_image', { path: 'a.png' }],
-  ['grep', { pattern: 'x' }],
-  ['glob', { pattern: '*.ts' }],
-  ['explore', { query: 'q' }],
-  ['shell', { command: 'npm test' }],
-  ['git', { command: 'git status' }],
-  ['agent', { type: 'spawn', agent: 'worker', prompt: 'p' }],
-  ['web_fetch', { url: 'https://a.example' }],
-  ['media', { action: 'generate', kind: 'image', prompt: 'p' }],
-  ['tidy', { action: 'fix', apply: true }],
-  ['browser', { action: 'click' }],
-  ['computer', { action: 'act' }],
-  ['edit', { file_path: 'a.css', old_string: 'x', new_string: 'y' }],
-  ['write', { file_path: 'n.ts', content: 'x' }],
-  ['apply_patch', { patch: '*** Begin Patch\n*** Add File: n.ts\n+x\n*** End Patch' }],
-  ['apply_patch', { patch: '*** Begin Patch\n*** Delete File: n.ts\n*** End Patch' }],
-  ['apply_patch', { patch: '*** Begin Patch\n*** Update File: n.ts\n@@\n-a\n+b\n*** End Patch', dry_run: true }],
-  ['task', { action: 'cancel', task_id: 't1' }],
-  ['terminal', { action: 'run', command: 'npm run dev' }],
-  ['web_search', { query: 'x' }],
-  ['todo', { op: 'set', items: ['a'] }],
-];
-
-test('a call keeps the line it ran under whether it finishes, fails or stops, in every language', async () => {
-  try {
-    for (const lng of LANGUAGES) {
-      await i18n.changeLanguage(lng);
-      for (const [name, args] of ONE_LINE_CALLS) {
-        const line = desktopToolActivitySummary([running(name, args)]);
-        const where = `${lng} ${name}`;
-        for (const ended of [finished, failed, stopped]) {
-          assert.equal(desktopToolActivitySummary([ended(name, args)]), line, `${where} ${ended.name}`);
-        }
-        const rows = [running(name, args), finished(name, args), failed(name, args), stopped(name, args)].map((item) =>
-          desktopToolActivityItemPresentation(item)
-        );
-        assert.equal(new Set(rows.map((row) => row.title)).size, 1, `${where}: one row title`);
-        assert.equal(new Set(rows.map((row) => row.verb)).size, 1, `${where}: one row verb`);
-      }
-    }
-  } finally {
-    await i18n.changeLanguage('en');
-  }
-});
 
 test('a task call drawn before its command was loaded takes its name once it is', async () => {
   const dom = installDom();

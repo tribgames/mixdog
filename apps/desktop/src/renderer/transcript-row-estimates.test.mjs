@@ -155,24 +155,6 @@ test('coding heights stored before surfaces existed still restore', () => {
   assert.equal(store.estimate(reply(8, report(2)), 411, 'agent'), TRANSCRIPT_ROW_ESTIMATE);
 });
 
-test('heights measured under the previous typography are discarded', () => {
-  const storage = memoryStorage();
-  storage.setItem(
-    'mixdog.transcript-row-heights.v1',
-    JSON.stringify({ keys: [['411|s:7', 264]], shapes: [[`416|${transcriptRowShape(reply(7, report(1)))}`, [250]]] })
-  );
-  const store = createTranscriptRowHeightStore(storage);
-  assert.equal(store.knows(reply(7, report(1)), 411), false);
-  assert.equal(store.estimate(reply(7, report(1)), 411), TRANSCRIPT_ROW_ESTIMATE);
-  assert.equal(store.estimate(reply(8, report(2)), 411), TRANSCRIPT_ROW_ESTIMATE);
-});
-
-test('shapes separate the features that change a reply’s height', () => {
-  assert.notEqual(transcriptRowShape(reply(1, 'short')), transcriptRowShape(reply(2, report(1))));
-  assert.notEqual(transcriptRowShape(tools(1, 1)), transcriptRowShape(tools(2, 4)));
-  assert.equal(transcriptRowShape(reply(1, report(1))), transcriptRowShape(reply(2, report(7))));
-});
-
 test('coding rows get deterministic height priors without 60px overshoot', () => {
   const user = { _tag: 'UserMessage', key: 's:u1', turnKey: 't', item: { id: 'u1', kind: 'user', text: 'hi' } };
   const liveReply = {

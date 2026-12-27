@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { PAGE_SCROLLBAR_CSS, injectPageScrollbarCss } from './page-scrollbar-css.ts';
 
-test('guest pages get the 8px shell scrollbar on every document', async () => {
+test('guest pages get the shell scrollbar on every document, and no other rule', async () => {
   const handlers = new Map();
   const injected = [];
   injectPageScrollbarCss({
@@ -13,9 +13,6 @@ test('guest pages get the 8px shell scrollbar on every document', async () => {
   handlers.get('dom-ready')();
   handlers.get('dom-ready')();
   assert.deepEqual(injected, [PAGE_SCROLLBAR_CSS, PAGE_SCROLLBAR_CSS]);
-  assert.match(PAGE_SCROLLBAR_CSS, /::-webkit-scrollbar \{ width: 8px/);
-  assert.match(PAGE_SCROLLBAR_CSS, /::-webkit-scrollbar-track \{ background: transparent/);
-  assert.match(PAGE_SCROLLBAR_CSS, /::-webkit-scrollbar-button \{ display: none/);
   // Scrollbar pseudo-elements only: no layout rule touches the page.
   assert.doesNotMatch(PAGE_SCROLLBAR_CSS.replace(/::-webkit-scrollbar[^{]*\{[^}]*\}/g, ''), /\S/);
 });

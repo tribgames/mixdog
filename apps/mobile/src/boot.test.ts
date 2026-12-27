@@ -152,12 +152,6 @@ async function boot(options: {
   return result;
 }
 
-test('reopening with a saved PC draws no picker and goes straight to the host', async () => {
-  const b = await boot({ saved: SAVED, settle: (x) => x.navigations.length > 0 });
-  assert.equal(b.navigations.length, 1);
-  assert.equal(b.everDrawn(), false);
-});
-
 test('first run without a saved PC shows the picker and does not navigate', async () => {
   const b = await boot({ settle: (x) => x.actions().length > 0 });
   assert.deepEqual(b.actions(), ['scan', 'enter-code']);
@@ -170,9 +164,10 @@ test('a manage request shows the picker with the saved PC to pick, even with a s
   assert.equal(b.navigations.length, 0);
 });
 
-test('a single saved PC opens without asking the relay anything', async () => {
+test('a single saved PC opens without drawing the picker or asking the relay anything', async () => {
   const b = await boot({ saved: SAVED, presence: { [ID]: false }, settle: (x) => x.navigations.length > 0 });
   assert.equal(b.navigations.length, 1);
+  assert.equal(b.everDrawn(), false);
   assert.deepEqual(b.mx.requests, []);
 });
 
@@ -474,15 +469,6 @@ test('a PC picked from the list opens without the mark, the offline last PC incl
   await settleUntil(() => opened(b));
   assert.ok(opened(b));
   assert.equal(win().location.hash, '');
-  assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST);
-});
-
-test('the list a launch is sent back to keeps the last PC, shown offline, and opens it on a tap', async () => {
-  const b = await offlineList();
-  assert.equal(opened(b), false);
-  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
-  await settleUntil(() => b.navigations.length > 0);
-  assert.equal(b.navigations.length, 1);
   assert.equal(JSON.parse(b.mx.stored ?? '{}').last, HOST);
 });
 

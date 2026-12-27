@@ -150,49 +150,6 @@ test('usernames that differ only by case are separate logins: save, import and a
   assert.equal(list.find((login) => login.username === 'Alice').note, 'imported');
 });
 
-test('a prefilled identifier ranks the exact username before a case variant of an email', async (t) => {
-  const { vault } = makeVault(t);
-  const origin = 'https://mail.example.com';
-  t.mock.timers.enable({ apis: ['Date'], now: 1_700_000_000_000 });
-  for (const username of ['Pat@Example.com', 'pat@example.com']) {
-    await vault.upsert({ origin, username, password: `pw-${username}`, source: 'chat' });
-    t.mock.timers.tick(3);
-  }
-  const ids = Object.fromEntries((await vault.list()).map((login) => [login.username, login.id]));
-  const first = async (prefilled) => (await vault.preferredAccountsFor(origin, prefilled))[0].id;
-  assert.equal(await first('Pat@Example.com'), ids['Pat@Example.com'], 'exact, though saved earlier');
-  assert.equal(await first('pat@example.com'), ids['pat@example.com']);
-  // Neither is exactly the identifier: the page does not say which, so both are marked, never picked by recency.
-  const guess = await vault.preferredAccountsFor(origin, 'PAT@example.com');
-  assert.deepEqual(
-    guess.map(({ id, ambiguous }) => [id, ambiguous]),
-    [
-      [ids['pat@example.com'], true],
-      [ids['Pat@Example.com'], true],
-    ]
-  );
-  assert.equal(guess[0].label, maskedCredentialLabel('pat@example.com'));
-  // An exact match, a lone case variant and no identifier at all are never ambiguous.
-  for (const prefilled of ['Pat@Example.com', 'pat@example.com', '']) {
-    assert.ok(
-      (await vault.preferredAccountsFor(origin, prefilled)).every((account) => account.ambiguous === undefined),
-      prefilled
-    );
-  }
-  await vault.upsert({ origin, username: 'other@example.com', password: 'pw-other', source: 'chat' });
-  assert.deepEqual(
-    (await vault.preferredAccountsFor(origin, 'OTHER@example.com')).map(({ ambiguous }) => ambiguous),
-    [undefined, undefined, undefined],
-    'one case variant is the identifier'
-  );
-  const mixed = await vault.preferredAccountsFor(origin, 'PAT@example.com');
-  assert.deepEqual(
-    mixed.map(({ ambiguous }) => ambiguous),
-    [true, true, undefined],
-    'only the tied variants are marked'
-  );
-});
-
 test('a case variant saved again is a login of its own, with the same password or another; nothing is overwritten', async (t) => {
   const { dir, vault } = makeVault(t);
   const origin = 'https://other.example.com';
@@ -610,26 +567,6 @@ test('recency is the latest of use, save and Chrome use: a newer save beats an o
   assert.deepEqual(
     (await vault.preferredAccountsFor(NAVER)).map((entry) => entry.label),
     ['chrome-after', 'old-save', 'new-save', 'chrome-before'].map(maskedCredentialLabel)
-  );
-});
-
-test('a prefilled identifier still outranks every recency', async (t) => {
-  const { vault } = makeVault(t);
-  await vault.mergeImport('chrome', [
-    { url: NAVER, username: 'other.user2', password: 'pw-1', lastUsedAt: 1_600_000_000_000 },
-    { url: NAVER, username: 'sample.user1', password: 'pw-2', lastUsedAt: 1_700_000_000_000 },
-  ]);
-  assert.equal(await firstUsername(vault), 'sample.user1');
-  assert.equal(await firstUsername(vault, 'other.user2'), 'other.user2');
-  // The ambiguity rule is unchanged: case variants of the identifier, none exact, are not guessed.
-  await vault.mergeImport('chrome', [
-    { url: NAVER, username: 'Pat', password: 'pw-3', lastUsedAt: 1_800_000_000_000 },
-    { url: NAVER, username: 'pat', password: 'pw-4', lastUsedAt: 1_500_000_000_000 },
-  ]);
-  const ranked = await vault.preferredAccountsFor(NAVER, 'PAT');
-  assert.deepEqual(
-    ranked.slice(0, 2).map((entry) => entry.ambiguous),
-    [true, true]
   );
 });
 

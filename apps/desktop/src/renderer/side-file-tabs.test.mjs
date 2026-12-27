@@ -10,7 +10,6 @@ import {
 import {
   normalizePaneSideDocks,
   paneDockActiveFile,
-  withPaneDockFileClosed,
   withPaneDockFileKept,
   withPaneDockFileOpened,
 } from './pane-side-dock.tsx';
@@ -163,17 +162,4 @@ test('a stored single file migrates to a one-tab list; the tab list round-trips'
     ]
   );
   assert.equal(paneDockActiveFile(restored).rel, 'b.ts');
-});
-
-test('closing a tab activates its neighbour; closing the last hands the body back', () => {
-  let entry = { open: true, view: 'source-control', surface: '', diff: null };
-  entry = withPaneDockFileOpened(entry, ref('a.ts'), 1, { now: 1 });
-  entry = withPaneDockFileOpened(entry, ref('b.ts'), 2, { now: 2 });
-  entry = withPaneDockFileClosed(entry, keyOf('b.ts'));
-  assert.equal(entry.surface, 'file');
-  assert.equal(paneDockActiveFile(entry).rel, 'a.ts');
-  entry = withPaneDockFileClosed(entry);
-  assert.equal(entry.files, undefined);
-  assert.equal(entry.activeFile, undefined);
-  assert.equal(entry.surface, '');
 });

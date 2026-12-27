@@ -432,7 +432,7 @@ async function openStopConfirmation(t) {
   return page;
 }
 
-test('stopping a Goal with a long checklist keeps its confirmation pressable', async (t) => {
+test('stopping a Goal with a long checklist keeps its confirmation pressable and right-aligned, and confirming sends the stop action', async (t) => {
   const page = await openStopConfirmation(t);
   const reachable = await page.$eval(STOP_CONFIRM, (button) => {
     const { x, y, width, height } = button.getBoundingClientRect();
@@ -446,19 +446,11 @@ test('stopping a Goal with a long checklist keeps its confirmation pressable', a
   });
   assert.equal(reachable.covering, '', 'the stop confirmation must receive the press itself');
   assert.equal(reachable.inside, true, 'the stop confirmation must stay inside the drawer it opened in');
-});
-
-test('the stop confirmation buttons sit at the right end of their row', async (t) => {
-  const page = await openStopConfirmation(t);
   const trailingGap = await page.$eval(STOP_CONFIRM, (button) => {
     const row = button.closest('.session-goal-actions').getBoundingClientRect();
     return row.right - button.getBoundingClientRect().right;
   });
   assert.ok(Math.abs(trailingGap) < 0.5, `the stop confirmation buttons are right-aligned (gap ${trailingGap})`);
-});
-
-test('confirming stop sends the stop action for the session', async (t) => {
-  const page = await openStopConfirmation(t);
   await page.click(STOP_CONFIRM);
   const calls = await page.evaluate(() => window.__calls);
   assert.deepEqual(

@@ -719,30 +719,6 @@ test('IME composition at a fractional natural height keeps the text field on one
   assert.equal(field.hasAttribute('data-motion'), false);
 });
 
-test('a motion to a fractional height ends where the field rests, with no step on finish', async (t) => {
-  const view = dockFixture(t);
-  await view.render({ sessionId: 'field-fraction' });
-  const area = view.host.querySelector('form.composer textarea');
-  const field = area.parentElement;
-  keepWrittenHeight(field);
-  // The held value resolved as the engine would, for a given --island-slot-height.
-  const resolve = (held, slot) => {
-    if (held === HELD) return Math.round(slot);
-    throw new Error(`unexpected held height ${held}`);
-  };
-  reportBorderBox(area, 42);
-  reportBorderBox(area, 69.6);
-  const motion = view.metrics.animations.filter((anim) => anim.target === field).at(-1);
-  assert.deepEqual(motion.keyframes, [{ [SLOT_HEIGHT]: '42px' }, { [SLOT_HEIGHT]: '69.6px' }]);
-  assert.equal(field.hasAttribute('data-motion'), true);
-  const lastFrame = resolve(field.style.height, Number.parseFloat(motion.keyframes[1][SLOT_HEIGHT]));
-  motion.onfinish?.();
-  assert.equal(field.hasAttribute('data-motion'), false);
-  const rest = resolve(field.style.height, Number.parseFloat(field.style.getPropertyValue(SLOT_HEIGHT)));
-  assert.equal(rest, 70);
-  assert.equal(lastFrame, rest, 'the last motion frame is the resting height');
-});
-
 test('a sent draft clears the text field in the send commit, with no easing for the transcript to ride', async (t) => {
   const view = dockFixture(t);
   await view.render({ sessionId: 'field-send' });

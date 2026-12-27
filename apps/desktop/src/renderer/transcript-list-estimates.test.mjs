@@ -71,16 +71,6 @@ async function mountEstimates(rows, surface) {
   return { estimates, measure, setRows, unmount: () => act(async () => root.unmount()) };
 }
 
-test('an agent chat learns a blank tool round as 0px; a coding list does not inherit it', async () => {
-  const agent = await mountEstimates([tools(1), tools(2)], 'agent');
-  assert.equal(agent.measure(0, true), 0);
-  assert.equal(agent.estimates.estimateRow(1), 0, 'the next hidden round is estimated at 0px');
-  await agent.unmount();
-  const coding = await mountEstimates([tools(3)], 'coding');
-  assert.equal(coding.estimates.estimateRow(0), TRANSCRIPT_COLLAPSED_TOOL_ROW_PX, 'coding estimates are unaffected');
-  await coding.unmount();
-});
-
 test('an agent chat estimates a tool round it has never measured at 0px, at any width', async () => {
   const agent = await mountEstimates([tools(11), tools(12)], 'agent');
   assert.equal(agent.estimates.estimateRow(0), 0, 'before any round of this shape was measured');
@@ -158,13 +148,6 @@ const endReport = (id) => ({
     text: 'x',
     routine: { kind: 'task', status: 'completed', summary: 'ok', sessionId: `sess_est_${id}`, sendId: `atask_${id}` },
   },
-});
-
-test('a tool round painting a hand-off line is not estimated from hidden rounds’ 0px', async () => {
-  const agent = await mountEstimates([tools(10), handoffRound(1)], 'agent');
-  assert.equal(agent.measure(0, true), 0);
-  assert.equal(agent.estimates.estimateRow(1) > 0, true, 'a round with a working line is not 0px');
-  await agent.unmount();
 });
 
 test('after its report, the round keeps its line estimate instead of collapsing to 0px', async () => {

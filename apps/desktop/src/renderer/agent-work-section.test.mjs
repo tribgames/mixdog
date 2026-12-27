@@ -85,6 +85,9 @@ test('a bot\'s task session is a Lead row under its own title, never a bot-named
     'attention-mark',
     'waiting on the user'
   );
+  const waiting = section.querySelector('[data-agent-lead="t2"]');
+  assert.ok(waiting.querySelector('.agent-contact-aside > .agent-chat-status'), 'the mark sits where the badge does');
+  assert.equal(waiting.querySelector('.agent-chat-preview').textContent, 'Waiting for approval');
   await act(async () => row.querySelector('button').click());
   assert.deepEqual(opened, ['lead:t1'], 'it opens as a Lead');
 });
@@ -274,14 +277,6 @@ test('a finished Lead stays listed for the pane hour after it settled, resting, 
   assert.ok(live.querySelector('.agent-chat-status[data-kind="running"]'));
   await act(async () => fresh.querySelector('button').click());
   assert.deepEqual(opened, ['lead:fresh'], 'a resting Lead opens like a working one');
-});
-
-test('a Lead waiting on the user shows the "!" mark where the badge sits', async (t) => {
-  const { document, render } = mount(t, [poolLead('c1', { awaitingUser: 'approval' })], [coding('c1')]);
-  await render();
-  const row = leadSection(document).querySelector('[data-agent-lead="c1"]');
-  assert.equal(row.querySelector('.agent-contact-aside > .agent-chat-status').dataset.kind, 'attention-mark');
-  assert.equal(row.querySelector('.agent-chat-preview').textContent, 'Waiting for approval');
 });
 
 test('the Lead row marks the provider of its route, session route as fallback, neutral otherwise', async (t) => {

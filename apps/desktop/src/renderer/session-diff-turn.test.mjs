@@ -413,12 +413,6 @@ test('turn rows keep the record’s reason and open a file where it is now', asy
   assert.deepEqual(opened, ['a.ts']);
 });
 
-test('the turn list leaves out the files the card did, as shown by visualize cards', async (t) => {
-  const view = await mountTurnPane(t);
-  await view.open('', { visualized: [`${ROOT}/${NOTES}`] });
-  assert.deepEqual(view.paths(), [PLAN]);
-});
-
 test('a file the card left out still opens from its tool call; the list stays the card’s', async (t) => {
   const view = await mountTurnPane(t);
   await view.open(NOTES, { cwd: ROOT, visualized: [`${ROOT}/${NOTES}`] });

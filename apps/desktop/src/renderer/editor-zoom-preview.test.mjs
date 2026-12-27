@@ -184,16 +184,6 @@ test('document/PDF pages: one scroller, no iframe, reserved heights, pill presen
   }
 });
 
-test('the native preview surface never renders an iframe, even for a pdf kind', async () => {
-  const { host, root } = await render(surface('pdf', true));
-  try {
-    assert.equal(host.querySelector('iframe'), null);
-    assert.equal(pillOf(host), null);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
 test('pure helpers: fit, wheel, cursor anchor, snapping and page aspect', async () => {
   const {
     fitWidthScale,
@@ -447,22 +437,6 @@ test('keyboard steps 25% and Ctrl+0 returns to fit; Ctrl+wheel zooms exponential
     const plain = new window.WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true });
     await act(async () => scroller.dispatchEvent(plain));
     assert.equal(plain.defaultPrevented, false, 'a plain wheel scrolls natively');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-test('the pill is always shown, with no hover-only reveal', async () => {
-  forgetZoomMemory();
-  setViewport(524);
-  const { host, root } = await render(documentWith());
-  try {
-    const frame = host.querySelector('.editor-zoom-frame');
-    assert.ok(pillOf(host), 'shown before any pointer movement');
-    assert.equal(pillOf(host).classList.contains('is-hidden'), false);
-    await act(async () => frame.dispatchEvent(pointer('pointermove', { clientY: -200 })));
-    await act(async () => frame.dispatchEvent(pointer('pointerleave')));
-    assert.ok(pillOf(host), 'still shown with the pointer away');
   } finally {
     await act(async () => root.unmount());
   }

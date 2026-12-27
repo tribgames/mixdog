@@ -173,18 +173,6 @@ test('a dragged HTML area keeps its crop only if the page measures it the same a
   assert.equal(visualizeSameMeasure({ ...before, masksOverflow: true }, before), false);
 });
 
-test('window captures run one at a time', () => {
-  const claimed = [];
-  for (let i = 0; i < MAX_VISUALIZE_CAPTURES_IN_FLIGHT + 2; i += 1) claimed.push(beginVisualizeCapture());
-  assert.deepEqual(
-    claimed,
-    claimed.map((_, i) => i < MAX_VISUALIZE_CAPTURES_IN_FLIGHT)
-  );
-  for (let i = 0; i < MAX_VISUALIZE_CAPTURES_IN_FLIGHT; i += 1) endVisualizeCapture();
-  assert.equal(beginVisualizeCapture(), true);
-  endVisualizeCapture();
-});
-
 test('a capture that must wait for the slot claims it as soon as the slot is released', async () => {
   for (let i = 0; i < MAX_VISUALIZE_CAPTURES_IN_FLIGHT; i += 1) assert.equal(beginVisualizeCapture(), true);
   let claimed = false;

@@ -23,7 +23,6 @@ import {
   deployKind,
   extractStagedShell,
   fastDirectAsarOptions,
-  fastDirectRuntimeIdentityFiles,
   hashInstalledRuntime,
   hashTree,
   coreInputs,
@@ -67,14 +66,6 @@ test('ASAR API paths always use native separators', () => {
   const expected = join('out', 'main', 'index.js');
   assert.equal(asarPath('out\\main\\index.js'), expected);
   assert.equal(asarPath('out/main/index.js'), expected);
-});
-
-test('FastDirect identifies the installed runtime by its real files: the package ships no runtime archive', () => {
-  const modules = join('C:', 'Mixdog', 'resources', 'runtime.asar.unpacked', 'node_modules');
-  assert.deepEqual(fastDirectRuntimeIdentityFiles(join('C:', 'Mixdog', 'resources')), [
-    join(modules, 'mixdog', 'package.json'),
-    join(modules, 'mixdog-core-closure.json'),
-  ]);
 });
 
 test('FastDirect notices changed dependency bytes even when both runtime manifests are unchanged', async (t) => {
@@ -322,10 +313,6 @@ const kindPlan = (overrides = {}) => ({
   core: false,
   runtime: false,
   ...overrides,
-});
-
-test('a shell update starts the installed core under the new app without rebuilding it', () => {
-  assert.equal(deployKind(kindPlan()), 'core');
 });
 
 test('a deploy restarts the core when only its bytes, its package root or its relay change', () => {

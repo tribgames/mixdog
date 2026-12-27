@@ -283,14 +283,6 @@ async function mountLifecycle() {
   };
 }
 
-test('the lifecycle exposes the selection the caller owns', async () => {
-  const mounted = await mountLifecycle();
-  assert.equal(mounted.hook().selection.kind, 'new');
-  assert.equal(mounted.hook().selection, mounted.harnessSelection());
-  assert.equal(mounted.hook().selectionRef, mounted.harnessSelectionRef());
-  await mounted.unmount();
-});
-
 test('activateSelection switches the selection, updates viewedSessionRef and registers the tab', async () => {
   const mounted = await mountLifecycle();
   const activateSelection = mounted.hook().activateSelection;
@@ -336,8 +328,12 @@ test('startProjectlessTask opens a fresh draft with No project, even from a draf
   await mounted.unmount();
 });
 
-test('clearSessionToNewTask creates a draft seeded from the session', async () => {
+test('clearSessionToNewTask leaves the session for a new draft', async () => {
   const mounted = await mountLifecycle();
+  await act(async () => {
+    mounted.hook().activateSelection({ kind: 'session', id: 's1' }, 'Session 1');
+  });
+  assert.equal(mounted.hook().selection.kind, 'session');
   await act(async () => {
     mounted.hook().clearSessionToNewTask('s1');
   });

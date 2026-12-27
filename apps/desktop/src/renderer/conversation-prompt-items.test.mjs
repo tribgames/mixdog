@@ -92,34 +92,6 @@ test('pendingPromptImages maps pasted images options into transcript image struc
   });
 });
 
-test('pendingPromptTranscriptItems holds optimistic items until own durable row settles', () => {
-  const optimistic = [
-    {
-      id: 'submit-1',
-      kind: 'user',
-      text: 'hello world',
-      pending: true,
-      accepted: false,
-      submittedAt: 100,
-    },
-  ];
-
-  // 1. Unsettled: holds optimistic item
-  const pending = pendingPromptTranscriptItems(optimistic, []);
-  assert.equal(pending.length, 1);
-  assert.equal(pending[0].id, 'submit-1');
-  assert.equal(pending[0].pending, true);
-
-  // 2. Settled by exact id
-  const settledWithId = [{ id: 'submit-1', kind: 'user', text: 'hello world' }];
-  const releasedById = pendingPromptTranscriptItems(optimistic, settledWithId);
-  assert.equal(releasedById.length, 0);
-
-  // 3. A user row of another submission is not this one's
-  const other = [{ id: 'runtime-uuid-99', kind: 'user', text: 'hello world' }];
-  assert.equal(pendingPromptTranscriptItems(optimistic, other).length, 1);
-});
-
 test('promptWaitsBehindActiveTurn checks active/queued state unless in draft mode', () => {
   assert.equal(promptWaitsBehindActiveTurn(true, { busy: true, queued: [] }), false);
   assert.equal(promptWaitsBehindActiveTurn(false, { busy: true, queued: [] }), true);

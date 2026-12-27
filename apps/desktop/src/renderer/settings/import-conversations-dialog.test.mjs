@@ -46,12 +46,6 @@ const job = (overrides = {}) => ({
   ...overrides,
 });
 
-test('button label: one row continues, several rows import a batch', () => {
-  assert.equal(model.importButtonLabel(1), 'Import and continue');
-  assert.equal(model.importButtonLabel(3), 'Import 3');
-  assert.equal(model.importButtonLabel(0), 'Import');
-});
-
 test('select all is mixed over a partial selection and clears when fully checked', () => {
   const rows = [row('a'), row('b'), row('c')];
   let selection = model.EMPTY_IMPORT_SELECTION;
@@ -422,20 +416,6 @@ test('failure summary groups records by reason and names each by title, else sou
       ['unknownCandidate', 1, ['Untitled session']],
     ]
   );
-});
-
-test('failure summary keeps full counts but names only the first records until expanded', () => {
-  const results = Array.from({ length: 25 }, (_, index) => ({
-    candidateId: `f${index}`,
-    status: 'failed',
-    errorCode: 'empty',
-    warnings: [],
-    title: `Thread ${index}`,
-  }));
-  const folded = model.importFailureSummary(job({ failed: 25, results }));
-  assert.deepEqual([folded[0].count, folded[0].records.length], [25, model.IMPORT_FAILURES_SHOWN]);
-  const open = model.importFailureSummary(job({ failed: 25, results }), new Set(['empty']));
-  assert.deepEqual([open[0].count, open[0].records.length], [25, 25]);
 });
 
 test('dialog: a long failure list is folded behind a toggle that shows the rest', async (t) => {

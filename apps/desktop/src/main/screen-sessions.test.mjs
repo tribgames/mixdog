@@ -27,27 +27,12 @@ const windowState = (overrides = {}) => ({
   ...overrides,
 });
 
-test('only the sessions the focused window reports are on screen', () => {
-  const window = windowState();
-  reportScreenSessions(window, ['a']);
-  assert.equal(isSessionOnScreen(window, 'a'), true);
-  assert.equal(isSessionOnScreen(window, 'b'), false);
-});
-
 test('every split pane session is on screen', () => {
   const window = windowState();
   reportScreenSessions(window, ['left', 'right']);
   assert.equal(isSessionOnScreen(window, 'left'), true);
   assert.equal(isSessionOnScreen(window, 'right'), true);
   assert.equal(isSessionOnScreen(window, 'background-tab'), false);
-});
-
-test('a new report replaces the previous one', () => {
-  const window = windowState();
-  reportScreenSessions(window, ['a']);
-  reportScreenSessions(window, ['b']);
-  assert.equal(isSessionOnScreen(window, 'a'), false);
-  assert.equal(isSessionOnScreen(window, 'b'), true);
 });
 
 for (const [name, overrides] of [

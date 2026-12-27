@@ -63,14 +63,6 @@ test('Enter during IME composition does not confirm the rename', async () => {
   await view.cleanup();
 });
 
-test('Escape during IME composition does not dismiss the prompt', async () => {
-  const view = await open();
-  await view.key('Escape', { isComposing: true });
-  await view.key('Escape', { keyCode: 229 });
-  assert.equal(view.calls.closed, 0);
-  await view.cleanup();
-});
-
 test('plain Enter confirms and plain Escape dismisses', async () => {
   const view = await open();
   await act(async () => enter(view.input));

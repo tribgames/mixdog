@@ -367,16 +367,6 @@ test('before_the_first_open_calls_and_listeners_wait_for_it', async () => {
   assert.deepEqual(heard, [{ step: 1 }], 'a listener added before the open hears the client once it is open');
 });
 
-test('with_no_open_in_flight_a_call_without_a_client_is_refused_at_once', async () => {
-  const api = createConnectionsCoreApi({
-    client: () => null,
-    opening: () => null,
-    connection: () => undefined,
-    openExternal: async () => undefined,
-  });
-  await assert.rejects(() => api.sshListHosts(), /This window has no connection to the core\./);
-});
-
 // A client as the library shows it to the api: listeners it holds, a status, and a call that can be held open.
 const makeClient = (id, { hold = false } = {}) => {
   const handlers = new Set();

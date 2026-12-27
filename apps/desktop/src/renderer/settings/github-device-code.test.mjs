@@ -60,13 +60,9 @@ test('a remote client asks the host not to open a browser and opens the URL itse
   assert.deepEqual(opened, [FLOW.url]);
 });
 
-test('a local window does not restrict the host browser', async (t) => {
-  const { hostOptions } = await openGithub(t, { remote: false, hostOpens: true });
+test('a local window lets gh open the browser and leaves the page to it', async (t) => {
+  const { opened, hostOptions } = await openGithub(t, { remote: false, hostOpens: true });
   assert.deepEqual(hostOptions, [undefined]);
-});
-
-test('a local window leaves the page to gh when it opened it', async (t) => {
-  const { opened } = await openGithub(t, { remote: false, hostOpens: true });
   assert.deepEqual(opened, []);
 });
 

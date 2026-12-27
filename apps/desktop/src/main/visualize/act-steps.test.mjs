@@ -436,24 +436,6 @@ test('act refuses tabs without an HTML page and outputs outside the project', as
   }
 });
 
-test('inspect runs off screen and never switches the active tab', async () => {
-  const t = service();
-  try {
-    await t.run('open', { targets: ['site/a.html'] });
-    await t.run('open', { targets: ['site/pic.png'] });
-    assert.equal(t.visualize.snapshot()[0].active, 'v2');
-    const publishedBefore = t.events.length;
-    const inspected = await t.run('inspect', { tab: 'v1' });
-    const inspectedWide = await t.run('inspect', { tab: 'v1', viewport: { width: 375, height: 812 } });
-    assert.equal(t.events.length, publishedBefore, 'inspect sends the panel nothing');
-    assert.equal(t.visualize.snapshot()[0].active, 'v2', 'inspect leaves the user on v2');
-    assert.match(inspected.text, /laid out off screen at 1280×900/);
-    assert.match(inspectedWide.text, /laid out off screen at 375×812/);
-  } finally {
-    t.cleanup();
-  }
-});
-
 test('outside an agent turn check, capture and export still show the tab and read the panel', async () => {
   const t = service();
   try {

@@ -173,6 +173,7 @@ test('a history request with an invalid cursor, limit, position or byte budget s
   const { api, sent } = adapter({ state: { items: [] } });
   for (const request of [
     null,
+    {},
     { limit: 1 },
     { before: '', limit: 1 },
     { before: 'a', after: 'b', limit: 1 },
@@ -182,6 +183,7 @@ test('a history request with an invalid cursor, limit, position or byte budget s
     { before: 'a', limit: 1.5 },
     { before: 'a', limit: 1, byteBudget: 0 },
     { before: 'a', limit: 1, position: {} },
+    { before: 'a', limit: 1, position: 'x' },
   ]) {
     await assert.rejects(api.readTranscriptHistory(S, request), {
       name: 'TypeError',
@@ -264,6 +266,7 @@ test('only a valid, filled secret request is sent, with its trimmed id', async (
   assert.equal(await api.provideSecretInput('not-a-request', secretInput), false);
   assert.equal(await api.provideSecretInput(secretRequest, ''), false);
   assert.equal(await api.provideSecretInput(secretRequest, null), false);
+  assert.equal(await api.provideSecretInput(secretRequest, 'x'.repeat(4097)), false);
   assert.deepEqual(sent, []);
   assert.equal(await api.provideSecretInput(` ${secretRequest} `, secretInput), true);
   assert.deepEqual(sent, [
@@ -409,4 +412,119 @@ test('heldHistory counts in the shared cache budget, releases on trim/reclaim/de
   assert.ok(totalBudgetedChars() - before >= 120_000);
   await api.deleteSession(S);
   assert.equal(totalBudgetedChars(), before, 'deleting the session forgets its heldHistory');
+});
+
+test('history keeps the original body and a digest cannot authorize replay of a stored row', async () => {
+  const full = `${'original output\n'.repeat(2_000)}last line`;
+  const row = {
+    type: 'toolCall',
+    id: 'tool-1',
+    name: 'shell',
+    input: {},
+    meta: { status: 'completed', ext: { historyPosition: 'h1:0:record-1' } },
+    run: { result: full, rawResult: full, count: 1 },
+  };
+  const { api, sent, unclaimed } = adapter({
+    state: { items: [] },
+    replies: { 'thread/items/list': { data: [row] } },
+  });
+  const page = await api.readTranscriptHistory(S, { before: 'tail', limit: 3 });
+  // A history row reaches the page bounded, naming how long the output was; its whole output is read back by id, though the row is
+  // not in the live fold.
+  assert.ok(page.items[0].result.length < full.length && page.items[0].result.length <= 8_192);
+  assert.ok(page.items[0].result.endsWith('last line'), 'the end of the output is kept');
+  assert.equal(page.items[0].remoteOutputTruncated, full.length);
+  assert.deepEqual(page.positions, ['h1:0:record-1']);
+  const token = `${'a'.repeat(64)}:h1:0:record-1`;
+  assert.equal(await api.readTranscriptItem(S, row.id, token), null);
+  const whole = await api.readTranscriptItem(S, row.id);
+  assert.equal(whole.result, full);
+  assert.equal(whole.rawResult, full);
+  assert.deepEqual(sent, [
+    {
+      method: 'thread/items/list',
+      params: { threadId: S, cursor: { type: 'item', itemId: 'tail' }, sortDirection: 'desc', limit: 3 },
+    },
+  ]);
+  assert.deepEqual(unclaimed, []);
+});
+
+test('a live shell card returns the call body, not its aggregate heading', async () => {
+  const id = 'tool-1';
+  const body = '1. shell\n  output from the command  \n\n';
+  const items = foldRows([
+    {
+      type: 'toolCall',
+      id,
+      name: 'shell',
+      input: { command: 'example' },
+      meta: { status: 'completed' },
+      run: { callId: id, live: true, count: 1, result: body, rawResult: body },
+    },
+  ]);
+  assert.match(items[0].rawResult, /^1\. shell\n1\. shell\n/);
+  const { api, sent } = adapter({ state: { items } });
+  assert.equal(await api.readTranscriptItem(S, id, `${'a'.repeat(64)}:h1:0:old`), null);
+  assert.equal((await api.readTranscriptItem(S, id)).rawResult, body);
+  assert.deepEqual(sent, [], 'reading a held result does not execute the tool');
+});
+
+test('a session this connection does not hold is not paged', async () => {
+  const { api, sent } = adapter({});
+  await assert.rejects(api.readTranscriptHistory(S, { before: 'r2', limit: 5 }), {
+    message: 'This session is not open on this device.',
+  });
+  assert.deepEqual(sent, []);
+});
+
+test('a blank prompt answers false and nothing reaches the core', async () => {
+  const { api, sent } = adapter({});
+  assert.equal(await api.submitToSession(S, '   ', { id: 'blank' }), false);
+  assert.deepEqual(await api.submitNewTask('', { id: 'blank' }, {}), {
+    accepted: false,
+    sessionId: '',
+    snapshot: null,
+  });
+  assert.deepEqual(sent, []);
+});
+
+test('a phone window starting inside a tool group does not mistake older desktop prompts for new ones', async () => {
+  const read = (id) => ({
+    type: 'toolCall',
+    id,
+    name: 'read',
+    input: { path: id },
+    output: 'ok',
+    meta: { status: 'completed', at: 1 },
+  });
+  const oldPrompt = itemOf({ kind: 'user', id: 'old', text: 'already behind the window', device: 'Desktop' });
+  const latest = [oldPrompt, read('one'), read('two'), itemOf({ kind: 'assistant', id: 'answer', text: 'done' })];
+  const state = { items: foldRows(latest.slice(2)) };
+  const { api, sent } = adapter({
+    state,
+    replies: {
+      'thread/items/list': { data: latest },
+      'turn/start': { kind: 'started', turnId: 't1' },
+    },
+  });
+  assert.equal(await api.submitToSession(S, 'next', {}), true);
+  latest.push({ ...oldPrompt, id: 'new' });
+  await assert.rejects(api.submitToSession(S, 'another', {}), /changed on another device/);
+  assert.equal(sent.filter((call) => call.method === 'turn/start').length, 1);
+});
+
+test('a failure of a real send still throws', async () => {
+  const { api } = adapter({ replies: { 'turn/start': domainError('OTHER', 'boom') } });
+  await assert.rejects(api.submitToSession(S, 'hi', {}), { message: 'boom' });
+});
+
+test('a forked session reaches the page with its tool output bounded, and its whole output is still read by id', async () => {
+  const full = `${'forked output\n'.repeat(2_000)}last line`;
+  const state = { items: [{ id: 'tool-9', kind: 'tool', name: 'shell', result: full, rawResult: full }] };
+  const { api } = adapter({ state, replies: { 'thread/fork': { thread: { id: 'S2' } } } });
+  const forked = await api.inheritSession(S, null, null);
+  const shown = forked.snapshot.items[0];
+  assert.ok(shown.result.length <= 8_192 && shown.result.endsWith('last line'));
+  assert.equal(shown.remoteOutputTruncated, full.length);
+  assert.equal((await api.readTranscriptItem('S2', 'tool-9')).result, full);
 });

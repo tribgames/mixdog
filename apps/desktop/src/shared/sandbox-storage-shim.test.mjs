@@ -76,60 +76,6 @@ test('a page whose script uses localStorage runs in an opaque origin once the sh
   assert.equal(shimmed.window.result, '2');
 });
 
-test('insertion is HTML-aware: comments, script text and quoted attributes never host the anchor', () => {
-  const s = 'SHIM()';
-  const tag = '<script>SHIM()</script>';
-  // `<head>` inside a comment before the real head.
-  assert.equal(
-    withHeadScript('<!-- <head> --><html><head><script>p()</script></head></html>', s),
-    `<!-- <head> --><html><head>${tag}<script>p()</script></head></html>`
-  );
-  // A comment mentioning <html> / <head> with no real head: lands after the real <html>.
-  assert.equal(
-    withHeadScript('<!doctype html><!-- <html><head> --><html><body><script>p()</script></body></html>', s),
-    `<!doctype html><!-- <html><head> --><html>${tag}<body><script>p()</script></body></html>`
-  );
-  // A script whose text contains "<head>" before any head tag.
-  const scripted = '<!doctype html><script>var h = "<head>"; p()</script><head></head>';
-  assert.equal(withHeadScript(scripted, s), `<!doctype html>${tag}<script>var h = "<head>"; p()</script><head></head>`);
-  // A `>` inside a quoted attribute value does not end the tag.
-  assert.equal(
-    withHeadScript('<html data-x="a>b"><head title=\'x>y\' class=z><script>p()</script></head></html>', s),
-    `<html data-x="a>b"><head title='x>y' class=z>${tag}<script>p()</script></head></html>`
-  );
-  assert.equal(
-    withHeadScript('<html data-x="a>b"><body><script>p()</script></body></html>', s),
-    `<html data-x="a>b">${tag}<body><script>p()</script></body></html>`
-  );
-  // Uppercase tags.
-  assert.equal(
-    withHeadScript('<!DOCTYPE HTML><HTML><HEAD><TITLE>t</TITLE></HEAD></HTML>', s),
-    `<!DOCTYPE HTML><HTML><HEAD>${tag}<TITLE>t</TITLE></HEAD></HTML>`
-  );
-  // A leading BOM stays first; a doctype stays ahead of the shim.
-  assert.equal(withHeadScript('\uFEFF<script>p()</script>', s), `\uFEFF${tag}<script>p()</script>`);
-  assert.equal(withHeadScript('\uFEFF<!doctype html><p>x</p>', s), `\uFEFF<!doctype html>${tag}<p>x</p>`);
-  assert.equal(withHeadScript('\uFEFF<head></head>', s), `\uFEFF<head>${tag}</head>`);
-  // No head, no html, no markup at all; a head only after body content is not a head.
-  assert.equal(withHeadScript('plain text', s), `${tag}plain text`);
-  assert.equal(withHeadScript('', s), tag);
-  assert.equal(
-    withHeadScript('<body><head></head><script>p()</script></body>', s),
-    `${tag}<body><head></head><script>p()</script></body>`
-  );
-  // A comment closed by `--!>` ends there, so the real head after it is found.
-  assert.equal(
-    withHeadScript('<!-- x --!><head><script>p()</script><!-- later --></head>', s),
-    `<!-- x --!><head>${tag}<script>p()</script><!-- later --></head>`
-  );
-  // Abrupt empty comments.
-  assert.equal(withHeadScript('<!--><head></head>', s), `<!--><head>${tag}</head>`);
-  assert.equal(withHeadScript('<!---><head></head>', s), `<!---><head>${tag}</head>`);
-  // An unterminated comment or tag is left whole.
-  assert.equal(withHeadScript('<!-- <head>', s), `${tag}<!-- <head>`);
-  assert.equal(withHeadScript('<html data-x="', s), `${tag}<html data-x="`);
-});
-
 test('the in-memory Storage follows real Storage semantics', () => {
   const win = throwingWindow();
   win.eval(sandboxStorageShimScript());

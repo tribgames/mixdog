@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { createWorkerPool } from './worker-pool.ts';
-import { RESPONSE_MARKER } from './program.ts';
+import { RESPONSE_MARKER } from '../shared/common.ts';
 
 process.env.MIXDOG_COMPUTER_BIN ||= 'mixdog-computer';
 

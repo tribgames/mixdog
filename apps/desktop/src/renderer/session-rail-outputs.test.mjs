@@ -96,7 +96,7 @@ test('each output is one row with its kind, name, version and time, newest first
   ]);
 });
 
-test('the output open in the side panel is the selected row', async (t) => {
+test("the output open in the side panel is the selected row; a row's X closes that output's tab", async (t) => {
   put('open', [page('t1', 'One', 5), page('t2', 'Two', 1)], 't1');
   await mount(t, 'open');
   assert.equal(document.querySelector('[data-selected]'), null, 'nothing is selected while the panel is off screen');
@@ -105,6 +105,9 @@ test('the output open in the side panel is the selected row', async (t) => {
   assert.deepEqual(selected, [rowByName('One')]);
   assert.equal(rowByName('One').querySelector('.session-outputs-open').getAttribute('aria-current'), 'true');
   assert.equal(rowByName('Two').querySelector('.session-outputs-open').hasAttribute('aria-current'), false);
+  commands.length = 0;
+  await click(rowByName('Two').querySelector('.session-outputs-close'));
+  assert.deepEqual(commands, [{ sessionId: 'open', tabId: 't2', action: 'close' }]);
 });
 
 test('an update the user has not seen wears the dot until its row opens it', async (t) => {
@@ -126,25 +129,4 @@ test('an update the user has not seen wears the dot until its row opens it', asy
   assert.equal(document.querySelector('.session-outputs-dot'), null);
   assert.ok(rowByName('Two').hasAttribute('data-selected'), 'and it is the open one now');
   assert.deepEqual(commands, [{ sessionId: 'dot', tabId: 't2', action: 'activate' }]);
-});
-
-test("a row's X closes that output's tab", async (t) => {
-  put('close', [page('t1', 'One', 5), page('t2', 'Two', 1)], 't1');
-  await mount(t, 'close');
-  commands.length = 0;
-  await click(rowByName('Two').querySelector('.session-outputs-close'));
-  assert.deepEqual(commands, [{ sessionId: 'close', tabId: 't2', action: 'close' }]);
-});
-
-test('outputs close button overlays the state slot via opacity/visibility without display:none toggling', async () => {
-  const { readFileSync } = await import('node:fs');
-  const css = readFileSync(new URL('./session-rail-outputs.css', import.meta.url), 'utf8');
-  assert.match(css, /\.session-outputs-state\s*\{[^}]*min-width:\s*20px;/);
-  assert.match(css, /\.session-outputs-close\s*\{[^}]*position:\s*absolute;/);
-  assert.match(css, /\.session-outputs-close\s*\{[^}]*pointer-events:\s*none;/);
-  assert.match(
-    css,
-    /\.session-outputs-row:is\(:hover,\s*:has\(:focus-visible\)\)\s*\.session-outputs-state\s*\{[^}]*visibility:\s*hidden;/
-  );
-  assert.doesNotMatch(css, /display:\s*none;/, 'hover/focus never toggles display:none on outputs state or close');
 });

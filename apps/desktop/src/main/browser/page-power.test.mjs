@@ -1,13 +1,10 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { beginEdit, BrowserGuestStateStore } from './host-state.ts';
 import { markGuestDetaching, watchGuestTeardown } from './guest-teardown.ts';
-import { createBrowserLocalPrompts } from './local-prompts.ts';
 import { createBrowserPagePower, FRAME_REST_DELAY_MS, reclaimIdleUserSessions } from './page-power.ts';
-import { createRefUpload } from './ref-upload.ts';
 import { browserRenderCheckpoint } from './render-checkpoint.ts';
 import { BrowserSessionRegistry } from './session-registry.ts';
 import { BACKGROUND_PAGE_IDLE_MS, IDLE_RELEASE_MS } from './tab-policy.ts';
@@ -395,33 +392,6 @@ test('a popup with a live opener holds its session loaded until the opener is go
   opener.isDestroyed = () => true;
   h.run(h.origin + IDLE_RELEASE_MS + 60_000);
   assert.deepEqual(h.unloaded, ['s']);
-});
-
-test("a person's edit holds its session, a failed upload does not; a press alone is no work", async () => {
-  const state = new BrowserGuestStateStore();
-  const h = harness({ holdsPage: (g, sessionId) => state.holdsUnfinishedWork(g, h.sessions.turnLive(sessionId)) });
-  const uploads = createRefUpload({
-    pendingFileChooser: (g) => state.for(g).pendingFileChooser,
-    clearFileChooser: (g) => (state.for(g).pendingFileChooser = null),
-    cdp: { call: async (_g, _method, _params, _signal, options = {}) => options.beforeDispatch?.() },
-  });
-  const prompts = createBrowserLocalPrompts({
-    state,
-    controller: () => 'any',
-    dialogs: {},
-    uploads,
-    chooseFiles: async () => ({ canceled: false, filePaths: [fileURLToPath(import.meta.url)] }),
-  });
-  const choose = (page, chooser) => {
-    state.for(page).pendingFileChooser = { mode: 'selectSingle', openedAt: 0, ...chooser };
-    return prompts.answer(page, { type: 'choose-files', requestId: prompts.describe(page).fileChooser.id }, () => {});
-  };
-  beginEdit(state.for(h.page('typed', 1)), 'userEdits')();
-  await choose(h.page('attached', 2), { backendNodeId: 7 });
-  await assert.rejects(choose(h.page('failed', 3), {}), /no target element/);
-  state.for(h.page('pressed', 4)).userInput = true;
-  h.run(h.origin + IDLE_RELEASE_MS + 60_000);
-  assert.deepEqual(h.unloaded, ['failed', 'pressed']);
 });
 
 test("the agent's edits keep its session loaded while the turn waits, and stop once the turn ends", () => {

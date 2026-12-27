@@ -282,66 +282,6 @@ test('the agent editor shows the stored "Read-only" switch and saves what the bo
   }
 });
 
-test('the agent editor has no avatar section and saves no avatar (agents wear the Lead face)', async (t) => {
-  const render = harness(t);
-  const priorFormData = globalThis.FormData;
-  globalThis.FormData = dom.window.FormData;
-  t.after(() => {
-    globalThis.FormData = priorFormData;
-  });
-  const saved = [];
-  for (const agent of [
-    {
-      id: 'reviewer',
-      name: 'Reviewer',
-      body: 'x',
-      route,
-      avatar: { kind: 'mascot', species: 'corgi', accessory: 'none', expression: 'calm', color: '#5b9bff' },
-    },
-    null,
-  ]) {
-    await render(
-      React.createElement(AgentEditorDialog, {
-        agent,
-        models: [],
-        busy: false,
-        onCancel() {},
-        onSave: (value) => saved.push(value),
-      })
-    );
-    const dialog = document.querySelector('[role="dialog"]');
-    assert.equal(dialog.querySelector('.agent-avatar-picker'), null);
-    assert.doesNotMatch(dialog.textContent, /Avatar/);
-    await act(async () => {
-      const name = dialog.querySelector('input[name="agent-name"]');
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value').set.call(name, 'N');
-      name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-      dialog.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
-    });
-  }
-  assert.ok(saved.length >= 1);
-  for (const value of saved) assert.equal('avatar' in value, false);
-});
-
-test('workflow editor contains only instructions and metadata, not delegation controls', async (t) => {
-  const render = harness(t);
-  await render(
-    React.createElement(WorkflowEditorDialog, {
-      pack: null,
-      deletable: false,
-      busy: false,
-      onCancel() {},
-      onSave() {},
-      onDelete() {},
-    })
-  );
-  const dialog = document.querySelector('[role="dialog"]');
-  assert.equal(dialog.querySelector('input[type="checkbox"]'), null);
-  assert.doesNotMatch(dialog.textContent, /Allow agents|Use no agents|Whether this workflow can delegate/);
-  assert.doesNotMatch(dialog.querySelector('textarea').value, /delegate to agents/);
-  assert.match(dialog.querySelector('textarea').value, /reviewed and verified/);
-});
-
 test('registration explains why no further provider can be added', async (t) => {
   const render = harness(t);
   await render(

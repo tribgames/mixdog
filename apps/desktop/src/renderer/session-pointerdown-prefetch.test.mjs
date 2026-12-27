@@ -145,13 +145,14 @@ test('a cancelled press, or a pointer leaving while pressed, ends the intent wai
   assert.deepEqual(open, [], 'leaving while pressed ended it');
 });
 
-test('a pointer that left after its release (touch) or a hover keeps the wait; the click commits it', async (t) => {
+test('a pointer that left after its release (touch) or a hover keeps the wait; a click that did not navigate ends it at once', async (t) => {
   const { open, fire } = await pressScenario(t, 'pd-touch');
   await fire('pointerdown');
   await fire('pointerup');
   await fire('pointerout');
   assert.deepEqual(open, ['pd-touch'], 'touch releases before it leaves');
   await fire('click');
+  assert.deepEqual(open, [], 'the click handler finalized the unconfirmed intent');
 });
 
 test('a row that goes away without opening ends the wait; a real open keeps it until delivery', async (t) => {
@@ -172,14 +173,6 @@ test('a row that goes away without opening ends the wait; a real open keeps it u
   assert.deepEqual(next.open, ['pd-opened'], 'and outlives the row');
   defaultSessionLaneStore.apply({ sessionId: 'pd-opened', snapshot: { sessionId: 'pd-opened', items: [] } });
   assert.deepEqual(next.open, [], 'the lane delivery ended it');
-});
-
-test('a click that did not navigate ends the wait at once, with no timer', async (t) => {
-  const { open, fire } = await pressScenario(t, 'pd-nonav');
-  await fire('pointerdown');
-  await fire('pointerup');
-  await fire('click');
-  assert.deepEqual(open, [], 'the click handler finalized the unconfirmed intent');
 });
 
 test('focus then blur out of the row ends the wait; blur within the row, or while pressed, does not', async (t) => {

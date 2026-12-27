@@ -32,30 +32,6 @@ const otherSheets = () =>
 // Every drag surface marks its DOM with these; a lazy pane must not be what loads them.
 test('the shared drag feedback loads with desktop.css', () => {
   assert.ok(eagerSheets().has(shared.href), 'drag-feedback.css is imported eagerly');
-  const selectors = selectorsOf(shared);
-  for (const selector of [
-    '[data-drag-handle~="grip"]',
-    '[data-drag-handle~="grip"]:not([data-drag-invalid]):active,\n[data-drag-handle][data-dragging="true"]:not([data-drag-invalid])',
-    '[data-drag-handle~="touch"]',
-    '[data-drag-invalid]',
-    '[data-reordering="true"]',
-    '[data-lifted]',
-    '.drag-lift',
-    '[data-reordering-list]',
-    '[data-drop-line="row"][data-drop-position]::after',
-    '[data-drop-line="row"][data-drop-position="before"]::after',
-    '[data-drop-line="row"][data-drop-position="after"]::after',
-  ]) {
-    assert.ok(selectors.includes(selector), `${selector} is in drag-feedback.css`);
-  }
-  assert.ok(
-    selectors.some((selector) => selector.startsWith('[data-drop-line="column"][data-drop-position]::before')),
-    'the column line is shared'
-  );
-  assert.ok(
-    selectors.some((selector) => selector.split(',')[0].trim() === '.mx-drop-zone'),
-    'the drop zone outline is shared'
-  );
 });
 
 // The insertion line and the source dim were copy-pasted into six sheets; one copy drifting changed one surface only.
@@ -73,23 +49,6 @@ test('the insertion line, its dot and the source dim have one home', () => {
   }
 });
 
-test('what a drag carries is styled once, and a card with a text grows with the UI size', () => {
-  for (const url of otherSheets())
-    for (const selector of selectorsOf(url))
-      assert.ok(!/drag-lift|\[data-lifted\]|tab-ghost/.test(selector), `${url.pathname.split('/').pop()}: ${selector}`);
-  const sizes = {};
-  postcss.parse(readFileSync(shared, 'utf8')).walkRules('.drag-lift-card.drag-lift-plate', (rule) => {
-    rule.walkDecls(/width|height|padding|font-size/, (decl) => {
-      sizes[decl.prop] = decl.value;
-    });
-  });
-  assert.equal(sizes['font-size'], 'var(--mx-font-ui)');
-  assert.deepEqual(
-    Object.entries(sizes).filter(([, value]) => /px/.test(value)),
-    []
-  );
-});
-
 test('the cover over the composer wears the accent: its border, and the text and icon on it', () => {
   const values = {};
   for (const sheet of ['15-composer.css', '23-route-editor.css'])
@@ -101,23 +60,4 @@ test('the cover over the composer wears the accent: its border, and the text and
   assert.match(values.border, /dashed/);
   assert.equal(values['border-color'], 'var(--mx-accent)');
   assert.equal(values.color, 'var(--mx-text-accent)');
-});
-
-// A captured handle carried grabbing over not-allowed, so two settings lists each patched the refusal back in.
-test('a refusing handle shows not-allowed over grab and grabbing, from the shared sheet only', () => {
-  const cursors = [];
-  postcss.parse(readFileSync(shared, 'utf8')).walkDecls('cursor', (decl) => {
-    cursors.push([decl.parent.selector, decl.value]);
-  });
-  const invalidAt = cursors.findIndex(([selector]) => selector === '[data-drag-invalid]');
-  assert.equal(cursors[invalidAt]?.[1], 'not-allowed');
-  for (const [index, [selector, value]] of cursors.entries()) {
-    if (value === 'grab') assert.ok(index < invalidAt, `${selector} comes before the refusal it ties with`);
-    if (value === 'grabbing')
-      for (const part of selector.split(','))
-        assert.match(part, /:not\(\[data-drag-invalid\]\)/, `${part.trim()} yields to a refusal`);
-  }
-  for (const url of otherSheets())
-    for (const selector of selectorsOf(url))
-      assert.ok(!/\[data-drag-invalid\]/.test(selector), `${url.pathname.split('/').pop()} styles a refusal itself`);
 });

@@ -155,19 +155,6 @@ function fixture() {
   return { sessions, owner, popup, strip, agentCreates, gate, runHelper };
 }
 
-test('an untouched agent-created blank is closed once the agent works in a popup', async () => {
-  const f = fixture();
-  const blank = await f.agentCreates();
-  const popup = f.popup();
-  f.sessions.setAgentPage('s', popup, 1);
-  assert.equal(f.owner.discardUntouchedBlank('s', popup), true);
-  assert.equal(blank.destroyed, true);
-  assert.deepEqual(f.sessions.visibleGuests('s'), []);
-  assert.equal(f.sessions.currentGuest('s'), popup, 'the panel moved straight to the agent page');
-  assert.equal(f.sessions.agentPage('s').guest, popup);
-  assert.equal(f.owner.discardUntouchedBlank('s', popup), false, 'only once');
-});
-
 test('the blank is never closed for the page it is, or for a page the session does not own', async () => {
   const f = fixture();
   const blank = await f.agentCreates();
@@ -215,6 +202,10 @@ test('pane opens first, then the agent opens a popup: the blank closes and the p
   assert.equal(f.owner.discardUntouchedBlank('s', popup), true);
   assert.deepEqual(moves, [`select:${popup.id}`, `close:${blank.id}`], 'selected before closing: no fallback hop');
   assert.equal(f.sessions.currentGuest('s'), popup);
+  assert.equal(blank.destroyed, true);
+  assert.deepEqual(f.sessions.visibleGuests('s'), []);
+  assert.equal(f.sessions.agentPage('s').guest, popup);
+  assert.equal(f.owner.discardUntouchedBlank('s', popup), false, 'only once');
 });
 
 test('the person starts typing in the address bar of the pane-created blank: the agent moving to a popup keeps it', async () => {
@@ -249,15 +240,6 @@ test('a navigation that failed without committing still leaves the blank claimed
   const blank = await f.owner.ensure('s');
   f.owner.claim('s', blank); // the address-bar navigate control claims before the load can fail
   assert.equal(blank.url, 'about:blank', 'nothing committed');
-  assert.equal(f.owner.discardUntouchedBlank('s', f.popup()), false);
-  assert.equal(blank.destroyed, false);
-});
-
-test('a blank the user typed an address into, then returned to blank, is kept', async () => {
-  const f = fixture();
-  const blank = await f.owner.ensure('s');
-  blank.navigate('https://example.test/'); // the user's navigation claims the page
-  blank.navigate('about:blank');
   assert.equal(f.owner.discardUntouchedBlank('s', f.popup()), false);
   assert.equal(blank.destroyed, false);
 });

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React, { act } from 'react';
 
@@ -9,10 +8,7 @@ import { installTestDom } from '../test-support/test-dom.mjs';
 const DOM = { rootId: 'root', expose: ['HTMLElement', 'Node', 'KeyboardEvent', 'Event', 'CustomEvent'] };
 // React asks the page what its inputs can do as it loads: the panels, which bring it, load while there is one.
 const { restore } = installTestDom(null, DOM);
-const { setCachedConnectionInfo } = await import('./connection-info.ts');
-const { ConnectionPanel } = await import('./connection-panel.tsx');
 const { NotificationsPanel } = await import('./notification-panel.tsx');
-const { SETTINGS_CATEGORIES, settingsCategoriesForSurface } = await import('./settings-items.ts');
 restore();
 const realSetTimeout = setTimeout;
 const settle = () => act(async () => new Promise((done) => realSetTimeout(done, 0)));
@@ -96,17 +92,6 @@ async function choose(document, label, option) {
 }
 const groupTitles = (document) =>
   [...document.querySelectorAll('.settings-group > header h3')].map((h) => h.textContent);
-
-test('Notifications sits right after Bots in Basics and shows on this PC and on paired devices', () => {
-  const values = SETTINGS_CATEGORIES.map((category) => category.value);
-  assert.equal(values[values.indexOf('bots') + 1], 'notifications');
-  assert.equal(SETTINGS_CATEGORIES.find((category) => category.value === 'notifications').group, 'Basics');
-  for (const remote of [false, true]) {
-    for (const open of [false, true]) {
-      assert.ok(settingsCategoriesForSurface(remote, open).some((category) => category.value === 'notifications'));
-    }
-  }
-});
 
 test('the panel starts on this PC with every group, and the device picker lists the others', async (t) => {
   const { document } = await mountPanel(t, makeApi());
@@ -207,17 +192,6 @@ test('every control writes its patch for the selected device', async (t) => {
   ]);
   await settle();
   assert.equal(checkbox(document, 'When a reply finishes').checked, false, 'the re-read state shows the change');
-});
-
-test('approval items read as the app’s approval waits: 승인 요청이 왔을 때, and quiet hours note stays concise', async (t) => {
-  const { document } = await mountPanel(t, makeApi());
-  const quietNote = 'Mutes notifications on this device; missed items stay unread.';
-  assert.ok(checkbox(document, 'When an approval is requested'));
-  assert.ok(document.body.textContent.includes(quietNote));
-  const ko = JSON.parse(readFileSync(new URL('../locales/ko.json', import.meta.url), 'utf8'));
-  assert.equal(ko['When an approval is requested'], '승인 요청이 왔을 때');
-  assert.equal(ko[quietNote], '이 시간에는 알림 끔, 놓친 항목은 읽지 않음으로 남음');
-  assert.doesNotMatch(ko[quietNote], /확인 필요/);
 });
 
 test('quiet hours: toggle, 30-minute localized times, days and the waiting exception', async (t) => {
@@ -507,36 +481,6 @@ test('a rejected volume save puts the slider back on the saved volume', async (t
   await settle();
   assert.equal(slider().value, '100');
   assert.equal(document.querySelector('.notification-volume output').textContent, '100%');
-});
-
-test('the Connection tab lists devices without a notification line', async (t) => {
-  const dom = installTestDom(t, DOM);
-  const made = makeApi();
-  const device = (id, name) => ({
-    id,
-    name,
-    platform: 'Android',
-    browser: 'Mixdog App',
-    createdAt: 1,
-    lastSeenAt: 2,
-    online: true,
-  });
-  const info = {
-    relayBrowserUrl: 'https://relay.example/d/a/',
-    relayBrowserQrSvg: '<svg></svg>',
-    relayAppQrSvg: '<svg></svg>',
-    relayConnectUrl: 'https://relay.example/connect',
-    clients: [device('c1', 'Galaxy S24'), device('c2', 'Office laptop'), device('c3', 'iPad')],
-    enabled: true,
-  };
-  made.state.preferences.c2 = prefs({ scope: 'off' });
-  const api = { ...made.api, getRemoteAccessInfo: () => Promise.resolve(info) };
-  setCachedConnectionInfo(api, info);
-  await act(async () => dom.root.render(React.createElement(ConnectionPanel, { api })));
-  await settle();
-  const rows = [...dom.document.querySelectorAll('.conn-list .conn-row')];
-  assert.equal(rows.length, 3);
-  for (const row of rows) assert.doesNotMatch(row.textContent, /Notifications/);
 });
 
 test('a failed first read shows the error with a retry that loads the panel', async (t) => {

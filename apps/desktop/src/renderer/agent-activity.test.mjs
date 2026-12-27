@@ -183,20 +183,6 @@ test('a completed pool row reads done until seen, a cancel or failure outranks i
   assert.equal(desktopAgentActivityState({ status: 'idle', stage: 'idle' }), 'idle');
 });
 
-test('background shell jobs never change an agent state or count as waiting', () => {
-  for (const [status, expected] of [
-    ['running', 'running'],
-    ['queued', 'queued'],
-    ['unknown', 'unknown'],
-    ['cancelled', 'cancelled'],
-    ['cancel-unconfirmed', 'cancel-unconfirmed'],
-  ]) {
-    assert.equal(desktopAgentActivityState({ status, stage: status, shellJobCount: 1 }, { unread: true }), expected);
-  }
-  assert.equal(desktopAgentActivityState({ status: 'idle', shellJobCount: 1 }, { unread: true }), 'done');
-  assert.equal(desktopAgentActivityState({ status: 'idle', shellJobCount: 1 }), 'idle');
-});
-
 test('an agent parked on its own background work reads waiting, and running again once it resumes', () => {
   // In `task wait`: the turn is in flight but the agent waits.
   assert.equal(

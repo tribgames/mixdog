@@ -411,7 +411,7 @@ test('System / Dark / Light tiles turn the skin off and set the theme; one tile 
   await act(async () => root.render(null));
 });
 
-test('the page holds fonts, chat text size and theme files; no separate theme control remains', async (t) => {
+test('the page holds fonts, chat text size and theme files', async (t) => {
   const { document, root } = await mountPanel(t);
   for (const label of [
     'UI font',
@@ -424,14 +424,5 @@ test('the page holds fonts, chat text size and theme files; no separate theme co
   ]) {
     assert.ok(document.querySelector(`[aria-label="${label}"]`), label);
   }
-  for (const label of ['UI font', 'Code font']) {
-    assert.equal(
-      document.querySelector(`input[aria-label="${label}"]`),
-      null,
-      `${label} is a select, not a text input`
-    );
-    assert.ok(document.querySelector(`button[role="combobox"][aria-label="${label}"]`), label);
-  }
-  assert.doesNotMatch(document.body.textContent, /Themes and fonts/);
   await act(async () => root.render(null));
 });

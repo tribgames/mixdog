@@ -57,16 +57,6 @@ test('a dropdown in a wide dialog lane is chip-anchored and content-sized, not l
   assert.equal(routeDropdownBox(lane, 120, viewport, 2000).width, 500);
 });
 
-test('a drilled model catalog keeps its 280px width when the selected name (chip) is short', () => {
-  const lane = { left: 900, right: 1400, top: 400, bottom: 432 };
-  const chip = 130;
-  const catalogWidth = 280; // preferredFlyoutWidth('model')
-  const box = routeDropdownBox(lane, 300, viewport, Math.max(chip, catalogWidth));
-  assert.equal(box.width, 280);
-  // A narrow lane still caps it.
-  assert.equal(routeDropdownBox({ ...lane, right: 1100 }, 300, viewport, catalogWidth).width, 200);
-});
-
 test('a dropdown in a narrow side-panel lane still fills the lane', () => {
   const lane = { left: 1000, right: 1180, top: 400, bottom: 432 };
   const box = routeDropdownBox(lane, 120, viewport, 130);
@@ -193,11 +183,6 @@ test('a flyout opens on the left only when the right side lacks room', () => {
   const box = routeFlyoutBox(sheet, 360, viewport, 236, 280, 'right', 90);
   assert.equal(box.placement, 'left');
   assert.equal(box.left + box.width, 1100 - 6);
-});
-
-test('a sized stack fallback keeps its explicit height', () => {
-  const box = { left: 0, top: 0, width: 100, height: 50, maxHeight: 50, placement: 'below' };
-  assert.equal(routePanelStyle(box).height, 50);
 });
 
 test('a submenu from a low row of a sheet above the pill grows up from the sheet bottom', () => {

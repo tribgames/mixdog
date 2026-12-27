@@ -61,43 +61,6 @@ async function until(check) {
 
 const dataUrl = (text) => `data:image/png;base64,${Buffer.from(text).toString('base64')}`;
 
-test('a reload aborts the in-flight thumbnail job; its stale picture is never published', async () => {
-  const { cwd, cleanup } = workspace();
-  const held = heldThumbnails();
-  const { deps, events } = fakeDeps({ thumbnail: held.thumbnail });
-  const service = createVisualizeService(deps);
-  try {
-    await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });
-    await until(() => held.jobs.length === 1);
-    const [stale] = held.jobs;
-    assert.equal(stale.signal.aborted, false);
-    // A reload while the first picture is still being taken.
-    await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: false });
-    await until(() => held.jobs.length === 2);
-    assert.equal(stale.signal.aborted, true, 'the old job is told to stop while it runs');
-    assert.equal(held.jobs[1].signal.aborted, false);
-    assert.ok(held.jobs[1].revision > stale.revision);
-    stale.resolve(Buffer.from('PNG-OLD'));
-    held.jobs[1].resolve(Buffer.from('PNG-NEW'));
-    await service.settled();
-    assert.equal(events.at(-1).state.tabs[0].thumbnail, dataUrl('PNG-NEW'));
-    assert.equal(
-      events.some((event) => event.state?.tabs[0]?.thumbnail === dataUrl('PNG-OLD')),
-      false
-    );
-    // Closing the tab aborts its running job too.
-    await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: true });
-    await until(() => held.jobs.length === 3);
-    await service.command({ sessionId: 's1', tabId: 'v1', action: 'close' });
-    assert.equal(held.jobs[2].signal.aborted, true);
-    held.jobs[2].resolve(Buffer.from('PNG-LATE'));
-    await service.settled();
-  } finally {
-    service.dispose();
-    cleanup();
-  }
-});
-
 test('repeated activation never starts a second thumbnail job or a no-op publish', async () => {
   const { cwd, cleanup } = workspace();
   const held = heldThumbnails();
@@ -316,7 +279,7 @@ test('a dropped open leaves the session cwd of the newer open, so a closed tab r
   }
 });
 
-test('a reload stops the old picture when it invalidates the revision, before its snapshot I/O', async () => {
+test('a reload or a close stops the picture being taken, a reload before its snapshot I/O; the old one is never published', async () => {
   const { root, cwd, cleanup } = workspace();
   const held = heldThumbnails();
   const { deps, events } = fakeDeps({
@@ -342,6 +305,7 @@ test('a reload stops the old picture when it invalidates the revision, before it
     await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } });
     await until(() => held.jobs.length === 1);
     const [stale] = held.jobs;
+    assert.equal(stale.signal.aborted, false);
     const published = events.length;
     armed = true;
     const reloading = service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: false });
@@ -352,9 +316,22 @@ test('a reload stops the old picture when it invalidates the revision, before it
     await reloading;
     stale.resolve(Buffer.from('PNG-OLD'));
     await until(() => held.jobs.length === 2);
+    assert.equal(held.jobs[1].signal.aborted, false);
+    assert.ok(held.jobs[1].revision > stale.revision);
     held.jobs[1].resolve(Buffer.from('PNG-NEW'));
     await service.settled();
     assert.equal(events.at(-1).state.tabs[0].thumbnail, dataUrl('PNG-NEW'));
+    assert.equal(
+      events.some((event) => event.state?.tabs[0]?.thumbnail === dataUrl('PNG-OLD')),
+      false
+    );
+    // Closing the tab aborts its running job too.
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: true });
+    await until(() => held.jobs.length === 3);
+    await service.command({ sessionId: 's1', tabId: 'v1', action: 'close' });
+    assert.equal(held.jobs[2].signal.aborted, true);
+    held.jobs[2].resolve(Buffer.from('PNG-LATE'));
+    await service.settled();
   } finally {
     fsp.readFile = original;
     syncBuiltinESMExports();

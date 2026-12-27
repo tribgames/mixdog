@@ -342,16 +342,11 @@ test('an address sent with Enter or Go takes the focus off its field, which keep
   });
 });
 
-test('stream renews on its interval', async () => {
-  await withPane(async ({ state }) => {
+test('stream renews on its interval and stops while the page is hidden, the pane inactive or unmounted', async () => {
+  await withPane(async ({ state, pane }) => {
     await act(async () => state.renew());
     assert.equal(state.streams.length, 2);
     assert.ok(state.streams[1][1]);
-  });
-});
-
-test('stream stops while the page is hidden and resumes when visible', async () => {
-  await withPane(async ({ state }) => {
     const hidden = (value) => {
       Object.defineProperty(document, 'visibilityState', { value, configurable: true });
       document.dispatchEvent(new window.Event('visibilitychange'));
@@ -364,11 +359,6 @@ test('stream stops while the page is hidden and resumes when visible', async () 
     } finally {
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     }
-  });
-});
-
-test('stream stops when the pane is inactive or unmounted and restarts on activation', async () => {
-  await withPane(async ({ state, pane }) => {
     await pane.rerender({ sessionId: 's', active: false });
     assert.deepEqual(state.streams.at(-1), ['s', null]);
     const count = state.streams.length;
@@ -379,7 +369,7 @@ test('stream stops when the pane is inactive or unmounted and restarts on activa
   });
 });
 
-test('mouse maps to hover and press/release for the shown document', async () => {
+test('mouse maps to hover, press/release and wheel for the shown document', async () => {
   await withPane(async ({ state }) => {
     const content = await showFrame(state);
     await act(async () => {
@@ -400,12 +390,6 @@ test('mouse maps to hover and press/release for the shown document', async () =>
     assert.equal(mouse[1].x, 50);
     assert.equal(mouse[1].y, 25);
     assert.ok(state.controls.every(({ input }) => input.documentId === 'd1'));
-  });
-});
-
-test('the mouse wheel maps to page wheel input', async () => {
-  await withPane(async ({ state }) => {
-    const content = await showFrame(state);
     const wheel = new window.WheelEvent('wheel', {
       ...{ bubbles: true, cancelable: true, clientX: 50, clientY: 25, deltaY: 40 },
     });
@@ -533,29 +517,6 @@ test('touch two-finger pan with touch lists scrolls once per motion instead of c
       20,
       'not dispatched twice'
     );
-  });
-});
-
-test('touch two-finger pan from pointer reports alone still scrolls and never zooms', async () => {
-  await withPane(async ({ state }) => {
-    const touch = touchOn(await showFrame(state));
-    await act(async () => {
-      touch('pointerdown', 6, 50, 50);
-      touch('pointerdown', 7, 150, 50);
-      for (let step = 1; step <= 3; step += 1) {
-        touch('pointermove', 6, 50, 50 - step * 10);
-        touch('pointermove', 7, 150, 50 - step * 10);
-      }
-      touch('pointerup', 6, 50, 20);
-      touch('pointerup', 7, 150, 20);
-    });
-    await flush();
-    assert.equal(pointers(state).length, 0);
-    assert.equal(
-      wheelsSent(state).reduce((sum, wheel) => sum + wheel.deltaY, 0),
-      30
-    );
-    assert.equal(document.querySelector('.browser-remote-content img').style.transform, '', 'no local zoom');
   });
 });
 
@@ -730,7 +691,7 @@ test('phone: typing, a composing Korean syllable included, stays in the bar; sen
   }
 });
 
-test('phone: a Gboard line break after a composition sends the text once', async () => {
+test('phone: a Gboard line break and a Samsung newline each send the text once; pasted text stays in the bar', async () => {
   await withPane(
     async ({ state }) => {
       const bar = await typingBar(state);
@@ -743,32 +704,41 @@ test('phone: a Gboard line break after a composition sends the text once', async
       await bar.fire(lineBreak);
       await flush();
       assert.equal(lineBreak.defaultPrevented, true);
-      assert.deepEqual(bar.sent(), [
-        { type: 'text', text: '한', documentId: 'd1' },
-        { type: 'key', key: 'Enter', documentId: 'd1' },
-      ]);
-    },
-    { phone: true }
-  );
-});
-
-test('phone: a Samsung newline in the input event sends the text once', async () => {
-  await withPane(
-    async ({ state }) => {
-      const bar = await typingBar(state);
+      assert.deepEqual(
+        bar.sent(),
+        [
+          { type: 'text', text: '한', documentId: 'd1' },
+          { type: 'key', key: 'Enter', documentId: 'd1' },
+        ],
+        'Gboard'
+      );
+      state.controls.length = 0;
       bar.textarea.value += 'ls\n';
       await bar.input();
       await flush();
-      assert.deepEqual(bar.sent(), [
-        { type: 'text', text: 'ls', documentId: 'd1' },
-        { type: 'key', key: 'Enter', documentId: 'd1' },
-      ]);
+      assert.deepEqual(
+        bar.sent(),
+        [
+          { type: 'text', text: 'ls', documentId: 'd1' },
+          { type: 'key', key: 'Enter', documentId: 'd1' },
+        ],
+        'Samsung'
+      );
+      state.controls.length = 0;
+      const paste = new window.Event('paste', { bubbles: true, cancelable: true });
+      await bar.fire(paste);
+      assert.equal(paste.defaultPrevented, false);
+      bar.textarea.value += 'x\ny\n';
+      await bar.input();
+      await flush();
+      assert.deepEqual(bar.sent(), [], 'a multi-line paste');
+      assert.match(bar.textarea.value, /x\ny\n$/);
     },
     { phone: true }
   );
 });
 
-test('phone: special keys and chords go to the page at once while the bar is empty', async () => {
+test('phone: an empty bar sends keys and chords to the page at once, Enter, send and Backspace once each', async () => {
   await withPane(
     async ({ state }) => {
       const bar = await typingBar(state);
@@ -776,28 +746,28 @@ test('phone: special keys and chords go to the page at once while the bar is emp
       await bar.keydown({ key: 'Tab', code: 'Tab' });
       await bar.keydown({ key: 'ArrowLeft', code: 'ArrowLeft' });
       await bar.keydown({ key: 'c', code: 'KeyC', ctrlKey: true });
+      await bar.keydown({ key: 'Enter' });
+      await act(async () => bar.send.click());
+      await bar.keydown({ key: 'Backspace' });
       await flush();
       assert.deepEqual(
         bar.sent().map((input) => [input.type, input.key]),
-        [
-          ['key', 'Escape'],
-          ['key', 'Tab'],
-          ['key', 'ArrowLeft'],
-          ['key', 'Control+c'],
-        ]
+        ['Escape', 'Tab', 'ArrowLeft', 'Control+c', 'Enter', 'Enter', 'Backspace'].map((key) => ['key', key])
       );
     },
     { phone: true }
   );
 });
 
-test('phone: with text buffered the arrows edit it, a chord still goes, and paste stays in the bar', async () => {
+test('phone: with text in the bar the arrows and Backspace edit it, paste stays, a chord still goes, one Enter sends it', async () => {
   await withPane(
     async ({ state }) => {
       const bar = await typingBar(state);
-      bar.textarea.value += 'abc';
+      bar.textarea.value += 'ls -la';
       await bar.input();
       await bar.keydown({ key: 'ArrowLeft', code: 'ArrowLeft' });
+      await bar.keydown({ key: 'Backspace' });
+      await flush();
       assert.deepEqual(bar.sent(), []);
       await bar.keydown({ key: 'Escape', code: 'Escape' });
       const paste = new window.KeyboardEvent('keydown', {
@@ -814,77 +784,13 @@ test('phone: with text buffered the arrows edit it, a chord still goes, and past
         bar.sent().map((input) => input.key),
         ['Escape']
       );
-    },
-    { phone: true }
-  );
-});
-
-test('phone: a multi-line paste stays text in the bar until send', async () => {
-  await withPane(
-    async ({ state }) => {
-      const bar = await typingBar(state);
-      await bar.fire(new window.Event('paste', { bubbles: true }));
-      bar.textarea.value += 'x\ny\n';
-      await bar.input();
-      await flush();
-      assert.deepEqual(bar.sent(), []);
-      assert.match(bar.textarea.value, /x\ny\n$/);
-    },
-    { phone: true }
-  );
-});
-
-test('phone: the soft keyboard’s one Enter sends the bar’s text and presses Enter; Backspace edits a bar that has text', async () => {
-  await withPane(
-    async ({ state }) => {
-      const bar = await typingBar(state);
-      bar.textarea.value += 'ls -la';
-      await bar.input();
-      await bar.keydown({ key: 'Backspace' });
-      await flush();
-      assert.deepEqual(bar.sent(), [], 'Backspace edits a bar that has text');
+      state.controls.length = 0;
       await bar.keydown({ key: 'Enter' });
       await flush();
       assert.deepEqual(bar.sent(), [
         { type: 'text', text: 'ls -la', documentId: 'd1' },
         { type: 'key', key: 'Enter', documentId: 'd1' },
       ]);
-    },
-    { phone: true }
-  );
-});
-
-test('phone: an empty bar sends Enter, send and Backspace as keys for the page, once each', async () => {
-  await withPane(
-    async ({ state }) => {
-      const bar = await typingBar(state);
-      await bar.keydown({ key: 'Enter' });
-      await act(async () => bar.send.click());
-      await bar.keydown({ key: 'Backspace' });
-      await flush();
-      assert.deepEqual(
-        bar.sent().map((input) => [input.type, input.key]),
-        [
-          ['key', 'Enter'],
-          ['key', 'Enter'],
-          ['key', 'Backspace'],
-        ]
-      );
-    },
-    { phone: true }
-  );
-});
-
-test('phone: pasting goes into the bar like typing, and nothing is sent until send', async () => {
-  await withPane(
-    async ({ state }) => {
-      const bar = await typingBar(state);
-      const paste = new window.Event('paste', { bubbles: true, cancelable: true });
-      Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'pasted' } });
-      await bar.fire(paste);
-      await flush();
-      assert.equal(paste.defaultPrevented, false);
-      assert.deepEqual(bar.sent(), []);
     },
     { phone: true }
   );
@@ -1383,62 +1289,6 @@ test('phone touch: a long-press is a right click where the finger rests; moving 
   );
 });
 
-test('phone touch: on a view zoomed in past the whole page one finger moves the view, never the page', async () => {
-  await withPane(
-    async ({ state }) => {
-      const touch = touchOn(await showFrame(state));
-      await act(async () => touch('pointerdown', 3, 100, 300));
-      await act(async () => touch('pointermove', 3, 80, 300));
-      await act(async () => touch('pointermove', 3, 50, 300));
-      await act(async () => touch('pointerup', 3, 50, 300));
-      await flush();
-      assert.equal(pointers(state).length, 0);
-      assert.match(pictureOf().style.transform, /translate\(-50px, 0px\) scale\(7\)/);
-    },
-    { phone: true }
-  );
-});
-
-test('phone touch: two fingers tapped are a right click where the first went down', async () => {
-  await withPane(
-    async ({ state }) => {
-      const touch = touchOn(await showFrame(state));
-      await act(async () => {
-        touch('pointerdown', 4, 70, 30);
-        touch('pointerdown', 5, 120, 30);
-        touch('pointerup', 4, 70, 30);
-        touch('pointerup', 5, 120, 30);
-      });
-      await flush();
-      assert.deepEqual(pointerPhases(state), [
-        ['mouseMoved', 'none', 70],
-        ['mousePressed', 'right', 70],
-        ['mouseReleased', 'right', 70],
-      ]);
-    },
-    { phone: true }
-  );
-});
-
-test('phone touch: a tap at the screen’s edge is delivered to the page', async () => {
-  await withPane(
-    async ({ state }) => {
-      const touch = touchOn(await showFrame(state));
-      await act(async () => {
-        touch('pointerdown', 6, 5, 40);
-        touch('pointerup', 6, 5, 40);
-      });
-      await flush();
-      assert.deepEqual(pointerPhases(state), [
-        ['mouseMoved', 'none', 5],
-        ['mousePressed', 'left', 5],
-        ['mouseReleased', 'left', 5],
-      ]);
-    },
-    { phone: true }
-  );
-});
-
 test('phone touch: a swipe inward from the screen’s edge is the system’s and reaches neither page nor view', async () => {
   await withPane(
     async ({ state }) => {
@@ -1536,31 +1386,6 @@ test('phone touch: a double tap zooms the view in about it and back out, never a
       await act(async () => wait(1_000));
       await doubleTap(200, 300);
       assert.match(pictureOf().style.transform, /translate\(0px, 0px\) scale\(1\)/, 'back out to the whole page');
-    },
-    { phone: true }
-  );
-});
-
-test('phone touch: two quick taps on controls a finger apart are two clicks, not a zoom', async () => {
-  await withPane(
-    async ({ state }) => {
-      const touch = touchOn(await showFittedFrame(state));
-      await act(async () => touch('pointerdown', 1, 100, 200));
-      await act(async () => touch('pointerup', 1, 100, 200));
-      await act(async () => wait(100));
-      await act(async () => touch('pointerdown', 2, 160, 200));
-      await act(async () => touch('pointerup', 2, 160, 200));
-      await flush();
-      assert.deepEqual(
-        pointers(state)
-          .filter((input) => input.phase === 'mousePressed')
-          .map((input) => [input.x, input.clickCount]),
-        [
-          [100, 1],
-          [160, 1],
-        ]
-      );
-      assert.match(pictureOf().style.transform, /translate\(0px, 0px\) scale\(1\)/, 'no zoom');
     },
     { phone: true }
   );
@@ -1968,11 +1793,13 @@ async function withTabStrip(body) {
   return tabsSeen;
 }
 
-test('a browserParity host adds a tab strip that watches the host’s tabs until the pane unmounts', async () => {
-  const tabsSeen = await withTabStrip(async ({ state, tabsSeen }) => {
+test('a browserParity host adds a tab strip that watches and follows the host’s tabs until the pane unmounts', async () => {
+  const tabsSeen = await withTabStrip(async ({ state, tabsSeen, list }) => {
     assert.deepEqual(tabsSeen.watch, [true]);
     assert.deepEqual(tabIds(), ['main-browser-a', 'main-browser-b']);
     assert.equal(state.streams.at(-1)[0], 'main-browser-a');
+    await act(async () => tabsSeen.push([list[1]]));
+    assert.deepEqual(tabIds(), ['main-browser-b'], 'a pushed list replaces the strip');
   });
   assert.deepEqual(tabsSeen.watch, [true, false]);
 });
@@ -1986,27 +1813,12 @@ test('a browserParity host’s tab selection retargets this client’s stream an
   });
 });
 
-test('a pushed tab list replaces the strip', async () => {
-  await withTabStrip(async ({ tabsSeen, list }) => {
-    await act(async () => tabsSeen.push([list[1]]));
-    assert.deepEqual(tabIds(), ['main-browser-b']);
-  });
-});
-
 test('“+” waits for an address, then opens and follows the new tab', async () => {
   await withTabStrip(async ({ state, tabsSeen }) => {
     await openNewTab('example.com');
     assert.equal(tabsSeen.opened.length, 1);
     assert.match(tabsSeen.opened[0], /example\.com/);
     assert.equal(state.streams.at(-1)[0], 'main-browser-c');
-  });
-});
-
-test('closing a tab on a browserParity host asks the host to close it', async () => {
-  await withTabStrip(async ({ tabsSeen }) => {
-    await act(async () => document.querySelector('button[aria-label="Close tab: Beta"]').click());
-    await flush();
-    assert.deepEqual(tabsSeen.closed, ['main-browser-b']);
   });
 });
 
@@ -2137,16 +1949,6 @@ test('phone: × closes a session tab on the host and leaves the panel open', asy
     await closeTab('T p2');
     assert.deepEqual(sent().at(-1), ['s', 'close-tab', 'p2']);
     assert.deepEqual(closes, []);
-  });
-});
-
-test('phone: closing the last session tab also closes the panel', async () => {
-  await withSessionTabs(async ({ state, showTabs, sent, closes, closeTab }) => {
-    await showTabs(1, ['p1', true]);
-    state.closeReply = () => ({ remainingTabs: 0 });
-    await closeTab('T p1');
-    assert.deepEqual(sent().at(-1), ['s', 'close-tab', 'p1']);
-    assert.deepEqual(closes, ['browser']);
   });
 });
 

@@ -11,7 +11,6 @@ test('one pane of a split tab shows alone, per tab, and steps around the panes',
   assert.equal(visualizeSoloPane('s', 'v2', 3), null, 'another tab keeps its split');
   assert.equal(visualizeSoloPane('t', 'v1', 3), null, 'another session too');
   assert.equal(visualizeSoloPane('s', 'v1', 1), null, 'a single pane is never "alone"');
-  assert.equal(visualizeSoloPane('s', 'v1', 1 + 0), null);
   setVisualizeSoloPane('s', 'v1', 2);
   assert.equal(visualizeSoloPane('s', 'v1', 2), null, 'a pane the tab no longer has falls back to the split');
   assert.equal(visualizeSoloStep(2, 3, 1), 0, '› wraps to the first');

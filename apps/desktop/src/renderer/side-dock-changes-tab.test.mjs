@@ -173,7 +173,7 @@ test('a file opened from the conversation has its tab alone unless its own sessi
   }
 });
 
-test("another tab's Changes never joins this tab's file strip, a session's or a bot chat's", async () => {
+test("each tab of a pane keeps its own file strip and panel, and another tab's Changes never joins it, a session's or a bot chat's", async () => {
   for (const other of ['s2', BOT]) {
     const tabs = [session('s1'), session(other)];
     const app = await mountApp([paneOf('L1', tabs, 'session:s1')], 'L1');
@@ -189,15 +189,24 @@ test("another tab's Changes never joins this tab's file strip, a session's or a 
   // s1 has Changes behind a.png; s2 opens b.png in the same pane.
   const tabs = [session('s1'), session('s2')];
   const app = await mountApp([paneOf('L1', tabs, 'session:s1')], 'L1');
+  const fileShown = () => {
+    const shown = app.displayed('L1');
+    return shown.open && shown.surface === 'file';
+  };
   try {
     await app.pick('session-diff', 'L1');
     await app.open('L1', 'a.png');
     assert.deepEqual(app.strip('L1'), ['a.png']);
     await app.show([paneOf('L1', tabs, 'session:s2')], 'L1');
+    assert.deepEqual(app.strip('L1'), [], "s2 never sees s1's file");
     await app.open('L1', 'b.png');
     assert.deepEqual(app.strip('L1'), ['b.png']);
     await app.show([paneOf('L1', tabs, 'session:s1')], 'L1');
     assert.deepEqual(app.strip('L1'), ['a.png']);
+    assert.ok(fileShown(), "s1's panel is open on a.png as it left it");
+    await app.show([paneOf('L1', tabs, 'session:s2')], 'L1');
+    assert.deepEqual(app.strip('L1'), ['b.png']);
+    assert.ok(fileShown(), "s2's panel is open on b.png");
   } finally {
     await app.unmount();
   }
@@ -224,31 +233,6 @@ test('the file tab menu closes the others and shows the right-clicked file', asy
     assert.deepEqual(app.strip('L1'), ['a.ts']);
     assert.equal(shown(), 'a.ts');
     assert.equal(app.api.sideDocks.focusedPaneDockOpen, true);
-  } finally {
-    await app.unmount();
-  }
-});
-
-test('each tab of a pane keeps its own file tabs and panel', async () => {
-  const tabs = [session('s1'), session('s2')];
-  const app = await mountApp([paneOf('L1', tabs, 'session:s1')], 'L1');
-  const fileShown = () => {
-    const shown = app.displayed('L1');
-    return shown.open && shown.surface === 'file';
-  };
-  try {
-    await app.open('L1', 'a.png');
-    assert.deepEqual(app.strip('L1'), ['a.png']);
-    await app.show([paneOf('L1', tabs, 'session:s2')], 'L1');
-    assert.deepEqual(app.strip('L1'), [], "s2 never sees s1's file");
-    await app.open('L1', 'b.png');
-    assert.deepEqual(app.strip('L1'), ['b.png']);
-    await app.show([paneOf('L1', tabs, 'session:s1')], 'L1');
-    assert.deepEqual(app.strip('L1'), ['a.png']);
-    assert.ok(fileShown(), "s1's panel is open on a.png as it left it");
-    await app.show([paneOf('L1', tabs, 'session:s2')], 'L1');
-    assert.deepEqual(app.strip('L1'), ['b.png']);
-    assert.ok(fileShown(), "s2's panel is open on b.png");
   } finally {
     await app.unmount();
   }
@@ -384,13 +368,15 @@ test("an unsaved file's editor is kept when its folded tab moves into a pane who
   }
 });
 
-test("an unsaved file's editor goes along, the same one, when its tab is dragged to another pane", async () => {
+test("a tab dragged to another pane takes its file strip and an unsaved file's editor, the same one, along; Changes stays out of it", async () => {
   const app = await mountApp(
     [paneOf('L1', [session('s1'), session('s2')], 'session:s1'), paneOf('L2', [session('s3')], 'session:s3')],
     'L1'
   );
   try {
+    await app.pick('session-diff', 'L1');
     await app.open('L1', 'a.ts');
+    assert.deepEqual(app.strip('L1'), ['a.ts']);
     await app.settle();
     await app.markDirty('a.ts');
     const editor = app.editor('L1', 'a.ts');
@@ -499,26 +485,6 @@ test("a draft's file becomes the session's: Changes picked after it never joins 
     const [file] = app.displayed('L1').files;
     await act(async () => app.api.sideDocks.paneSideDocks.activateFile('L1', sideFileKey(file)));
     assert.deepEqual(app.strip('L1'), ['notes.md']);
-  } finally {
-    await app.unmount();
-  }
-});
-
-test('a tab dragged to another pane takes its file strip along, Changes still out of it', async () => {
-  const app = await mountApp(
-    [paneOf('L1', [session('s1')], 'session:s1'), paneOf('L2', [session('s2')], 'session:s2')],
-    'L1'
-  );
-  try {
-    await app.pick('session-diff', 'L1');
-    await app.open('L1', 'image.png');
-    assert.deepEqual(app.strip('L1'), ['image.png']);
-    await app.show(
-      [paneOf('L1', [session('s3')], 'session:s3'), paneOf('L2', [session('s2'), session('s1')], 'session:s1')],
-      'L2'
-    );
-    assert.deepEqual(app.strip('L2'), ['image.png']);
-    assert.deepEqual(app.strip('L1'), []);
   } finally {
     await app.unmount();
   }

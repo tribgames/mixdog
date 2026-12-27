@@ -3,24 +3,9 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { DockHeaderRow, splitDockActions } from './pane-dock-chrome.tsx';
+import { DockHeaderRow } from './pane-dock-chrome.tsx';
 
 const action = (id, extra = {}) => ({ id, label: id, onSelect() {}, ...extra });
-const ids = (list) => list.map((item) => item.id);
-
-test('only inline actions (the comment toggle) are header buttons; everything else is a ⋯ item', () => {
-  const actions = [
-    action('comment', { inline: true }),
-    action('view'),
-    action('problems'),
-    action('reveal'),
-    action('open-main'),
-  ];
-  const { inline, menu } = splitDockActions(actions);
-  assert.deepEqual(ids(inline), ['comment']);
-  assert.deepEqual(ids(menu), ['view', 'problems', 'reveal', 'open-main']);
-  assert.deepEqual(splitDockActions([action('reveal')]).inline, []);
-});
 
 function mount(width) {
   const { dom, restore } = installTestDom(null, {

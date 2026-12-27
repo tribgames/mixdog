@@ -42,28 +42,6 @@ test('short + long mode picks the shortest and the longest window, short first',
   assert.equal(longOnly.percent, 5);
 });
 
-test("the slot's usage follows the higher of the two", () => {
-  const [entry] = usagePinEntries(
-    claude([
-      { label: '5H', usedPct: 20 },
-      { label: 'W', usedPct: 75 },
-    ]),
-    'short-long'
-  );
-  assert.equal(entry.percent, 75);
-});
-
-test('the tooltip names every window, including ones that are not drawn', () => {
-  const windows = [
-    { label: '5H', usedPct: 10 },
-    { label: 'W', usedPct: 95 },
-    { label: 'M', usedPct: 20 },
-  ];
-  const [entry] = usagePinEntries(claude(windows), 'short-long');
-  assert.equal(entry.percent, 95);
-  assert.equal(entry.tooltip, 'Claude · 5-hour 10% · monthly 20% · weekly 95%');
-});
-
 test('a provider without a short window gets one bar and no placeholder', () => {
   for (const windows of [
     [{ label: 'M', usedPct: 30 }],
@@ -210,6 +188,7 @@ test("a slot's spoken text names every window its tooltip names, including the u
     // the danger centre in two-ring mode, so the description must name it.
     assert.equal(entry.name, 'Claude · 5-hour 20% · monthly 30% · weekly 95%');
     assert.equal(entry.tooltip.replace(/ \(resets in [^)]*\)/g, ''), entry.name);
+    if (mode === 'short-long') assert.equal(entry.percent, 95);
   }
 });
 
@@ -249,10 +228,9 @@ const trigger = () => document.querySelector('.sidebar-usage-menu');
 const menu = () => document.querySelector('[role="menu"]');
 const radios = () => [...document.querySelectorAll('[role="menuitemradio"][data-rail-bars]')];
 
-test('the ··· menu replaces the pin button and opens, closes on Escape and returns focus', async (t) => {
+test('the ··· menu opens, closes on Escape and returns focus', async (t) => {
   const { render } = mount(t);
   await render();
-  assert.equal(document.querySelector('.sidebar-usage-pin'), null);
   assert.equal(trigger().getAttribute('aria-label'), 'Usage menu');
   assert.equal(trigger().getAttribute('aria-expanded'), 'false');
   await press(trigger());

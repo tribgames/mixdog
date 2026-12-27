@@ -47,9 +47,12 @@ test('the secure desktop without a helper is blocked, not a frozen frame', () =>
   assert.equal(screenStatusFor(decision, true).control, false);
 });
 
-test('an installed helper whose service could not be started reads failed; a connection supersedes it', () => {
+test('an installed helper not yet connected is starting and blocks, one whose service could not be started reads failed; a connection supersedes it', () => {
   const installedOnly = { helperInstalled: true, helperConnected: false, helperDesktop: null };
-  assert.equal(decideScreenSource({ local: secure, ...installedOnly }).helper, 'starting');
+  const starting = decideScreenSource({ local: secure, ...installedOnly });
+  assert.equal(starting.helper, 'starting');
+  assert.equal(starting.mode, 'blocked');
+  assert.equal(starting.helperActive, true);
   const down = decideScreenSource({ local: secure, ...installedOnly, helperServiceDown: true });
   assert.equal(down.helper, 'failed');
   assert.equal(down.mode, 'blocked');
@@ -78,10 +81,6 @@ test('a helper another session holds reads in-use: blocked, no control, still wa
   assert.equal(decideScreenSource({ local: secure, ...noHelper, helperOwnedElsewhere: true }).helper, 'missing');
 });
 
-test('the lock screen reports a lock reason', () => {
-  assert.equal(decideScreenSource({ local: lockScreen, ...noHelper }).reason, 'lock');
-});
-
 test('the secure desktop with an attached helper switches to the helper', () => {
   const decision = decideScreenSource({ local: secure, ...helperReady });
   assert.equal(decision.mode, 'helper');
@@ -94,18 +93,6 @@ test('the secure desktop with an attached helper switches to the helper', () => 
   assert.equal(screenStatusFor(decision, true, true).control, true);
   assert.equal(screenStatusFor(decision, true, false).control, false);
   assert.equal(screenStatusFor(decision, false, true).control, false);
-});
-
-test('an installed-but-not-yet-connected helper is reported as starting and blocks', () => {
-  const decision = decideScreenSource({
-    local: secure,
-    helperInstalled: true,
-    helperConnected: false,
-    helperDesktop: null,
-  });
-  assert.equal(decision.mode, 'blocked');
-  assert.equal(decision.helper, 'starting');
-  assert.equal(decision.helperActive, true);
 });
 
 test('an in-place prompt keeps a connected helper warm on the ordinary desktop', () => {

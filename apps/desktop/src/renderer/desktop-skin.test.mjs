@@ -3,32 +3,12 @@ import test from 'node:test';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { blend, contrastRatio, fitAccent, plateTones, resolvePalette } from './skin-color';
 import { SKIN_MANIFEST } from './skin-manifest';
-import {
-  DEVICE_SETTINGS_CATEGORIES,
-  categoryForSettingsItem,
-  SETTINGS_CATEGORIES,
-  settingsCategoriesForSurface,
-  settingsCategoryForSurface,
-} from './settings/settings-items';
+import { categoryForSettingsItem, SETTINGS_CATEGORIES, settingsCategoryForSurface } from './settings/settings-items';
 
 function skinDom(t) {
   const dom = installTestDom(t, { actEnvironment: false });
   return { ...dom, root: dom.document.documentElement };
 }
-
-test('Skin is the category right after Notifications, a device page on a remote surface', () => {
-  const values = SETTINGS_CATEGORIES.map((category) => category.value);
-  assert.equal(values[values.indexOf('notifications') + 1], 'skin');
-  assert.equal(settingsCategoryForSurface('skin', false), 'skin');
-  assert.equal(settingsCategoryForSurface('skin', true), 'skin');
-  assert.ok(settingsCategoriesForSurface(false).some((category) => category.value === 'skin'));
-  assert.ok(!settingsCategoriesForSurface(true).some((category) => category.value === 'skin'));
-  assert.ok(!settingsCategoriesForSurface(true, true).some((category) => category.value === 'skin'));
-  assert.deepEqual(
-    DEVICE_SETTINGS_CATEGORIES.map((category) => category.value),
-    ['skin', 'display', 'composer']
-  );
-});
 
 test('the page is labelled Theme, owns the theme item, and the retired themes-and-fonts id redirects to it', () => {
   assert.equal(SETTINGS_CATEGORIES.find((category) => category.value === 'skin').label, 'Theme');

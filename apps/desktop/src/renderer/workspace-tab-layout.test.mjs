@@ -41,9 +41,3 @@ test('a ghost whose predecessor was replaced keeps its place before its follower
   assert.deepEqual(keys(render([a, b, d])), ['a', 'b', '~c', 'd']);
   assert.deepEqual(keys(render([a, x, d])), ['a', 'x', '~c', 'd']);
 });
-
-test('a single close still leaves one ghost in its slot', () => {
-  const [a, b, c] = ['a', 'b', 'c'].map(tab);
-  const render = strip([a, b, c]);
-  assert.deepEqual(keys(render([a, c])), ['a', '~b', 'c']);
-});

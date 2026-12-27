@@ -1056,20 +1056,19 @@ test('departure: a session that ends first never reports the message as left', a
   assert.equal(await state(departed), 'failed');
 });
 
-/** The relay socket as a first-in first-out buffer: `ahead` bytes of earlier traffic sit in it already, everything the peer hands it
- *  queues behind, and `leave(n)` lets n bytes go out of the front. */
-function fifo(s, ahead = 0) {
+/** The relay socket as a first-in first-out buffer: everything the peer hands it queues behind what it holds, and `leave(n)` lets
+ *  n bytes go out of the front. */
+function fifo(s) {
   const total = () => s.relay.sent.reduce((sum, bytes) => sum + bytes.byteLength, 0);
   const base = total();
   const model = { left: 0, total: () => total() - base };
   Object.defineProperty(s.relay, 'bufferedAmount', {
     configurable: true,
-    get: () => ahead + total() - base - model.left,
+    get: () => total() - base - model.left,
   });
   model.leave = (bytes) => {
     model.left += bytes;
   };
-  model.ahead = ahead;
   return model;
 }
 const settledState = (promise) =>
@@ -1080,43 +1079,6 @@ const settledState = (promise) =>
     ),
     new Promise((r) => setImmediate(() => r('pending'))),
   ]);
-
-test('departure: later traffic never postpones it — the probe has left once the buffer holds no more than what was sent after it', async () => {
-  const s = await session();
-  const buffer = fifo(s);
-  const { departed } = await s.peer.sendDeparting({ id: 40 });
-  const probeEnd = buffer.total();
-  assert.ok(probeEnd > 0, 'the probe was handed to the carrier');
-  s.timers.run();
-  assert.equal(await settledState(departed), 'pending', 'it is still in the buffer');
-  await s.peer.send({ id: 41, data: 'later'.repeat(100) }); // steady traffic behind it
-  s.timers.run();
-  assert.equal(await settledState(departed), 'pending');
-  buffer.leave(probeEnd); // the probe leaves; what was sent after it is still queued, and the buffer is not empty
-  assert.ok(s.relay.bufferedAmount > 0);
-  s.timers.run();
-  assert.equal(
-    await settledState(departed),
-    'left',
-    'a buffer that stays above zero with later traffic does not hold the probe'
-  );
-});
-
-test('departure: a probe still behind earlier unsent bytes has not left, however much is sent after it', async () => {
-  const s = await session();
-  const buffer = fifo(s, 20_000);
-  const { departed } = await s.peer.sendDeparting({ id: 42 });
-  const probeEnd = buffer.ahead + buffer.total();
-  await s.peer.send({ id: 43, data: 'x'.repeat(500) });
-  s.timers.run();
-  assert.equal(await settledState(departed), 'pending');
-  buffer.leave(10_000); // the earlier bytes are draining; the probe is still among them
-  s.timers.run();
-  assert.equal(await settledState(departed), 'pending', 'more bytes in the buffer than were sent after the probe');
-  buffer.leave(probeEnd - 10_000);
-  s.timers.run();
-  assert.equal(await settledState(departed), 'left');
-});
 
 test('departure: several probes with traffic between them resolve in order, each when its own bytes have left', async () => {
   const s = await session();

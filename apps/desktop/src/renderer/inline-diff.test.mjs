@@ -104,7 +104,7 @@ test('a diff that is read again keeps the colours of the lines it still has whil
   assert.match(await parsed('const added = 2;'), /<span class="hljs-keyword">const<\/span>/);
 });
 
-test('the pane stacks every changed file with its diff in one scroll: no list level, no back button', async () => {
+test('the pane stacks every changed file with its diff in one scroll, with no list level', async () => {
   const view = await mount(h(SessionDiffPane, { sessionId: 'sd-stack', active: true, onClose() {} }), (win) => {
     win.mixdogDesktop = {
       invokeCapability: async () => ({
@@ -135,7 +135,6 @@ test('the pane stacks every changed file with its diff in one scroll: no list le
     }
     assert.match(sections[0].querySelector('.session-diff-section-head').textContent, /src\/.*cart\.js.*\+2.*\u22121/);
     assert.equal(sections[0].querySelector('.session-diff-section-title').title, 'src/cart.js');
-    assert.equal(q('.session-diff-back'), null);
     assert.equal(q('.session-diff-files'), null);
     assert.match(q('.session-diff-summary-line .session-diff-scope').title, /2 files changed/);
   } finally {
@@ -405,17 +404,13 @@ test('split mode leaves the inline renderer', async () => {
   }
 });
 
-test('DiffHeaderControls: only the ⋯ menu with Unified/Split; no scope text or search', async () => {
+test('DiffHeaderControls: only the ⋯ menu with Unified/Split, no text', async () => {
   const calls = [];
   const view = await mount(
     h(DiffHeaderControls, { viewMode: 'unified', onViewModeChange: (mode) => calls.push(mode) })
   );
   try {
     const q = (selector) => view.container.querySelector(selector);
-    assert.equal(q('.diff-scope-button'), null);
-    assert.equal(q('.diff-scope-text'), null);
-    assert.equal(q('.diff-search-input'), null);
-    assert.equal(q('[aria-label="Search"]'), null);
     assert.equal(view.container.textContent, '');
     await view.click(q('.diff-more-button'));
     const [unified, split] = view.container.querySelectorAll('.diff-more-menu [role="menuitemradio"]');
@@ -474,7 +469,6 @@ test('Changes view: Unified/Split live in the ⋯ menu of the one DockHeaderRow'
   const view = await mount(h(DockHeaderRow, { left: h('b', null, 'Changes'), actions, onClose() {} }));
   try {
     assert.equal(view.container.querySelectorAll('[data-dock-header]').length, 1);
-    assert.equal(view.container.querySelector('.diff-mode-button'), null);
     await view.click(view.container.querySelector('.dock-header-more'));
     // Unified/Split are a radio pair (menuitemradio); Refresh is a plain menuitem.
     const items = [...document.querySelectorAll('.dock-header-menu [role^="menuitem"]')];
@@ -562,7 +556,6 @@ test('file-count changes grow or shrink the stack in place', async () => {
     });
     await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
     assert.equal(view.container.querySelectorAll('.session-diff-section').length, 2);
-    assert.equal(view.container.querySelector('.session-diff-back'), null);
   } finally {
     await view.done();
   }

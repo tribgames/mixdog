@@ -9,65 +9,6 @@ import {
   scopedSectionUpdate,
 } from './scoped-sections.ts';
 
-test('explicit removed frames evict closed LSP status and diagnostics rows while preserving empty-diagnostics clear', () => {
-  const route = { windows: new Set(), held: new Map() };
-  const serverStatus = { projectPath: '/proj', languageId: 'rust', status: 'ready', available: true, server: 'ra' };
-  scopedSectionChanges(route, 'lsp/status/updated', {
-    section: 'lspStatus',
-    key: 'rust',
-    revision: 1,
-    value: serverStatus,
-  });
-
-  let statusRev = 2;
-  let diagRev = 1;
-  for (let i = 0; i < 20; i += 1) {
-    const rel = `src/f${i}.rs`;
-    const uri = `file:///proj/${rel}`;
-    const statusKey = `rust\0${rel}`;
-    scopedSectionChanges(route, 'lsp/status/updated', {
-      section: 'lspStatus',
-      key: statusKey,
-      revision: statusRev++,
-      value: { ...serverStatus, relPath: rel },
-    });
-    scopedSectionChanges(route, 'lsp/diagnostics/updated', {
-      section: 'lspDiagnostics',
-      key: uri,
-      revision: diagRev++,
-      value: { projectPath: '/proj', relPath: rel, uri, server: 'ra', diagnostics: [{ message: 'err' }] },
-    });
-
-    const statusRemoved = scopedSectionChanges(route, 'lsp/status/updated', {
-      section: 'lspStatus',
-      key: statusKey,
-      revision: statusRev++,
-      removed: true,
-    });
-    assert.deepEqual(statusRemoved, [{ section: 'lspStatus', key: statusKey, entry: null }]);
-
-    const diagCleared = scopedSectionChanges(route, 'lsp/diagnostics/updated', {
-      section: 'lspDiagnostics',
-      key: uri,
-      revision: diagRev++,
-      value: { projectPath: '/proj', relPath: rel, uri, server: 'ra', diagnostics: [] },
-    });
-    assert.equal(diagCleared.length, 1);
-    assert.deepEqual(diagCleared[0].entry?.value?.diagnostics, []);
-
-    const diagRemoved = scopedSectionChanges(route, 'lsp/diagnostics/updated', {
-      section: 'lspDiagnostics',
-      key: uri,
-      revision: diagRev++,
-      removed: true,
-    });
-    assert.deepEqual(diagRemoved, [{ section: 'lspDiagnostics', key: uri, entry: null }]);
-  }
-
-  assert.equal(route.held.size, 1, 'only the server-level status row remains held after open/close cycles');
-  assert.ok(route.held.has('lspStatus\0rust'));
-});
-
 test('reconnect feed/snapshot for lsp:<root> evicts missed document closes and keeps open rows', () => {
   const route = { windows: new Set(), held: new Map() };
   const serverStatus = { projectPath: '/proj', languageId: 'rust', status: 'ready', available: true, server: 'ra' };

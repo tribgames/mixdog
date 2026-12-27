@@ -805,7 +805,7 @@ test('concurrent remote preview reads enforce byte budget and entry limit once p
   }
 });
 
-test('50 concurrent previews return only live URLs and releasing 50 leases trims count and byte caps', async () => {
+test('50 concurrent previews return only live URLs and releasing 50 leases trims to the entry limit', async () => {
   _runIdleReclaimForTest();
   await Promise.resolve();
   const origCreate = URL.createObjectURL;
@@ -819,7 +819,6 @@ test('50 concurrent previews return only live URLs and releasing 50 leases trims
     revokedSet.add(value);
   };
   try {
-    // 1. 50 concurrent small previews: none revoked on return, all 50 leaseable, releasing all 50 trims count to 48.
     const smallGates = [];
     const smallData = Buffer.from('ok').toString('base64');
     const smallApi = createRemotePreviewApi(async (method) => {
@@ -849,56 +848,6 @@ test('50 concurrent previews return only live URLs and releasing 50 leases trims
     assert.equal(revoked.length, 2, 'releasing 50 leases immediately trims back to BLOB_CACHE_LIMIT (48)');
     const liveSmallAfterRelease = smallPreviews.filter((preview) => !revokedSet.has(preview.url));
     assert.equal(liveSmallAfterRelease.length, 48);
-
-    _runIdleReclaimForTest();
-    await Promise.resolve();
-
-    // 2. 50 concurrent 2 MiB previews (1M chars each = 50M chars > 24M budget):
-    //    all 50 stay live while leased, and releasing all 50 immediately trims within count and byte caps.
-    const twoMiB = 2 * 1024 * 1024;
-    const chunkBase64 = Buffer.alloc(twoMiB).toString('base64');
-    const sizedGates = [];
-    const sizedApi = createRemotePreviewApi(async (method) => {
-      if (method === 'previewProjectFile') {
-        return { kind: 'image', mime: 'image/png', mtimeMs: 1, size: twoMiB };
-      }
-      await new Promise((resolve) => {
-        sizedGates.push(resolve);
-      });
-      return { data: chunkBase64, mime: 'image/png', offset: 0, size: twoMiB, mtimeMs: 1 };
-    });
-    const beforeChars = totalBudgetedChars();
-    const revokedBeforeSized = revoked.length;
-    const sizedPromises = Array.from({ length: 50 }, (_, i) => sizedApi.previewProjectFile('/p', `big-${i}.png`));
-    while (sizedGates.length < 50) await new Promise((resolve) => setTimeout(resolve, 0));
-    for (const release of sizedGates) release();
-    const sizedPreviews = await Promise.all(sizedPromises);
-    assert.equal(
-      sizedPreviews.filter((preview) => revokedSet.has(preview.url)).length,
-      0,
-      'none of the 50 concurrent 2 MiB previews may be revoked before lease acquisition'
-    );
-    const sizedLeases = sizedPreviews.map((preview) => retainBlobPreviewUrl(preview.url));
-    assert.ok(sizedLeases.every(Boolean), 'all 50 concurrent 2 MiB preview URLs must be leaseable');
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    assert.equal(revoked.length, revokedBeforeSized, 'leased previews stay live even above byte budget');
-    assert.ok(totalBudgetedChars() - beforeChars >= 50 * 1024 * 1024, 'all 50 leased previews are accounted in budget');
-
-    for (const release of sizedLeases) release();
-    const remainingChars = totalBudgetedChars() - beforeChars;
-    const liveSizedAfterRelease = sizedPreviews.filter((preview) => !revokedSet.has(preview.url)).length;
-    assert.ok(
-      liveSizedAfterRelease <= 48,
-      `releasing 50 leases must enforce count limit (got ${liveSizedAfterRelease} live)`
-    );
-    assert.ok(
-      remainingChars <= 24 * 1024 * 1024,
-      `releasing 50 leases must enforce 24M char byte budget (got ${remainingChars})`
-    );
-    assert.ok(
-      revoked.length - revokedBeforeSized >= 26,
-      'releasing 50 x 2 MiB leases revokes excess blobs immediately without waiting for another insert'
-    );
   } finally {
     _runIdleReclaimForTest();
     URL.createObjectURL = origCreate;

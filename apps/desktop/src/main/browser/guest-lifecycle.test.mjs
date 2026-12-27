@@ -517,17 +517,6 @@ test('deleting a session forgets what it would restore', async () => {
   assert.equal(h.sessions.liveGuest('s1'), null);
 });
 
-test('a restore overtaken by a release fails without tearing anything else down', async () => {
-  const h = harness();
-  const primary = await h.lifecycle.ensureGuest('s1', { reveal: false });
-  primary.url = 'https://example.com/primary';
-  h.lifecycle.claimPage('s1', primary); // navigating a page makes it the user's, not a stand-in
-  h.lifecycle.releaseSession('s1', true);
-  const restoring = h.lifecycle.restoreSession('s1');
-  h.lifecycle.releaseSession('s1');
-  await assert.rejects(restoring, { message: 'Browser page changed during restore.' });
-});
-
 test('a restore whose page creation fails releases the partial set and keeps descriptors', async () => {
   const h = harness();
   const primary = await h.lifecycle.ensureGuest('s1', { reveal: false });

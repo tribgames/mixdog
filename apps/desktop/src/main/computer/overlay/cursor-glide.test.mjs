@@ -14,15 +14,18 @@ import {
 
 const display = { x: 0, y: 0, width: 1920, height: 1080 };
 
-// Source-text on purpose: the worker's wait constants exist only in the C# source
-// (compiled on a real Windows desktop); this pins them against the overlay's TypeScript plan.
+// Source-text on purpose: the worker's wait constants exist only in the Rust helper;
+// this pins them against the overlay's TypeScript plan.
 test('the worker waits exactly as long as the overlay travels', () => {
-  const source = readFileSync(new URL('../backend/sources/MixWin32.cs', import.meta.url), 'utf8');
-  const constant = (name) => Number(source.match(new RegExp(`${name} = ([0-9.]+)`))[1]);
-  const min = constant('PointerGlideMinWaitMs');
-  const max = constant('PointerGlideWaitMs');
-  const speed = constant('PointerGlideSpeedPxPerMs');
-  assert.equal(constant('PointerGlideSeedOffset'), GLIDE_SEED_OFFSET);
+  const source = readFileSync(
+    new URL('../../../../../../native/mixdog-computer/src/host/mod.rs', import.meta.url),
+    'utf8'
+  );
+  const constant = (name) => Number(source.match(new RegExp(`const ${name}: \\w+ = ([0-9.]+)`))[1]);
+  const min = constant('GLIDE_MIN_WAIT_MS');
+  const max = constant('GLIDE_WAIT_MS');
+  const speed = constant('GLIDE_SPEED_PX_PER_MS');
+  assert.equal(constant('GLIDE_SEED_OFFSET'), GLIDE_SEED_OFFSET);
   // Acting before the pointer arrives would show the effect somewhere the
   // pointer is not; waiting past it spends the difference on nothing.
   for (const distance of [0, 100, 280, 500, 1000, 4000]) {

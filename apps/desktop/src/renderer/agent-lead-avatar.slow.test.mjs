@@ -244,42 +244,6 @@ test('Lead rows match the bot rows: face, badge, text, time, status and row heig
   assert.deepEqual(errors, []);
 });
 
-test('a stored Lead face leaves the Lead row on its provider plate', async (t) => {
-  const { page, errors } = await openPage(t, { width: 520, height: 520, deviceScaleFactor: 2 });
-  await serveHostPage(page);
-  await page.goto('http://mixdog.test/');
-  await page.evaluate(() => {
-    document.documentElement.style.setProperty('--probe-width', '420px');
-    window.mixdogDesktop = {
-      invokeCapability: async ({ capability }) => ({
-        value:
-          capability === 'getLeadAppearance'
-            ? {
-                avatar: {
-                  kind: 'mascot',
-                  species: 'corgi',
-                  accessory: 'glasses',
-                  expression: 'happy',
-                  color: '#5b9bff',
-                },
-              }
-            : null,
-      }),
-    };
-  });
-  await loadAssets(page);
-  await page.waitForSelector('[data-agent-lead]');
-  const custom = await page.evaluate(MEASURE);
-  if (shots) await page.screenshot({ path: join(shots, 'lead-custom.png') });
-  assert.deepEqual(custom.lead.avatar, custom.bot.avatar, 'a stored Lead face leaves the avatar box alone');
-  assert.equal(
-    await page.evaluate(() => document.querySelector('[data-agent-lead] .agent-contact-mascot')),
-    null,
-    'the Lead row shows the provider plate, not the stored face'
-  );
-  assert.deepEqual(errors, []);
-});
-
 test('the Lead Appearance dialog shows a room-tile face and the colour swatches', async (t) => {
   const { page, errors } = await openPage(t, { width: 520, height: 680, deviceScaleFactor: 1.5 });
   await serveHostPage(page);

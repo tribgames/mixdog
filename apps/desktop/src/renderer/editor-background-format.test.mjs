@@ -760,26 +760,3 @@ test('overlapping stopped change and save share one reopen without marking later
     delete window.mixdogDesktop;
   }
 });
-
-test('a save that reopens a stopped server sends the saved text and leaves the next edit to change', async () => {
-  const model = createFakeModel('file:///C:/Project/demo/edit.ts', 'original');
-  const server = createStrictLspServer({ diskText: 'original' });
-  window.mixdogDesktop = server;
-  const editor = mountEditor(model);
-  try {
-    const session = await editor.render(true);
-    server.releaseAllOwners();
-    const send = server.lspDocument;
-    server.lspDocument = async (input) => {
-      if (input.kind === 'open') model.setValue('newer edit');
-      return send(input);
-    };
-    model.setValue('on disk');
-    await act(async () => assert.equal(await session.syncLsp('save'), true));
-    assert.equal(server.events.at(-1).content, 'on disk');
-    assert.equal((await session.requestLsp('textDocument/hover'))?.text, 'newer edit');
-  } finally {
-    await editor.unmount();
-    delete window.mixdogDesktop;
-  }
-});

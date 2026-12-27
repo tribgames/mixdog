@@ -95,13 +95,6 @@ test('without the undo the ⋯ still ends a prompt’s buttons', async (t) => {
   assert.deepEqual(labels(element.querySelector('.message-user-foot')), ['Copy message', 'More actions']);
 });
 
-test('a reply’s ⋯ ends its footer and lists fork, quote, copy without formatting', async (t) => {
-  const element = await mounted(t, replyRow());
-  assert.deepEqual(labels(element.querySelector('.response-footer')), ['Copy response', 'More actions']);
-  await openMenu(element);
-  assert.deepEqual(menuLabels(), ['Fork from here', 'Quote', 'Copy without formatting']);
-});
-
 test('each item stands on its own: a reply no fork can end at is quoted and copied, a view with no composer only copies', async (t) => {
   const unstored = await mounted(t, replyRow(reply()));
   await openMenu(unstored);
@@ -285,7 +278,7 @@ test('a prompt the reader did not write is not put in the composer', async (t) =
   assert.equal(stashedComposerDraft('heir-of-routine'), '');
 });
 
-test('a reply that ends its turn forks through itself', async (t) => {
+test('a reply’s ⋯ ends its footer and lists its entries; one that ends its turn forks through itself', async (t) => {
   const asked = [];
   window.mixdogDesktop = {
     inheritSession: async (...args) => {
@@ -294,7 +287,9 @@ test('a reply that ends its turn forks through itself', async (t) => {
     },
   };
   const element = await mounted(t, replyRow(), { sessionId: 'reply-source' });
+  assert.deepEqual(labels(element.querySelector('.response-footer')), ['Copy response', 'More actions']);
   await openMenu(element);
+  assert.deepEqual(menuLabels(), ['Fork from here', 'Quote', 'Copy without formatting']);
   await act(async () => entry('fork').click());
   assert.deepEqual(asked, [['reply-source', null, { throughPosition: 'pos-a1' }]]);
 });

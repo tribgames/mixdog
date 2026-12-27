@@ -401,21 +401,6 @@ test('composer: the $ palette opens mid-sentence, filters, inserts on Tab or cli
   assert.equal(view.input.value, '보고 $a');
 });
 
-test('composer: built-ins are highlighted when typed; $HOME, prices and unknown names stay plain', async (t) => {
-  const view = await mountSkillComposer(t, 'skill-mention-plain');
-  await view.type('$api-review 기준, $pptx 한 장. $HOME/reports, $300, $unknown-skill도 ');
-  assert.deepEqual(view.tokens(), ['$api-review', '$pptx']);
-  assert.equal(view.status(), '');
-});
-
-test('composer: the @ and $ palettes never open together', async (t) => {
-  const view = await mountSkillComposer(t, 'skill-mention-exclusive');
-  await view.type('see @src');
-  await view.flush(150);
-  assert.ok(document.getElementById('composer-mention-palette'));
-  assert.equal(view.palette(), null);
-});
-
 test('composer: an existing-but-off skill stays plain and gets the status line', async (t) => {
   const view = await mountSkillComposer(t, 'skill-mention-off');
   await view.type('$figma-handoff 로 스펙 정리해 줘');

@@ -27,7 +27,7 @@ test('unavailable bridges never leave a permanent loading surface', () => {
   assert.equal(sidebarReferencesLoading(false, false, ['workflows', 'agents']), false);
 });
 
-test('a Developer provider toggle retires provider references and wakes mounted model pickers', async () => {
+test('Developer and Local Provider changes retire provider references and wake mounted model pickers', async () => {
   let woke = 0;
   const unsubscribe = subscribeModelCatalogInvalidation(() => {
     woke += 1;
@@ -39,20 +39,17 @@ test('a Developer provider toggle retires provider references and wakes mounted 
   } finally {
     unsubscribe();
   }
-  assert.deepEqual(sidebarReferenceKeysForMutation('setDeveloperOption'), [
-    'providerSetup',
-    'quickProviderModels',
-    'webSearchModels',
-  ]);
-});
-
-test('Local Provider lifecycle changes invalidate setup and model references', () => {
-  for (const mutation of ['installBuiltinFeature', 'installLocalProviderModel', 'setBuiltinToolEnabled']) {
-    assert.deepEqual(sidebarReferenceKeysForMutation(mutation), [
-      'providerSetup',
-      'quickProviderModels',
-      'webSearchModels',
-    ]);
+  for (const mutation of [
+    'setDeveloperOption',
+    'installBuiltinFeature',
+    'installLocalProviderModel',
+    'setBuiltinToolEnabled',
+  ]) {
+    assert.deepEqual(
+      sidebarReferenceKeysForMutation(mutation),
+      ['providerSetup', 'quickProviderModels', 'webSearchModels'],
+      mutation
+    );
   }
 });
 

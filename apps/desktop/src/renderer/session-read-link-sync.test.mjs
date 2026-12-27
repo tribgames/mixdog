@@ -63,17 +63,6 @@ const deliverLane = (sessionId) =>
     snapshot: { sessionId, items: [{ id: 'm1', kind: 'assistant', text: 'hello' }] },
   });
 
-test('after a reload the pane read waits for the view sync, which delivered the transcript: no second fetch', async (t) => {
-  const calls = [];
-  fixture(t, { prefetchSession: async (id) => calls.push(id) > 0 });
-  const read = requestSessionRead('restored');
-  assert.deepEqual(calls, [], 'held while the link synchronizes');
-  deliverLane('restored');
-  setRemoteConnectionState('connected');
-  assert.equal(await read, true);
-  assert.deepEqual(calls, [], 'the sync already carried the transcript');
-});
-
 test('a sync that left the lane empty still gets the normal read once connected', async (t) => {
   const calls = [];
   fixture(t, { state: 'connecting', prefetchSession: async (id) => calls.push(id) > 0 });

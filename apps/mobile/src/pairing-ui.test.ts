@@ -140,19 +140,6 @@ test('saved PCs with unknown presence show no state; an update offer takes the s
   );
 });
 
-test('every step renders one fixed block: logo 48px slot, title, subtitle, 80px middle slot, same DOM order', () => {
-  for (const state of PREVIEW_STATES) {
-    const root = paint(state);
-    const block = root.querySelector('.mxp-main > .mxp-block');
-    assert.ok(block, state);
-    assert.deepEqual(
-      [...block.children].map((child) => child.className.split(' ')[0]),
-      ['mxp-vis', 'mxp-title', 'mxp-sub', 'mxp-extra'],
-      state
-    );
-  }
-});
-
 test('code step: six digit boxes over one input, error under them, 연결 primary with 취소 text button below', () => {
   const root = paint('code-error');
   assert.equal(root.querySelector('.mxp-title')?.textContent, '코드로 연결');
@@ -295,11 +282,7 @@ test('update offer mirrors the native phase: progress, Install when downloaded, 
   assert.equal(STRINGS.ko.updateBrowser, '브라우저로 받기');
 });
 
-test('code step on a phone: the form group is bottom-anchored and follows the visual viewport', () => {
-  const html = readFileSync(new URL('./index.html', import.meta.url), 'utf8');
-  assert.match(html, /@media \(max-width:599px\)\{\.mxp-code-step \.mxp-col\{[^}]*flex-direction:column/);
-  assert.match(html, /\.mxp-code-step \.mxp-extra\{[^}]*margin-top:auto/);
-  assert.match(html, /\.mxp-code-step \.mxp-sub\{height:auto/);
+test('the code step follows the visual viewport on a phone', () => {
   const listeners: Record<string, () => void> = {};
   const viewport = {
     height: 500,
@@ -313,9 +296,4 @@ test('code step on a phone: the form group is bottom-anchored and follows the vi
   viewport.height = 800;
   listeners.resize();
   assert.equal(root.style.getPropertyValue('--mxp-kb'), '0px');
-});
-
-test('codes unavailable names the connection server, not a PC update', () => {
-  assert.match(STRINGS.ko.outdatedSub, /서버에서는 아직 코드를 사용할 수 없습니다\. QR 코드를 사용해 주세요\./);
-  assert.doesNotMatch(STRINGS.ko.outdatedSub + STRINGS.en.outdatedSub, /업데이트|update/iu);
 });

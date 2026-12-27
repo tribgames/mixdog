@@ -21,24 +21,6 @@ test('function keys and a literal plus survive key parsing with their modifiers'
   );
 });
 
-test('a letter shortcut names its own key, never Shift plus that key', async () => {
-  const events = [];
-  const driver = createBrowserInputDriver(async (_guest, _method, params) => {
-    events.push(params);
-    return 'completed';
-  });
-
-  await driver.pressKey({}, 'Control+A');
-
-  const down = events.find((event) => event.type === 'rawKeyDown');
-  assert.deepEqual([down.key, down.code, down.windowsVirtualKeyCode, down.modifiers], ['A', 'KeyA', 65, 2]);
-  assert.equal(
-    events.some((event) => event.type === 'char'),
-    false,
-    'select-all is a shortcut, so it types nothing'
-  );
-});
-
 test('Command+A supplies the macOS editor select-all command without typing or changing other shortcuts', async () => {
   const events = [];
   const driver = createBrowserInputDriver(async (_guest, _method, params) => {
@@ -50,6 +32,7 @@ test('Command+A supplies the macOS editor select-all command without typing or c
   const downs = events.filter((event) => event.type === 'rawKeyDown');
   assert.deepEqual(downs[0].commands, process.platform === 'darwin' ? ['selectAll'] : undefined);
   assert.equal(downs[1].commands, undefined);
+  assert.deepEqual([downs[1].key, downs[1].code, downs[1].windowsVirtualKeyCode, downs[1].modifiers], ['A', 'KeyA', 65, 2]);
   assert.equal(
     events.some((event) => event.type === 'char'),
     false

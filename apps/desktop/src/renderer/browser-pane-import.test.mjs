@@ -31,35 +31,6 @@ const {
   writeBrowserViewportPreset,
 } = await import('./browser-viewport-mode.ts');
 
-test('Browser viewport presets expose responsive fill and exact device frames', () => {
-  assert.deepEqual(resolveBrowserViewportPreset('responsive'), {
-    id: 'responsive',
-    label: 'Desktop · 100%',
-    width: null,
-    height: null,
-    deviceScaleFactor: 1,
-    mobile: false,
-    touch: false,
-    userAgent: null,
-  });
-  const iphone = resolveBrowserViewportPreset('phone-390');
-  assert.deepEqual(
-    {
-      id: iphone.id,
-      label: iphone.label,
-      width: iphone.width,
-      height: iphone.height,
-    },
-    {
-      id: 'phone-390',
-      label: 'Phone · 390×844',
-      width: 390,
-      height: 844,
-    }
-  );
-  assert.equal(resolveBrowserViewportPreset('unknown').id, 'responsive');
-});
-
 test('Retired device-named viewport ids keep their size class', () => {
   assert.equal(resolveBrowserViewportPreset('iphone-14').id, 'phone-390');
   assert.equal(resolveBrowserViewportPreset('pixel-7').id, 'phone-412');

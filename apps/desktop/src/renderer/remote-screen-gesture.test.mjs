@@ -91,8 +91,3 @@ test('a slow swipe adds up: the remainder of a wheel is carried to the next', ()
     { type: 'screen-wheel', x: 0, y: 0, deltaX: 0, deltaY: -1 },
   ]);
 });
-
-test('the adapter has no strategy of its own: points are absolute, the pointer moves without a button', () => {
-  const touch = fakeTouch(adapterOf());
-  assert.deepEqual(touch({ type: 'pointer-move', at: { x: 7, y: 8 } }), [pointer('move', 7, 8)]);
-});

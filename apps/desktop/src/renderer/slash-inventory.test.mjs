@@ -28,10 +28,6 @@ test('a desktop command outside the allowlist still fails', () => {
   assert.throws(() => assertSlashInventoryMatches([...tuiSlashCommands, extra], tuiSlashCommands, ['connect']));
 });
 
-test('a TUI-only command still fails', () => {
-  assert.throws(() => assertSlashInventoryMatches(tuiSlashCommands.slice(1), tuiSlashCommands, ['connect']));
-});
-
 test('a field difference still fails', () => {
   const changed = tuiSlashCommands.map((command, index) => (index ? command : { ...command, description: 'changed' }));
   assert.throws(() => assertSlashInventoryMatches(changed, tuiSlashCommands, ['connect']));

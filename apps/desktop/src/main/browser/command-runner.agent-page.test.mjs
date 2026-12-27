@@ -96,7 +96,7 @@ test('moving to another page offers the blank for closing; a hidden helper offer
   // when that blank was the shown page.
   await f.drive(3, { guest: f.helper, background: true, tabName: 'bg' }, { background: true, tab: 'bg' });
   assert.equal(f.lifecycleCalls.filter(([kind]) => kind === 'discard').length, 2);
-  assert.equal(f.sessions.agentPage('s').guest, f.popup);
+  assert.deepEqual(f.sessions.agentPage('s'), { guest: f.popup, turn: 2, paused: false });
 });
 
 test('an agent page revealed with background:false is followed, and offers the blank for closing', async () => {
@@ -107,11 +107,4 @@ test('an agent page revealed with background:false is followed, and offers the b
     f.lifecycleCalls.filter(([kind]) => kind === 'discard'),
     [['discard', 's', 3]]
   );
-});
-
-test('a hidden background:true helper page is not the page the panel follows', async () => {
-  const f = fixture();
-  await f.drive(5, { guest: f.popup, background: false, tabName: 'popup-1' }, { tab: 'popup-1' });
-  await f.drive(6, { guest: f.helper, background: true, tabName: 'bg' }, { background: true, tab: 'bg' });
-  assert.deepEqual(f.sessions.agentPage('s'), { guest: f.popup, turn: 5, paused: false });
 });

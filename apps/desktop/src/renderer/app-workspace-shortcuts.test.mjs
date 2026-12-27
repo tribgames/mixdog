@@ -61,64 +61,6 @@ async function mountKeymap(t, actions = {}, nodes = []) {
   return { host, root };
 }
 
-test('Ctrl+T and Ctrl+` remain unclaimed', async (t) => {
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-  });
-
-  let actionCalls = 0;
-  const noop = () => {
-    actionCalls += 1;
-  };
-  await act(async () => {
-    root.render(
-      React.createElement(Harness, {
-        actions: {
-          tabs: [],
-          activeTabKey: '',
-          navigateTab: noop,
-          startTask: noop,
-          openSettings: noop,
-          toggleSidebar: noop,
-          toggleDock: noop,
-          togglePanel: noop,
-          openQuickAccess: noop,
-          openCommandPalette: noop,
-          openFindInFiles: noop,
-          openTabSwitcher: noop,
-          focusSiblingPane: noop,
-          focusVerticalPane: noop,
-          navigateBack: noop,
-          navigateForward: noop,
-        },
-      })
-    );
-  });
-
-  const events = [];
-  for (const key of ['t', '`']) {
-    await act(async () => {
-      const event = new window.KeyboardEvent('keydown', {
-        key,
-        ctrlKey: true,
-        bubbles: true,
-        cancelable: true,
-      });
-      events.push(event);
-      window.dispatchEvent(event);
-    });
-  }
-  assert.equal(actionCalls, 0);
-  assert.deepEqual(
-    events.map((event) => event.defaultPrevented),
-    [false, false]
-  );
-});
-
 test('with a single tab Ctrl+W and Ctrl+Q close a view that is no conversation, and else nothing, the window included', async (t) => {
   const { root } = await mountKeymap(t);
   const show = (kind) =>

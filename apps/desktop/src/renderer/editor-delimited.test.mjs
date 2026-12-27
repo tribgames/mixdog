@@ -610,29 +610,6 @@ test('Ctrl+Z / Ctrl+Y in the grid step the model history and redraw the table', 
   }
 });
 
-test('a grid edit survives the next render: the owner snapshot follows onTextChange', async () => {
-  const model = fakeModel('name,qty\napple,1\n');
-  // The owner (EditorPane) passes a snapshot taken when Table mode opened.
-  function Owner() {
-    const [snapshot, setSnapshot] = React.useState(model.value);
-    return React.createElement(EditorDelimitedTable, {
-      text: snapshot,
-      delimiter: ',',
-      modelRef: { current: model },
-      onTextChange: setSnapshot,
-    });
-  }
-  const { host, root } = await render(React.createElement(Owner));
-  try {
-    await act(async () => host.querySelector('.editor-table-add-row').click());
-    await act(async () => host.querySelector('.editor-table-add-row').click());
-    assert.equal(model.edits.length, 2, 'the second add builds on the first, not on the stale snapshot');
-    assert.equal(model.value, 'name,qty\napple,1\n,\n,\n');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
 test('a read-only file gets a read-only grid that never writes the model', async () => {
   const model = fakeModel('name,qty\napple,1\n');
   const { host, root } = await render(

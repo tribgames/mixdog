@@ -63,17 +63,6 @@ async function phoneClient(voice) {
   return { client: await connecting, sent };
 }
 
-test('a capability no other group claims is answered over the protocol, not rejected for lack of an owner', async () => {
-  const { client, sent } = await phoneClient({ enabled: true, installed: true });
-  const host = { ctx: {}, client: () => client, declareLane() {} };
-  const answer = await adapter.calls.invokeCapability([{ capability: 'getVoiceStatus', args: [] }], host);
-  assert.equal(answer.value.installed, true, 'the composer shows the microphone from this value');
-  assert.ok(
-    sent.some((request) => request.method === 'voice/getVoiceStatus'),
-    `the core was asked: ${sent.map((request) => request.method)}`
-  );
-});
-
 test('the delegation-mode control and the composer reads are answered, so their placeholders settle', async () => {
   const { client, sent } = await phoneClient({});
   const host = { ctx: {}, client: () => client, declareLane() {} };
@@ -155,7 +144,7 @@ test('a read capability is answered with its value alone: the session state is n
   const { client, sent } = await phoneClient({ enabled: true, installed: true });
   const host = { ctx: {}, client: () => client, declareLane() {} };
   const read = await adapter.calls.invokeCapability([{ capability: 'getVoiceStatus', args: [] }], host);
-  assert.equal(read.value.installed, true);
+  assert.equal(read.value.installed, true, 'the composer shows the microphone from this value');
   assert.equal('snapshot' in read, false);
   assert.equal(sent.filter((request) => request.method === 'thread/read').length, 0, 'no state read for a read');
   const change = await invokePhoneCapability(host, { capability: 'setFast', args: [true] }, false);

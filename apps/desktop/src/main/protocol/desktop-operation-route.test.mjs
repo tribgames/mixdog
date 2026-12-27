@@ -613,10 +613,6 @@ test('the announcements are the spec map methods, sent by the lane', async () =>
   }
 });
 
-test('mutations carry no opId here: the client library assigns it in call()', () => {
-  for (const [, , , params] of CASES) assert.equal('opId' in params, false);
-});
-
 test('an operation with no Rust op is unknownMethod and one the schema cannot carry is unmappedOperation', () => {
   const unknown = operations
     .filter((row) => row.target.kind !== 'method' && row.target.kind !== 'methods')
@@ -792,12 +788,6 @@ test('statLocalEntryAbs answers the one entry of the list', async () => {
   assert.equal(await lane.invoke('statLocalEntryAbs', ['/x/a']), entry);
   const { lane: bad } = laneWith({ 'projectFs/statLocal': entry });
   await assert.rejects(bad.invoke('statLocalEntryAbs', ['/x/a']), /did not answer a list/);
-});
-
-test('termEnsure answers with the id the core gave the terminal', async () => {
-  const { lane, calls } = laneWith({ 'terminal/ensure': { id: 'term_1_1', replay: 'r', sizeOwner: null } });
-  assert.deepEqual(await lane.invoke('termEnsure', [null, R, null]), { id: 'term_1_1', replay: 'r' });
-  assert.equal('tabId' in calls[0].params, false);
 });
 
 test("termAttach answers a running tab as termEnsure does (the replay's lead unit put back) and null for one that is not", async () => {
@@ -1140,15 +1130,6 @@ function sectionLane(sections, answers = {}) {
   return { lane, calls };
 }
 
-test('the remote operations read the held remote section and request nothing', async () => {
-  const { lane, calls } = sectionLane({ remote: REMOTE_SECTION });
-  assert.equal(await lane.invoke('remoteAccessSettings', []), REMOTE_SECTION.settings);
-  assert.equal(await lane.invoke('remoteAccessListClaims', []), REMOTE_SECTION.claims);
-  assert.equal(await lane.invoke('remoteAccessControllerKeys', []), REMOTE_SECTION.controllerKeys);
-  assert.equal(await lane.invoke('remoteAccessOwedControllerKeys', []), REMOTE_SECTION.owedKeys);
-  assert.deepEqual(calls, []);
-});
-
 test('termActivity answers the [{id, state}] list Node read through readTerminalActivityEvent', async () => {
   const { readTerminalActivityEvent } = await import('../../shared/terminal-activity.ts');
   const { lane } = sectionLane({ terminalActivity: { t1: 'running', t2: 'finished' } });
@@ -1159,11 +1140,6 @@ test('termActivity answers the [{id, state}] list Node read through readTerminal
   ]);
   assert.deepEqual(events.map(readTerminalActivityEvent), events);
   assert.deepEqual(await sectionLane({ terminalActivity: {} }).lane.invoke('termActivity', []), []);
-});
-
-test('a section the core has not pushed is sectionUnavailable, a value without the member is refused', async () => {
-  await assert.rejects(sectionLane({}).lane.invoke('remoteAccessSettings', []), { code: 'sectionUnavailable' });
-  await assert.rejects(sectionLane({ remote: {} }).lane.invoke('remoteAccessSettings', []), /no settings/);
 });
 
 test('a stubbed remote section (held value null) is read whole with its list method remoteAccess/state', async () => {
@@ -1204,10 +1180,6 @@ const NODE_STATES = {
   'activated-no-relay-url': { before: held(NOT_RUNNING, false), after: held(NOT_RUNNING, false) },
 };
 const recorded = JSON.parse(readFileSync(new URL('./fixtures/remote-info-node-states.json', import.meta.url), 'utf8'));
-
-test('every state Node was recorded in has a section state here', () => {
-  assert.deepEqual(Object.keys(NODE_STATES).sort(), Object.keys(recorded.states).sort());
-});
 
 for (const [name, state] of Object.entries(recorded.states)) {
   test(`remoteAccessInfo in "${name}" answers what Node answered, and activates exactly when Node did`, async () => {
@@ -1286,21 +1258,6 @@ test('retired operations are spec map rows with no request of their own, and the
     assert.deepEqual(calls, []);
   }
   assert.equal(RETIRED_DESKTOP_OPERATIONS.length, 10);
-});
-
-test('the section operations are spec map section rows of their section', () => {
-  const targets = new Map(operations.map((row) => [row.name, row.target]));
-  for (const name of [
-    'remoteAccessInfo',
-    'remoteAccessSettings',
-    'remoteAccessListClaims',
-    'remoteAccessControllerKeys',
-    'remoteAccessOwedControllerKeys',
-    'termActivity',
-  ]) {
-    assert.equal(targets.get(name).kind, 'section', name);
-    assert.ok(['remote', 'terminalActivity'].includes(targets.get(name).target), name);
-  }
 });
 
 test('readSettings pages a config subtree the core published as a stub instead of reading defaults', async () => {

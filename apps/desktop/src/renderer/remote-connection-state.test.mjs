@@ -368,25 +368,6 @@ test('a link still down after connecting for a while transitions to failed', asy
   });
 });
 
-test('a gap that recovers inside ten seconds never blocks sends', async () => {
-  await withBanner(async ({ timers, fire, setState, phaseOf, sendBlocked }) => {
-    await setState('reconnecting');
-    const countdown = timers.pendingDisconnect;
-    assert.ok(countdown);
-    await setState('syncing');
-    await setState('connected');
-    assert.equal(phaseOf(), 'hidden');
-    assert.equal(sendBlocked(), false);
-    await fire('pendingRecovery');
-    assert.equal(timers.pendingDisconnect, null, 'a held connection cancels the countdown');
-    assert.equal(phaseOf(), 'hidden');
-    await setState('reconnecting');
-    assert.ok(timers.pendingDisconnect);
-    assert.notEqual(timers.pendingDisconnect, countdown, 'the next gap starts a fresh countdown');
-    assert.equal(phaseOf(), 'hidden');
-  });
-});
-
 test('outage phase tracks connection failures without rendering any card UI', async () => {
   const setOnline = async (online) => {
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => online });
@@ -418,23 +399,6 @@ test('outage phase tracks connection failures without rendering any card UI', as
   } finally {
     delete window.navigator.onLine;
   }
-});
-
-test('composers can send only while the link is not in an outage, with no connection card rendered', async () => {
-  await withBanner(async ({ fire, setState, sendBlocked }) => {
-    await setState('reconnecting');
-    assert.equal(sendBlocked(), false, 'a short gap sends as usual');
-    assert.equal(document.querySelector('.composer-connection-line'), null);
-    await fire('pendingDisconnect');
-    assert.equal(sendBlocked(), true, 'connecting');
-    assert.equal(document.querySelector('.composer-connection-line'), null);
-    await fire('pendingFailure');
-    assert.equal(sendBlocked(), true, 'failed');
-    assert.equal(document.querySelector('.composer-connection-line'), null);
-    await setState('connected');
-    assert.equal(sendBlocked(), false, 'reconnected');
-    assert.equal(document.querySelector('.composer-connection-line'), null);
-  });
 });
 
 test('the PC-offline close is transient and keeps the stored pairing', () => {

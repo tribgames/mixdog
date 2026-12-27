@@ -17,94 +17,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import test from 'node:test';
-import {
-  withFileLock,
-  withFileLockSync,
-  updateJsonAtomic,
-  updateJsonAtomicSync,
-  writeJsonAtomicAsync,
-  writeJsonAtomicSync,
-} from './atomic-file.mjs';
+import { withFileLock, withFileLockSync, writeJsonAtomicAsync, writeJsonAtomicSync } from './atomic-file.mjs';
 
 function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'mixdog-atomic-file-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return { dir, path: join(dir, 'state.json'), lock: join(dir, 'state.json.lock') };
 }
-
-for (const update of [updateJsonAtomicSync, updateJsonAtomic]) {
-  test(`${update.name} keeps BOM-prefixed JSON instead of reinitializing it`, async (t) => {
-    const { path } = fixture(t);
-    writeFileSync(path, '\uFEFF{"preserved":"user state"}');
-    const seen = [];
-    await update(path, (cur) => {
-      seen.push(cur);
-      return { ...cur, added: true };
-    });
-    assert.deepEqual(seen, [{ preserved: 'user state' }]);
-    assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { preserved: 'user state', added: true });
-  });
-
-  for (const code of ['EACCES', 'EIO']) {
-    test(`${update.name} never mutates unreadable JSON after ${code}`, async (t) => {
-      const { path, lock } = fixture(t);
-      const source = '{"preserved":"user state"}';
-      writeFileSync(path, source);
-      const failure = Object.assign(new Error(`read failed: ${code}`), { code });
-      const read = fs.readFileSync;
-      const readAsync = fsPromises.readFile;
-      t.after(() => {
-        t.mock.restoreAll();
-        syncBuiltinESMExports();
-      });
-      t.mock.method(fs, 'readFileSync', (target, ...args) => {
-        if (target === path) throw failure;
-        return read(target, ...args);
-      });
-      t.mock.method(fsPromises, 'readFile', async (target, ...args) => {
-        if (target === path) throw failure;
-        return readAsync(target, ...args);
-      });
-      syncBuiltinESMExports();
-      let mutated = false;
-      await assert.rejects(
-        Promise.resolve().then(() =>
-          update(
-            path,
-            () => {
-              mutated = true;
-              return { lost: true };
-            },
-            { fsync: false }
-          )
-        ),
-        (error) => error === failure
-      );
-      assert.equal(mutated, false);
-      assert.equal(read(path, 'utf8'), source);
-      assert.equal(existsSync(lock), false);
-    });
-  }
-}
-
-test('JSON mutation retains its missing and malformed document recovery contract', async (t) => {
-  const { path } = fixture(t);
-  for (const update of [updateJsonAtomicSync, updateJsonAtomic]) {
-    for (const malformed of [false, true]) {
-      rmSync(path, { force: true });
-      if (malformed) writeFileSync(path, '{malformed');
-      await update(
-        path,
-        (value) => {
-          assert.equal(value, null);
-          return { recovered: true };
-        },
-        { fsync: false }
-      );
-      assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { recovered: true });
-    }
-  }
-});
 
 test('try-once async file locks retain the normal reentrant contract', async (t) => {
   const { lock } = fixture(t);

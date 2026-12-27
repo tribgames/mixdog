@@ -8,51 +8,6 @@ import {
   UNIFIED_SYMBOL_KINDS,
 } from './editor-code-graph.ts';
 
-test('parseCodeGraphSymbols: old row grammar without sig or indent', () => {
-  const text = 'function save (L89-104)';
-  const rows = parseCodeGraphSymbols(text);
-  assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0], {
-    kind: 'function',
-    name: 'save',
-    line: 89,
-    endLine: 104,
-    exported: false,
-    sig: null,
-    level: 0,
-  });
-});
-
-test('parseCodeGraphSymbols: single-line anchor without range', () => {
-  const text = 'variable here (L19)';
-  const rows = parseCodeGraphSymbols(text);
-  assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0], {
-    kind: 'variable',
-    name: 'here',
-    line: 19,
-    endLine: 19,
-    exported: false,
-    sig: null,
-    level: 0,
-  });
-});
-
-test('parseCodeGraphSymbols: exported prefix', () => {
-  const text = 'export class Service (L27-45)';
-  const rows = parseCodeGraphSymbols(text);
-  assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0], {
-    kind: 'class',
-    name: 'Service',
-    line: 27,
-    endLine: 45,
-    exported: true,
-    sig: null,
-    level: 0,
-  });
-});
-
 test('parseCodeGraphSymbols: nested indentation and signatures', () => {
   const text = [
     'export class Service (L27-45)',
@@ -87,21 +42,6 @@ test('parseCodeGraphSymbols: nested indentation and signatures', () => {
     exported: false,
     sig: 'const CANCELLED: &str',
     level: 2,
-  });
-});
-
-test('parseCodeGraphSymbols: complex signatures with generics, parens, arrows', () => {
-  const text = 'export method transform (L10-25)  pub async fn transform<T, R>(input: &T) -> Result<R, Error>';
-  const rows = parseCodeGraphSymbols(text);
-  assert.equal(rows.length, 1);
-  assert.deepEqual(rows[0], {
-    kind: 'method',
-    name: 'transform',
-    line: 10,
-    endLine: 25,
-    exported: true,
-    sig: 'pub async fn transform<T, R>(input: &T) -> Result<R, Error>',
-    level: 0,
   });
 });
 

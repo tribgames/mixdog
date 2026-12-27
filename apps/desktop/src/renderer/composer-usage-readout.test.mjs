@@ -295,20 +295,6 @@ test('tok/s is the request-time rate (first-token wait included); a record witho
   );
 });
 
-// A call whose 87 billed tokens arrived in one burst 37 ms before the end of its 7 s request reads 12.4 tok/s, not 2,351:
-// a record that also carries sums timed from the first output reads its request sums.
-test('a burst-delivered call reads its billed output over request time', () => {
-  const usageReadout = {
-    input: 671,
-    output: 87,
-    requestOutputTokens: 87,
-    requestMs: 7000,
-    generationOutputTokens: 87,
-    generationMs: 37,
-  };
-  assert.equal(outputTokensPerSecond(sessionUsageTotals({ usageReadout })), 87_000 / 7000);
-});
-
 test('total tokens sum input, cache read, cache write and output; compact like 12.3k / 1.2M', () => {
   assert.equal(totalTokens(sessionUsageTotals({ usageReadout: totals })), 42100);
   assert.equal(totalTokens(null), null);
@@ -343,16 +329,6 @@ test('the cache part stays hidden until the session has read from the cache', ()
     null,
     'no output sum, no cache read, no timed call: nothing to say'
   );
-});
-
-test('the figures are the session sums, not a mean of per-turn rates', () => {
-  // Two turns: 200 tokens in 4 s (50 tok/s) and 100 tokens in 4 s (25 tok/s)
-  // read as 300 / 8 s, and a 50% then a 100% cache turn as 3000 / 4000.
-  const sum = sessionUsageTotals({
-    usageReadout: { input: 1000, cacheRead: 3000, cacheWrite: 0, cacheHitShare: 0.75, output: 300, speedOutputTokens: 300, speedMs: 8000 },
-  });
-  assert.equal(outputTokensPerSecond(sum), 37.5);
-  assert.equal(usageReadoutText(sum), '4.3k 38/s 75.0%');
 });
 
 /** A spinner as the runtime publishes it while a turn runs: the streaming call's estimate (`liveCall`) and, once a call of

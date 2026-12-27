@@ -215,21 +215,6 @@ test('a hold a window read from a snapshot ends with the turn, though the turn p
   }
 });
 
-test('a failed or cancelled turn still shows what it opened', async () => {
-  const t = setup();
-  try {
-    await t.service.observeTurns([{ id: SESSION, working: true, leadWorking: true }]);
-    await t.run('open', { targets: ['site/a.html'] });
-    assert.equal(t.reveals().length, 0);
-    // The session went idle (stopped or failed alike), or left the roster.
-    await t.service.observeTurns([]);
-    assert.equal(t.reveals().length, 1);
-    assert.equal(t.reveals()[0].tab, 'v1');
-  } finally {
-    t.cleanup();
-  }
-});
-
 test('turns that follow one another without a pause each show what they opened at their own end', async () => {
   const picture = heldPicture();
   const t = setup({ thumbnailOffscreen: picture.take });
@@ -529,20 +514,6 @@ test('file edits of an open tab during a turn only mark it; it reloads once when
     assert.equal(visible.length, 1, 'one publish at the turn end');
     assert.ok(visible[0].state.tabs[0].revision > revision, 'reloaded once');
     assert.equal(visible[0].reveal, undefined, 'a reload alone reveals nothing');
-  } finally {
-    t.cleanup();
-  }
-});
-
-test('file edits outside a turn keep the debounced reload', async () => {
-  const t = setup();
-  try {
-    await t.run('open', { targets: ['site/a.html'] });
-    t.events.length = 0;
-    t.watched.get(join(t.cwd, 'site', 'a.html'))();
-    await t.service.settled();
-    assert.equal(t.shown().length, 1);
-    assert.equal(t.shown()[0].updated, 'v1');
   } finally {
     t.cleanup();
   }

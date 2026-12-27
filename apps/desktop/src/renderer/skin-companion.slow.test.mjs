@@ -2443,11 +2443,6 @@ test('a stored off in main stays off (no old flag)', async (t) => {
   assert.equal(switchOf(document).checked, false);
 });
 
-test('no desktop pet on a remote/phone window or without the desktop bridge', async (t) => {
-  const remote = await mountSettings(t, fakeDesktop(), { remote: true });
-  assert.equal(switchOf(remote.document), null);
-});
-
 test('without the desktop bridge (web) there is no switch', async (t) => {
   const web = await mountSettings(t, null);
   assert.equal(switchOf(web.document), null);

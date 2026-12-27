@@ -1,20 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-
-import { DESKTOP_CAPABILITIES, DESKTOP_READ_CAPABILITIES, DESKTOP_WORKTREE_CAPABILITIES } from '../shared/contract.ts';
-import { requiredDesktopCapabilityReadRequests, requiredDesktopCapabilityRequest } from './ipc-capability-request.ts';
+import { requiredDesktopCapabilityRequest } from './ipc-capability-request.ts';
 import { worktreeErrorWithCode } from './worktree-validation.ts';
 const request = (capability, ...args) => requiredDesktopCapabilityRequest({ capability, args });
-
-test('worktree capabilities are registered on the desktop surface', () => {
-  for (const capability of DESKTOP_WORKTREE_CAPABILITIES) {
-    assert.ok(DESKTOP_CAPABILITIES.includes(capability), capability);
-  }
-  for (const capability of ['getBranchMenu', 'getProjectBranchMenu', 'listWorktrees', 'getWorktreeSettings']) {
-    assert.ok(DESKTOP_READ_CAPABILITIES.includes(capability));
-  }
-  assert.equal(requiredDesktopCapabilityReadRequests([{ capability: 'getBranchMenu' }]).length, 1);
-});
 
 test('worktree capability arguments of the right shape are accepted', () => {
   assert.doesNotThrow(() => request('getBranchMenu'));

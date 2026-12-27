@@ -157,6 +157,7 @@ test('back-to-back visibilitychange, pageshow, and focus send one ping and keep 
     t.mock.timers.tick(1_500);
     emit(windowListeners, 'pageshow');
     emit(windowListeners, 'focus');
+    emit(windowListeners, 'online');
     assert.equal(far.pings, 1, 'later wake events while probe is in flight send no extra ping');
     assert.deepEqual(far.closes, []);
 
@@ -379,29 +380,6 @@ test('a media session that replaces another tells mounted previews to resolve th
   }
 });
 
-test('an installed app sent to the background with a send still out suspends when that send is over', async () => {
-  resetPage();
-  const { boot, ctx, far } = await bootInstalledPhone();
-  try {
-    const send = new AbortController();
-    boot.sendLink().pending?.(send.signal);
-    doc.visibilityState = 'hidden';
-    emit(windowListeners, NATIVE_BACKGROUND_EVENT);
-    emit(documentListeners, 'visibilitychange');
-    await new Promise((r) => setTimeout(r, 15));
-    assert.equal(ctx.backgroundSuspended, false, 'the send holds the suspension');
-    assert.deepEqual(far.closes, [], 'the socket stays open for the send');
-
-    send.abort();
-    await until(() => far.closes.length > 0);
-    assert.equal(ctx.backgroundSuspended, true);
-    assert.deepEqual(far.closes, [[1000, 'background']]);
-  } finally {
-    boot.resetPairing();
-    resetPage();
-  }
-});
-
 // Defect caught: leaving the app mid-dictation suspended the socket before the take's audio was ready to upload.
 test('an installed app sent to the background suspends once the work the renderer holds it for is over', async () => {
   resetPage();
@@ -422,7 +400,7 @@ test('an installed app sent to the background suspends once the work the rendere
   }
 });
 
-test('the network coming back does not cancel a suspension that waits for a send', async () => {
+test('an installed app sent to the background with a send still out suspends when that send is over, though the network came back', async () => {
   resetPage();
   const { boot, ctx, far } = await bootInstalledPhone();
   try {
@@ -431,6 +409,8 @@ test('the network coming back does not cancel a suspension that waits for a send
     // The native background signal arrives while the WebView document still reads visible, then the network returns.
     emit(windowListeners, NATIVE_BACKGROUND_EVENT);
     emit(windowListeners, 'online');
+    doc.visibilityState = 'hidden';
+    emit(documentListeners, 'visibilitychange');
     await new Promise((r) => setTimeout(r, 15));
     assert.equal(ctx.backgroundSuspended, false, 'the send still holds the suspension');
     assert.deepEqual(far.closes, []);

@@ -18,11 +18,6 @@ test('a session row labels each action', () => {
   assert.equal(subject({}), 'fallback');
 });
 
-test('a git worktree row is labelled by its worktree_action', () => {
-  const subject = (args) => toolActivitySubject('git', { action: 'worktree', ...args }, 'fallback');
-  assert.equal(subject({ worktree_action: 'merge', session_id: 'sess_1' }), 'Merge worktree');
-});
-
 test('a worktree tool row is labelled by its operation', () => {
   const subject = (args) => toolActivitySubject('worktree', args, 'fallback');
   assert.equal(subject({ action: 'enter', name: 'fix-login' }), 'Enter worktree');

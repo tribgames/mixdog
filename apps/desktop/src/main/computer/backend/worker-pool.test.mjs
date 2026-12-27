@@ -13,7 +13,7 @@ import {
   FOREGROUND_LOCK_LINE_PREFIX,
   FOREGROUND_LOCK_REPLY_PREFIX,
 } from './foreground-lock-host.ts';
-import { RESPONSE_MARKER } from './program.ts';
+import { RESPONSE_MARKER } from '../shared/common.ts';
 import { WINDOW_ARRIVALS_SESSION_ID } from '../shared/common.ts';
 import { dispatchBridgeCommand } from '../host/bridge-command-dispatch.ts';
 import { underEndpoint } from '../host/command-fence.ts';
@@ -375,12 +375,6 @@ test('a Windows host request is read-only unless it releases what the helper hol
   );
   pool.retirePowerShell(workers[0], new Error('fixture cleanup'));
   await Promise.allSettled([read, mutation, input]);
-});
-
-test('the helper is the only Windows worker', windowsOnly, async (t) => {
-  const { pool, spawns } = await fakePool(t);
-  pool.ensurePowerShell('a');
-  assert.equal(spawns[0].command, process.env.MIXDOG_COMPUTER_BIN);
 });
 
 function exitLauncher(code, messages = []) {

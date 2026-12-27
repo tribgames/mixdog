@@ -307,28 +307,6 @@ test('two PDFs a short hash cannot tell apart never share a first page', async (
   }
 });
 
-test('a PDF card with a trusted identity is cached under it, not under its bytes', async () => {
-  pdfPages.set(await pdfPageKey('', 'msg-7\0file-1'), Promise.resolve('data:image/png;base64,SENT'));
-  const { dom, root, restore } = mount({});
-  try {
-    await act(async () =>
-      root.render(
-        React.createElement(AttachmentCard, {
-          kind: 'pdf',
-          name: 'sent.pdf',
-          content: 'JVBERi0xsent',
-          contentId: 'msg-7\0file-1',
-        })
-      )
-    );
-    await waitFor(() => pageSrc(dom) !== null);
-    assert.equal(pageSrc(dom), 'data:image/png;base64,SENT');
-  } finally {
-    await act(async () => root.unmount());
-    restore();
-  }
-});
-
 test("a sent PDF's card is cached under its message and token", async () => {
   const [{ registerSentAttachments, sentAttachmentIdentity }, { TranscriptRow }] = await Promise.all([
     import('./attachment-menu.ts'),

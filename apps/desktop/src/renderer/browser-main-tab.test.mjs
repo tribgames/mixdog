@@ -153,19 +153,6 @@ test('browser selection has a stable key, persists and restores with the layout'
   ]);
 });
 
-test('a retired id-less browser tab is dropped while a url-less new one is not accepted', () => {
-  const parsed = parsePaneLayout({
-    type: 'leaf',
-    id: 'a',
-    tabs: [
-      { kind: 'browser', id: 'old' },
-      { kind: 'session', id: 's1' },
-    ],
-    activeKey: 'session:s1',
-  });
-  assert.deepEqual(parsed.tabs, [{ kind: 'session', id: 's1' }]);
-});
-
 test('browser tab title is the page title, falling back to the host', () => {
   assert.equal(
     browserTabTitle({ kind: 'browser', id: 'b', url: 'https://example.test:8080/x', title: 'Docs' }),

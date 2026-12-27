@@ -503,26 +503,6 @@ test('a stationary press on prose does not vouch for a streaming correction; scr
   }
 });
 
-test('updating an existing text node is a layout change that explains an upward scroll', async () => {
-  const harness = await tailHarness('text-update');
-  const { state, viewport } = harness;
-  try {
-    const text = document.createTextNode('a');
-    viewport.appendChild(text);
-    await harness.mutate();
-    state.now += 1_000;
-    await harness.act(async () => {
-      text.data = 'ab';
-      await Promise.resolve();
-    });
-    state.now += 100;
-    await harness.scroll(1930);
-    assert.equal(state.hook.followingRef.current, true, 'the streamed text edit explains the move');
-  } finally {
-    await harness.dispose();
-  }
-});
-
 test('a move off the offset the timeline wrote is put back; its landing at the end never re-engages', async () => {
   const harness = await tailHarness('write-window');
   const { state } = harness;
@@ -677,101 +657,6 @@ test('a reader who pages up and straight back down to the end with the keys foll
   }
 });
 
-test("pressing a reply's copy control at the followed end keeps following", async () => {
-  const harness = await tailHarness('copy-control');
-  const { state, viewport } = harness;
-  const [React, { createRoot }, { CopyControl }] = await Promise.all([
-    import('react'),
-    import('react-dom/client'),
-    import('./transcript-primitives.tsx'),
-  ]);
-  const host = document.createElement('div');
-  viewport.appendChild(host);
-  const copy = createRoot(host);
-  try {
-    await harness.act(async () => copy.render(React.createElement(CopyControl, { label: 'Copy', value: 'the reply' })));
-    const button = host.querySelector('button');
-    assert.ok(button, 'the control renders its button');
-    await harness.pointerDown(button.firstElementChild ?? button);
-    harness.key({ key: 'Enter', target: button });
-    assert.equal(state.hook.followingRef.current, true, 'copying changes nothing under the reader');
-  } finally {
-    await harness.act(async () => copy.unmount());
-    await harness.dispose();
-  }
-});
-
-test('answering the question card at the followed end keeps following the reply after it', async () => {
-  const harness = await tailHarness('question-card-answer');
-  const { state, viewport } = harness;
-  const [React, { createRoot }, { QuestionCard }] = await Promise.all([
-    import('react'),
-    import('react-dom/client'),
-    import('./QuestionCard.tsx'),
-  ]);
-  window.Element.prototype.scrollIntoView = () => {};
-  const host = document.createElement('div');
-  viewport.appendChild(host);
-  const card = createRoot(host);
-  try {
-    const questions = [
-      { question: 'Which topic next?', header: 'Topic', options: [{ label: 'Cats' }, { label: 'Birds' }] },
-    ];
-    await harness.act(async () =>
-      card.render(React.createElement(QuestionCard, { questions, resolve: () => new Promise(() => {}) }))
-    );
-    // The live press lands on the option's label text, inside its button.
-    const label = host.querySelector('.question-option .question-option-label');
-    assert.ok(label, 'the card renders its options');
-    await harness.pointerDown(label);
-    assert.equal(state.hook.followingRef.current, true, 'picking an option keeps the tail followed');
-    for (const target of [
-      host.querySelector('.question-close'),
-      host.querySelector('.question-other input'),
-      host.querySelector('[data-primary]'),
-    ]) {
-      await harness.pointerDown(target);
-      harness.key({ key: 'Enter', target });
-    }
-    assert.equal(state.hook.followingRef.current, true, "none of the card's controls lets go of the tail");
-  } finally {
-    await harness.act(async () => card.unmount());
-    await harness.dispose();
-  }
-});
-
-test('the jump control shows only while follow is off and the end is more than 200px away', async () => {
-  const harness = await tailHarness('jump-state');
-  const { state } = harness;
-  try {
-    const frame = harness.frame;
-    state.hook.markProgrammaticScroll(1700);
-    await harness.scroll(1700);
-    await frame();
-    assert.equal(state.hook.followingRef.current, true);
-    assert.equal(state.hook.showJump, false, 'following hides it, however far the end is');
-    state.now += 1_000;
-    harness.wheel({ deltaY: -100 });
-    await harness.scroll(1650);
-    await frame();
-    await frame();
-    assert.equal(state.hook.followingRef.current, false);
-    assert.equal(state.hook.showJump, true, 'released and 350px from the end');
-    state.now += 1_000;
-    await harness.scroll(1850);
-    await frame();
-    assert.equal(state.hook.followingRef.current, false, '150px above the end stays unpinned');
-    assert.equal(state.hook.showJump, true, 'jump control stays visible while unpinned above the bottom');
-    state.now += 100;
-    await harness.scroll(2000);
-    await frame();
-    assert.equal(state.hook.followingRef.current, true, 'reaching the bottom follows again');
-    assert.equal(state.hook.showJump, false, 'reaching the bottom hides the jump control');
-  } finally {
-    await harness.dispose();
-  }
-});
-
 test('reaching the bottom of a past history stretch with newer rows keeps follow off and the jump control visible', async () => {
   const harness = await tailHarness('past-stretch-bottom');
   const { state } = harness;
@@ -851,30 +736,3 @@ test('a scrollbar press whose release was lost outside the window stops vouching
     await harness.dispose();
   }
 });
-
-test('a zoom change rounding the offset by a device pixel is put back, not a leave', async () => {
-  const harness = await tailHarness('zoom');
-  const { state } = harness;
-  const realRatio = Object.getOwnPropertyDescriptor(window, 'devicePixelRatio');
-  try {
-    state.hook.markProgrammaticScroll(1990);
-    await harness.scroll(1990);
-    state.now += 1_000;
-    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
-    const before = state.restores;
-    await harness.scroll(1989.7);
-    assert.equal(state.hook.followingRef.current, true);
-    assert.equal(state.restores, before + 1);
-    harness.wheel({ deltaY: -100 });
-    await harness.scroll(1950);
-    assert.equal(state.hook.followingRef.current, false, "the reader's move at the same zoom still leaves");
-  } finally {
-    if (realRatio) Object.defineProperty(window, 'devicePixelRatio', realRatio);
-    else delete window.devicePixelRatio;
-    await harness.dispose();
-  }
-});
-
-/** The follow hook over a 400px viewport whose offset (`state.native`) and content height (`state.content`) the test
- *  owns. `resize` changes the content as a folding row, a closing dock or a growing window does: no scroll event, only
- *  the content observer. The end pin is a counter (`restores`); anchor flips are recorded (`anchors`). */

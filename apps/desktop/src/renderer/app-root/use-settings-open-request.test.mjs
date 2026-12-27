@@ -93,16 +93,6 @@ test('asking the drawer to close drops the pending open before the closed state 
   await view.unmount();
 });
 
-test('a dismissal after the pending open ran touches nothing', async () => {
-  const module = slowModule();
-  const view = await mount(module);
-  view.tap('settings');
-  await settleImport(module);
-  announceDrawerDismiss();
-  assert.deepEqual(view.opened, ['settings']);
-  await view.unmount();
-});
-
 test('another navigation drops the pending open', async () => {
   const module = slowModule();
   const view = await mount(module);

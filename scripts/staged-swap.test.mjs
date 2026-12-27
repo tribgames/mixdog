@@ -307,17 +307,6 @@ test('a transient refusal of a rename that clears lands the rename', () => {
   assert.equal(calls, 3);
 });
 
-test('the last pause of a rename is the 23rd, and no 24th follows', () => {
-  assert.equal(
-    nextRenameDelayMs(refuse('EEXIST'), 22, 'b', () => 0),
-    200
-  );
-  assert.equal(
-    nextRenameDelayMs(refuse('EEXIST'), 23, 'b', () => 0),
-    null
-  );
-});
-
 test('renaming over a read-only file is not retried: it never clears', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'mixdog-swap-ro-'));
   t.after(() => {

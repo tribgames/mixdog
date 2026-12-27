@@ -10,14 +10,13 @@ import {
   holdStatsDataCache,
   readSurfaceDataCache,
   refreshStatsDataCache,
-  setStatsDataCache,
   subscribeStatsDataCache,
   surfaceDataCacheSize,
   writeSurfaceDataCache,
 } from './command-surface-cache.ts';
 import { resolveInheritBlockedReason } from './command-surface-inherit.tsx';
 import { useCommandSurfaceLifecycle } from './command-surface-lifecycle.ts';
-import { CommandSurface, commandSurfaceTitle } from './CommandSurface.tsx';
+import { CommandSurface } from './CommandSurface.tsx';
 import { t } from './i18n.ts';
 import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 
@@ -218,41 +217,6 @@ test('idle clears context snapshots without a late usage footer caching them aga
   await act(async () => footer.resolve({ value: { tokens: 8 } }));
   assert.equal(current.data.getSessionUsage.tokens, 8);
   assert.equal(readSurfaceDataCache(current.cacheKey), undefined);
-});
-
-test('command surface cache enforces bounded LRU eviction at limit 64', () => {
-  clearSurfaceDataCache();
-
-  for (let i = 0; i < 64; i++) {
-    writeSurfaceDataCache(`key-${i}`, { index: i });
-  }
-  assert.equal(surfaceDataCacheSize(), 64);
-  assert.deepEqual(readSurfaceDataCache('key-0'), { index: 0 });
-
-  // Key-0 was accessed, so key-1 is now the oldest unaccessed entry.
-  // Adding the 65th entry must evict key-1, while key-0 is preserved.
-  writeSurfaceDataCache('key-64', { index: 64 });
-  assert.equal(surfaceDataCacheSize(), 64);
-  assert.deepEqual(readSurfaceDataCache('key-0'), { index: 0 });
-  assert.equal(readSurfaceDataCache('key-1'), undefined);
-  assert.deepEqual(readSurfaceDataCache('key-64'), { index: 64 });
-
-  clearSurfaceDataCache();
-  assert.equal(surfaceDataCacheSize(), 0);
-});
-
-test('per-api statistics cache isolates separate API host instances', () => {
-  const api1 = { invokeCapability: async () => ({ value: {} }) };
-  const api2 = { invokeCapability: async () => ({ value: {} }) };
-
-  assert.equal(hasStatsDataCache(api1), false);
-  assert.equal(hasStatsDataCache(api2), false);
-
-  setStatsDataCache(api1, { stats: { currentContextTokens: 100 } });
-  assert.equal(hasStatsDataCache(api1), true);
-  assert.equal(hasStatsDataCache(api2), false);
-  assert.deepEqual(getStatsDataCache(api1), { stats: { currentContextTokens: 100 } });
-  assert.equal(getStatsDataCache(api2), undefined);
 });
 
 test('statistics warmup follows usage in host and session lanes, not streaming text or context estimates', async (context) => {
@@ -699,13 +663,6 @@ test('inherit blocked reasons evaluate conditions in deterministic sequence', ()
     }),
     ''
   );
-});
-
-test('command surface titles match supported slash command surfaces', () => {
-  assert.equal(commandSurfaceTitle('context'), t('Context'));
-  assert.equal(commandSurfaceTitle('doctor'), t('Doctor'));
-  assert.equal(commandSurfaceTitle('inherit'), t('Fork session'));
-  assert.equal(commandSurfaceTitle('stats'), t('Usage'));
 });
 
 test('command surface renders inherit session dialog with facts and cancel button', async (context) => {

@@ -375,22 +375,6 @@ export function presentErrorText(error, options = {}) {
   return capText(safeErrorDetails(text) || 'Unknown error', max);
 }
 
-/**
- * Our own wording for a typed timeout retry (`first_response_timeout` /
- * `stalled`), built only from the error's stamps and the window in its
- * message; null for any other class. No error text is ever echoed.
- */
-export function retryTimeoutText(error, reasonClass, providerLabel = null) {
-  const text = String(error?.message ?? '');
-  const ms = timedOutMs(text);
-  if (reasonClass === 'first_response_timeout') {
-    if (isFirstByteTimeout(error)) return stillThinkingText(error, text, providerLabel).replace(/\.$/, '');
-    return ms > 0 ? `No first response ${formatDurationMs(ms)}` : 'No first response';
-  }
-  if (reasonClass === 'stalled') return ms > 0 ? `No progress ${formatDurationMs(ms)}` : 'No progress';
-  return null;
-}
-
 function failureHead(statusNorm, raw, presented, watchdog) {
   if (/^(cancelled|canceled)$/i.test(statusNorm)) return 'Cancelled';
   if (

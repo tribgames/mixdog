@@ -226,12 +226,3 @@ test('opening the already-active dock tab freezes the view against a later reord
   assert.equal(app.railTop(), 'sessions');
   assert.equal(app.active(), 'agents');
 });
-
-test('without a pick, a reorder still moves the start view', async (t) => {
-  const launch = setup(t);
-  const host = fakeHost(['agents', ...DEFAULT_ORDER.filter((id) => id !== 'agents')]);
-  const app = await launch(host);
-  assert.equal(app.active(), 'agents');
-  await reorder(host, 'sessions');
-  assert.equal(app.active(), 'sessions');
-});

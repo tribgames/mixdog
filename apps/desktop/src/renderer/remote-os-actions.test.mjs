@@ -110,29 +110,6 @@ test('a loopback link opens in the PC’s browser panel, never on the device', a
   }
 });
 
-test('the remote openExternal routes loopback to the PC and the rest to the device', async () => {
-  const { createRemoteApi } = await import('./remote-shim-api.ts');
-  const opened = [];
-  const previousWindow = globalThis.window;
-  globalThis.window = new JSDOM('', { url: 'https://relay.test/' }).window;
-  window.open = (url) => {
-    opened.push(url);
-    return null;
-  };
-  const revealed = [];
-  const stop = onBrowserPageRevealRequested((request) => revealed.push(request));
-  try {
-    const api = createRemoteApi({ call: async () => undefined, lastVisibleSessionIds: ['s9'] });
-    await api.openExternal('http://localhost:8000/docs');
-    await api.openExternal('https://example.com/');
-    assert.deepEqual(revealed, [{ sessionId: 's9', url: 'http://localhost:8000/docs' }]);
-    assert.deepEqual(opened, ['https://example.com/']);
-  } finally {
-    stop();
-    globalThis.window = previousWindow;
-  }
-});
-
 async function withPhoneShell(answer, run) {
   const previousWindow = globalThis.window;
   globalThis.window = new JSDOM('', { url: 'https://relay.test/' }).window;

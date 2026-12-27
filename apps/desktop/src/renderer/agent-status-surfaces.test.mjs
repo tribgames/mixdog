@@ -16,7 +16,6 @@ const [
   { defaultSessionLaneStore },
   { clearBranchSegmentCache },
   { resetDismissedShellJobsCache },
-  { quietCueText },
   { LiveActivity },
   { publishAgentModeSessions },
   { resetBotOrder, setGroupHidden },
@@ -32,7 +31,6 @@ const [
   import('./session-lane-store.ts'),
   import('./WorktreeIslandSegment.tsx'),
   import('./background-jobs-dismissed-store.ts'),
-  import('./quiet-cue.tsx'),
   import('./transcript-status.tsx'),
   import('./agent-chat-mode.ts'),
   import('./bot-order-store.ts'),
@@ -486,30 +484,6 @@ test('a settings read that failed on a live connection is asked again when finis
   assert.deepEqual(islandAgentTags(document), ['busy']);
 });
 
-test('agent rows show no quiet or wait-reason line, however long a running agent is quiet', async (t) => {
-  publishAgentModeOwner(t, 'lead-a');
-  const { root, document, window, publishPool } = mount(t);
-  const sessions = [{ id: 'lead-a', title: 'Lead A', preview: '', updatedAt: 1, messageCount: 1 }];
-  await act(async () => root.render(React.createElement(AgentActivityPane, { active: false, sessions })));
-  const running = (tag, quietMs) =>
-    worker(tag, {
-      status: 'running',
-      stage: 'streaming',
-      idleSince: null,
-      progressAt: Date.now() - quietMs,
-      progressStage: 'streaming',
-      stallWarnMs: 300_000,
-    });
-  await publishPool([lead, running('fresh', 30_000), running('quiet', 150_000), running('stuck', 400_000)]);
-  await act(async () => window.dispatchEvent(new window.CustomEvent(AGENT_GROUP_EXPANSION_EVENT, { detail: true })));
-  assert.equal(document.querySelectorAll('.agent-pool-row').length, 4);
-  assert.equal(document.querySelector('.agent-pool-row .quiet-cue'), null);
-  assert.equal(
-    quietCueText({ quietMs: 200_000, minutes: 3, wait: 'tool', tool: 'shell', escalated: false }),
-    'running shell for 3m'
-  );
-});
-
 test('the live status line shows the published quiet state and escalates with Stop', async (t) => {
   const aborted = [];
   const { root, document } = mount(t, {
@@ -543,29 +517,6 @@ test('the live status line shows the published quiet state and escalates with St
   assert.equal(document.querySelector('.live-activity-quiet').dataset.escalated, 'true');
   await act(async () => document.querySelector('.live-activity-quiet .quiet-cue-stop').click());
   assert.deepEqual(aborted, ['lead-a']);
-});
-
-test('the live status line picks up a quiet state that arrives alone on the lane', async (t) => {
-  const { root, document, window } = mount(t);
-  const frame = (quiet) => ({
-    sessionId: 'lead-q',
-    busy: true,
-    spinner: { active: true, mode: 'requesting', startedAt: Date.now() - 300_000, quiet },
-  });
-  const initial = frame(null);
-  defaultSessionLaneStore.apply({ sessionId: 'lead-q', snapshot: initial });
-  // The parent keeps handing over the first snapshot: a silence changes only
-  // `spinner.quiet`, which the transcript shell does not re-render on.
-  await act(async () => root.render(React.createElement(LiveActivity, { snapshot: initial })));
-  assert.equal(document.querySelector('.live-activity-quiet'), null);
-  await act(async () => {
-    defaultSessionLaneStore.apply({
-      sessionId: 'lead-q',
-      snapshot: frame({ since: Date.now() - 150_000, wait: 'provider', warnMs: 600_000 }),
-    });
-    await new Promise((resolve) => window.setTimeout(resolve, 50));
-  });
-  assert.match(document.querySelector('.live-activity-quiet')?.textContent || '', /waiting on provider/);
 });
 
 test('the live status line picks up spinner.response transitions and clearing on the lane without outer snapshot rerenders', async (t) => {

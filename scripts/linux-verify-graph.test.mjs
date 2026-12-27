@@ -123,23 +123,6 @@ const asCalledByRelease = (wf = verify, outcomes = {}) =>
     inputs: callInputs(wf, release.jobs['linux-verify-full'].with),
     outcomes,
   }).results;
-/** The linux-desktop-verify job conditions as they were before e4c0918d6 (update-path/container-smoke kept implicit success()). */
-const brokenVerify = {
-  ...verify,
-  jobs: {
-    ...verify.jobs,
-    'update-path': {
-      ...verify.jobs['update-path'],
-      needs: ['plan', 'verify', 'build-next'],
-      if: "needs.plan.outputs.full == 'true'",
-    },
-    'container-smoke': {
-      ...verify.jobs['container-smoke'],
-      needs: ['plan', 'verify'],
-      if: "needs.plan.outputs.full == 'true'",
-    },
-  },
-};
 
 test('release call (native_tools_prebuilt, full): native-tools skipped, every proof job runs across the split calls', () => {
   const testResults = asCalledByReleaseTests();
@@ -186,26 +169,6 @@ test('run cancellation: !cancelled() jobs and implicit-success jobs do not start
   const { results } = runWorkflow(verify, { inputs: { full: true, native_tools_prebuilt: true }, cancelled: true });
   for (const name of ['tests', 'verify', 'build-next', 'update-path', 'container-smoke'])
     assert.equal(results[name], 'skipped', name);
-});
-
-test('implicit success() needs every ancestor to have succeeded (skipped propagates transitively)', () => {
-  const jobs = { a: {}, b: { needs: 'a', if: '${{ !cancelled() }}' }, c: { needs: 'b' } };
-  const run = (a, b) => jobRuns(jobs, 'c', { results: { a, b }, outputs: {}, inputs: {}, cancelled: false });
-  assert.equal(run('success', 'success'), true);
-  assert.equal(run('skipped', 'success'), false, 'c skipped although its only direct dep b ran');
-  assert.equal(run('failure', 'success'), false);
-});
-
-test('regression fixture: before e4c0918d6 the implicit-success proofs were skipped when native-tools was skipped', () => {
-  const results = asCalledByRelease(brokenVerify);
-  assert.equal(results['native-tools'], 'skipped');
-  assert.equal(results.tests, 'skipped');
-  for (const name of ['plan', 'verify', 'build-next']) assert.equal(results[name], 'success', name);
-  assert.equal(results['update-path'], 'skipped');
-  assert.equal(results['container-smoke'], 'skipped');
-  // standalone (native-tools builds) was fine, so only the release call was affected
-  const built = standalone(brokenVerify);
-  for (const name of PROOFS) assert.equal(built[name], 'success', name);
 });
 
 test('every job downstream of native-tools/tests/verify has an explicit status condition and accepts a skipped native-tools', () => {
@@ -353,21 +316,6 @@ test('npm failure fails the release without blocking the matching web client aft
   const unpublished = runWorkflow(release, { inputs, outcomes: { publish: 'failure' } });
   assert.equal(unpublished.results['deploy-relay'], 'skipped');
   assert.equal(unpublished.results[npm], 'skipped');
-});
-
-test('release graph with the pre-fix conditions: publish would have proceeded with the proofs silently skipped', () => {
-  const broken = runWorkflow(release, {
-    only: publishSubgraph(),
-    nested: {
-      'linux-native-tools-x64': { wf: load('linux-native-tools.yml') },
-      'linux-native-tools-arm64': { wf: load('linux-native-tools.yml') },
-      'linux-verify-tests': { wf: brokenVerify },
-      'linux-verify-full': { wf: brokenVerify },
-    },
-  });
-  assert.equal(broken.results['linux-verify-full'], 'success', 'inner skips do not fail the reusable call');
-  assert.equal(broken.results.publish, 'success');
-  assert.equal(broken.inner['linux-verify-full'].results['update-path'], 'skipped');
 });
 
 test('a release builds server bundles once and verifies its actual Linux packages', () => {

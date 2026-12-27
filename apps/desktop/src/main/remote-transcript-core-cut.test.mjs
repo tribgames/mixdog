@@ -65,13 +65,6 @@ test('a cut row carries the facts of its whole output: the card reads the same s
   }
 });
 
-test('the facts that the cut text alone would give do differ, so the carried ones are what the card shows', () => {
-  const [read] = SAMPLES;
-  const cut = coreCut(read);
-  assert.notDeepEqual(toolOutputFacts(cut, 3).summary, toolOutputFacts(read, 3).summary);
-  assert.equal(toolOutputFacts(remoteTranscriptRow(cut, true).row, 3).summary, '300 lines');
-});
-
 // A run of calls the core cut is one card of members: each member keeps what the core said of it, so it offers "Show full output",
 // reads the whole row from the core under the core's own id, and shows the facts of its whole output.
 import { mergeToolRows, rowOf } from '../../../../packages/protocol-client/src/rows.ts';

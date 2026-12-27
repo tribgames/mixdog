@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { DIRECT_KEYS } from '../../shared/desktop-api-split.ts';
 import { createFilesApi } from './api-files.ts';
 import { sessionLanesOf } from './api-sessions.ts';
 import { createDirectContext } from './context.ts';
@@ -78,13 +77,7 @@ async function inServerWindow(body) {
   }
 }
 
-test('every key of the group is implemented', async () => {
-  const { api } = await world();
-  for (const key of DIRECT_KEYS.files) assert.equal(typeof api[key], 'function', key);
-  assert.equal(Object.keys(api).length, DIRECT_KEYS.files.length);
-});
-
-test('project list and lifecycle', async () => {
+test('project list and lifecycle, each change announced so phones refresh', async () => {
   const { api, sent } = await world((method) =>
     method === 'project/list' ? { projects: [{ name: 'a', path: 'P', alias: null, hidden: false }] } : {}
   );
@@ -97,15 +90,21 @@ test('project list and lifecycle', async () => {
   assert.ok(methods.includes('project/update') && methods.includes('project/delete'));
   assert.deepEqual(sent()[1][1], { path: 'C:/a' });
   assert.deepEqual(sent().find(([m]) => m === 'project/update')[1], { path: 'C:/a', alias: 'A' });
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(sent().filter(([m]) => m === 'ui/settings/announce').length, 3);
 });
 
-test('start calls compose the blank snapshot', async () => {
-  const { api, sent } = await world((method, params) => {
+test('start calls compose the blank snapshot and publish it as the window shell snapshot', async () => {
+  const { api, sent, ctx } = await world((method, params) => {
     if (method === 'project/taskWorkspace') return { path: 'T' };
     if (method === 'project/create') return { project: { path: params.path } };
     return {};
   });
+  const seen = [];
+  sessionLanesOf(ctx).shell.subscribe((snapshot) => seen.push(snapshot.cwd));
   assert.equal((await api.startTask()).cwd, 'T');
+  assert.deepEqual(seen, ['T']);
+  assert.equal(sessionLanesOf(ctx).shell.get().cwd, 'T');
   assert.equal((await api.startProject('C:/p')).currentProject, 'C:/p');
   assert.deepEqual(
     sent().map(([m]) => m),
@@ -180,20 +179,6 @@ test('a one-file token goes to the core with the project path', async () => {
     ['projectFs/stat', { root: 'C:/outside', rel: 'a.txt', accessToken: 'tok' }],
     ['projectFs/captureSnapshot', { root: 'C:/outside', rel: 'a.txt', accessToken: 'tok' }],
   ]);
-});
-
-test('a path that is no Project answers as its own folder', async () => {
-  const { api, sent } = await world((method, params) => {
-    if (method === 'project/directory' && !params.standalone) throw refused;
-    return defaults(method, params);
-  });
-  await api.listProjectDir('C:/loose', '');
-  assert.deepEqual(
-    sent().map(([m]) => m),
-    ['project/directory', 'project/directory', 'projectFs/listDir']
-  );
-  assert.deepEqual(sent()[1][1], { path: 'C:/loose', standalone: true });
-  assert.deepEqual(sent()[2][1], { root: 'C:/loose', rel: '' });
 });
 
 test('a relative path or a server window gets no standalone folder', async () => {
@@ -388,20 +373,7 @@ test('a core refusal comes out as the IPC path returned it', async () => {
   await assert.rejects(api.listProjects(), (e) => e instanceof TypeError && e.message === 'limit is invalid.');
 });
 
-test('a start call publishes its blank snapshot as the window shell snapshot', async () => {
-  const { api, ctx } = await world((method, params) => {
-    if (method === 'project/taskWorkspace') return { path: 'T' };
-    if (method === 'project/create') return { project: { path: params.path } };
-    return {};
-  });
-  const seen = [];
-  sessionLanesOf(ctx).shell.subscribe((snapshot) => seen.push(snapshot.cwd));
-  await api.startTask();
-  assert.deepEqual(seen, ['T']);
-  assert.equal(sessionLanesOf(ctx).shell.get().cwd, 'T');
-});
-
-test('a document preview is the hosts to convert and register in a server window too, never converted or read here', async () => {
+test('a document preview is the hosts to convert and register in every window, with the file token passed on, never converted or read here', async () => {
   const asked = [];
   const reply = {
     url: 'mixdog-media://preview/t/a.pdf',
@@ -417,18 +389,25 @@ test('a document preview is the hosts to convert and register in a server window
       return reply;
     },
   };
-  await inServerWindow(async () => {
+  const preview = async () => {
+    asked.length = 0;
     const client = fakeClient(() => ({}));
     const connection = createRendererConnection({ open: async () => client });
     await connection.start();
     const api = createFilesApi(createDirectContext(connection), { host });
     assert.deepEqual(await api.previewDocumentFile('proj', 'a.docx'), reply);
-    assert.deepEqual(asked, [['proj', 'a.docx', undefined]]);
+    assert.deepEqual(await api.previewDocumentFile('proj', 'a.docx', 'tok'), reply);
+    assert.deepEqual(asked, [
+      ['proj', 'a.docx', undefined],
+      ['proj', 'a.docx', 'tok'],
+    ]);
     assert.equal(
       client.calls.some((c) => c.method === 'document/preview' || c.method === 'projectFs/previewRange'),
       false
     );
-  });
+  };
+  await inServerWindow(preview);
+  await preview();
 });
 
 test('a window without the host cannot show a document preview and says so', async () => {
@@ -466,41 +445,19 @@ test('a 1 MiB text opens in one call and a 10 MB text in five', async () => {
   }
 });
 
-test('a document preview in a PC window is the hosts conversion with the file token passed on', async () => {
-  const asked = [];
-  const reply = {
-    url: 'mixdog-media://preview/t/a.pdf',
-    kind: 'pdf',
-    mime: 'application/pdf',
-    format: 'docx',
-    mtimeMs: 1,
-    size: 3,
-  };
-  const host = {
-    previewConvertedDocument: async (...args) => {
-      asked.push(args);
-      return reply;
-    },
-  };
-  const client = fakeClient(() => ({}));
-  const connection = createRendererConnection({ open: async () => client });
-  await connection.start();
-  const api = createFilesApi(createDirectContext(connection), { host });
-  assert.deepEqual(await api.previewDocumentFile('proj', 'a.docx', 'tok'), reply);
-  assert.deepEqual(asked, [['proj', 'a.docx', 'tok']]);
-  assert.equal(
-    client.calls.some((c) => c.method === 'document/preview'),
-    false
-  );
-});
-
-test('entry operations in a standalone folder go to the core with the folder as root, trash included', async () => {
+test('a path that is no Project answers as its own folder: every entry operation has it as root, trash included', async () => {
   const { api, sent } = await world((method, params) => {
     if (method === 'project/directory' && !params.standalone) throw refused;
     return defaults(method, params);
   });
   const folder = 'C:/loose/folder';
   await api.listProjectDir(folder, 'sub');
+  assert.deepEqual(
+    sent().map(([m]) => m),
+    ['project/directory', 'project/directory', 'projectFs/listDir']
+  );
+  assert.deepEqual(sent()[1][1], { path: folder, standalone: true });
+  assert.deepEqual(sent()[2][1], { root: folder, rel: 'sub' });
   await api.createProjectEntry(folder, '', 'a.txt', false);
   await api.renameProjectEntry(folder, 'a.txt', 'b.txt');
   await api.moveProjectEntry(folder, 'b.txt', 'sub');
@@ -517,15 +474,6 @@ test('entry operations in a standalone folder go to the core with the folder as 
     ['projectFs/copy', folder],
     ['projectFs/trash', folder],
   ]);
-});
-
-test('project add, rename and remove announce the settings-changed event so phones refresh', async () => {
-  const { api, sent } = await world();
-  await api.addProject('C:/a');
-  await api.renameProject('C:/a', 'A');
-  await api.removeProject('C:/a');
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(sent().filter(([m]) => m === 'ui/settings/announce').length, 3);
 });
 
 test('reopening a removed project re-subscribes to its LSP feed and receives updates', async () => {
@@ -710,64 +658,62 @@ test('closing a document evicts mirror rows and clears editor-language-store mar
   }
 });
 
-test('stale watchFeed completion after remove and reopen does not unwatch replacement feed', async () => {
-  const firstSubscribe = Promise.withResolvers();
-  let subscribeCount = 0;
-  const { api, client } = await world((method, params) => {
-    if (method === 'feed/subscribe' && params.feedId === 'lsp:C:/race') {
-      subscribeCount += 1;
-      if (subscribeCount === 1) return firstSubscribe.promise;
-    }
-    return defaults(method, params);
+for (const settled of ['resolves', 'rejects']) {
+  test(`a stale watchFeed that ${settled} after remove and reopen leaves the replacement feed watched`, async () => {
+    const firstSubscribe = Promise.withResolvers();
+    let subscribeCount = 0;
+    const { api, client } = await world((method, params) => {
+      if (method === 'feed/subscribe' && params.feedId === 'lsp:C:/race') {
+        subscribeCount += 1;
+        if (subscribeCount === 1) return firstSubscribe.promise;
+      }
+      return defaults(method, params);
+    });
+    const diagnostics = [];
+    api.subscribeLspDiagnostics((event) => diagnostics.push(event));
+
+    const openDoc = () =>
+      api.lspDocument({ kind: 'open', projectPath: 'C:/race', relPath: 'a.ts', languageId: 'typescript', version: 1 });
+    const unsubscribes = () =>
+      client.calls.filter((c) => c.method === 'feed/unsubscribe' && c.params.feedId === 'lsp:C:/race').length;
+
+    await openDoc();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(subscribeCount, 1);
+
+    await api.removeProject('C:/race');
+    await new Promise((r) => setImmediate(r));
+    assert.equal(unsubscribes(), 1);
+
+    await api.addProject('C:/race');
+    await openDoc();
+    await new Promise((r) => setImmediate(r));
+    assert.equal(subscribeCount, 2);
+
+    // The first watchFeed ends only after the replacement watch is active.
+    if (settled === 'resolves') firstSubscribe.resolve({});
+    else firstSubscribe.reject(new Error('connectionClosed'));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(unsubscribes(), 1, 'stale watchFeed must not unwatch replacement');
+
+    const event = {
+      projectPath: 'C:/race',
+      relPath: 'a.ts',
+      uri: 'file:///C:/race/a.ts',
+      server: 'ts',
+      diagnostics: [{ message: 'live' }],
+    };
+    client.emit({
+      type: 'notification',
+      notification: {
+        method: 'lsp/diagnostics/updated',
+        feed: { id: 'lsp:C:/race' },
+        params: { section: 'lspDiagnostics', key: event.uri, revision: 1, value: event },
+      },
+    });
+    assert.deepEqual(diagnostics, [event]);
   });
-  const diagnostics = [];
-  api.subscribeLspDiagnostics((event) => diagnostics.push(event));
-
-  const openDoc = () =>
-    api.lspDocument({ kind: 'open', projectPath: 'C:/race', relPath: 'a.ts', languageId: 'typescript', version: 1 });
-
-  await openDoc();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(subscribeCount, 1);
-
-  await api.removeProject('C:/race');
-  await new Promise((r) => setImmediate(r));
-  const unsubscribesAfterRemove = client.calls.filter(
-    (c) => c.method === 'feed/unsubscribe' && c.params.feedId === 'lsp:C:/race'
-  ).length;
-  assert.equal(unsubscribesAfterRemove, 1);
-
-  await api.addProject('C:/race');
-  await openDoc();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(subscribeCount, 2);
-
-  // Now the stale first watchFeed resolves after the replacement watch is active.
-  firstSubscribe.resolve({});
-  await new Promise((r) => setImmediate(r));
-
-  const unsubscribesAfterStaleResolve = client.calls.filter(
-    (c) => c.method === 'feed/unsubscribe' && c.params.feedId === 'lsp:C:/race'
-  ).length;
-  assert.equal(unsubscribesAfterStaleResolve, unsubscribesAfterRemove, 'stale watchFeed must not unwatch replacement');
-
-  const event = {
-    projectPath: 'C:/race',
-    relPath: 'a.ts',
-    uri: 'file:///C:/race/a.ts',
-    server: 'ts',
-    diagnostics: [{ message: 'live' }],
-  };
-  client.emit({
-    type: 'notification',
-    notification: {
-      method: 'lsp/diagnostics/updated',
-      feed: { id: 'lsp:C:/race' },
-      params: { section: 'lspDiagnostics', key: event.uri, revision: 1, value: event },
-    },
-  });
-  assert.deepEqual(diagnostics, [event]);
-});
+}
 
 test('addProject does not unwatch an already-followed project or followed child project', async () => {
   const { api, client } = await world();
@@ -831,61 +777,6 @@ test('addProject does not unwatch an already-followed project or followed child 
     },
   });
   assert.deepEqual(diagnostics, [e1, e2]);
-});
-
-test('rejected stale watchFeed after remove and reopen does not clobber replacement LSP route', async () => {
-  const firstSubscribe = Promise.withResolvers();
-  let subscribeCount = 0;
-  const { api, client } = await world((method, params) => {
-    if (method === 'feed/subscribe' && params.feedId === 'lsp:C:/race-reject') {
-      subscribeCount += 1;
-      if (subscribeCount === 1) return firstSubscribe.promise;
-    }
-    return defaults(method, params);
-  });
-  const diagnostics = [];
-  api.subscribeLspDiagnostics((event) => diagnostics.push(event));
-
-  const openDoc = () =>
-    api.lspDocument({
-      kind: 'open',
-      projectPath: 'C:/race-reject',
-      relPath: 'a.ts',
-      languageId: 'typescript',
-      version: 1,
-    });
-
-  await openDoc();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(subscribeCount, 1);
-
-  await api.removeProject('C:/race-reject');
-  await new Promise((r) => setImmediate(r));
-  await api.addProject('C:/race-reject');
-  await openDoc();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(subscribeCount, 2);
-
-  // Stale watchFeed rejects after replacement watch is already active.
-  firstSubscribe.reject(new Error('connectionClosed'));
-  await new Promise((r) => setImmediate(r));
-
-  const event = {
-    projectPath: 'C:/race-reject',
-    relPath: 'a.ts',
-    uri: 'file:///C:/race-reject/a.ts',
-    server: 'ts',
-    diagnostics: [{ message: 'still alive' }],
-  };
-  client.emit({
-    type: 'notification',
-    notification: {
-      method: 'lsp/diagnostics/updated',
-      feed: { id: 'lsp:C:/race-reject' },
-      params: { section: 'lspDiagnostics', key: event.uri, revision: 1, value: event },
-    },
-  });
-  assert.deepEqual(diagnostics, [event]);
 });
 
 test('reconnect snapshot and empty snapshot clear stale diagnostics in editor-language-store', async () => {

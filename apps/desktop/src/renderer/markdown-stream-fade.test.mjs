@@ -128,26 +128,6 @@ test('letters that continue a word after its phrase closed fade from their own s
   );
 });
 
-test('a character that moves to another segment keeps its fade: 研究生 → 研究生命, 中国人 → 中国人民', () => {
-  for (const [before, after] of [
-    ['研究生', '研究生命'],
-    ['中国人', '中国人民'],
-  ]) {
-    const timeline = newTimeline();
-    show(timeline, before, 0);
-    applyStreamFade(paragraph(text(before)), 0, timeline, 0);
-    show(timeline, after, 150);
-    assert.deepEqual(
-      wrapped(applyStreamFade(paragraph(text(after)), 0, timeline, 150).root).map((phrase) => [phrase.text, phrase.at]),
-      [
-        [before, 0],
-        [after.slice(before.length), 150],
-      ],
-      `${before} → ${after}: only the new character fades from now`
-    );
-  }
-});
-
 test('decoded text keeps exact offsets: a reference, an escape, a quote marker, a code chip', () => {
   for (const [before, after, last] of [
     ['A &amp; ', 'A &amp; X', 'X'],
@@ -187,24 +167,6 @@ test('a re-parse that changes the text nodes fades nothing already shown again: 
     [],
     'no character shown at 0 fades again'
   );
-});
-
-test('text revealed fast fades like any other: each pass past the open phrase opens its own', () => {
-  const timeline = newTimeline();
-  const render = (value, now) => {
-    show(timeline, value, now);
-    return wrapped(applyStreamFade(paragraph(text(value)), 0, timeline, now).root).map((run) => [run.text, run.at]);
-  };
-  assert.deepEqual(render(x(200), 100), [[x(200), 100]]);
-  assert.deepEqual(
-    render(x(400), 200),
-    [
-      [x(200), 100],
-      [x(200), 200],
-    ],
-    '2 characters a ms still fade'
-  );
-  assert.deepEqual(render(`${x(400)} y z`, 700), [[' y z', 700]]);
 });
 
 test('a phrase is unwrapped once its fade ended; until then its element stays', () => {

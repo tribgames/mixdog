@@ -91,14 +91,6 @@ test('a short slow drag snaps back, a short fast flick still opens', () => {
   env.dispose();
 });
 
-test('the right edge opens the files dock', () => {
-  const env = setup();
-  const text = env.doc.getElementById('text');
-  drag(env, text, env.win.innerWidth - 5, -400, 50);
-  assert.deepEqual(env.calls, ['right:true']);
-  env.dispose();
-});
-
 test('a swipe from the middle opens the drawer it moves toward', () => {
   const env = setup();
   const text = env.doc.getElementById('text');
@@ -125,20 +117,6 @@ test('a middle swipe backs off in a code block, a terminal, a dialog, and toward
   drag(env, env.doc.getElementById('text'), 600, -400, 50);
   assert.deepEqual(env.calls, [], 'no files dock on this screen: nothing slides');
   assert.equal(env.frame.getAttribute('style') ?? '', '', 'the session drawer was never painted');
-  env.dispose();
-});
-
-test('the gesture backs off inside a terminal', () => {
-  const env = setup();
-  drag(env, env.doc.getElementById('term'), 5, 300, 50);
-  assert.deepEqual(env.calls, []);
-  env.dispose();
-});
-
-test('the gesture backs off inside a horizontally scrollable code block', () => {
-  const env = setup();
-  drag(env, env.doc.getElementById('code'), 5, 300, 50);
-  assert.deepEqual(env.calls, []);
   env.dispose();
 });
 

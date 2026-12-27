@@ -5,7 +5,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ClientFailure, sessionReducer } from '../../../../../packages/protocol-client/src/index.ts';
-import { DIRECT_KEYS } from '../../shared/desktop-api-split.ts';
 import { createDirectContext } from './context.ts';
 import { createRendererConnection } from './renderer-connection.ts';
 import { createSessionsApi, sessionLanesOf } from './api-sessions.ts';
@@ -151,12 +150,6 @@ test("the window's prompt the core fenced unrun is sent again through the connec
   });
   assert.equal(await api.submitToSession(S1, 'hi', { id: 'sub1' }), true);
   assert.equal(client.calls.filter((c) => c.method === 'turn/start').length, 2);
-});
-
-test('every key of the group is implemented', async () => {
-  const { api } = await opened();
-  for (const key of DIRECT_KEYS.sessions) assert.equal(typeof api[key], 'function', key);
-  assert.deepEqual(Object.keys(api).sort(), [...DIRECT_KEYS.sessions].sort());
 });
 
 test("subscribeSessionDeleted tells each of the core's thread/deleted as it arrives, and nothing else", async () => {

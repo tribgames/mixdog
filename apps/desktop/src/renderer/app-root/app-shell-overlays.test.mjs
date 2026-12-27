@@ -85,15 +85,11 @@ async function mountOverlays(t) {
   return { document: dom.window.document, container: dom.window.document.getElementById('root'), render, settleLazy };
 }
 
-test('AppShellOverlays renders no tab switcher or unsaved dialog by default', async (t) => {
+test('AppShellOverlays renders nothing by default and the tab switcher with the first option selected', async (t) => {
   const { container, render } = await mountOverlays(t);
   await render({});
   assert.equal(container.querySelector('.workspace-tab-switcher'), null);
   assert.equal(container.querySelector('.unsaved-changes-dialog'), null);
-});
-
-test('AppShellOverlays renders the tab switcher with the first option selected', async (t) => {
-  const { container, render } = await mountOverlays(t);
   await render({
     tabSwitcher: { keys: ['session:s1', 'session:s2'], index: 0 },
     focusedLeafForShortcuts: {

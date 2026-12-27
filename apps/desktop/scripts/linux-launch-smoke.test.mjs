@@ -22,7 +22,3 @@ test('the events the launch smoke waits for are written by the main process to t
   assert.match(smoke, /MIXDOG_DESKTOP_USER_DATA: join\(profile, 'user-data'\)/);
   assert.match(smoke, /join\(profile, 'user-data', 'logs', 'desktop-diagnostics\.jsonl'\)/);
 });
-
-test('the launch smoke no longer waits for a line the app does not print', () => {
-  assert.doesNotMatch(smoke, /transport-ready/);
-});

@@ -341,28 +341,6 @@ test('a failed re-run falls back to the program in place, fetching its runtime f
   }
 });
 
-test('every supported release key has a platform entry the launcher test can run, so a missing candidate can only be an unsupported host', () => {
-  for (const key of SUPPORTED_KEYS)
-    assert.ok(
-      PLATFORMS.some((platform) => platform.key === key),
-      `${key} is supported and has no PLATFORMS entry`
-    );
-  assert.deepEqual(
-    nativeCandidates('freebsd', 'x64').filter((key) => SUPPORTED_KEYS.includes(key)),
-    []
-  );
-  for (const [platform, arch] of [
-    ['linux', 'x64'],
-    ['darwin', 'arm64'],
-    ['win32', 'x64'],
-    ['win32', 'arm64'],
-  ])
-    assert.ok(
-      PLATFORMS.some(({ key }) => nativeCandidates(platform, arch).includes(key)),
-      `${platform}-${arch}`
-    );
-});
-
 test('the package declares the command and the runtime command, provisions at install, lists no platform package and keeps its tools out', () => {
   assert.deepEqual(rootManifest.bin, { mixdog: 'bin/mixdog.mjs', 'mixdog-runtime': 'bin/mixdog-runtime.mjs' });
   assert.equal(rootManifest.optionalDependencies, undefined);

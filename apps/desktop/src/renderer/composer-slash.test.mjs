@@ -167,11 +167,8 @@ function composerTest(name, body) {
   });
 }
 
-composerTest('the composer offers only frequent commands to the palette', ({ desktopComposerSlashCommands }) => {
-  assert.deepEqual(
-    desktopComposerSlashCommands('/').map((command) => command.usage),
-    EXPECTED_COMMANDS
-  );
+composerTest('typing / opens the palette with every frequent command; other text offers none', async (ui) => {
+  const { desktopComposerSlashCommands, input, type, usages } = ui;
   for (const value of [
     '',
     'hello /model',
@@ -186,16 +183,6 @@ composerTest('the composer offers only frequent commands to the palette', ({ des
   ]) {
     assert.deepEqual(desktopComposerSlashCommands(value), [], value);
   }
-});
-
-composerTest('slash command names resolve to their actions', ({ resolveDesktopSlashCommand }) => {
-  assert.equal(resolveDesktopSlashCommand('new')?.action, 'clear');
-  assert.equal(resolveDesktopSlashCommand('resume')?.action, 'resume');
-  assert.equal(resolveDesktopSlashCommand('style')?.settingsRow, 'output-style');
-  assert.equal(resolveDesktopSlashCommand('inherit')?.name, 'fork');
-});
-
-composerTest('typing / opens the palette with every frequent command', async ({ input, type, usages }) => {
   await type('/');
   assert.deepEqual(usages(), EXPECTED_COMMANDS);
   assert.equal(input.getAttribute('aria-controls'), 'composer-slash-palette');
@@ -283,14 +270,6 @@ composerTest('/inherit and /fork wait for the running turn to finish', async (ui
   await key('Enter');
   assert.match(toastText(), /Wait for the current turn to finish before \/fork/);
   assert.deepEqual(calls, []);
-});
-
-composerTest('a completed partial command opens its surface', async ({ calls, key, type, usages }) => {
-  await type('/doc');
-  assert.deepEqual(usages(), ['/doctor']);
-  await key('Tab');
-  await key('Enter');
-  assert.deepEqual(calls.pop(), ['surface', 'doctor']);
 });
 
 composerTest('Enter during IME composition or key repeat does not run the command', async (ui) => {

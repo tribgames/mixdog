@@ -28,21 +28,6 @@ test('a title-only change keeps the ordering projection and shows the new title'
   assert.equal(rowsOfIds(second.allIds, byId).find((row) => row.id === sessions[5].id).title, 'renamed');
 });
 
-test('title-only timing (informational)', () => {
-  const sessions = catalog(2000);
-  const first = project(sessions);
-  const changed = sessions.slice();
-  changed[5] = { ...sessions[5], title: 'renamed' };
-  const time = (run) => {
-    const start = performance.now();
-    for (let i = 0; i < 50; i += 1) run();
-    return (performance.now() - start) / 50;
-  };
-  const full = time(() => project(changed));
-  const kept = time(() => project(changed, first));
-  assert.ok(kept < full, `title-only 2000 rows: full rebuild ${full.toFixed(3)}ms, kept ${kept.toFixed(3)}ms`);
-});
-
 test('ordering-relevant changes reorder', () => {
   const sessions = catalog(5);
   const first = project(sessions);

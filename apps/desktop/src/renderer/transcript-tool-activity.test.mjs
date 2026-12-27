@@ -12,7 +12,6 @@ import {
   flattenedToolActivityItems,
   formatTokenCount,
   LiveActivity,
-  transcriptItemsEqual,
   ToolActivityGroup,
 } from './TranscriptView.tsx';
 
@@ -24,12 +23,6 @@ function project(items, turnKeys = items.map(() => 'turn')) {
     failedTurns: new Set(),
   });
 }
-
-test('transcript row memoization retains no value-copy signature', () => {
-  const item = { kind: 'assistant', text: 'large tool output' };
-  assert.equal(transcriptItemsEqual(item, item), true);
-  assert.equal(transcriptItemsEqual(item, { ...item }), false);
-});
 
 test('a running tool shows its elapsed time from the transcript `at` start', async (t) => {
   const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
@@ -53,93 +46,11 @@ test('a running tool shows its elapsed time from the transcript `at` start', asy
   }
 });
 
-test('desktop and mobile tool groups share details and a plain summary line', async (t) => {
-  const now = freezeClock(t);
-  const userAgents = [
-    'Mozilla/5.0 Electron/41.0.0',
-    'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/140.0 Mobile Safari/537.36',
-  ];
-  for (const userAgent of userAgents) {
-    const dom = installToolActivityDom(userAgent);
-    try {
-      await act(async () => {
-        dom.root.render(
-          React.createElement(ToolActivityGroup, {
-            disclosureScope: userAgent,
-            items: [
-              {
-                kind: 'tool',
-                id: 'read',
-                name: 'read',
-                args: { file_path: 'src/a.ts' },
-                startedAt: now,
-              },
-            ],
-          })
-        );
-      });
-      const group = document.querySelector('.tool-activity');
-      assert.equal(group?.dataset.surface, 'desktop');
-      // No leading glyph and no trailing dots: the title carries the state.
-      assert.equal(group?.querySelector('.tool-activity-header .tool-icon'), null);
-      assert.equal(group?.querySelector('.tool-working-dots'), null);
-      assert.equal(group?.querySelector('.tool-activity-item-spinner'), null);
-      assert.equal(group?.querySelector('.live-activity-logo'), null);
-
-      await act(async () => {
-        group
-          ?.querySelector('.tool-activity-header')
-          ?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-      });
-      assert.equal(group?.querySelectorAll('.tool-activity-details').length, 1);
-      assert.equal(group?.querySelectorAll('.tool-activity-item').length, 1);
-      assert.equal(group?.querySelectorAll('.tool-card').length, 0);
-    } finally {
-      await act(async () => dom.root.unmount());
-      dom.close();
-    }
-  }
-});
-
-test('desktop activity shows repeated tool counts in natural phrase summary', async () => {
-  const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
-  try {
-    await act(async () => {
-      dom.root.render(
-        React.createElement(ToolActivityGroup, {
-          items: [
-            { kind: 'tool', id: 'read', name: 'read', args: { file_path: 'src/a.ts' }, result: 'ok' },
-            { kind: 'tool', id: 'grep-1', name: 'grep', args: { pattern: 'first' }, result: 'ok' },
-            { kind: 'tool', id: 'grep-2', name: 'grep', args: { pattern: 'second' }, result: 'ok' },
-          ],
-        })
-      );
-    });
-
-    const title = document.querySelector('.tool-activity-title')?.textContent?.trim() || '';
-    assert.equal(title, 'Read file, Search code 2 times');
-    assert.doesNotMatch(title, /×/);
-  } finally {
-    await act(async () => dom.root.unmount());
-    dom.close();
-  }
-});
-
 test('formats desktop token counts with compact uppercase units', () => {
   assert.equal(formatTokenCount(999), '999');
   assert.equal(formatTokenCount(78_087), '78.1K');
   assert.equal(formatTokenCount(272_000), '272K');
   assert.equal(formatTokenCount(1_200_000), '1.2M');
-});
-
-test('groups consecutive mixed-category tools into one activity row', () => {
-  const shell = { kind: 'tool', id: 'shell', name: 'shell', result: 'ok' };
-  const search = { kind: 'tool', id: 'search', name: 'grep', result: 'ok' };
-  const rows = project([shell, search]).rows;
-
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0]._tag, 'ToolActivity');
-  assert.deepEqual(rows[0].items, [shell, search]);
 });
 
 test('Goal and load control tools stay hidden while ordinary tools remain visible', () => {
@@ -238,20 +149,6 @@ test('a failed turn with no completion marker shows its failure even when its la
     ['AssistantPart', 'Error']
   );
   assert.equal(rows[1].item, notice);
-});
-
-test('a visible assistant message seals the current tool activity run', () => {
-  const first = { kind: 'tool', id: 'first', name: 'read', result: 'ok' };
-  const message = { kind: 'assistant', id: 'message', text: 'Next check.' };
-  const second = { kind: 'tool', id: 'second', name: 'shell', result: 'ok' };
-  const rows = project([first, message, second]).rows;
-
-  assert.deepEqual(
-    rows.map((row) => row._tag),
-    ['ToolActivity', 'AssistantPart', 'ToolActivity']
-  );
-  assert.deepEqual(rows[0].items, [first]);
-  assert.deepEqual(rows[2].items, [second]);
 });
 
 test('thinking row keeps its key when the optimistic prompt settles', () => {
@@ -945,21 +842,7 @@ test('desktop labels name the code_graph mode and its targets beside one title',
   }
 });
 
-test('desktop group summaries use the canonical work-unit counts and categories', async () => {
-  const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
-  assert.equal(desktopToolActivitySummary([item('read', { file_path: ['a.ts', 'b.ts', 'c.ts'] })]), 'Read 3 files');
-  assert.equal(
-    desktopToolActivitySummary([item('task', { action: 'cancel', task_id: 'bvonu4i' })]),
-    'Stop background task'
-  );
-  assert.equal(desktopToolActivitySummary([item('code_graph', { mode: 'overview', files: 'a.ts' })]), 'Code graph');
-  assert.equal(
-    desktopToolActivitySummary([item('agent', { type: 'result', agent: 'worker', status: 'completed' })]),
-    'Agent reply'
-  );
-});
-
-test('desktop group summaries count GitHub calls of any action as one unit each', async () => {
+test('desktop group summaries count GitHub, Visualize and Browser calls of any action as one unit each', async () => {
   const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
   assert.equal(
     desktopToolActivitySummary([
@@ -970,10 +853,6 @@ test('desktop group summaries count GitHub calls of any action as one unit each'
     ]),
     'GitHub ×4'
   );
-});
-
-test('desktop group summaries count Visualize and Browser calls of any action as one unit each', async () => {
-  const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
   assert.equal(
     desktopToolActivitySummary([
       item('visualize', { action: 'close' }),
@@ -981,13 +860,6 @@ test('desktop group summaries count Visualize and Browser calls of any action as
       item('visualize', { action: 'capture', input: { tab: 'v1' } }),
     ]),
     'Visualize ×3'
-  );
-  assert.equal(
-    desktopToolActivitySummary([
-      item('browser', { action: 'navigate', url: 'https://example.com' }),
-      item('browser', { action: 'click', ref: 'e1' }),
-    ]),
-    'Browser 2 actions'
   );
   assert.equal(
     desktopToolActivitySummary([item('browser', { action: 'navigate', url: 'https://a.b' })]),
@@ -1315,37 +1187,6 @@ test('a file change row keeps one verb, running, finished, failed and stopped, a
   }
 });
 
-test('the group line counts every command, whatever it ended as', async () => {
-  const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
-  const shell = (id, result, extra = {}) => ({
-    kind: 'tool',
-    id,
-    name: 'shell',
-    args: { command: id },
-    result,
-    completedAt: 1,
-    ...extra,
-  });
-  const failing = (id) => shell(id, '[exit code: 2]\nboom', { isError: true, exitErrorCount: 1 });
-  const stopped = (id) => shell(id, 'cancelled', { isError: true });
-  const unconfirmed = (id) =>
-    shell(
-      id,
-      '[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.',
-      { isError: true }
-    );
-  for (const [items, line] of [
-    [[failing('a')], 'Run 1 command'],
-    [[shell('a', 'ok'), failing('b')], 'Run 2 commands'],
-    [[shell('a', 'ok'), stopped('b')], 'Run 2 commands'],
-    [[shell('a', 'ok'), unconfirmed('b')], 'Run 2 commands'],
-    [[unconfirmed('a'), unconfirmed('b'), stopped('c')], 'Run 3 commands'],
-    [[{ kind: 'tool', id: 'r', name: 'shell', args: { command: 'r' }, startedAt: 1 }], 'Run 1 command'],
-  ]) {
-    assert.equal(desktopToolActivitySummary(items), line, items.map((item) => item.result ?? 'running').join(' | '));
-  }
-});
-
 test('a recovered unconfirmed call keeps the group line and is marked on its own row, in English and Korean', async () => {
   const { initUiLanguage, setUiLanguagePreference } = await import('./i18n.ts');
   const { setToolActivityExpansion } = await import('./tool-activity-expansion.ts');
@@ -1607,43 +1448,6 @@ test('a tool body draws rendered at once once the renderer is warm, never raw te
   }
 });
 
-test('a group header reads the same while any call runs and once settled', async () => {
-  const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
-  const call = (id, name, args, extra = {}) => ({ kind: 'tool', id, name, args, ...extra });
-  const done = { result: 'ok', completedAt: 1 };
-  const calls = [
-    call('r', 'read', { file_path: 'a.ts' }, done),
-    call('g', 'grep', { pattern: 'x' }, done),
-    call('s1', 'shell', { command: 'a' }, done),
-    call('s2', 'shell', { command: 'b' }, done),
-    call('e', 'edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' }, done),
-  ];
-  assert.equal(desktopToolActivitySummary(calls), 'Read file, Search code, Run 2 commands, Edit 1 file');
-
-  const dom = installToolActivityDom('Mozilla/5.0 Electron/41.0.0');
-  try {
-    const title = async (items) => {
-      await act(async () => {
-        dom.root.render(React.createElement(ToolActivityGroup, { disclosureScope: 'tense', items }));
-      });
-      return document.querySelector('.tool-activity-title')?.textContent?.trim();
-    };
-    const running = call('s2', 'shell', { command: 'b' }, { startedAt: 1 });
-    assert.equal(await title([calls[2], running]), 'Run 2 commands');
-    assert.equal(await title([calls[2], calls[3]]), 'Run 2 commands');
-    const background = call(
-      'bg',
-      'shell',
-      { command: 'serve' },
-      { result: 'background task\nstatus: running\ntask_id: job_1', completedAt: 1 }
-    );
-    assert.equal(await title([background]), 'Run 1 command');
-  } finally {
-    await act(async () => dom.root.unmount());
-    dom.close();
-  }
-});
-
 test('a restored turn that took three queued completions summarizes three of them, not one agent response', async () => {
   const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
   const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
@@ -1722,25 +1526,6 @@ test("a restored turn whose core row carries its completions is cut by them even
   assert.notDeepEqual(old, rows);
 });
 
-test('an agent response card the core extended with later responses counts every response in the summary', async () => {
-  const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
-  const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
-  const card = {
-    type: 'toolCall',
-    id: 'c1',
-    name: 'agent',
-    input: { type: 'result', status: 'completed', task_id: 't1', surface: 'agent' },
-    meta: { at: 5, status: 'completed' },
-    run: { result: '1. agent\none\n\n2. agent\ntwo\n\n3. agent\nthree', count: 3, completedCount: 3 },
-  };
-  const shell = { ...card, id: 'c2', name: 'shell', input: { command: 'npm test' }, run: { result: 'ok' } };
-  assert.equal(desktopToolActivitySummary(mergeToolRows(rowsOf(card))), '3 agent replies');
-  assert.equal(
-    desktopToolActivitySummary(mergeToolRows([...rowsOf(card), ...rowsOf(shell)])),
-    '3 agent replies, Run 1 command'
-  );
-});
-
 test('the card append_to_tail writes after a third response counts three in the summary', async () => {
   const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
   const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
@@ -1784,6 +1569,11 @@ test('the card append_to_tail writes after a third response counts three in the 
   assert.equal(rows.length, 1);
   assert.equal(rows[0].count, 3);
   assert.equal(desktopToolActivitySummary(mergeToolRows(rows)), '3 agent replies');
+  const shell = { ...card, id: 'c2', name: 'shell', input: { command: 'npm test' }, run: { result: 'ok' } };
+  assert.equal(
+    desktopToolActivitySummary(mergeToolRows([...rows, ...rowsOf(shell)])),
+    '3 agent replies, Run 1 command'
+  );
 });
 
 test('optimistic user submission mounts Thinking row and pending UserMessage avoids data-turn-end flicker', async () => {

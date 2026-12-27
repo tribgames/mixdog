@@ -1,9 +1,3 @@
-#!/usr/bin/env node
-import { readdir, readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { dirname, join, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
 /**
  * The package-lock `packages` key of an installed package's package.json, or
  * null when the path is not `node_modules/<name>[/node_modules/<name>...]/package.json`
@@ -57,74 +51,4 @@ export function compareShippedVersions({ lockPackages, shipped }) {
     }
   }
   return mismatches;
-}
-
-async function readJson(path) {
-  return JSON.parse(await readFile(path, 'utf8'));
-}
-
-// @electron/asar is a devDependency of apps/desktop, the only install CI has.
-export const desktopRequire = createRequire(
-  join(dirname(fileURLToPath(import.meta.url)), '..', 'apps', 'desktop', 'package.json')
-);
-
-/** Every packed package.json in runtime.asar, as { key, version, source }. */
-export async function readArchivePackages(archive) {
-  const asar = desktopRequire('@electron/asar');
-  const shipped = [];
-  for (const entry of asar.listPackage(archive, { isPack: false })) {
-    const archivePath = entry.replaceAll('\\', '/').replace(/^\/+/, '');
-    const key = lockKeyForPackageJson(archivePath);
-    if (!key) continue;
-    // Unpacked files are read from the sidecar by readSidecarPackages.
-    if (asar.statFile(archive, archivePath.replaceAll('/', sep)).unpacked) continue;
-    const { version } = JSON.parse(asar.extractFile(archive, archivePath.replaceAll('/', sep)).toString('utf8'));
-    shipped.push({ key, version, source: 'runtime.asar' });
-  }
-  return shipped;
-}
-
-/** Every package.json under runtime.asar.unpacked, as { key, version, source }. */
-export async function readSidecarPackages(sidecar) {
-  const shipped = [];
-  for (const entry of await readdir(sidecar, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile() || entry.name !== 'package.json') continue;
-    const path = join(entry.parentPath, entry.name);
-    const key = lockKeyForPackageJson(path.slice(sidecar.length));
-    if (!key) continue;
-    shipped.push({ key, version: (await readJson(path)).version, source: 'runtime.asar.unpacked' });
-  }
-  return shipped;
-}
-
-export async function verifyRuntimeDependencyVersions({ rootDir, runtimeDir }) {
-  const archive = join(runtimeDir, 'runtime.asar');
-  const [rootLock, archivePackages, sidecarPackages] = await Promise.all([
-    readJson(join(rootDir, 'package-lock.json')),
-    readArchivePackages(archive),
-    readSidecarPackages(`${archive}.unpacked`),
-  ]);
-  const shipped = [...archivePackages, ...sidecarPackages];
-  if (archivePackages.length === 0) throw new Error(`${archive} lists no package.json files; refusing to pass.`);
-  return compareShippedVersions({ lockPackages: rootLock.packages, shipped });
-}
-
-const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : '';
-if (invokedPath === import.meta.url) {
-  const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-  const desktopDir = join(rootDir, 'apps', 'desktop');
-  const runtimeDir = process.argv[2] ? resolve(process.argv[2]) : join(desktopDir, '.runtime');
-  try {
-    const mismatches = await verifyRuntimeDependencyVersions({ rootDir, runtimeDir });
-    if (mismatches.length > 0) {
-      process.stderr.write(`Packaged runtime dependency versions differ from the lockfiles:\n`);
-      for (const mismatch of mismatches) process.stderr.write(`  - ${mismatch}\n`);
-      process.exitCode = 1;
-    } else {
-      process.stdout.write('Packaged runtime dependency versions match the lockfiles.\n');
-    }
-  } catch (error) {
-    process.stderr.write(`Runtime dependency version check failed: ${error?.stack || error}\n`);
-    process.exitCode = 1;
-  }
 }

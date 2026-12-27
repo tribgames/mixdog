@@ -121,19 +121,6 @@ test('coding: the first text shows from its first character and its words fade i
   await view.cleanup();
 });
 
-test('coding: later text reveals on animation frames, fading in', async (t) => {
-  const { view, tick } = await pane(t, 'steps');
-  await view.render([prompt('u1'), live('steps', 's1', 'Hi ')]);
-  await step(view, tick, 5);
-  await view.render([prompt('u1'), live('steps', 's1', `Hi ${'word '.repeat(40)}`)]);
-  assert.equal(painted(view.host), 2, 'nothing before the next frame');
-  for (let i = 0; i < 3; i += 1) await step(view, tick, 50);
-  const shown = painted(view.host);
-  assert.ok(shown > 2 && shown < 200, `paced (${shown})`);
-  assert.ok(fading(view.host).length > 0);
-  await view.cleanup();
-});
-
 test('coding: a frame that reveals text of a streaming part is one commit', async (t) => {
   const { view, tick } = await pane(t, 'commits');
   await view.render([prompt('u1'), live('commits', 'c1', 'Hi ')]);
@@ -210,23 +197,6 @@ test('coding: a still-streaming reply drops its fade wrappers even when the time
   tick(1000);
   await act(async () => sleep(50));
   assert.deepEqual(fading(view.host), [], 'no wrapper outlives its fade');
-  await view.cleanup();
-});
-
-test('coding: a long first text reveals over the following frames, fading in, not at once', async (t) => {
-  const { view, tick } = await pane(t, 'long-first');
-  await view.render([prompt('u1'), live('long-first', 'l1', BIG)]);
-  assert.equal(painted(view.host), 1, 'its first character');
-  const grew = [];
-  for (let i = 0; i < 40 && painted(view.host) < BIG.trim().length; i += 1) {
-    const before = painted(view.host);
-    await step(view, tick, 16);
-    grew.push(painted(view.host) - before);
-  }
-  assert.equal(view.host.querySelector('.markdown').textContent, BIG.trim(), 'all of it showed');
-  assert.ok(grew.length >= 6, `over frames: ${grew}`);
-  assert.ok(Math.max(...grew) < BIG.length / 3, `no frame takes most of it: ${grew}`);
-  assert.ok(fading(view.host).length > 0, 'fading in');
   await view.cleanup();
 });
 
@@ -704,29 +674,4 @@ test('coding: a trailing footer after a changes card waits until paced backlog f
     host.querySelector('.response-footer-trailing'),
     'trailing Completed footer appears once full text is revealed'
   );
-});
-
-test('MarkdownDocumentView UnitWaiting renders height-preserving plain-text fallback for non-fenced pending prose', async (t) => {
-  const { MarkdownDocumentView } = await import('./MarkdownDocumentView.tsx');
-  const host = document.createElement('div');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(() => act(async () => root.unmount()));
-  const prose = 'Waiting for async worker parse to settle.';
-  await act(async () =>
-    root.render(
-      React.createElement(MarkdownDocumentView, {
-        root: {
-          key: 'root',
-          items: [{ key: 'u0', node: null, text: prose, pending: true, base: 0, from: 0, end: 0, held: false }],
-        },
-        fadeTimeline: null,
-        copyControl: () => null,
-      })
-    )
-  );
-  const plain = host.querySelector('p.markdown-plain');
-  assert.ok(plain, 'renders plain-text paragraph fallback while pending');
-  assert.equal(plain.textContent, prose);
-  assert.ok(host.querySelector('[data-transcript-pending]'), 'retains pending marker until parsed');
 });

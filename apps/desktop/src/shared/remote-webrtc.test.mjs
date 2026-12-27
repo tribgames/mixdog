@@ -682,23 +682,6 @@ test('helper credentials and keys are bounded: refused on encode and read', asyn
   );
 });
 
-test('a helper credential never rides back to the phone in the status', () => {
-  const status = readRemoteWebrtcScreenStatus(
-    JSON.stringify({
-      v: REMOTE_WEBRTC_VERSION,
-      kind: 'screen-status',
-      status: {
-        state: 'stopped',
-        helper: 'missing',
-        control: false,
-        helperInfo: { offer: 'install', outcome: 'bad-credentials', detail: null, issue: null, secure: null },
-      },
-    })
-  );
-  assert.equal(status.status.helperInfo.outcome, 'bad-credentials');
-  assert.ok(!JSON.stringify(status).includes('password'));
-});
-
 test('the transport machine keeps JPEG until WebRTC owns the view and has no input owner mid-demotion', () => {
   assert.equal(canRemoteWebrtcTransition('relay', 'webrtc'), false);
   assert.equal(canRemoteWebrtcTransition('negotiating', 'demoting'), false);

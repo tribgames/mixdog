@@ -37,18 +37,6 @@ test('software-composited offscreen pages round their pixel size down', () => {
   }
 });
 
-test('rounding follows the supplied rendering path, not any later acceleration report', () => {
-  const bounds = { width: 1281, height: 721 };
-  let accelerationReported = true;
-  const startupSharedTexture = true;
-  const pixels = () => browserFramePixels(owner(bounds, bounds), true, startupSharedTexture, screen(1.25));
-  const before = pixels();
-  accelerationReported = false;
-  assert.equal(accelerationReported, false);
-  assert.deepEqual(pixels(), before);
-  assert.deepEqual(before, { width: 1602, height: 902 });
-});
-
 test('native page windows composite their client area at their own display scale', () => {
   const matched = [];
   for (const [scale, bounds, content, expected] of [

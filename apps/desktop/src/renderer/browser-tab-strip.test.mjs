@@ -11,7 +11,7 @@ const { dom } = installTestDom(null, {
 });
 const { BrowserTabStrip } = await import('./BrowserTabStrip.tsx');
 
-test('tab chrome selects and closes exact pages, creates a tab, and exposes restore without reopening the page', async () => {
+test('tab chrome selects and closes exact pages and creates a tab', async () => {
   const host = document.createElement('main');
   document.body.append(host);
   const root = createRoot(host);
@@ -52,8 +52,6 @@ test('tab chrome selects and closes exact pages, creates a tab, and exposes rest
     assert.equal(host.querySelector('[role="tab"]').getAttribute('aria-selected'), 'true');
     await act(async () => host.querySelector('[aria-label="Close tab: Login"]').click());
     await act(async () => host.querySelector('[aria-label="New tab"]').click());
-    // Expand/restore moved to the shared header row beside the tab strip.
-    assert.equal(host.querySelector('[aria-label="Expand browser"]'), null);
     assert.deepEqual(calls, [['select', 'p2'], ['select', 'p1'], ['close', 'p2'], ['create']]);
   } finally {
     await act(async () => root.unmount());

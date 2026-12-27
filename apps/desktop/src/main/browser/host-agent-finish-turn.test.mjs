@@ -31,36 +31,15 @@ function fixture() {
     };
     return { guest, window };
   };
-  const gate = { busy: false };
-  const owner = createBrowserPageOwner({ sessions, create: makePage, initialize() {}, busy: () => gate.busy });
+  const owner = createBrowserPageOwner({ sessions, create: makePage, initialize() {}, busy: () => false });
   const closed = [];
   const taskLifecycle = createBrowserTaskLifecycle({
     close: (page) => closed.push(page),
     canClose: () => true,
   });
   const host = { taskLifecycle, sessions, lifecycle: owner };
-  return { sessions, owner, host, makePage, gate };
+  return { sessions, owner, host, makePage };
 }
-
-test('a turn that ends while a command still uses the blank leaves it for the next turn end', async () => {
-  const { sessions, owner, host, makePage, gate } = fixture();
-  const blank = await owner.ensure('s');
-  const popup = makePage();
-  sessions.setBackgroundPage('s', 'popup-1', {
-    guest: popup.guest,
-    window: popup.window,
-    kind: 'popup',
-    lastUsedAt: 0,
-  });
-  sessions.setAgentPage('s', popup.guest, 1);
-  gate.busy = true;
-  finishBrowserTurn(host, 's', 1, { aborted: false });
-  assert.equal(blank.destroyed, false);
-  gate.busy = false;
-  sessions.setAgentPage('s', popup.guest, 2);
-  finishBrowserTurn(host, 's', 2, { aborted: false });
-  assert.equal(blank.destroyed, true);
-});
 
 test('finishing a turn closes the implicit blank the agent has left, through the real turn end', async () => {
   const { sessions, owner, host, makePage } = fixture();

@@ -8,7 +8,6 @@ import { STREAMED_REPLIES } from './test-support/streamed-replies.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 import { parseMarkdownToHast } from './markdown-ast';
-import { markdownComponents } from './markdown-components';
 import {
   containsMarkdownMath,
   parseStreamingMarkdownAst,
@@ -354,16 +353,6 @@ function countingCopyControl() {
   }
   return { CopyControl, counts };
 }
-
-test('markdown component types are created once per copy control', () => {
-  const First = () => null;
-  const Second = () => null;
-  const components = markdownComponents(First);
-  assert.equal(markdownComponents(First), components);
-  assert.equal(markdownComponents(First).pre, components.pre);
-  assert.equal(markdownComponents(First).table, components.table);
-  assert.notEqual(markdownComponents(Second).pre, components.pre);
-});
 
 test('a table states on its element whether it is wide or narrow', () => {
   const table = (columns) =>

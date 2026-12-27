@@ -170,24 +170,6 @@ test('the card names the chat it docks in and the bot; a denial note reaches the
   setBrowserApprovalHooks({});
 });
 
-test('a focused window shows the card without a notification', async () => {
-  const window = fakeWindow(true);
-  let notified = 0;
-  setBrowserApprovalHooks({
-    resolveRequester: async () => ({ name: 'bot' }),
-    notify: () => {
-      notified += 1;
-    },
-  });
-  const pending = requestBrowserApproval(window, request());
-  await settle();
-  assert.equal(window.sent[0].payload.requester, 'bot');
-  assert.equal(notified, 0);
-  decideBrowserApproval(window.contents, window.sent[0].payload.id, 'once');
-  assert.equal(await pending, true);
-  setBrowserApprovalHooks({});
-});
-
 test('the card is in every window that shows the session, and the first answer closes it in all', async () => {
   const main = fakeWindow(false);
   const apart = fakeWindow(true);

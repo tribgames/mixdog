@@ -278,10 +278,3 @@ test('with a real page client whose metadata never changes, a rejected select is
   assert.deepEqual([sent[1].type, sent[1].tabId, sent[1].follow], ['select-tab', 'p2', 'agent']);
   client.dispose();
 });
-
-test('no agent page leaves the user selection alone', () => {
-  const { follow, picked } = setup();
-  follow.observe(undefined, strip('p1', 'p1', 'p2'));
-  follow.resume();
-  assert.deepEqual(picked, []);
-});

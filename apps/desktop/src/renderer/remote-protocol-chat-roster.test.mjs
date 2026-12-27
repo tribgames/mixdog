@@ -190,8 +190,8 @@ const sharedOf = (handed) => ({
 });
 
 // ── PH-1: a wired chat call's requests carry that call's transmission claim ─────────────────────────────────────────────────────────
-/** Every request of four chat calls through the real router; `wire` may replace what the adapter is handed. */
-async function writtenThrough(wire = (adapter) => adapter) {
+/** Every request of four chat calls through the real router. */
+async function writtenThrough() {
   const written = [];
   const client = {
     call: async (method, params, options) => {
@@ -217,7 +217,7 @@ async function writtenThrough(wire = (adapter) => adapter) {
     roster: { summaries: createThreadRowSummaries() },
   });
   const host = { ctx: { sessionsCatalog: { publish() {} } }, client: () => client, declareLane() {} };
-  const router = createProtocolRouter([wire(adapter, client)], {
+  const router = createProtocolRouter([adapter], {
     host,
     started: async () => undefined,
     synced: async () => undefined,
@@ -242,26 +242,6 @@ test('a chat call wired through the router writes every request with its own cla
   assert.ok(
     made.every((c) => c !== client),
     "what the adapter was built from is the call's scoped client"
-  );
-});
-
-// Negative control: the same adapter built once from a captured client (what `install` hands over) loses every claim, so the test above
-// would fail for it.
-test('negative control: an adapter built once with a captured client writes unclaimed requests', async () => {
-  const captured = (adapter, client) => {
-    const calls = Object.fromEntries(
-      Object.entries(adapter.calls).map(([name, call]) => [
-        name,
-        (params, host) => call(params, { ...host, client: () => client }),
-      ])
-    );
-    return { ...adapter, calls };
-  };
-  const { written } = await writtenThrough(captured);
-  assert.notEqual(written.length, 0);
-  assert.ok(
-    written.every((request) => request.sent === undefined),
-    'no request carries a claim'
   );
 });
 

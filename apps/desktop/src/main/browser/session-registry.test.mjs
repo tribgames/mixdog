@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { createBrowserCommandQueue } from './command-queue.ts';
 import { createBrowserTabs } from './tabs.ts';
 import { BrowserSessionRegistry, browserSessionId } from './session-registry.ts';
 
@@ -235,30 +234,6 @@ test('removing or moving an opener severs surviving popup opener references whil
   registry.clearBackgroundPages();
   assert.equal(livePopup.opener, undefined);
   assert.equal(livePopup.openerPageId, 'p1');
-});
-
-test('Browser Use command queues serialize per session instead of globally', () => {
-  const queue = createBrowserCommandQueue({
-    chains: new Map(),
-    pendingReads: new Map(),
-    sessionId: (command) => browserSessionId(command.session_id),
-    backgroundEntryByPageId: () => null,
-    run: async () => ({ text: 'ok' }),
-    bounded: async (operation) => await operation,
-    readOnlyActions: new Set(),
-    commandTimeoutMs: 45_000,
-  });
-
-  assert.equal(queue.commandQueueKey({ action: 'navigate', session_id: 'alpha' }), 'session:alpha:foreground');
-  assert.equal(
-    queue.commandQueueKey({
-      action: 'navigate',
-      session_id: 'beta',
-      background: true,
-      tab: 'research',
-    }),
-    'session:beta:background:research'
-  );
 });
 
 test('tab listing and named background targeting cannot cross session owners', () => {

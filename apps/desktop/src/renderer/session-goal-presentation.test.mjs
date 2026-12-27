@@ -364,7 +364,7 @@ test('closing the drawer drops an armed Stop confirmation', async () => {
   }
 });
 
-test('active child work keeps only an active Goal running while a separate approval is waiting', () => {
+test('active child work keeps only an active Goal running while a separate approval is waiting; terminal states stay themselves', () => {
   assert.equal(goalDisplayStatus({ status: 'paused' }, { busy: false }, true), 'paused');
   assert.equal(goalDisplayStatus({ status: 'active' }, { busy: true, toolApproval: { id: 'approval' } }), 'paused');
   assert.equal(
@@ -375,6 +375,9 @@ test('active child work keeps only an active Goal running while a separate appro
     goalDisplayStatus({ status: 'paused' }, { busy: true, toolApproval: { id: 'approval' } }, true),
     'paused'
   );
+  for (const status of ['complete', 'blocked', 'usage_limited', 'duration_reached']) {
+    assert.equal(goalDisplayStatus({ status }, { busy: true, shellJobs: { count: 1 } }, true), status);
+  }
 });
 
 test('the live Goal icon follows Goal changes, not approval release or command execution', async () => {
@@ -414,12 +417,6 @@ test('the live Goal icon follows Goal changes, not approval release or command e
     await act(async () => root.unmount());
     defaultSessionLaneStore.clear();
     host.remove();
-  }
-});
-
-test('terminal Goal states do not become reply activity merely because the session is busy', () => {
-  for (const status of ['complete', 'blocked', 'usage_limited', 'duration_reached']) {
-    assert.equal(goalDisplayStatus({ status }, { busy: true, shellJobs: { count: 1 } }, true), status);
   }
 });
 

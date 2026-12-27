@@ -118,6 +118,11 @@ test('reconnect text keeps English as authored and localizes the counter and an 
     await i18n.changeLanguage('en');
     assert.equal(reconnectActivityVerb('Connection lost · retry 1/3 in 15s'), 'Connection lost · retry 1/3 in 15s');
     await switchLanguage('ko');
+    assert.equal(
+      reconnectActivityVerb('Connection interrupted · retry 7 in 60s'),
+      '다시 연결 중… 7 · 1분 후 재시도',
+      'a retry with no end shows the attempt number alone'
+    );
     assert.equal(reconnectActivityVerb('Reconnecting... 2/3'), `${catalog('ko')['Reconnecting…']} 2/3`);
     assert.equal(
       reconnectActivityVerb('Connection interrupted · retry 1/5 in 210s'),
@@ -142,6 +147,7 @@ test('each retry reason has its own wording and only a lost connection says reco
       'Provider rejected the sign-in': '프로바이더 로그인 거부됨… 2/5 · 15초 후 재시도',
       'No progress 10m': '프로바이더 응답 끊김… 2/5 · 15초 후 재시도',
       'No first response 30s': '프로바이더 응답 대기 중… 2/5 · 15초 후 재시도',
+      'Safety filter refused the reply': '안전 정책으로 응답 거부됨… 2/5 · 15초 후 재시도',
       'Connection interrupted': '다시 연결 중… 2/5 · 15초 후 재시도',
     };
     for (const [reason, expected] of Object.entries(reasons)) {
@@ -149,26 +155,6 @@ test('each retry reason has its own wording and only a lost connection says reco
       assert.equal(verb, expected, reason);
       assert.equal(verb.startsWith(reconnecting), reason === 'Connection interrupted', reason);
     }
-  } finally {
-    await i18n.changeLanguage('en');
-  }
-});
-
-test('a retry after a safety-filter refusal reads as a refusal, not a lost connection', async () => {
-  try {
-    await switchLanguage('ko');
-    const verb = reconnectActivityVerb('Safety filter refused the reply · retry 1/3 in 2s');
-    assert.equal(verb, '안전 정책으로 응답 거부됨… 1/3 · 2초 후 재시도');
-    assert.ok(!verb.includes(catalog('ko')['Reconnecting…']));
-  } finally {
-    await i18n.changeLanguage('en');
-  }
-});
-
-test('a retry with no end shows the attempt number alone', async () => {
-  try {
-    await switchLanguage('ko');
-    assert.equal(reconnectActivityVerb('Connection interrupted · retry 7 in 60s'), '다시 연결 중… 7 · 1분 후 재시도');
   } finally {
     await i18n.changeLanguage('en');
   }

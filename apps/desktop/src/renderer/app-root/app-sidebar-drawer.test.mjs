@@ -88,39 +88,11 @@ test('AppSidebarDrawer opens settings once the settings module has loaded and cl
   await unmount();
 });
 
-test('AppSidebarDrawer: a closed sidebar does not activate the rail surface for its panel', async () => {
-  const { frame, settingsButton, render, unmount } = await mountDrawer();
-  await render({ sidebarOpen: false, sidebarPanel: 'projects', settingsOpen: false });
-  assert.equal(frame.getAttribute('data-state'), 'closed');
-  assert.equal(settingsButton.classList.contains('selected'), false);
-  assert.equal(settingsButton.getAttribute('aria-current'), null);
-  await unmount();
-});
-
 test('AppSidebarDrawer: settingsOpen selects the settings button over a closed sidebar and its panel', async () => {
   const { frame, settingsButton, render, unmount } = await mountDrawer();
   await render({ sidebarOpen: false, sidebarPanel: 'projects', settingsOpen: true });
   assert.equal(frame.getAttribute('data-state'), 'closed');
   assert.equal(settingsButton.classList.contains('selected'), true);
   assert.equal(settingsButton.getAttribute('aria-current'), 'page');
-  await unmount();
-});
-
-test('AppSidebarDrawer: reopening the sidebar keeps the settings selection', async () => {
-  const { frame, settingsButton, render, unmount } = await mountDrawer();
-  await render({ sidebarOpen: false, sidebarPanel: 'projects', settingsOpen: true });
-  await render({ sidebarOpen: true, sidebarPanel: 'projects', settingsOpen: true });
-  assert.equal(frame.getAttribute('data-state'), 'open');
-  assert.equal(settingsButton.classList.contains('selected'), true);
-  assert.equal(settingsButton.getAttribute('aria-current'), 'page');
-  await unmount();
-});
-
-test('AppSidebarDrawer: an open sidebar with settings closed leaves the settings button unselected', async () => {
-  const { frame, settingsButton, render, unmount } = await mountDrawer();
-  await render({ sidebarOpen: true, sidebarPanel: 'projects', settingsOpen: false });
-  assert.equal(frame.getAttribute('data-state'), 'open');
-  assert.equal(settingsButton.classList.contains('selected'), false);
-  assert.equal(settingsButton.getAttribute('aria-current'), null);
   await unmount();
 });

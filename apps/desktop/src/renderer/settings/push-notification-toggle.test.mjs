@@ -16,10 +16,6 @@ function withBrowser(t, browser, nav) {
   Object.defineProperty(globalThis, 'navigator', { value: nav, configurable: true, writable: true });
 }
 
-test('an unsupported retryable failure is a generic note, not "no push service"', () => {
-  assert.equal(pushEnableFailureNote(new PushEnableError('failed')), 'Could not turn notifications on. Try again.');
-});
-
 test('iOS Safari outside a Home Screen install is told to install; the other surfaces are unchanged', (t) => {
   const api = { pushPublicKey: async () => 'key' };
   // iOS Safari tab: no Notification/PushManager, and `standalone` exists as false.
@@ -49,6 +45,7 @@ test('a failed turn-on names what failed instead of always blaming the connectio
   assert.match(pushEnableFailureNote(new PushEnableError('blocked')), /site settings/u);
   assert.match(pushEnableFailureNote(new PushEnableError('outdated')), /^Update Mixdog on this PC/u);
   assert.match(pushEnableFailureNote(new PushEnableError('unreachable')), /Check the connection to your desktop/u);
+  assert.equal(pushEnableFailureNote(new PushEnableError('failed')), 'Could not turn notifications on. Try again.');
   assert.equal(pushEnableFailureNote(new Error('boom')), 'Could not turn notifications on. Try again.');
 });
 

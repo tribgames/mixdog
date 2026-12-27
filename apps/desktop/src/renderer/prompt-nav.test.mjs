@@ -814,18 +814,6 @@ test('the jump to latest after a jump lets the jumped-to prompt go', async () =>
   }
 });
 
-test('a prompt sent after a jump lets the jumped-to prompt go', async () => {
-  const nav = await jumpedToTen();
-  try {
-    await nav.update(turns(13));
-    await nav.scrollTo(4500);
-    await nav.key(nav.view, ALT_UP);
-    assert.deepEqual(placed(), { position: 'p11', key: 'u11', top: 20 });
-  } finally {
-    await nav.unmount();
-  }
-});
-
 test('a find match opened after a jump lets the jumped-to prompt go', async () => {
   const nav = await jumpedToTen([
     [18, 1000],

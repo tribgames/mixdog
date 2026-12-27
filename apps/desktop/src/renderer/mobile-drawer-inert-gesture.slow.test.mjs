@@ -441,15 +441,6 @@ function assertInertInsideClose({ log, flips }) {
   assert.equal(flips.at(-1), true, 'a transform transition was running when inert landed');
 }
 
-test('a drag released mid-travel glides the drawer open, reachable from the drag', async (t) => {
-  const page = await launch(t);
-  assert.deepEqual(await closedState(page), CLOSED);
-  await drag(page, 4, 280);
-  assert.deepEqual((await finish(page)).filter((entry) => entry !== 'live').slice(0, 2), ['run', 'end']);
-  assert.deepEqual(await page.evaluate(() => state()), OPEN);
-  assertReachableThroughOpen(await record(page));
-});
-
 test('a drag released mid-travel glides the drawer closed, inert inside the glide', async (t) => {
   const page = await launch(t);
   await openInstantly(page);
@@ -461,9 +452,13 @@ test('a drag released mid-travel glides the drawer closed, inert inside the glid
   assert.deepEqual(await closedState(page), CLOSED);
 });
 
-test('the close slide runs on the compositor, so the inert restyle inside it does not stall it', async (t) => {
+test('a tap opens the drawer reachable from its start and closes it inert inside the slide, which runs on the compositor', async (t) => {
   const page = await launch(t);
-  await openInstantly(page);
+  await tap(page);
+  await finish(page);
+  assert.deepEqual(await page.evaluate(() => state()), OPEN);
+  assertReachableThroughOpen(await record(page));
+  await page.evaluate(() => settled());
   await page.addStyleTag({ content: HELD_SLIDE });
   await page.tracing.start({ categories: ['blink.animations', 'devtools.timeline'] });
   await tap(page);
@@ -486,19 +481,6 @@ test('the close slide runs on the compositor, so the inert restyle inside it doe
     [],
     'the close slide runs on the compositor (no compositeFailed)'
   );
-  assertInertInsideClose(await record(page));
-});
-
-test('a tap opens the drawer reachable from its start and closes it inert inside the slide', async (t) => {
-  const page = await launch(t);
-  await tap(page);
-  await finish(page);
-  assert.deepEqual(await page.evaluate(() => state()), OPEN);
-  assertReachableThroughOpen(await record(page));
-  await page.evaluate(() => settled());
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await tap(page);
-  await finishClose(page);
   assertInertInsideClose(await record(page));
   await page.evaluate(() => settled());
   assert.deepEqual(await closedState(page), CLOSED);
@@ -538,6 +520,7 @@ test('a clamped drag-close hands its paint over at the commit, with no slide', a
 // Mid-travel release: a real glide, then (during the hold) the class takes over.
 test('a mid-travel release glides once, and the hold hand-off starts no second slide', async (t) => {
   const page = await launch(t);
+  assert.deepEqual(await closedState(page), CLOSED);
   await drag(page, 4, 280);
   await page.waitForFunction(() => log.includes('end') && log.includes('clear'));
   await page.evaluate(async () => {
@@ -555,6 +538,7 @@ test('a mid-travel release glides once, and the hold hand-off starts no second s
     'dropping the paint started no second slide'
   );
   assertReachableThroughOpen(recorded);
+  assert.deepEqual(await page.evaluate(() => state()), OPEN);
 });
 
 // The class target differs from the paint (a programmatic reversal while the
@@ -727,14 +711,6 @@ test('a row tapped while the button-opened drawer still slides in opens its sess
   await tap(page);
   const log = await tapMidSlide(page, ROW, 'resume');
   assert.ok(landedInSlide(log, 'resume'), `the row took the tap inside the slide: ${log}`);
-});
-
-test('a row tapped while an edge-swiped drawer still glides open opens its session', async (t) => {
-  const page = await launch(t);
-  await page.addStyleTag({ content: HELD_SLIDE });
-  await drag(page, 4, 200);
-  const log = await tapMidSlide(page, ROW, 'resume');
-  assert.ok(landedInSlide(log, 'resume'), `the row took the tap inside the glide: ${log}`);
 });
 
 test('the session list scrolls under a finger while the drawer still slides in', async (t) => {

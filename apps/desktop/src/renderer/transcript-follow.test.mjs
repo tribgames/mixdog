@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { nextTranscriptHistoryLimit } from './transcript-history.ts';
-import { shouldDeferTranscriptScrollAdjustment } from './TranscriptList.tsx';
 import {
   clampTranscriptSelectionPoint,
   nearestTranscriptSelectionRow,
@@ -18,13 +17,6 @@ test('transcript history grows in bounded pages only at a full window', () => {
   assert.equal(nextTranscriptHistoryLimit(1300, 1024), 1812);
   // No item ceiling: a full window pages on to the first message.
   assert.equal(nextTranscriptHistoryLimit(8192, 8192), 8704);
-});
-
-test('every active reader gesture defers corrective transcript scroll writes', () => {
-  assert.equal(shouldDeferTranscriptScrollAdjustment(true), true);
-  // The core sets isScrolling for its own corrective writes, so treating that
-  // as ownership left an untouched transcript bouncing on the deferred flush.
-  assert.equal(shouldDeferTranscriptScrollAdjustment(false), false);
 });
 
 test('a touch scroll owns the viewport through the finger and its whole fling', () => {
@@ -463,37 +455,6 @@ test('a scroll up into the band, or one resting there, does not take follow back
     assert.equal(state.native, reading, "the reader's offset is untouched");
   } finally {
     await rig.cleanup();
-  }
-});
-
-test('arriving at the true bottom re-engages follow at once (a wheel) or at the lift (a finger)', async () => {
-  for (const input of ['wheel', 'touch']) {
-    const reader = await mountReturningReader();
-    try {
-      if (input === 'wheel') {
-        await reader.wheel(100);
-        await reader.scroll(reader.max());
-        assert.equal(reader.follow.followingRef.current, true, `${input}: the arrival itself re-engages`);
-      } else {
-        await reader.touch.start(300);
-        await reader.touch.move(200);
-        await reader.scroll(reader.max());
-        assert.equal(reader.follow.followingRef.current, false, `${input}: not while the finger is down`);
-        await reader.touch.end();
-        assert.equal(reader.follow.followingRef.current, true, `${input}: the lift at the end re-engages`);
-        await reader.touch.scrollend();
-      }
-      // The timeline still waits out the reader's gesture before it writes.
-      await reader.grow(40);
-      assert.deepEqual(reader.writes, [], `${input}: nothing pushes the content under the reader's hand`);
-      await reader.idle();
-      await reader.grow(40);
-      assert.equal(reader.native(), reader.max(), `${input}: growth is pinned once the reader is done`);
-      await reader.grow(40);
-      assert.equal(reader.native(), reader.max(), `${input}: and stays there`);
-    } finally {
-      await reader.cleanup();
-    }
   }
 });
 

@@ -23,15 +23,12 @@ const { getChatTextScale, getChatTextSize, installChatTextSize, setChatTextSize 
   './chat-text-size-preference.ts'
 );
 
-test('chat text size defaults to scale 1 with nothing stored', () => {
-  assert.equal(getChatTextSize(), 'default');
-  assert.equal(getChatTextScale(), 1);
-});
-
-test('an invalid stored value falls back to the default size', () => {
-  storage.set(KEY, 'huge');
-  assert.equal(getChatTextSize(), 'default');
-  assert.equal(getChatTextScale(), 1);
+test('chat text size is the default at scale 1 with nothing or an invalid value stored', () => {
+  for (const stored of [undefined, 'huge']) {
+    if (stored) storage.set(KEY, stored);
+    assert.equal(getChatTextSize(), 'default', String(stored));
+    assert.equal(getChatTextScale(), 1, String(stored));
+  }
 });
 
 test('set persists the size per device and get reads it back', () => {

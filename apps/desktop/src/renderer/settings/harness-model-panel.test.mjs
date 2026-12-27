@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import test from 'node:test';
 
 import React, { act } from 'react';
@@ -32,8 +30,6 @@ window.mixdogDesktop = { setTitleBarDimmed() {}, rendererDiagnostic() {} };
 const { createRoot } = await import('react-dom/client');
 const { HarnessModelPanel, modelFamilyOf, normalizeModelRuleRoles } = await import('./harness-model-panel.tsx');
 const { HARNESS_MODEL_RULE_ROLES } = await import('./harness-types.ts');
-
-const REPO_ROOT = resolve(import.meta.dirname, '../../../../..');
 
 const makeFile = (id, body, extra = {}) => ({
   group: 'model',
@@ -130,16 +126,6 @@ async function setControlValue(node, value) {
 
 const findButton = (root, text) =>
   [...root.querySelectorAll('button')].find((node) => node.textContent.trim() === text);
-
-test('the shipped model rules directory holds the opus-5-5-language rule file', () => {
-  const dir = resolve(REPO_ROOT, 'src/rules/models');
-  const markdown = readdirSync(dir).filter((name) => name.endsWith('.md'));
-  assert.deepEqual(markdown, ['opus-5-5-language.md']);
-  assert.match(readFileSync(resolve(dir, 'opus-5-5-language.md'), 'utf8'), /\{language\}/);
-
-  const tailRules = readFileSync(resolve(REPO_ROOT, 'native/core/crates/mixdog-agent/src/tail_rules.rs'), 'utf8');
-  assert.equal(tailRules.includes('opus-5-5-language'), false);
-});
 
 test('a whole family is the folded id prefix the core matches, routing and Bedrock prefixes dropped', () => {
   assert.equal(modelFamilyOf('openai/gpt-6.3'), 'gpt-6-3');
@@ -499,34 +485,4 @@ test('rows read their reach once per target and warn about stale values and rule
     ['lead', 'mixy', 'bot'],
     [],
   ]);
-});
-
-test('Korean locale entries match approved mockup labels and user copy decision', () => {
-  const ko = JSON.parse(readFileSync(resolve(import.meta.dirname, '../locales/ko.json'), 'utf8'));
-  assert.equal(ko['Reset to default'], '기본값');
-  assert.equal(ko['Individual instructions'], '개별 지침');
-  assert.equal(ko['Add model instruction'], '모델별 지침 추가');
-  assert.equal(ko['Edit model instruction'], '모델별 지침 편집');
-  assert.equal(ko['No instructions added yet.'], '아직 추가한 지침이 없습니다.');
-  assert.equal(ko['Instruction content'], '지침 내용');
-  assert.equal(ko['Select at least one role.'], '역할을 하나 이상 선택하세요.');
-  assert.equal(ko['e.g. Keep responses short'], '예: 짧은 응답 유지');
-  assert.equal(ko['Enter instructions to apply to this model.'], '이 모델에 추가로 적용할 지침을 입력하세요.');
-  assert.equal(ko['Enter a title.'], '제목을 입력하세요.');
-  assert.equal(ko['Enter instructions.'], '내용을 입력하세요.');
-  assert.equal(ko['Enter a title to save.'], '저장하려면 제목을 입력하세요.');
-  assert.equal(ko['Enter instructions to save.'], '저장하려면 본문을 입력하세요.');
-  assert.equal(ko['Model rule: Provider'], '제공자');
-  assert.equal(ko['Model rule: Lead'], '리드');
-  assert.equal(ko['Model rule: Response language'], '응답 언어');
-  assert.equal(ko['All providers'], '모든 제공자');
-  assert.equal(ko['{{first}} and {{rest}} more'], '{{first}} 외 {{rest}}');
-  assert.equal(ko['All in family'], '계열 전체');
-  assert.equal(ko['Enter a pattern…'], '패턴 입력…');
-  assert.equal(ko['{{count}} routes_other'], '{{count}}개 경로');
-  assert.equal(ko['Model rule: No match'], '미적용');
-  assert.equal(ko['Model rule: Not configured'], '미설정');
-  assert.equal(ko['Model rule: Language unknown'], '언어 미확인');
-  assert.equal(ko['Model rule: Applies to'], '적용 대상');
-  assert.equal(ko['Applies from the next request'], '다음 요청부터 적용');
 });

@@ -216,27 +216,22 @@ function assertPhoneBoot(dom, { ios = false } = {}) {
   assert.equal(dom.window.document.documentElement.hasAttribute('data-mixdog-ios-web'), ios);
 }
 
-for (const [device, model] of [
-  ['Pixel', 'Pixel 8'],
-  ['Samsung', 'SM-S928N'],
-]) {
-  test(`Android ${device} boot preserves device-width like iOS`, () => {
-    const dom = new JSDOM(
-      '<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body></body></html>',
-      { runScripts: 'outside-only', url: 'https://mixdog.test/' }
-    );
-    Object.defineProperty(dom.window.navigator, 'userAgent', {
-      configurable: true,
-      value: `Mozilla/5.0 (Linux; Android 15; ${model}) AppleWebKit/537.36 Chrome/131 Mobile`,
-    });
-    try {
-      evalBoot(dom);
-      assertPhoneBoot(dom);
-    } finally {
-      closeWindow(dom);
-    }
+test('Android boot preserves device-width like iOS', () => {
+  const dom = new JSDOM(
+    '<!doctype html><html><head><meta name="viewport" content="width=device-width"></head><body></body></html>',
+    { runScripts: 'outside-only', url: 'https://mixdog.test/' }
+  );
+  Object.defineProperty(dom.window.navigator, 'userAgent', {
+    configurable: true,
+    value: 'Mozilla/5.0 (Linux; Android 15; Pixel 8) AppleWebKit/537.36 Chrome/131 Mobile',
   });
-}
+  try {
+    evalBoot(dom);
+    assertPhoneBoot(dom);
+  } finally {
+    closeWindow(dom);
+  }
+});
 
 test('installed phone boot promotes only its locale and preserves asset priority', () => {
   const dom = new JSDOM(

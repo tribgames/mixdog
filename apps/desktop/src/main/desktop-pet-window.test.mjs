@@ -438,17 +438,6 @@ test('drag moves that a newer one overtook are not resolved: the last move and t
   assert.deepEqual(stored().positions, { 1: { x: start.x - 40, y: start.y } });
 });
 
-test('an unset overlay preference is off and opens no window; a stored true stays on', async () => {
-  const unset = await started({ prefs: { enabled: undefined } });
-  assert.equal(unset.pet.config().enabled, false);
-  assert.equal(unset.windows.length, 0, 'never chosen: no overlay');
-  unset.pet.dispose();
-  const chosen = await started({ prefs: { enabled: true } });
-  assert.equal(chosen.pet.config().enabled, true);
-  assert.equal(chosen.windows.length, 1, 'an explicit on keeps showing it');
-  chosen.pet.dispose();
-});
-
 test('the overlay turned on persists; off persists across a restart; on and quit', async () => {
   const fresh = await started({ prefs: { enabled: undefined } });
   assert.equal(fresh.windows.length, 0);

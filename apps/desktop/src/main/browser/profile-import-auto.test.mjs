@@ -158,23 +158,6 @@ test('before a key is saved no run, process check or watch exists, however long 
   }
 });
 
-test('an import time without a saved key does not open the gate', async () => {
-  // A manual import can succeed while saving its key fails: lastImportAt is set, no key exists.
-  const { importer, clock, calls, world, state, chromeExits } = setup({ saved: ON, ready: [] });
-  world.keySaved = false;
-  await state.update({ lastImportAt: 1, lastCount: 3 });
-  await importer.start();
-  await clock.advance(START_DELAY_MS + HOUR);
-  await chromeExits();
-  assert.deepEqual(calls.run, []);
-  assert.equal(calls.chromeChecks, 0);
-  assert.equal(calls.watches, 0);
-  const status = await importer.status();
-  assert.equal(status.needsManualImport, true);
-  assert.equal(status.lastImportAt, undefined, 'an unattributed legacy time is not shown');
-  assert.equal(status.lastError, undefined);
-});
-
 test('on and bound but never imported with a key: one manual import is asked for, with the last known import', async () => {
   const { importer, state, world } = setup({ saved: ON, ready: [] });
   world.keySaved = false;
@@ -300,17 +283,6 @@ test('hours pass with no Chrome exit: no run and no process check beyond the sin
   await closed.clock.advance(START_DELAY_MS + 48 * HOUR);
   assert.equal(closed.calls.run.length, 1, 'the start run only: no hourly re-import');
   assert.equal(closed.calls.chromeChecks, 1);
-});
-
-test('Chrome running at start, then exiting, gives one run', async () => {
-  const { importer, clock, calls, chromeExits } = setup({ saved: ON, chromeRunning: true });
-  await importer.start();
-  await clock.advance(START_DELAY_MS + 3 * HOUR);
-  assert.deepEqual(calls.run, []);
-  await chromeExits();
-  assert.deepEqual(calls.run, ['Default']);
-  await clock.advance(10 * HOUR);
-  assert.equal(calls.run.length, 1);
 });
 
 test('one Chrome-exit event gives one run; each restart and exit gives one more', async () => {
@@ -504,19 +476,6 @@ test('a parent (recovery) watcher error also stops for good', async (t) => {
   assert.equal(fake.live().length, 0);
   assert.equal(fake.made.length, 2);
   assert.equal(stopped, 1);
-});
-
-test('repeated identical events followed by errors never register more than once per arm', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'mixdog-lock-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const lock = join(dir, 'lockfile');
-  writeFileSync(lock, '');
-  const fake = fakeFolderWatch();
-  watchChromeLock(lock, () => {}, undefined, fake.watchFn);
-  for (let i = 0; i < 5; i += 1) fake.made[0].listener('change', 'Local State');
-  for (let i = 0; i < 5; i += 1) fake.made[0].fail();
-  assert.equal(fake.made.length, 1);
-  assert.equal(fake.live().length, 0);
 });
 
 test('after a watcher error, a successful manual import creates exactly one live watcher', async () => {

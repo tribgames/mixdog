@@ -17,7 +17,7 @@ const { restore } = installTestDom(null, {
 after(restore);
 
 const { createRoot } = await import('react-dom/client');
-const { ComposerRouteLabel, routeLabelParts, useRouteLabelParts } = await import('./composer-route-label.tsx');
+const { ComposerRouteLabel, useRouteLabelParts } = await import('./composer-route-label.tsx');
 const { ComposerModelLine } = await import('./ComposerFooter.tsx');
 const { useMenuDismiss } = await import('./menu-dismiss.ts');
 
@@ -183,9 +183,4 @@ test('phone line: simple shows none, basic the readout alone, detail the readout
   assert.equal(await render('simple'), null);
   assert.deepEqual(await render('basic'), ['composer-usage-readout']);
   assert.deepEqual(await render('detail'), ['composer-usage-readout', 'composer-route-label']);
-});
-
-test('the label names the workflow from the second one on', () => {
-  assert.deepEqual(routeLabelParts(BOTH), { workflow: 'Review', mode: 'Swarm' });
-  assert.deepEqual(routeLabelParts(MODE_ONLY), { workflow: '', mode: 'Solo' });
 });

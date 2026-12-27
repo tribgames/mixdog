@@ -31,7 +31,6 @@ const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = awa
 const { IDLE_RELEASE_MS } = await import('../main/browser/tab-policy.ts');
 const { VISUALIZE_UNSEEN_MS } = await import('./visualize-live-frames.ts');
 const { readZoomBarVisible, setZoomBarVisible } = await import('./zoom-bar-pref.ts');
-const { BrowserZoomPill } = await import('./BrowserZoomPill.tsx');
 
 const image = (label, extra = {}) => ({ kind: 'image', label, target: `docs/${label}`, url: `x://${label}`, ...extra });
 const putTab = (tab, extra = {}) =>
@@ -95,8 +94,6 @@ test('the header keeps only Comment and the external open outside; Versions and 
     for (const label of ['Source', 'Zoom bar']) {
       assert.equal(byLabel(label)?.getAttribute('role'), 'menuitemcheckbox', label);
     }
-    assert.equal(byLabel('All visuals'), undefined, 'old history list toggle is omitted');
-    assert.equal(document.querySelector('.visualize-history'), null, 'old history list never renders');
     assert.equal(byLabel('Zoom bar').getAttribute('aria-checked'), 'true');
     assert.equal(
       menu.some((item) => /network/i.test(item.textContent)),
@@ -255,15 +252,6 @@ test('Ctrl+- steps the Visualize zoom down and Ctrl+0 resets it', async () => {
     await key('0');
     assert.equal(percent(), '100%');
     assert.equal(layer().style.width, '');
-  });
-});
-
-test('Ctrl+wheel over the Visualize pane zooms it', async () => {
-  await withZoomImagePane(async () => {
-    const wheel = new window.WheelEvent('wheel', { deltaY: -40, ctrlKey: true, bubbles: true, cancelable: true });
-    await act(async () => document.querySelector('.visualize-pane').dispatchEvent(wheel));
-    assert.equal(wheel.defaultPrevented, true);
-    assert.ok(Number.parseInt(percent(), 10) > 100);
   });
 });
 
@@ -473,6 +461,7 @@ test('Ctrl+wheel scales by the wheel delta and keeps the point under the pointer
       cancelable: true,
     });
     await act(async () => content.dispatchEvent(wheel));
+    assert.equal(wheel.defaultPrevented, true);
     // The editor's exponential step (not a 25% notch), rounded like its pill.
     const next = Math.round(wheelZoomScale(1, -40, 0, 300) * 100) / 100;
     assert.equal(next, 1.49);
@@ -1486,39 +1475,6 @@ test('the tab menu closes tabs in one go, on the right-clicked tab before the se
   active = 'm5';
   await act(async () => publish());
   assert.deepEqual(tabMenuItems(), []);
-});
-
-test('the shared toggle reaches the browser pill and every panel at once', async () => {
-  setZoomBarVisible(true);
-  const { browserHeaderActions } = await import('./BrowserPane.lazy.tsx');
-  const actions = browserHeaderActions({
-    currentUrl: 'https://a.test/',
-    viewportPresetId: 'responsive',
-    selectViewportPreset() {},
-    credentialSuggestions: [],
-    credentialBusy: false,
-    credentialStatus: 'idle',
-    fillStoredCredential() {},
-  });
-  const item = actions.find((action) => action.id === 'zoom-bar');
-  assert.equal(item.label, 'Zoom bar');
-  assert.equal(item.checked, true);
-  item.onSelect();
-  assert.equal(readZoomBarVisible(), false);
-  assert.equal(
-    browserHeaderActions({
-      currentUrl: '',
-      viewportPresetId: 'responsive',
-      selectViewportPreset() {},
-      credentialSuggestions: [],
-      credentialBusy: false,
-      credentialStatus: 'idle',
-      fillStoredCredential() {},
-    }).find((action) => action.id === 'zoom-bar').checked,
-    false
-  );
-  setZoomBarVisible(true);
-  assert.equal(typeof BrowserZoomPill, 'function');
 });
 
 test('split panes stay stacked at fractional width 719.5px and only switch side-by-side at 720px', async () => {

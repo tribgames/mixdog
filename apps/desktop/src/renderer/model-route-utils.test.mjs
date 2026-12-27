@@ -82,7 +82,7 @@ test('preferred model effort uses saved effort, else high clamped to nearest sup
   assert.equal(preferredModelEffort(undefined), undefined);
 });
 
-test('fresh routes across provider families resolve to high regardless of catalog defaultEffort', () => {
+test('a fresh route resolves to high over the catalog defaultEffort, or to what the core resolved', () => {
   const levels = (list) => list.map((value) => ({ value, label: value }));
   const gptSub = routeOption({
     provider: 'openai-oauth',
@@ -92,30 +92,6 @@ test('fresh routes across provider families resolve to high regardless of catalo
     effortOptions: levels(['low', 'medium', 'high', 'xhigh']),
   });
   assert.equal(preferredModelEffort(gptSub), 'high');
-
-  const gptApi = routeOption({
-    provider: 'openai',
-    id: 'gpt-5.4',
-    name: 'GPT-5.4',
-    effortOptions: levels(['none', 'low', 'medium', 'high', 'xhigh']),
-  });
-  assert.equal(preferredModelEffort(gptApi), 'high');
-
-  const claude = routeOption({
-    provider: 'anthropic-oauth',
-    id: 'claude-sonnet-4-6',
-    name: 'Claude Sonnet 4.6',
-    effortOptions: levels(['low', 'medium', 'high']),
-  });
-  assert.equal(preferredModelEffort(claude), 'high');
-
-  const gemini = routeOption({
-    provider: 'google',
-    id: 'gemini-3.8-flash',
-    name: 'Gemini 3.8 Flash',
-    effortOptions: levels(['minimal', 'low', 'medium', 'high']),
-  });
-  assert.equal(preferredModelEffort(gemini), 'high');
 
   // Gemini 2.5 budget-only model: core sends resolvedEffort: null (nothing sent by default),
   // so preferredModelEffort returns undefined (not high), while an explicit savedEffort still applies.

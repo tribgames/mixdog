@@ -83,7 +83,12 @@ test('a pane-local diff stays above a remembered session surface', () => {
   assert.strictEqual(sessionSideDockEntryForSession(diff, 'alpha', 'terminal'), diff);
 });
 
-test('the Session Diff list shows for its own session only; other sessions fold', () => {
+test('the Session Diff list and the visualize view show for their own session only; other sessions fold', () => {
+  const visualize = { open: true, view: 'visualize', surface: '', diff: null };
+  assert.strictEqual(sessionSideDockEntryForSession(visualize, 'alpha', null, null, 'visualize'), visualize);
+  const other = sessionSideDockEntryForSession(visualize, 'beta', null, null, null);
+  assert.equal(other.open, false);
+  assert.equal(other.surface, '');
   const showing = { open: true, view: 'session-diff', surface: '', diff: null };
   // The owning session keeps the list up.
   assert.strictEqual(sessionSideDockEntryForSession(showing, 'alpha', null, null, 'session-diff'), showing);
@@ -160,14 +165,6 @@ test('file tabs, a Files tree or a git diff show beside the session they opened 
   const { owner: _owner, ...unowned } = file;
   assert.strictEqual(sessionSideDockEntryForSession(unowned, '', null), unowned);
   assert.equal(sessionSideDockEntryForSession(unowned, 'beta', null).files, undefined);
-});
-
-test('the visualize view rides its own session like the Session Diff list', () => {
-  const showing = { open: true, view: 'visualize', surface: '', diff: null };
-  assert.strictEqual(sessionSideDockEntryForSession(showing, 'alpha', null, null, 'visualize'), showing);
-  const other = sessionSideDockEntryForSession(showing, 'beta', null, null, null);
-  assert.equal(other.open, false);
-  assert.equal(other.surface, '');
 });
 
 test('supersededAgentSessionPanels scopes by parentSessionId (falling back to ownerSessionId), skips claimed tabs, and pins already-superseded historical rows', () => {

@@ -70,12 +70,6 @@ function mount(t, { sessions, pool = [], stored = [] }) {
 
 const SESSIONS = [coding('two-hours', 2 * HOUR), coding('day-old', 25 * HOUR), coding('fresh', 10 * MIN)];
 
-test('default 1 hour: a Lead finished 10 minutes ago stays, 2 and 25 hours ago do not', async (t) => {
-  const m = mount(t, { sessions: [coding('fresh', 10 * MIN), ...SESSIONS.slice(0, 2)] });
-  await m.render();
-  assert.deepEqual(m.leads(), ['fresh'], '10 min stays, 2 h and 25 h are past the default hour');
-});
-
 test('1 day keeps a 2-hour-old finished Lead and drops a 25-hour-old one', async (t) => {
   const m = mount(t, { sessions: SESSIONS, stored: ['retain:1d'] });
   await m.render();

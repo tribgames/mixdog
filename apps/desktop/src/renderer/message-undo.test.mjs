@@ -1633,7 +1633,8 @@ const settled = (receipt) => ({
 
 test('the handed-back prompt fills an empty composer, and never replaces a draft: the band loads it above on request', async (t) => {
   pointer(false);
-  host({ previewUndo: () => preview(), undoToPoint: () => offer('Fix the chart colours') });
+  let reply;
+  host({ previewUndo: () => preview(), undoToPoint: () => (reply = offer('Fix the chart colours')) });
   const empty = composer('');
   const first = await mount(t, { sessionId: 's-empty', item: prompt('m1'), steer: empty.steer });
   await click(button('Undo'));
@@ -1642,6 +1643,10 @@ test('the handed-back prompt fills an empty composer, and never replaces a draft
   await settle();
   assert.equal(empty.draft(), 'Fix the chart colours');
   assert.doesNotMatch(bandText(first.element), /Draft kept/);
+  await first.render({ sessionId: 's-empty', item: prompt('m1'), steer: empty.steer, pendingUndo: settled(reply) });
+  await settle();
+  assert.equal(empty.draft(), 'Fix the chart colours', 'the receipt does not add it a second time');
+  assert.doesNotMatch(bandText(first.element), /Draft kept/, 'nor offer it again');
 
   const drafted = composer('a draft in progress');
   const second = await mount(t, { sessionId: 's-draft', item: prompt('m2'), steer: drafted.steer });
@@ -1845,23 +1850,6 @@ test('a reply lost to a restart still hands the prompt back from the receipt: an
   assert.equal(elsewhere.draft(), '', 'its prompt is not handed back here');
   assert.equal(markerText(other.element), 'Undone to here · 2 conversation turns, 3 files');
   assert.equal(bandText(other.element), '');
-});
-
-test('the reply and the receipt of one undo hand its prompt back once', async (t) => {
-  pointer(false);
-  const reply = offer('Fix the chart colours');
-  host({ previewUndo: () => preview(), undoToPoint: () => reply });
-  const pane = composer('');
-  const { element, render } = await mount(t, { sessionId: 's-once', item: prompt('m1'), steer: pane.steer });
-  await click(element.querySelector('button[aria-label="Undo"]'));
-  await settle();
-  await click(button('Conversation only'));
-  await settle();
-  assert.equal(pane.draft(), 'Fix the chart colours');
-  await render({ sessionId: 's-once', item: prompt('m1'), steer: pane.steer, pendingUndo: settled(reply) });
-  await settle();
-  assert.equal(pane.draft(), 'Fix the chart colours', 'the receipt does not add it a second time');
-  assert.doesNotMatch(bandText(element), /Draft kept/, 'nor offer it again');
 });
 
 test('a committed undo says what it removed at the cut, counting the files the core reverted, not the preview', async (t) => {
@@ -2161,29 +2149,6 @@ test('unsupportedFilesystem renders its own text in preview, abandoned, and atte
   };
   const mounted = await mount(t, { sessionId: 's-fs-band', item: prompt('m-fs-band'), pendingUndo: attnPending });
   assert.match(mounted.element.textContent, /this filesystem doesn’t support safe file restore/);
-});
-
-test('post-cut committed receipt with unrevertedPaths shows unreverted files in info band', async (t) => {
-  pointer(false);
-  host({ previewUndo: () => preview(), undoToPoint: () => ({}) });
-  const pending = {
-    opId: 'op-post-cut-unlock',
-    position: 'pos-m1',
-    mode: 'conversationAndFiles',
-    phase: 'installing',
-    receipt: {
-      outcome: { kind: 'committed' },
-      removedTurns: 1,
-      removedMessages: 2,
-      revertedFiles: 1,
-      cutPosition: { afterItemId: 'item-0', afterTurnId: 't0' },
-      unrevertedPaths: ['b.txt'],
-    },
-  };
-  const { element } = await mount(t, { sessionId: 's-post-cut', item: prompt('m1'), pendingUndo: pending });
-  assert.match(element.textContent, /Conversation undone · some files were left as they are/);
-  await click(element.querySelector('.message-undo-band-more'));
-  assert.match(element.querySelector('.message-undo-band-details')?.textContent ?? '', /b\.txt/);
 });
 
 test('committed receipt with unrevertedRefusals shows why each file was left, plain path without one', async (t) => {

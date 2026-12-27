@@ -1,9 +1,7 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
-import { BROWSER_SEMANTIC_MATCH_SOURCE } from './semantic-query.ts';
 import { browserRefPointExpression, browserSnapshotExpression } from './snapshot-scripts.ts';
 
 function refPointHarness() {
@@ -340,38 +338,14 @@ test('a hidden checkbox resolves through its label, and the label can still be c
   }
 });
 
-test('the snapshot script text stays byte-identical across representative options', () => {
-  // The semantic matcher is its own module's text, so it is
-  // replaced by a placeholder: these digests pin only this builder's output.
-  const golden = [
-    [{ snapshotId: 'p1-s1' }, 12192, '08155ac3ea0212b632067edcfbe42985654b5a8fb652e57f1331bd9889a8ea59'],
-    [
-      { snapshotId: 'p2-s9', maxElements: 0, textChars: 0, query: '', viewportOnly: false },
-      12192,
-      '9438ad43e7c941aff6456dbadbadf5ce25bec205827d768a88681a82abefc05e',
-    ],
-    [
-      { snapshotId: 'p3-s1', maxElements: 9999, textChars: 99999, query: '  Sign in  ', viewportOnly: true },
-      12199,
-      '44353e99461f3db349dd5b32adf6f2c66b818b7d350990ab7137897a4d5078c0',
-    ],
-    [
-      {
-        snapshotId: 'p"4\'-s</script>',
-        maxElements: 3.7,
-        textChars: 150.9,
-        query: 'a"b\\c`\x24{x}`',
-        viewportOnly: false,
-      },
-      12213,
-      '3418691ab9068c980a19e709e82fd0283033b9976a33d85f3c476e9460607959',
-    ],
-  ];
-  for (const [options, length, digest] of golden) {
-    const raw = browserSnapshotExpression(options);
-    assert.equal(raw.split(BROWSER_SEMANTIC_MATCH_SOURCE).length, 2);
-    const text = raw.replace(BROWSER_SEMANTIC_MATCH_SOURCE, () => '<match>');
-    assert.equal(text.length, length);
-    assert.equal(createHash('sha256').update(text).digest('hex'), digest);
+test('a snapshot id and a query with quotes, backslashes and template marks stay data in the page script', () => {
+  const dom = new JSDOM('<!doctype html><button>Run</button>', { runScripts: 'outside-only' });
+  try {
+    const snapshotId = 'p"4\'-s</script>';
+    const payload = dom.window.eval(browserSnapshotExpression({ snapshotId, query: 'a"b\\c`\x24{x}`' }));
+    assert.equal(payload.snapshotId, snapshotId);
+    assert.deepEqual([...payload.elements], []);
+  } finally {
+    dom.window.close();
   }
 });

@@ -17,8 +17,6 @@ import {
   cloneHostState,
   cloneSessionState,
   internInlineContent,
-  reuseInlineSource,
-  sessionInlineSources,
 } from './tab-state.ts';
 
 const dataUrl = (bytes) => `data:image/png;base64,${bytes.toString('base64')}`;
@@ -427,18 +425,7 @@ test('same-content inline reopen preserves concurrent version-selection and leas
 test('live inline source interning and turn-hold structural clones isolate shells without duplicating inline strings', () => {
   const source = `<svg>${'m'.repeat(10_000)}</svg>`;
   const existing = { kind: 'svg', title: 'Chart', source };
-  const duplicate = { kind: 'svg', title: 'Chart', source: dupString(source) };
   const otherTitle = { kind: 'svg', title: 'Other', source: dupString(source) };
-
-  const tab = {
-    id: 'v1',
-    inline: existing,
-    inlineHistory: [{ n: 1, at: 1, content: { ...existing } }],
-    versions: [{ n: 1, at: 1 }],
-  };
-  const session = { tabs: [tab], history: [] };
-  assert.equal(reuseInlineSource(duplicate.source, sessionInlineSources(session, tab)), existing.source);
-  assert.equal(reuseInlineSource(otherTitle.source, sessionInlineSources(session, tab)), existing.source);
 
   const pool = new Map();
   const internedA = internInlineContent(existing, pool);

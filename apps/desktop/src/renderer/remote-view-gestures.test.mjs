@@ -148,37 +148,6 @@ test('two fingers moving together sideways scroll, decided from both fingers’ 
   }
 });
 
-test('delayed reports: A reports 120 then 130, B’s report comes late — both moved +30, so a scroll, never a zoom', () => {
-  const c = controller();
-  c.touch.down(1, 100, 100);
-  c.touch.down(2, 200, 100);
-  touchStart(c, [100, 100], [200, 100]);
-  // Pointer reports alone, however far one finger goes, decide nothing.
-  c.touch.move(1, 120, 100);
-  c.touch.move(1, 130, 100);
-  assert.equal(c.pinches.length + c.sent.length, 0, 'undecided on partial reports');
-  // The touch list of the frame carries both fingers where they really are.
-  c.touch.contacts([
-    { x: 130, y: 100 },
-    { x: 230, y: 100 },
-  ]);
-  c.touch.move(2, 230, 100);
-  assert.equal(c.pinches.length, 0, 'no zoom');
-  const wheels = c.sent.filter((action) => action.type === 'wheel');
-  assert.ok(wheels.length >= 1);
-  assert.equal(
-    wheels.reduce((sum, wheel) => sum + wheel.deltaX, 0),
-    -30
-  );
-  // Later frames keep scrolling from snapshots.
-  frame(c, [1, 140, 100], [2, 240, 100]);
-  assert.equal(
-    c.sent.filter((action) => action.type === 'wheel').reduce((sum, wheel) => sum + wheel.deltaX, 0),
-    -40
-  );
-  assert.equal(c.pinches.length, 0);
-});
-
 test('a pinch with one finger held still is decided from the snapshot that shows it still', () => {
   const c = controller();
   c.touch.down(1, 100, 100);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 
-import { BLOB_PUT_CHUNK_BYTES, MAX_INLINE_RESULT_BYTES, uploadBlob } from './blob-upload.ts';
+import { BLOB_PUT_CHUNK_BYTES, uploadBlob } from './blob-upload.ts';
 
 const MAX_INBOUND_FRAME = 256 * 1024;
 
@@ -52,8 +52,4 @@ test('an empty blob is one empty chunk, and an exact multiple adds no empty tail
 test('a refused chunk fails the upload', async () => {
   const connection = { request: async () => Promise.reject(new Error('no space')) };
   await assert.rejects(uploadBlob(connection, new Uint8Array(10), 'text/plain'), /no space/);
-});
-
-test('the inline limit is 192 KiB', () => {
-  assert.equal(MAX_INLINE_RESULT_BYTES, 196608);
 });

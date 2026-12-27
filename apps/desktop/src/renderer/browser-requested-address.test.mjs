@@ -132,23 +132,41 @@ test('only non-abort load failures toast', () => {
   }
 });
 
-test('a new-tab request reaches the pane with its flag and settles once', () => {
-  const guest = fakeGuest(true);
-  const calls = [];
+test('a requested address carries its new-tab flag and request id to the pane that loads it', () => {
+  const loaded = [];
   const binding = bindRequestedAddress(
-    'newtab',
-    () => guest,
-    (url, newTab) => {
-      calls.push([url, newTab]);
+    's-req',
+    () => fakeGuest(true),
+    (...args) => {
+      loaded.push(args);
       return true;
     }
   );
-  requestBrowserPage('newtab', 'http://localhost:3/', { newTab: true });
-  requestBrowserPage('newtab', 'http://localhost:4/');
+  requestBrowserPage('s-req', 'http://127.0.0.1:8765/', { newTab: true, agent: true, requestId: 'r1' });
+  requestBrowserPage('s-req', 'https://example.com/', { newTab: true });
+  requestBrowserPage('s-req', 'http://localhost:4/');
   binding.sync();
-  assert.deepEqual(calls, [
-    ['http://localhost:3/', true],
-    ['http://localhost:4/', false],
+  assert.deepEqual(loaded, [
+    ['http://127.0.0.1:8765/', true, 'r1'],
+    ['https://example.com/', true, undefined],
+    ['http://localhost:4/', false, undefined],
   ]);
+  binding.dispose();
+});
+
+test('while no pane can load it only the latest pending request (and its id) is kept', () => {
+  requestBrowserPage('s-late', 'http://a/', { newTab: true, requestId: 'ra' });
+  requestBrowserPage('s-late', 'http://b/', { newTab: true, requestId: 'rb' });
+  const loaded = [];
+  const binding = bindRequestedAddress(
+    's-late',
+    () => fakeGuest(true),
+    (...args) => {
+      loaded.push(args);
+      return true;
+    }
+  );
+  binding.sync();
+  assert.deepEqual(loaded, [['http://b/', true, 'rb']]);
   binding.dispose();
 });

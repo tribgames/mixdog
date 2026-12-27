@@ -440,19 +440,6 @@ test('a grant goes out through the viewer its challenge came from, and is droppe
   assert.equal(first.sent.length, 0);
 });
 
-test("no screen session asks for the helper by itself: the only request is the button's", async () => {
-  const helper = await import('./remote-screen-helper.ts');
-  assert.equal(helper.createScreenHelperAutoInstall, undefined, 'the first-full-screen request is gone');
-  const sent = [];
-  const requestInstall = createScreenHelperInstall({
-    ensureKey: async () => ({ publicKey: 'PUB' }),
-    send: (message) => sent.push(message) > 0,
-  });
-  assert.deepEqual(sent, [], 'nothing goes out until the person presses the button');
-  assert.equal(await requestInstall(), true);
-  assert.deepEqual(sent, [{ v: 1, kind: 'screen-helper-install', publicKey: 'PUB' }]);
-});
-
 test('a request refused only because the PC was busy keeps the action and says to try again; it is not this phone’s own request in progress', () => {
   assert.deepEqual(screenHelperPanel(block({ offer: 'update', outcome: 'busy' }), false), {
     action: 'update',

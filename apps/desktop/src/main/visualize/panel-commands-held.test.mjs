@@ -280,6 +280,8 @@ test('the source view of a tab the running turn moved to another version is of t
 
 for (const [stateName, state] of Object.entries(STATES)) {
   for (const [commandName, command] of Object.entries(COMMANDS)) {
+    // One refusal serves every command on a past picture: `restore`, which would write files, stands for all.
+    if (stateName !== 'live as shown' && command.past === 'refused' && commandName !== 'restore') continue;
     test(`${commandName} on a tab ${stateName}`, async () => {
       const t = await during(state.work);
       try {

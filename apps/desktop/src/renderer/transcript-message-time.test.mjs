@@ -102,15 +102,6 @@ test('your message shows when you sent it and the reply when its turn ended, as 
   assert.equal(view.replied('a1'), clock(at(11, 15, 44)));
 });
 
-test('the times follow the chosen clock style', async (t) => {
-  t.after(() => setTimeFormat('system'));
-  setTimeFormat('24h');
-  const view = await mountRows(t);
-  await view.show(project(turn(1, at(11, 15, 42), at(11, 15, 44))));
-  assert.equal(view.sent('u1'), clock(at(11, 15, 42), { hourCycle: 'h23' }));
-  assert.equal(view.replied('a1'), clock(at(11, 15, 44), { hourCycle: 'h23' }));
-});
-
 test('a date stands at the top and where the date changes, never over a pause within one day', async (t) => {
   const view = await mountRows(t);
   await view.show(

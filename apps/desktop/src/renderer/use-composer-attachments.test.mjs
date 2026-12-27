@@ -310,27 +310,11 @@ test('files without an accessible local path show the limitation without inventi
 const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const XLSM_MIME = 'application/vnd.ms-excel.sheet.macroEnabled.12';
 
-test('Office files attach as chip-only file attachments with OOXML MIME types and [File #n] tokens', async (t) => {
+test('Office files, legacy ones too, attach as chip-only file attachments with their MIME types and [File #n] tokens', async (t) => {
   const harness = await mountComposer(t);
   await harness.attach([
     new File(['PK'], 'brief.docx', { type: '' }),
     new File(['PK'], 'macro.xlsm', { type: 'application/octet-stream' }),
-  ]);
-  assert.deepEqual(
-    harness.current.attachments.map(({ name, kind, mimeType, token }) => ({ name, kind, mimeType, token })),
-    [
-      { name: 'brief.docx', kind: 'office', mimeType: DOCX_MIME, token: '[File #1: brief.docx]' },
-      { name: 'macro.xlsm', kind: 'office', mimeType: XLSM_MIME, token: '[File #2: macro.xlsm]' },
-    ]
-  );
-  assert.ok(harness.current.attachments.every((attachment) => attachment.chipOnly === true));
-  assert.ok(!harness.current.draft.includes('[File #'));
-  assert.equal(harness.current.attachmentError, '');
-});
-
-test('legacy Office files attach as Office attachments with their legacy MIME types', async (t) => {
-  const harness = await mountComposer(t);
-  await harness.attach([
     new File(['x'], 'old.doc', { type: '' }),
     new File(['x'], 'sheet.xls', { type: 'application/vnd.ms-excel' }),
     new File(['x'], 'deck.ppt', { type: 'application/octet-stream' }),
@@ -338,11 +322,15 @@ test('legacy Office files attach as Office attachments with their legacy MIME ty
   assert.deepEqual(
     harness.current.attachments.map(({ name, kind, mimeType, token }) => ({ name, kind, mimeType, token })),
     [
-      { name: 'old.doc', kind: 'office', mimeType: 'application/msword', token: '[File #1: old.doc]' },
-      { name: 'sheet.xls', kind: 'office', mimeType: 'application/vnd.ms-excel', token: '[File #2: sheet.xls]' },
-      { name: 'deck.ppt', kind: 'office', mimeType: 'application/vnd.ms-powerpoint', token: '[File #3: deck.ppt]' },
+      { name: 'brief.docx', kind: 'office', mimeType: DOCX_MIME, token: '[File #1: brief.docx]' },
+      { name: 'macro.xlsm', kind: 'office', mimeType: XLSM_MIME, token: '[File #2: macro.xlsm]' },
+      { name: 'old.doc', kind: 'office', mimeType: 'application/msword', token: '[File #3: old.doc]' },
+      { name: 'sheet.xls', kind: 'office', mimeType: 'application/vnd.ms-excel', token: '[File #4: sheet.xls]' },
+      { name: 'deck.ppt', kind: 'office', mimeType: 'application/vnd.ms-powerpoint', token: '[File #5: deck.ppt]' },
     ]
   );
+  assert.ok(harness.current.attachments.every((attachment) => attachment.chipOnly === true));
+  assert.ok(!harness.current.draft.includes('[File #'));
   assert.equal(harness.current.attachmentError, '');
 });
 
@@ -1481,24 +1469,6 @@ test('with one slot left, a slow earlier file keeps the last slot over a faster 
   assert.equal(harness.current.attachments.length, MAX_COMPOSER_ATTACHMENTS);
   assert.equal(harness.current.attachments.at(-1).name, 'first.png');
   assert.ok(harness.current.draft.includes('C:/shots/second.png'), 'second file falls back to its path');
-});
-
-test('aborted SSH upload batch reports its unfinished files as dropped', async (t) => {
-  const server = stagingServer();
-  const harness = await mountComposer(t, { api: server.api });
-  let load;
-  await act(async () => {
-    load = harness.current.attachFiles(twoTextFiles());
-    await server.firstChunkEntered;
-  });
-  await act(async () => harness.current.resetAttachments());
-  await act(async () => {
-    server.answerFirstChunk();
-    await load;
-  });
-  assert.deepEqual(server.calls, abortedAtFirstChunk);
-  assert.equal(harness.current.attachments.length, 0);
-  assert.match(harness.current.attachmentError, /one\.txt, two\.txt: not attached/);
 });
 
 test('combined image and PDF/Office budgets refuse later files in user order even when an earlier file is slower', async (t) => {

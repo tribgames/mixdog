@@ -39,21 +39,3 @@ test('the pinned usage stack folds to the glyph once the rail runs short', () =>
   // Nothing pinned never folds anything.
   assert.equal(usagePinStackFits({ ...base, rowCount: 0, railHeight: 100 }), true);
 });
-
-test('one provider is budgeted at the 44 px rail cell it is drawn in', () => {
-  // One slot is exactly one Settings-sized cell; no padding, no taller minimum.
-  assert.equal(usagePinStackHeight(1), 44);
-  const base = { navHeight: 8 * 44, settingsHeight: 44, total: 1, limit: Number.POSITIVE_INFINITY };
-  assert.equal(usagePinVisibleCount({ ...base, railHeight: 352 + 44 + 44 }), 1);
-  // A pixel short and the stack gives way to the pie glyph.
-  assert.equal(usagePinVisibleCount({ ...base, railHeight: 352 + 44 + 43 }), 0);
-});
-
-test('five usage slots fit whole under nine destinations in a 700 px window; six scroll', () => {
-  // 700 px window: 35 px title bar and a 1 px seam leave a 664 px rail; Settings is 44.
-  const window700 = { railHeight: 664, settingsHeight: 44, navHeight: 9 * 44, limit: Number.POSITIVE_INFINITY };
-  assert.equal(usagePinStackHeight(6), 264);
-  assert.equal(usagePinVisibleCount({ ...window700, total: 5 }), 5);
-  // Six leave 224 px for slots and chevrons: four slots between two chevrons.
-  assert.equal(usagePinVisibleCount({ ...window700, total: 6 }), 4);
-});

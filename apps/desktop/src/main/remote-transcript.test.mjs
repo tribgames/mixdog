@@ -8,6 +8,7 @@ import {
   REMOTE_TOOL_OUTPUT_CAP_CHARS,
   remotePromptHistory,
   remoteToolOutput,
+  remoteTranscriptRow,
   remoteTranscriptSnapshot,
 } from './remote-transcript.ts';
 
@@ -33,6 +34,23 @@ function toolSnapshot() {
     ],
   };
 }
+
+test('a message row is serialized only when its size is first read, and once', () => {
+  let serialized = 0;
+  const meta = {
+    toJSON: () => {
+      serialized += 1;
+      return 'meta';
+    },
+  };
+  const item = { kind: 'assistant', id: 'm1', text: 'hello 日本語 😀 \ud800', meta };
+  const projected = remoteTranscriptRow(item, false);
+  assert.equal(serialized, 0, 'projection serializes nothing');
+  assert.equal(projected.bytes, Buffer.byteLength(JSON.stringify({ ...item, meta: 'meta' }), 'utf8'));
+  assert.equal(serialized, 1, 'the first read serializes it');
+  void projected.bytes;
+  assert.equal(serialized, 1, 'a later read does not');
+});
 
 test('the phone receives the approval outcome fields (expired, withdrawn, interrupted) untouched', () => {
   for (const toolApprovalResult of [

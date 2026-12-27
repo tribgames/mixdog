@@ -376,18 +376,6 @@ test('the reveal request carries the opened tab and title, and a failed open its
   assert.equal(cancelled.calls.filter(([kind]) => kind === 'failure').length, 0);
 });
 
-test('an open the panel cannot take fails with the reason, and claims nothing', async () => {
-  const f = fixture({
-    reveal: async () => {
-      throw new Error('desktop window is unavailable');
-    },
-  });
-  await assert.rejects(
-    f.run({ action: 'open', session_id: 's', turn_id: 1 }),
-    /^Error: Could not show the page in the browser panel: desktop window is unavailable$/
-  );
-});
-
 test('an open with no page to show fails and leaves no blank behind', async () => {
   const blank = page(9, 'about:blank', '');
   const f = fixture({ ensure: async () => blank });

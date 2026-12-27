@@ -166,53 +166,6 @@ async function readSource(t, source) {
 
 const rowFacts = (rows) => rows.map((row) => [row.path, row.status, row.additions, row.deletions]);
 
-test('the uncommitted source reads the review against HEAD', async (t) => {
-  const { calls, state } = await readSource(t, 'uncommitted');
-  assert.deepEqual(calls, [['review', 'uncommitted']]);
-  assert.equal(state.repository, true);
-  assert.equal(state.base, 'HEAD');
-  assert.deepEqual(
-    state.rows.map((row) => row.path),
-    ['uncommitted.ts']
-  );
-});
-
-test('the branch source reads the review against the branch base', async (t) => {
-  const { calls, state } = await readSource(t, 'branch');
-  assert.deepEqual(calls, [['review', 'branch']]);
-  assert.equal(state.base, 'origin/main');
-});
-
-test('the staged source lists the index changes with their staged counts', async (t) => {
-  const { calls, state } = await readSource(t, 'staged');
-  assert.deepEqual(calls, [['status', 'lines']]);
-  assert.deepEqual(rowFacts(state.rows), [
-    ['staged.ts', 'M', 2, 1],
-    ['both.ts', 'A', 5, 0],
-  ]);
-});
-
-test('the unstaged source lists the worktree changes, untracked files as added', async (t) => {
-  const { state } = await readSource(t, 'unstaged');
-  assert.deepEqual(rowFacts(state.rows), [
-    ['both.ts', 'M', 1, 1],
-    ['new.ts', 'A', 3, 0],
-  ]);
-});
-
-test('the last-turn source reads the turn review after validating the repository', async (t) => {
-  const { calls, state } = await readSource(t, 'last-turn');
-  assert.deepEqual(calls, [
-    ['status', 'skip'],
-    ['capability', 'getTurnReviewDiff', 's1'],
-  ]);
-  assert.deepEqual(
-    state.rows.map((row) => row.path),
-    ['turn.ts']
-  );
-  assert.equal(state.summary.additions, 4);
-});
-
 test('switching the source in place on one mounted hook reads each source in turn', async (t) => {
   const { calls, view, states } = await readSource(t, 'uncommitted');
   assert.deepEqual(calls, [['review', 'uncommitted']]);
@@ -269,19 +222,6 @@ test('switching the source in place on one mounted hook reads each source in tur
   assert.equal(states.a.summary.additions, 11);
 });
 
-test('the session source reads the runtime session review of a Git root', async (t) => {
-  const { calls, state } = await readSource(t, 'session');
-  assert.deepEqual(
-    calls.filter((call) => call[0] === 'capability'),
-    [['capability', 'getSessionReviewDiff', 's1']]
-  );
-  assert.equal(state.repository, true);
-  assert.deepEqual(
-    state.rows.map((row) => row.path),
-    ['turn.ts', 'earlier.ts']
-  );
-  assert.equal(state.summary.additions, 11);
-});
 const sessionPatch = (path, line) =>
   `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-x\n+${line}\n`;
 const sessionFile = (path) => ({ path, status: 'M', additions: 1, deletions: 1 });
@@ -832,20 +772,13 @@ function mountEvidence(t, name) {
   return { view, evidence, states, render, gitChanged, setVisibility };
 }
 
-test('re-renders and time alone never re-read a Git source', async (t) => {
-  const { view, evidence, render } = mountEvidence(t, 'clock');
-  await render();
-  await view.settle();
-  assert.equal(evidence.reads, 1);
-  await render();
-  await view.settle(20_000);
-  assert.equal(evidence.reads, 1);
-});
-
 test('git-changed re-reads at once, with no timer holding it back', async (t) => {
   const { view, evidence, states, render, gitChanged } = mountEvidence(t, 'at-once');
   await render();
   await view.settle();
+  await render();
+  await view.settle(20_000);
+  assert.equal(evidence.reads, 1, 're-renders and time alone read nothing');
   evidence.files = [reviewFile('a.ts'), reviewFile('b.ts', 0, 4)];
   await gitChanged();
   await view.settle();

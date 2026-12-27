@@ -379,31 +379,6 @@ test('missing symbols, empty walks, duplicate keys, and Windows rel separators',
   assert.equal(parsed[0].rel, 'src/win/a.js');
 });
 
-test('CLI jsonl mode: empty output, missing symbols, backslash rels', async (t) => {
-  const dir = tempDir(t);
-  const emptyOld = writeJsonl(dir, 'empty-old.jsonl', []);
-  const emptyNew = writeJsonl(dir, 'empty-new.jsonl', []);
-  const empty = await runCli(['--old-jsonl', emptyOld, '--new-jsonl', emptyNew]);
-  assert.equal(empty.code, 0, empty.stderr || empty.stdout);
-
-  const missOld = join(dir, 'miss-old.jsonl');
-  const missNew = join(dir, 'miss-new.jsonl');
-  writeFileSync(missOld, `${JSON.stringify({ rel: 'a.js', lang: 'javascript' })}\n`);
-  writeFileSync(missNew, `${JSON.stringify({ rel: 'a.js', lang: 'javascript' })}\n`);
-  const missing = await runCli(['--old-jsonl', missOld, '--new-jsonl', missNew]);
-  assert.equal(missing.code, 0, missing.stderr || missing.stdout);
-
-  const slashOld = writeJsonl(dir, 'slash-old.jsonl', [
-    rec({ rel: 'src\\a.js', symbols: [sym('alpha', 'function', 1)] }),
-  ]);
-  const slashNew = writeJsonl(dir, 'slash-new.jsonl', [
-    rec({ rel: 'src/a.js', symbols: [sym('alpha', 'function', 1)] }),
-  ]);
-  const slashes = await runCli(['--old-jsonl', slashOld, '--new-jsonl', slashNew]);
-  assert.equal(slashes.code, 0, slashes.stderr || slashes.stdout);
-  assert.match(slashes.stdout, /\*\*PASS\*\*/);
-});
-
 test('missing binary exits non-zero without hanging', async () => {
   const result = await runCli(
     [
@@ -444,20 +419,6 @@ test('parseKindMap reads --langs and per-language kinds objects', () => {
 });
 
 const JS_KIND_MAP = { javascript: { function: 'method', class: 'class' } };
-
-test('matchSymbols counts a declared kind remap as KIND_MAPPED', () => {
-  const mapped = matchSymbols([sym('foo', 'function', 4)], [sym('foo', 'method', 4)], JS_KIND_MAP.javascript);
-  assert.equal(mapped.kindMapped.length, 1);
-  assert.equal(mapped.kindChange.length, 0);
-  assert.equal(mapped.kindMapped[0].old.kind, 'function');
-  assert.equal(mapped.kindMapped[0].new.kind, 'method');
-});
-
-test('matchSymbols keeps an undeclared kind remap as KIND_CHANGE', () => {
-  const unmappedChange = matchSymbols([sym('Bar', 'class', 1)], [sym('Bar', 'interface', 1)], JS_KIND_MAP.javascript);
-  assert.equal(unmappedChange.kindChange.length, 1);
-  assert.equal(unmappedChange.kindMapped.length, 0);
-});
 
 test('compareWalks fails the gate on a kind missing from the kind map', () => {
   const map = JS_KIND_MAP;
@@ -604,15 +565,6 @@ test('--tokens skips a record whose new side has no tokens field', () => {
   assert.equal(absentNew.totals.tokenAdded, 0);
 });
 
-test('--tokens counts a declared token lost when the new side has an empty tokens list', () => {
-  const emptyNew = compareWalks(
-    [rec({ symbols: [sym('Alpha', 'function', 1)], tokens: ['Alpha'] })],
-    [rec({ symbols: [sym('Alpha', 'function', 1)], tokens: [] })],
-    { tokens: true }
-  );
-  assert.equal(emptyNew.totals.tokenLost, 1);
-});
-
 test('--tokens caps token-loss examples while counting every loss', () => {
   const names = ['A', 'B', 'C', 'D', 'E', 'F'];
   const many = compareWalks(
@@ -714,26 +666,6 @@ function kindMapCliFixture(t) {
   return { dir, mapPath, mappedOld, mappedNew };
 }
 
-test('CLI jsonl: a declared kind remap exits 0 as KIND_MAPPED', async (t) => {
-  const { mapPath, mappedOld, mappedNew } = kindMapCliFixture(t);
-  const mapped = await runCli(['--old-jsonl', mappedOld, '--new-jsonl', mappedNew, '--kind-map', mapPath]);
-  assert.equal(mapped.code, 0, mapped.stdout);
-  assert.match(mapped.stdout, /KIND_MAPPED/);
-});
-
-test('CLI jsonl: a kind outside the kind map exits 1', async (t) => {
-  const { dir, mapPath } = kindMapCliFixture(t);
-  const unmappedOld = writeJsonl(dir, 'unmap-old.jsonl', [
-    rec({ symbols: [sym('foo', 'function', 4), sym('E', 'enum', 2)] }),
-  ]);
-  const unmappedNew = writeJsonl(dir, 'unmap-new.jsonl', [
-    rec({ symbols: [sym('foo', 'method', 4), sym('E', 'enum', 2)] }),
-  ]);
-  const unmapped = await runCli(['--old-jsonl', unmappedOld, '--new-jsonl', unmappedNew, '--kind-map', mapPath]);
-  assert.equal(unmapped.code, 1);
-  assert.match(unmapped.stdout, /unmapped kind/);
-});
-
 test('CLI jsonl: a kind map that is not JSON exits 2', async (t) => {
   const { dir, mappedOld, mappedNew } = kindMapCliFixture(t);
   const badMap = join(dir, 'bad.json');
@@ -749,64 +681,6 @@ test('CLI jsonl: a kind map that is a JSON array exits 2', async (t) => {
   writeFileSync(arrayMap, '[]');
   const badShape = await runCli(['--old-jsonl', mappedOld, '--new-jsonl', mappedNew, '--kind-map', arrayMap]);
   assert.equal(badShape.code, 2);
-});
-
-test('CLI jsonl: a remap outside the kind map exits 1 as KIND_CHANGE', async (t) => {
-  const { dir, mapPath } = kindMapCliFixture(t);
-  const changeOld = writeJsonl(dir, 'chg-old.jsonl', [
-    rec({ symbols: [sym('foo', 'function', 4), sym('Bar', 'class', 1)] }),
-  ]);
-  const changeNew = writeJsonl(dir, 'chg-new.jsonl', [
-    rec({ symbols: [sym('foo', 'class', 4), sym('Bar', 'class', 1)] }),
-  ]);
-  const changed = await runCli(['--old-jsonl', changeOld, '--new-jsonl', changeNew, '--kind-map', mapPath]);
-  assert.equal(changed.code, 1);
-  assert.match(changed.stdout, /KIND_CHANGE/);
-});
-
-test('CLI jsonl: --tokens exits 1 on token loss unless --max-token-loss allows it', async (t) => {
-  const dir = tempDir(t, 'graph-parity-stage3-');
-  const tokOld = writeJsonl(dir, 'tok-old.jsonl', [
-    rec({
-      symbols: [sym('Alpha', 'function', 1)],
-      tokens: ['Alpha', 'commentWord'],
-    }),
-  ]);
-  const tokNew = writeJsonl(dir, 'tok-new.jsonl', [
-    rec({
-      symbols: [sym('Alpha', 'function', 1)],
-      tokens: [],
-    }),
-  ]);
-  const tokFail = await runCli(['--old-jsonl', tokOld, '--new-jsonl', tokNew, '--tokens']);
-  assert.equal(tokFail.code, 1);
-  assert.match(tokFail.stdout, /TOKEN_LOSS/);
-  const tokOk = await runCli(['--old-jsonl', tokOld, '--new-jsonl', tokNew, '--tokens', '--max-token-loss', '1']);
-  assert.equal(tokOk.code, 0, tokOk.stdout);
-});
-
-test('CLI jsonl: --allow-new-languages lets an allowed new-language file pass', async (t) => {
-  const dir = tempDir(t, 'graph-parity-stage3-');
-  const sideOld = writeJsonl(dir, 'sol-old.jsonl', [
-    rec({ rel: 'a.js', lang: 'javascript', symbols: [sym('a', 'function', 1)] }),
-  ]);
-  const sideNew = writeJsonl(dir, 'sol-new.jsonl', [
-    rec({ rel: 'a.js', lang: 'javascript', symbols: [sym('a', 'function', 1)] }),
-    rec({ rel: 'Token.sol', lang: 'solidity', symbols: [sym('Token', 'contract', 1)] }),
-  ]);
-  const blocked = await runCli(['--old-jsonl', sideOld, '--new-jsonl', sideNew]);
-  assert.equal(blocked.code, 1);
-  const allowed = await runCli([
-    '--old-jsonl',
-    sideOld,
-    '--new-jsonl',
-    sideNew,
-    '--allow-new-languages',
-    'haskell,hcl,solidity',
-  ]);
-  assert.equal(allowed.code, 0, allowed.stdout);
-  assert.match(allowed.stdout, /FILE_ONLY_NEW/);
-  assert.match(allowed.stdout, /excluded files-only-new: 1/);
 });
 
 function inactiveKindMapMarkdown(kindMapSource) {

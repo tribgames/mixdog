@@ -387,22 +387,7 @@ test('a file outside the project shows its name only, with the full path in the 
   assert.equal(outside.querySelector('.turn-changes-prefix'), null);
   assert.equal(outside.querySelector('.turn-changes-file-main').title, `${dir}/outside-note.txt`);
 });
-test('four or more files show three rows and a Show more / Collapse toggle', async (t) => {
-  const view = await mountCard(t, {
-    reply: () => ready(['a', 'b', 'c', 'd', 'e'].map((name) => file(`src/${name}.ts`))),
-  });
-  assert.equal(view.qa('.turn-changes-file').length, 3);
-  const more = view.q('.turn-changes-more');
-  assert.equal(more.textContent, 'Show 2 more files');
-  assert.equal(more.getAttribute('aria-expanded'), 'false');
-  await view.click(more);
-  assert.equal(view.qa('.turn-changes-file').length, 5);
-  assert.equal(view.q('.turn-changes-more').textContent, 'Collapse files');
-  await view.click(view.q('.turn-changes-more'));
-  assert.equal(view.qa('.turn-changes-file').length, 3);
-});
-
-test('showing the rest of the files eases the card open to them; folding them back eases it shut', async (t) => {
+test('four or more files show three rows; showing the rest of the files eases the card open to them; folding them back eases it shut', async (t) => {
   const view = await mountCard(t, {
     reply: () => ready(['a', 'b', 'c', 'd', 'e'].map((name) => file(`src/${name}.ts`))),
   });
@@ -415,7 +400,12 @@ test('showing the rest of the files eases the card open to them; folding them ba
   t.after(() => motion.restore());
   const list = () => motion.heightOf(view.q('.turn-changes-files'));
   assert.equal(list(), 4 * 36);
-  await view.click(view.q('.turn-changes-more'));
+  assert.equal(view.qa('.turn-changes-file').length, 3);
+  const more = view.q('.turn-changes-more');
+  assert.equal(more.textContent, 'Show 2 more files');
+  assert.equal(more.getAttribute('aria-expanded'), 'false');
+  await view.click(more);
+  assert.equal(view.q('.turn-changes-more').textContent, 'Collapse files');
   assert.equal(view.qa('.turn-changes-file').length, 5, 'the rows show at once');
   assert.equal(list(), 4 * 36, 'from the height the list had');
   await act(async () => motion.frame(90));
@@ -427,6 +417,7 @@ test('showing the rest of the files eases the card open to them; folding them ba
   assert.ok(Math.abs(list() - easedAt(6 * 36, 4 * 36, 60)) < 0.01, 'folding back eases too');
   await act(async () => motion.frame(MOTION_MS - 60));
   assert.equal(list(), 4 * 36);
+  assert.equal(view.qa('.turn-changes-file').length, 3);
   assert.equal(motion.queued(), 0);
 });
 
@@ -920,21 +911,6 @@ test('a single reverted file is struck in its row and reapplied from the header 
   await settle();
   assert.deepEqual(view.calls.find((call) => call.capability === 'reapplyTurnChanges').args, ['cp', null, 7]);
   assert.equal(view.q('.turn-changes-action').textContent, 'Undo');
-});
-
-test('a single-file card follows the whole-turn disabled and reason rules', async (t) => {
-  await t.test('runtime reason', async (t) => {
-    const blocked = await mountCard(t, {
-      reply: () => ready([file('a.ts')], { canUndo: false, canReapply: false, reason: 'Files changed since' }),
-    });
-    assert.equal(blocked.q('.turn-changes-action').disabled, true);
-    assert.equal(blocked.q('.turn-changes-action').dataset.tooltip, 'Files changed since');
-  });
-  await t.test('busy session', async (t) => {
-    const busy = await mountCard(t, { reply: () => ready([file('a.ts')]), surface: { busy: true } });
-    assert.equal(busy.q('.turn-changes-action').disabled, true);
-    assert.equal(busy.q('.turn-changes-action').dataset.tooltip, 'Unavailable while the session is busy');
-  });
 });
 
 test('a newer turndone for the checkpoint refetches', async (t) => {

@@ -177,23 +177,11 @@ async function railCard(t, props) {
   return { document, root, element };
 }
 
-test('the panel has no head row: its resize edge, then the body its sections fill from the top; the panel keeps its name', async (t) => {
-  const view = await railCard(t, {});
-  const panel = view.document.querySelector('.session-rail');
-  assert.equal(panel.getAttribute('aria-label'), 'Side panel');
-  assert.equal(view.document.querySelector('.session-rail-head'), null, 'no head');
-  assert.deepEqual(
-    [...panel.children].map((child) => child.className),
-    ['workbench-side-panel-resize session-rail-resize', 'session-rail-body']
-  );
-  assert.equal(panel.textContent, '', 'no title');
-  assert.equal(panel.querySelector('button'), null, 'no tools of its own');
-  await act(async () => view.root.render(null));
-});
-
 test('the conversation is told the room it gives up for the panel, and is given it back when the panel goes', async (t) => {
   const view = await railCard(t, { reserve: 344 });
-  const cell = view.document.querySelector('.session-rail').parentElement;
+  const panel = view.document.querySelector('.session-rail');
+  assert.equal(panel.getAttribute('aria-label'), 'Side panel');
+  const cell = panel.parentElement;
   assert.equal(cell.style.getPropertyValue('--session-rail-reserve'), '344px');
   await act(async () => view.root.render(view.element({ reserve: 0 })));
   assert.equal(cell.style.getPropertyValue('--session-rail-reserve'), '0px');
@@ -1065,34 +1053,6 @@ test("a cleared conversation's list orders from scratch: kinds keep their places
   await push([run('reset-w2', now - 50_000, 'worker')]);
   await push([run('reset-w2', now - 50_000, 'worker'), run('reset-r3', now - 10_000, 'reviewer')]);
   assert.deepEqual(folds(), ['Worker', 'Reviewer'], 'the new conversation lists its kinds as they started');
-});
-
-test("a kind's line carries the route its agents with a known route share as its tooltip, not on the line; one whose route is not known yet changes nothing", async (t) => {
-  const { AgentsSection } = await import('./session-rail-jobs.tsx');
-  const route = { provider: 'anthropic', model: 'claude-opus', effort: 'medium', fast: null, effortAuto: null };
-  const pool = [
-    { ...agent('a', 'running', 'streaming'), ...route },
-    { ...agent('b', 'completed'), ...route, settledAt: Date.now() - 1_000 },
-    { ...agent('lost', 'running', 'unknown') },
-  ];
-  const { document } = await mount(
-    t,
-    React.createElement(AgentsSection, {
-      sessionId: LEAD,
-      agents: islandAgentRows(pool, LEAD),
-      poolRows: pool,
-      busy: false,
-      shellKeys: null,
-      open: true,
-      onToggle() {},
-    })
-  );
-  await openKinds(document);
-  const known = document.querySelector('[data-category="agents"] [data-agent-tag="a"]').title;
-  assert.match(known, /\S/);
-  const folds = [...document.querySelectorAll('.composer-island-agent-fold')];
-  assert.equal(folds.length, 1, 'one kind');
-  assert.equal(folds[0].title, known);
 });
 
 test("an agent's ledger total is its row's tooltip and description, a lower bound saying it is one", async (context) => {
@@ -7799,7 +7759,7 @@ test('TurnReviewBar rail segment keeps cached ChangesSection visible while entry
   await act(async () => root.render(null));
 });
 
-test('ContextSection keeps Compact stably mounted and disabled when compaction does not apply, and rail CSS keeps footers and transient shell stops single-row', async (t) => {
+test('ContextSection keeps Compact stably mounted and disabled when compaction does not apply', async (t) => {
   const { ContextSection } = await import('./session-rail-info.tsx');
   const { document } = await mount(
     t,
@@ -7826,20 +7786,6 @@ test('ContextSection keeps Compact stably mounted and disabled when compaction d
   const buttons = [...document.querySelectorAll('[data-category="context"] .session-rail-ft button')];
   assert.equal(buttons.length, 2, 'Compact remains mounted even when compaction does not apply');
   assert.equal(buttons[0].disabled, true, 'Compact is disabled while unavailable');
-
-  const { readFileSync } = await import('node:fs');
-  const css = readFileSync(new URL('./session-rail.css', import.meta.url), 'utf8');
-  assert.match(css, /\.session-rail-ft\s*\{[^}]*flex-wrap:\s*nowrap;/, 'footers stay single-row without wrapping');
-  assert.match(
-    css,
-    /:has\(\[data-state="unconfirmed"\]\)/,
-    'shell 2-row grid expansion is narrowed to unconfirmed termination rows'
-  );
-  assert.doesNotMatch(
-    css,
-    /:has\(> \.composer-island-row-actions > :not\(\[data-icon\]\)\)/,
-    'transient Stopping/Retry buttons do not trigger 2-row shell expansion'
-  );
 });
 
 test('SessionRail attaches its motion observer on initial mount and animates subsequent section arrivals and departures', async (t) => {
@@ -8612,16 +8558,6 @@ test('warmSessionContextStatus cleanup cancels only an unowned unadopted warmup 
     }),
     true,
     'cancelling a joined warmup leaves the original entry intact'
-  );
-});
-
-test('session-rail.css matches the model loading placeholder height to the rail row height', async () => {
-  const { readFileSync } = await import('node:fs');
-  const css = readFileSync(new URL('./session-rail.css', import.meta.url), 'utf8');
-  assert.match(
-    css,
-    /\.session-rail-model\s*>\s*\.route-controls\s*>\s*\.initial-surface--control\s*\{[^}]*height:\s*var\(--session-rail-row\)/,
-    'model loading placeholder inside the session rail must match --session-rail-row (32px)'
   );
 });
 

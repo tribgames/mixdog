@@ -11,15 +11,11 @@ import {
   settingsPagesFor,
 } from './settings/settings-items.ts';
 
-test('current slash-command and settings product choices', () => {
+test('current slash-command product choices', () => {
   const quitAlias = resolveDesktopSlashCommand('q');
   assert.equal(quitAlias?.action, 'close-task');
   assert.equal(desktopSlashCommandDescription(quitAlias), 'Close this task');
   assert.equal(resolveDesktopSlashCommand('goal')?.action, 'goal');
-  assert.equal(
-    SETTINGS_CATEGORIES.find((category) => category.value === 'context')?.items.includes('memory-cycles'),
-    false
-  );
 });
 
 test('remote settings hide desktop-local credential categories', () => {
@@ -55,6 +51,7 @@ test('each surface lists the pages it can serve', () => {
   assert.equal(phone.pages.includes('shortcuts'), false);
   assert.deepEqual(phone.devicePages, browser.devicePages);
   assert.ok(phone.pages.includes('providers'));
+  assert.ok(phone.pages.includes('bots'));
 });
 
 test('Settings opens on a setting or on a page of its own', () => {
@@ -62,23 +59,6 @@ test('Settings opens on a setting or on a page of its own', () => {
   assert.equal(categoryForSettingsItem('update'), 'system');
   assert.equal(categoryForSettingsItem('composer'), 'composer');
   assert.equal(categoryForSettingsItem('providers'), 'providers');
-});
-
-test('developer settings are a local-only Support category ahead of shortcuts', () => {
-  const developer = SETTINGS_CATEGORIES.find((category) => category.value === 'developer');
-  assert.deepEqual(developer && { group: developer.group, items: [...developer.items] }, {
-    group: 'Support',
-    items: ['developer'],
-  });
-  const local = settingsCategoriesForSurface(false).map((category) => category.value);
-  assert.ok(local.includes('developer'));
-  assert.ok(local.indexOf('developer') < local.indexOf('shortcuts'));
-  assert.equal(
-    settingsCategoriesForSurface(true).some((category) => category.value === 'developer'),
-    false
-  );
-  assert.equal(settingsCategoryForSurface('developer', true), 'general');
-  assert.equal(settingsCategoryForSurface('developer', false), 'developer');
 });
 
 test('the rail runs in Basics, AI behavior, Integrations, Support and Harness configuration sections, Bots right after General', () => {
@@ -142,18 +122,6 @@ test('the rail runs in Basics, AI behavior, Integrations, Support and Harness co
   }
   assert.equal(isHarnessCategory('system'), false);
   assert.equal(isHarnessCategory('general'), false);
-});
-
-test('every surface lists Bots', () => {
-  for (const open of [false, true]) {
-    assert.equal(
-      settingsCategoriesForSurface(true, open).some((category) => category.value === 'bots'),
-      true
-    );
-    assert.equal(settingsCategoryForSurface('bots', true, open), 'bots');
-  }
-  assert.equal(settingsCategoryForSurface('bots', false), 'bots');
-  assert.equal(settingsCategoryForSurface('work', true), 'work');
 });
 
 test('Delegation is listed on every surface and the retired Instruction control category lands on it', () => {

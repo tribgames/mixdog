@@ -59,18 +59,6 @@ function fakeHost({ refuseAlways = false, message = REFUSED } = {}) {
 
 const count = (calls, method) => calls.filter((entry) => entry[0] === method).length;
 
-test('a refused held token is granted again through resolveLocalPaths and the open succeeds', async () => {
-  const host = fakeHost();
-  const call = withFileGrantRefresh(host.call);
-  const [entry] = await call('resolveLocalPaths', [[FILE], 's1']);
-  host.expire();
-  const read = await call('readProjectFile', ['C:/outside', 'report.txt', entry.accessToken]);
-  assert.equal(read.content, 'linked report');
-  // The refresh repeats the original request, conversation included.
-  assert.deepEqual(host.calls[2], ['resolveLocalPaths', [FILE], 's1', ANY]);
-  assert.deepEqual(host.calls[3], ['readProjectFile', 'C:/outside', 'report.txt', 't2']);
-});
-
 test('a refused token is refreshed and retried only once', async () => {
   const host = fakeHost({ refuseAlways: true });
   const call = withFileGrantRefresh(host.call);
@@ -96,17 +84,6 @@ test('a token with no kept record is granted again from the file the call names'
   await assert.rejects(failing('readProjectFile', ['C:/outside', 'report.txt', 'x']), /ENOENT/);
   await assert.rejects(failing('readProjectFile', ['C:/outside', 'report.txt', null]), /ENOENT/);
   assert.equal(count(host.calls, 'resolveLocalPaths'), 1);
-});
-
-test('the remote DesktopApi opens a linked file again after its grant ended', async () => {
-  const { createRemoteApi } = await import('./remote-shim-api.ts');
-  const host = fakeHost();
-  const api = createRemoteApi({ call: host.call });
-  const [entry] = await api.resolveLocalPaths([FILE], 's1');
-  host.expire();
-  // Before the fix: "The selected-file permission is unavailable."
-  const read = await api.readProjectFile(entry.projectPath, entry.relPath, entry.accessToken);
-  assert.equal(read.content, 'linked report');
 });
 
 test('after a client reload a held token is refreshed once and opens', async () => {

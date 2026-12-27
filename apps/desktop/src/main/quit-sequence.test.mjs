@@ -2,10 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DESKTOP_IPC } from '../shared/contract-ipc.ts';
-import {
-  IN_TREE_DAEMON_STOP_GRACE_MS,
-  PG_FORCED_STOP_AT_MS,
-} from '../shared/core-src/standalone/daemon-stop-budget.mjs';
 import { backupWindow } from './test-support/editor-backup-window.mjs';
 import { createDesktopQuitSequence, DESKTOP_DAEMON_STOP_TIMEOUT_MS, stopCoreForQuit } from './quit-sequence.ts';
 
@@ -248,13 +244,6 @@ test('a core that does not leave within the wait is recorded as not exited, with
     'the wait ends at the limit, the request counted in it'
   );
   assert.equal(stop.outcomes.length, 1);
-});
-
-test('the in-tree daemon stop wait stays bounded: a measured healthy shutdown is ~0.6 s', () => {
-  assert.ok(DESKTOP_DAEMON_STOP_TIMEOUT_MS >= 1_000 && DESKTOP_DAEMON_STOP_TIMEOUT_MS <= 5_000);
-  // The one contract with the core: the launcher's wait, from which the core derives its database fallback point (5000 - 800 = 4200 ms).
-  assert.equal(DESKTOP_DAEMON_STOP_TIMEOUT_MS, IN_TREE_DAEMON_STOP_GRACE_MS);
-  assert.equal(PG_FORCED_STOP_AT_MS, 4_200);
 });
 
 test('a teardown that never settles still exits once its bound passes, after the timeout hook', async () => {

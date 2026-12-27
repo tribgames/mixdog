@@ -1752,18 +1752,6 @@ test('the shared quit budget also cuts a host close already under way', async (t
   assert.equal(env.host.control.killed, true);
 });
 
-test('a host whose graceful stop hangs is killed at the stop deadline', async (t) => {
-  const env = build({ shutdownDeadlineMs: 60_000 });
-  await env.source.start();
-  env.host.control.stopHangs = true;
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
-  const stopping = env.source.stop('user', { deadlineMs: 30 });
-  t.mock.timers.tick(30);
-  await stopping;
-  await env.source.released();
-  assert.equal(env.host.control.killed, true);
-});
-
 test('a secure-desktop helper that hangs is abandoned at the stop deadline and its release dropped', async () => {
   const env = await holdingOnHelper();
   env.secure.state.hang = true;

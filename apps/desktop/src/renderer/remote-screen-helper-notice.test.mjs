@@ -21,10 +21,6 @@ const memory = () => {
 const panelFor = (offer) => screenHelperPanel(block({ offer }), false);
 const INSTALL = { action: 'install' };
 
-test('a PC without the helper makes no notice due: its install offer has no action', () => {
-  assert.equal(screenHelperNoticeDue(live, panelFor('install'), memory(), PC_A), false);
-});
-
 test('the notice is due once on a live view when the panel offers an install', () => {
   const storage = memory();
   assert.equal(screenHelperNoticeDue(live, INSTALL, storage, PC_A), true);

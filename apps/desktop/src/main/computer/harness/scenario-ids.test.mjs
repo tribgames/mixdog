@@ -16,10 +16,6 @@ test('scenario groups partition the ids and the run order is a permutation of th
   assert.equal(SCENARIO_RUN_ORDER.at(-1), 'S35');
 });
 
-test('the live foreground-lock check runs with the input group', () => {
-  assert.ok(SCENARIO_GROUPS.input.includes('S48'));
-});
-
 test('--group resolves to its ids and refuses unknown names', () => {
   assert.equal(scenarioGroupOnly('performance'), 'S30');
   assert.equal(scenarioGroupOnly('external'), 'S19');

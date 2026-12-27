@@ -445,6 +445,10 @@ test('a pressed scrollbar at the end holds follow unwritten until released, and 
     state.content = 2900;
     await harness.frame();
     assert.equal(state.hook.following, false, 'still held unwritten while streaming grows content');
+    // Another hold ending while the thumb is still pressed writes no end either.
+    await harness.act(async () => state.hook.handleSelectionHold(true));
+    await harness.act(async () => state.hook.handleSelectionHold(false));
+    assert.equal(state.hook.following, false, 'the pressed thumb still holds the end');
     assert.equal(state.restores, beforeRelease, 'no end-pin write while thumb is held');
     // Releasing without dragging up takes the end back.
     await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
@@ -459,50 +463,6 @@ test('a pressed scrollbar at the end holds follow unwritten until released, and 
     await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
     assert.equal(state.hook.following, false, 'releasing above the end stays unpinned');
     assert.equal(state.restores, afterDrag, 'no end-pin write on release above the end');
-  } finally {
-    await harness.dispose();
-  }
-});
-
-test('a scrollbar thumb held at the end past 15s stays held unwritten and restores follow on release', async () => {
-  const harness = await tailHarness('bar-hold-long');
-  const { state, viewport } = harness;
-  Object.defineProperty(viewport, 'clientHeight', { configurable: true, value: 400 });
-  Object.defineProperty(viewport, 'scrollHeight', { configurable: true, get: () => state.content });
-  try {
-    await harness.pressBar();
-    const beforeRelease = state.restores;
-    // Hold for 16s (and longer) while streaming grows the transcript: no cap expires the hold and no write fires.
-    state.now += 16_000;
-    state.content = 3200;
-    await harness.frame();
-    assert.equal(state.hook.following, false, 'still held unwritten past 15s');
-    assert.equal(state.hook.holdsScrollCorrections(), true, 'still holds scroll corrections past 15s');
-    assert.equal(state.hook.hasScrollGesture(), true, 'still owns scroll gesture past 15s');
-    // Even if another hold source collapses while the thumb is still pressed past 15s, end writes stay suppressed.
-    await harness.act(async () => state.hook.handleSelectionHold(true));
-    await harness.act(async () => state.hook.handleSelectionHold(false));
-    state.now += 45_000;
-    state.content = 3600;
-    await harness.frame();
-    assert.equal(state.hook.following, false, 'still held unwritten after a minute');
-    assert.equal(state.restores, beforeRelease, 'no end-pin write during hold however long it lasts');
-    // Releasing the thumb restores follow and writes the new end.
-    await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
-    assert.equal(state.hook.following, true, 'releasing after >15s restores following');
-    assert.equal(state.hook.followingRef.current, true, 'follow stays armed');
-    assert.equal(state.restores, beforeRelease + 1, 'the new streamed end is written on release');
-    // Holding past 15s and then dragging up still unpins cleanly instead of snapping back.
-    await harness.scroll(3200);
-    await harness.pressBar();
-    state.now += 16_000;
-    state.content = 4000;
-    const beforeUp = state.restores;
-    await harness.scroll(2800);
-    assert.equal(state.hook.followingRef.current, false, 'dragging up after >15s hold still releases follow');
-    await harness.act(async () => window.dispatchEvent(new window.Event('pointerup')));
-    assert.equal(state.hook.following, false, 'stays unpinned on release');
-    assert.equal(state.restores, beforeUp, 'no snap-back write');
   } finally {
     await harness.dispose();
   }

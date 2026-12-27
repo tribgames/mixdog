@@ -11,12 +11,8 @@ import { beginEdit, BrowserGuestStateStore } from '../../browser/host-state.ts';
 import { BrowserSessionRegistry } from '../../browser/session-registry.ts';
 import { createBrowserTaskLifecycle } from '../../browser/task-lifecycle.ts';
 import { createBrowserCommandHost } from '../browser-command.ts';
-import {
-  createBrowserEngine,
-  ENGINE_NOTIFICATION_METHODS,
-  ENGINE_REQUEST_METHODS,
-  serveBrowserEngine,
-} from './index.ts';
+import { serveLazyBrowserEngine } from '../browser-engine-lazy.ts';
+import { createBrowserEngine, ENGINE_NOTIFICATION_METHODS, ENGINE_REQUEST_METHODS } from './index.ts';
 import { createInterceptTable } from './session.ts';
 
 function harness() {
@@ -105,27 +101,9 @@ test('a lane registers exactly the methods the connection is told to serve', () 
   assert.ok(h.bound(), 'the browser holds the lane');
 });
 
-test('every method is served before the browser exists, and the lane is built by the first call', async () => {
-  const h = harness();
-  let built = 0;
-  const served = serveBrowserEngine(h.connection, () => {
-    built += 1;
-    return h.ports;
-  });
-  assert.deepEqual(h.connection.servedMethods(), [...ENGINE_REQUEST_METHODS, ...ENGINE_NOTIFICATION_METHODS].sort());
-  assert.equal(built, 0);
-  assert.equal(served.engineMode(), false);
-  assert.equal(h.bound(), null);
-  await assert.rejects(h.requests.get('host/browser/snapshot')({ pageId: 'p9' }, new AbortController().signal));
-  assert.equal(built, 1);
-  assert.equal(served.engineMode(), true);
-  assert.equal(h.bound().sink.active(), true);
-  assert.equal(h.bound().ctx.isEngineMode(), true);
-});
-
 test('the lane ends with the link and a new link starts a new one', async () => {
   const h = harness();
-  const served = serveBrowserEngine(h.connection, () => h.ports);
+  const served = serveLazyBrowserEngine(h.connection, () => h.ports);
   const call = () =>
     h.requests
       .get('host/browser/snapshot')({ pageId: 'p9' }, new AbortController().signal)
@@ -163,7 +141,7 @@ test("a core link's live turn ends when the link closes, and the next link's tur
   };
   const link = () => {
     const h = harness();
-    serveBrowserEngine(h.connection, () => ({ ...h.ports, signIn }));
+    serveLazyBrowserEngine(h.connection, () => ({ ...h.ports, signIn }));
     const turn = (params) =>
       h.requests.get('host/browser/turn')({ sessionId: 's1', ...params }, new AbortController().signal);
     const close = () => {

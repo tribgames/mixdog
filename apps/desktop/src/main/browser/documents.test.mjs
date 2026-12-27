@@ -137,14 +137,6 @@ test('a frame that never runs timers is skipped at the deadline and reported unc
   assert.equal(await healthy.renderCheckpoint(new EventEmitter(), true), true);
 });
 
-test('cancelling a checkpoint stops polling at once', async () => {
-  const { documents } = checkpointFixture({ top: 'blocked' }, 5_000);
-  const controller = new AbortController();
-  const pending = documents.renderCheckpoint(new EventEmitter(), false, controller.signal);
-  setTimeout(() => controller.abort(new Error('cancelled')), 30);
-  await assert.rejects(pending, /cancelled/);
-});
-
 test('a frame attached while the checkpoint polls is scheduled and awaited, never confirmed unseen', async (t) => {
   const timeouts = controlledTimeouts(t);
   const delayed = checkpointFixture({ top: 60 }, 1_000);

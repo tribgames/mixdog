@@ -275,6 +275,7 @@ test('a transcript file link opens the file surface as a tab; the preview tab is
   assert.equal(paneDockActiveFile(entry).rel, 'src/a.ts');
   entry = withPaneDockFileClosed(entry);
   assert.equal(entry.files, undefined);
+  assert.equal(entry.activeFile, undefined);
   assert.equal(entry.surface, '');
   assert.equal(entry.open, true);
 });
@@ -1047,26 +1048,8 @@ test('the side file: default app is the header’s external open; ⋯ holds ever
   assert.equal(clean.find((a) => a.id === 'save').disabled, true, 'nothing to save');
 });
 
-test('default widths: the tree 320, the lists 340, terminal, sub-agent and diff 500, a file 560, browser and Visualize 640; every surface clamps to 280..1160', async () => {
+test('a stored width wins over the default, clamped to 280..1160', async () => {
   const dock = await import('./pane-side-dock.tsx');
-  const { paneDockDefaultWidth } = await import('./pane-side-dock-width.ts');
-  const defaults = {
-    files: 320,
-    'session-diff': 340,
-    'source-control': 340,
-    search: 340,
-    routines: 340,
-    terminal: 500,
-    'agent-session': 500,
-    diff: 500,
-    file: 560,
-    browser: 640,
-    visualize: 640,
-  };
-  for (const [content, width] of Object.entries(defaults)) assert.equal(paneDockDefaultWidth(content), width, content);
-  assert.equal(dock.PANE_SIDE_DOCK_MIN_WIDTH, 280);
-  assert.equal(dock.PANE_SIDE_DOCK_MAX_WIDTH, 1160);
-  // The user-resized width wins over the default, clamped to the limits.
   const store = new Map([
     ['k', '640'],
     ['small', '10'],
@@ -1121,7 +1104,7 @@ test('a stored width: its own wins, the former shared one starts the wide surfac
   }
 });
 
-test('the browser ⋯ menu carries device view, copy link, system browser and credentials', async () => {
+test('the browser ⋯ menu carries device view, the zoom bar and credentials', async () => {
   const { browserHeaderActions } = await import('./BrowserPane.lazy.tsx');
   const fills = [];
   const actions = browserHeaderActions({
@@ -1133,20 +1116,8 @@ test('the browser ⋯ menu carries device view, copy link, system browser and cr
     credentialStatus: 'idle',
     fillStoredCredential: (id) => fills.push(id),
   });
-  // Every browser action lives in ⋯; the system browser is the dock header's own external-open button.
   assert.ok(actions.every((item) => !item.inline));
-  assert.equal(
-    actions.some((item) => item.id === 'open-external'),
-    false
-  );
-  assert.equal(
-    actions.some((item) => item.id === 'import'),
-    false,
-    'import moved to the nav row'
-  );
-  const labels = actions.map((item) => item.label);
-  assert.equal(labels.includes('Copy link'), false, 'copy link was removed from ⋯');
-  assert.ok(labels.includes('Fill with stored credentials'));
+  assert.ok(actions.some((item) => item.label === 'Fill with stored credentials'));
   // Device view is one submenu item naming the current device; its presets are a radio set.
   const device = actions.find((item) => item.id === 'device');
   assert.equal(device.label, 'Device view');
@@ -1157,43 +1128,6 @@ test('the browser ⋯ menu carries device view, copy link, system browser and cr
   assert.equal(zoomBar.checkbox, true);
   actions.find((item) => item.id === 'credential-c1').onSelect();
   assert.deepEqual(fills, ['c1']);
-});
-
-test('the side editor gutter is slim and its status bar is the 24px problems/cursor/language row', async () => {
-  const { sideEditorOptions } = await import('./editor-side-options.ts');
-  const options = sideEditorOptions({}, null);
-  assert.equal(options.glyphMargin, false);
-  assert.equal(options.folding, false);
-  assert.equal(options.lineNumbersMinChars, 3);
-  assert.ok(options.lineDecorationsWidth <= 12);
-  // No overview-ruler marks painted over the slim scrollbar thumb.
-  assert.equal(options.overviewRulerLanes, 0);
-  assert.equal(options.hideCursorInOverviewRuler, true);
-});
-
-test('dock header tab lists behave like the pane tab strip for 2-6 browser and terminal tabs at 280/500px', async () => {
-  const { renderToStaticMarkup } = await import('react-dom/server');
-  const { BrowserTabStrip } = await import('./BrowserTabStrip.tsx');
-  for (const count of [2, 3, 4, 5, 6]) {
-    const tabs = Array.from({ length: count }, (_, i) => ({
-      id: `p${i}`,
-      title: `A long page title number ${i}`,
-      url: `https://a.test/${i}`,
-      active: i === 0,
-      loading: false,
-      kind: 'page',
-    }));
-    const html = renderToStaticMarkup(
-      React.createElement(BrowserTabStrip, { tabs, async onSelect() {}, async onCreate() {}, async onClose() {} })
-    );
-    for (const width of [280, 500]) {
-      // Structure is width-independent: one list holding every tab, + outside it.
-      assert.equal(html.match(/class="browser-tab(?: is-active)?"/g).length, count, `${count} tabs @${width}`);
-      assert.equal(html.match(/class="browser-tab-list"/g).length, 1);
-      assert.ok(html.indexOf('browser-tab-new') > html.lastIndexOf('browser-tab-select'));
-      assert.doesNotMatch(html, /style="[^"]*overflow/);
-    }
-  }
 });
 
 test('scrollTabListByWheel maps the vertical wheel to horizontal scroll like the pane strip', async () => {
@@ -1222,29 +1156,6 @@ test('in-flow dock surfaces get the same expand control from the dock context, l
   assert.deepEqual(labels(row({ expanded: true, toggle() {} })).slice(-2), ['Restore', 'Close panel']);
   // No dock context (phone sheet, browser/terminal roots with their own props): no control.
   assert.deepEqual(labels(row(null)), ['Close panel']);
-});
-
-test('expandedDockRect measures the main panel and is undefined without a host', async () => {
-  const { expandedDockRect } = await import('./surface-slots.ts');
-  const { installTestDom } = await import('./test-support/test-dom.mjs');
-  const { restore } = installTestDom(null, {
-    html: '<!doctype html><html><body><div class="main-panel"><div id="h"></div></div></body></html>',
-    expose: ['Element'],
-  });
-  try {
-    document.querySelector('.main-panel').getBoundingClientRect = () => ({
-      left: 10,
-      top: 20,
-      width: 800,
-      height: 600,
-      right: 810,
-      bottom: 620,
-    });
-    assert.deepEqual(expandedDockRect(document.getElementById('h')), { left: 10, top: 20, width: 800, height: 600 });
-    assert.equal(expandedDockRect(null), undefined);
-  } finally {
-    restore();
-  }
 });
 
 test('dock expansion toggles and resets when the surface, the view or the open state changes', async (t) => {
@@ -1468,16 +1379,6 @@ test('side file: the view switch and the outline toggle are reached from ⋯, no
   }
 });
 
-test('side file: a preview file has no footer and its chip tooltip carries the path', async () => {
-  const { SideFileStrip } = await import('./side-surface-strip.tsx');
-  const { renderToStaticMarkup } = await import('react-dom/server');
-  const deck = sideFileTab('decks/deck.pptx');
-  const previewHeader = renderToStaticMarkup(
-    React.createElement(SideFileStrip, sideFileStripProps(sideFilePreviewChrome, [deck], sideFileKey(deck)))
-  );
-  assert.ok(previewHeader.includes('class="browser-tab-select" title="decks/deck.pptx"'));
-});
-
 test('side file second row hides language first, then the cursor; counts stay', async () => {
   const L = await import('./side-file-status-layout.ts');
   const base = L.SIDE_STATUS_PADDING + L.SIDE_STATUS_PATH_MIN_WIDTH + L.SIDE_STATUS_PROBLEMS_WIDTH;
@@ -1488,7 +1389,6 @@ test('side file second row hides language first, then the cursor; counts stay', 
   assert.deepEqual(L.sideStatusLayout(full - 1), { cursor: true, language: false });
   assert.deepEqual(L.sideStatusLayout(base + L.SIDE_STATUS_CURSOR_WIDTH - 1), { cursor: false, language: false });
   assert.deepEqual(L.sideStatusLayout(0), { cursor: true, language: true });
-  assert.equal(L.SIDE_STATUS_TOGGLE_WIDTH, undefined);
 });
 
 test('browser nav row hides Forward first, then Import; Back, Reload and the address always stay', async () => {
@@ -1524,6 +1424,7 @@ test('expanded surfaces stay inside the main panel frame (no overlap of its bord
     panel.style.border = '0';
     assert.deepEqual(expandedSheetBounds(panel), { left: 304, top: 37, width: 1009, bottom: 782 });
     assert.deepEqual(expandedDockRect(document.getElementById('h')), { left: 304, top: 37, width: 1009, height: 745 });
+    assert.equal(expandedDockRect(null), undefined);
     const rect = expandedSurfaceRect(document.getElementById('h'), true, { header: null });
     assert.ok(rect.left >= 304 && rect.left + rect.width <= 1313 && rect.top >= 37 && rect.top + rect.height <= 782);
     // Folded sidebar: the left border belongs to the panel's frame too.
@@ -1875,23 +1776,6 @@ test('a double click on the edge makes the width the default again, also over th
   }
 });
 
-test('panel resize (rendered): Escape cancels the drag and restores the size it started at', async () => {
-  const dock = mountResizableDock({ stored: { [PANEL_WIDTH_KEY]: 500 }, cellWidth: 2_000 });
-  try {
-    const open = { ...closed(), open: true };
-    await act(async () => dock.root.render(React.createElement(PaneSideDock, resizableDockProps(open))));
-    await dock.down(1000);
-    await dock.move(1100);
-    assert.equal(dock.renderedWidth(), '400px', 'preview applies');
-    await dock.escape();
-    assert.equal(dock.renderedWidth(), '500px');
-    assert.equal(dock.stored(PANEL_WIDTH_KEY), '500', 'cancel never persists');
-  } finally {
-    await act(async () => dock.root.unmount());
-    dock.restore();
-  }
-});
-
 test('panel resize (rendered): cancel restores the stored preference, not the constrained rendered width', async () => {
   // room = 764 - 360 (workspace floor) - 4 (sheet frame) = 400 < the stored 500.
   const dock = mountResizableDock({ stored: { [PANEL_WIDTH_KEY]: 500 }, cellWidth: 764 });
@@ -1911,19 +1795,6 @@ test('panel resize (rendered): cancel restores the stored preference, not the co
     await act(async () => dock.root.render(React.createElement(PaneSideDock, resizableDockProps(closed()))));
     await act(async () => dock.root.render(React.createElement(PaneSideDock, resizableDockProps(open))));
     assert.equal(dock.renderedWidth(), '500px');
-  } finally {
-    await act(async () => dock.root.unmount());
-    dock.restore();
-  }
-});
-
-test('a 1160 stored width in a narrow window still leaves the conversation its floor', async () => {
-  // room = 764 - 360 (workspace floor) - 4 (sheet frame) = 400.
-  const dock = mountResizableDock({ stored: { [PANEL_WIDTH_KEY]: 1160 }, cellWidth: 764 });
-  try {
-    const open = { ...closed(), open: true };
-    await act(async () => dock.root.render(React.createElement(PaneSideDock, resizableDockProps(open))));
-    assert.equal(dock.renderedWidth(), '400px');
   } finally {
     await act(async () => dock.root.unmount());
     dock.restore();

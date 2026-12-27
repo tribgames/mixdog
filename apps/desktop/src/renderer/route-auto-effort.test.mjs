@@ -29,7 +29,6 @@ const { createRoot } = await import('react-dom/client');
 const { ModelRouteEditor } = await import('./ModelRouteEditor.tsx');
 const { ModelRouteLabel } = await import('./provider-display.tsx');
 const { publishAutoEffort, displayEffortLabel } = await import('./auto-effort-store.ts');
-const { parseModelRef } = await import('./model-route-utils.ts');
 
 const option = (autoEffortCapable, extra = {}) => ({
   provider: 'anthropic',
@@ -287,13 +286,4 @@ test('a host without per-route Auto hides the switch and never gets effortAuto o
   assert.equal(selections.length, 1);
   assert.equal(selections[0].model, 'plain');
   assert.equal(Object.hasOwn(selections[0], 'effortAuto'), false, 'an ordinary pick sends no effortAuto');
-});
-
-test('a stored model route reads its +noauto opt-out back', () => {
-  const off = parseModelRef('anthropic/opus@high+fast+noauto?serviceTier=priority');
-  assert.deepEqual(
-    { route: off.route, effort: off.effort, fast: off.fast, effortAuto: off.effortAuto },
-    { route: 'anthropic/opus', effort: 'high', fast: true, effortAuto: false }
-  );
-  assert.equal(parseModelRef('anthropic/opus@high').effortAuto, undefined);
 });

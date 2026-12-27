@@ -103,14 +103,6 @@ test('a file slice comes from the settled result while a re-read is still runnin
   releaseSessionDiff('cache-slice');
 });
 
-test('no follow-up read when no signal arrived during the read', async () => {
-  const calls = [];
-  stubBackend(calls);
-  await fetchSessionDiff('cache-quiet', { force: true });
-  await fetchSessionDiff('cache-quiet');
-  assert.equal(calls.length, 1);
-});
-
 test('matching patch length and digest cannot substitute an older file or parsed rows', async (t) => {
   // Force a collision in the digest without depending on a particular hash seed.
   t.mock.method(Math, 'imul', () => 0);
@@ -147,25 +139,17 @@ test('reopening after idle reclaim joins an outstanding refresh and receives the
   assert.equal(peekSessionDiff('reopen'), RESULT);
 });
 
-test('a settled result answers without a round-trip unless forced', async () => {
+test('a settled result answers, a file slice included, without a round-trip unless forced', async () => {
   const calls = [];
   stubBackend(calls);
   await fetchSessionDiff('cache-beta', { force: true });
   assert.equal(calls.length, 1);
   assert.equal(peekSessionDiff('cache-beta')?.patch, PATCH);
   await fetchSessionDiff('cache-beta');
+  assert.match(await fetchSessionDiffFilePatch('cache-beta', 'src/owned.ts'), /\+new/);
   assert.equal(calls.length, 1);
   await fetchSessionDiff('cache-beta', { force: true });
   assert.equal(calls.length, 2);
-});
-
-test('a file slice reuses the shared result', async () => {
-  const calls = [];
-  stubBackend(calls);
-  await fetchSessionDiff('cache-gamma', { force: true });
-  const slice = await fetchSessionDiffFilePatch('cache-gamma', 'src/owned.ts');
-  assert.match(slice, /\+new/);
-  assert.equal(calls.length, 1);
 });
 
 test('a file listed without its patch is read on its own, once per result revision', async () => {

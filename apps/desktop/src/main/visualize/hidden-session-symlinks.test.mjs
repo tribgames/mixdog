@@ -188,76 +188,6 @@ test('missing symlink tab after hydration drops stale target paths and refuses s
   }
 });
 
-test('retargeted symlink recomputes hydrated tab key so reopening updates existing tab and version history', async (t) => {
-  const root = realpathSync(makeTempRoot('mixdog-vis-retarget-key-'));
-  const dirV1 = join(root, 'dir-v1');
-  const dirV2 = join(root, 'dir-v2');
-  mkdirSync(dirV1, { recursive: true });
-  mkdirSync(dirV2, { recursive: true });
-  const v1 = join(dirV1, 'page.html');
-  const v2 = join(dirV2, 'page.html');
-  const linkDir = join(root, 'current');
-  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
-  writeFileSync(v1, '<h1>v1</h1>', 'utf8');
-  writeFileSync(v2, '<h1>v2</h1>', 'utf8');
-  try {
-    symlinkSync(dirV1, linkDir, linkType);
-  } catch {
-    t.skip('directory symlinks unavailable');
-    return;
-  }
-
-  const versionsDir = join(root, 'versions');
-  let leaseSeq = 0;
-  const service = createVisualizeService({
-    windowAvailable: () => true,
-    browserAvailable: () => false,
-    recentShownLimit: 0,
-    versions: { directory: versionsDir },
-    preparePane: async (target) => `http://127.0.0.1:4100/lease-${++leaseSeq}/${target.label}`,
-    publish: () => {},
-    watch: () => () => {},
-    annotate: async () => [],
-    capture: async () => Buffer.from('PNG'),
-    onScreen: async () => 'visible',
-    delay: async () => {},
-  });
-
-  try {
-    await service.setShownSessions(['s1']);
-    const first = await service.execute({
-      action: 'open',
-      sessionId: 's1',
-      cwd: root,
-      input: { targets: ['current/page.html'] },
-    });
-    const tabId = first.tabs[0].id;
-    assert.equal(service.tabView('s1', tabId)?.versions?.length, 1);
-
-    // Park s1, retarget symlink from dir-v1 -> dir-v2, and hydrate.
-    await service.setShownSessions([]);
-    await service.settled();
-    unlinkSync(linkDir);
-    symlinkSync(dirV2, linkDir, linkType);
-    await service.setShownSessions(['s1']);
-    await service.settled();
-
-    // Reopening the retargeted path must reuse the hydrated tab and append to its version history.
-    const reopened = await service.execute({
-      action: 'open',
-      sessionId: 's1',
-      cwd: root,
-      input: { targets: ['current/page.html'] },
-    });
-    assert.equal(reopened.tabs[0].id, tabId, 'reopening retargeted symlink reuses hydrated tab instead of duplicating');
-    const snap = service.snapshot().find((entry) => entry.sessionId === 's1');
-    assert.equal(snap?.tabs.length, 1, 'no duplicate tab created for retargeted symlink');
-    assert.equal(service.tabView('s1', tabId)?.versions?.length, 2, 'version history preserved across retargeted open');
-  } finally {
-    service.dispose();
-  }
-});
-
 test('compare mode with missing live symlink refuses capture, annotate, inspect, check, and live paneText', async (t) => {
   const root = realpathSync(makeTempRoot('mixdog-vis-compare-missing-'));
   const dirV1 = join(root, 'dir-v1');
@@ -586,6 +516,7 @@ test('All visuals history stays synced and open with no duplicates across symlin
       input: { targets: ['current/page.html'] },
     });
     const tabId = opened.tabs[0].id;
+    assert.equal(service.tabView('s1', tabId)?.versions?.length, 1);
 
     // Park, retarget symlink -> dir-v2, and hydrate.
     await service.setShownSessions([]);
@@ -607,7 +538,9 @@ test('All visuals history stays synced and open with no duplicates across symlin
       input: { targets: ['current/page.html'] },
     });
     assert.equal(reopened.tabs[0].id, tabId);
-    const afterReopenHistory = service.snapshot().find((entry) => entry.sessionId === 's1')?.history ?? [];
+    const afterReopen = service.snapshot().find((entry) => entry.sessionId === 's1');
+    assert.equal(afterReopen?.tabs.length, 1, 'no duplicate tab created for retargeted symlink');
+    const afterReopenHistory = afterReopen?.history ?? [];
     assert.equal(afterReopenHistory.length, 1, 'reopening retargeted symlink adds no duplicate history entry');
     assert.equal(afterReopenHistory[0].open, true);
     assert.equal(afterReopenHistory[0].versions, 2);

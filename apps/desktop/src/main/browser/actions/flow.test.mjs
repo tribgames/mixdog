@@ -75,22 +75,6 @@ test('wait trims each condition and rejects blank or non-string conditions befor
   }
 });
 
-test('wait cancellation preserves the reason and closes observation without taking a final snapshot', async () => {
-  const controller = new AbortController();
-  const reason = new Error('user takeover');
-  const f = fixture(
-    { text: 'Saved' },
-    async () => {
-      controller.abort(reason);
-      throw reason;
-    },
-    async () => assert.fail('cancellation must not enter diagnostic snapshot recovery')
-  );
-  f.context.signal = controller.signal;
-  await assert.rejects(flowActions.wait(f.context), (error) => error === reason);
-  assert.equal(f.closes(), 1);
-});
-
 test('wait and expect cannot combine a previous URL with text collected after navigation', async () => {
   for (const mode of ['wait', 'expect']) {
     let url = 'https://fixture.example/expected';
@@ -128,15 +112,16 @@ test('a stable observation after navigation can satisfy the condition without re
   assert.equal(f.closes(), 1);
 });
 
-test('wait preserves cancellation arriving with a successful read, cleanup, or final snapshot', async () => {
-  for (const phase of ['read', 'close', 'snapshot', 'timeout-snapshot']) {
+test('wait preserves cancellation arriving with a failed or successful read, cleanup, or final snapshot', async () => {
+  for (const phase of ['failed-read', 'read', 'close', 'snapshot', 'timeout-snapshot']) {
     const controller = new AbortController();
     const reason = new Error(`cancel during ${phase}`);
     let snapshots = 0;
     const f = fixture(
       { text: 'Saved', timeoutMs: 500, internalStep: phase === 'read' || phase === 'close' },
       async () => {
-        if (phase === 'read') controller.abort(reason);
+        if (phase === 'read' || phase === 'failed-read') controller.abort(reason);
+        if (phase === 'failed-read') throw reason;
         return phase === 'timeout-snapshot' ? 'Saving' : 'Saved';
       },
       async () => {

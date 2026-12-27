@@ -1,26 +1,3 @@
-const LOADER_VARS = [
-  'NODE_OPTIONS',
-  'NODE_PATH',
-  'LD_PRELOAD',
-  'LD_LIBRARY_PATH',
-  'DYLD_INSERT_LIBRARIES',
-  'DYLD_LIBRARY_PATH',
-  'PYTHONPATH',
-  'RUBYLIB',
-  'PERL5LIB',
-  'BASH_ENV',
-  'ENV',
-  'SHELLOPTS',
-  'GLOBIGNORE',
-  'CDPATH',
-  'PROMPT_COMMAND',
-  'BASHOPTS',
-  'IFS',
-  'SSH_AUTH_SOCK',
-  'GPG_AGENT_INFO',
-  'GNUPGHOME',
-];
-
 const SECRET_SUFFIX_RE =
   /(_SECRET_ACCESS_KEY|_ACCESS_KEY|_SESSION_TOKEN|_AUTH_TOKEN|_API_KEY|_TOKEN|_SECRET|_PASSWORD|_CREDENTIALS|_PRIVATE_KEY|_PAT)$/;
 const PUBLIC_PREFIX_RE =
@@ -44,19 +21,6 @@ const SECRET_EXACT = new Set([
   'NPM_CONFIG__AUTH',
   'npm_config__auth',
 ]);
-
-export function scrubLoaderVars(env) {
-  if (!env || typeof env !== 'object') return env;
-  for (const k of LOADER_VARS) delete env[k];
-  for (const k of Object.keys(env)) {
-    if (/^DYLD_/.test(k) || /^LD_/.test(k)) delete env[k];
-  }
-  return env;
-}
-
-export function applyShellEgressPolicy(env) {
-  return env;
-}
 
 export function scrubProviderSecrets(env) {
   if (!env || typeof env !== 'object') return env;

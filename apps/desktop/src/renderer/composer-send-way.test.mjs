@@ -407,6 +407,18 @@ test('a held command or a message not yet in the session queue offers nothing it
   assert.equal(row.querySelector('.composer-queue-cancel'), null);
 });
 
+test('a held message whose delivery was not confirmed says so; one without the flag does not', async (t) => {
+  const { document, render } = mountTray(t);
+  const main = () => document.querySelector('.composer-queue-main');
+  const uncertain = held('u1');
+  await render([{ ...uncertain, queueEntry: { ...uncertain.queueEntry, deliveryUncertain: true } }]);
+  assert.equal(main()?.textContent, 'message u1Delivery not confirmed. Not sent again.');
+  await render([held('h1')]);
+  const row = document.querySelector('.composer-queue-row').textContent;
+  assert.match(row, /message h1/);
+  assert.doesNotMatch(row, /Delivery not confirmed/);
+});
+
 test('on touch every tray action is a 44px target', async (t) => {
   const { document, window, render } = mountTray(t, { coarse: true });
   await render([held('h1'), held('h2')]);

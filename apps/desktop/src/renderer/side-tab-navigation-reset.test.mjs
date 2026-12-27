@@ -127,26 +127,6 @@ for (const kind of ['extensions']) {
   });
 }
 
-test('Projects remains a separate destination without a Workflow sub-tab', async (t) => {
-  const ui = await mount(t);
-  const { ProjectsPane } = await import('./ProjectsView.tsx');
-  const props = {
-    projects: [{ path: 'project-a', name: 'Project A' }],
-    selectedProjectPath: 'project-a',
-    onChooseFolder: async () => null,
-    onCreateProject: async () => {},
-    onRename() {},
-    onRemove() {},
-  };
-  await ui.render(React.createElement(ProjectsPane, { ...props, active: true }));
-  assert.match(ui.host.textContent, /Project A/);
-  assert.equal(ui.host.querySelector('.sidebar-section-toolbar'), null);
-  await ui.render(React.createElement(ProjectsPane, { ...props, active: false }));
-  await ui.render(React.createElement(ProjectsPane, { ...props, active: true }));
-  assert.match(ui.host.textContent, /Project A/);
-  assert.equal(ui.host.querySelector('.workflows-packs'), null);
-});
-
 test('Source Control returns to Changes while retaining the commit message', async (t) => {
   const ui = await mount(t);
   const { SourceControlDock } = await import('./SourceControlDock.tsx');

@@ -290,13 +290,6 @@ test('no identity or an unknown identity resolves no data (no token-only fallbac
   assert.deepEqual(ids(sentFileSource(chip, 'msg-other')), []);
 });
 
-test('one submission reads nothing registered for another, even under the same token', () => {
-  const chip = { token: '[File #5: r.txt]', tokenKind: 'File', name: 'r.txt' };
-  registerSentAttachments('sent-1', sentAttachmentData([{ ...pending, token: chip.token, data: 'ok' }]));
-  assert.equal(sentFileSource(chip, 'sent-2').text, undefined);
-  assert.equal(sentFileSource(chip, 'sent-1').text, 'ok');
-});
-
 test('sentAttachmentData skips images and tokenless attachments', () => {
   const image = { ...pending, kind: 'image', token: '' };
   assert.deepEqual(sentAttachmentData([image, { ...pending, token: '' }]), []);

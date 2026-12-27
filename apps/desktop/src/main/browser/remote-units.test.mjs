@@ -6,7 +6,6 @@ import { buildFrame, frameSignature } from './remote-frame.ts';
 import { schedulePublish } from './remote-frame-publish.ts';
 import { isPageInputControl, pageInputGuard } from './remote-input.ts';
 import { jpegSize } from './remote-jpeg-size.ts';
-import { sizeKey, viewportKey } from './remote-stream.ts';
 
 const guestOf = (extra = {}) => ({
   isDestroyed: () => false,
@@ -24,14 +23,6 @@ test('jpegSize reads the start-of-frame marker and rejects non-JPEG data', () =>
   const sof = Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 20, 0, 30, 3, 0, 0, 0, 0, 0, 0]);
   assert.deepEqual(jpegSize(sof.toString('base64')), { height: 20, width: 30 });
   assert.equal(jpegSize(Buffer.alloc(32).toString('base64')), null);
-});
-
-test('viewportKey and sizeKey name what restarts a screencast', () => {
-  const viewport = { width: 10, height: 20, deviceScaleFactor: 2 };
-  assert.equal(viewportKey(viewport), '10x20@2');
-  const options = { maxWidth: 5, maxHeight: 6 };
-  assert.equal(sizeKey({ options, viewport: null }), '5x6');
-  assert.equal(sizeKey({ options, viewport }), '5x6:10x20@2');
 });
 
 test('buildFrame falls back to about:blank and includes only present facts', () => {

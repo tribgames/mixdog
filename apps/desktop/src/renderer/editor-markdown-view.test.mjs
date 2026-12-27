@@ -268,40 +268,6 @@ test('outline: generated ids are regenerated after edits; authored ids are kept 
   );
 });
 
-test('EditorViewSwitch: roving tabindex and arrow/Home/End selection', async () => {
-  const { EditorViewSwitch } = await import('./editor-view-switch.tsx');
-  const modes = ['rendered', 'rich', 'source'];
-  const changes = [];
-  const host = document.createElement('div');
-  document.querySelector('main').append(host);
-  const root = createRoot(host);
-  try {
-    await act(async () =>
-      root.render(
-        React.createElement(EditorViewSwitch, {
-          toggle: { value: 'rich', renderedLabel: 'Preview', modes, onChange: (mode) => changes.push(mode) },
-        })
-      )
-    );
-    const radios = [...host.querySelectorAll('[role="radio"]')];
-    assert.deepEqual(
-      radios.map((radio) => radio.tabIndex),
-      [-1, 0, -1]
-    );
-    await act(async () => {
-      radios[1].dispatchEvent(
-        new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true })
-      );
-    });
-    await act(async () => {
-      radios[1].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
-    });
-    assert.deepEqual(changes, ['source', 'rendered']);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
 test('suggest menu: options have ids and the editor points at the list and active option while open', async () => {
   const { RichMarkdownSuggestMenu } = await import('./rich-markdown/RichMarkdownOverlays.tsx');
   const { RICH_MARKDOWN_BLOCK_COMMANDS } = await import('./rich-markdown/rich-markdown-commands.ts');
@@ -356,7 +322,7 @@ test('slash menu heading labels use the Heading {{level}} catalog key', async ()
   assert.equal(filterBlockCommands('heading 3')[0].id, 'heading3');
 });
 
-test('EditorViewSwitch: arrows walk all three radios while Rich falls back to Preview', async () => {
+test('EditorViewSwitch: arrows walk all three radios while Rich falls back to Preview; the tab stop follows the choice and Home returns to the first', async () => {
   const { EditorViewSwitch } = await import('./editor-view-switch.tsx');
   const modes = ['rendered', 'rich', 'source'];
   const changes = [];
@@ -389,7 +355,20 @@ test('EditorViewSwitch: arrows walk all three radios while Rich falls back to Pr
     assert.equal(document.activeElement, radios[1]);
     await press(radios[1], 'ArrowRight');
     assert.equal(document.activeElement, radios[2]);
-    assert.deepEqual(changes, ['rich', 'source']);
+    await act(async () =>
+      root.render(
+        React.createElement(EditorViewSwitch, {
+          toggle: { value: 'source', renderedLabel: 'Preview', modes, onChange: (mode) => changes.push(mode) },
+        })
+      )
+    );
+    assert.deepEqual(
+      radios.map((radio) => radio.tabIndex),
+      [-1, -1, 0]
+    );
+    await press(radios[2], 'Home');
+    assert.equal(document.activeElement, radios[0]);
+    assert.deepEqual(changes, ['rich', 'source', 'rendered']);
   } finally {
     await act(async () => root.unmount());
   }

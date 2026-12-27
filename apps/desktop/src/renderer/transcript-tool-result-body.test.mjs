@@ -36,13 +36,13 @@ test('desktop activity tags structured bodies with a highlighting language', () 
   });
   assert.equal(readRows.outputText, '1→const a = 1;\n2→  b();\n[lines 1-2 of 2]');
 
+  // Only parseable output is JSON.
   const log = desktopToolActivityItemPresentation({
     kind: 'tool',
-    id: 'log',
+    id: 'bracket-log',
     name: 'unknown_tool',
     args: { q: 'x' },
-    result: 'plain log line',
-    rawResult: 'plain log line',
+    result: '[warn] retrying\n[info] done',
     completedAt: 1,
   });
   assert.equal(log.outputLanguage, '');
@@ -485,18 +485,6 @@ test('desktop activity gives a worktree tool row the old git worktree identity',
   );
   assert.equal(asked.tone, 'neutral', 'a question for the user is no failure');
   assert.equal(asked.resultLabel, 'The repository is large; confirm before creating a worktree.');
-});
-
-test('desktop activity treats only parseable output as JSON', () => {
-  const log = desktopToolActivityItemPresentation({
-    kind: 'tool',
-    id: 'bracket-log',
-    name: 'unknown_tool',
-    args: { q: 'x' },
-    result: '[warn] retrying\n[info] done',
-    completedAt: 1,
-  });
-  assert.equal(log.outputLanguage, '');
 });
 
 test('desktop activity surfaces the agent prompt', () => {

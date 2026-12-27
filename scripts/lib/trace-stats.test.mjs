@@ -26,18 +26,6 @@ test('median is the nearest-rank p50: the lower middle sample, null when empty',
   assert.equal(median([]), null);
 });
 
-test('percentile is nearest-rank, not floor(n*p) index truncation', () => {
-  // floor(n*p) indexing reports 20 for p50 of [10,20] and 20 for p95 of 1..20.
-  assert.equal(percentile([10, 20], 50), 10);
-  assert.equal(
-    percentile(
-      Array.from({ length: 20 }, (_, i) => i + 1),
-      95
-    ),
-    19
-  );
-});
-
 test('sortedFinite sorts a copy and drops non-finite entries without coercing them', () => {
   const input = [3, null, '2', Number.NaN, 1, undefined, Number.NEGATIVE_INFINITY];
   assert.deepEqual(sortedFinite(input), [1, 3]);

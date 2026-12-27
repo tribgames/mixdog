@@ -40,39 +40,39 @@ test('terminal input bypasses unrelated work while terminal lifecycle stays orde
   queue.close();
 });
 
-test('a slow model catalog read does not hold a snapshot read behind it', async () => {
-  const queue = createRemoteCallQueue();
-  const catalog = deferred();
-  const seen = [];
-  const models = queue.run('listProviderModels', async () => {
-    await catalog.promise;
-    seen.push('models');
-  });
-  await queue.run('getSnapshot', async () => {
-    seen.push('snapshot');
-  });
-  assert.deepEqual(seen, ['snapshot']);
-  catalog.resolve();
-  await models;
-  assert.deepEqual(seen, ['snapshot', 'models']);
-  queue.close();
-});
-
-test('a slow model catalog read never fences a mutation, or the reads queued behind it', async () => {
-  const queue = createRemoteCallQueue();
-  const catalog = deferred();
-  const seen = [];
-  const models = queue.run('listProviderModels', async () => {
-    await catalog.promise;
-    seen.push('models');
-  });
-  await queue.run('getQuotaAutoResume', async () => seen.push('quota'));
-  await queue.run('setQuotaAutoResume', async () => seen.push('write'));
-  await queue.run('readSettings', async () => seen.push('settings'));
-  assert.deepEqual(seen, ['quota', 'write', 'settings']);
-  catalog.resolve();
-  await models;
-  queue.close();
+test('a slow read never fences the reads and changes issued after it', async () => {
+  const later = {
+    listProviderModels: ['getQuotaAutoResume', 'setQuotaAutoResume', 'readSettings'],
+    'invokeCapability:getTurnReviewDiff': ['statProjectFile', 'markSessionRead'],
+    resolveLocalPaths: ['readSettings', 'submitToSession'],
+    // A usage sweep, and the order a resuming phone sent its reads in (daemon.log, 2026-10-17 20:37:59).
+    'readCapabilities:slow': [
+      'readActivityRailPins',
+      'readHostDisplayPreferences',
+      'getUpdaterState',
+      'readSettings',
+      'viewerDevice',
+      'readCapabilities',
+      'listProjects',
+      'getSnapshot',
+    ],
+  };
+  for (const [slow, methods] of Object.entries(later)) {
+    const queue = createRemoteCallQueue();
+    const held = deferred();
+    const seen = [];
+    const reading = queue.run(slow, async () => {
+      await held.promise;
+      seen.push(slow);
+    });
+    const calls = methods.map((method) => queue.run(method, async () => seen.push(method)));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(seen, methods, slow);
+    held.resolve();
+    await Promise.all([reading, ...calls]);
+    assert.deepEqual(seen, [...methods, slow]);
+    queue.close();
+  }
 });
 
 test('file-name searches: the newest query under one scope wins, other scopes stand', async () => {
@@ -98,23 +98,6 @@ test('file-name searches: the newest query under one scope wins, other scopes st
   gate.resolve();
   await Promise.all([running, ...typed, other]);
   assert.deepEqual(seen, ['r', 'read', 'other']);
-  queue.close();
-});
-
-test('a slow turn review diff never fences the stat, read-mark or submit issued after it', async () => {
-  const queue = createRemoteCallQueue();
-  const review = deferred();
-  const seen = [];
-  const diff = queue.run('invokeCapability:getTurnReviewDiff', async () => {
-    await review.promise;
-    seen.push('review');
-  });
-  await queue.run('statProjectFile', async () => seen.push('stat'));
-  await queue.run('markSessionRead', async () => seen.push('read-mark'));
-  assert.deepEqual(seen, ['stat', 'read-mark']);
-  review.resolve();
-  await diff;
-  assert.deepEqual(seen, ['stat', 'read-mark', 'review']);
   queue.close();
 });
 
@@ -148,44 +131,27 @@ test('a transcription neither waits for in-flight reads nor fences later calls',
   queue.close();
 });
 
-test('dictation calls observe mutations queued before them', async () => {
-  const queue = createRemoteCallQueue();
-  const gate = deferred();
-  const seen = [];
-  const write = queue.run('writeProjectFile', async () => {
-    await gate.promise;
-    seen.push('write');
-  });
-  const calls = ['invokeCapability:prepareTranscription', 'invokeCapability:transcribeAudio'].map((method) =>
-    queue.run(method, async () => {
-      seen.push(method);
-    })
-  );
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(seen, []);
-  gate.resolve();
-  await Promise.all([write, ...calls]);
-  assert.deepEqual(seen, ['write', 'invokeCapability:prepareTranscription', 'invokeCapability:transcribeAudio']);
-  queue.close();
-});
-
-test('disconnect rejects queued dictation calls', async () => {
-  const queue = createRemoteCallQueue(4, 2, 1);
-  const gate = deferred();
-  let ran = 0;
-  const running = queue.run('invokeCapability:transcribeAudio', async () => {
-    ran += 1;
-    await gate.promise;
-  });
-  const queued = queue.run('invokeCapability:transcribeAudio', async () => {
-    ran += 1;
-  });
-  const rejected = assert.rejects(queued, /disconnected/);
-  await new Promise((resolve) => setImmediate(resolve));
-  queue.close();
-  gate.resolve();
-  await Promise.all([running, rejected]);
-  assert.equal(ran, 1);
+test('disconnect rejects queued dictation calls and slow searches', async () => {
+  for (const [method, queue] of [
+    ['invokeCapability:transcribeAudio', createRemoteCallQueue(4, 2, 1)],
+    ['searchWorkspaceText', createRemoteCallQueue(4, 1)],
+  ]) {
+    const gate = deferred();
+    let ran = 0;
+    const running = queue.run(method, async () => {
+      ran += 1;
+      await gate.promise;
+    });
+    const queued = queue.run(method, async () => {
+      ran += 1;
+    });
+    const rejected = assert.rejects(queued, /disconnected/, method);
+    await new Promise((resolve) => setImmediate(resolve));
+    queue.close();
+    gate.resolve();
+    await Promise.all([running, rejected]);
+    assert.equal(ran, 1, method);
+  }
 });
 
 test('disconnect rejects queued terminal input without replaying it', async () => {
@@ -241,33 +207,6 @@ test('a slow read does not block another read; mutations remain ordered barriers
   assert.deepEqual(seen, ['read-start', 'snapshot', 'read-end', 'write', 'after-write']);
 });
 
-test('a usage sweep never holds the resume reads and snapshot queued after it', async () => {
-  const queue = createRemoteCallQueue();
-  const sweep = deferred();
-  const seen = [];
-  const usage = queue.run('readCapabilities:slow', async () => {
-    await sweep.promise;
-    seen.push('usage');
-  });
-  // The order a resuming phone sent them in (daemon.log, 2026-10-17 20:37:59).
-  const resume = [
-    'readActivityRailPins',
-    'readHostDisplayPreferences',
-    'getUpdaterState',
-    'readSettings',
-    'viewerDevice',
-    'readCapabilities',
-    'listProjects',
-    'getSnapshot',
-  ];
-  await Promise.all(resume.map((method) => queue.run(method, async () => seen.push(method))));
-  assert.deepEqual(seen, resume);
-  sweep.resolve();
-  await usage;
-  assert.deepEqual(seen, [...resume, 'usage']);
-  queue.close();
-});
-
 test('slow searches never delay a stat, capability read or submit issued after them', async () => {
   const queue = createRemoteCallQueue();
   const gate = deferred();
@@ -301,61 +240,6 @@ test('slow searches never delay a stat, capability read or submit issued after t
   await Promise.all(searches);
   assert.equal(seen.filter((entry) => entry === 'search').length, 8);
   queue.close();
-});
-
-test('a slow capability read does not fence the reads issued after it', async () => {
-  const queue = createRemoteCallQueue();
-  const gate = deferred();
-  const seen = [];
-  const read = queue.run('readCapabilities', async () => {
-    await gate.promise;
-    seen.push('capabilities');
-  });
-  await queue.run('listSessions', async () => {
-    seen.push('sessions');
-  });
-  assert.deepEqual(seen, ['sessions']);
-  gate.resolve();
-  await read;
-  queue.close();
-});
-
-test('a slow search observes mutations queued before it', async () => {
-  const queue = createRemoteCallQueue();
-  const gate = deferred();
-  const seen = [];
-  const write = queue.run('writeProjectFile', async () => {
-    await gate.promise;
-    seen.push('write');
-  });
-  const search = queue.run('searchProjectFiles', async () => {
-    seen.push('search');
-  });
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(seen, []);
-  gate.resolve();
-  await Promise.all([write, search]);
-  assert.deepEqual(seen, ['write', 'search']);
-  queue.close();
-});
-
-test('disconnect rejects queued slow searches', async () => {
-  const queue = createRemoteCallQueue(4, 1);
-  const gate = deferred();
-  let ran = 0;
-  const running = queue.run('searchWorkspaceText', async () => {
-    ran += 1;
-    await gate.promise;
-  });
-  const queued = queue.run('searchWorkspaceText', async () => {
-    ran += 1;
-  });
-  const rejected = assert.rejects(queued, /disconnected/);
-  await Promise.resolve();
-  queue.close();
-  gate.resolve();
-  await Promise.all([running, rejected]);
-  assert.equal(ran, 1);
 });
 
 test('read concurrency is bounded and disconnect never starts queued mutations', async () => {
@@ -434,25 +318,6 @@ test("a conversation's changes card reads all go out at once, never behind revie
   await Promise.all(cards);
   held.resolve();
   await Promise.all(slow);
-});
-
-test('a hung resolveLocalPaths does not hold submit or settings calls behind it', async () => {
-  const queue = createRemoteCallQueue();
-  const hung = deferred();
-  const seen = [];
-  const resolving = queue.run('resolveLocalPaths', async () => {
-    await hung.promise;
-  });
-  await queue.run('readSettings', async () => {
-    seen.push('settings');
-  });
-  await queue.run('submitToSession', async () => {
-    seen.push('submit');
-  });
-  assert.deepEqual(seen, ['settings', 'submit']);
-  hung.resolve();
-  await resolving;
-  queue.close();
 });
 
 // Cross-group ordering: one queue per connection, across every adapter that routes through it (files, scm, terminal, chat).
@@ -659,7 +524,7 @@ test('preview ranges, pages, pane ranges and local file reads filling their lane
   queue.close();
 });
 
-test('preview ranges, project pages and local file reads still run after the mutations queued before them', async () => {
+test('previews, project pages, local file reads, searches and dictation still run after the mutations queued before them', async () => {
   const queue = createRemoteCallQueue();
   const writing = deferred();
   const seen = [];
@@ -667,7 +532,15 @@ test('preview ranges, project pages and local file reads still run after the mut
     await writing.promise;
     seen.push('write');
   });
-  const methods = ['previewProjectFileRange', 'previewProjectPage', 'previewProjectPageFiles', 'readLocalFile'];
+  const methods = [
+    'invokeCapability:prepareTranscription',
+    'invokeCapability:transcribeAudio',
+    'previewProjectFileRange',
+    'previewProjectPage',
+    'previewProjectPageFiles',
+    'readLocalFile',
+    'searchProjectFiles',
+  ];
   const reads = methods.map((method) => queue.run(method, async () => void seen.push(method)));
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(seen, []);

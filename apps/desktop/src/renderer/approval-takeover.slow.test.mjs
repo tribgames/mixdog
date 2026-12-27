@@ -724,30 +724,6 @@ test('a client that cannot show the page says where to sign in and can only canc
   });
 });
 
-test("a core sign-in's card asks for its page by the session and card id the core's request carries", async () => {
-  const desktop = loginDesktop();
-  const takeover = { ...loginTakeover('').takeover, tab: 'oci' };
-  // The Lead's own takeover as the core sends it (actor.rs `approval_id`): its card's id is not the request's.
-  const request = {
-    id: 7,
-    method: 'item/tool/requestApproval',
-    params: {
-      kind: 'takeover',
-      takeover,
-      threadId: 'sess_lead',
-      turnId: 'r1',
-      order: 7,
-      card: { id: 'itm_card7', name: 'handoff_user', kind: 'takeover', sessionId: 'sess_lead', takeover },
-    },
-  };
-  const fold = { sessionId: 'sess_lead', items: [], fields: {}, live: null, structureRevision: 0 };
-  const { toolApproval } = desktopSessionState(fold, [request]);
-  await withCard(desktop, toolApproval, { hostSessionId: 'sess_lead' }, async (ui) => {
-    await ui.click(ui.button('Open sign-in'));
-    assert.deepEqual(desktop.calls, [['sess_lead', 'itm_card7']]);
-  });
-});
-
 test('nothing of a sign-in can be chosen before the agent has stopped but Cancel, which Esc presses; readiness is asked of the asking session', async () => {
   const desktop = loginDesktop();
   const asked = [];

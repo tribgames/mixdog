@@ -50,14 +50,15 @@ function fillKept(h) {
   }
 }
 
-test('a session may hold six background pages; the error names its count', () => {
+test('a session may hold six background pages; the error names its count, its tabs and how to close one', () => {
   const h = harness();
   for (let index = 0; index < 5; index++) h.add('mine', `p${index}`);
   assert.doesNotThrow(() => h.reclaimer.admit('mine'));
+  assert.throws(() => h.reclaimer.admit('mine', 2), /already has 5/);
   h.add('mine', 'p5');
   assert.throws(
     () => h.reclaimer.admit('mine'),
-    /this session already has 6 background tabs open \(at most 6 per session\)/
+    /this session already has 6 background tabs open \(at most 6 per session\): "p0" .* "p5".*close_tab/
   );
   assert.doesNotThrow(() => h.reclaimer.admit('someone-else'));
 });
@@ -144,15 +145,6 @@ test('a new turn that only reasons keeps the previous turn pages out of reclaim 
   assert.deepEqual(h.closed, []);
 });
 
-test('a turn-less command after a finished turn does not reopen it or keep its pages from reclaim', () => {
-  const h = harness();
-  h.add('s', 'a');
-  h.finish('s', 10_000);
-  h.sessions.beginTurn('s', 0);
-  h.reclaimer.sweep(10_000 + FINISHED_TURN_PAGE_IDLE_MS);
-  assert.deepEqual(h.closed, ['s/a']);
-});
-
 test('a status/list command after a finished turn does not pin agent-edited pages, an unknown turn end keeps a running turn live, and a running turn keeps its edited page', async () => {
   const sessions = new BrowserSessionRegistry();
   const state = new BrowserGuestStateStore();
@@ -234,12 +226,4 @@ test('a forgotten session is not blocked from eviction as a turn in progress', (
   h.sessions.forgetTurn('gone');
   h.reclaimer.admit('req');
   assert.deepEqual(h.closed, ['gone/p']);
-});
-
-test('a live turn is never evicted for another session', () => {
-  const h = harness();
-  fillKept(h);
-  h.add('other', 'p', { lastUsedAt: 50 });
-  h.sessions.beginTurn('other', 1);
-  assert.throws(() => h.reclaimer.admit('req'), /session other "p" \(turn in progress/);
 });

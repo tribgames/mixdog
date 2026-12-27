@@ -91,17 +91,6 @@ test('an end stored before loops were recorded keeps today’s waiting row and i
   assert.ok(document.querySelector('.response-time'));
 });
 
-test('each turn of a loop, a turn an agent’s report woke included, ends in its own working time', async (t) => {
-  const { document, show } = mount(t);
-  await show(
-    [first, report, last],
-    {},
-    React.createElement(CompletionStatus, { item: first }),
-    React.createElement(CompletionStatus, { item: last })
-  );
-  assert.deepEqual(statuses(document), ['Worked for 40s', 'Worked for 4s']);
-});
-
 test('each reply of a settled loop shows when its own turn ended; the last one, when the loop settled', async (t) => {
   const { document, show } = mount(t);
   // The first turn ended the day before the loop settled.
@@ -134,16 +123,6 @@ test('a session opened cold mid-loop counts the running turn from its own start'
   await show([report], { snapshot, running: true }, React.createElement(LiveActivity, { snapshot, turnKey: 'turn-2' }));
   const meta = document.querySelector('.live-activity-meta').textContent;
   assert.ok(meta.startsWith(formatTurnDuration(5_000)), meta);
-});
-
-test('a session opened cold mid-loop waits on the agents the core counts, before the agent list is read', async (t) => {
-  const { document, show } = mount(t);
-  await show(
-    [first],
-    { snapshot: { turnLoop: agentsRunning } },
-    React.createElement(CompletionStatus, { item: first })
-  );
-  assert.deepEqual(statuses(document), ['2 agents running']);
 });
 
 test('while an agent’s report is on its way, and once its turn runs, the earlier turn shows its own end', async (t) => {

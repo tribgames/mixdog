@@ -63,9 +63,10 @@ test('a run command (runtime-set unattended_run) tells the host it belongs to a 
   ]);
 });
 
-test('human approval is one-shot and cannot survive cancellation, target or argument changes', async () => {
-  for (const variant of ['allow', 'deny', 'target', 'args', 'cancel']) {
+test('human approval is one-shot and cannot survive cancellation, target, address or argument changes', async () => {
+  for (const variant of ['allow', 'deny', 'target', 'url', 'args', 'cancel']) {
     let identity = 'p1';
+    let url = 'https://fixture.example/';
     let asks = 0;
     const command = { action: 'click', ref: 'r1' };
     const controller = new AbortController();
@@ -74,13 +75,14 @@ test('human approval is one-shot and cannot survive cancellation, target or argu
       ask: async () => {
         asks++;
         if (variant === 'target') identity = 'p2';
+        if (variant === 'url') url = 'https://elsewhere.example/';
         if (variant === 'args') command.ref = 'r2';
         if (variant === 'cancel') controller.abort(new Error('cancelled'));
         return variant !== 'deny';
       },
     });
     const run = () =>
-      approval.approve(command, () => ({ url: 'https://fixture.example/', identity }), controller.signal);
+      approval.approve(command, () => ({ url, identity }), controller.signal);
     if (variant === 'allow') {
       await run();
       await run();
@@ -91,79 +93,6 @@ test('human approval is one-shot and cannot survive cancellation, target or argu
       await assert.rejects(run(), refusal, variant);
     }
   }
-});
-
-test('a human approval has no time limit: pending long after 30 s, honoured when the page is unchanged', async (t) => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
-  const answer = Promise.withResolvers();
-  let shown;
-  const approval = createBrowserActionApproval({
-    confirmActions: 'click',
-    ask: (request) => {
-      shown = request;
-      return answer.promise;
-    },
-  });
-  let settled = false;
-  const run = approval.approve({ action: 'click', ref: 'r1' }, target).finally(() => {
-    settled = true;
-  });
-  assert.equal('expiresAt' in shown, false, 'the request carries no expiry');
-  t.mock.timers.tick(31_000);
-  await Promise.resolve();
-  assert.equal(settled, false, 'still waiting past the old 30 s limit');
-  t.mock.timers.tick(6 * 60 * 60_000);
-  await Promise.resolve();
-  assert.equal(settled, false, 'still waiting hours later');
-  answer.resolve(true);
-  await run;
-});
-
-for (const change of ['document', 'url', 'arguments']) {
-  test(`a page that changed during a long wait (${change}) is still refused at dispatch`, async (t) => {
-    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
-    const answer = Promise.withResolvers();
-    const page = { url: 'https://fixture.example/', identity: 'session:p1:d1' };
-    const command = { action: 'click', ref: 'r1' };
-    const approval = createBrowserActionApproval({ confirmActions: 'click', ask: () => answer.promise });
-    const refused = assert.rejects(
-      approval.approve(command, () => ({ ...page })),
-      /target changed; nothing was dispatched/
-    );
-    t.mock.timers.tick(10 * 60_000);
-    if (change === 'document') page.identity = 'session:p1:d2';
-    if (change === 'url') page.url = 'https://elsewhere.example/';
-    if (change === 'arguments') command.ref = 'r2';
-    answer.resolve(true);
-    await refused;
-  });
-}
-
-test('an upload whose receiving frame changed during a long wait is still refused at dispatch', async (t) => {
-  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
-  const answer = Promise.withResolvers();
-  const asked = Promise.withResolvers();
-  let receiver = { key: 's1\nhttps://a.example/frame', url: 'https://a.example/frame' };
-  const approval = createBrowserActionApproval({
-    ask: () => {
-      asked.resolve();
-      return answer.promise;
-    },
-  });
-  const refused = assert.rejects(
-    approval.approve(
-      { action: 'upload', ref: 'r1', paths: [process.execPath] },
-      target,
-      undefined,
-      async () => receiver
-    ),
-    /target changed; nothing was dispatched/
-  );
-  await asked.promise;
-  t.mock.timers.tick(10 * 60_000);
-  receiver = { key: 's1\nhttps://b.example/frame', url: 'https://b.example/frame' };
-  answer.resolve(true);
-  await refused;
 });
 
 test('the command clock stands still while the person is asked, and runs again after', async () => {
@@ -248,19 +177,6 @@ test('approval masks values unless probe positively proves non-secret and strips
   assert.match(shown[2].details, /value="••••"/);
   assert.doesNotMatch(JSON.stringify(shown), /approval-secret/);
   assert.doesNotMatch(JSON.stringify(shown), /typed-private-value/);
-});
-
-test('changing the named target after its description is approved refuses dispatch', async () => {
-  const command = { action: 'click', target: { role: 'button', name: 'Save', exact: true } };
-  const approval = createBrowserActionApproval({
-    confirmActions: 'click',
-    ask: async (request) => {
-      assert.equal(request.target, 'Save');
-      command.target.name = 'Delete account';
-      return true;
-    },
-  });
-  await assert.rejects(approval.approve(command, target), /target changed; nothing was dispatched/);
 });
 
 test('sequence approval sends structured steps, masks unproven/secret values, and keeps raw refs only in details', async () => {

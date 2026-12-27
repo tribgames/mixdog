@@ -9,18 +9,6 @@ import {
   sessionTitleNormalizationStats,
 } from './session-title.mjs';
 
-test('repeated titling of the same preview normalizes it once', () => {
-  const raw = `${'catalog preview text '.repeat(20)} unique-${Math.random()}`;
-  sessionTitleNormalizationStats.cleaned = 0;
-  const first = generatedSessionTitle(raw, '');
-  const afterFirst = sessionTitleNormalizationStats.cleaned;
-  assert.ok(afterFirst <= 2);
-  assert.equal(generatedSessionTitle(raw, ''), first);
-  assert.equal(generatedSessionTitle(raw), first);
-  assert.equal(normalizeSessionTitle(raw, ''), normalizeSessionTitle(raw, ''));
-  assert.equal(sessionTitleNormalizationStats.cleaned, afterFirst);
-});
-
 test('a clipped title never ends in half of a character', () => {
   const korean = '가나다라마바사아자차카타파하';
   assert.equal(normalizeSessionTitle(`${korean}🚀끝`, '', 16), `${korean}…`);

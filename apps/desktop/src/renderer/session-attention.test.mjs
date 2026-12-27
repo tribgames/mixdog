@@ -167,13 +167,6 @@ test('the lane store tracks which sessions wait on a tool approval, changing ide
 
 // A lane carries an approval only while a pane receives it; the host catalog
 // marks every session that waits on the user, a background one too.
-test('a catalog approval reads needs you for a session no pane receives, over its running turn', () => {
-  const approvals = effectiveApprovalSessionIds(new Set(), new Set(['background']), new Set());
-  const index = sessionAttentionIndex([], approvals);
-  assert.equal(sessionAttentionOf(index, 'background', { running: true }), 'needs-you');
-  assert.equal(sessionAttentionOf(index, 'other', { running: true }), 'running');
-});
-
 test('each session takes its approval from one current source: its live lane, else the catalog', () => {
   const lane = new Set(['shown', 'left-behind']);
   const catalog = new Set(['background', 'shown-stale-catalog']);

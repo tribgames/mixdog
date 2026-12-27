@@ -32,23 +32,15 @@ test('browser performance trace bounds attacker-controlled event names', () => {
   assert.doesNotMatch(summary, /third|fourth/);
 });
 
-test('browser performance metrics format durations and heap sizes', () => {
-  const formatted = formatPerformanceMetrics([
-    { name: 'Nodes', value: 42 },
-    { name: 'TaskDuration', value: 0.125 },
-    { name: 'JSHeapUsedSize', value: 2 * 1024 * 1024 },
-  ]);
-  assert.match(formatted, /Nodes: 42/);
-  assert.match(formatted, /TaskDuration: 125\.00 ms/);
-  assert.match(formatted, /JSHeapUsedSize: 2\.00 MB/);
-});
-
-test('metrics report the process memory a page holds beyond its JS heap', () => {
+test('metrics format durations and heap sizes, and report the process memory a page holds beyond its JS heap', () => {
   const metrics = [
     { name: 'Nodes', value: 1200 },
+    { name: 'TaskDuration', value: 0.125 },
     { name: 'JSHeapUsedSize', value: 8 * 1024 * 1024 },
   ];
   const withMemory = formatPerformanceMetrics(metrics, 412.5);
+  assert.match(withMemory, /Nodes: 1200/);
+  assert.match(withMemory, /TaskDuration: 125\.00 ms/);
   assert.match(withMemory, /JSHeapUsedSize: 8\.00 MB/);
   assert.match(withMemory, /RendererProcessMemory: 412\.50 MB/);
   // The number belongs to a process, not to one page; say so rather than

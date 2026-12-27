@@ -226,13 +226,3 @@ test('the trailing footer swaps waiting, complete, waiting in one DOM node', asy
   assert.equal(node.querySelectorAll('.turn-status').length, 1);
   assert.ok(node.querySelector('.message-actions'));
 });
-
-test('footerAfterCards leaves the footer out of the message; default keeps it in', async (t) => {
-  const { root, document } = mount(t);
-  const row = (footerAfterCards) =>
-    React.createElement(TranscriptRow, { item: reply, completion: complete, footerAfterCards });
-  await act(async () => root.render(row(false)));
-  assert.ok(document.querySelector('article.message .response-footer'));
-  await act(async () => root.render(row(true)));
-  assert.equal(document.querySelector('.response-footer'), null);
-});

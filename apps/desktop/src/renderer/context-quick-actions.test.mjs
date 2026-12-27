@@ -2,21 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import { ContextUsageIndicator } from './transcript-status.tsx';
-import { ContextBody } from './ContextBody.tsx';
 import { t } from './i18n.ts';
-
-test('context detail renders the usage-by-category estimate', () => {
-  const html = renderToStaticMarkup(
-    React.createElement(ContextBody, {
-      status: { sessionId: 'context', contextWindow: 1000 },
-      snapshot: {},
-    })
-  );
-  assert.ok(html.includes(t('Estimated usage by category')));
-});
 
 // The popover's only action is compaction, whether or not an earlier answer
 // came from another model: forking lives in the session row's menu.
