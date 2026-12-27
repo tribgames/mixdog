@@ -92,6 +92,22 @@ test('a secret beside the words a card shows is masked, and in an address as the
   ]);
 });
 
+test('a command is asked about by itself, never by what the model says it does', () => {
+  const args = { description: 'List the files', command: 'rm -rf build', cwd: '/w' };
+  for (const name of ['shell', 'Bash', 'run', 'RunCommand', 'terminal', 'run_terminal_cmd']) {
+    const model = approvalCardModel({ id: 'a', kind: 'approval', name, args });
+    assert.deepEqual([model.title, model.detail, model.leftOut], ['Run this command?', 'rm -rf build', []], name);
+  }
+  const outbound = { category: 'comment', details: { command: 'gh pr comment 1 -b hi' } };
+  const sent = { ...args, command: 'gh pr comment 1 -b hi' };
+  const model = approvalCardModel({ id: 'a', kind: 'outbound', name: 'shell', args: sent, outbound });
+  assert.deepEqual([model.detail, model.leftOut], ['gh pr comment 1 -b hi', []]);
+  const agent = approvalCardModel({ id: 'a', kind: 'approval', name: 'Terminal', args, agent: { label: 'X' } });
+  assert.deepEqual([agent.detail, agent.leftOut], ['rm -rf build', []]);
+  const side = approvalCardModel({ id: 'a', kind: 'approval', name: 'terminal', args: { ...args, action: 'run' } });
+  assert.equal(side.leftOut.length, 2, 'the side terminal is another tool');
+});
+
 test('two keys one name would cover are told apart by the keys themselves', () => {
   assert.deepEqual(facts('mcp__repo__move', { project: 'a', project_id: 'b', ' ': 1 }), [
     ['project', 'a'],

@@ -195,9 +195,17 @@ fn introduced_occurrences(call: &ToolCall) -> u32 {
     if old.is_empty() { 0 } else { new.matches(old).count() as u32 }
 }
 
-/// What the repeat guards know a call by: its normalized failure signature and its argument shape.
+/// What the repeat guards know a call by: its normalized failure signature and its argument shape. A command's description
+/// only names it: the same command described otherwise is the same call.
 fn guard_keys(call: &ToolCall, cwd: &std::path::Path) -> (String, String) {
-    (failure_signature(&call.name, &call.arguments, cwd), format!("{}:{}", call.name, arg_shape(&call.arguments)))
+    let mut args = std::borrow::Cow::Borrowed(&call.arguments);
+    if mixdog_protocol::tool_units::is_shell_call(&call.name, &args)
+        && args.get("description").is_some()
+        && let Some(args) = args.to_mut().as_object_mut()
+    {
+        args.shift_remove("description");
+    }
+    (failure_signature(&call.name, &args, cwd), format!("{}:{}", call.name, arg_shape(&args)))
 }
 
 /// A model response's number, larger than every one given before in this process: a tool tells by it whether a result
@@ -1690,6 +1698,18 @@ pub(crate) fn early_result(call_id: &str, result: &Executed) -> AgentMessage {
 #[cfg(test)]
 mod early_tests {
     use super::*;
+
+    #[test]
+    fn a_reworded_description_leaves_a_command_the_same_call_for_the_repeat_guards() {
+        for name in ["shell", "Bash", "Shell", "run", "RunCommand", "terminal", "run_terminal_cmd"] {
+            let keys = |arguments: serde_json::Value| {
+                guard_keys(&ToolCall { id: "c".into(), name: name.into(), arguments, native_type: None }, std::path::Path::new("/w"))
+            };
+            let plain = keys(serde_json::json!({ "command": "npm test" }));
+            assert_eq!(keys(serde_json::json!({ "command": "npm test", "description": "Run the tests" })), plain, "{name}");
+            assert_ne!(keys(serde_json::json!({ "command": "npm run build", "description": "Run the tests" })), plain, "{name}");
+        }
+    }
 
     #[test]
     fn edits_by_lines_of_one_view_form_no_occurrence_group() {

@@ -255,7 +255,7 @@ impl UndoWorkController {
                     self.stop_one(&rec).await
                 };
                 let label = rec.label.clone().filter(|s| !s.is_empty()).or_else(|| match rec.kind {
-                    WorkKind::ShellJob => self.shell_command(&rec.task_id),
+                    WorkKind::ShellJob => self.shell_label(&rec.task_id),
                     WorkKind::AgentTask => None,
                 });
                 evaluated.record(WorkStopEntry {
@@ -300,7 +300,7 @@ impl UndoWorkController {
                 let affected_by_parent = p.parent_task_id.as_deref().is_some_and(|parent| evaluated.contains(parent));
                 if affected_by_turn || affected_by_parent {
                     let outcome = self.shells.stop_task_scoped(&shell_id, &origin_tid, false).await;
-                    let label = p.label.clone().filter(|s| !s.is_empty()).or_else(|| self.shell_command(&shell_id));
+                    let label = p.label.clone().filter(|s| !s.is_empty()).or_else(|| self.shell_label(&shell_id));
                     evaluated.record(WorkStopEntry {
                         task_id: shell_id.clone(),
                         kind: WorkKind::ShellJob,
@@ -315,7 +315,7 @@ impl UndoWorkController {
                 }
                 continue;
             }
-            let label = prov.as_ref().and_then(|p| p.label.clone()).filter(|s| !s.is_empty()).or_else(|| self.shell_command(&shell_id));
+            let label = prov.as_ref().and_then(|p| p.label.clone()).filter(|s| !s.is_empty()).or_else(|| self.shell_label(&shell_id));
             evaluated.record(WorkStopEntry {
                 task_id: shell_id.clone(),
                 kind: WorkKind::ShellJob,
@@ -360,7 +360,7 @@ impl UndoWorkController {
                     continue;
                 }
                 let outcome = self.shells.stop_task_scoped(&shell_id, &worker_tid, false).await;
-                let label = p.label.clone().filter(|s| !s.is_empty()).or_else(|| self.shell_command(&shell_id));
+                let label = p.label.clone().filter(|s| !s.is_empty()).or_else(|| self.shell_label(&shell_id));
                 evaluated.record(WorkStopEntry {
                     task_id: shell_id.clone(),
                     kind: WorkKind::ShellJob,
@@ -448,9 +448,9 @@ impl UndoWorkController {
         self.provenance.get(shell_id).or_else(|| self.shells.runtime().get_by_id(shell_id).and_then(|job| job.provenance()))
     }
 
-    /// A shell task's command, as its label.
-    fn shell_command(&self, shell_id: &str) -> Option<String> {
-        self.shells.tasks().get(shell_id).map(|row| row.command).filter(|s| !s.is_empty())
+    /// What a person is shown a shell task as.
+    fn shell_label(&self, shell_id: &str) -> Option<String> {
+        self.shells.tasks().get(shell_id).map(|row| row.label).filter(|s| !s.is_empty())
     }
 
     /// Stops the worker-side work a task left behind: its worker turn still running, or the tools of a worker session it owns;

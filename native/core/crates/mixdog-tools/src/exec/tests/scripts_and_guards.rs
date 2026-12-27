@@ -31,7 +31,7 @@ fn the_shell_argument_guard_answers_with_the_texts_of_the_argument_guard() {
     let refusal = |args: JsonValue| shell::guard_shell_args(args).unwrap_err();
     assert_eq!(
         refusal(serde_json::json!({"command": "ls", "shell": "bash"})),
-        "Error: shell arg \"shell\" is unsupported; use only command, cwd, timeout_ms, wait_ms, background, and interactive"
+        "Error: shell arg \"shell\" is unsupported; use only command, description, cwd, timeout_ms, wait_ms, background, and interactive"
     );
     assert_eq!(refusal(serde_json::json!({"command": "ls", "cwd": " "})), "Error: shell arg \"cwd\" must be a non-empty string (got string)");
     assert_eq!(refusal(serde_json::json!({"command": "ls", "background": "yes"})), "Error: shell arg \"background\" must be a boolean (got string)");
@@ -54,11 +54,25 @@ fn the_shell_argument_guard_answers_with_the_texts_of_the_argument_guard() {
     // An empty list is left as sent (`normalizeStringListArgs` keeps it) and so is refused as an unknown key.
     assert_eq!(
         refusal(serde_json::json!({"command": "ls", "path": []})),
-        "Error: shell arg \"path\" is unsupported; use only command, cwd, timeout_ms, wait_ms, background, and interactive"
+        "Error: shell arg \"path\" is unsupported; use only command, description, cwd, timeout_ms, wait_ms, background, and interactive"
     );
     // Nulls mean "not sent", a list of blanks is dropped before the key is checked, and a long wait is clamped.
     let ok = shell::guard_shell_args(serde_json::json!({"command": "ls", "cwd": null, "path": ["", null], "wait_ms": 9_999_999, "timeout_ms": 5000})).unwrap();
     assert_eq!(ok, serde_json::json!({"command": "ls", "wait_ms": 600000, "timeout_ms": 5000}));
+    // A description of the wrong type is dropped: it refuses no command.
+    let ok = shell::guard_shell_args(serde_json::json!({"command": "ls", "description": 3})).unwrap();
+    assert_eq!(ok, serde_json::json!({"command": "ls"}));
+}
+
+/// A check of a call against the schema judges it as the shell reads it, so what the shell takes passes; what it refuses is
+/// judged as sent.
+#[test]
+fn a_loose_call_is_judged_by_what_the_shell_makes_of_it() {
+    let rig = rig();
+    let loose = serde_json::json!({"command": "ls", "description": 123, "cwd": null, "wait_ms": 9_999_999});
+    assert_eq!(rig.shell.settled_args(&loose), serde_json::json!({"command": "ls", "wait_ms": 600000}));
+    let refused = serde_json::json!({"command": 3, "cwd": null});
+    assert_eq!(rig.shell.settled_args(&refused), refused);
 }
 
 /// The shell and its foreign names (`bash`, `run`) classify a GitHub write the command runs with `gh` for the outbound gate of

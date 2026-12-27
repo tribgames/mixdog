@@ -22,7 +22,7 @@ fn subject_of(name: &str) -> &'static [&'static [&'static str]] {
     const GREP: &[&[&str]] = &[&["pattern", "query"], &["path"], &["glob"]];
     const GLOB: &[&[&str]] = &[&["pattern", "glob"], &["path"]];
     const FIND: &[&[&str]] = &[&["query", "fuzzy"], &["path"]];
-    const COMMAND: &[&[&str]] = &[&["command", "cmd"]];
+    const COMMAND: &[&[&str]] = &[&["description"], &["command", "cmd"]];
     const AGENT: &[&[&str]] = &[&["action"], &["type"]];
     const TASK: &[&[&str]] = &[&["action"], &["type"], &["task_id"]];
     const SKILL: &[&[&str]] = &[&["name", "skill", "skill_name"]];
@@ -445,6 +445,8 @@ mod tests {
         assert_eq!(shown, json!({ "command": "npm" }), "a whole first word shows, the word still streaming does not");
         let (shown, _) = read("shell", &[r#"{"command": "npm run te"#]);
         assert_eq!(shown, json!({ "command": "npm run" }));
+        let (shown, _) = read("shell", &[r#"{"description": "Run the tests", "command": "npm run te"#]);
+        assert_eq!(shown, json!({ "description": "Run the tests", "command": "npm run" }));
         let secret =
             r#"{"command": "curl https://me:pa55w0rd@ex.com?api_key=zz9 -H X-Token:ghp_abcdefghijklmnop1234 && npm run build --workspace=apps/desktop"}"#;
         let streamed = chars(secret);
@@ -514,6 +516,8 @@ mod tests {
         assert_eq!(subject_of_arguments("write", &write), json!({ "file_path": "a.rs" }));
         let command = json!({ "command": "curl https://me:pa55w0rd@ex.com/x", "timeout": 5 });
         assert_eq!(subject_of_arguments("shell", &command)["command"], "curl https://[redacted]@ex.com/x");
+        let described = json!({ "command": "x", "description": "Fetch https://me:pa55w0rd@ex.com/x" });
+        assert_eq!(subject_of_arguments("shell", &described)["description"], "Fetch https://[redacted]@ex.com/x");
         assert_eq!(subject_of_arguments("deploy", &json!({ "token": "s3cr3t" })), json!({}));
         assert_eq!(subject_of_arguments("read", &json!({ "__invalidToolArgs": true, "__rawArguments": "{\"path\": \"x" })), json!({}));
         assert_eq!(subject_of_arguments("read", &json!(r#"{"path": "b.rs", "limit": 4}"#)), json!({ "path": "b.rs" }), "arguments as JSON text");

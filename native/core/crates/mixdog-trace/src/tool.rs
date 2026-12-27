@@ -136,6 +136,7 @@ fn compact_arg_value(value: &Value, key: &str, depth: usize) -> Value {
 /// `summarizeToolArgs(toolName, args)`.
 pub fn summarize_tool_args(tool_name: &str, args: Option<&Value>) -> Option<Value> {
     let args = args.filter(|a| a.is_object() || a.is_array())?;
+    let tool_name = if mixdog_protocol::tool_units::is_shell_call(tool_name, args) { "shell" } else { tool_name };
     let keys: Vec<String> = match tool_arg_keys(tool_name) {
         Some(list) => list.iter().map(|k| (*k).to_string()).collect(),
         None => own_keys(args).into_iter().take(8).collect(),

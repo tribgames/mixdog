@@ -237,6 +237,10 @@ pub struct Job {
     pub command: String,
     /// What the agent wrote, where the command that runs was made from it.
     pub(super) written: Option<String>,
+    /// What the agent says the command does, as the call gave it ([`ExecRuntime::described`]).
+    pub(super) description: Option<String>,
+    /// Whether the command is written for PowerShell.
+    pub(super) powershell: bool,
     pub cwd: String,
     pub owner: ThreadId,
     pub handle: ProcessHandle,
@@ -500,6 +504,9 @@ impl Job {
         fields.insert("background".into(), true.into());
         fields.insert("ownerSessionId".into(), self.owner.as_str().into());
         fields.insert("command".into(), self.command.clone().into());
+        if let Some(description) = &self.description {
+            fields.insert("description".into(), description.clone().into());
+        }
         fields.insert("cwd".into(), self.cwd.clone().into());
         fields.insert("pid".into(), pid.into());
         fields.insert("startedAtMs".into(), started_ms.into());
@@ -590,6 +597,8 @@ impl Job {
             id: "test-job".into(),
             command: "test".into(),
             written: None,
+            description: None,
+            powershell: false,
             cwd: ".".into(),
             owner: ThreadId::from("t1"),
             handle: ProcessHandle("test-job".into()),
@@ -1024,28 +1033,33 @@ impl Job {
         }
     }
 
-    /// The command as any text or label names it, before it is cut: a cut through a remembered secret would leave a part that no
-    /// later masking finds.
-    fn shown_command(&self) -> String {
-        self.masked(&self.command)
-    }
-
     /// The command as the agent wrote it, for a person who judges by it.
     pub(super) fn written_command(&self) -> String {
         self.masked(self.written.as_ref().unwrap_or(&self.command))
     }
 
-    fn masked(&self, command: &str) -> String {
-        self.mask.get().map_or_else(|| command.to_owned(), |mask| mask(&self.owner, command))
+    fn masked(&self, text: &str) -> String {
+        registry::masked(&self.mask, &self.owner, text)
+    }
+
+    /// What its owner and a person know the command by: the description the owner gave it, else what the command runs.
+    fn shown_name(&self) -> String {
+        match &self.description {
+            Some(description) => self.masked(description),
+            None => row_label(&self.written_command(), self.powershell),
+        }
     }
 
     pub fn label(&self) -> String {
-        label_of(&self.shown_command())
+        label_of(&self.shown_name())
     }
 
-    /// The label after what is said of its command; nothing without one.
+    /// What another session is told of the command, after what is said of it; nothing without one. That session did not write
+    /// the command and judges whether to stop it, so it reads the command itself behind a description.
     pub(in crate::exec) fn label_suffix(&self) -> String {
-        Some(self.label()).filter(|label| !label.is_empty()).map(|label| format!(": {label}")).unwrap_or_default()
+        let named = [Some(self.shown_name()), self.description.is_some().then(|| self.masked(&self.command))];
+        let label = label_of(&named.into_iter().flatten().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(": "));
+        if label.is_empty() { label } else { format!(": {label}") }
     }
 
     /// What the card of the result that started or left this task shows and its text leaves out (`task_start_card_text`).
@@ -1053,12 +1067,12 @@ impl Job {
         serde_json::json!({ "label": self.label(), "started": iso(self.shown_started(&self.state())) })
     }
 
-    /// What the completion's card shows and its note leaves out (`completion_card_text`): the sentence with the command's first
-    /// 160 characters, the exit, the log and the time it took.
+    /// What the completion's card shows and its note leaves out (`completion_card_text`): the sentence with the first 160
+    /// characters of what the note names the command by, the exit, the log and the time it took.
     pub(super) fn notice_card(&self, status: &str) -> serde_json::Value {
         let state = self.state();
         let exit_code = self.end_of(&state).and_then(|facts| facts.exit_code);
-        let flat = mixdog_js::js_words(&self.shown_command()).collect::<Vec<_>>().join(" ");
+        let flat = mixdog_js::js_words(&self.shown_name()).collect::<Vec<_>>().join(" ");
         let command = if mixdog_js::utf16_len(&flat) > 160 { format!("{}…", flat.chars().take(160).collect::<String>()) } else { flat };
         let tail = if command.is_empty() { String::new() } else { format!(": {command}") };
         let mut card = serde_json::json!({ "summary": format!("{}{tail}", completion_instruction(status, exit_code)) });
@@ -1140,7 +1154,7 @@ impl Job {
             format!("<task-id>{}</task-id>", escape_field(&self.id)),
             "<status>completed</status>".to_owned(),
             "<exit-code>n/a</exit-code>".to_owned(),
-            format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))),
+            format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_name()))),
             format!("<result>\nRetrieve output with task read (task_id: {}) only if it has not already been received.\n</result>", self.id),
             "</task-notification>".to_owned(),
         ]
@@ -1168,7 +1182,7 @@ impl Job {
         if let Some(input) = &state.input {
             out.push(format!("<input>{}</input>", input.text()));
         }
-        out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))));
+        out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_name()))));
         if state.has_logs {
             // Output that is here names its log itself where it is cut.
             if matches!(output, "" | "(no output)" | "(no new output)") {

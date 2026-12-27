@@ -7612,6 +7612,7 @@ name = "mixdog-trace"
 version = "0.0.0"
 dependencies = [
  "mixdog-js",
+ "mixdog-protocol",
  "mixdog-testkit",
  "mixdog-trace",
  "mixdog-workspace-hack",
@@ -7656,6 +7657,7 @@ dependencies = [
  "mixdog-mcp",
  "mixdog-migrate",
  "mixdog-office-com",
+ "mixdog-protocol",
  "mixdog-rt",
  "mixdog-scm",
  "mixdog-secrets",

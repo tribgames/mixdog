@@ -23,6 +23,7 @@ mixdog-view-model = { workspace = true }
 mixdog-session-view = { workspace = true }
 mixdog-launch = { workspace = true }
 mixdog-js = { workspace = true }
+mixdog-protocol = { workspace = true }
 mixdog-fsio = { workspace = true }
 # The footer's rules and the prompt history's files, without the core that also reads them.
 mixdog-core-files = { workspace = true }

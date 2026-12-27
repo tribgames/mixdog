@@ -13,6 +13,10 @@
   "inputSchema": {
     "type": "object",
     "properties": {
+      "description": {
+        "type": "string",
+        "description": "What the command does, shown to the user: 3-8 words in the language you answer in; no final period, flags, or secrets."
+      },
       "command": {
         "type": "string",
         "description": "PowerShell: ; independent, if ($LASTEXITCODE) { return } dependent; single-quote jq/regex, never \\\"; no Bash heredocs/</dev/null; Select-Object shapes command output only; multiline python/node via @'…'@ | python - (node -); 2>$null; /c/→C:\\; $PID reserved."

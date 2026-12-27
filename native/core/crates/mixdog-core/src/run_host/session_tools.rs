@@ -261,6 +261,10 @@ impl Tool for EditDialect {
         self.inner.outbound_question(args)
     }
 
+    fn settled_args(&self, args: &Value) -> Value {
+        self.inner.settled_args(args)
+    }
+
     async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
         self.inner.call(ctx, args).await
     }
@@ -527,28 +531,33 @@ impl Tool for Outdated {
         self.tool.outbound_question(args)
     }
 
+    fn settled_args(&self, args: &Value) -> Value {
+        self.tool.settled_args(args)
+    }
+
     fn projection(&self) -> Option<&dyn mixdog_core_api::domain::tool::CallProjection> {
         self.tool.projection()
     }
 
     async fn call(&self, ctx: &ToolContext, mut args: Value) -> ToolOutcome {
-        match self.current.as_ref().and_then(|current| misfit(&self.spec.name, current, &mut args)) {
+        match self.current.as_ref().and_then(|current| misfit(&*self.tool, current, &mut args)) {
             Some(refusal) => Err(refusal),
             None => self.tool.call(ctx, args).await,
         }
     }
 }
 
-/// The answer to a call of `name` whose `args` do not fit the schema served now; a freeform call carries its raw text, which
-/// no schema describes.
-fn misfit(name: &str, current: &Value, args: &mut Value) -> Option<mixdog_core_api::domain::tool::ToolError> {
+/// The answer to a call of `tool` whose `args`, as the tool reads them, do not fit the schema served now; a freeform call
+/// carries its raw text, which no schema describes.
+fn misfit(tool: &dyn Tool, current: &Value, args: &mut Value) -> Option<mixdog_core_api::domain::tool::ToolError> {
     if !args.is_object() {
         return None;
     }
     coerce_args_to_schema(args, current);
-    if args_fit_schema(args, current) {
+    if args_fit_schema(&tool.settled_args(args), current) {
         return None;
     }
+    let name = &tool.spec().name;
     let reason = "the arguments do not fit the tool's current definition".to_owned();
     let text = format!(
         "Error: tool \"{name}\" was not run: {reason}, which changed since this conversation was given it. Call it again by its current input schema: {current}"
@@ -672,6 +681,10 @@ impl Tool for Retained {
         self.handler.as_ref().and_then(|tool| tool.outbound_question(args))
     }
 
+    fn settled_args(&self, args: &Value) -> Value {
+        self.handler.as_ref().map_or_else(|| args.clone(), |tool| tool.settled_args(args))
+    }
+
     fn runnable(&self) -> bool {
         self.handler.as_ref().is_some_and(|tool| tool.runnable())
     }
@@ -790,5 +803,38 @@ mod tests {
         let waiting = Arc::new(Connecting { settled: tokio::sync::watch::channel(false).0, tools: vec![stub("mcp__unity__scene")] });
         cancel.cancel();
         assert!(!held(&waiting).connected_late(&cancel).await, "a cancelled call waits no longer");
+    }
+
+    /// Takes a null as not sent, which its schema does not say.
+    struct Lenient(ToolSpec);
+
+    #[async_trait]
+    impl Tool for Lenient {
+        fn spec(&self) -> &ToolSpec {
+            &self.0
+        }
+        fn settled_args(&self, args: &Value) -> Value {
+            let mut args = args.clone();
+            args.as_object_mut().expect("arguments").retain(|_, value| !value.is_null());
+            args
+        }
+        async fn call(&self, _: &ToolContext, _: Value) -> ToolOutcome {
+            Ok(ToolOutput::default())
+        }
+    }
+
+    #[test]
+    fn a_call_by_an_older_definition_is_judged_as_the_tool_itself_reads_it() {
+        let input_schema =
+            json!({ "type": "object", "properties": { "command": { "type": "string" }, "cwd": { "type": "string" } }, "additionalProperties": false });
+        let live: Arc<dyn Tool> = Arc::new(Lenient(ToolSpec { input_schema: input_schema.clone(), ..spec_of("shell") }));
+        let retained = Retained::new(StoredTool::decode(&live.spec().definition())).with_handler(Some(live.clone()));
+        let dialect = EditDialect { spec: live.spec().clone(), agent: None, inner: live.clone() };
+        for tool in [live.clone(), checked(live, false), Arc::new(retained), Arc::new(dialect)] {
+            let mut sent = json!({ "command": "ls", "cwd": null });
+            assert!(misfit(&*tool, &input_schema, &mut sent).is_none());
+            assert_eq!(sent, json!({ "command": "ls", "cwd": null }), "the tool is given what was sent");
+            assert!(misfit(&*tool, &input_schema, &mut json!({ "command": "ls", "cwd": 3 })).is_some());
+        }
     }
 }

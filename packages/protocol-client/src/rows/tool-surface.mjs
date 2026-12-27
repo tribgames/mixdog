@@ -230,7 +230,10 @@ export function summarizeToolArgs(name, args, { max = DEFAULT_SUMMARY_MAX } = {}
     case 'bash_session':
     case 'shell_command':
     case 'job_wait':
-      return truncateCommand(a.description || a.command || a.cmd || '', max);
+      return truncateCommand(
+        (typeof a.description === 'string' && a.description.trim()) || a.command || a.cmd || '',
+        max
+      );
     case 'task':
       // An id or a tag, which the arguments do not tell apart.
       return '';

@@ -278,7 +278,7 @@ async fn background_work(
             }
             // A task no session owns keeps no session busy.
             let Some(owner) = row.owner else { continue };
-            let info = ActivityInfo { kind: ActivityKind::BackgroundShell, thread_id: Some(owner.clone()), turn_id: None, title: row.command };
+            let info = ActivityInfo { kind: ActivityKind::BackgroundShell, thread_id: Some(owner.clone()), turn_id: None, title: row.label };
             let Some(activity) = lifecycle.begin_work(info, BUSY_WORK_SETTLED) else { continue };
             let abort = CancellationToken::new();
             let tracked = lifecycle.cancels().track(activity.id(), {
@@ -491,7 +491,7 @@ mod tests {
                         command: "echo hi".into(),
                         cwd: ".".into(),
                         owner: Some("t1".into()),
-                        powershell: false,
+                        label: "echo hi".into(),
                         started_at_ms: 1,
                         termination_unconfirmed: false,
                         status: Some(TaskStatus::Completed),

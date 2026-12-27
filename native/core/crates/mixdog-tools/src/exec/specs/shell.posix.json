@@ -13,6 +13,10 @@
   "inputSchema": {
     "type": "object",
     "properties": {
+      "description": {
+        "type": "string",
+        "description": "What the command does, shown to the user: 3-8 words in the language you answer in; no final period, flags, or secrets."
+      },
       "command": {
         "type": "string",
         "description": "Bash: chain dependent commands with &&; multiline input via a quoted heredoc delimiter, not extra escaping."
