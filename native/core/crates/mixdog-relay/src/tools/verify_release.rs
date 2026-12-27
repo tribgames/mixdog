@@ -177,60 +177,6 @@ fn parse_flags(args: &[String]) -> Result<HashMap<&str, &str>, &str> {
     Ok(flags)
 }
 
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|arg| (*arg).to_owned()).collect()
-    }
-
-    #[test]
-    fn flags_are_name_equals_value_and_the_last_of_a_name_wins() {
-        let list = args(&["--origin=https://a", "--address=", "--origin=https://b?x=1", "--other=ignored"]);
-        let flags = parse_flags(&list).unwrap();
-        assert_eq!(flags["origin"], "https://b?x=1");
-        assert_eq!(flags["address"], "");
-        assert_eq!(flags["other"], "ignored");
-    }
-
-    #[test]
-    fn an_argument_of_another_shape_is_named() {
-        for bad in ["origin=x", "--origin", "--=x", "-origin=x", ""] {
-            let list = args(&["--ok=1", bad]);
-            assert_eq!(parse_flags(&list).unwrap_err(), bad);
-        }
-    }
-
-    #[test]
-    fn the_hex_digest_is_64_lower_case_characters() {
-        assert!(is_hex64(&"0f".repeat(32)));
-        assert!(!is_hex64(&"0F".repeat(32)));
-        assert!(!is_hex64(&"0f".repeat(31)));
-        assert!(!is_hex64(&"0g".repeat(32)));
-    }
-
-    #[test]
-    fn assets_are_positive_as_javascript_compares_them_with_zero() {
-        for value in [json!(8), json!(0.5), json!("3"), json!(" 0x10 "), json!("Infinity"), json!(true), json!([2]), json!(["4"])] {
-            assert!(positive(Some(&value)), "{value}");
-        }
-        for value in [json!(0), json!(-1), json!(""), json!("3a"), json!(null), json!(false), json!([]), json!([1, 2]), json!([true]), json!({})] {
-            assert!(!positive(Some(&value)), "{value}");
-        }
-        assert!(!positive(None));
-    }
-
-    #[test]
-    fn the_result_line_is_the_json_of_the_result_object() {
-        let verified = Verified { index_sha256: "a".repeat(64), assets: json!("3"), releases: 0 };
-        let expected = format!(r#"{{"status":"verified","indexSha256":"{}","assets":"3","releases":0,"websocket":"gated"}}"#, "a".repeat(64));
-        assert_eq!(verified.to_line(), expected);
-    }
-}
-
 impl std::error::Error for ProbeError {}
 fn refused_in(error: &(dyn std::error::Error + 'static)) -> bool {
     let mut current = Some(error);

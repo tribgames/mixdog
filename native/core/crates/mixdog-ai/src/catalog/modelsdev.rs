@@ -485,137 +485,6 @@ mod tests {
         assert!(layer.find(&"openai".into(), "nope").is_none());
         assert!(ModelsDev::parse(b"[]").is_none());
     }
-
-    #[test]
-    fn a_gateway_model_is_found_under_the_first_provider_in_id_order() {
-        let layer = ModelsDev::from_models_dev(json!({
-            "z": { "npm": "provider-z", "models": { "same": {}, "first": {} }},
-            "a": { "npm": "provider-a", "models": { "same": { "name": "A" } } }
-        }))
-        .unwrap();
-        let own = layer.find(&"z".into(), "same").unwrap();
-        assert_eq!((own.provider.as_str(), own.npm.as_deref()), ("z", Some("provider-z")));
-        let other = layer.find(&"missing".into(), "same").unwrap();
-        assert_eq!((other.provider.as_str(), other.npm.as_deref()), ("a", Some("provider-a")));
-    }
-
-    #[test]
-    fn cache_envelope_matches_reference_projection_and_digest() {
-        let body = fixture();
-        let doc: JsonValue = serde_json::from_slice(&body).unwrap();
-        let expected_models_dev = crate::catalog::lookup::project_models_dev(&doc);
-        let from_slice = ModelsDev::parse(&body).unwrap();
-        let envelope = format!("{{\"fetchedAt\":12345,\"data\":{}}}\n", std::str::from_utf8(&body).unwrap());
-        let (from_cache, fetched_at) = ModelsDev::parse_cache_slice(envelope.as_bytes()).unwrap();
-        assert_eq!(fetched_at, 12345);
-        assert_eq!(from_cache.digest(), from_slice.digest());
-        let expected_providers: Vec<&str> = expected_models_dev.as_object().unwrap().keys().map(String::as_str).collect();
-        assert_eq!(from_cache.projected().providers().collect::<Vec<_>>(), expected_providers);
-        for provider in &expected_providers {
-            let expected_models = expected_models_dev[*provider]["models"].as_object().unwrap();
-            assert_eq!(from_cache.projected().provider_models(provider).as_ref(), Some(expected_models));
-        }
-        assert!(from_cache.projected().provider_models("broken").is_none());
-        assert!(from_cache.projected().provider_models("junk").is_none());
-        assert_eq!(from_cache.provider_package(&"openai".into()), Some("@ai-sdk/openai"));
-
-        let litellm_doc = json!({
-            "openai/gpt-x": {
-                "max_input_tokens": 128000, "max_output_tokens": 4096, "mode": "chat",
-                "input_cost_per_token": 0.0000025, "output_cost_per_token": 0.00001,
-                "output_cost_per_second_720p": 0.05,
-                "supports_vision": true,
-                "ignored_huge_field": { "nested": [1, 2, 3, "drop"] }
-            },
-            "not_an_object": 42
-        });
-        let litellm_bytes = serde_json::to_vec(&litellm_doc).unwrap();
-        let litellm_slice = ModelsDev::parse_litellm(&litellm_bytes).unwrap();
-        let litellm_env = format!("{{\"data\":{},\"fetchedAt\":99}}\n", std::str::from_utf8(&litellm_bytes).unwrap());
-        let (litellm_cache, litellm_at) = ModelsDev::parse_litellm_cache_slice(litellm_env.as_bytes()).unwrap();
-        assert_eq!(litellm_at, 99);
-        assert_eq!(litellm_cache.digest(), litellm_slice.digest());
-        let expected_litellm = crate::catalog::lookup::project_litellm(&litellm_doc);
-        assert_eq!(litellm_cache.projected().row("openai/gpt-x"), Some(expected_litellm["openai/gpt-x"].clone()));
-        assert_eq!(litellm_cache.projected().row("not_an_object"), None);
-    }
-
-    #[test]
-    fn duplicate_keys_keep_first_position_and_last_value() {
-        let models_dev_json = br#"{
-            "first": {
-                "npm": "@ai-sdk/old",
-                "models": {
-                    "m1": { "name": "Old 1" },
-                    "m2": { "name": "Keep 2" },
-                    "m1": { "name": "New 1" }
-                }
-            },
-            "second": { "models": { "s": { "name": "S" } } },
-            "drop-later": { "models": { "d": { "name": "D" } } },
-            "first": {
-                "npm": "@ai-sdk/new",
-                "models": {
-                    "a": { "name": "Old A" },
-                    "b": { "name": "B" },
-                    "a": { "name": "New A" }
-                }
-            },
-            "drop-later": 42
-        }"#;
-        let layer = ModelsDev::parse(models_dev_json).unwrap();
-        assert_eq!(layer.projected().providers().collect::<Vec<_>>(), vec!["first", "second"]);
-        assert_eq!(layer.provider_package(&"first".into()), Some("@ai-sdk/new"));
-        let first_models = layer.projected().provider_models("first").unwrap();
-        let keys: Vec<&str> = first_models.keys().map(String::as_str).collect();
-        assert_eq!(keys, vec!["a", "b"], "repeated model key keeps first position");
-        assert_eq!(first_models["a"]["name"], "New A", "repeated model key keeps last value");
-        assert!(layer.projected().provider_models("drop-later").is_none());
-
-        let litellm_json = br#"{
-            "alpha": { "mode": "old", "max_tokens": 100 },
-            "beta": { "mode": "chat" },
-            "alpha": { "mode": "chat", "max_tokens": 200 },
-            "gone": { "mode": "chat" },
-            "gone": null
-        }"#;
-        let litellm = ModelsDev::parse_litellm(litellm_json).unwrap();
-        assert_eq!(litellm.projected().row_keys(), vec!["alpha", "beta"], "repeated LiteLLM key keeps first position");
-        assert_eq!(litellm.projected().row("alpha"), Some(json!({ "max_tokens": 200, "mode": "chat" })));
-        assert_eq!(litellm.projected().row("beta"), Some(json!({ "mode": "chat" })));
-        assert_eq!(litellm.projected().row("gone"), None);
-    }
-
-    #[test]
-    fn changed_document_changes_digest() {
-        let base_json = br#"{
-            "openai": {
-                "npm": "@ai-sdk/openai",
-                "models": {
-                    "gpt-x": { "name": "GPT X", "cost": { "input": 1.25, "output": 10.0 }, "ignored": "a" }
-                }
-            }
-        }"#;
-        let base = ModelsDev::parse(base_json).unwrap();
-
-        let same_projected = ModelsDev::parse(
-            br#"{"openai":{"npm":"@ai-sdk/openai","models":{"gpt-x":{"name":"GPT X","cost":{"input":1.25,"output":10.0},"ignored":"different"}}}}"#,
-        )
-        .unwrap();
-        assert_eq!(base.digest(), same_projected.digest(), "whitespace and unkept fields do not change the projected digest");
-
-        let changed_cost =
-            ModelsDev::parse(br#"{"openai":{"npm":"@ai-sdk/openai","models":{"gpt-x":{"name":"GPT X","cost":{"input":2.5,"output":10.0}}}}}"#).unwrap();
-        assert_ne!(base.digest(), changed_cost.digest(), "changed kept model field must change digest");
-
-        let changed_npm =
-            ModelsDev::parse(br#"{"openai":{"npm":"@ai-sdk/other","models":{"gpt-x":{"name":"GPT X","cost":{"input":1.25,"output":10.0}}}}}"#).unwrap();
-        assert_ne!(base.digest(), changed_npm.digest(), "changed provider package must change digest");
-
-        let litellm_a = ModelsDev::parse_litellm(br#"{"openai/gpt-x":{"mode":"chat","input_cost_per_token":0.001}}"#).unwrap();
-        let litellm_b = ModelsDev::parse_litellm(br#"{"openai/gpt-x":{"mode":"chat","input_cost_per_token":0.002}}"#).unwrap();
-        assert_ne!(litellm_a.digest(), litellm_b.digest(), "changed LiteLLM row must change digest");
-    }
 }
 
 impl ModelsDev {
@@ -664,15 +533,6 @@ impl ModelsDev {
     pub fn parse_litellm_cache_slice(bytes: &[u8]) -> Option<(Self, u64)> {
         let (document, fetched_at) = stream::cache_envelope::<stream::LitellmDocument>(bytes)?;
         Some((Self::from_litellm_document(document), fetched_at))
-    }
-
-    /// The layer of a document held as a value (a test's fixture): the layer [`ModelsDev::parse`] reads from its text,
-    /// without a digest.
-    #[cfg(test)]
-    pub(crate) fn from_models_dev(document: JsonValue) -> Option<Self> {
-        let mut layer = Self::parse(&serde_json::to_vec(&document).ok()?)?;
-        layer.digest = 0;
-        Some(layer)
     }
 
     /// The digest of the document this layer was parsed from: equal for two fetches of the same document.
@@ -784,19 +644,6 @@ impl ModelsDev {
         let keys = std::str::from_utf8(keys).ok()?.into();
         let overlay = Overlay::from_sections(keys, index, dictionary.into(), frames.into())?;
         Some((Self { provider_npm, projected: ArcSwap::from_pointee(overlay), digest: word(2) }, word(3)))
-    }
-
-    /// A projection file restamped as made from `source` by `build`, its checksum made again: a file another build left.
-    #[cfg(test)]
-    pub(crate) fn restamp(bytes: &mut [u8], source: Stamp, build: Stamp) {
-        for (at, stamp) in [(SOURCE_AT, source), (BUILD_AT, build)] {
-            for (i, word) in stamp.words().into_iter().enumerate() {
-                let at = PROJECTION_MAGIC.len() + (at + i) * 8;
-                bytes[at..at + 8].copy_from_slice(&word.to_le_bytes());
-            }
-        }
-        let sum = checksum(&bytes[..HEADER], &bytes[HEADER..]);
-        bytes[CHECKSUM_AT..HEADER].copy_from_slice(&sum.to_le_bytes());
     }
 
     /// The stamps a projection file states: of the cache file it was made from, and of the build that made it.

@@ -1,5 +1,6 @@
 //! Approval asks of a running turn: their ids, the person's decisions and their resolution.
 
+use mixdog_app_protocol::v2::thread::ThreadApprovals;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
 use mixdog_core_base::rooms::ids::room_member_of_session;
 use mixdog_tools::state::ask_user;
@@ -236,6 +237,16 @@ impl SessionActor {
         });
         let session_id = self.id.as_str().to_owned();
         self.deps.runtime_hooks.question_asked(Delegated { id, session_id, request: card, answer }, copy_for);
+    }
+
+    /// Shows the questions of the sessions this chat handed work to as they are now.
+    pub(super) fn show_handed_questions(&mut self) {
+        let Some(questions) = self.deps.runtime_hooks.shown_questions(&self.id, self.runtime) else { return };
+        let shown = self.projected.sections.approvals.as_ref().and_then(|approvals| approvals.handoff_questions.as_deref()).unwrap_or_default();
+        if questions != shown {
+            let approvals = ThreadApprovals { handoff_questions: Some(questions), ..ThreadApprovals::default() };
+            self.accept_view(Change::Section(Section::Approvals(approvals)), Vec::new());
+        }
     }
 
     /// `withdrawDelegatedApproval`: the copies of question `aid` leave with the text its call returned, kept as their record; a call

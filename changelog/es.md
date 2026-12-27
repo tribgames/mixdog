@@ -32,7 +32,7 @@ Esta versión te permite personalizar el editor de mensajes en PC y teléfono, a
 - **Vista de respuesta** — Se añadió la opción de contraer el trabajo de cada turno en una sola línea sobre la respuesta con el tiempo transcurrido y el número de herramientas. Elige «Concisa» (predeterminada), «Completa» o «Solo la respuesta» en Configuración → General → Vista de respuesta.
 - **Visualización del razonamiento** — Se añadió la opción de mantener contraído el razonamiento del modelo sobre la respuesta para desplegarlo cuando lo necesites.
 - **Almacenamiento** — Se añadió Configuración → Almacenamiento para ver qué ocupa espacio, previsualizar qué se eliminará y borrar elementos uno por uno o con «Limpiar todo». Las nuevas descargas y la generación de imágenes o vídeos también se pausan cuando queda poco espacio libre en disco.
-- **Estadísticas** — Se añadió la ventana Estadísticas para comparar modelos populares, suscripciones y rendimiento. Solo incluye a usuarios que aceptan el aviso único «Participar en las estadísticas» (desactivado hasta que aceptes), nunca recopila datos personales, chats, código ni archivos, y abre cada página cuando se suman suficientes usuarios.
+- **Estadísticas** — Se añadió la ventana Estadísticas para comparar modelos populares, suscripciones y rendimiento; una ventana emergente pregunta una sola vez si deseas participar, contando tus últimos 7 días al instante y mostrando cifras desde el primer participante. Solo recopila cifras de uso —nunca datos personales ni el contenido de chats, código o archivos— y puedes desactivar tu participación en Configuración → General en cualquier momento, mientras que el número de conexiones y la versión de la aplicación se contabilizan independientemente de si participas.
 - **Diseño del editor de mensajes** — Se añadieron diseños independientes para el editor de mensajes en PC y teléfono, así como para Nueva tarea y chats. En Configuración → Editor de mensajes, elige entre Uso, Contexto, Hora, Proyecto, Otras conversaciones, PR, Resultados, Programaciones y Studio; cada uno se abre justo encima del editor de mensajes.
 - **Modo de ventana independiente** — Se añadieron ventanas independientes para conversaciones, terminal, navegador, Visualizar, Studio y Configuración, incluso en otro monitor. Arrastra una pestaña o el título de un panel hacia fuera para abrirlo y de vuelta para devolverlo; al cerrar la ventana de una terminal separada, la terminal finaliza (#420).
 - **Paneles flexibles** — Se añadió la posibilidad de apilar, reordenar y separar paneles como Archivos y Uso entre paneles laterales y vistas divididas arrastrando sus iconos o títulos.
@@ -50,7 +50,7 @@ Esta versión te permite personalizar el editor de mensajes en PC y teléfono, a
 - Los comandos de terminal que esperan entrada (como `sudo`, contraseñas o `y/n`) ahora preguntan con el mismo estilo de tarjeta que las tarjetas de aprobación para que puedas responder de inmediato.
 - Las actualizaciones que incluyen nuevas funciones ahora abren una vez una pequeña ventana emergente con las novedades destacadas.
 - Las ventanas emergentes, los campos de entrada, las casillas de verificación y los botones ahora comparten un aspecto uniforme en PC y teléfono.
-- Las tarjetas de aprobación ahora preguntan con un lenguaje claro y muestran primero el comando o el contenido. Tanto en PC como en teléfono, «Denegar», «Permitir siempre» y «Permitir una vez» aparecen juntos y nunca se resalta una acción irreversible.
+- Las tarjetas de aprobación ahora preguntan con un lenguaje claro y muestran primero el comando o el contenido. Junto a «Denegar» y «Permitir una vez» aparece como máximo un botón que mantiene el permiso, como «Permitir en esta conversación», según la solicitud; nunca se resalta una acción irreversible.
 - Las sesiones en PC ahora se abren en «Una sola pestaña» de forma predeterminada para ahorrar memoria; puedes volver a «Varias pestañas» en Configuración → Pantalla → Pestañas de sesión.
 - Las conversaciones reabiertas cargan primero los mensajes visibles, y la aplicación móvil muestra de inmediato tu última conversación local cifrada y la lista de chats mientras se conecta a tu PC.
 - En los comandos de larga duración, el agente comprueba su estado de vez en cuando y permanece en silencio si no hay nada que informar. La lista en segundo plano muestra los comandos solo pasados 5 segundos.
@@ -58,17 +58,21 @@ Esta versión te permite personalizar el editor de mensajes en PC y teléfono, a
 - En Contexto, las cifras de tokens por sección se acercan más al uso real cuando es compatible y ya no muestran un signo de aproximación delante de los números.
 - La lista Uso y Configuración → Proveedores ahora comparten un mismo orden personalizado de proveedores; arrastra los nombres de los proveedores para reordenarlos.
 - La selección automática de habilidades ahora lee hasta 250 caracteres de la descripción de cada habilidad en lugar de 100 (#570).
+- Studio en el teléfono ahora tiene una disposición similar a la de una conversación, con las herramientas de tamaño, selección y limpieza en la parte superior, y muestra las imágenes grandes nítidas en lugar de borrosas.
 
 ### Correcciones de errores
 
 - Se corrigió que el indicador de finalización del agente desapareciera y volviera a aparecer.
 - Se corrigió que Visualizar no se abriera después de llevar la aplicación abierta durante mucho tiempo.
 - Se corrigió que permanecieran recuerdos de conversaciones eliminadas, que aparecieran valores sensibles en la salida y que el comportamiento fuera inconsistente al editar documentos repetidamente o usar pestañas de terminal compartidas (#702).
+- Se corrigió que cerrar o actualizar la aplicación descartara los mensajes en espera en la cola y pausara un objetivo activo; ahora ambos continúan tras reiniciar (#705).
+- Se corrigió que los mensajes devueltos al editor de mensajes perdieran adjuntos con el mismo nombre o mezclaran detalles de imagen en el texto.
 - Se corrigió que apareciera y desapareciera brevemente una entrada de 0.0% en la lista Contexto, dejando un espacio en blanco.
 - Se corrigió que los elementos creados, editados o eliminados en Bots, Proyectos, Programaciones, Webhooks o Habilidades en el teléfono no aparecieran en el PC (y viceversa) hasta volver a abrir la vista; los cambios ahora aparecen al instante.
-- Se corrigió que las listas desplegables del navegador integrado no se abrieran o no permitieran seleccionar elementos, y que la pantalla del teléfono fuera a tirones en conexiones lentas o mantuviera la página anterior al cambiar de pestaña.
+- Se corrigió que las listas desplegables del navegador integrado no se abrieran o no permitieran seleccionar elementos, que las direcciones `localhost` o IP escritas en la barra de direcciones fallaran al abrirse por `https`, y que la pantalla del teléfono fuera a tirones en conexiones lentas o mantuviera la página anterior al cambiar de pestaña.
 - Se corrigió que las conversaciones se detuvieran con un error tras cambiar de proveedor, cuenta o modelo a mitad del chat.
-- Se corrigió que las claves de OpenAI API de organizaciones no verificadas fallaran con modelos de razonamiento.
+- Se corrigió que las claves de OpenAI API de organizaciones no verificadas fallaran con modelos de razonamiento, y que los proveedores personalizados con el punto de conexión compatible con OpenAI de Google fallaran en cuanto un modelo Gemini usaba una herramienta.
+- Se corrigió el cálculo erróneo de algunos costes de uso, como búsquedas web, entrada de audio, modo rápido, solicitudes largas de Grok Fast e imágenes creadas con una suscripción de ChatGPT. Los importes pasados que el registro confirma como erróneos, como búsquedas web contadas dos veces o una tarifa incorrecta, también se corrigen una sola vez.
 - Se corrigió que las teclas de la terminal fueran ilegibles en el tema claro del teléfono y que el tema oscuro no se aplicara al editor de mensajes móvil.
 - Se corrigió que la posición de lectura saltara al redimensionar la ventana, mientras se escribe una respuesta larga o al finalizar una herramienta o respuesta, y que el texto siguiera moviéndose tras desplazarse ligeramente hacia arriba durante una respuesta.
 - Se corrigió que el lado derecho de la lista de sesiones quedara recortado en una ventana estrecha.
@@ -78,12 +82,13 @@ Esta versión te permite personalizar el editor de mensajes en PC y teléfono, a
 - Se corrigió que aparecieran huecos en blanco en lugar de la rama o los archivos sobre el editor de mensajes móvil al volver a la aplicación; las lecturas interrumpidas por una pérdida de conexión ahora se reintentan en lugar de mostrar fallos.
 - Se corrigió que Visualizar en teléfonos no se abriera mientras el PC calcula cambios, que cubriera otro panel lateral abierto al terminar una respuesta o que no mostrara imagen ni versión en la tarjeta de Visualizar en las conversaciones móviles.
 - Se corrigió que no se pudiera cambiar «Vista predeterminada de Markdown» en Configuración → General en el teléfono.
-- Se corrigió que el texto escrito se superpusiera a la ruta de la carpeta al principio de la línea en Windows tras mover una terminal a un espacio más estrecho o cambiar su ancho.
+- Se corrigió que una terminal situada al final se desplazara hacia arriba al cambiar su tamaño o el zoom, y que el texto escrito se superpusiera a la ruta de la carpeta al principio de la línea en Windows tras mover una terminal a un espacio más estrecho o cambiar su ancho.
 - Se corrigieron cierres inesperados en Windows tras un procesamiento prolongado de imágenes (#699) y que el proceso en segundo plano se cerrara cuando Windows denegaba memoria para un nuevo hilo.
 - Se corrigió un cierre inesperado al iniciar en macOS 15 en el proceso en segundo plano y que las respuestas ignoraran el idioma preferido de macOS, incluso al abrir la aplicación desde el Dock (#695).
-- Se corrigió que Programaciones no mostrara la próxima hora de ejecución de una programación recién guardada y que las horas de commit en el historial de Control de código fuente aparecieran siempre en inglés.
+- Se corrigió que Programaciones no mostrara la próxima hora de ejecución de una programación recién guardada, que las horas de commit en el historial de Control de código fuente aparecieran siempre en inglés y que las partículas coreanas no concordaran con la pronunciación del nombre inglés anterior.
 - Se corrigió que los comandos `gh api` de solo lectura redirigidos por tubería a otro programa pidieran aprobación de eliminación (#697).
-- Se corrigió que los documentos de Word creados a partir de HTML dejaran un PDF de verificación en la misma carpeta (#338).
+- Se corrigió que los documentos de Word creados a partir de HTML dejaran un PDF de verificación en la misma carpeta y que los documentos editados guardados con otro nombre dejaran allí una copia de trabajo (#338).
+- Se corrigió que los agentes que trabajan en una copia separada del proyecto no arrancaran si no se podían instalar sus dependencias.
 
 ## v1.5.9 - 2026-12-24
 

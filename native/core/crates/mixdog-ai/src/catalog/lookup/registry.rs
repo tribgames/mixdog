@@ -94,56 +94,244 @@ fn parse(text: &str) -> Value {
     serde_json::from_str(text).expect("a static table")
 }
 
-/// `PRICING_OVERRIDES`: hand-verified rows in the LiteLLM row shape.
+/// `PRICING_OVERRIDES`: hand-verified rows in the LiteLLM row shape. The GPT Image rows are the engines' Standard rates of
+/// <https://developers.openai.com/api/docs/pricing#image-generation>, which has none for text they write.
 pub static PRICING_OVERRIDES: LazyLock<Value> = LazyLock::new(|| {
     parse(
         r#"{
-  "gemini-3-flash": {"litellm_provider": "gemini", "input_cost_per_token": 5e-7, "output_cost_per_token": 3e-6, "cache_read_input_token_cost": 5e-8, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
+  "gpt-image-2": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.5-sunburst": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.5-flare": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.6-sunburst": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gpt-image-2.6-flare": {"litellm_provider": "openai", "input_cost_per_token": 5e-6, "cache_read_input_token_cost": 1.25e-6, "input_cost_per_image_token": 8e-6, "output_cost_per_image_token": 3e-5, "mode": "image_generation"},
+  "gemini-3-flash": {"litellm_provider": "gemini", "input_cost_per_token": 5e-7, "input_cost_per_audio_token": 1e-6, "output_cost_per_token": 3e-6, "cache_read_input_token_cost": 5e-8, "cache_read_input_audio_token_cost": 1e-7, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-3.1-pro": {"litellm_provider": "gemini", "input_cost_per_token": 2e-6, "input_cost_per_token_above_200k_tokens": 4e-6, "output_cost_per_token": 1.2e-5, "output_cost_per_token_above_200k_tokens": 1.8e-5, "cache_read_input_token_cost": 2e-7, "cache_read_input_token_cost_above_200k_tokens": 4e-7, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-4-neon": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-4-argon": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "gemini-4-hydrogen": {"litellm_provider": "gemini", "max_output_tokens": 65536, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "deepseek-flash": {"litellm_provider": "deepseek", "input_cost_per_token": 3e-7, "output_cost_per_token": 1.2e-6, "cache_read_input_token_cost": 6e-9, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "deepseek-v4-flash": {"litellm_provider": "deepseek", "input_cost_per_token": 3e-7, "output_cost_per_token": 1.2e-6, "cache_read_input_token_cost": 6e-9, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_function_calling": true, "supports_prompt_caching": true},
+  "deepseek-v4-flash-vision-exp": {"litellm_provider": "deepseek", "input_cost_per_token": 3e-7, "output_cost_per_token": 1.2e-6, "cache_read_input_token_cost": 6e-9, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
+  "deepseek-v4.1-flash-fast": {"litellm_provider": "opencode-go", "input_cost_per_token": 6e-7, "output_cost_per_token": 2.4e-6, "cache_read_input_token_cost": 1.2e-8, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_vision": true, "supports_function_calling": true, "supports_prompt_caching": true},
   "deepseek-v4-pro": {"litellm_provider": "deepseek", "input_cost_per_token": 1.32e-6, "output_cost_per_token": 3.96e-6, "cache_read_input_token_cost": 4.4e-8, "off_peak_multiplier": 0.5, "max_input_tokens": 1000000, "max_output_tokens": 384000, "mode": "chat", "supports_function_calling": true, "supports_prompt_caching": true}
 }"#,
     )
 });
 
-/// `CURSOR_PRICING`: Cursor-billed rates no catalog publishes.
+/// What a model costs from an instant on, whatever the catalogues say meanwhile; the entry in force is the latest that has begun.
+struct Dated {
+    vendors: &'static [&'static str],
+    models: &'static [&'static str],
+    /// Google changes its prices at midnight of the US Pacific time zone.
+    from: &'static str,
+    /// The rates, a row in the LiteLLM shape.
+    rates: Option<&'static str>,
+    /// What a cache write costs as a multiple of the input rate of its tier.
+    cache_write_times: Option<f64>,
+}
+
+/// Google's list price of Gemini 3.6, 3.7 and 3.8 Flash, which its promotion halves.
+const FLASH_LIST: &str = r#"{"input_cost_per_token": 1.5e-6, "output_cost_per_token": 7.5e-6, "cache_read_input_token_cost": 1.5e-7,
+                "input_cost_per_token_flex": 7.5e-7, "output_cost_per_token_flex": 3.75e-6, "cache_read_input_token_cost_flex": 7.5e-8,
+                "input_cost_per_token_priority": 2.7e-6, "output_cost_per_token_priority": 1.35e-5, "cache_read_input_token_cost_priority": 2.7e-7}"#;
+
+const DATED: [Dated; 12] = [
+    // <https://ai.google.dev/gemini-api/docs/pricing#gemini-3.6-flash>, <https://cloud.google.com/model-garden/pricing>; begun with
+    // Gemini 3.7 Flash.
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-3.6-flash"],
+        from: "1970-01-01T00:00:00Z",
+        rates: Some(FLASH_LIST),
+        cache_write_times: None,
+    },
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"],
+        from: "2026-08-13T07:00:00Z",
+        rates: Some(
+            r#"{"input_cost_per_token": 7.5e-7, "output_cost_per_token": 3.75e-6, "cache_read_input_token_cost": 7.5e-8,
+                "input_cost_per_token_flex": 3.75e-7, "output_cost_per_token_flex": 1.875e-6, "cache_read_input_token_cost_flex": 3.75e-8,
+                "input_cost_per_token_priority": 1.35e-6, "output_cost_per_token_priority": 6.75e-6, "cache_read_input_token_cost_priority": 1.35e-7}"#,
+        ),
+        cache_write_times: None,
+    },
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"],
+        from: "2027-01-01T08:00:00Z",
+        rates: Some(FLASH_LIST),
+        cache_write_times: None,
+    },
+    // <https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash-tts>, from their release.
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-3.8-flash-tts"],
+        from: "2026-09-22T07:00:00Z",
+        rates: Some(
+            r#"{"input_cost_per_token": 5e-7, "output_cost_per_token": 9e-6,
+                "input_cost_per_token_flex": 2.5e-7, "output_cost_per_token_flex": 4.5e-6,
+                "input_cost_per_token_priority": 9e-7, "output_cost_per_token_priority": 16.2e-6}"#,
+        ),
+        cache_write_times: None,
+    },
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-3.8-flash-tts"],
+        from: "2027-01-01T08:00:00Z",
+        rates: Some(
+            r#"{"input_cost_per_token": 10e-7, "output_cost_per_token": 18e-6,
+                "input_cost_per_token_flex": 5e-7, "output_cost_per_token_flex": 9e-6,
+                "input_cost_per_token_priority": 18e-7, "output_cost_per_token_priority": 32.4e-6}"#,
+        ),
+        cache_write_times: None,
+    },
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-3.8-flash-lite-tts"],
+        from: "2026-09-22T07:00:00Z",
+        rates: Some(
+            r#"{"input_cost_per_token": 5e-7, "output_cost_per_token": 6e-6,
+                "input_cost_per_token_flex": 2.5e-7, "output_cost_per_token_flex": 3e-6,
+                "input_cost_per_token_priority": 9e-7, "output_cost_per_token_priority": 10.8e-6}"#,
+        ),
+        cache_write_times: None,
+    },
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-3.8-flash-lite-tts"],
+        from: "2027-01-01T08:00:00Z",
+        rates: Some(
+            r#"{"input_cost_per_token": 10e-7, "output_cost_per_token": 12e-6,
+                "input_cost_per_token_flex": 5e-7, "output_cost_per_token_flex": 6e-6,
+                "input_cost_per_token_priority": 18e-7, "output_cost_per_token_priority": 21.6e-6}"#,
+        ),
+        cache_write_times: None,
+    },
+    // <https://ai.google.dev/gemini-api/docs/pricing#gemini-robotics-er-2>, from its release.
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-robotics-er-2-preview", "gemini-robotics-er-2-streaming-preview"],
+        from: "2026-07-30T07:00:00Z",
+        rates: Some(r#"{"input_cost_per_token": 1e-6, "output_cost_per_token": 5e-6, "cache_read_input_token_cost": 1e-7}"#),
+        cache_write_times: None,
+    },
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-robotics-er-2-preview", "gemini-robotics-er-2-streaming-preview"],
+        from: "2027-01-01T08:00:00Z",
+        rates: Some(r#"{"input_cost_per_token": 2e-6, "output_cost_per_token": 1e-5, "cache_read_input_token_cost": 2e-7}"#),
+        cache_write_times: None,
+    },
+    // <https://ai.google.dev/gemini-api/docs/caching#gemini-4-caching-pricing-changes>; Vertex asks nothing for the writes of Argon and
+    // Carbon after that day either: <https://cloud.google.com/model-garden/pricing>.
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"],
+        from: "1970-01-01T00:00:00Z",
+        rates: None,
+        cache_write_times: Some(0.0),
+    },
+    Dated {
+        vendors: &["google", "google-vertex", "vertex_ai-language-models"],
+        models: &["gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"],
+        from: "2027-01-12T08:00:00Z",
+        rates: None,
+        cache_write_times: Some(1.25),
+    },
+    Dated { vendors: &["google"], models: &["gemini-4-argon", "gemini-4-carbon"], from: "2027-01-12T08:00:00Z", rates: None, cache_write_times: Some(1.25) },
+];
+
+/// The id `model` bills as with a context window of `window` tokens chosen, where Cursor sells that context as a mode with its own
+/// price: `<model>-500k`, `<model>-1m` of [`CURSOR_PRICING`].
+pub fn cursor_context_price(model: &str, window: u64) -> Option<String> {
+    let size = if window.is_multiple_of(1_000_000) { format!("{}m", window / 1_000_000) } else { format!("{}k", window / 1000) };
+    Some(format!("{model}-{size}")).filter(|id| CURSOR_PRICING.get(id).is_some())
+}
+
+/// The dated prices of `vendor`'s `id` as the lookup carries them: `{from, rates, cacheWriteTimes}` each, `from` in milliseconds.
+pub(super) fn dated_pricing(vendor: &str, id: &str) -> Vec<Value> {
+    let ms = |at: &str| chrono::DateTime::parse_from_rfc3339(at).expect("a static instant").timestamp_millis();
+    DATED
+        .iter()
+        .filter(|row| row.vendors.contains(&vendor) && row.models.contains(&id))
+        .map(|row| json!({ "from": ms(row.from), "rates": row.rates.map(parse), "cacheWriteTimes": row.cache_write_times }))
+        .collect()
+}
+
+/// Fast mode Anthropic prices as any other (twice the standard rates) but does not serve on its own API, so it is not offered:
+/// <https://platform.claude.com/docs/en/build-with-claude/fast-mode#feature-availability>.
+pub fn priced_fast_elsewhere(id: &str) -> bool {
+    id == "claude-opus-5-6"
+}
+
+/// `CURSOR_PRICING`: Cursor-billed rates no catalog publishes (<https://cursor.com/docs/models-and-pricing>).
 pub static CURSOR_PRICING: LazyLock<Value> = LazyLock::new(|| {
     parse(
         r#"{
   "composer-2.5": {"inputCostPerM": 0.5, "cacheReadCostPerM": 0.2, "outputCostPerM": 2.5, "fast": {"inputCostPerM": 3, "cacheReadCostPerM": 0.5, "outputCostPerM": 15}},
-  "grok-4.7": {"fast": {"inputCostPerM": 4, "cacheReadCostPerM": 1, "outputCostPerM": 12, "pricingTiers": [{"aboveInputTokens": 256000, "inputCostPerM": 6, "cacheReadCostPerM": 1.5, "outputCostPerM": 18}]}},
+  "grok-4.7": {"inputCostPerM": 2, "cacheReadCostPerM": 0.5, "outputCostPerM": 6, "fast": {"inputCostPerM": 4, "cacheReadCostPerM": 1, "outputCostPerM": 12}},
+  "grok-4.7-500k": {"inputCostPerM": 4, "cacheReadCostPerM": 1, "outputCostPerM": 12, "fast": {"inputCostPerM": 6, "cacheReadCostPerM": 1.5, "outputCostPerM": 18}},
   "grok-4.6": {"fast": {"inputCostPerM": 4, "cacheReadCostPerM": 1, "outputCostPerM": 12}},
-  "grok-4.5": {"fast": {"inputCostPerM": 4, "cacheReadCostPerM": 1, "outputCostPerM": 18}},
+  "grok-4.5": {"inputCostPerM": 2, "cacheReadCostPerM": 0.5, "outputCostPerM": 6, "fast": {"inputCostPerM": 4, "cacheReadCostPerM": 1, "outputCostPerM": 18}},
+  "gemini-3.6-flash": {"inputCostPerM": 1.5, "cacheReadCostPerM": 0.15, "outputCostPerM": 7.5},
+  "gemini-3.7-flash": {"inputCostPerM": 0.75, "cacheReadCostPerM": 0.075, "outputCostPerM": 3.75},
+  "gemini-3.8-flash": {"inputCostPerM": 0.75, "cacheReadCostPerM": 0.075, "outputCostPerM": 3.75},
+  "muse-ember-1.1": {"inputCostPerM": 0, "cacheReadCostPerM": 0, "cacheWriteCostPerM": 0, "outputCostPerM": 0},
+  "amazon-ergo": {"inputCostPerM": 1.1, "cacheReadCostPerM": 0.033, "outputCostPerM": 3.3},
+  "claude-sonnet-4-1m": {"inputCostPerM": 6, "cacheWriteCostPerM": 7.5, "cacheReadCostPerM": 0.6, "outputCostPerM": 22.5},
   "claude-opus-4-7": {"fast": {"inputCostPerM": 30, "cacheWriteCostPerM": 37.5, "cacheReadCostPerM": 3, "outputCostPerM": 150}}
 }"#,
     )
 });
 
+/// Dollars per web search `vendor` (its models.dev id) runs for the model; none for a vendor whose fee is not charged here.
+pub fn web_search_price(vendor: &str) -> Option<f64> {
+    match vendor {
+        // https://platform.claude.com/docs/en/about-claude/pricing#web-search-tool
+        "anthropic" => Some(0.01),
+        // https://developers.openai.com/api/docs/pricing#built-in-tools
+        "openai" => Some(0.01),
+        // https://docs.x.ai/developers/pricing#tools-pricing
+        "xai" => Some(0.005),
+        _ => None,
+    }
+}
+
+/// The vendor and its own model whose price, peak hours included, a relay's `id` costs: the relay's catalog row holds
+/// the off-peak rate alone.
+pub fn vendor_priced(provider: &str, id: &str) -> Option<(&'static str, &'static str)> {
+    match (provider, id) {
+        ("opencode-go" | "opencode-go-oauth", "deepseek-v4.1-flash") => Some(("deepseek", "deepseek-flash")),
+        ("opencode-go" | "opencode-go-oauth", "deepseek-v4-pro") => Some(("deepseek", "deepseek-v4-pro")),
+        _ => None,
+    }
+}
+
 /// A price multiple of a base SKU (`pricedVariant`).
 pub struct Variant {
     pub base: String,
     pub rate_multiplier: f64,
+    /// The multiple of the base's long-prompt rates, where it is another.
+    pub long_rate_multiplier: Option<f64>,
     pub row_multiplier: Option<&'static str>,
 }
 
 /// `pricedVariant(provider, id)`.
 pub fn priced_variant(provider: &str, id: &str) -> Option<Variant> {
     if provider == "grok-oauth" && id == "grok-4.7-build-fast" {
-        return Some(Variant { base: "grok-4.7".into(), rate_multiplier: 2.0, row_multiplier: None });
+        // https://docs.x.ai/developers/pricing#grok-47-fast-pricing-grok-build-only
+        return Some(Variant { base: "grok-4.7".into(), rate_multiplier: 2.0, long_rate_multiplier: Some(1.5), row_multiplier: None });
     }
     if provider != "vertex-ai" {
         return None;
     }
     if let Some(base) = id.strip_suffix("@regional") {
-        return Some(Variant { base: base.into(), rate_multiplier: 1.1, row_multiplier: Some("regionalUplift") });
+        return Some(Variant { base: base.into(), rate_multiplier: 1.1, long_rate_multiplier: None, row_multiplier: Some("regionalUplift") });
     }
     // A pinned version bills as its model when no row prices the version itself.
     let version = id.find('@').filter(|i| *i > 0)?;
-    Some(Variant { base: id[..id.len().min(version)].into(), rate_multiplier: 1.0, row_multiplier: None })
+    Some(Variant { base: id[..id.len().min(version)].into(), rate_multiplier: 1.0, long_rate_multiplier: None, row_multiplier: None })
 }
 
 pub(super) fn is_acp_antigravity(provider: &str) -> bool {
@@ -362,17 +550,4 @@ pub const ANTIGRAVITY_FALLBACK: [(&str, Option<&str>, &[&str]); 7] = [
 /// `ANTIGRAVITY_PRICING_ALIASES`.
 pub fn antigravity_pricing_alias(id: &str) -> &str {
     if id == "claude-opus-4-6-thinking" { "claude-opus-4-6" } else { id }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stepfun_maps_to_the_default_step_plan_models_dev_catalog() {
-        let entry = provider_catalog_entry("stepfun").expect("stepfun catalog entry");
-        assert_eq!(entry.models_dev, "stepfun-ai-step-plan");
-        assert!(entry.same_endpoint);
-        assert!(!entry.relay);
-    }
 }

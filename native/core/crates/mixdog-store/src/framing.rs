@@ -447,7 +447,10 @@ fn anchor_at(line: &[u8], start: usize) -> Option<Anchor> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
+    use crate::schema::record::Record;
     use serde::Deserialize;
 
     #[derive(Deserialize)]
@@ -465,6 +468,8 @@ mod tests {
     struct Case {
         name: String,
         start_ordinal: u64,
+        /// Whether the committed payloads are records of the format, which the writer reproduces.
+        record_layer: bool,
         hex: String,
         expect: Expect,
     }
@@ -588,14 +593,41 @@ mod tests {
             let mut out = Vec::new();
             encode_into(&mut out, single.ordinal, single.payload.as_bytes());
             assert_eq!(out, unhex(&single.hex));
+            let got = scan(&out, 0, 0, single.ordinal);
+            assert_eq!((got.frames.len(), got.end), (1, ScanEnd::Clean), "ordinal {}", single.ordinal);
         }
     }
+
+    /// Every prefix of a valid header is torn and the whole header is accepted, by the same
+    /// procedure: the short-tail and full-header paths cannot disagree.
+    #[test]
+    fn every_header_prefix_is_a_prefix() {
+        let frame = frame(7, br#"{"k":"rewind","to_ordinal":1,"reason":"edit"}"#);
+        for n in 1..HEADER_LEN {
+            assert_eq!(check_header(&frame[..n], 7), Ok(None), "{n} bytes");
+        }
+        assert_eq!(check_header(&frame[..HEADER_LEN], 7), Ok(Some(frame.len() - FRAME_OVERHEAD)));
+    }
+
     #[test]
     fn classifies_every_vector_of_the_table() {
+        let mut seen = BTreeSet::new();
         for case in doc().classification {
             let bytes = unhex(&case.hex);
             let got = scan(&bytes, 0, 0, case.start_ordinal);
             assert_eq!((got.frames.len(), got.end), (case.expect.committed, case.expect.end), "{}", case.name);
+            if case.record_layer {
+                for committed in &got.frames {
+                    let payload = std::str::from_utf8(committed.payload(&bytes)).expect("utf-8 payload");
+                    let record: Record = serde_json::from_str(payload).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+                    assert_eq!(serde_json::to_string(&record).expect("encode"), payload, "{}", case.name);
+                }
+            }
+            seen.insert(match got.end {
+                ScanEnd::Clean => "clean".to_owned(),
+                ScanEnd::Torn { .. } => "torn".to_owned(),
+                ScanEnd::Corrupt { cause, .. } => format!("{cause:?}"),
+            });
             // The same verdict from a non-zero base offset and frame start.
             let mut shifted = vec![b'x'; 7];
             shifted.extend_from_slice(&bytes);
@@ -607,5 +639,7 @@ mod tests {
             };
             assert_eq!(moved.end, shift(got.end), "{}", case.name);
         }
+        let all = ["clean", "torn", "Header", "Length", "Framing", "Crc", "Ordinal"].map(str::to_owned);
+        assert_eq!(seen, BTreeSet::from(all), "every scan outcome has a vector");
     }
 }

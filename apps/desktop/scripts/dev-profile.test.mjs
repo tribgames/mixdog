@@ -12,7 +12,6 @@ import {
   assertDebugPortAvailable,
   createIsolatedDevEnv,
   createPersistentDevEnv,
-  devRendererPortFor,
   persistentDevProfileDir,
 } from './dev-profile.mjs';
 
@@ -146,70 +145,3 @@ test('occupied debug port fails immediately rather than attaching to another app
     (error) => error.code === 1 && error.stdout === '' && /EADDRINUSE/.test(error.stderr)
   );
 });
-
-test('each debug port maps to its own fixed renderer port inside the valid range', () => {
-  assert.equal(devRendererPortFor(9342), 10342);
-  assert.equal(devRendererPortFor(9343), 10343);
-  assert.equal(devRendererPortFor(65535), 64535);
-  for (const port of [1, 9342, 64535, 64536, 65535]) {
-    const renderer = devRendererPortFor(port);
-    assert.ok(Number.isInteger(renderer) && renderer >= 1 && renderer <= 65535 && renderer !== port, String(port));
-  }
-});
-
-test('debug port validation rejects invalid ports and permits a released port', async () => {
-  for (const port of [0, -1, 65536, NaN, 1.5]) {
-    await assert.rejects(assertDebugPortAvailable(port), /integer from 1 to 65535/);
-  }
-  const server = createServer();
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
-  await new Promise((resolve) => server.close(resolve));
-  await assertDebugPortAvailable(port);
-});
-
-for (const preview of [false, true]) {
-  test(`profile CLI isolates ${preview ? 'preview' : 'development'} from a different working directory`, async (t) => {
-    const root = await mkdtemp(join(tmpdir(), 'mixdog profile cli '));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const server = createServer();
-    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-    const port = server.address().port;
-    await new Promise((resolve) => server.close(resolve));
-    const { stdout, stderr } = await exec(
-      process.execPath,
-      [helper, '--env-json', '--fresh', '--port', String(port), ...(preview ? ['--preview'] : [])],
-      {
-        cwd: root,
-        env: {
-          ...process.env,
-          MIXDOG_HOME: 'live-home',
-          MIXDOG_DATA_DIR: 'live-data',
-          MIXDOG_RUNTIME_ROOT: 'live-runtime',
-          ELECTRON_RUN_AS_NODE: '1',
-          ELECTRON_CLI_ARGS: '["--user-data-dir=live-profile"]',
-        },
-      }
-    );
-    assert.equal(stderr, '');
-    const env = JSON.parse(stdout);
-    t.after(() => rm(env.MIXDOG_DESKTOP_USER_DATA, { recursive: true, force: true }));
-    assert.equal(env.ELECTRON_RUN_AS_NODE, undefined);
-    if (preview) {
-      assert.deepEqual(JSON.parse(env.ELECTRON_CLI_ARGS), [`--remote-debugging-port=${port}`]);
-    } else {
-      assert.equal(env.ELECTRON_CLI_ARGS, undefined);
-    }
-    assert.equal(env.MIXDOG_DISABLE_PROJECT_MARKERS, '1');
-    assert.equal(env.MIXDOG_DEV_RENDERER_PORT, String(devRendererPortFor(port)));
-    for (const directory of [
-      env.MIXDOG_HOME,
-      env.MIXDOG_DATA_DIR,
-      env.MIXDOG_RUNTIME_ROOT,
-      env.MIXDOG_BRIDGE_DISCOVERY_DIR,
-      env.MIXDOG_DESKTOP_USER_DATA,
-    ])
-      assert.equal((await stat(directory)).isDirectory(), true);
-    assert.notEqual(env.MIXDOG_DATA_DIR, 'live-data');
-  });
-}

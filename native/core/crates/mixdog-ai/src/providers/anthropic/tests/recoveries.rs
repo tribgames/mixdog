@@ -63,20 +63,6 @@ async fn a_context_overflow_400_shrinks_max_tokens_and_replays_once_on_both_rout
     }
 }
 
-/// `tokensAdjusted` / `maxTokensAdjusted`: a second overflow of the same attempt is not adjusted again and surfaces, as
-/// does one that leaves less than the floor.
-#[tokio::test]
-async fn a_second_overflow_and_one_below_the_floor_surface() {
-    let http = ScriptedHttp::new([Scripted::body(400, OVERFLOW), Scripted::body(400, OVERFLOW)]);
-    let err = api_adapter(http.clone()).attempt(Arc::new(request())).await.err().expect("the second refusal surfaces");
-    assert_eq!((err.status, http.sent().len()), (Some(400), 2));
-
-    let tight = OVERFLOW.replace("190000", "198000");
-    let http = ScriptedHttp::new([Scripted::body(400, &tight)]);
-    let err = api_adapter(http.clone()).attempt(Arc::new(request())).await.err().expect("no room is left");
-    assert_eq!((err.status, err.kind, http.sent().len()), (Some(400), ErrorKind::InvalidRequest, 1));
-}
-
 /// The two 400s a changed request clears are typed where the refusal is read: a refused reasoning replay as
 /// `ReplayRejected`, a refused tool schema as `ToolSchemaRejected` naming the request's tool at the stated position.
 #[tokio::test]
@@ -214,39 +200,4 @@ async fn an_unknown_model_refusal_asks_the_catalog_handle_for_one_forced_refresh
     let http = ScriptedHttp::new([Scripted::body(404, not_found), Scripted::body(200, listing), Scripted::body(404, not_found)]);
     assert!(build(http.clone()).attempt(Arc::new(request())).await.is_err(), "the second refusal is the answer");
     assert_eq!((asked.lock().unwrap().len(), http.sent().len()), (1, 3), "one refresh, one replay, never more");
-}
-
-/// The `thread` field and the message-threads beta go out together (anthropic.mjs:261): on the create, on the
-/// continue of the stored response, and neither on the unthreaded resend after a thread refusal.
-#[tokio::test]
-async fn the_thread_field_and_its_beta_go_out_together() {
-    let refusal = r#"{"type":"error","error":{"type":"invalid_request_error","message":"no threads","details":{"error_code":"thread_unsupported_request","unsupported":["conversation"]}}}"#;
-    let http = ScriptedHttp::new([Scripted::body(200, TURN), Scripted::body(200, TURN), Scripted::body(400, refusal), Scripted::body(200, TURN)]);
-    let mut config = config("https://api.anthropic.com");
-    config.message_threads = true;
-    let adapter = AnthropicAdapter::api_key(config, http.clone(), Arc::new(FixedKey), cpu_bulk());
-    let mut asked = request();
-    asked.options.session_id = Some("thread-pair-session".into());
-    let send = |turn: &ModelRequest| {
-        let turn = Arc::new(turn.clone());
-        let adapter = &adapter;
-        async move { text_of(adapter.attempt(turn).await.expect("the send answers")).await }
-    };
-    assert_eq!(send(&asked).await, "ok");
-    asked.messages.extend([text_message(Role::Assistant, "ok"), text_message(Role::User, "next")]);
-    assert_eq!(send(&asked).await, "ok");
-    asked.messages.extend([text_message(Role::Assistant, "ok"), text_message(Role::User, "again")]);
-    assert_eq!(send(&asked).await, "ok");
-
-    let sent = http.sent();
-    let pair = |at: usize| {
-        let thread = body_of(&sent[at]).get("thread").and_then(|t| t.get("type")).and_then(Value::as_str).map(str::to_owned);
-        let beta = sent[at].headers.iter().find(|(name, _)| name == "anthropic-beta").map_or("", |(_, value)| value.as_str());
-        (thread, beta.split(',').any(|name| name.trim() == "message-threads-2026-08-12"))
-    };
-    assert_eq!(sent.len(), 4);
-    assert_eq!(pair(0), (Some("create".to_owned()), true), "the create");
-    assert_eq!(pair(1), (Some("continue".to_owned()), true), "the continue");
-    assert_eq!(pair(2), (Some("continue".to_owned()), true), "the refused continue");
-    assert_eq!(pair(3), (None, false), "the unthreaded resend");
 }

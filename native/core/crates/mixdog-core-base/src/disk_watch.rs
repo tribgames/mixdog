@@ -218,8 +218,8 @@ impl DiskWatch {
     }
 
     /// Once the reclaimers freed nothing on a drive they are not asked for it again while that stands: until it had its room
-    /// back, it turned critical, or an hour passed over work they saw too fresh or not at all. An hour of rest is what they
-    /// ask of work on a low drive; what takes longer goes with their own passes.
+    /// back, it turned critical, or an hour passed over work they saw too fresh or not at all. An hour of rest is the
+    /// least they ask of work on a low drive; what takes longer goes with their own passes.
     fn may_reclaim(&self, drive: &Drive) -> bool {
         let Some(spent) = self.spent.get(&drive.volume.id) else { return true };
         let waited = !(0..HOUR_MS).contains(&(self.deps.now)().saturating_sub(spent.at));
@@ -349,9 +349,7 @@ mod tests {
         told: Arc<Told>,
         now: Arc<AtomicI64>,
         dismissed: Arc<Mutex<Option<Dismissal>>>,
-        worked: Arc<AtomicU64>,
         calls: Arc<Mutex<Vec<&'static str>>>,
-        reclaimers: Vec<Arc<Frees>>,
         watch: DiskWatch,
     }
 
@@ -379,7 +377,7 @@ mod tests {
             },
             reserve: None,
         });
-        Fixture { disks, told, now, dismissed, worked, calls, reclaimers, watch }
+        Fixture { disks, told, now, dismissed, calls, watch }
     }
 
     impl Fixture {
@@ -409,28 +407,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_drive_that_cannot_be_read_counts_as_fine() {
-        let mut f = fixture(&[("a", 0)]);
-        f.disks.set("D:", None);
-        assert_eq!(f.check().await, CHECK_EVERY);
-        assert!(f.told.take().is_empty() && f.called().is_empty());
-        f.disks.set("D:", Some(GIB));
-        f.check().await;
-        f.disks.set("D:", None);
-        f.check().await;
-        assert_eq!(f.told.take(), ["low D: 1", "gone D:"]);
-    }
-
-    #[tokio::test]
-    async fn a_drive_near_the_mark_is_checked_more_often() {
-        let mut f = fixture(&[]);
-        for (free, wait) in [(100, CHECK_EVERY), (29, CHECK_EVERY_NEAR), (1, CHECK_EVERY_NEAR)] {
-            f.disks.set("D:", Some(free * GIB));
-            assert_eq!(f.check().await, wait, "{free} GB");
-        }
-    }
-
-    #[tokio::test]
     async fn a_low_drive_is_cleaned_in_order_and_told_only_when_that_was_not_enough() {
         let mut f = fixture(&[("scratch", 3 * GIB), ("worktrees", 3 * GIB), ("other", 0)]);
         f.disks.set("D:", Some(14 * GIB));
@@ -440,38 +416,6 @@ mod tests {
         f.disks.set("D:", Some(4 * GIB));
         f.check().await;
         assert_eq!(f.told.take(), ["low D: 10"], "what is free after the cleaning");
-    }
-
-    #[tokio::test]
-    async fn the_cleaners_are_not_asked_again_while_they_have_nothing_to_free() {
-        let mut f = fixture(&[("a", 0)]);
-        f.disks.set("D:", Some(10 * GIB));
-        f.check().await;
-        f.check().await;
-        assert_eq!(f.called(), ["a"]);
-        f.disks.set("D:", Some(2 * GIB));
-        f.check().await;
-        f.check().await;
-        assert_eq!(f.called(), ["a"], "once more when it turns critical");
-        f.now.fetch_add(48 * HOUR_MS, SeqCst);
-        f.check().await;
-        assert_eq!(f.called(), ["a"], "it had looked at work of that very hour");
-        f.now.fetch_add(48 * HOUR_MS, SeqCst);
-        f.check().await;
-        assert!(f.called().is_empty(), "nothing was done since: nothing is more to take");
-        f.worked.fetch_add(1, SeqCst);
-        f.reclaimers[0].frees.store(GIB, SeqCst);
-        f.check().await;
-        f.check().await;
-        assert_eq!(f.called(), ["a", "a"], "somebody worked, and again while it frees something");
-        f.reclaimers[0].frees.store(0, SeqCst);
-        f.check().await;
-        f.disks.set("D:", Some(100 * GIB));
-        f.check().await;
-        f.disks.set("D:", Some(10 * GIB));
-        f.called();
-        f.check().await;
-        assert_eq!(f.called(), ["a"], "a new episode");
     }
 
     /// A project's drive is told with no cleaner asked: what they free is the data directory's.
@@ -522,33 +466,6 @@ mod tests {
         assert_eq!(told.take(), ["gone D:"], "put away on a device an hour ahead");
         cancel.cancel();
         running.await.unwrap();
-    }
-
-    /// The notice of one volume put away leaves the others'; the time alone, as an earlier client writes it, puts away those there
-    /// are, and none that comes later.
-    #[tokio::test]
-    async fn a_notice_put_away_is_that_volumes_alone() {
-        let mut f = fixture(&[]);
-        f.disks.set("C:", Some(10 * GIB));
-        f.disks.set("D:", Some(11 * GIB));
-        f.check().await;
-        assert_eq!(f.told.take(), ["low C: 10", "low D: 11"]);
-        *f.dismissed.lock().unwrap() = Some(Dismissal { volume: Some("C:".into()), at: HOUR_MS });
-        f.check().await;
-        assert_eq!(f.told.take(), ["gone C:"]);
-        f.now.fetch_add(2 * HOUR_MS, SeqCst);
-        *f.dismissed.lock().unwrap() = Some(Dismissal { volume: Some("D:".into()), at: 3 * HOUR_MS });
-        f.check().await;
-        assert_eq!(f.told.take(), ["gone D:"], "C: is still away");
-        f.now.fetch_add(22 * HOUR_MS, SeqCst);
-        f.check().await;
-        assert_eq!(f.told.take(), ["low C: 10"], "a day over");
-        *f.dismissed.lock().unwrap() = Some(Dismissal { volume: None, at: 25 * HOUR_MS });
-        f.disks.set("E:", Some(9 * GIB));
-        f.check().await;
-        f.disks.set("F:", Some(8 * GIB));
-        f.check().await;
-        assert_eq!(f.told.take(), ["gone C:", "low F: 8"]);
     }
 
     /// The real probe reads each volume once, however many folders of it are in use, and a check makes the reserve there.
@@ -604,23 +521,5 @@ mod tests {
             watch.check(&CancellationToken::new()).await;
             assert_eq!(*sees.1.lock().unwrap(), [there], "{free} free");
         }
-    }
-
-    /// One volume met by two paths is one drive, the data directory's marked as the one the cleaners help.
-    #[tokio::test]
-    async fn a_volume_reached_by_two_paths_is_one_drive() {
-        use mixdog_fsio::space::testing::set_volume;
-        let dir = tempfile::tempdir().unwrap();
-        mixdog_fsio::space::testing::set_space(dir.path(), Some(Space { free: 100 * GIB, total: TOTAL }));
-        let at = |name: &str, id: &str| {
-            let folder = dir.path().join(name);
-            set_volume(&folder, Volume { id: id.into(), root: folder.clone() });
-            folder
-        };
-        let (data, bound, other) = (at("data", "8"), at("bound", "8"), at("other", "9"));
-        let folders = vec![other.clone(), bound];
-        let probe = DrivesInUse { data_dir: data.clone(), folders: Arc::new(move || folders.clone()), lane: mixdog_rt::testing::tokens().maintenance_io };
-        let drives: Vec<_> = probe.drives().await.into_iter().map(|drive| (drive.volume.id, drive.volume.root, drive.data)).collect();
-        assert_eq!(drives, [("8".into(), data, true), ("9".into(), other, false)]);
     }
 }

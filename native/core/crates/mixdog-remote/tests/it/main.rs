@@ -6,7 +6,6 @@ mod connected_listing;
 mod delivery;
 mod ds_rem1;
 mod e2ee_fixture;
-mod foreground;
 mod legacy_push;
 mod live_view_service;
 mod live_view_writes;

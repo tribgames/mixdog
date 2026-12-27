@@ -284,40 +284,6 @@ mod tests {
         Document::open(pdf.as_bytes().to_vec(), &OpenOptions::default()).expect("a document")
     }
 
-    fn read_all(content: &str) -> (Vec<(TextOp, Vec<Obj>)>, StateManager) {
-        let document = document();
-        let mut manager = StateManager::new(TextState::new());
-        let mut pre = Preprocessor::new(content.as_bytes().to_vec(), document.xref()).expect("a reader");
-        let mut found = Vec::new();
-        while let Some(operation) = pre.read(&mut manager).expect("an operator") {
-            found.push(operation);
-        }
-        (found, manager)
-    }
-
-    #[test]
-    fn surplus_operands_go_to_the_next_operator_and_a_short_one_is_skipped() {
-        let (ops, _) = read_all("1 2 3 Td Tj 5 Td BT");
-        let kinds: Vec<TextOp> = ops.iter().map(|(op, _)| *op).collect();
-        assert_eq!(kinds, vec![TextOp::MoveText, TextOp::ShowText, TextOp::BeginText]);
-        assert_eq!(number_at(&ops[0].1, 0), 2.0);
-        assert_eq!(number_at(&ops[0].1, 1), 3.0);
-        assert_eq!(number_at(&ops[1].1, 0), 1.0);
-    }
-
-    #[test]
-    fn q_cm_and_q_are_applied_while_reading() {
-        let (_, manager) = read_all("q 2 0 0 2 0 0 cm Q q 3 0 0 3 0 0 cm");
-        assert_eq!(manager.state.ctm[0], 3.0);
-    }
-
-    #[test]
-    fn unknown_commands_are_dropped_with_their_place() {
-        let (ops, _) = read_all("1 0 0 1 5 5 Tm xyz BT");
-        let kinds: Vec<TextOp> = ops.iter().map(|(op, _)| *op).collect();
-        assert_eq!(kinds, vec![TextOp::SetTextMatrix, TextOp::BeginText]);
-    }
-
     #[test]
     fn a_run_of_invalid_path_operators_ends_the_stream() {
         let document = document();

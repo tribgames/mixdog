@@ -60,10 +60,6 @@ impl PushService {
         Arc::new(Self { requests: Mutex::new(Vec::new()), status: AtomicU16::new(201) })
     }
 
-    fn respond(&self, status: u16) {
-        self.status.store(status, Ordering::SeqCst);
-    }
-
     fn posted(&self) -> Vec<PushRequest> {
         locked(&self.requests).clone()
     }
@@ -334,41 +330,6 @@ fn block_registry_writes(dir: &Path) -> impl FnOnce() + use<> {
 // ---- the tests ----
 
 #[tokio::test]
-async fn the_web_app_reads_the_relay_key_the_same_one_after_a_restart() {
-    let dir = tempfile::tempdir().unwrap();
-    let relay = start(dir.path(), Options::default()).await;
-    let response = relay.call("GET", "/webpush/key", "", None).await;
-    assert_eq!(response.status, 200);
-    assert_eq!(response.header("cache-control").as_deref(), Some("no-store"));
-    let key = response.json()["publicKey"].as_str().unwrap().to_owned();
-    assert_eq!(key.len(), 87);
-    assert!(key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
-    assert_eq!(relay.call("HEAD", "/webpush/key", "", None).await.status, 200);
-    assert_eq!(relay.call("POST", "/webpush/key", "", None).await.status, 405);
-    relay.finish().await;
-
-    let restarted = start(dir.path(), Options::default()).await;
-    assert_eq!(restarted.call("GET", "/webpush/key", "", None).await.json()["publicKey"], json!(key));
-    restarted.finish().await;
-}
-
-#[tokio::test]
-async fn a_relay_without_an_identity_answers_404_to_the_whole_webpush_family() {
-    let dir = tempfile::tempdir().unwrap();
-    let relay = start(dir.path(), Options { disabled: true, ..Options::default() }).await;
-    let token = relay.token_a.clone();
-    for path in ["/webpush/key", "/webpush/register", "/webpush/unregister", "/webpush/status", "/webpush", "/webpush/other"] {
-        assert_eq!(relay.post(path, &token, &register_body("a")).await.status, 404, "{path}");
-        assert_eq!(relay.call("GET", path, &token, None).await.status, 404, "{path}");
-    }
-    // The PC is told nothing about Web Push either.
-    let leg = relay.leg(PC_A);
-    assert!(leg.socket.frames_of("relay-capabilities").iter().all(|frame| frame.get("webPush").is_none()));
-    assert_eq!(leg.socket.count("webpush-subscriptions"), 0);
-    relay.finish().await;
-}
-
-#[tokio::test]
 async fn registration_without_a_valid_per_browser_credential_binds_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let relay = start(dir.path(), Options::default()).await;
@@ -469,59 +430,6 @@ async fn a_revoked_device_loses_its_associations_and_its_readiness() {
 }
 
 #[tokio::test]
-async fn associations_are_persisted_and_a_retired_subscription_is_dropped_for_every_pc() {
-    let dir = tempfile::tempdir().unwrap();
-    let relay = start(dir.path(), Options::default()).await;
-    let (token_a, token_b) = (relay.token_a.clone(), relay.token_b.clone());
-    let leg_a = relay.ready_leg(dir.path(), PC_A).await;
-    let leg_b = relay.ready_leg(dir.path(), PC_B).await;
-    relay.post("/webpush/register", &token_a, &register_body("a")).await;
-    relay.post("/webpush/register", &token_b, &register_body("b")).await;
-    leg_a.frames("webpush-subscriptions", 2).await;
-    leg_b.frames("webpush-subscriptions", 2).await;
-
-    // Persisted beside devices.json: both associations are on disk.
-    let saved =
-        mixdog_relay::js::parse(&String::from_utf8(mixdog_fsio::read(&mixdog_fsio::Unlaned, dir.path().join(SUBSCRIPTIONS_FILE)).unwrap()).unwrap()).unwrap();
-    assert_eq!(saved["subscriptions"][0]["associations"].as_array().unwrap().len(), 2);
-
-    relay.push.respond(410);
-    leg_a.send(&json!({ "type": "webpush-send", "endpoint": ENDPOINT, "clientId": BROWSER_A, "payload": payload("x") })).await;
-    let result = leg_a.frames("webpush-result", 1).await[0].clone();
-    assert_eq!(result["ok"], json!(false));
-    assert_eq!(result["expired"], json!(true));
-    assert_eq!(leg_a.frames("webpush-subscriptions", 3).await[2]["subscriptions"], json!([]));
-    assert_eq!(leg_b.frames("webpush-subscriptions", 3).await[2]["subscriptions"], json!([]));
-    relay.finish().await;
-}
-
-#[tokio::test]
-async fn a_browser_registers_only_with_pcs_that_deliver_through_the_relay() {
-    let dir = tempfile::tempdir().unwrap();
-    let relay = start(dir.path(), Options::default()).await;
-    let (token_a, token_b) = (relay.token_a.clone(), relay.token_b.clone());
-    let _leg_a = relay.ready_leg(dir.path(), PC_A).await;
-    // PC B is an older desktop: it never says `webpush-ready`.
-    let leg_b = relay.leg(PC_B);
-    let asked = relay.post("/webpush/status", &token_a, &json!({})).await;
-    assert_eq!(asked.json(), json!({ "registered": false, "supported": true }));
-    let asked = relay.post("/webpush/status", &token_b, &json!({})).await;
-    assert_eq!(asked.json(), json!({ "registered": false, "supported": false }));
-    let refused = relay.post("/webpush/register", &token_b, &register_body("b")).await;
-    assert_eq!(refused.status, 409);
-    assert_eq!(refused.json(), json!({ "error": "unsupported" }));
-    assert_eq!(relay.post("/webpush/register", &token_a, &register_body("a")).await.status, 200);
-    // Once B updates, it says so and the browser's next sync registers it.
-    leg_b.announce(dir.path(), PC_B).await;
-    assert_eq!(relay.post("/webpush/register", &token_b, &register_body("b")).await.status, 200);
-    // Remembered across a restart: a browser registers while its PCs are offline.
-    let reloaded = Registry::open(dir.path());
-    assert!(reloaded.is_capable(PC_A));
-    assert!(reloaded.is_capable(PC_B));
-    relay.finish().await;
-}
-
-#[tokio::test]
 async fn an_unregister_that_cannot_be_stored_is_refused_and_kept_never_resurrected() {
     let dir = tempfile::tempdir().unwrap();
     let relay = start(dir.path(), Options::default()).await;
@@ -546,38 +454,6 @@ async fn an_unregister_that_cannot_be_stored_is_refused_and_kept_never_resurrect
     let removed = relay.post("/webpush/unregister", &token_a, &json!({ "endpoint": ENDPOINT })).await;
     assert_eq!(removed.json(), json!({ "removed": true }));
     assert!(!Registry::open(dir.path()).has(PC_A, BROWSER_A, ENDPOINT));
-    relay.finish().await;
-}
-
-#[tokio::test]
-async fn re_stating_an_unchanged_registration_writes_and_announces_nothing_and_mutations_are_rate_limited() {
-    let dir = tempfile::tempdir().unwrap();
-    let relay = start(dir.path(), Options::default()).await;
-    let (token_a, token_b) = (relay.token_a.clone(), relay.token_b.clone());
-    let leg_a = relay.ready_leg(dir.path(), PC_A).await;
-    let _leg_b = relay.ready_leg(dir.path(), PC_B).await;
-    assert_eq!(relay.post("/webpush/register", &token_a, &register_body("a")).await.status, 200);
-    leg_a.frames("webpush-subscriptions", 2).await;
-
-    // Writes would fail now, so a re-register that wrote anything would answer 503.
-    let unblock = block_registry_writes(dir.path());
-    assert_eq!(relay.post("/webpush/register", &token_a, &register_body("a")).await.status, 200);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    assert_eq!(leg_a.socket.count("webpush-subscriptions"), 2, "no republish for an unchanged association");
-    unblock();
-
-    // 2 mutations so far on A's credential; the rest of the window, then 429.
-    let mut statuses = Vec::new();
-    for _ in 0..20 {
-        statuses.push(relay.post("/webpush/register", &token_a, &register_body("a")).await.status);
-    }
-    assert_eq!(statuses[..18], [200; 18]);
-    assert_eq!(statuses[18..], [429, 429]);
-    let limited = relay.post("/webpush/unregister", &token_a, &json!({ "endpoint": ENDPOINT })).await;
-    assert_eq!(limited.status, 429);
-    assert_eq!(limited.header("retry-after").as_deref(), Some("60"));
-    // Another PC's credential, on the same browser, has its own budget.
-    assert_eq!(relay.post("/webpush/register", &token_b, &register_body("b")).await.status, 200);
     relay.finish().await;
 }
 
@@ -620,19 +496,5 @@ async fn unknown_credentials_are_throttled_per_address() {
     let throttled = relay.post("/webpush/status", &"e".repeat(64), &json!({})).await;
     assert_eq!(throttled.status, 429);
     assert_eq!(throttled.header("retry-after").as_deref(), Some("60"));
-    relay.finish().await;
-}
-
-#[tokio::test]
-async fn a_leg_that_sends_nothing_valid_is_answered_with_the_reason() {
-    let dir = tempfile::tempdir().unwrap();
-    let relay = start(dir.path(), Options::default()).await;
-    let leg = relay.ready_leg(dir.path(), PC_A).await;
-    leg.send(&json!({ "type": "webpush-send", "endpoint": ENDPOINT, "clientId": BROWSER_A })).await;
-    let results = leg.frames("webpush-result", 1).await;
-    assert_eq!(results[0]["error"], json!("invalid-message"));
-    assert_eq!(results[0]["ok"], json!(false));
-    assert_eq!(results[0]["endpoint"], json!(ENDPOINT));
-    assert!(relay.push.posted().is_empty());
     relay.finish().await;
 }

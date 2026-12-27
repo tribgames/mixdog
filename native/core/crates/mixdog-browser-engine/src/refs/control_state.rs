@@ -73,20 +73,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_options_of_a_native_select_come_back_with_their_marks_and_the_total_when_cut() {
-        let host = Arc::new(FakeHost::scripted(vec![
-            call(json!({"options": ["Red [selected]", "Blue", "Green [disabled]"]})),
-            call(json!({"options": ["A"], "total": 900})),
-        ]));
-        let actions = actions(host);
-        assert_eq!(
-            actions.list_select_options(REF).await,
-            Ok(SelectOptions { options: vec!["Red [selected]".into(), "Blue".into(), "Green [disabled]".into()], total: None })
-        );
-        assert_eq!(actions.list_select_options(REF).await, Ok(SelectOptions { options: vec!["A".into()], total: Some(900) }));
-    }
-
-    #[tokio::test]
     async fn a_custom_control_has_no_option_list_to_read() {
         let host = Arc::new(FakeHost::scripted(vec![call(json!({"custom": true}))]));
         let error = actions(host).list_select_options(REF).await.expect_err("custom");

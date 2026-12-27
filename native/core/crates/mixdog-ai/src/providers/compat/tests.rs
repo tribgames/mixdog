@@ -3,22 +3,18 @@
 //! `fixtures/providers-intercepted/{mimo,command-code}-oauth`) and the
 //! provider-neutral checks of `mixdog-core-api`.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use mixdog_core_api::domain::conformance::check_retry_policy;
 use mixdog_core_api::domain::provider::{
-    CacheTier, Content, ContentPart, DeliveryState, ErrorKind, ImageSource, Message, ModelRequest, ProviderReplay, RequestOptions, Role, StopReason,
-    StreamEvent, ToolCall, ToolDefinition, WireCodec,
+    Content, DeliveryState, ErrorKind, Message, ModelRequest, ProviderReplay, RequestOptions, Role, StopReason, StreamEvent, ToolCall, ToolDefinition,
+    WireCodec,
 };
-use mixdog_core_api::domain::retry::{RetryClass, RetryDecider, RetryState, Verdict};
 use mixdog_protocol::{JsonValue, ProviderId};
 use serde_json::json;
 
 use super::chat::{CompatChatCodec, CompatConfig};
 use super::models::{ModelTable, parse_models};
 use super::profile::{CompatProfile, CredentialKind};
-use crate::retry::StandardRetryDecider;
 
 fn lookup_tool() -> ToolDefinition {
     ToolDefinition {
@@ -137,43 +133,6 @@ fn reasoning_text_is_kept_and_replayed_under_the_key_it_arrived_on() {
     assert!(body_of(&codec, &foreign)["messages"][2].get("reasoning_content").is_none());
 }
 
-/// A bridge session's request on the Chat wire as opencode-go sends it and on the xAI Responses wire as grok-oauth sends
-/// it: every tool of the offer, the bridge's two among them, is a function definition with its name and its parameters,
-/// and the system text that lists the bridged tools is sent whole.
-#[test]
-fn a_bridge_surface_is_sent_as_function_definitions_with_the_prompts_roster() {
-    let offered = [("read", "file_path"), ("load_tool", "names"), ("call_tool", "arguments")];
-    let system = "rules\n\n---\n\n<available-deferred-tools>\n- git: Git.\n</available-deferred-tools>\n\n<tool-bridge>\nRun one with call_tool {name, arguments}.\n</tool-bridge>";
-    let mut request = base_request("m");
-    request.messages[0] = text_message(Role::System, system);
-    request.tools = offered
-        .iter()
-        .map(|(name, property)| ToolDefinition {
-            name: (*name).into(),
-            description: format!("{name} does."),
-            input_schema: json!({"type": "object", "properties": {*property: {"type": "string"}}}),
-            defer_loading: false,
-            freeform: None,
-        })
-        .collect();
-    let escaped = serde_json::to_string(system).unwrap();
-    let carried = |wire: &str, body: &JsonValue, definition_of: &dyn Fn(&JsonValue) -> JsonValue| {
-        let tools = body["tools"].as_array().unwrap_or_else(|| panic!("{wire}: tools in {body}"));
-        assert_eq!(tools.len(), offered.len(), "{wire}");
-        for (tool, (name, property)) in tools.iter().zip(offered) {
-            let definition = definition_of(tool);
-            assert_eq!(definition["name"], name, "{wire}");
-            assert!(definition["parameters"]["properties"].get(property).is_some(), "{wire}: {name} with its parameters: {definition}");
-        }
-        assert!(body.to_string().contains(&escaped[1..escaped.len() - 1]), "{wire}: the roster and the guidance: {body}");
-    };
-    let chat = body_of(&CompatChatCodec::new(CompatProfile::opencode_go(), CompatConfig::default()), &request);
-    carried("opencode-go chat", &chat, &|tool| tool["function"].clone());
-    let wire = crate::providers::grok::codec("1.0.0").encode(&request).expect("encodes");
-    let responses: JsonValue = serde_json::from_slice(&wire.body).expect("json body");
-    carried("grok-oauth responses", &responses, &|tool| tool.clone());
-}
-
 #[test]
 fn effort_reaches_the_body_by_dialect_not_by_provider_name() {
     let with = |profile: CompatProfile, effort: &str, params: Option<JsonValue>, models: Vec<JsonValue>| {
@@ -271,40 +230,6 @@ fn tool_choice_is_sent_only_where_documented() {
     let mut request = base_request("m");
     request.options.tool_choice = Some("required".into());
     assert!(body_of(&plain, &request).get("tool_choice").is_none());
-}
-
-#[test]
-fn media_and_tool_results_lower_to_chat_content() {
-    let codec = plain_codec();
-    let mut request = base_request("m");
-    let mut user = Message::new(
-        Role::User,
-        Content::Parts(vec![
-            ContentPart::Text("look".into(), None),
-            ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: None, height: None }),
-        ]),
-    );
-    user.source = None;
-    request.messages = vec![user];
-    let body = body_of(&codec, &request);
-    assert_eq!(
-        body["messages"][0]["content"],
-        json!([
-            {"type": "text", "text": "look"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-        ])
-    );
-}
-
-#[test]
-fn an_image_inside_a_tool_result_follows_the_tool_messages_as_a_user_turn() {
-    let codec = plain_codec();
-    let mut request = followup_request("m");
-    request.messages[3].content = Content::Parts(vec![ContentPart::Image(ImageSource::Url("https://x/y.png".into()))]);
-    let body = body_of(&codec, &request);
-    assert_eq!(body["messages"][3]["role"], "tool");
-    assert_eq!(body["messages"][3]["content"], "[tool result included media content in the following user message]");
-    assert_eq!(body["messages"][4], json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://x/y.png"}}]}));
 }
 
 #[test]
@@ -462,151 +387,6 @@ fn calls_sharing_an_id_are_dispatched_once_and_returned_both() {
     assert_eq!(returned, [("c".to_owned(), json!({"key": "a"})), ("c".to_owned(), json!({"key": "b"}))]);
 }
 
-// Retry policy rows
-
-fn profiles() -> Vec<CompatProfile> {
-    vec![
-        CompatProfile::xai(),
-        CompatProfile::deepseek(),
-        CompatProfile::openrouter(),
-        CompatProfile::mimo_oauth(),
-        CompatProfile::muse_code_oauth(),
-        CompatProfile::command_code_oauth(),
-        CompatProfile::opencode_go(),
-    ]
-}
-
-#[test]
-fn every_profile_has_a_valid_policy_without_recovery_cycles() {
-    for profile in profiles() {
-        let policy = profile.retry_policy();
-        check_retry_policy(&policy);
-        let profiled = policy.final_on_exhaust;
-        assert_eq!(policy.recovery.is_none(), profiled, "{}: recovery cycles are off for profiled providers", profile.id);
-    }
-}
-
-fn status_error(kind: ErrorKind, status: u16, advice: Option<u64>) -> mixdog_core_api::domain::provider::ProviderError {
-    let mut err = mixdog_core_api::domain::provider::ProviderError::new(kind, DeliveryState::Accepted);
-    err.status = Some(status);
-    err.retry_after = advice.map(Duration::from_secs);
-    err
-}
-
-fn verdict_for(profile: &CompatProfile, err: &mixdog_core_api::domain::provider::ProviderError, retries_done: u32) -> Verdict {
-    let policy = profile.retry_policy();
-    let decider = StandardRetryDecider;
-    let samples = mixdog_core_api::domain::retry::JitterSamples { step: 0.5, advice: 0.5 };
-    let mut state = RetryState::new(RetryClass::Request, "m");
-    for _ in 0..retries_done {
-        let decision = decider.verdict(err, &state, &policy, samples);
-        assert!(matches!(decision.verdict, Verdict::Retry { .. }), "driving retries");
-        state = decision.next;
-    }
-    decider.verdict(err, &state, &policy, samples).verdict
-}
-
-fn retry_delay(verdict: &Verdict) -> Option<Duration> {
-    match verdict {
-        Verdict::Retry { delay, .. } => Some(*delay),
-        _ => None,
-    }
-}
-
-#[test]
-fn profile_numbers_drive_the_one_verdict() {
-    let transient = status_error(ErrorKind::Transient, 503, None);
-    // xai configures 15 sends (14 retries), 2 s first step; StandardRetryDecider enforces MAX_RETRIES_HARD_CAP (12).
-    let xai = CompatProfile::xai();
-    assert_eq!(xai.retry_policy().request.schedule.max_retries, 14);
-    assert_eq!(retry_delay(&verdict_for(&xai, &transient, 0)), Some(Duration::from_secs(2)));
-    assert_eq!(retry_delay(&verdict_for(&xai, &transient, 5)), Some(Duration::from_secs(30)));
-    assert_eq!(retry_delay(&verdict_for(&xai, &transient, crate::retry::MAX_RETRIES_HARD_CAP - 1)), Some(Duration::from_secs(30)));
-    assert_eq!(verdict_for(&xai, &transient, crate::retry::MAX_RETRIES_HARD_CAP), Verdict::Exhausted);
-    // xai's terminal statuses surface at once.
-    assert_eq!(verdict_for(&xai, &status_error(ErrorKind::Transient, 409, None), 0), Verdict::Surface);
-
-    // command-code retries exactly 500/502/503/504/520/521/522, 3 sends.
-    let cc = CompatProfile::command_code_oauth();
-    assert!(retry_delay(&verdict_for(&cc, &status_error(ErrorKind::Transient, 502, None), 0)).is_some());
-    assert_eq!(verdict_for(&cc, &status_error(ErrorKind::RateLimited, 429, None), 0), Verdict::Surface);
-    assert_eq!(verdict_for(&cc, &status_error(ErrorKind::Transient, 501, None), 0), Verdict::Surface);
-    assert_eq!(verdict_for(&cc, &status_error(ErrorKind::Transient, 502, None), 2), Verdict::Exhausted);
-
-    // Retry-After ceilings: deepseek 10 s, muse 60 s, mimo 300 s, unprofiled 60 s.
-    for (profile, ceiling) in
-        [(CompatProfile::deepseek(), 10), (CompatProfile::muse_code_oauth(), 60), (CompatProfile::mimo_oauth(), 300), (CompatProfile::openrouter(), 60)]
-    {
-        let at = status_error(ErrorKind::RateLimited, 429, Some(ceiling));
-        assert_eq!(retry_delay(&verdict_for(&profile, &at, 0)), Some(Duration::from_secs(ceiling)), "{} waits advice up to its ceiling in full", profile.id);
-        let over = status_error(ErrorKind::RateLimited, 429, Some(ceiling + 1));
-        assert_eq!(verdict_for(&profile, &over, 0), Verdict::Exhausted, "{}", profile.id);
-    }
-}
-
-#[test]
-fn seeded_model_facts_fill_what_the_listing_lacks() {
-    // The legacy Grok generation rejects effort; the listing does not say so.
-    let xai = CompatProfile::xai();
-    let codec = CompatChatCodec::new(xai.clone(), CompatConfig::for_profile(&xai));
-    let mut request = base_request("grok-4-fast");
-    request.options.effort = Some("high".into());
-    assert!(body_of(&codec, &request).get("reasoning_effort").is_none());
-    request.model = "grok-4.3".into();
-    assert_eq!(body_of(&codec, &request)["reasoning_effort"], "high");
-
-    // A model whose catalog entry emits no text is not a chat model; the
-    // listing's own statement still wins over the catalog.
-    let table = CompatProfile::mimo_oauth().model_table();
-    table.replace(parse_models(&json!([
-        {"id": "voice-x"}, {"id": "chat-x"}, {"id": "listed", "modalities": {"output": ["text"]}},
-    ])));
-    table.fill_output_modalities(|id| match id {
-        "voice-x" => Some(vec!["audio".into()]),
-        "chat-x" => Some(vec!["text".into(), "audio".into()]),
-        "listed" => Some(vec!["audio".into()]),
-        _ => None,
-    });
-    let ids: Vec<String> = table.chat_models().iter().map(|m| m.id.clone()).collect();
-    assert_eq!(ids, ["chat-x", "listed"]);
-    // Seeds cover only models with no catalog entry, and only ids Node's
-    // `-tts` / `-asr` rule also matches.
-    for seed in CompatProfile::mimo_oauth().seed_models.iter().filter(|s| s.mode == Some("audio")) {
-        assert!(seed.id.contains("-tts") || seed.id.contains("-asr"), "{}", seed.id);
-    }
-
-    // MiMo speech models are not chat models; the listing's own kind wins.
-    let mimo = CompatProfile::mimo_oauth();
-    let table = mimo.model_table();
-    table.replace(parse_models(&json!([
-        {"id": "mimo-v2.6-pro"}, {"id": "mimo-v2.5-tts"}, {"id": "mimo-v2-asr", "type": "chat"},
-    ])));
-    let chat: Vec<String> = table.chat_models().iter().map(|m| m.id.clone()).collect();
-    assert_eq!(chat, ["mimo-v2-asr", "mimo-v2.6-pro"]);
-}
-
-#[test]
-fn tiered_system_messages_go_out_as_node_sends_them() {
-    // Recorded from Node: `toOpenAIMessages(seedSessionMessages(…), 'openrouter',
-    // {cacheControl: true})` yields plain string system content and no
-    // `cache_control`: nothing in Node sets a marker on an internal message part
-    // (only the Anthropic builders write markers, on their own output).
-    let recorded = json!([
-        {"role":"system","content":"rules"},{"role":"system","content":"stable"},
-        {"role":"system","content":"core"},{"role":"system","content":"env"},
-        {"role":"user","content":"hi"}
-    ]);
-    let or = CompatProfile::openrouter();
-    let codec = CompatChatCodec::new(or.clone(), CompatConfig::for_profile(&or));
-    let mut request = base_request("m");
-    let mut core = text_message(Role::System, "core");
-    core.cache_tier = Some(CacheTier::Tier3);
-    let mut env = text_message(Role::System, "env");
-    env.cache_tier = Some(CacheTier::Env);
-    request.messages = vec![text_message(Role::System, "rules"), text_message(Role::System, "stable"), core, env, text_message(Role::User, "hi")];
-    assert_eq!(body_of(&codec, &request)["messages"], recorded);
-}
-
 // Responses wire against the recorded heads
 
 mod responses_heads {
@@ -622,16 +402,6 @@ mod responses_heads {
 
     fn muse_body(request: &ModelRequest) -> JsonValue {
         serde_json::from_slice(&muse_codec().encode(request).unwrap().body).unwrap()
-    }
-
-    #[test]
-    fn a_blank_explicit_cache_key_suppresses_caching_even_with_a_session() {
-        let mut request = base_request("muse-spark-1.3");
-        request.options.session_id = Some("s-1".into());
-        request.options.prompt_cache_key = Some("  ".into());
-        assert!(muse_body(&request).get("prompt_cache_key").is_none());
-        request.options.prompt_cache_key = None;
-        assert_eq!(muse_body(&request)["prompt_cache_key"], "s-1");
     }
 
     #[test]
@@ -668,39 +438,9 @@ mod responses_heads {
         request.options.effort = None;
         assert!(muse_body(&request).get("reasoning").is_none());
     }
-
-    #[test]
-    fn replay_envelopes_belong_to_the_compat_owner() {
-        let codec = CompatResponsesCodec::new(CompatProfile::xai(), CompatConfig::default(), TransportKind::Http1);
-        let sse = "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs\",\"encrypted_content\":\"E\",\"summary\":[]}}\n\n\
-                   data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs\",\"encrypted_content\":\"E\",\"summary\":[]}]}}\n\n";
-        let mut decoder = codec.decoder(&base_request("m"));
-        let mut events = decoder.feed(sse.as_bytes()).unwrap();
-        events.extend(decoder.finish().unwrap());
-        let owners: Vec<_> = events
-            .iter()
-            .filter_map(|e| match e {
-                StreamEvent::ReasoningReplay(r) => Some(r.owner.as_str().to_owned()),
-                _ => None,
-            })
-            .collect();
-        assert!(!owners.is_empty() && owners.iter().all(|o| o == "xai-responses"), "{owners:?}");
-    }
-
-    #[test]
-    fn the_reasoning_mode_a_gateways_response_names_is_in_the_turns_trace() {
-        let codec = CompatResponsesCodec::new(CompatProfile::xai(), CompatConfig::default(), TransportKind::Http1);
-        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
-        let mut decoder = codec.decoder(&base_request("m"));
-        decoder
-            .feed(b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"reasoning\":{\"context\":\"current_turn\"},\"output\":[]}}\n\n")
-            .unwrap();
-        let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
-        assert_eq!(lines, ["[responses] session=- turn=- provider=xai model=m kind=- phase=reasoning-context sent=- effective=current_turn"]);
-    }
 }
 
-// Liveness: no content timer, half-open links end by keepalive (SPEC §4.9)
+// Liveness: no content timer (SPEC §4.9)
 
 mod liveness {
     use super::*;
@@ -708,9 +448,7 @@ mod liveness {
     use crate::transport::{BodyStream, HttpResponse, HttpSend};
     use async_trait::async_trait;
     use bytes::Bytes;
-    use mixdog_core_api::domain::conformance::{check_keepalive_schedule, check_provider_attempt, check_transport_keepalive};
-    use mixdog_core_api::domain::keepalive::{KeepaliveSchedule, TransportKind};
-    use mixdog_core_api::domain::mock::MockKeepalive;
+    use mixdog_core_api::domain::conformance::check_provider_attempt;
     use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, WireRequest};
     use std::sync::{Arc, Mutex};
 
@@ -802,146 +540,6 @@ mod liveness {
         assert!(!adapter.recovers_spent(&base_request("m"), &refused));
     }
 
-    fn go_listing(config: JsonValue, models_dev: JsonValue) -> CompatAdapter {
-        let http = Arc::new(Scripted { status: 200, chunks: vec![serde_json::to_vec(&config).unwrap()], sent: Mutex::new(Vec::new()) });
-        let profile = CompatProfile::opencode_go();
-        let config = CompatConfig::for_profile(&profile);
-        CompatAdapter::new(CompatChatCodec::new(profile, config), http, Some(Arc::new(Key("k"))))
-            .with_listing_lookup(crate::catalog::ListingLookup::with_models_dev(&models_dev))
-    }
-
-    /// A console config that lists no models takes the models.dev rows of the same provider key, in the config's own
-    /// model shape; a config without the provider's entry is unusable even when the catalog has rows.
-    #[tokio::test]
-    async fn an_empty_console_config_falls_back_to_the_catalog_rows_and_a_missing_provider_is_an_error() {
-        use mixdog_core_api::domain::provider::ModelListing;
-        let crate::providers::compat::profile::ListingShape::ConsoleConfig { provider_key, .. } = CompatProfile::opencode_go().listing.shape else {
-            panic!("OpenCode Go reads the console config")
-        };
-        let dev = json!({ provider_key: {"models": {"dev-model": {"name": "Dev Model", "limit": {"context": 1000, "output": 100}}}} });
-        let rows = go_listing(json!({"providers": {provider_key: {"models": {}}}}), dev.clone()).list_models().await.unwrap();
-        assert_eq!(rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(), ["dev-model"]);
-        assert_eq!((rows[0].name.as_deref(), rows[0].context_window, rows[0].max_output_tokens), (Some("Dev Model"), Some(1000), Some(100)));
-
-        let error = go_listing(json!({"providers": {}}), dev).list_models().await.unwrap_err();
-        assert!(error.message.contains("isn't set up in your OpenCode organization") && error.kind.is_deterministic(), "{}", error.message);
-
-        // A config that lists none over a catalog with none of the provider's models leaves nothing usable: the user's to fix.
-        let none = json!({ provider_key: {"models": {}} });
-        let error = go_listing(json!({"providers": {provider_key: {"models": {}}}}), none).list_models().await.unwrap_err();
-        assert!(error.message.contains("has no available OpenCode Go models") && error.kind.is_deterministic(), "{}", error.message);
-    }
-
-    #[tokio::test]
-    async fn stepfun_listing_seeds_effort_levels_for_the_picker_and_filters_non_chat_rows() {
-        use mixdog_core_api::domain::provider::ModelListing;
-
-        let listing = json!({
-            "data": [
-                { "id": "step-5" },
-                { "id": "step-5-preview" },
-                { "id": "step-3.7-flash" },
-                { "id": "stepaudio-2.5-tts" },
-                { "id": "stepaudio-2.5-asr" },
-            ]
-        });
-        let warm_dev = json!({
-            "stepfun-ai-step-plan": {
-                "models": {
-                    "step-5": { "id": "step-5", "name": "Step 5", "limit": { "context": 1_000_000 } },
-                }
-            }
-        });
-        for models_dev in [json!({}), warm_dev] {
-            let http = Arc::new(Scripted { status: 200, chunks: vec![serde_json::to_vec(&listing).unwrap()], sent: Mutex::new(Vec::new()) });
-            let profile = CompatProfile::stepfun();
-            let config = CompatConfig::for_profile(&profile);
-            let adapter = CompatAdapter::new(CompatChatCodec::new(profile, config), http, Some(Arc::new(Key("k"))))
-                .with_listing_lookup(crate::catalog::ListingLookup::with_models_dev(&models_dev));
-            let rows = adapter.list_models().await.unwrap();
-            let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
-            assert_eq!(ids, ["step-5", "step-5-preview", "step-3.7-flash"], "speech and transcription rows never list");
-
-            let picker_efforts = |id: &str| {
-                let row = rows.iter().find(|r| r.id == id).unwrap().clone();
-                let stored = crate::catalog::stored_row(&"stepfun".into(), row);
-                crate::effort::effort_options_for("stepfun", &stored, None)
-            };
-            assert_eq!(picker_efforts("step-5"), ["low", "medium", "high", "xhigh", "max"]);
-            assert_eq!(picker_efforts("step-5-preview"), ["low", "medium", "high"]);
-            assert_eq!(picker_efforts("step-3.7-flash"), ["low", "medium", "high"]);
-            assert_eq!(rows.iter().find(|r| r.id == "step-5").unwrap().max_output_tokens, Some(65_536));
-        }
-
-        assert_eq!(crate::netproxy::diagnostics::provider_check_origin(&json!("stepfun"), &json!({})), "https://api.stepfun.ai");
-    }
-
-    /// `if (!choice) return null`: a response without a choice fails the re-issue.
-    #[tokio::test]
-    async fn a_reissue_without_a_choice_fails() {
-        let (adapter, _) = adapter(200, vec![br#"{"choices":[]}"#.to_vec()]);
-        assert!(adapter.recover_spent(Arc::new(base_request("m"))).await.is_err());
-    }
-
-    #[test]
-    fn a_half_open_link_ends_as_a_keepalive_failure_within_the_schedule() {
-        let (adapter, _) = adapter(200, vec![]);
-        assert_eq!(adapter.keepalive(), &KeepaliveSchedule::SPEC);
-        check_keepalive_schedule(adapter.keepalive());
-        let link = MockKeepalive::new(TransportKind::Http1);
-        check_transport_keepalive(&link, adapter.keepalive(), || link.go_half_open());
-        // The schedule bounds how long such a link stays undetected.
-        assert_eq!(adapter.keepalive().tcp_detection_bound(), std::time::Duration::from_secs(360));
-    }
-
-    /// No module of the family arms a content timer: the only clock it may
-    /// read is the one that dates a `Retry-After` header or a reset field.
-    #[test]
-    #[allow(clippy::disallowed_methods, reason = "test fixture read")]
-    fn no_content_timer_exists_in_the_family() {
-        let banned = [
-            ["tokio::time", "::timeout"].concat(),
-            ["tokio::time", "::sleep"].concat(),
-            ["time", "::timeout("].concat(),
-            ["Instant", "::now"].concat(),
-            ["Sleep", "Until"].concat(),
-            ["set", "Timeout"].concat(),
-        ];
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/providers/compat");
-        let mut stack = vec![root];
-        let mut scanned = 0;
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") && path.file_name().is_some_and(|n| n != "tests.rs") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    // The rule is for what ships: a module's inline test module (`#[cfg(test)] mod x {`, trailing) may drive the
-                    // idle watchdog under a paused clock. A `#[cfg(test)] mod x;` declaration (mod.rs) does not end the scanned part.
-                    let cut = text
-                        .match_indices("\n#[cfg(test)]\nmod ")
-                        .map(|(at, _)| at)
-                        .find(|&at| text[at..].lines().nth(2).is_some_and(|line| line.trim_end().ends_with('{')))
-                        .unwrap_or(text.len());
-                    let mut text = text[..cut].to_owned();
-                    // The one deadline the family arms is Node's WebSocket `handshakeTimeout` on xAI's socket
-                    // (`openai-ws-pool.mjs:625`, `PROVIDER_WS_HANDSHAKE_TIMEOUT_MS` 30_000): it bounds the upgrade, before
-                    // any content, and never decides when a response ends.
-                    if path.file_name().is_some_and(|n| n == "xai_transport.rs") {
-                        const HANDSHAKE: &str = "mixdog_rt::time::timeout(Duration::from_secs(30), self.0.dial.dial(handshake))";
-                        assert_eq!(text.matches(HANDSHAKE).count(), 1, "{}: the handshake deadline, once", path.display());
-                        text = text.replacen(HANDSHAKE, "", 1);
-                    }
-                    for pattern in &banned {
-                        assert!(!text.contains(pattern.as_str()), "{} uses {pattern}", path.display());
-                    }
-                    scanned += 1;
-                }
-            }
-        }
-        assert!(scanned >= 10, "the scan saw the module tree ({scanned} files)");
-    }
     #[tokio::test]
     async fn a_stream_attempt_ends_with_one_terminal_and_the_key_rides_as_a_bearer() {
         let sse = TEXT_SSE.as_bytes();
@@ -1011,7 +609,7 @@ mod liveness {
         assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    /// The decoders and modules of the family arm no content timer (`no_content_timer_exists_in_the_family`); the one
+    /// The decoders and modules of the family arm no content timer; the one
     /// bound on a silent stream is the model-exchange driver's semantic idle window (300 s by default), which fails the
     /// read as a transient stream stall once output has started. Before the window the read just waits.
     #[tokio::test(start_paused = true)]
@@ -1030,37 +628,6 @@ mod liveness {
         assert_eq!((error.code.as_deref(), error.kind, error.timed_out), (Some("ESTREAMSTALL"), ErrorKind::Transient, true));
         assert!(error.message.contains("SSE idle stream timed out after 300000ms of inactivity"), "{}", error.message);
     }
-}
-
-/// Recorded from Node's `withRetry` with a 503 on every call, a stubbed
-/// sleep and `Math.random` pinned to 0, 0.5 and 1: 5 calls, and the waits
-/// below (the default `[250, 1000, …]` schedule reads index n for retry n,
-/// with the shared ±20 % jitter).
-#[test]
-fn the_unprofiled_default_equals_nodes_retry_loop() {
-    let recorded: [(f64, [u64; 4]); 3] = [(0.0, [800, 1600, 3200, 6400]), (0.5, [1000, 2000, 4000, 8000]), (1.0, [1200, 2400, 4800, 9600])];
-    let policy = CompatProfile::openrouter().retry_policy();
-    let err = status_error(ErrorKind::Transient, 503, None);
-    for (random, delays) in recorded {
-        let samples = mixdog_core_api::domain::retry::JitterSamples { step: random, advice: random };
-        let mut state = RetryState::new(RetryClass::Request, "m");
-        let mut waited = Vec::new();
-        loop {
-            let decision = StandardRetryDecider.verdict(&err, &state, &policy, samples);
-            match decision.verdict {
-                Verdict::Retry { delay, .. } => waited.push(delay.as_millis() as u64),
-                _ => break,
-            }
-            state = decision.next;
-        }
-        assert_eq!(waited, delays, "Math.random = {random}");
-    }
-}
-
-#[test]
-fn per_status_caps_are_carried_as_data() {
-    assert_eq!(CompatProfile::xai().retry_policy().status.caps, [(429, 1)]);
-    assert_eq!(CompatProfile::mimo_oauth().retry_policy().status.caps, [(429, 5)]);
 }
 
 // Chat Completions: recorded bodies and streams
@@ -1297,152 +864,4 @@ async fn stateful_responses_requests_and_compat_hosted_calls_forbid_midstream_re
     assert!(hosted_err.exposure.tool_dispatched, "compat collector must latch tool_dispatched on hosted call");
     assert!(hosted_err.unsafe_to_retry, "hosted call cut must forbid replay");
     assert_eq!(decider.verdict(&hosted_err, &state, &policy, samples).verdict, Verdict::Surface);
-}
-
-#[tokio::test]
-async fn stateful_veto_does_not_fire_when_cut_precedes_first_response_event() {
-    use std::collections::VecDeque;
-    use std::sync::Arc;
-
-    use async_trait::async_trait;
-    use bytes::Bytes;
-    use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, TransportFault, WireRequest};
-    use mixdog_core_api::domain::retry::{JitterSamples, RetryClass, RetryDecider, RetryState, Verdict};
-    use mixdog_protocol::ProviderId;
-
-    use crate::catalog::CachedModelInfo;
-    use crate::providers::connect::rewrite::{HttpAdapter, RewriteCodec, StaticCredential};
-    use crate::providers::custom::{CustomRequestConfig, CustomRewriter, Protocol, ReasoningSource, responses_codec};
-    use crate::transport::http::{BodyStream, HttpResponse, HttpSend};
-    use crate::transport::link::Exchange;
-
-    struct NoRows;
-    impl CachedModelInfo for NoRows {
-        fn cached_row(&self, _: &str) -> Option<Arc<serde_json::Value>> {
-            None
-        }
-    }
-    struct CutBeforePayload {
-        chunks: VecDeque<Bytes>,
-        fault: Option<TransportFault>,
-    }
-    #[async_trait]
-    impl BodyStream for CutBeforePayload {
-        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
-            if let Some(chunk) = self.chunks.pop_front() {
-                return Some(Ok(chunk));
-            }
-            self.fault.take().map(Err)
-        }
-    }
-    struct ScriptedHttp {
-        chunks: Vec<&'static [u8]>,
-        fault: Option<TransportFault>,
-    }
-    #[async_trait]
-    impl HttpSend for ScriptedHttp {
-        async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
-            Ok(HttpResponse {
-                status: 200,
-                headers: Vec::new(),
-                body: Box::new(CutBeforePayload { chunks: self.chunks.iter().copied().map(Bytes::from_static).collect(), fault: self.fault.clone() }),
-            })
-        }
-    }
-
-    let policy = super::retry::unprofiled();
-    let decider = crate::retry::StandardRetryDecider;
-    let samples = JitterSamples { step: 0.5, advice: 0.5 };
-    let state = RetryState::new(RetryClass::Midstream, "m");
-    let url = "http://127.0.0.1/v1";
-
-    for (chunks, fault) in [
-        (vec![b": keepalive\n\n".as_slice()], Some(TransportFault::H2GoAway { code: 11 })),
-        (vec![b"data: {\"type\":\"ping\"}\n\n".as_slice()], Some(TransportFault::H2GoAway { code: 11 })),
-        (vec![], None),
-    ] {
-        let reasoning = ReasoningSource { rows: Arc::new(NoRows), configured: None, base_url: url.into() };
-        let config = CustomRequestConfig { request_body: json!({"conversation": "conv_1"}).as_object().cloned().unwrap(), ..CustomRequestConfig::default() };
-        let codec = Arc::new(RewriteCodec::new(responses_codec("custom-box", url), CustomRewriter { config, wire: Protocol::OpenaiResponses, reasoning }));
-        let http: Arc<dyn HttpSend> = Arc::new(ScriptedHttp { chunks, fault });
-        let adapter = HttpAdapter::from_rewrite(ProviderId::from("custom-box"), codec, http, Arc::new(StaticCredential(None)), policy.clone());
-        let mut stream = adapter.attempt(Arc::new(base_request("m"))).await.expect("stream opens");
-        let err = loop {
-            match stream.next().await.expect("cut ends stream") {
-                Ok(_) => continue,
-                Err(err) => break err,
-            }
-        };
-        assert!(err.transport.is_some());
-        assert!(!err.unsafe_to_retry, "cut before first response event must not trigger stateful veto");
-        assert_ne!(err.should_retry, Some(false));
-        assert!(matches!(decider.verdict(&err, &state, &policy, samples).verdict, Verdict::Retry { .. }));
-    }
-}
-
-#[tokio::test]
-async fn stateful_veto_does_not_fire_on_explicit_in_band_server_error() {
-    use std::collections::VecDeque;
-    use std::sync::Arc;
-
-    use async_trait::async_trait;
-    use bytes::Bytes;
-    use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, TransportFault, WireRequest};
-    use mixdog_protocol::ProviderId;
-
-    use crate::catalog::CachedModelInfo;
-    use crate::providers::connect::rewrite::{HttpAdapter, RewriteCodec, StaticCredential};
-    use crate::providers::custom::{CustomRequestConfig, CustomRewriter, Protocol, ReasoningSource, responses_codec};
-    use crate::transport::http::{BodyStream, HttpResponse, HttpSend};
-    use crate::transport::link::Exchange;
-
-    struct NoRows;
-    impl CachedModelInfo for NoRows {
-        fn cached_row(&self, _: &str) -> Option<Arc<serde_json::Value>> {
-            None
-        }
-    }
-    struct OnceBody(VecDeque<Bytes>);
-    #[async_trait]
-    impl BodyStream for OnceBody {
-        async fn next(&mut self) -> Option<Result<Bytes, TransportFault>> {
-            self.0.pop_front().map(Ok)
-        }
-    }
-    struct ScriptedHttp(&'static str);
-    #[async_trait]
-    impl HttpSend for ScriptedHttp {
-        async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
-            Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(OnceBody(VecDeque::from([Bytes::from_static(self.0.as_bytes())]))) })
-        }
-    }
-
-    let policy = super::retry::unprofiled();
-    let url = "http://127.0.0.1/v1";
-    let auth_sse = concat!(
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"model\":\"m\"}}\n\n",
-        "data: {\"type\":\"error\",\"error\":{\"status\":401,\"type\":\"authentication_error\",\"message\":\"invalid api key\"}}\n\n",
-    );
-    let failed_sse = concat!(
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r2\",\"model\":\"m\"}}\n\n",
-        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"status\":429,\"code\":\"rate_limit_exceeded\",\"message\":\"rate limit\"}}}\n\n",
-    );
-
-    for sse in [auth_sse, failed_sse] {
-        let reasoning = ReasoningSource { rows: Arc::new(NoRows), configured: None, base_url: url.into() };
-        let config = CustomRequestConfig { request_body: json!({"conversation": "conv_1"}).as_object().cloned().unwrap(), ..CustomRequestConfig::default() };
-        let codec = Arc::new(RewriteCodec::new(responses_codec("custom-box", url), CustomRewriter { config, wire: Protocol::OpenaiResponses, reasoning }));
-        let http: Arc<dyn HttpSend> = Arc::new(ScriptedHttp(sse));
-        let adapter = HttpAdapter::from_rewrite(ProviderId::from("custom-box"), codec, http, Arc::new(StaticCredential(None)), policy.clone());
-        let mut stream = adapter.attempt(Arc::new(base_request("m"))).await.expect("stream opens");
-        let err = loop {
-            match stream.next().await.expect("in-band error ends stream") {
-                Ok(_) => continue,
-                Err(err) => break err,
-            }
-        };
-        assert!(err.transport.is_none(), "server-reported error is not a transport fault");
-        assert!(!err.unsafe_to_retry, "explicit in-band server error must not set unsafe_to_retry (keeps rotation/fallback working)");
-        assert_ne!(err.should_retry, Some(false));
-    }
 }

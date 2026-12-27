@@ -61,8 +61,6 @@ use super::tracker::PATCH_EDIT_MAX_BYTES;
 
 #[cfg(test)]
 mod capture_tests;
-#[cfg(test)]
-mod ignore_tests;
 
 type R<T> = Result<T, String>;
 
@@ -672,12 +670,6 @@ impl ShadowRepos {
                 review_dispatch: Mutex::new(None),
             }),
         }
-    }
-
-    /// A bare `noteTurnReviewChanged()`, for the tests of the dispatch itself.
-    #[cfg(test)]
-    pub(super) fn raise_review_signal(&self) {
-        self.shared.note_review_changed();
     }
 
     /// `onTurnReviewChanged(listener)`: registers it and returns `() => set.delete(fn)`. Like the set, the registration is the

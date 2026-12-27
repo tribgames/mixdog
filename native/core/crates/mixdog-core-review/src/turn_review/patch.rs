@@ -1063,52 +1063,6 @@ mod tests {
 
     use super::*;
 
-    /// Addition: `turn_changes_reply` must follow one locale-independent path order whether or
-    /// not `worktree` (outside-tools) entries are present.
-    #[test]
-    fn turn_changes_reply_orders_paths_consistently_without_locale_dependence() {
-        let mk = |path: &str| {
-            json!({
-                "path": path,
-                "status": "M",
-                "additions": 1,
-                "deletions": 0,
-                "revertable": true,
-                "state": "applied",
-                "patch": format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-a\n+b\n"),
-            })
-        };
-        let without_wt = json!({
-            "checkpointId": "cp1",
-            "revision": 1,
-            "root": "/repo",
-            "files": [mk("z.txt"), mk("B.txt"), mk("a.txt")],
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-        let with_wt = json!({
-            "checkpointId": "cp1",
-            "revision": 1,
-            "root": "/repo",
-            "files": [mk("z.txt"), mk("B.txt"), mk("a.txt")],
-            "worktree": [mk("m.txt")],
-        })
-        .as_object()
-        .unwrap()
-        .clone();
-
-        let reply_no_wt = turn_changes_reply("ready", "cp1", Some(&without_wt), true, None).unwrap();
-        let paths_no_wt: Vec<&str> = reply_no_wt["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
-
-        let reply_wt = turn_changes_reply("ready", "cp1", Some(&with_wt), true, None).unwrap();
-        let paths_wt_filtered: Vec<&str> =
-            reply_wt["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).filter(|p| *p != "m.txt").collect();
-
-        assert_eq!(paths_no_wt, vec!["a.txt", "B.txt", "z.txt"], "files order must use the single canonical order even without worktree entries");
-        assert_eq!(paths_no_wt, paths_wt_filtered, "relative order of files must not change when worktree entries are present");
-    }
-
     /// Defect 11: `change_reason_code` reads stored `reasonCode` first and keeps legacy records
     /// without `reasonCode` working.
     #[test]

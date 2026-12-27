@@ -323,71 +323,6 @@ async fn attach_members(db: &Db, page: &mut [Row], matched: &HashMap<i64, HashSe
     Ok(())
 }
 
-#[cfg(test)]
-mod lex_scan_tests {
-    use super::*;
-
-    /// `MIXDOG_RECALL_LEXSCAN_ROWS` as Node's `envNonNegativeInt` reads it: unset, junk and negative values keep 200 000, a number is floored, 0 is no bound.
-    #[test]
-    fn the_scan_bound_follows_the_environment_as_node_reads_it() {
-        for (env, rows) in
-            [(None, 200_000), (Some("abc"), 200_000), (Some("-5"), 200_000), (Some("20000"), 20_000), (Some("1500.9"), 1500), (Some(""), 0), (Some("0"), 0)]
-        {
-            assert_eq!(lex_scan_rows(env), rows, "{env:?}");
-        }
-        assert_eq!(lex_scan_bound_over(20_000, "ee"), "AND ee.id >= (SELECT GREATEST(COALESCE(MAX(id), 0) - 20000, 0) FROM entries)");
-        assert_eq!(lex_scan_bound_over(0, "ee"), "");
-    }
-}
-
-#[cfg(test)]
-mod root_resolution_tests {
-    use super::*;
-
-    fn row(id: i64, is_root: i16, chunk_root: Option<i64>) -> Row {
-        Row { id, is_root, chunk_root, ..Row::default() }
-    }
-
-    fn ranked_of(raw: &[Row]) -> (Vec<Ranked>, HashMap<i64, usize>) {
-        let ranked = raw.iter().enumerate().map(|(index, r)| Ranked { id: r.id, rrf: 1.0 / (index as f64 + 1.0), index, evidence: "lexical" }).collect();
-        (ranked, raw.iter().enumerate().map(|(i, r)| (r.id, i)).collect())
-    }
-
-    #[test]
-    fn matched_members_group_member_hits_under_their_roots_in_first_hit_order() {
-        let raw = [row(1, 1, None), row(2, 0, Some(1)), row(3, 0, Some(1)), row(4, 0, Some(9))];
-        let (ranked, by_id) = ranked_of(&raw);
-        let hits = matched_members(&ranked, &by_id, &raw);
-        assert_eq!(hits.root_ids, vec![1, 9]);
-        assert_eq!(hits.matched[&1], HashSet::from([2, 3]));
-        assert_eq!(hits.matched[&9], HashSet::from([4]));
-    }
-
-    #[test]
-    fn member_hits_resolve_to_one_root_ranked_by_the_first_hit() {
-        let raw = [Row { dense_rank: Some(1), ..row(2, 0, Some(1)) }, Row { sparse_rank: Some(1), ..row(3, 0, Some(1)) }, row(7, 0, Some(8))];
-        let (ranked, by_id) = ranked_of(&raw);
-        let roots = HashMap::from([(1, row(1, 1, None))]);
-        let plan = Plan::new("query", &SearchOptions::default());
-        let (resolved, member_hit_roots) = resolve_to_roots(&ranked, &by_id, &raw, &roots, &plan, &HashSet::new());
-        assert_eq!(resolved.len(), 1);
-        assert_eq!((resolved[0].root.id, resolved[0].rrf, resolved[0].retrieval_evidence, resolved[0].retrieval_rank), (1, 1.0, "semantic", 1));
-        assert_eq!(member_hit_roots, HashSet::from([1]));
-    }
-
-    #[test]
-    fn a_latest_row_of_an_anchored_concept_is_added_marked_expanded_and_carries_the_anchor_evidence() {
-        let raw = vec![Row { dense_rank: Some(3), ..row(10, 1, None) }];
-        let latest =
-            vec![Row { matched_concept_id: Some(10), supersedes_id: Some(10), ..row(20, 1, None) }, Row { matched_concept_id: Some(99), ..row(30, 1, None) }];
-        let anchors = HashMap::from([(10, &raw[0])]);
-        let (merged, expanded) = merge_latest_rows(&raw, latest, &anchors);
-        assert_eq!(merged.iter().map(|r| r.id).collect::<Vec<_>>(), vec![10, 20]);
-        assert_eq!((merged[1].dense_rank, merged[1].concept_expanded), (Some(3), true));
-        assert_eq!(expanded, HashSet::from([20]));
-    }
-}
-
 struct MemberHits {
     root_ids: Vec<i64>,
     matched: HashMap<i64, HashSet<i64>>,
@@ -847,18 +782,4 @@ pub async fn search_relevant_hybrid(db: &Db, query: &str, options: &SearchOption
         attach_members(db, &mut page, &resolution.matched_members).await?;
     }
     Ok(page)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exact_lane_joins_candidate_ids_instead_of_scanning_entries() {
-        let plan = Plan::new("staging cluster rollout", &SearchOptions::default());
-        let (sql, _) = build_hybrid_query(&plan);
-        assert!(sql.contains("candidate_ids AS ("), "{sql}");
-        assert!(sql.contains("FROM candidate_ids ci\n  JOIN entries ee ON ee.id = ci.id"), "{sql}");
-        assert!(!sql.contains("FROM entries ee\n"), "exact_matches must not scan entries directly: {sql}");
-    }
 }

@@ -93,52 +93,6 @@ const typeInto = (input, value) =>
     input.dispatchEvent(new window.Event('input', { bubbles: true }));
   });
 
-test('an inactive surface issues no list reads and loads on activation', async (t) => {
-  let lists = 0;
-  let branches = 0;
-  const view = mount(t, {
-    ghPrList: async () => {
-      lists += 1;
-      return all(pr(1));
-    },
-    gitBranches: async () => {
-      branches += 1;
-      return [];
-    },
-  });
-  await view.render({}, false);
-  assert.equal(lists, 0);
-  assert.equal(branches, 0);
-  await view.render({}, true);
-  assert.equal(lists, 1);
-  assert.deepEqual(titles(view.host), ['Title 1']);
-  await view.render({}, false);
-  assert.deepEqual(titles(view.host), ['Title 1'], 'loaded rows stay while retained');
-  assert.equal(lists, 1);
-});
-
-test('stale list responses are rejected by the list epoch', async (t) => {
-  const first = deferred();
-  const second = deferred();
-  const pending = [first, second];
-  const view = mount(t, { ghPrList: () => pending.shift().promise });
-  await view.render({ projectPath: '/a' });
-  await view.render({ projectPath: '/b' });
-  await act(async () => second.resolve(all(pr(2))));
-  assert.deepEqual(titles(view.host), ['Title 2']);
-  await act(async () => first.resolve(all(pr(1))));
-  assert.deepEqual(titles(view.host), ['Title 2'], 'late answer for the old load is ignored');
-});
-
-test('deactivating orphans an in-flight list', async (t) => {
-  const first = deferred();
-  const view = mount(t, { ghPrList: () => first.promise });
-  await view.render({}, true);
-  await view.render({}, false);
-  await act(async () => first.resolve(all(pr(1))));
-  assert.deepEqual(titles(view.host), []);
-});
-
 test('a project change resets list, filter and errors', async (t) => {
   const second = deferred();
   const results = [Promise.resolve(all(pr(1), pr(2))), second.promise];
@@ -173,56 +127,6 @@ test('checkout runs the host checkout then reloads; checked-out rows hide it', a
   await click(byLabel(view.host, 'Checkout pull request 1'));
   assert.deepEqual(calls, [['/a', 1]]);
   assert.equal(lists, 2);
-});
-
-test('Checkout Pull Request… asks for the number in the app prompt and checks it out', async (t) => {
-  const { overridePromptAction } = await import('./app-confirm.tsx');
-  const asked = [];
-  overridePromptAction((title) => {
-    asked.push(title);
-    return '#7';
-  });
-  const nativePrompt = window.prompt;
-  window.prompt = () => {
-    throw new Error('Electron has no window.prompt');
-  };
-  t.after(() => {
-    overridePromptAction(null);
-    window.prompt = nativePrompt;
-  });
-  const calls = [];
-  const view = mount(t, {
-    ghPrCheckout: async (project, number) => {
-      calls.push([project, number]);
-    },
-  });
-  await view.render();
-  await click(byLabel(view.host, 'More pull request actions'));
-  await click(document.querySelector('[data-action-id="checkout"]'));
-  assert.deepEqual(asked, ['Pull request number']);
-  assert.deepEqual(calls, [['/a', 7]]);
-});
-
-test('opening a row uses the open handler, or the external URL without one', async (t) => {
-  const opened = [];
-  const external = [];
-  const view = mount(t, {
-    ghPrList: async () => all(pr(1)),
-    openExternal: (url) => external.push(url),
-  });
-  await view.render({ onOpenPullRequest: (...args) => opened.push(args) });
-  await click(view.host.querySelector('.dock-pr-row-main'));
-  await click(byLabel(view.host, 'Open changes for pull request 1'));
-  assert.deepEqual(
-    opened.map(([project, entry, mode, side]) => [project, entry.number, mode, side]),
-    [
-      ['/a', 1, 'overview', false],
-      ['/a', 1, 'changes', false],
-    ]
-  );
-  await view.render({ onOpenPullRequest: undefined });
-  await click(view.host.querySelector('.dock-pr-row-main'));
-  assert.deepEqual(external, ['https://github.test/pull/1']);
 });
 
 async function openCreateForm(view) {

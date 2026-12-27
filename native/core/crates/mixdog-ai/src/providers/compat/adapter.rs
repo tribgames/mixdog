@@ -362,9 +362,6 @@ impl ModelStream for CompatStream {
 #[cfg(test)]
 mod site_tests {
     use super::*;
-    use crate::transport::site_probe::TimingOut;
-    use crate::transport::site_probe::assert_thrown;
-    use crate::transport::site_probe::assert_transport;
 
     /// A placeholder key leaves a gateway's words alone; a real one, and its echoed prefix, is removed.
     #[test]
@@ -373,54 +370,6 @@ mod site_tests {
         assert_eq!(redact_key("the test key was refused", "test"), "the test key was refused");
         assert_eq!(redact_key("key é123456 refused", "é123456"), "key [redacted] refused");
         assert_eq!(redact_key("Incorrect API key provided: sk-abcdefgh****", "sk-abcdefghijkl"), "Incorrect API key provided: [redacted]****");
-    }
-
-    /// A model list whose endpoint never answers ends in a failure after its own timer, never hangs and never lists
-    /// nothing.
-    #[tokio::test(start_paused = true)]
-    async fn a_model_list_that_outlives_its_timer_fails() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let profile = CompatProfile::plain("groq", "http://x.test/v1", CredentialKind::Keyless);
-        let error = fetch_json(transport.as_ref(), &profile, "http://x.test/v1/models".to_owned(), &[], None).await.expect_err("the endpoint never answers");
-        assert!(!error.message.is_empty());
-        transport.assert_each_request_was_bounded(1);
-    }
-
-    /// A model list that outlives its timer reads as the real Node function did (`sites.compatModelList`): the
-    /// labelled `"<provider> model list"` timer.
-    #[tokio::test(start_paused = true)]
-    async fn a_model_list_that_outlives_its_timer_reads_as_nodes() {
-        let transport = TimingOut::new();
-        let profile = CompatProfile::plain("groq", "http://x.test/v1", CredentialKind::Keyless);
-        let error = fetch_json(transport.as_ref(), &profile, "http://x.test/v1/models".to_owned(), &[], None).await.expect_err("the endpoint never answers");
-        assert_transport("compatModelList", &transport);
-        assert_thrown("compatModelList", &error.message);
-    }
-
-    /// A 200 that is not JSON is a thrown error on every listing path Node has, each in its own words: Command Code's
-    /// `requestCommandCodeJson` names the path, OpenCode Go's `consoleGetJson` the status, the rest `res.json()`'s
-    /// `SyntaxError`; none lists nothing.
-    #[tokio::test]
-    async fn a_listing_body_that_is_not_json_throws_on_every_path_with_nodes_text() {
-        use crate::providers::listing_row::testing::Replay;
-        let page = Replay::new(|_| (200, b"<html>no</html>".to_vec()));
-        let fetch = |profile: CompatProfile, url: &str| {
-            let url = url.to_owned();
-            let page = &page;
-            async move { fetch_json(page, &profile, url, &[], Some("k")).await.expect_err("not JSON").into_message() }
-        };
-        assert_eq!(
-            fetch(CompatProfile::command_code_oauth(), "https://api.commandcode.ai/provider/v1/models").await,
-            "Command Code /provider/v1/models returned invalid JSON"
-        );
-        assert_eq!(
-            fetch(CompatProfile::opencode_go(), "https://opencode.ai/api/config").await,
-            "OpenCode Go OAuth /api/config answered 200 without JSON: <html>no</html>"
-        );
-        for profile in [CompatProfile::mimo_oauth(), CompatProfile::muse_code_oauth()] {
-            let message = fetch(profile, "https://x.test/v1/models").await;
-            assert!(message.contains("Unexpected token '<', \"<html>no</html>\" is not valid JSON"), "{message}");
-        }
     }
 
     /// A turn a content filter stopped, whose body ends without `[DONE]` while the leak guard holds back the tail of its

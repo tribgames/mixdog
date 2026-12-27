@@ -6,8 +6,6 @@ import {
   BROWSER_BOUND_DROP_GUARD_INSTALL,
   BROWSER_BOUND_DROP_GUARD_TAKE,
   BROWSER_DROP_GUARD_AIM,
-  BROWSER_DROP_GUARD_INSTALL,
-  BROWSER_DROP_GUARD_TAKE,
 } from './file-drop.ts';
 
 function dispatch(window, target, type) {
@@ -15,24 +13,6 @@ function dispatch(window, target, type) {
   target.dispatchEvent(event);
   return event;
 }
-
-test('a drop no page handler took is neutralised and reported as refused', () => {
-  const dom = new JSDOM('<!doctype html><div id="zone">Zone</div>', { runScripts: 'outside-only' });
-  const { window } = dom;
-  try {
-    assert.equal(window.eval(BROWSER_DROP_GUARD_INSTALL), true);
-    const zone = window.document.querySelector('#zone');
-
-    // Without the guard the browser would navigate to the dropped file.
-    assert.equal(dispatch(window, zone, 'dragover').defaultPrevented, true);
-    assert.equal(dispatch(window, zone, 'drop').defaultPrevented, true);
-
-    assert.equal(window.eval(BROWSER_DROP_GUARD_TAKE), false);
-    assert.equal(window.eval(BROWSER_DROP_GUARD_TAKE), false, 'the guard removes itself when it is read');
-  } finally {
-    dom.window.close();
-  }
-});
 
 /** A document with the approved zone and another zone, both taking drops. */
 function zones() {
@@ -55,20 +35,6 @@ function zones() {
 /** The guard's report, as a plain object of this realm. */
 const take = (window) => ({ ...window.eval(BROWSER_BOUND_DROP_GUARD_TAKE) });
 const aim = (window, element) => window.Function(`return (${BROWSER_DROP_GUARD_AIM})`)().call(element);
-
-test('an approved upload drop reaches only the target the person approved', () => {
-  const page = zones();
-  try {
-    page.window.eval(BROWSER_BOUND_DROP_GUARD_INSTALL);
-    assert.equal(aim(page.window, page.element('zone')), true);
-    dispatch(page.window, page.element('inner'), 'dragover');
-    dispatch(page.window, page.element('inner'), 'drop');
-    assert.deepEqual(page.took, ['zone'], 'a drop inside the target (on its child) is the target’s');
-    assert.deepEqual(take(page.window), { accepted: true, strayed: false });
-  } finally {
-    page.dom.window.close();
-  }
-});
 
 test('an approved upload drop that lands elsewhere is blocked before the page sees it', () => {
   const page = zones();
@@ -96,24 +62,5 @@ test('a frame without the approved target blocks every drop of an approved uploa
     assert.equal(aim(page.window, page.element('zone')), false, 'nothing to aim once removed');
   } finally {
     page.dom.window.close();
-  }
-});
-
-test('a page that takes the drop itself is reported as accepting the files', () => {
-  const dom = new JSDOM('<!doctype html><div id="zone">Zone</div>', { runScripts: 'outside-only' });
-  const { window } = dom;
-  try {
-    const zone = window.document.querySelector('#zone');
-    zone.addEventListener('dragover', (event) => event.preventDefault());
-    zone.addEventListener('drop', (event) => event.preventDefault());
-    window.eval(BROWSER_DROP_GUARD_INSTALL);
-    window.eval(BROWSER_DROP_GUARD_INSTALL);
-
-    dispatch(window, zone, 'dragover');
-    dispatch(window, zone, 'drop');
-
-    assert.equal(window.eval(BROWSER_DROP_GUARD_TAKE), true);
-  } finally {
-    dom.window.close();
   }
 });

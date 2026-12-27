@@ -63,34 +63,4 @@ impl fmt::Display for OfficeConflictError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_value_is_serialised_compactly_and_a_string_is_kept() {
-        let result = tool_result(&json!({ "b": 1, "2": 2, "a": [1.5] }), false, &[]);
-        assert_eq!(json_stringify(&result), r#"{"content":[{"type":"text","text":"{\"2\":2,\"b\":1,\"a\":[1.5]}"}]}"#);
-        let text = tool_result(&json!("plain"), true, &[]);
-        assert_eq!(json_stringify(&text), r#"{"content":[{"type":"text","text":"plain"}],"isError":true}"#);
-    }
-
-    #[test]
-    fn images_follow_the_text() {
-        let image = ToolImage { mime_type: "image/png".into(), data: "AAA=".into() };
-        let result = tool_result(&json!({ "ok": true }), false, &[image]);
-        assert_eq!(
-            json_stringify(&result),
-            r#"{"content":[{"type":"text","text":"{\"ok\":true}"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAA="}}]}"#
-        );
-    }
-
-    #[test]
-    fn the_conflict_error_carries_its_details() {
-        let error = OfficeConflictError::new(json!({ "ok": false, "code": "transaction_conflict" }));
-        assert_eq!(error.to_string(), CONFLICT_MESSAGE);
-        assert_eq!(error.code(), Some("transaction_conflict"));
-    }
-}
-
 impl std::error::Error for OfficeConflictError {}

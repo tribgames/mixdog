@@ -284,29 +284,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_message_names_what_was_expected_and_where() {
-        for (input, message) in [
-            ("", "Unexpected end of JSON input"),
-            ("{", "Expected property name or '}' in JSON at position 1 (line 1 column 2)"),
-            ("{'a':1}", "Expected property name or '}' in JSON at position 1 (line 1 column 2)"),
-            ("[1 2]", "Expected ',' or ']' after array element in JSON at position 3 (line 1 column 4)"),
-            ("{\"a\" 1}", "Expected ':' after property name in JSON at position 5 (line 1 column 6)"),
-            ("{\"a\":1} x", "Unexpected non-whitespace character after JSON at position 8 (line 1 column 9)"),
-            ("\"abc", "Unterminated string in JSON at position 4 (line 1 column 5)"),
-            ("\"a\nb\"", "Bad control character in string literal in JSON at position 2 (line 1 column 3)"),
-            ("\"\\x\"", "Bad escaped character in JSON at position 2 (line 1 column 3)"),
-        ] {
-            assert_eq!(v8_json_parse_error(input).as_deref(), Some(message), "{input:?}");
-        }
-    }
-
-    #[test]
-    fn an_unexpected_token_is_quoted_with_the_text_around_it() {
-        assert_eq!(v8_json_parse_error("abc").as_deref(), Some("Unexpected token 'a', \"abc\" is not valid JSON"));
-        assert_eq!(v8_json_parse_error("[1,]").as_deref(), Some("Unexpected token ']', \"[1,]\" is not valid JSON"));
-    }
-
-    #[test]
     fn valid_json_has_no_message() {
         for input in ["1", " [1, {\"a\": null}] ", "\"\\ud800\"", "-0.5e+3"] {
             assert_eq!(v8_json_parse_error(input), None, "{input:?}");

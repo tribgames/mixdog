@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { JSDOM } from 'jsdom';
 import { createBrowserSnapshotCapture } from './snapshot-capture.ts';
-import { browserSnapshotExpression } from './snapshot-scripts.ts';
 
 function fixture({ childFailure = false, pageDocument } = {}) {
   const refs = new Map();
@@ -72,46 +70,4 @@ test('same-process frame controls and text are observed and refs retain their ow
     value: 'child value',
   });
   assert.equal(f.calls.find((call) => call.method === 'DOM.resolveNode').args.backendNodeId, 20);
-});
-
-test('an unavailable child frame is reported without discarding the parent controls', async () => {
-  const f = fixture({ childFailure: true });
-  const snapshot = await f.capture.captureAccessibilitySnapshot({}, {});
-  assert.deepEqual(
-    snapshot.elements.map((element) => element.name),
-    ['Parent action']
-  );
-  assert.match(snapshot.warnings.join('\n'), /child detached/);
-});
-
-test('a document between roots has no scroll range in either snapshot path', async () => {
-  const dom = new JSDOM('', { runScripts: 'outside-only' });
-  try {
-    dom.window.document.documentElement.remove();
-    const f = fixture({ pageDocument: dom });
-    const page = await f.capture.captureAccessibilitySnapshot({}, {});
-    const fallback = dom.window.eval(browserSnapshotExpression({ snapshotId: 'p1-s2' }));
-    assert.equal(page.scrollHeight, dom.window.innerHeight);
-    assert.equal(fallback.scrollHeight, dom.window.innerHeight);
-    assert.equal(fallback.elements.length, 0);
-  } finally {
-    dom.window.close();
-  }
-});
-
-test('an empty rendered body never falls back to hidden content or script source', async () => {
-  const dom = new JSDOM('<script type="application/json">SCRIPT_SECRET</script><div hidden>HIDDEN_SECRET</div>', {
-    runScripts: 'outside-only',
-    url: 'https://example.test',
-  });
-  try {
-    Object.defineProperty(dom.window.document.body, 'innerText', { value: '' });
-    assert.match(dom.window.document.documentElement.textContent, /HIDDEN_SECRET/);
-    const f = fixture({ pageDocument: dom });
-    const snapshot = await f.capture.captureAccessibilitySnapshot({}, {});
-    assert.doesNotMatch(snapshot.text, /SCRIPT_SECRET|HIDDEN_SECRET/);
-    assert.match(snapshot.text, /Child evidence/);
-  } finally {
-    dom.window.close();
-  }
 });

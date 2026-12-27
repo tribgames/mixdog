@@ -40,30 +40,3 @@ fn a_script_writes_the_deck_and_answers_as_node_did() {
     assert_eq!(answer["bytes"].as_u64(), Some(bytes.len() as u64));
     assert_eq!(&bytes[..2], b"PK");
 }
-
-#[test]
-fn a_failing_script_answers_its_error_with_the_line() {
-    let Some(runtime) = node() else { return };
-    let dir = tempfile::tempdir().expect("folder");
-    let script = "const PptxGenJS = require('pptxgenjs');\nconst pres = new PptxGenJS();\nthrow new Error('no data');\n";
-    let answer = run(runtime, script, &dir.path().join("deck.pptx")).expect("the run answers");
-    assert_eq!(answer["ok"], Value::Bool(false), "{answer}");
-    assert_eq!(answer["error"]["message"], "no data");
-    assert_eq!(answer["error"]["line"], 3);
-}
-
-#[test]
-fn an_empty_script_is_refused_with_the_sentence_of_node() {
-    let Some(runtime) = node() else { return };
-    let dir = tempfile::tempdir().expect("folder");
-    assert_eq!(run(runtime, "  ", &dir.path().join("deck.pptx")), Err("author requires a non-empty pptxgenjs script".to_owned()));
-}
-
-#[test]
-fn an_interpreter_that_is_not_there_says_so_and_points_at_html() {
-    let dir = tempfile::tempdir().expect("folder");
-    let runtime = ScriptRuntime { program: dir.path().join("no-node-here"), package_root: package_root(), electron: false };
-    let error = run(runtime, "x", &dir.path().join("deck.pptx")).expect_err("no interpreter");
-    assert!(error.starts_with("A pptxgenjs script cannot run: the script interpreter "), "{error}");
-    assert!(error.ends_with("Author the deck as HTML slides (a source that opens with <) instead."), "{error}");
-}

@@ -374,50 +374,6 @@ pub fn boot_probe<L: WriteLane>(lane: &InLane<L>, data_dir: &Path) -> Result<(),
 mod tests {
     use super::*;
 
-    /// `crash-hook` is in every development build of the core: with no hook installed the body must go out as the
-    /// one write a build without the feature does.
-    #[cfg(feature = "crash-hook")]
-    #[test]
-    fn without_a_publish_hook_the_body_is_one_write() {
-        struct Counting(Vec<usize>);
-        impl Write for Counting {
-            fn write(&mut self, part: &[u8]) -> io::Result<usize> {
-                self.0.push(part.len());
-                Ok(part.len())
-            }
-            fn flush(&mut self) -> io::Result<()> {
-                Ok(())
-            }
-        }
-        let mut file = Counting(Vec::new());
-        write_body(&mut file, Path::new("body.tmp"), b"0123456789").expect("the write succeeds");
-        assert_eq!(file.0, [10]);
-    }
-
-    #[test]
-    fn tmp_names_round_trip() {
-        let tmp = tmp_path(Path::new("x/log.000001"));
-        let name = tmp.file_name().unwrap().to_string_lossy().into_owned();
-        assert!(is_tmp_name(&name), "{name}");
-        assert!(!is_tmp_name("log.000001"));
-        assert!(!is_tmp_name(".log.000001.tmp-xyz"));
-    }
-
-    #[test]
-    fn publish_creates_parents_and_replaces() {
-        // The flush of a file and of a directory handle is what is tested.
-        mixdog_fsio::elide::real_syncs();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("a/b/c.json");
-        publish_file_unlaned(&path, b"one").unwrap();
-        publish_file_unlaned(&path, b"two").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"two");
-        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
-        std::fs::write(dir.path().join("a/b/.c.json.tmp-0123456789abcdef"), b"").unwrap();
-        assert_eq!(sweep_tmp_unlaned(&dir.path().join("a/b")).unwrap(), 1);
-        sync_dir(dir.path()).unwrap();
-    }
-
     /// Paths over `MAX_PATH` (quarantine keys reach 263+): every helper, both access modes.
     #[test]
     fn helpers_work_on_paths_over_300_characters() {

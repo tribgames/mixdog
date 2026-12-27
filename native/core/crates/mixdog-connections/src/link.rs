@@ -481,7 +481,14 @@ impl Follower {
         } else {
             return;
         };
-        if let Err(error) = self.host.notify(capability, Method(spec.method), note.params.clone().unwrap_or(Value::Null)) {
+        let mut params = note.params.clone().unwrap_or(Value::Null);
+        // The desktop keeps the notifications of every core by their wait, and each core counts its own.
+        if let Some(wait) = params.get_mut("waitId")
+            && let Some(id) = wait.as_str()
+        {
+            *wait = json!(format!("link:{}:{id}", self.id));
+        }
+        if let Err(error) = self.host.notify(capability, Method(spec.method), params) {
             tracing::debug!("[link] {} was not delivered to this PC's desktop: {error}", spec.method);
         }
     }

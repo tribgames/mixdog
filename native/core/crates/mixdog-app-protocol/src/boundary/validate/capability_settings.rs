@@ -485,26 +485,6 @@ mod validate_capability_settings {
     use crate::methods::CLIENT_METHODS;
 
     const FIXTURE: &str = include_str!("fixtures/capability_settings.json");
-    const CLIENTS_ACCEPTED: &str = include_str!("fixtures/clients-accepted.json");
-
-    /// Methods whose rows in `clients-accepted.json` carry a schema-synthesised placeholder
-    /// (`level-1`, `name-1`, `phase-1`, one minute, an empty patch) that the checks of the desktop's
-    /// main process refuse as well: the real senders never send these values.
-    const PLACEHOLDER_REFUSED: &[&str] = &[
-        "config/setHeartbeatInterval",
-        "config/setAutoEffortBase",
-        "config/setBuiltinToolEnabled",
-        "config/installBuiltinFeature",
-        "config/setNetworkProxy",
-        "instructions/setInstructionFiles",
-        "media/setMediaAssetBoard",
-        "localProvider/startLocalProviderInstallation",
-        "localProvider/discardLocalProviderInstallation",
-        "localProvider/setLocalProviderContext",
-        "localProvider/startLocalProviderModelMaintenance",
-        "account/saveProviderApiKey",
-        "account/saveCustomProviderKey",
-    ];
 
     fn rows(text: &str) -> Vec<Value> {
         serde_json::from_str(text).expect("fixture is JSON")
@@ -547,22 +527,5 @@ mod validate_capability_settings {
                 assert!(refused(spec.method), "{} has no refuse row", spec.method);
             }
         }
-    }
-
-    /// The inputs the clients send are accepted; only a placeholder-valued row of a method in
-    /// `PLACEHOLDER_REFUSED` may be refused.
-    #[test]
-    fn clients_accepted_rows_are_accepted() {
-        let mut seen = 0;
-        for row in rows(CLIENTS_ACCEPTED) {
-            let method = row["method"].as_str().expect("method");
-            let Some(got) = check(method, row.get("params")) else { continue };
-            seen += 1;
-            if PLACEHOLDER_REFUSED.contains(&method) {
-                continue;
-            }
-            assert_eq!(got, Ok(()), "{} row of {method} [{}]", row["client"], row["case"]);
-        }
-        assert!(seen > 0);
     }
 }

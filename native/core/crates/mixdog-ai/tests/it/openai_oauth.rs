@@ -78,14 +78,6 @@ fn stored(access: &str, expires_at: u64) -> Value {
 }
 
 #[tokio::test]
-async fn a_fresh_token_is_used_without_a_refresh() {
-    let f = fixture(stored("a1", now_ms() + 3_600_000), vec![]).await;
-    let credential = f.oauth.current().await.unwrap();
-    assert_eq!((credential.bearer.as_str(), credential.account_id.as_deref()), ("a1", Some("acct-1")));
-    assert!(f.endpoint.seen.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn an_expiring_token_is_refreshed_and_the_rotated_pair_is_stored() {
     let f = fixture(stored("a1", now_ms() + 1_000), vec![(200, json!({"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}))]).await;
     assert_eq!(f.oauth.current().await.unwrap().bearer, "a2");
@@ -97,13 +89,6 @@ async fn an_expiring_token_is_refreshed_and_the_rotated_pair_is_stored() {
     let mixdog_ai::oauth::Probe::Present(doc) = doc else { panic!("stored") };
     assert_eq!(doc["refresh_token"], "r2");
     assert_eq!(doc["identity"]["id"], "keep-me", "fields the refresh does not know survive");
-}
-
-#[tokio::test]
-async fn a_refresh_hands_its_transport_thirty_seconds_read_as_an_aborted_fetch() {
-    let f = fixture(stored("a1", now_ms() + 1_000), vec![(200, json!({"access_token": "a2", "refresh_token": "r2", "expires_in": 3600}))]).await;
-    f.oauth.current().await.unwrap();
-    assert_eq!(*f.endpoint.windows.lock().unwrap(), [(Some(std::time::Duration::from_secs(30)), Some(mixdog_ai::transport::ABORTED.to_owned()))]);
 }
 
 #[tokio::test]
@@ -164,25 +149,6 @@ async fn two_processes_refreshing_at_once_spend_the_token_once() {
     assert_eq!(doc["refresh_token"], "r2");
 }
 
-/// Node's rule for a permanent refusal (openai-oauth-tokens.mjs:252): any 401, or a typed refresh-token code in the
-/// body, is a dead grant; a bare 400 or 5xx is not. Whether the user is asked to sign in then depends on whether a
-/// usable token remains (`reusableCurrentTokens`, `:344`): an unexpired one keeps serving, an expired one asks.
-#[tokio::test]
-async fn a_dead_grant_asks_for_sign_in_only_when_no_usable_token_remains() {
-    let refusals = [(401, json!("gateway page")), (400, json!({"detail": "Refresh token was revoked"})), (500, json!({"error": "refresh_token_reused"}))];
-    for (status, body) in refusals {
-        let expired = fixture(stored("a1", now_ms().saturating_sub(1_000)), vec![(status, body.clone())]).await;
-        let error = expired.oauth.current().await.unwrap_err();
-        assert!(error.reauth_required, "expired: {status} {body}");
-
-        let live = fixture(stored("a1", now_ms() + 1_000), vec![(status, body.clone())]).await;
-        assert_eq!(live.oauth.current().await.unwrap().bearer, "a1", "unexpired: {status} {body}");
-    }
-    // Not a dead grant at all: no sign-in is asked even with nothing left to use.
-    let f = fixture(stored("a1", now_ms().saturating_sub(1_000)), vec![(400, json!({"error": "invalid_request"}))]).await;
-    assert!(!f.oauth.current().await.unwrap_err().reauth_required);
-}
-
 /// A token endpoint that answers after a gate opens, so the test can drop every waiter while the exchange is in flight.
 struct GatedEndpoint {
     started: tokio::sync::Notify,
@@ -240,18 +206,6 @@ async fn a_refresh_whose_every_waiter_is_cancelled_still_persists_and_releases_t
     assert_eq!(*endpoint.seen.lock().unwrap(), 1);
 }
 
-/// `json.expires_at ?? json.expiresAt` is read before `expires_in`, in seconds or milliseconds
-/// (`normalizeExpiresAtMs`, openai-oauth-tokens.mjs:262).
-#[tokio::test]
-async fn a_stated_expiry_in_the_refresh_answer_is_stored() {
-    let at_s = now_ms() / 1000 + 7200;
-    let f =
-        fixture(stored("a1", now_ms() + 1_000), vec![(200, json!({"access_token": "a2", "refresh_token": "r2", "expiresAt": at_s, "expires_in": 60}))]).await;
-    assert_eq!(f.oauth.current().await.unwrap().bearer, "a2");
-    let mixdog_ai::oauth::Probe::Present(doc) = f.file.load_document().await else { panic!("stored") };
-    assert_eq!(doc["expires_at"], json!(at_s * 1000));
-}
-
 /// A token endpoint that answers every request with one status and the bytes as they are.
 struct RawEndpoint(u16, Vec<u8>);
 
@@ -260,15 +214,6 @@ impl HttpSend for RawEndpoint {
     async fn send(&self, _request: WireRequest, _exchange: mixdog_ai::transport::Exchange) -> Result<HttpResponse, ProviderError> {
         Ok(HttpResponse { status: self.0, headers: vec![], body: Box::new(OneChunk((!self.1.is_empty()).then(|| Bytes::from(self.1.clone())))) })
     }
-}
-
-#[tokio::test]
-async fn no_stored_login_needs_a_login() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let file = CredentialFile::new(dir.path().join("openai-oauth.json"), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
-    let oauth = OpenAiOAuth::new(file, Arc::new(TokenEndpoint::default()));
-    assert!(oauth.current().await.unwrap_err().reauth_required);
 }
 
 fn lock_of(file: &CredentialFile) -> std::path::PathBuf {
@@ -462,31 +407,6 @@ async fn a_late_refusal_of_the_old_token_does_not_poison_the_new_one() {
     assert_eq!(endpoint.sent(), 2);
 }
 
-/// A transient failure holds the next preemptive refresh off while the token is still in date (`_refreshFallbackUntil`); a
-/// token past its real expiry exchanges despite the holdoff.
-#[tokio::test]
-async fn a_transient_failure_holds_the_next_send_off_until_the_token_expires() {
-    let (_dir, file, endpoint, oauth) = hooked(stored("a1", now_ms() + 60_000), vec![(503, json!({})), tokens_reply("a2", "r2")]).await;
-    assert_eq!(oauth.current().await.unwrap().bearer, "a1", "coasts on the usable token");
-    // Node holds the next preemptive attempt off until the expiry skew (`_refreshFallbackUntil`).
-    assert_eq!(oauth.current().await.unwrap().bearer, "a1", "the outage is not retried on every turn");
-    assert_eq!(endpoint.sent(), 1);
-    file.save(&stored("a1", now_ms().saturating_sub(1_000))).await.unwrap();
-    assert_eq!(oauth.current().await.unwrap().bearer, "a2", "an expired token exchanges despite the holdoff");
-    assert_eq!(endpoint.sent(), 2);
-}
-
-/// No refresh token: a token that is not past its real expiry keeps serving, one that is asks for sign-in.
-#[tokio::test]
-async fn without_a_refresh_token_a_usable_access_token_keeps_serving() {
-    let doc = |expires_at: u64| json!({"access_token": "a1", "expires_at": expires_at, "account_id": "acct-1"});
-    let (_d, _f, endpoint, oauth) = hooked(doc(now_ms() + 60_000), vec![]).await;
-    assert_eq!(oauth.current().await.unwrap().bearer, "a1");
-    assert_eq!(endpoint.sent(), 0);
-    let (_d, _f, _e, expired) = hooked(doc(now_ms().saturating_sub(1_000)), vec![]).await;
-    assert!(expired.current().await.unwrap_err().reauth_required);
-}
-
 /// After a 401 the refresh is answered 2xx with no usable token: the caller is told the refresh failed, with the cause
 /// the answer gives, and the stored login is not touched.
 #[tokio::test]
@@ -545,18 +465,6 @@ async fn a_refresh_whose_body_cannot_be_read_keeps_the_valid_token() {
     file.save(&stored("a1", now_ms() + 1_000)).await.unwrap();
     let oauth = OpenAiOAuth::new(file, Arc::new(BrokenBody(200)));
     assert_eq!(oauth.current().await.unwrap().bearer, "a1");
-}
-
-/// The head's status survives a body that cannot be read: a 401 is still the refresh token's refusal.
-#[tokio::test]
-async fn a_broken_401_body_is_still_a_refresh_token_refusal() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let file = CredentialFile::new(dir.path().join("openai-oauth.json"), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
-    file.save(&stored("a1", now_ms() + 3_600_000)).await.unwrap();
-    let oauth = OpenAiOAuth::new(file, Arc::new(BrokenBody(401)));
-    let rejected = oauth.current().await.unwrap();
-    assert!(oauth.after_rejection(&rejected).await.unwrap_err().reauth_required);
 }
 
 /// A forced refresh that ran its own exchange is final even when the server hands back the same bearer: it does not

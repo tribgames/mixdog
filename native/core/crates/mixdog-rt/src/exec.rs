@@ -7,7 +7,6 @@
 //!
 //! [`boot`] builds the executors, installs them and returns the process's tokens.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
@@ -324,17 +323,6 @@ impl Executors {
             lane.sweep(now);
         }
     }
-
-    /// The gate check of RL §13: fails when any task polled longer than its class bound (RT-C
-    /// 5 ms, RT-W 50 ms) since the executors started. Bench and debug gate runs call this at
-    /// the end of a run.
-    pub fn check_poll_bounds(&self) -> Result<(), GateFailure> {
-        let (violations, total) = self.tasks.violations();
-        if total == 0 {
-            return Ok(());
-        }
-        Err(GateFailure { violations, total })
-    }
 }
 
 impl Drop for Executors {
@@ -454,38 +442,6 @@ pub struct ThreadSnapshot {
     pub kind: ThreadKind,
     pub entered: u64,
 }
-
-/// A gate run observed polls over their class bound.
-#[derive(Clone, Debug)]
-pub struct GateFailure {
-    /// The first recorded violations (the log is capped).
-    pub violations: Vec<PollViolation>,
-    pub total: u64,
-}
-
-impl fmt::Display for GateFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} poll(s) over their class bound:", self.total)?;
-        let mut by_task: HashMap<(&str, &str), (u64, Duration)> = HashMap::new();
-        for v in &self.violations {
-            let class = match v.class {
-                TaskClass::Control => "RT-C",
-                TaskClass::Work => "RT-W",
-            };
-            let entry = by_task.entry((v.task, class)).or_default();
-            entry.0 += 1;
-            entry.1 = entry.1.max(v.elapsed);
-        }
-        let mut rows: Vec<_> = by_task.into_iter().collect();
-        rows.sort();
-        for ((task, class), (count, worst)) in rows {
-            write!(f, " {task} [{class}] x{count} worst {worst:?};")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for GateFailure {}
 
 /// [`boot`] failed.
 #[derive(Debug)]

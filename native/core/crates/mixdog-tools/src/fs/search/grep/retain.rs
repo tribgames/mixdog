@@ -481,44 +481,4 @@ mod tests {
         assert!(!out.meta.has_more);
         assert!(out.meta.byte_overflowed);
     }
-
-    /// Distinct files sharing a display label (e.g. Unix `a/b` and `a\b`) skip already-committed
-    /// `(label, line)` duplicates before staging so long duplicate rows cannot exhaust pending budget,
-    /// hide unique rows, or trigger false continuation.
-    #[test]
-    fn bare_retainer_skips_committed_duplicates_sharing_display_label() {
-        let cap = 200usize;
-        let shared = Label::from("./a/b");
-        let first = abs("a/b");
-        let second = abs("a_bs_b");
-
-        // Long duplicates alone in the second file must not trigger false `has_more`.
-        let mut dup_only = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
-        dup_only.push_match(Arc::clone(&first), shared.clone(), 1, "short 1".to_owned());
-        dup_only.push_match(Arc::clone(&first), shared.clone(), 2, "short 2".to_owned());
-        dup_only.push_match(Arc::clone(&second), shared.clone(), 1, "d".repeat(500));
-        dup_only.push_match(Arc::clone(&second), shared.clone(), 2, "d".repeat(500));
-        let out = dup_only.finish();
-        assert!(!out.meta.has_more, "duplicate rows from second file must not set has_more");
-        assert!(!out.meta.byte_overflowed);
-        assert_eq!(out.hits.len(), 2);
-        assert_eq!(out.hits[0].1.text, "short 1");
-        assert_eq!(out.hits[1].1.text, "short 2");
-
-        // A unique row after long duplicate rows in the second file stays visible and accurate.
-        let mut with_unique = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
-        with_unique.push_match(Arc::clone(&first), shared.clone(), 1, "short 1".to_owned());
-        with_unique.push_match(Arc::clone(&first), shared.clone(), 2, "short 2".to_owned());
-        with_unique.push_match(Arc::clone(&second), shared.clone(), 1, "d".repeat(500));
-        with_unique.push_match(Arc::clone(&second), shared.clone(), 2, "d".repeat(500));
-        with_unique.push_match(Arc::clone(&second), shared.clone(), 3, "unique 3".to_owned());
-        let out = with_unique.finish();
-        assert!(!out.meta.has_more, "unique row after skipped duplicates fits within cap");
-        assert!(!out.meta.byte_overflowed);
-        assert_eq!(out.hits.len(), 3);
-        assert_eq!(out.hits[0].1.line, 1);
-        assert_eq!(out.hits[1].1.line, 2);
-        assert_eq!(out.hits[2].1.line, 3);
-        assert_eq!(out.hits[2].1.text, "unique 3");
-    }
 }

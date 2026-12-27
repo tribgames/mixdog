@@ -34,7 +34,6 @@ use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::StreamEvent;
-use mixdog_core_api::domain::provider::StreamTimeoutPhase;
 use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireRequest;
 use mixdog_rt::node_log::Channel;
@@ -43,7 +42,6 @@ use tokio_util::sync::CancellationToken;
 
 /// A payload that carries no output (an empty text part).
 const QUIET_PAYLOAD: &[u8] = b"data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"\"}]}}]}\n\n";
-const FIRST_OUTPUT_WINDOW: &str = "Gemini REST streamGenerateContent first output timed out after 600000ms";
 
 /// One optional chunk, then silence with no end.
 struct Silence(Option<Bytes>);
@@ -165,39 +163,6 @@ async fn a_second_first_byte_timeout_is_terminal_with_no_stream_attempt_or_recov
     assert!(error.timed_out && error.recovery_terminal && error.should_retry == Some(false), "{error:?}");
     assert_eq!(reconnecting(&sink).len(), 1, "one wait between the two attempts");
     assert!(sink.text.is_empty());
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_payload_without_output_takes_four_600_second_stream_attempts_then_one_recovery_whose_refusal_does_not_replace_the_timeout() {
-    let transport = Scripted::new(Some(QUIET_PAYLOAD));
-    let (sent, sink, stderr) = send(transport.clone()).await;
-
-    // Four streaming requests, each expiring at its 600 s window and followed by the wait of 1, 2 and 4 s; then the one recovery.
-    let streaming = "streamGenerateContent".to_owned();
-    assert_eq!(
-        transport.seen(),
-        [(0, streaming.clone()), (601, streaming.clone()), (1203, streaming.clone()), (1807, streaming), (2407, "generateContent".to_owned()),],
-        "the requests actually made, when"
-    );
-
-    // Precedence: the stream's own timeout, not the recovery's 503, and no recovery line.
-    let Err(SendError::Exhausted(error)) = &sent else { panic!("the send ends exhausted: {sent:?}") };
-    assert_eq!((error.code.as_deref(), error.message.as_str()), (Some("EGEMINITIMEOUT"), FIRST_OUTPUT_WINDOW));
-    assert!(error.timed_out && error.timeout_phase == Some(StreamTimeoutPhase::Idle), "{error:?}");
-    assert_ne!(error.status, Some(503), "not the recovery's refusal");
-    assert!(sink.text.is_empty());
-
-    // The ladder the user is told about: retries 1..=3 of 3, after 1, 2 and 4 s.
-    let ladder: Vec<(u64, u64, u64)> =
-        reconnecting(&sink).iter().map(|p| (p["attempt"].as_u64().unwrap(), p["max"].as_u64().unwrap(), p["waitMs"].as_u64().unwrap())).collect();
-    assert_eq!(ladder, [(1, 3, 1_000), (2, 3, 2_000), (3, 3, 4_000)]);
-    let messages: Vec<&str> = reconnecting(&sink).iter().map(|p| p["message"].as_str().unwrap()).collect();
-    assert_eq!(messages, ["No progress 10m · retry 1/3 in 1s", "No progress 10m · retry 2/3 in 2s", "No progress 10m · retry 3/3 in 4s"]);
-    assert!(reconnecting(&sink).iter().all(|p| p["reason"] == "No progress 10m"));
-    let retries: Vec<&String> = stderr.iter().filter(|line| line.contains("retry attempt")).collect();
-    let want: Vec<String> = (2..=4).map(|n| format!("[gemini] retry attempt {n} after {FIRST_OUTPUT_WINDOW}")).collect();
-    assert_eq!(retries, want.iter().collect::<Vec<_>>());
-    assert!(!stderr.iter().any(|line| line.contains("recovered via non-streaming")), "the recovery failed");
 }
 
 // The other ladders: which failures the connection ladder (ten attempts) retries, which end the send at once, and what

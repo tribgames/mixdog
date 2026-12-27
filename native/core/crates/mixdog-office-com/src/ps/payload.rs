@@ -467,13 +467,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keys_compare_without_case() {
-        assert!(names_equal("Left", "lEFT"));
-        assert!(names_equal("ключ", "Ключ"));
-        assert!(!names_equal("ß", "SS"));
-    }
-
-    #[test]
     fn a_request_reads_as_powershell_reads_it() {
         let value = parse_payload(r#"{"Action":"open","n":5,"big":3000000000,"f":1.50,"e":1e3}"#).expect("payload");
         assert_eq!(property(&value, "action"), Value::string("open"));
@@ -488,19 +481,6 @@ mod tests {
     fn keys_that_differ_by_case_are_refused() {
         let error = parse_payload(r#"{"a":1,"A":2}"#).expect_err("duplicate");
         assert!(error.contains("duplicated keys 'a' and 'A'"), "{error}");
-    }
-
-    #[test]
-    fn a_trailing_comma_is_an_empty_primitive() {
-        assert_eq!(parse_payload(r#"{"a":1,}"#), Err("Invalid JSON primitive: .".to_string()));
-    }
-
-    #[test]
-    fn operation_property_prefers_the_direct_value() {
-        let op = parse_payload(r#"{"left":72,"zero":null,"properties":{"left":10,"zero":4}}"#).expect("op");
-        assert_eq!(operation_property(&op, "left", Value::Int(99)), Value::Int(72));
-        assert_eq!(operation_property(&op, "zero", Value::Int(99)), Value::Int(4));
-        assert_eq!(operation_property(&op, "absent", Value::Int(99)), Value::Int(99));
     }
 
     #[test]

@@ -157,8 +157,7 @@ html[data-mixdog-titlebar="hidden"] .desktop-body {
 .topbar nav {
   -webkit-app-region: no-drag;
 }
-.icon-button,
-.toolbar-sidebar {
+.icon-button {
   width: 28px;
   height: 28px;
   padding: 6px;
@@ -171,51 +170,10 @@ html[data-mixdog-titlebar="hidden"] .desktop-body {
     background var(--mx-motion-ink);
 }
 .icon-button:hover,
-.icon-button:focus-visible,
-.toolbar-sidebar:hover {
+.icon-button:focus-visible {
   color: var(--mx-text);
   background: var(--mx-hover);
 }
 /* NO press-flash anywhere — a darker :active tint on click reads as visual
    noise. Hover remains the only transient affordance;
    var(--mx-pressed) is reserved for PERSISTENT selected/toggled states. */
-/* Layout toggles read one ink step QUIETER than content icons: codicon
-   glyphs carry more ink than thin strokes, so soft ink evens the optical
-   weight; interaction states re-ink to full text. */
-.toolbar-sidebar {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text-soft);
-  position: relative;
-  top: auto;
-  right: auto;
-  bottom: auto;
-  left: auto;
-  z-index: 31;
-  pointer-events: auto;
-  -webkit-app-region: no-drag;
-}
-.sidebar-toggle-icon {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  flex: 0 0 18px;
-  /* The rail toggle is a THIN outline panel; the pixel-snapped 1px global
-     already carries that weight. */
-}
-/* Codicon layout glyphs (B안): the font draws on its native 16px grid, so
-   16px EXACTLY keeps every line on device pixels — never resize these. The
-   selector doubles up to outrank codicon.css's own font shorthand. */
-.sidebar-toggle-icon.codicon {
-  font-size: 16px;
-}
-/* One rail icon voice: the toggle, dock glyphs and the utility-dock tab row
-   share the 18px frame (dock tabs at 16px beside 18px header toggles look
-   inconsistent). The stroke is the
-   pixel-snapped 1px global; this cluster no longer thins it by hand. */
-.toolbar-sidebar:hover,
-.toolbar-sidebar:focus-visible {
-  color: var(--mx-text);
-}

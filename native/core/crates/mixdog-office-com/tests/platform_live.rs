@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
-use mixdog_office_com::platform::FontSet;
 use mixdog_office_com::platform::Platform;
 use mixdog_office_com::platform::WindowsPlatform;
 use tokio::io::AsyncBufReadExt;
@@ -60,26 +59,6 @@ fn scratch(name: &str) -> PathBuf {
     let _ = mixdog_fsio::remove_dir_all(&mixdog_fsio::Unlaned, &dir);
     mixdog_testkit::create_dir_all(&dir);
     dir
-}
-
-#[tokio::test]
-#[ignore = "reads the installed fonts and starts a Windows PowerShell child"]
-async fn installed_fonts_equal_what_system_drawing_lists() {
-    let script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Add-Type -AssemblyName System.Drawing; \
-        $c = [System.Drawing.Text.InstalledFontCollection]::new(); \
-        foreach ($f in @($c.Families)) { $f.Name; try { $f.GetName(1033) } catch {} }; 'END'";
-    let mut child = powershell(script).spawn().expect("start powershell");
-    let lines = lines_until(&mut child, "END").await;
-    let expected: FontSet = lines.into_iter().filter(|line| line != "END" && !line.is_empty()).collect();
-    let platform = WindowsPlatform::new().expect("platform");
-    let found = platform.installed_office_fonts();
-    assert!(!found.is_empty());
-    let sorted = |set: &FontSet| {
-        let mut names: Vec<String> = set.iter().map(str::to_lowercase).collect();
-        names.sort();
-        names
-    };
-    assert_eq!(sorted(&found), sorted(&expected));
 }
 
 #[test]

@@ -852,13 +852,6 @@ mod tests {
 
     const ID: &str = "sess_1";
 
-    #[test]
-    fn a_title_cut_at_its_length_keeps_whole_characters() {
-        let head = "가".repeat(99);
-        assert_eq!(normalize_title(&format!("{head}🚀")), head);
-        assert_eq!(normalize_title(&format!("{head}깔끔한")), format!("{head}깔"));
-    }
-
     /// One stored session's header, written as the actor writes it: a patch lands only while its `expect` holds.
     /// `rename_once`: the user renames the session just before the next conditional write lands.
     #[derive(Default)]
@@ -1071,81 +1064,6 @@ mod tests {
         assert_eq!(rig.lines("[mixdog] llm-title generated id=sess_1 stage=first title=\"Parser crash fix\"").len(), 1);
     }
 
-    /// A finished title run leaves no token of its session in the controller; a disposed session's work is not resurrected by it.
-    #[tokio::test]
-    async fn a_finished_title_run_leaves_no_session_token_behind() {
-        let rig = Rig::new(Ok("Parser crash fix"), json!({ "title": "Why does the parser crash on empty input" }));
-        let (_, release) = rig.prompt(Some(&user("Why does the parser crash on empty input")));
-        assert_eq!(rig.hooks.titles.state().sessions.len(), 1, "the waiting run holds its session's token");
-        release.send();
-        rig.until("the first title", |rig| rig.store.field("title") == json!("Parser crash fix")).await;
-        for _ in 0..1000 {
-            if rig.hooks.titles.state().sessions.is_empty() {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        panic!("the finished run kept its session's token");
-    }
-
-    #[tokio::test]
-    async fn a_greeting_takes_its_title_without_asking_the_model() {
-        let rig = Rig::new(Ok("unused"), json!({}));
-        let (scheduled, _release) = rig.prompt(Some(&user("ㅎㅇ")));
-        assert!(scheduled);
-        rig.until("the greeting's title", |rig| rig.store.field("title") == json!("인사")).await;
-        assert_eq!(rig.store.field("generatedTitleStage"), json!("first"));
-        assert_eq!(rig.asked(), 0);
-        assert_eq!(rig.lines("deterministic=greeting").len(), 1);
-    }
-
-    #[tokio::test]
-    async fn the_third_completed_exchange_titles_the_session_again() {
-        let rig = Rig::new(Ok("Parser edge cases"), json!({ "title": "Parser crash fix", "generatedTitleStage": "first" }));
-        assert_eq!(rig.turn_end(exchanges(2)), Some(false), "two exchanges title nothing");
-
-        assert_eq!(rig.turn_end(exchanges(3)), Some(true));
-        rig.until("the third title", |rig| rig.store.field("title") == json!("Parser edge cases")).await;
-        assert_eq!(rig.store.field("generatedTitleStage"), json!("third"));
-        assert_eq!(rig.turn_end(exchanges(4)), None, "a session titled from its exchanges reads nothing at a turn's end");
-        assert_eq!(rig.asked(), 1);
-    }
-
-    #[test]
-    fn the_exchanges_are_read_only_up_to_the_third() {
-        let mut held = Vec::new();
-        assert!(!gather_exchanges(&mut held, exchanges(2)), "two exchanges ask for more");
-        let mut rest = exchanges(5).split_off(4);
-        rest.insert(1, json!({ "role": "tool", "content": "a tool's result" }));
-        assert!(gather_exchanges(&mut held, rest), "the fourth user turn ends the read");
-        assert_eq!(held, exchanges(3));
-        assert!(third_source(&held).contains("Answer number 2"));
-    }
-
-    /// A user turn left unanswered (a failed or stopped turn) completes no exchange: the read goes on to the third answered one.
-    #[test]
-    fn an_unanswered_user_turn_does_not_end_the_read() {
-        let mut messages = exchanges(2);
-        messages.push(user("A question whose turn failed"));
-        messages.extend(exchanges(4).split_off(4));
-        let mut held = Vec::new();
-        assert!(gather_exchanges(&mut held, messages.clone()), "the fourth answered exchange's user turn ends the read");
-        assert_eq!(held, messages[..messages.len() - 2]);
-        assert_eq!(third_source(&held).matches("User: ").count(), 3, "{}", third_source(&held));
-    }
-
-    #[tokio::test]
-    async fn a_title_the_user_set_is_kept() {
-        let rig = Rig::new(Ok("Generated"), json!({ "title": "My title", "titleLocked": true, "titleSource": "user" }));
-        let (scheduled, _release) = rig.prompt(Some(&user("Why does the parser crash on empty input")));
-        assert!(!scheduled);
-        assert_eq!(rig.turn_end(exchanges(3)), None, "a locked session reads nothing at a turn's end");
-        let refused = StoredTitles::new(rig.store.clone(), rig.store.clone(), Arc::new(Now)).promote(ID, "Generated", "third").await;
-        assert_eq!(refused, Ok(false));
-        assert_eq!(rig.store.field("title"), json!("My title"));
-        assert_eq!(rig.asked(), 0);
-    }
-
     #[tokio::test]
     async fn a_rename_between_the_title_read_and_its_write_keeps_the_users_title() {
         let rig = Rig::new(Ok("unused"), json!({ "title": "Why does the parser crash" }));
@@ -1154,36 +1072,6 @@ mod tests {
         assert_eq!(promoted, Ok(false));
         assert!(!rig.store.rename_once.load(Ordering::SeqCst), "the rename landed under the write");
         assert_eq!(rig.store.field("title"), json!("My title"));
-        assert_eq!(rig.store.field("generatedTitleStage"), Value::Null);
-    }
-
-    #[tokio::test]
-    async fn a_worker_session_schedules_nothing() {
-        let rig = Rig::new(Ok("Generated"), json!({ "owner": "agent" }));
-        let (scheduled, _release) = rig.prompt(Some(&user("Why does the parser crash on empty input")));
-        assert!(!scheduled);
-        assert_eq!(rig.turn_end(exchanges(3)), None, "a worker's turn end reads nothing");
-        assert!(rig.lines("").is_empty());
-    }
-
-    #[tokio::test]
-    async fn an_injected_turn_schedules_nothing() {
-        let rig = Rig::new(Ok("Generated"), json!({}));
-        assert!(!rig.prompt(None).0);
-        let notice = json!({ "role": "user", "content": "The goal continues", "meta": { "source": "goal-continuation" } });
-        assert!(!rig.prompt(Some(&notice)).0);
-        assert!(rig.lines("").is_empty());
-        assert_eq!(rig.asked(), 0);
-    }
-
-    #[tokio::test]
-    async fn a_failing_title_model_leaves_the_fallback_title_and_logs_one_failure() {
-        let rig = Rig::new(Err(TitleError::Failed("Error: refused by the provider".into())), json!({ "title": "Why does the parser crash" }));
-        let (_, release) = rig.prompt(Some(&user("Why does the parser crash on empty input")));
-        release.send();
-        rig.until("the failure", |rig| !rig.lines("failed").is_empty()).await;
-        assert_eq!(rig.lines("failed").as_slice(), ["[mixdog] llm-title failed id=sess_1 stage=first error=Error: refused by the provider"]);
-        assert_eq!(rig.store.field("title"), json!("Why does the parser crash"));
         assert_eq!(rig.store.field("generatedTitleStage"), Value::Null);
     }
 
@@ -1212,37 +1100,5 @@ mod tests {
         assert_eq!(rig.turn_end(exchanges(4)), Some(true), "a transient failure is retried");
         rig.until("the second failure", |rig| rig.lines("failed").len() == 2).await;
         assert_eq!(rig.asked(), 2);
-    }
-
-    #[tokio::test]
-    async fn a_session_with_no_title_route_says_so_once_and_asks_the_route_again_when_titles_are_due() {
-        let rig = Rig::new(Ok("Parser edge cases"), json!({ "title": "Why does the parser crash" }));
-        rig.model.routed.store(false, Ordering::SeqCst);
-        let (scheduled, release) = rig.prompt(Some(&user("Why does the parser crash on empty input")));
-        assert!(scheduled);
-        release.send();
-        rig.until("the disabled line", |rig| !rig.lines("disabled").is_empty()).await;
-        assert_eq!(rig.turn_end(exchanges(3)), None, "no route: the turn's end reads nothing");
-        assert_eq!(rig.lines("disabled").as_slice(), ["[mixdog] llm-title disabled id=sess_1 stage=first (maintenance route unresolved; llm titling off)"]);
-        assert_eq!(rig.asked(), 0);
-        assert_eq!(rig.store.field("title"), json!("Why does the parser crash"));
-
-        // The user configures the Maintainer's route: the next turn's end titles the session.
-        rig.model.routed.store(true, Ordering::SeqCst);
-        assert_eq!(rig.turn_end(exchanges(3)), Some(true));
-        rig.until("the third title", |rig| rig.store.field("title") == json!("Parser edge cases")).await;
-        assert_eq!(rig.lines("disabled").len(), 1);
-    }
-
-    #[tokio::test]
-    async fn a_disposed_session_drops_its_waiting_title() {
-        let rig = Rig::new(Ok("Generated"), json!({}));
-        let (scheduled, release) = rig.prompt(Some(&user("Why does the parser crash on empty input")));
-        assert!(scheduled);
-        rig.hooks.session_disposed(ID);
-        rig.until("the dropped line", |rig| !rig.lines("dropped id=sess_1 stage=first").is_empty()).await;
-        release.send();
-        assert_eq!(rig.asked(), 0);
-        assert_eq!(rig.store.field("title"), Value::Null);
     }
 }

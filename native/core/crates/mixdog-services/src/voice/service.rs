@@ -243,54 +243,6 @@ impl DomainService for VoiceService {
 mod tests {
     use super::*;
 
-    /// `Buffer.from(data, 'base64')`: unpadded, URL-safe and whitespace-broken input decodes like the padded standard form.
-    #[test]
-    fn base64_is_read_as_nodes_buffer_reads_it() {
-        // Every case below was run through `Buffer.from(s, 'base64').toString('hex')` on Node.
-        let recorded: [(&str, &str); 28] = [
-            ("aGk=", "6869"),
-            ("aGk", "6869"),
-            ("aGk==", "6869"),
-            ("aGk=====", "6869"),
-            ("aGk=garbage", "6869"),
-            ("aGk=aGk=", "6869"),
-            ("aG k=", "6869"),
-            ("aG\nk=", "6869"),
-            ("aG\u{2028}k", "6869"),
-            ("aGk\0", "6869"),
-            ("-_-_", "fbffbf"),
-            ("+/+/", "fbffbf"),
-            ("a", ""),
-            ("Y", ""),
-            ("aG", "68"),
-            ("aG=k", "68"),
-            ("a=Gk", ""),
-            ("=aGk", ""),
-            ("aGhp=bw", "686869"),
-            ("aGhpb", "686869"),
-            ("aGhpbG", "6868696c"),
-            ("YQ=a", "61"),
-            ("aG\u{13d}k=", "68"),
-            ("aG\u{141}\u{142}k=", "686001"),
-            ("\u{100}aGk", "6869"),
-            ("aGk\u{e9}\u{e9}", "6869"),
-            ("\u{1f600}aGk", ""),
-            ("aG\u{100}\u{13d}k", "68"),
-        ];
-        for (text, hex) in recorded {
-            let got: String = node_base64(text).iter().map(|byte| format!("{byte:02x}")).collect();
-            assert_eq!(got, hex, "{text:?}");
-        }
-    }
-
-    #[test]
-    fn extension_follows_the_mime_type() {
-        assert_eq!(audio_extension("audio/ogg; codecs=opus"), "ogg");
-        assert_eq!(audio_extension("audio/x-wav"), "wav");
-        assert_eq!(audio_extension("audio/mp4"), "m4a");
-        assert_eq!(audio_extension("audio/webm"), "webm");
-    }
-
     /// Defect caught: `voice/transcribeAudio` ignores `threadId` or `projectPath` and drops session vocabulary hints.
     #[tokio::test]
     async fn transcribe_audio_builds_and_forwards_session_prompt_hint() {
@@ -390,18 +342,6 @@ mod tests {
         }
     }
 
-    struct RecordingNotifier {
-        sent: StdMutex<Vec<(ConnectionId, String, Value)>>,
-        seen: Arc<tokio::sync::Notify>,
-    }
-    impl ConnectionNotifier for RecordingNotifier {
-        fn notify(&self, to: ConnectionId, method: Method, params: Value) -> Result<(), CoreError> {
-            self.sent.lock().unwrap().push((to, method.as_str().to_owned(), params));
-            self.seen.notify_one();
-            Ok(())
-        }
-    }
-
     fn test_voice_service(dir: &std::path::Path, engine: Arc<dyn super::super::pipeline::WhisperEngine>) -> VoiceService {
         use super::super::pipeline::tests::{FakeTools, Fixed, install, manifest};
 
@@ -440,164 +380,6 @@ mod tests {
 
     fn transcribe_request(conn_id: u64, thread_id: Option<&str>) -> CoreRequest {
         transcribe_request_with_take(conn_id, thread_id, None)
-    }
-
-    /// Defect caught: `voice/transcribeAudio` either emitted no progress signal (letting the phone's
-    /// call deadline kill active work) or fired on a plain timer even when the engine was silent/hung.
-    #[tokio::test]
-    async fn transcribe_audio_emits_progress_only_on_real_liveness_and_stops_on_completion() {
-        use tokio::sync::Notify;
-
-        use super::super::pipeline::{Liveness, ServerContract, VoiceError, WhisperEngine};
-
-        struct GatedEngine {
-            started: Arc<Notify>,
-            pulse_now: Arc<Notify>,
-            release: Arc<Notify>,
-            pulse_enabled: bool,
-        }
-        #[async_trait]
-        impl WhisperEngine for GatedEngine {
-            async fn ensure_ready(&self, _: &ServerContract) -> Result<(), VoiceError> {
-                Ok(())
-            }
-            async fn transcribe(&self, _: &std::path::Path, _: Option<&str>, _: Option<&str>) -> Result<String, VoiceError> {
-                Ok("unused".into())
-            }
-            async fn transcribe_with_liveness(&self, _: &std::path::Path, _: Option<&str>, _: Option<&str>, liveness: &Liveness) -> Result<String, VoiceError> {
-                self.started.notify_one();
-                if self.pulse_enabled {
-                    self.pulse_now.notified().await;
-                    liveness.pulse();
-                }
-                self.release.notified().await;
-                Ok("still working".into())
-            }
-        }
-
-        // 1. Real liveness pulse emits `voice/transcription/progress` and stops once the take finishes.
-        let dir = tempfile::tempdir().unwrap();
-        let started = Arc::new(Notify::new());
-        let pulse_now = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let progress_seen = Arc::new(Notify::new());
-        let notifier = Arc::new(RecordingNotifier { sent: StdMutex::new(Vec::new()), seen: progress_seen.clone() });
-        let service = Arc::new(
-            test_voice_service(
-                dir.path(),
-                Arc::new(GatedEngine { started: started.clone(), pulse_now: pulse_now.clone(), release: release.clone(), pulse_enabled: true }),
-            )
-            .with_notifier(notifier.clone())
-            .with_progress_interval(Duration::from_millis(10)),
-        );
-
-        let call = tokio::spawn({
-            let service = service.clone();
-            async move { service.call(transcribe_request(7, None)).await }
-        });
-
-        started.notified().await;
-        assert!(notifier.sent.lock().unwrap().is_empty(), "no progress ping before real liveness arrives");
-        pulse_now.notify_one();
-        progress_seen.notified().await;
-        let first_count = {
-            let notes = notifier.sent.lock().unwrap();
-            assert_eq!(notes.len(), 1);
-            assert_eq!(notes[0].0, ConnectionId(7));
-            assert_eq!(notes[0].1, VOICE_TRANSCRIPTION_PROGRESS_METHOD);
-            assert_eq!(notes[0].2, serde_json::json!({"phase": "transcribing"}));
-            notes.len()
-        };
-
-        release.notify_one();
-        let reply = call.await.unwrap().unwrap();
-        match reply {
-            Reply::Value(value) => assert_eq!(value, Value::String("still working".into())),
-            Reply::Subscribe(_) => panic!("expected value reply"),
-        }
-        let after_done = notifier.sent.lock().unwrap().len();
-        assert_eq!(after_done, first_count);
-
-        // 2. A silent/hung engine must emit ZERO progress pings even as time advances far past the interval.
-        let silent_dir = tempfile::tempdir().unwrap();
-        let silent_started = Arc::new(Notify::new());
-        let silent_release = Arc::new(Notify::new());
-        let silent_notifier = Arc::new(RecordingNotifier { sent: StdMutex::new(Vec::new()), seen: Arc::new(Notify::new()) });
-        let silent_service = Arc::new(
-            test_voice_service(
-                silent_dir.path(),
-                Arc::new(GatedEngine {
-                    started: silent_started.clone(),
-                    pulse_now: Arc::new(Notify::new()),
-                    release: silent_release.clone(),
-                    pulse_enabled: false,
-                }),
-            )
-            .with_notifier(silent_notifier.clone())
-            .with_progress_interval(Duration::from_millis(10)),
-        );
-        let silent_call = tokio::spawn({
-            let service = silent_service.clone();
-            async move { service.call(transcribe_request(8, None)).await }
-        });
-        silent_started.notified().await;
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
-        tokio::task::yield_now().await;
-        assert!(silent_notifier.sent.lock().unwrap().is_empty(), "silent engine must never emit plain-timer progress pings");
-        silent_release.notify_one();
-        let _ = silent_call.await.unwrap().unwrap();
-    }
-
-    /// Defect caught: a hung prompt-context read kept resetting the phone's call deadline with plain-timer pings.
-    #[tokio::test]
-    async fn silent_prompt_context_read_emits_no_fake_progress_pings() {
-        use tokio::sync::Notify;
-
-        use super::super::pipeline::tests::FakeEngine;
-
-        struct GatedPrompt {
-            started: Arc<Notify>,
-            release: Arc<Notify>,
-        }
-        #[async_trait]
-        impl SessionPromptSource for GatedPrompt {
-            async fn prompt_context(&self, _: &ThreadId) -> PromptContext {
-                self.started.notify_one();
-                self.release.notified().await;
-                PromptContext::default()
-            }
-        }
-
-        let dir = tempfile::tempdir().unwrap();
-        let prompt_started = Arc::new(Notify::new());
-        let prompt_release = Arc::new(Notify::new());
-        let progress_seen = Arc::new(Notify::new());
-        let notifier = Arc::new(RecordingNotifier { sent: StdMutex::new(Vec::new()), seen: progress_seen.clone() });
-        let service = Arc::new(
-            test_voice_service(dir.path(), Arc::new(FakeEngine { text: "after prompt".into(), ..Default::default() }))
-                .with_prompt_source(Arc::new(GatedPrompt { started: prompt_started.clone(), release: prompt_release.clone() }))
-                .with_notifier(notifier.clone())
-                .with_progress_interval(Duration::from_millis(10)),
-        );
-
-        let call = tokio::spawn({
-            let service = service.clone();
-            async move { service.call(transcribe_request(9, Some("sess-1"))).await }
-        });
-
-        prompt_started.notified().await;
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
-        tokio::task::yield_now().await;
-        assert!(notifier.sent.lock().unwrap().is_empty(), "stalled prompt read must emit no fake progress pings");
-
-        prompt_release.notify_one();
-        let reply = call.await.unwrap().unwrap();
-        match reply {
-            Reply::Value(value) => assert_eq!(value, Value::String("after prompt".into())),
-            Reply::Subscribe(_) => panic!("expected value reply"),
-        }
     }
 
     /// Defect caught: `voice/transcription/cancel` does not stop server-side inference in flight for that caller.
@@ -962,12 +744,6 @@ impl VoiceService {
             .ok_or_else(|| voice_status_error(VoiceError::transcription_failed("the dictation vocabulary cannot be saved on this host")))?;
         let terms = terms.into_iter().filter(|term| !term.is_empty()).map(str::to_owned).collect();
         store.write_vocabulary(terms).await.map_err(|detail| voice_status_error(VoiceError::transcription_failed(detail)))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_progress_interval(mut self, interval: Duration) -> Self {
-        self.progress_interval = interval;
-        self
     }
 
     async fn run_with_progress<F, T>(

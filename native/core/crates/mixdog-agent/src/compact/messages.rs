@@ -121,11 +121,6 @@ fn reference_files_manifest(m: &AgentMessage) -> Option<AgentMessage> {
     Some(manifest)
 }
 
-pub struct ProtectedSplit {
-    pub protected_prefix: Vec<AgentMessage>,
-    pub conversation: Vec<AgentMessage>,
-}
-
 pub(super) struct IndexedProtectedSplit {
     pub(super) protected_prefix: Vec<(usize, AgentMessage)>,
     pub(super) conversation: Vec<(usize, AgentMessage)>,
@@ -162,12 +157,4 @@ pub(super) fn split_protected_context_indexed(messages: &[AgentMessage]) -> Inde
         conversation.push((idx, m.clone()));
     }
     IndexedProtectedSplit { protected_prefix, conversation }
-}
-
-pub fn split_protected_context(messages: &[AgentMessage]) -> ProtectedSplit {
-    let split = split_protected_context_indexed(messages);
-    ProtectedSplit {
-        protected_prefix: split.protected_prefix.into_iter().map(|(_, m)| m).collect(),
-        conversation: split.conversation.into_iter().map(|(_, m)| m).collect(),
-    }
 }

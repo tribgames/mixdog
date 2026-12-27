@@ -182,11 +182,6 @@ pub fn fit_compaction_prompt_with_budget(
     (meter.messages(&messages) <= target_tokens).then_some(prompt)
 }
 
-/// The complete prompt when it (with the system prompt) fits `target_tokens`.
-pub fn fit_complete_compaction_prompt(meter: &MessageMeter<'_>, head: &[AgentMessage], previous_summary: Option<&str>, target_tokens: u64) -> Option<String> {
-    fit_compaction_prompt_with_budget(meter, head, previous_summary, None, target_tokens, None)
-}
-
 /// The text of a provider answer, trimmed.
 pub fn extract_response_text(content: &str) -> String {
     js_trim(content).to_owned()

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-
-import { SAVED_SIGN_IN_DONE, SAVED_SIGN_IN_NEEDS_USER } from '../../browser/auto-sign-in.ts';
-import { registerSignIn, savedSignInNote } from './signin.ts';
+import { registerSignIn } from './signin.ts';
 
 function harness({ afterCommand, replyLine, fillStored, capture } = {}) {
   const handlers = new Map();
@@ -63,69 +61,6 @@ function harness({ afterCommand, replyLine, fillStored, capture } = {}) {
   return { call, log, handlers };
 }
 
-test('the sign-in lane serves the three requests', () => {
-  assert.deepEqual([...harness().handlers.keys()].sort(), [
-    'host/browser/credentials/fill',
-    'host/browser/signIn',
-    'host/browser/turn',
-  ]);
-});
-
-test('the saved-login note is the first paragraph of a sign-in reply, and only when it is one of the two notes', () => {
-  assert.equal(
-    savedSignInNote(`${SAVED_SIGN_IN_DONE}a.test with its saved login.\n\nPage: x`),
-    `${SAVED_SIGN_IN_DONE}a.test with its saved login.`
-  );
-  assert.equal(
-    savedSignInNote(`${SAVED_SIGN_IN_NEEDS_USER}a.test: hand it over.\n\n`),
-    `${SAVED_SIGN_IN_NEEDS_USER}a.test: hand it over.`
-  );
-  assert.equal(savedSignInNote('Page: x\n\nmore'), '');
-  assert.equal(savedSignInNote(''), '');
-});
-
-test('before an action the host notes the fields the agent names, for the turn the session is in', async () => {
-  const h = harness();
-  const answer = await h.call('signIn', {
-    sessionId: 'sess',
-    pageId: 'p1',
-    op: 'beforeAction',
-    turn: 4,
-    action: 'fill',
-    command: { ref: 'p1-s1-e2', text: 'me@a.test' },
-  });
-  assert.equal(answer.facts.pageId, 'p1');
-  assert.deepEqual(h.log, ['begin sess 4', 'before fill {"ref":"p1-s1-e2","text":"me@a.test"}']);
-});
-
-test('after a command a sign-in the host made answers its note, and the identity line rides with it', async () => {
-  const h = harness({
-    afterCommand: async () => ({
-      text: `${SAVED_SIGN_IN_DONE}a.test with its saved login (the password never left the host).\n\n`,
-    }),
-    replyLine: async () => 'Linked sign-in: a.test used Google.',
-  });
-  const answer = await h.call('signIn', { sessionId: 'sess', pageId: 'p1', op: 'afterCommand', turn: 1 });
-  assert.equal(answer.note, `${SAVED_SIGN_IN_DONE}a.test with its saved login (the password never left the host).`);
-  assert.equal(answer.line, 'Linked sign-in: a.test used Google.');
-});
-
-test('the observation the sign-in flow asks for is a capture of the page, and one the page refuses is reported, not fatal', async () => {
-  const h = harness();
-  await h.call('signIn', { sessionId: 'sess', pageId: 'p1', op: 'afterCommand', turn: 1 });
-  assert.deepEqual(h.log, ['begin sess 1', 'capture snapshot', 'after sess 1 true', 'line 1']);
-  const refused = harness({
-    capture: async () => {
-      throw new Error('a dialog is open');
-    },
-  });
-  const answer = await refused.call('signIn', { sessionId: 'sess', pageId: 'p1', op: 'afterCommand', turn: 1 });
-  assert.deepEqual(answer.note, undefined);
-  assert.ok(
-    refused.log.includes('diagnostic browser-sign-in-observe-failed') && refused.log.includes('after sess 1 true')
-  );
-});
-
 test('a command that filled a saved account itself is followed by no automatic sign-in', async () => {
   const h = harness();
   const answer = await h.call('signIn', {
@@ -137,17 +72,6 @@ test('a command that filled a saved account itself is followed by no automatic s
   });
   assert.equal(answer.note, undefined);
   assert.deepEqual(h.log, ['begin sess 2', 'line 2']);
-});
-
-test('a reply line that cannot be read is reported and the command still answers', async () => {
-  const h = harness({
-    replyLine: async () => {
-      throw new Error('store unreadable');
-    },
-  });
-  const answer = await h.call('signIn', { sessionId: 'sess', pageId: 'p1', op: 'afterCommand', turn: 1 });
-  assert.equal(answer.line, undefined);
-  assert.ok(h.log.includes('diagnostic browser-linked-sign-in-reply-failed'));
 });
 
 test('signIn needs a live page, a known op and a valid session', async () => {

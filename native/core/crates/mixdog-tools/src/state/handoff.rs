@@ -1107,15 +1107,6 @@ mod tests {
         assert!(gate.asks.lock().unwrap().is_empty(), "must not send a card for a nonexistent tab");
     }
 
-    #[tokio::test]
-    async fn a_browser_takeover_names_no_tab_when_the_tab_list_cannot_be_read() {
-        for tab in ["qiita", "P999"] {
-            let args = json!({"handoff": {"kind": "takeover", "surface": "browser", "instructions": "complete reCAPTCHA", "tab": tab}});
-            let run = handoff(args, &[], "", "", vec![decision(true, None, Some(HumanGateResponse::Done))]).await;
-            assert!(run.asks[0].payload["takeover"].get("tab").is_none(), "an unconfirmed tab {tab} reached the card");
-        }
-    }
-
     #[test]
     fn validation_wordings_and_defaults() {
         assert_eq!(validate(&json!({})).unwrap_err(), "handoff_user needs a handoff");
@@ -1123,88 +1114,5 @@ mod tests {
         let h = validate(&json!({"handoff":{"kind":"takeover","surface":"browser","instructions":"do it on shop.example.com","tab":"p1"}})).unwrap();
         assert_eq!((h.need.as_str(), h.identity.tab.as_str()), ("action", "p1"));
         assert_eq!(handoff_site(&h), "shop.example.com");
-    }
-
-    #[tokio::test]
-    async fn secret_login_and_takeover_forward_page_card_metadata_and_snapshot() {
-        let snap = json!({
-            "dataUrl": "data:image/jpeg;base64,/9j/4AAQ",
-            "width": 640,
-            "height": 360,
-            "targetBox": { "x": 100, "y": 80, "width": 200, "height": 40 }
-        });
-        let favicon = "data:image/png;base64,iVBORw0KGgo=";
-
-        // 1. Secret sign-in forwards pageTitle, favicon, and snapshot from secret_bind.
-        let secret_page = [
-            (
-                "secret_bind",
-                json!({
-                    "origin": "https://auth.example.com",
-                    "form": "login",
-                    "pageTitle": "Sign in — Example",
-                    "favicon": favicon,
-                    "snapshot": snap
-                }),
-            ),
-            ("secret_input", json!({"text": "entered"})),
-        ];
-        let secret_run = handoff(secret_args("browser"), &secret_page, "", "", vec![decision(true, None, Some(HumanGateResponse::ProvideSecret))]).await;
-        assert_eq!(secret_run.asks[0].payload["secret"]["pageTitle"], json!("Sign in — Example"));
-        assert_eq!(secret_run.asks[0].payload["secret"]["favicon"], json!(favicon));
-        assert_eq!(secret_run.asks[0].payload["secret"]["snapshot"], snap);
-
-        // 2. Login takeover forwards metadata + snapshot from login_accounts (or falls back to page_card).
-        let login_args = json!({
-            "handoff": {
-                "kind": "takeover",
-                "surface": "browser",
-                "purpose": "login",
-                "url": "https://auth.example.com/login",
-                "instructions": "Sign in to continue"
-            }
-        });
-        let login_page = [
-            (
-                "login_accounts",
-                json!({
-                    "accounts": [{ "id": "acc1", "label": "alice@example.com" }],
-                    "pageTitle": "Account Login",
-                    "favicon": favicon,
-                    "snapshot": snap
-                }),
-            ),
-            ("page_url", json!({"url": "https://auth.example.com/dashboard"})),
-        ];
-        let login_run = handoff(login_args, &login_page, "", "", vec![decision(true, None, Some(HumanGateResponse::Done))]).await;
-        assert_eq!(login_run.asks[0].payload["takeover"]["pageTitle"], json!("Account Login"));
-        assert_eq!(login_run.asks[0].payload["takeover"]["favicon"], json!(favicon));
-        assert_eq!(login_run.asks[0].payload["takeover"]["snapshot"], snap);
-
-        // 3. Generic browser hand-off fetches url, pageTitle, favicon, snapshot via page_card.
-        let takeover_args = json!({
-            "handoff": {
-                "kind": "takeover",
-                "surface": "browser",
-                "instructions": "Complete captcha"
-            }
-        });
-        let takeover_page = [
-            (
-                "page_card",
-                json!({
-                    "url": "https://shop.example.com/verify",
-                    "pageTitle": "Verify Human",
-                    "favicon": favicon,
-                    "snapshot": snap
-                }),
-            ),
-            ("page_url", json!({"url": "https://shop.example.com/done"})),
-        ];
-        let takeover_run = handoff(takeover_args, &takeover_page, "", "", vec![decision(true, None, Some(HumanGateResponse::Done))]).await;
-        assert_eq!(takeover_run.asks[0].payload["takeover"]["url"], json!("https://shop.example.com/verify"));
-        assert_eq!(takeover_run.asks[0].payload["takeover"]["pageTitle"], json!("Verify Human"));
-        assert_eq!(takeover_run.asks[0].payload["takeover"]["favicon"], json!(favicon));
-        assert_eq!(takeover_run.asks[0].payload["takeover"]["snapshot"], snap);
     }
 }

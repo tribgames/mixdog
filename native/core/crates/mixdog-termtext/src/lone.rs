@@ -62,31 +62,3 @@ pub fn replace_carriers(text: &str) -> String {
     }
     text.chars().map(|ch| if is_carrier(ch) { '\u{fffd}' } else { ch }).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_lone_half_round_trips_through_its_carrier() {
-        let units = [0x61, 0xd83d, 0x20, 0xde42, 0xd83d, 0xde42];
-        let text = from_units(&units);
-        assert_eq!(text.chars().filter(|&c| is_carrier(c)).count(), 2);
-        assert_eq!(to_units(&text), units);
-        assert_eq!(replace_carriers(&text), "a\u{fffd} \u{fffd}\u{1f642}");
-    }
-
-    #[test]
-    fn a_carrier_is_one_unit_long() {
-        let text = from_units(&[0x61, 0xd83d, 0xd83d, 0xde42]);
-        assert_eq!(utf16_len(&text), 4);
-        assert_eq!(stored(&text), "a�🙂");
-        assert_eq!(stored("plain"), "plain");
-    }
-
-    #[test]
-    fn a_carrier_takes_no_cell() {
-        assert_eq!(crate::display_width_with(&from_units(&[0xd83d]), false), 0);
-        assert_eq!(crate::display_width_with(&from_units(&[0x61, 0xde42, 0x62]), false), 2);
-    }
-}

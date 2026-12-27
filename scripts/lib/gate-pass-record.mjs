@@ -157,27 +157,6 @@ function addPass(record, sha, { passedAt, durationMs, maxEntries }) {
   );
 }
 
-// Records a pass directly, outside any run (a pass proven elsewhere). Returns the error, or null.
-export function recordGatePass(
-  file,
-  sha,
-  { passedAt = new Date().toISOString(), durationMs, maxEntries = DEFAULT_MAX_ENTRIES } = {}
-) {
-  if (!file || !SHA_RE.test(sha ?? '')) {
-    return new Error(`invalid gate pass target (${file ?? 'none'}, ${sha ?? 'none'})`);
-  }
-  try {
-    withRecordLock(file, () => {
-      const record = readRecord(file);
-      addPass(record, sha, { passedAt, durationMs, maxEntries });
-      writeRecord(file, record);
-    });
-    return null;
-  } catch (error) {
-    return error;
-  }
-}
-
 // A run of `sha` starts: its earlier pass is withdrawn and the run is registered, both written before this returns, so
 // the pass stands again only if a run passes (endGateRun). Throws when that cannot be established; the run must stop.
 export function beginGateRun(file, sha, { pid = process.pid } = {}) {

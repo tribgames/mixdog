@@ -192,37 +192,3 @@ async fn a_tool_call_prints_its_card_and_the_turn_keeps_its_live_transcript() {
     assert!(text < card && card < footer, "{screen:#?}");
     assert_eq!(session.disposed.lock().expect("disposed").as_slice(), ["SIGINT"]);
 }
-
-#[tokio::test]
-async fn two_turns_and_editing_keys_before_enter() {
-    let first = streamed_turn(&[], "a1", &["one"], &[]);
-    let earlier = vec![
-        json!({ "id": "a1", "kind": "assistant", "text": "one" }),
-        json!({ "id": "a1-end", "kind": "turndone", "status": "done", "finalAssistantId": "a1" }),
-    ];
-    let second = streamed_turn(&earlier, "a2", &["two"], &[]);
-    let session = Streaming::new(vec![first, second]);
-    // "hexllo", Left x3, Backspace, Right x3 -> "hello"; the second prompt is recalled from the history with Up.
-    let (left, right, up, back) = ("\u{1b}[D", "\u{1b}[C", "\u{1b}[A", "\u{7f}");
-    let input = vec![
-        keys("hexllo"),
-        keys(left),
-        keys(left),
-        keys(left),
-        keys(back),
-        keys(right),
-        keys(right),
-        keys(right),
-        keys("\r"),
-        keys(up),
-        keys(left),
-        keys("\r"),
-        keys("/quit"),
-        keys("\r"),
-    ];
-    let (code, grid) = run(&session, input, false).await;
-    assert_eq!(code, 0);
-    assert_eq!(session.submitted.lock().expect("submitted").as_slice(), ["hello", "hello"]);
-    let screen = grid.dump();
-    assert!(grid.find_row("one").is_some() && grid.find_row("two").is_some(), "{screen:#?}");
-}

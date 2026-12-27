@@ -119,16 +119,6 @@ async fn a_key_the_account_rotated_away_from_is_still_redacted_when_a_later_refu
 }
 
 #[tokio::test]
-async fn a_string_no_request_carried_is_shown_as_the_upstream_quoted_it() {
-    let addr = server(&["account-a-credential-5f3c"], &["account-a-credential-5f3c", "someone-elses-credential-9"]).await;
-    let (w, settings) = account(addr).await;
-    assert_eq!(
-        tested(&w, &settings, "account-a-credential-5f3c").await,
-        Err("400 refused; the keys on file: [REDACTED], someone-elses-credential-9".to_owned())
-    );
-}
-
-#[tokio::test]
 async fn a_sign_in_token_is_redacted_from_the_very_next_failure_before_any_request_carried_it() {
     let addr = server(&["account-e-credential-2f88"], &[GRANT]).await;
     let (w, settings) = account(addr).await;

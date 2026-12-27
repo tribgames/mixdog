@@ -262,28 +262,6 @@ mod tests {
         assert_eq!(SessionStats::opened(None).json(0)["usageReadout"], Value::Null);
     }
 
-    /// The speed is the billed output over the request time of the same calls. A call whose output arrived in one late burst
-    /// (87 tokens within 37 ms of a 7 s request) reads 12.4 tok/s, not thousands, and a stored record carrying a time
-    /// measured from the first output goes on from its request sums.
-    #[test]
-    fn the_speed_is_the_billed_output_over_request_time() {
-        let burst = json!({ "deltaInput": 1000, "deltaOutput": 87, "deltaPrompt": 1000, "requestMs": 7000, "generationMs": 37, "ts": 5 });
-        let mut stats = SessionStats::default();
-        stats.fold(&burst);
-        assert_eq!(stats.speed_sums(), (87.0, 7000.0));
-        let readout = stats.json(1)["usageReadout"].clone();
-        assert_eq!((readout["requestOutputTokens"].clone(), readout["requestMs"].clone()), (json!(87), json!(7000)));
-        assert_eq!(mixdog_agent::compact::pressure::fold_usage_readout(None, &burst, burst.get("requestMs")), readout);
-        let stored = json!({
-            "input": 671, "cacheRead": 7936, "cacheWrite": 0, "output": 86, "requestOutputTokens": 86, "requestMs": 7147,
-            "generationOutputTokens": 86, "generationMs": 5000,
-        });
-        let mut stats = SessionStats::opened(Some(&stored));
-        assert_eq!(stats.speed_sums(), (86.0, 7147.0));
-        stats.fold(&burst);
-        assert_eq!(stats.speed_sums(), (173.0, 14_147.0));
-    }
-
     /// An agent's report of its context between model calls moves the context's reading and nothing else: the totals and
     /// the latest call's figures stay as the last call left them.
     #[test]

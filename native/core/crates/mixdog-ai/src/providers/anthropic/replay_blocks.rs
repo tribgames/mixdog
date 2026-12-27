@@ -53,16 +53,3 @@ pub fn sanitize(blocks: &[Value], on_drop: &mut dyn FnMut(Dropped, &Value)) -> V
     }
     out
 }
-
-/// `sanitizeAnthropicReplayEntries(entries, onDrop)`: blocks keyed by their content-block index, ordered by it.
-pub fn sanitize_entries(entries: &[(u64, Value)], on_drop: &mut dyn FnMut(Dropped, &Value)) -> Vec<Value> {
-    let mut ordered: Vec<&(u64, Value)> = entries.iter().collect();
-    ordered.sort_by_key(|(index, _)| *index);
-    let blocks: Vec<Value> = ordered.into_iter().map(|(_, block)| block.clone()).collect();
-    sanitize(&blocks, on_drop)
-}
-
-/// `sanitizeAnthropicThinkingRun(blocks, onDrop)`: the thinking blocks that survive the reduction.
-pub fn thinking_run(blocks: &[Value], on_drop: &mut dyn FnMut(Dropped, &Value)) -> Vec<Value> {
-    sanitize(blocks, on_drop).into_iter().filter(is_thinking).collect()
-}

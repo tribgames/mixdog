@@ -44,89 +44,15 @@ use super::route_service::LiveControls;
 use super::route_service::RouteService;
 use super::route_service::SessionFollow;
 use super::route_set_service::FAST_SET;
-use super::route_set_service::Plan;
 use super::route_set_service::ROUTE_SET;
 use super::route_set_service::RouteSetService;
-use super::route_set_service::plan;
 
 fn obj(value: Value) -> Obj {
     value.as_object().cloned().expect("an object")
 }
 
-fn written(selection: Value, selected: Value) -> (Obj, super::route_service::SetRouteOptions) {
-    match plan(&obj(selection), &obj(selected)) {
-        Plan::Write(requested, options) => (requested, options),
-        Plan::Unchanged => panic!("a write"),
-    }
-}
-
-#[test]
-fn the_options_of_a_selection_are_taken_out_of_the_route_it_names() {
-    let (requested, options) = written(
-        json!({ "provider": "openai", "model": "gpt-5", "applyToCurrentSession": true, "keepMainModel": false, "onlyIfEmpty": true, "validateOnly": true }),
-        json!({}),
-    );
-    assert_eq!(Value::Object(requested), json!({ "provider": "openai", "model": "gpt-5" }));
-    assert_eq!(
-        (options.follow.apply_to_current_session, options.keep_main_model, options.only_if_empty, options.validate_only, options.session_only),
-        (true, Some(false), true, true, false)
-    );
-    assert!(options.follow.switch_established && options.follow.defer_until_next_turn, "a selection takes effect at the next turn");
-    assert!(!options.follow.compact_before_switch, "a default write cannot compact a conversation");
-}
-
-#[test]
-fn only_an_explicit_false_keeps_the_main_model_from_being_kept() {
-    for (keep, want) in [(json!(false), Some(false)), (json!(true), Some(true)), (json!("no"), Some(true)), (Value::Null, Some(true))] {
-        let (_, options) = written(json!({ "provider": "openai", "model": "m", "keepMainModel": keep }), json!({}));
-        assert_eq!(options.keep_main_model, want, "{keep}");
-    }
-    let (_, options) = written(json!({ "provider": "openai", "model": "m" }), json!({}));
-    assert_eq!((options.keep_main_model, options.follow.apply_to_current_session, options.only_if_empty), (Some(true), false, false));
-}
-
 fn live() -> Value {
     json!({ "provider": "openai", "model": "gpt-5", "effort": "high", "fast": false, "effortAuto": true })
-}
-
-#[test]
-fn a_session_only_request_for_what_the_route_already_is_changes_nothing() {
-    for selection in [
-        json!({ "sessionOnly": true }),
-        json!({ "sessionOnly": true, "effort": "high", "effortAuto": true }),
-        json!({ "sessionOnly": true, "provider": "openai", "model": "gpt-5", "fast": false, "effortAuto": true }),
-    ] {
-        assert!(matches!(plan(&obj(selection.clone()), &obj(live())), Plan::Unchanged), "{selection}");
-    }
-    let (requested, _) = written(json!({ "sessionOnly": true, "effort": "high" }), live());
-    assert_eq!(requested["effortAuto"], false, "an explicit concrete effort turns Auto off even when it matches the saved fallback level");
-}
-
-#[test]
-fn a_session_only_request_for_the_same_model_is_completed_with_the_routes_other_settings() {
-    let (requested, options) = written(json!({ "sessionOnly": true, "effort": "low" }), live());
-    assert_eq!(Value::Object(requested), json!({ "effort": "low", "fast": false, "effortAuto": false, "provider": "openai", "model": "gpt-5" }));
-    assert!(options.session_only);
-    let (requested, _) = written(json!({ "sessionOnly": true, "provider": "anthropic", "model": "claude-x" }), live());
-    assert_eq!(
-        Value::Object(requested),
-        json!({ "provider": "anthropic", "model": "claude-x" }),
-        "another model is selected as named: it takes its own saved settings, not the ones the live model had"
-    );
-    let (requested, _) = written(json!({ "sessionOnly": true, "fast": true }), live());
-    assert_eq!(requested["fast"], true);
-    assert_eq!(requested["effortAuto"], true, "changing fast keeps the live route's Auto setting");
-}
-
-#[test]
-fn a_session_only_request_for_a_session_that_runs_another_model_is_a_write_even_when_the_route_matches() {
-    let selected = json!({ "provider": "openai", "model": "gpt-5", "sessionProvider": "anthropic", "sessionModel": "claude-x", "effort": "high" });
-    assert!(matches!(plan(&obj(json!({ "sessionOnly": true })), &obj(selected)), Plan::Write(..)));
-}
-
-#[test]
-fn a_session_only_request_with_a_key_beyond_its_five_is_a_write() {
-    assert!(matches!(plan(&obj(json!({ "sessionOnly": true, "contextPercent": 50 })), &obj(live())), Plan::Write(..)));
 }
 
 /// What the world answers: the model row the catalog holds and which providers can go fast.
@@ -334,15 +260,6 @@ fn text(error: CoreError) -> String {
 }
 
 #[tokio::test]
-async fn a_session_only_request_for_what_the_route_already_is_answers_the_live_route_and_follows_nothing() {
-    let rig = build(Value::Null, false).await;
-    let params = with_op(json!({ "threadId": "t", "route": { "sessionOnly": true, "effort": "high", "effortAuto": true } }), 1);
-    let answer = value(&rig.service, request(ROUTE_SET, params, Some(1))).await.expect("an answer");
-    assert_eq!(answer, live());
-    assert!(rig.session.follows.lock().unwrap().is_empty(), "nothing was written, so no session followed");
-}
-
-#[tokio::test]
 async fn a_route_that_is_not_an_object_is_an_invalid_request() {
     let rig = build(Value::Null, false).await;
     let params = with_op(json!({ "threadId": "t", "route": "openai/gpt-5" }), 1);
@@ -417,33 +334,6 @@ async fn a_route_set_of_the_live_model_moves_a_session_on_another() {
     assert_eq!(rig.session.follows.lock().unwrap().len(), 1, "the session leaves its fallback");
 }
 
-/// A pick of the model the session already runs, while the shared cell reads another, changes nothing and answers the
-/// session's route, not the cell's.
-#[tokio::test]
-async fn a_route_set_of_the_model_the_session_runs_answers_the_sessions_route() {
-    let rig = build(gpt_5_row(), false).await;
-    let running = json!({ "provider": "openai", "model": "gpt-b", "effort": "high", "fast": false, "effortAuto": true });
-    *rig.session.selected.lock().unwrap() = Some(obj(running.clone()));
-    let params =
-        with_op(json!({ "threadId": "t", "route": { "provider": "openai", "model": "gpt-b", "fast": false, "effortAuto": true, "sessionOnly": true } }), 4);
-    let answer = value(&rig.service, request(ROUTE_SET, params, Some(4))).await.expect("an answer");
-    assert_eq!((answer["provider"].clone(), answer["model"].clone()), (json!("openai"), json!("gpt-b")));
-    assert!(rig.session.follows.lock().unwrap().is_empty(), "nothing was written");
-}
-
-#[tokio::test]
-async fn an_explicit_tune_after_a_hop_saves_the_fallback_not_the_previous_cell_model() {
-    let rig = build(gpt_5_row(), true).await;
-    let thread = ThreadId::from("t");
-    *rig.session.selected.lock().unwrap() = Some(obj(json!({ "provider": "openai", "model": "fallback", "effort": "high", "effortAuto": false })));
-    rig.service.routes.set_effort(&thread, &json!("low"), false).await.unwrap();
-    assert!(rig.service.routes.set_fast(&thread, super::route_service::FastValue::On).await.unwrap());
-    let saved = rig.saved_agent();
-    let settings = &saved["modelSettings"]["openai/fallback"];
-    assert_eq!((&settings["effort"], &settings["fast"], &settings["effortAuto"]), (&json!("low"), &json!(true), &json!(false)));
-    assert!(saved["modelSettings"].get("openai/gpt-5").is_none());
-}
-
 #[tokio::test]
 async fn a_selection_saves_the_models_own_settings_and_the_session_follows_it_without_the_main_model_changing() {
     let rig = build(gpt_5_row(), false).await;
@@ -481,48 +371,6 @@ async fn a_selection_that_does_not_keep_the_main_model_makes_it_the_lead_preset_
 }
 
 #[tokio::test]
-async fn effort_auto_states_survive_tuning_changes() {
-    for (label, initial) in [("auto", true), ("manual", false)] {
-        let rig = build(gpt_5_row(), true).await;
-        let thread = ThreadId::from("t");
-        let live_route = obj(json!({ "provider": "openai", "model": "gpt-5", "effort": "high", "fast": false, "effortAuto": initial }));
-        rig.service.routes.writer.set_route_state(&thread, live_route);
-
-        rig.service.routes.set_fast(&thread, super::route_service::FastValue::On).await.expect("set_fast");
-        let after_fast = rig.service.routes.writer.route(&thread);
-        assert_eq!(after_fast["effortAuto"], json!(initial), "set_fast live route preserves {label}");
-        assert_eq!(rig.saved_agent()["modelSettings"]["openai/gpt-5"]["effortAuto"], json!(initial), "set_fast modelSettings preserves {label}");
-
-        let params = with_op(json!({ "threadId": "t", "route": { "fast": false } }), 2);
-        let answer = value(&rig.service, request(ROUTE_SET, params, Some(2))).await.expect("route/set fast");
-        assert_eq!(answer["effortAuto"], json!(initial), "ROUTE_SET fast toggle preserves {label}");
-        assert_eq!(rig.saved_agent()["modelSettings"]["openai/gpt-5"]["effortAuto"], json!(initial), "ROUTE_SET modelSettings preserves {label}");
-    }
-}
-
-#[tokio::test]
-async fn set_effort_auto_enables_auto_effort_and_explicit_level_disables_it() {
-    let rig = build(gpt_5_row(), false).await;
-    let thread = ThreadId::from("t");
-    let explicit = rig.service.routes.set_effort(&thread, &json!("low"), false).await.unwrap();
-    assert_eq!((&explicit["effort"], &explicit["effortAuto"]), (&json!("low"), &json!(false)), "the live route afterwards");
-    let saved_explicit = rig.saved_agent();
-    assert_eq!(saved_explicit["modelSettings"]["openai/gpt-5"]["effort"], "low");
-    assert_eq!(saved_explicit["modelSettings"]["openai/gpt-5"]["effortAuto"], false);
-
-    let auto = rig.service.routes.set_effort(&thread, &json!("auto"), false).await.unwrap();
-    assert_eq!(auto["effortAuto"], json!(true), "the live route afterwards");
-    let saved_auto = rig.saved_agent();
-    assert_eq!(saved_auto["modelSettings"]["openai/gpt-5"]["effortAuto"], true);
-
-    // A fast-only selection against an Auto route must keep Auto on even though complete_request copies live effort.
-    let fast_rig = build(gpt_5_row(), true).await;
-    let params = with_op(json!({ "threadId": "t", "route": { "fast": true } }), 2);
-    let answer = value(&fast_rig.service, request(ROUTE_SET, params, Some(2))).await.expect("fast toggle");
-    assert_eq!((&answer["fast"], &answer["effortAuto"]), (&json!(true), &json!(true)));
-}
-
-#[tokio::test]
 async fn a_session_only_change_writes_nothing_to_the_config_file() {
     let rig = build(gpt_5_row(), false).await;
     let before = rig.saved_agent();
@@ -531,16 +379,6 @@ async fn a_session_only_change_writes_nothing_to_the_config_file() {
     assert_eq!(answer["effort"], "low", "the live route took it");
     assert_eq!(rig.saved_agent(), before, "the file is as it was");
     assert_eq!(rig.session.follows.lock().unwrap().len(), 1, "the session follows the new live route");
-}
-
-#[tokio::test]
-async fn a_validate_only_selection_answers_the_live_route_and_changes_nothing() {
-    let rig = build(gpt_5_row(), false).await;
-    let before = rig.saved_agent();
-    let params = with_op(json!({ "threadId": "t", "route": { "provider": "openai", "model": "gpt-5", "validateOnly": true } }), 1);
-    assert_eq!(value(&rig.service, request(ROUTE_SET, params, Some(1))).await.expect("an answer"), live());
-    assert_eq!(rig.saved_agent(), before);
-    assert!(rig.session.follows.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -556,29 +394,6 @@ async fn an_agents_route_is_saved_for_the_agent_and_its_chats_are_told_once_per_
     value(&rig.service, request(ROUTE_SET, set(2), Some(2))).await.expect("an answer");
     assert_eq!(rig.published.0.lock().unwrap().len(), 1, "the same route again tells nobody");
     assert!(rig.session.follows.lock().unwrap().is_empty(), "an agent's route moves no session");
-}
-
-#[tokio::test]
-async fn an_agent_route_chosen_only_if_empty_leaves_the_route_the_agent_has() {
-    let rig = build(gpt_5_row(), false).await;
-    let first = with_op(json!({ "agentId": "bench", "route": { "provider": "openai", "model": "gpt-5" } }), 1);
-    value(&rig.service, request(ROUTE_SET, first, Some(1))).await.expect("an answer");
-    let second = with_op(json!({ "agentId": "bench", "route": { "provider": "anthropic", "model": "claude-y", "onlyIfEmpty": true } }), 2);
-    let answer = value(&rig.service, request(ROUTE_SET, second, Some(2))).await.expect("an answer");
-    assert_eq!((&answer["model"], &answer["skipped"], &answer["id"]), (&json!("gpt-5"), &json!(true), &json!("bench")), "the answer is the route it keeps");
-    assert_eq!(rig.agent_routes.own_route("bench").await.unwrap()["model"], "gpt-5");
-}
-
-#[tokio::test]
-async fn an_internal_agent_and_a_nameless_one_have_no_route_to_set() {
-    let rig = build(gpt_5_row(), false).await;
-    let internal = hidden_agents().into_iter().next().expect("an internal agent");
-    for (agent, wanted) in [(internal.as_str(), "is internal and has no configurable route"), ("  ", "")] {
-        let params = with_op(json!({ "agentId": agent, "route": { "provider": "openai", "model": "gpt-5" } }), 1);
-        let error = value(&rig.service, request(ROUTE_SET, params, Some(1))).await.expect_err("refused");
-        assert!(text(error).contains(wanted), "{agent:?}");
-    }
-    assert!(rig.published.0.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

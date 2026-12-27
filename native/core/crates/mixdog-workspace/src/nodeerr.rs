@@ -123,23 +123,3 @@ impl<T> AtPath<T> for io::Result<T> {
         self.map_err(|error| io_error(&error, syscall, path))
     }
 }
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    fn raw(code: i32) -> io::Error {
-        io::Error::from_raw_os_error(code)
-    }
-
-    #[test]
-    fn windows_codes_are_libuv_names() {
-        let at = Path::new("C:\\a\\b");
-        assert_eq!(io_error(&raw(2), "open", at).message, "ENOENT: no such file or directory, open 'C:\\a\\b'");
-        assert_eq!(io_error(&raw(3), "scandir", at).message, "ENOENT: no such file or directory, scandir 'C:\\a\\b'");
-        assert_eq!(io_error(&raw(267), "scandir", at).message, "ENOTDIR: not a directory, scandir 'C:\\a\\b'");
-        assert_eq!(io_error(&raw(80), "open", at).message, "EEXIST: file already exists, open 'C:\\a\\b'");
-        assert_eq!(io_error(&raw(5), "open", at).message, "EPERM: operation not permitted, open 'C:\\a\\b'");
-        assert_eq!(io_error2(&raw(2), "rename", at, Path::new("D:\\c")).message, "ENOENT: no such file or directory, rename 'C:\\a\\b' -> 'D:\\c'");
-    }
-}

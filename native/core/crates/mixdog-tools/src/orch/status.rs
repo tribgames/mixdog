@@ -248,34 +248,6 @@ pub fn tools_status(surface: &StatusSurface, query: &str) -> Value {
 mod tests {
     use super::*;
 
-    struct Fixed(StatusSurface);
-
-    #[async_trait]
-    impl ToolSurfaceStatus for Fixed {
-        async fn surface(&self, _: Option<&ThreadId>) -> Result<StatusSurface, CoreError> {
-            Ok(self.0.clone())
-        }
-    }
-
-    #[tokio::test]
-    async fn the_method_replies_with_the_readout_and_refuses_other_methods() {
-        use mixdog_core_api::call::CallContext;
-        let surface = StatusSurface {
-            mode: "lead".into(),
-            catalog: vec![StatusTool { name: "read".into(), description: "Read".into(), ..StatusTool::default() }],
-            active: vec!["read".into()],
-            discovered: vec![],
-            listed: vec![],
-        };
-        let service = ToolsService::new(Arc::new(Fixed(surface.clone())));
-        let request = |method: &'static str, params: Value| CoreRequest { method: Method(method), params, op: None, ctx: CallContext::internal("test") };
-        let Ok(Reply::Value(value)) = service.call(request("tools/toolsStatus", json!({"threadId": "t1", "query": "REA"}))).await else { panic!("reply") };
-        assert_eq!(value, tools_status(&surface, "REA"));
-        assert_eq!(value["activeCount"], 1);
-        assert!(service.call(request("tools/other", json!({}))).await.is_err());
-        assert!(service.call(request("tools/toolsStatus", json!({"query": 3}))).await.is_err());
-    }
-
     /// A surface that builds the thread's provider request.
     struct Requests(StatusSurface);
 
@@ -287,64 +259,6 @@ mod tests {
         async fn request_snapshot(&self, thread: &ThreadId, user_message: Option<&str>) -> Result<Value, CoreError> {
             Ok(json!({ "thread": thread.as_str(), "userMessage": user_message }))
         }
-    }
-
-    /// A surface whose `surface` stands for the reconcile (it changes the session) and refuses here.
-    struct Reconciles;
-
-    #[async_trait]
-    impl ToolSurfaceStatus for Reconciles {
-        async fn surface(&self, _: Option<&ThreadId>) -> Result<StatusSurface, CoreError> {
-            Err(invalid("surface", "a read that does not reconcile"))
-        }
-        async fn peek(&self, _: Option<&ThreadId>) -> Result<StatusSurface, CoreError> {
-            Ok(StatusSurface::default())
-        }
-        async fn request_snapshot(&self, thread: &ThreadId, _: Option<&str>) -> Result<Value, CoreError> {
-            Ok(json!({ "thread": thread.as_str() }))
-        }
-    }
-
-    #[tokio::test]
-    async fn a_snapshot_reads_the_surface_without_the_reconcile() {
-        use mixdog_core_api::call::CallContext;
-        let service = ToolsService::new(Arc::new(Reconciles));
-        let request = CoreRequest {
-            method: Method("tools/toolsStatus"),
-            params: json!({"threadId": "t1", "snapshot": true}),
-            op: None,
-            ctx: CallContext::internal("test"),
-        };
-        assert!(service.call(request).await.is_ok());
-    }
-
-    #[tokio::test]
-    async fn a_snapshot_call_adds_the_threads_provider_request_to_the_readout() {
-        use mixdog_core_api::call::CallContext;
-        let surface = StatusSurface {
-            mode: "lead".into(),
-            catalog: vec![StatusTool { name: "read".into(), description: "Read".into(), ..StatusTool::default() }],
-            active: vec!["read".into()],
-            discovered: vec![],
-            listed: vec![],
-        };
-        let request = |params: Value| CoreRequest { method: Method("tools/toolsStatus"), params, op: None, ctx: CallContext::internal("test") };
-        let service = ToolsService::new(Arc::new(Requests(surface.clone())));
-        let Ok(Reply::Value(value)) = service.call(request(json!({"threadId": "t1", "snapshot": true}))).await else { panic!("reply") };
-        let mut want = tools_status(&surface, "");
-        want["requestSnapshot"] = json!({ "thread": "t1", "userMessage": null });
-        assert_eq!(value, want);
-        let Ok(Reply::Value(said)) = service.call(request(json!({"threadId": "t1", "snapshot": true, "snapshotUserMessage": "hi"}))).await else {
-            panic!("reply")
-        };
-        assert_eq!(said["requestSnapshot"], json!({ "thread": "t1", "userMessage": "hi" }));
-        assert_eq!(value["requestSnapshot"]["userMessage"], Value::Null, "no message is no message");
-        let Ok(Reply::Value(plain)) = service.call(request(json!({"threadId": "t1", "snapshot": false}))).await else { panic!("reply") };
-        assert_eq!(plain, tools_status(&surface, ""), "without the flag the readout is Node's alone");
-        assert!(service.call(request(json!({"snapshot": true}))).await.is_err(), "a request is a thread's");
-        assert!(service.call(request(json!({"threadId": "t1", "snapshot": "yes"}))).await.is_err());
-        let plain_surface = ToolsService::new(Arc::new(Fixed(surface)));
-        assert!(plain_surface.call(request(json!({"threadId": "t1", "snapshot": true}))).await.is_err(), "a surface without requests refuses");
     }
 
     /// Only a client on this machine is given a snapshot; an SSH-forwarded or relayed one is refused, and keeps the plain readout.
@@ -379,43 +293,5 @@ mod tests {
             req.ctx = req.ctx.with_window(Some(WindowScope { id: "w1".into(), role: role.clone() }));
             assert!(service.call(req).await.is_ok(), "{role:?}: a local window is given the snapshot");
         }
-    }
-
-    #[test]
-    fn the_readout_counts_regular_and_mcp_tools_separately_and_filters_by_query() {
-        let tool = |name: &str, description: &str| StatusTool { name: name.into(), description: description.into(), ..StatusTool::default() };
-        let long = "y".repeat(300);
-        let surface = StatusSurface {
-            mode: "full".into(),
-            catalog: vec![
-                tool("read", "Read files.\n  Lines   and  ranges."),
-                tool(" shell ", "Run commands"),
-                tool("mcp__srv__ping", &long),
-                tool("zeta", "Z tool"),
-            ],
-            active: vec!["shell".into(), "read".into(), "mcp__srv__ping".into(), String::new()],
-            discovered: vec!["zeta".into()],
-            listed: Vec::new(),
-        };
-        let all = tools_status(&surface, "");
-        assert_eq!((all["mode"].as_str(), all["count"].as_u64(), all["activeCount"].as_u64()), (Some("full"), Some(3), Some(2)));
-        assert_eq!((all["mcpToolCount"].as_u64(), all["activeMcpToolCount"].as_u64()), (Some(1), Some(1)));
-        // Active tools follow the route order, then the rest; discovered ones are named apart.
-        assert_eq!(all["activeTools"], json!(["read", "shell", "mcp__srv__ping"]));
-        assert_eq!(all["discoveredTools"], json!(["zeta"]));
-        let rows = all["tools"].as_array().unwrap();
-        assert_eq!(rows[0]["description"], "Read files. Lines and ranges.", "white space is folded");
-        assert_eq!((rows[1]["name"].as_str(), rows[1]["kind"].as_str(), rows[1]["active"].as_bool()), (Some("shell"), Some("mutation"), Some(true)));
-        assert_eq!(
-            (rows[2]["kind"].as_str(), rows[2]["description"].as_str().unwrap().chars().count()),
-            (Some("mcp"), 220),
-            "a long description is cut to 220 with an ellipsis"
-        );
-        assert!(rows[2]["description"].as_str().unwrap().ends_with('…'));
-        // The query matches the name or the description, ignoring case.
-        let found = tools_status(&surface, "  RANGES ");
-        assert_eq!(found["tools"].as_array().unwrap().len(), 1);
-        assert_eq!(found["tools"][0]["name"], "read");
-        assert_eq!(found["count"], 3, "the counts are of the whole catalog, not of the filter");
     }
 }

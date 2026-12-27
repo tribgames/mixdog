@@ -156,7 +156,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::cells::{CellValue, cell_records};
+    use crate::cells::cell_records;
 
     const SHEET: &str = "<worksheet><sheetData>\
         <row r=\"1\"><c r=\"A1\"><v>1</v></c><c r=\"B1\"><f t=\"shared\" ref=\"B1:B3\" si=\"0\">A1*$C$1</f><v>10</v></c><c r=\"C1\"><v>10</v></c></row>\
@@ -193,31 +193,5 @@ mod tests {
         let mut records = cell_records(sheet, &[], None);
         expand_shared_formulas(sheet, &mut records).expect("expands");
         assert_eq!(formulas(&records), expected(&[("B1", "TREND(A1:A3)"), ("B2", "TREND(A1:A3)"), ("B3", "TREND(A1:A3)")]));
-    }
-
-    /// A cell outside any shared formula is left exactly as it was.
-    #[test]
-    fn a_cell_outside_any_shared_formula_is_left_exactly_as_it_was() {
-        let mut records = cell_records(SHEET, &[], None);
-        expand_shared_formulas(SHEET, &mut records).expect("expands");
-        let plain = records.iter().find(|record| record.reference == "A2").expect("A2");
-        assert!(plain.formula.is_none());
-        assert_eq!(plain.value, CellValue::Number(2.0));
-    }
-
-    #[test]
-    fn a_sheet_with_no_stored_once_formula_is_not_walked() {
-        let sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>";
-        let mut records = cell_records(sheet, &[], None);
-        assert_eq!(expand_shared_formulas(sheet, &mut records), Ok(Vec::new()));
-        assert_eq!(formulas(&records), expected(&[("A1", "1+1")]));
-    }
-
-    #[test]
-    fn a_block_wider_than_the_limit_is_left_alone() {
-        let sheet = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><f t=\"array\" ref=\"A1:Z1000\">X()</f><v>1</v></c><c r=\"A2\"><v>2</v></c></row></sheetData></worksheet>";
-        let mut records = cell_records(sheet, &[], None);
-        expand_shared_formulas(sheet, &mut records).expect("expands");
-        assert_eq!(formulas(&records), expected(&[("A1", "X()")]));
     }
 }

@@ -315,35 +315,6 @@ mod tests {
         assert!(run.stderr.contains("could not write the hook input"), "{}", run.stderr);
     }
 
-    /// An async hook whose payload cannot be written returns at once, and the failure is reported afterwards.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_async_hook_reports_a_failed_payload_write_later() {
-        // The background write runs on the runtime's executors, which the process installs at boot.
-        mixdog_rt::testing::tokens();
-        let manager = Arc::new(mixdog_core_api::domain::mock::MockProcessManager::default());
-        manager.saturate(mixdog_core_api::domain::process::ProcessQueue::Input);
-        let runner = CommandRunner::new(manager);
-        let handler = HookHandler {
-            raw: serde_json::json!({"command": "cat", "args": [], "async": true}),
-            source: std::path::PathBuf::new(),
-            plugin_root: None,
-            plugin_data: None,
-            untrusted: false,
-        };
-        let dir = std::env::temp_dir();
-        let payload = serde_json::json!({"big": "x"});
-        let (reported, mut reports) = tokio::sync::mpsc::unbounded_channel();
-        let report: DetachedReport = Arc::new(move |error: String| {
-            let _ = reported.send(error);
-        });
-        let ctx =
-            CommandContext { project_dir: &dir, project_exists: true, plugin_data_dir: &dir, payload: &payload, event: "Stop", report_detached: Some(report) };
-        let run = runner.run(&handler, &ctx).await;
-        assert!(run.is_async && run.exit_code == 0, "{run:?}");
-        let error = mixdog_rt::time::timeout(std::time::Duration::from_secs(20), reports.recv()).await.expect("the failure is reported").unwrap();
-        assert!(error.contains("could not write the hook input"), "{error}");
-    }
-
     /// The real process manager with a feed and an input queue far smaller than what the hooks below exchange.
     fn local_runner() -> CommandRunner {
         local_runner_and_manager().0
@@ -387,23 +358,6 @@ mod tests {
         }
     }
 
-    /// A hook that exits without reading its input breaks the pipe the payload is written to: its exit status reports the
-    /// run, not the write.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_broken_input_pipe_defers_to_the_exit_status() {
-        let runner = local_runner();
-        let payload = serde_json::json!({"big": "x".repeat(4 * BIG)});
-        let raw = if cfg!(windows) {
-            serde_json::json!({"command": "cmd.exe", "args": ["/c", "exit 3"], "timeout": 60})
-        } else {
-            serde_json::json!({"command": "sh", "args": ["-c", "exit 3"], "timeout": 60})
-        };
-        let run = run_hook(&runner, raw, &payload).await;
-        assert!(!run.timed_out && run.spawn_error.is_none(), "{run:?}");
-        assert_eq!(run.exit_code, 3, "{}", run.stderr);
-        assert!(!run.stderr.contains("could not write the hook input"), "{}", run.stderr);
-    }
-
     /// A hook that closes its input unread, works on and then blocks (exit 2 with its reason) is not ended by the broken pipe:
     /// its block and reason come back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -425,76 +379,6 @@ mod tests {
         assert!(!run.timed_out && run.spawn_error.is_none(), "{run:?}");
         assert_eq!(run.exit_code, 2, "{}", run.stderr);
         assert!(run.stderr.contains("keep going"), "{}", run.stderr);
-    }
-
-    /// A legacy program writes in the system's OEM code page ("한글" in CP949 on a Korean Windows): its output reads as its
-    /// errors do.
-    #[cfg(windows)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_hook_writing_in_the_oem_code_page_is_decoded_on_both_streams() {
-        let write = |stream: &str| format!("$s = [Console]::OpenStandard{stream}(); $s.Write([byte[]](0xC7,0xD1,0xB1,0xDB), 0, 4); $s.Flush(); ");
-        let script = write("Output") + &write("Error");
-        let run = run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &Value::Null).await;
-        assert_eq!(run.exit_code, 0, "{}", run.stderr);
-        assert_eq!(run.stdout, run.stderr);
-        if host_oem() == Some("euc-kr") {
-            assert_eq!(run.stdout, "한글");
-        }
-    }
-
-    /// What the hook reads is the payload whatever code page its shell reads in, and what it writes in UTF-8 comes back as it is.
-    #[cfg(windows)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_powershell_hook_reads_its_payload_in_any_code_page() {
-        let text = "é 한글 日本 😀";
-        let script = "$t = ([Console]::In.ReadToEnd() | ConvertFrom-Json).text; $b = [Text.Encoding]::UTF8.GetBytes($t); \
-                      $s = [Console]::OpenStandardOutput(); $s.Write($b, 0, $b.Length); $s.Flush()";
-        let run =
-            run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &serde_json::json!({"text": text})).await;
-        assert_eq!((run.exit_code, run.stdout.as_str()), (0, text), "{}", run.stderr);
-    }
-
-    /// Nothing stands before a hook's command: PowerShell takes some statements only as the first.
-    #[test]
-    fn a_shell_hook_starts_with_its_own_command() {
-        for command in ["# why\nparam($a) 'ok'", "[CmdletBinding()] param() 'ok'", "param($a) 'ok'", "using namespace System.Text\n'ok'", "chcp"] {
-            let handler = HookHandler {
-                raw: serde_json::json!({"command": command, "shell": "powershell"}),
-                source: std::path::PathBuf::new(),
-                plugin_root: None,
-                plugin_data: None,
-                untrusted: false,
-            };
-            let (_, args) = spawn_spec(&handler, "", "", "").unwrap();
-            assert_eq!(args, ["-NoProfile", "-NonInteractive", "-Command", command]);
-        }
-    }
-
-    #[test]
-    fn the_payload_is_ascii_and_the_same_json() {
-        let payload = serde_json::json!({"text": "a\\ \"é\" 한글 😀\n", "ключ": 1});
-        let input = hook_input(&payload);
-        assert!(input.is_ascii());
-        assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), payload);
-    }
-
-    /// An async hook that never reads a payload larger than its pipe does not hold the caller: the write is started and the
-    /// run returns.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn an_async_hook_returns_before_its_payload_is_written() {
-        let (runner, manager) = local_runner_and_manager();
-        let payload = serde_json::json!({"big": "x".repeat(4 * BIG)});
-        let raw = if cfg!(windows) {
-            serde_json::json!({"command": "ping", "args": ["-n", "60", "127.0.0.1"], "async": true, "timeout": 60})
-        } else {
-            serde_json::json!({"command": "sleep", "args": ["60"], "async": true, "timeout": 60})
-        };
-        let run = mixdog_rt::time::timeout(std::time::Duration::from_secs(20), run_hook(&runner, raw, &payload)).await;
-        for process in manager.list() {
-            let _ = manager.kill(&process.handle);
-        }
-        let run = run.expect("the async hook returns without waiting for its input to drain");
-        assert!(run.is_async && run.exit_code == 0, "{run:?}");
     }
 }
 

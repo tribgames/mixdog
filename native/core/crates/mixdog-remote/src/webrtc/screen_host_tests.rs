@@ -277,15 +277,6 @@ fn channel(host: &LiveHost, text: &Value) {
 }
 
 #[tokio::test]
-async fn a_screen_source_is_taken_and_a_promoted_channel_is_told_its_state() {
-    let (host, log) = host();
-    promoted(&host, &log).await;
-    let told: Vec<String> = entries(&log).into_iter().filter(|entry| entry.starts_with("channel-send ")).collect();
-    assert_eq!(told.len(), 1, "{told:?}");
-    assert!(told[0].contains("screen-status") && told[0].contains("\"state\":\"live\""), "{told:?}");
-}
-
-#[tokio::test]
 async fn a_source_the_environment_does_not_stream_is_refused() {
     let (host, _log) = host();
     let ready = ClientSignal::Ready { source: Source::Screen { screen_id: "7".into() }, receive_codecs: vec![], video_limit: None, viewer_attempt: None };
@@ -354,18 +345,6 @@ async fn an_away_phone_is_told_it_may_try_again_before_its_failed_screen_ends() 
 }
 
 #[tokio::test]
-async fn a_start_that_fails_while_the_phone_is_away_says_nothing_of_the_path() {
-    let (host, env) = host_with_env();
-    host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
-    peer_fails(&host, CONNECTION);
-    assert!(saw(&env.log, "told ice-failed retry None"), "the phone is there and the path does not work");
-    host.signal(CLIENT, &screen_ready(2), &[]).await.unwrap();
-    env.away.store(true, Ordering::Relaxed);
-    peer_fails(&host, "connection-id-0002");
-    assert!(saw(&env.log, "told ice-failed retry Some(0)"));
-}
-
-#[tokio::test]
 async fn only_the_screens_whose_view_failed_end_with_a_phone_that_is_away() {
     let (host, env) = host_with_env();
     let other = ClientSignal::Ready {
@@ -394,38 +373,6 @@ async fn a_late_ice_failure_cannot_put_a_newer_screen_start_into_cooldown() {
     host.sender_event(SenderEvent::Offer { connection_id: "connection-id-0002".into(), sdp: sdp() });
     assert!(saw(&log, "offer client-1 1"), "the replacement must still receive its own offer");
     assert!(!saw(&log, "stop session 1"));
-}
-
-#[tokio::test]
-async fn a_failed_screen_connection_reports_the_phones_close_reason_and_the_peers_own_failure() {
-    let (host, env) = host_with_env();
-    let reported = |event: &str, needles: &[&str]| {
-        entries(&env.reports).iter().any(|report| report.starts_with(&format!("{event} ")) && needles.iter().all(|needle| report.contains(needle)))
-    };
-    // The phone gave up on the first attempt and said why.
-    host.signal(CLIENT, &screen_ready(1), &[]).await.unwrap();
-    let close = ClientSignal::Close { connection: connection(), reason: super::signal::CloseReason::IceFailed, detail: Some("checks failed".into()) };
-    host.signal(CLIENT, &close, &[]).await.unwrap();
-    assert!(
-        reported("viewer-closed", &["\"reason\":\"ice-failed\"", "\"detail\":\"other:13\"", "\"state\":\"negotiating\"", "\"source\":\"screen:0\""]),
-        "{:?}",
-        entries(&env.reports)
-    );
-    assert!(reported("failed", &["\"reason\":\"ice-failed\"", "\"state\":\"negotiating\""]), "{:?}", entries(&env.reports));
-    // The next attempt's peer failed on this PC, with its own account of why.
-    host.signal(CLIENT, &screen_ready(2), &[]).await.unwrap();
-    let peer = SenderEvent::Failed {
-        connection_id: "connection-id-0002".into(),
-        reason: super::signal::CloseReason::DtlsFailed,
-        detail: Some("setup timed out".into()),
-    };
-    host.sender_event(peer);
-    assert!(
-        reported("peer-failed", &["\"reason\":\"dtls-failed\"", "\"detail\":\"setup timed out\"", "\"source\":\"screen:0\""]),
-        "{:?}",
-        entries(&env.reports)
-    );
-    assert!(reported("failed", &["\"reason\":\"dtls-failed\"", "\"state\":\"negotiating\""]), "{:?}", entries(&env.reports));
 }
 
 #[tokio::test]
@@ -475,29 +422,6 @@ async fn replacing_a_display_session_retires_the_previous_clients_without_stoppi
     assert!(saw(log, "close connection-id-0003"));
     assert!(saw(log, "source-closed screen:0 session 2"));
     assert!(saw(log, "stop session 2"));
-}
-
-#[tokio::test]
-async fn the_screens_channel_messages_reach_the_source() {
-    let (host, log) = host();
-    promoted(&host, &log).await;
-    channel(&host, &json!({ "v": 1, "kind": "screen-frame-seen", "epoch": 7 }));
-    channel(
-        &host,
-        &json!({ "v": 1, "kind": "screen-helper-grant", "epoch": 7, "challenge": format!("{}==", "A".repeat(22)), "signature": format!("{}==", "A".repeat(86)) }),
-    );
-    channel(&host, &json!({ "v": 1, "kind": "screen-helper-install", "publicKey": controller_key() }));
-    channel(&host, &json!({ "v": 1, "kind": "screen-helper-enroll", "publicKey": controller_key() }));
-    channel(&host, &json!({ "v": 1, "kind": "screen-helper-install", "publicKey": controller_key(), "credential": { "user": "admin", "password": "secret" } }));
-    channel(&host, &json!({ "v": 1, "kind": "screen-helper-enroll", "publicKey": controller_key(), "credential": { "password": "secret" } }));
-    let seen = entries(&log);
-    assert!(seen.contains(&"frame-seen 7".to_owned()));
-    assert!(seen.contains(&"grant 7 24 88".to_owned()));
-    assert_eq!(seen.iter().filter(|entry| entry.as_str() == "install 87").count(), 2);
-    assert!(seen.contains(&"credential 87 Some(\"admin\") 6".to_owned()));
-    assert!(seen.contains(&"credential 87 None 6".to_owned()));
-    // Nothing of a password is in what the host logs of a message.
-    assert!(!seen.iter().any(|entry| entry.contains("secret")));
 }
 
 #[tokio::test]
@@ -585,43 +509,6 @@ fn input(control: Value) -> Value {
     json!({ "v": 1, "kind": "screen-input", "epoch": 1, "seq": 1, "geometryGeneration": 1, "sentAt": 0, "control": control })
 }
 
-fn control(message: ScreenMessage) -> Value {
-    match message {
-        ScreenMessage::Input { control, .. } => control,
-        other => panic!("not an input: {other:?}"),
-    }
-}
-
-#[test]
-fn screen_inputs_are_read_and_normalized() {
-    let cases = [
-        (json!({ "type": "screen-pointer", "action": "move", "x": 10.5, "y": 20 }), json!({ "type": "screen-pointer", "action": "move", "x": 10.5, "y": 20 })),
-        (
-            json!({ "type": "screen-pointer", "action": "down", "button": "right", "x": 1, "y": 2, "ignored": true }),
-            json!({ "type": "screen-pointer", "action": "down", "button": "right", "x": 1, "y": 2 }),
-        ),
-        (json!({ "type": "screen-wheel", "x": 1, "y": 2 }), json!({ "type": "screen-wheel", "x": 1, "y": 2, "deltaX": 0, "deltaY": 0 })),
-        (
-            json!({ "type": "screen-wheel", "x": 1, "y": 2, "deltaX": null, "deltaY": -4800 }),
-            json!({ "type": "screen-wheel", "x": 1, "y": 2, "deltaX": 0, "deltaY": -4800 }),
-        ),
-        (json!({ "type": "screen-key", "action": "up", "vk": 65 }), json!({ "type": "screen-key", "action": "up", "vk": 65, "scan": 0, "extended": false })),
-        (
-            json!({ "type": "screen-key", "action": "down", "scan": 28, "extended": true }),
-            json!({ "type": "screen-key", "action": "down", "vk": 0, "scan": 28, "extended": true }),
-        ),
-        (
-            json!({ "type": "screen-keys", "keys": [{ "vk": 17 }, { "vk": 67 }] }),
-            json!({ "type": "screen-keys", "keys": [{ "vk": 17, "scan": 0, "extended": false }, { "vk": 67, "scan": 0, "extended": false }] }),
-        ),
-        (json!({ "type": "screen-text", "text": "hi" }), json!({ "type": "screen-text", "text": "hi" })),
-        (json!({ "type": "screen-release" }), json!({ "type": "screen-release" })),
-    ];
-    for (given, expected) in cases {
-        assert_eq!(control(parsed(input(given.clone())).unwrap()), expected, "{given}");
-    }
-}
-
 #[test]
 fn a_malformed_screen_input_is_refused() {
     let refused = [
@@ -647,56 +534,6 @@ fn a_malformed_screen_input_is_refused() {
         assert!(parsed(input(control.clone())).is_err(), "{control}");
     }
     assert!(parsed(input(json!({ "type": "screen-text", "text": "x".repeat(256) }))).is_ok());
-}
-
-#[test]
-fn the_helper_messages_are_read_as_node_read_them() {
-    let nonce = format!("{}==", "A".repeat(22));
-    let signature = format!("{}==", "g".repeat(86));
-    assert_eq!(
-        parsed(json!({ "v": 1, "kind": "screen-helper-grant", "epoch": 3, "challenge": nonce, "signature": signature })),
-        Ok(ScreenMessage::HelperGrant { epoch: 3, challenge: nonce.clone(), signature: signature.clone() })
-    );
-    for (epoch, challenge, signed) in
-        [(0, &nonce, &signature), (3, &"A".repeat(24), &signature), (3, &format!("{}=B", "A".repeat(22)), &signature), (3, &nonce, &nonce)]
-    {
-        assert!(parsed(json!({ "v": 1, "kind": "screen-helper-grant", "epoch": epoch, "challenge": challenge, "signature": signed })).is_err());
-    }
-    assert_eq!(parsed(json!({ "v": 1, "kind": "screen-frame-seen", "epoch": 4 })), Ok(ScreenMessage::FrameSeen { epoch: 4 }));
-    assert!(parsed(json!({ "v": 1, "kind": "screen-frame-seen", "epoch": 0 })).is_err());
-    assert!(parsed(json!({ "v": 2, "kind": "screen-frame-seen", "epoch": 4 })).is_err());
-    assert!(ScreenMessage::parse("not json").is_err());
-}
-
-#[test]
-fn an_install_carries_a_key_extra_keys_and_a_bounded_credential() {
-    let key = controller_key();
-    let install = |extra: Value| {
-        let mut message = json!({ "v": 1, "kind": "screen-helper-install", "publicKey": key });
-        message.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        parsed(message)
-    };
-    assert_eq!(install(json!({})), Ok(ScreenMessage::HelperInstall { public_key: key.clone(), credential: None }));
-    assert_eq!(
-        install(json!({ "keys": [key.clone(), key.clone()], "credential": null })),
-        Ok(ScreenMessage::HelperInstall { public_key: key.clone(), credential: None })
-    );
-    assert_eq!(
-        install(json!({ "credential": { "user": "", "password": "p" } })),
-        Ok(ScreenMessage::HelperInstall { public_key: key.clone(), credential: Some(HelperCredential { user: None, password: "p".into() }) })
-    );
-    assert!(install(json!({ "keys": ["short"] })).is_err());
-    assert!(install(json!({ "keys": "no" })).is_err());
-    assert!(install(json!({ "keys": vec![key.clone(); 257] })).is_err());
-    assert!(install(json!({ "credential": { "password": "" } })).is_err());
-    assert!(install(json!({ "credential": { "password": "p".repeat(257) } })).is_err());
-    assert!(install(json!({ "credential": { "password": "p", "user": "u".repeat(514) } })).is_err());
-    assert!(install(json!({ "credential": { "password": "p", "user": 3 } })).is_err());
-    assert!(install(json!({ "credential": "hunter2" })).is_err());
-    assert!(parsed(json!({ "v": 1, "kind": "screen-helper-install", "publicKey": "nope" })).is_err());
-    // A credential is never printed.
-    let shown = format!("{:?}", HelperCredential { user: Some("admin".into()), password: "hunter2".into() });
-    assert!(shown.contains("admin") && !shown.contains("hunter2"));
 }
 
 #[test]

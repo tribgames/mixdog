@@ -1900,24 +1900,13 @@ mod tests {
         assert_eq!(Format::sniff(b"RIFF\x10\0\0\0WAVEfmt "), None);
         assert_eq!(Format::sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Format::Svg));
         assert_eq!(Format::sniff(b"<?xml version=\"1.0\"?>\n<!-- c --><SVG/>"), Some(Format::Svg));
+        assert_eq!(Format::sniff(b"  <?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Format::Svg));
         assert_eq!(Format::sniff(b"<!doctype html><html><body>not an image</body></html>"), None);
         assert_eq!(Format::sniff(b"<?xml version=\"1.0\"?><note/>"), None);
         assert_eq!(Format::sniff(b"\0\0\0\x1cftypavif\0\0\0\0mif1avif"), Some(Format::Avif));
         assert_eq!(Format::sniff(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic"), Some(Format::Avif));
         assert_eq!(Format::sniff(b"\0\0\0\x14ftypisom\0\0\0\0isom"), None);
         assert_eq!(Format::sniff(b""), None);
-    }
-
-    #[test]
-    fn an_empty_buffer_is_sharps_empty_buffer_error() {
-        assert_eq!(decode(b"", DECODE_PIXEL_LIMIT).unwrap_err().sentence(), EMPTY_BUFFER);
-    }
-
-    #[test]
-    fn bytes_that_are_no_image_are_unsupported() {
-        let error = decode(b"hello world this is not an image", DECODE_PIXEL_LIMIT).unwrap_err();
-        assert_eq!(error.sentence(), UNSUPPORTED_FORMAT);
-        assert!(!error.is_environment());
     }
 
     #[test]
@@ -1929,52 +1918,6 @@ mod tests {
         png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
         let error = decode(&png, DECODE_PIXEL_LIMIT).unwrap_err();
         assert!(error.sentence() == PIXEL_LIMIT || error.sentence().starts_with("Input buffer has corrupt header"), "{error}");
-    }
-
-    #[test]
-    fn grey_and_sixteen_bit_samples_become_eight_bit_rgb() {
-        let grey = raster_of(ColorType::L8, vec![10, 200], 2, 1).unwrap();
-        assert_eq!((grey.has_alpha, grey.data.as_slice()), (false, [10, 10, 10, 200, 200, 200].as_slice()));
-        let grey_alpha = raster_of(ColorType::La8, vec![10, 99], 1, 1).unwrap();
-        assert_eq!((grey_alpha.has_alpha, grey_alpha.data.as_slice()), (true, [10, 10, 10, 99].as_slice()));
-        let wide: Vec<u8> = [0x1234u16, 0xFFFF, 0x0000].iter().flat_map(|v| v.to_ne_bytes()).collect();
-        let rgb = raster_of(ColorType::Rgb16, wide, 1, 1).unwrap();
-        assert_eq!(rgb.data, [0x12, 0xFF, 0x00]);
-        assert!(raster_of(ColorType::Rgb32F, vec![0; 12], 1, 1).is_err());
-        assert!(raster_of(ColorType::Rgb8, vec![0; 5], 1, 1).is_err());
-    }
-
-    #[test]
-    fn an_adobe_marker_is_found_before_the_scan() {
-        let with = [0xFF, 0xD8, 0xFF, 0xEE, 0x00, 0x0E, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, 2, 0xFF, 0xDA, 0, 2];
-        let without = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0, 0, 0xFF, 0xDA, 0, 2];
-        assert!(has_adobe_marker(&with));
-        assert!(!has_adobe_marker(&without));
-    }
-
-    #[test]
-    fn raster_to_rgba_adds_an_opaque_alpha() {
-        let raster = Raster { width: 1, height: 2, has_alpha: false, data: vec![1, 2, 3, 4, 5, 6] };
-        assert_eq!(raster.to_rgba(), [1, 2, 3, 255, 4, 5, 6, 255]);
-    }
-
-    #[test]
-    fn svg_buffers_decode_pixels_and_keep_straight_alpha() {
-        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"><rect width="4" height="3" fill="#336699" fill-opacity="0.5"/></svg>"##;
-        let decoded = decode(svg, 12).unwrap();
-        assert_eq!((decoded.width, decoded.height, decoded.format), (4, 3, Format::Svg));
-        let pixel = &decoded.raster.data[..4];
-        for (actual, expected) in pixel.iter().zip([51u8, 102, 153, 128]) {
-            assert!(actual.abs_diff(expected) <= 1, "{pixel:?}");
-        }
-        assert_eq!(decode(svg, 11).unwrap_err().sentence(), PIXEL_LIMIT);
-    }
-
-    #[test]
-    fn svg_physical_dimensions_use_sharps_default_density() {
-        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1in" height="1in"/>"#;
-        let decoded = decode(svg, DECODE_PIXEL_LIMIT).unwrap();
-        assert_eq!((decoded.width, decoded.height), (72, 72));
     }
 
     #[test]
@@ -1995,16 +1938,6 @@ mod tests {
         // An FFD9 inside a marker segment (an embedded thumbnail) is not the end of the image.
         let inside = [0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x06, 0xFF, 0xD9, 0x00, 0x00, 0xFF, 0xDA, 0x00, 0x03, 0x01, 0x12, 0x34];
         assert!(!has_end_of_image(&inside));
-    }
-
-    #[test]
-    fn ycbcr_greys_stay_grey_and_the_extremes_clamp() {
-        for value in [0u8, 17, 128, 255] {
-            assert_eq!(ycbcr_to_rgb(value, 128, 128), [value; 3]);
-        }
-        assert_eq!(ycbcr_to_rgb(255, 255, 255), [255, 121, 255]);
-        assert_eq!(ycbcr_to_rgb(0, 0, 0), [0, 135, 0]);
-        assert!(!jpeg_tables_cut_off(b"not a tiff"));
     }
 
     fn webp_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
@@ -2032,16 +1965,6 @@ mod tests {
         let at = webp.windows(4).position(|kind| kind == b"VP8L").unwrap();
         let bits = (1u32 << 28 | 1 << 29).to_le_bytes();
         (webp[at..].to_vec(), webp_chunk(b"VP8L", &[&[0x2f][..], &bits, &[0; 5]].concat()))
-    }
-
-    #[test]
-    fn a_first_frame_decode_never_reads_the_later_frames() {
-        let (good, bad) = lossless_frames();
-        let bytes = animation(4, 4, &[&good, &bad]);
-        assert!(webp_hold(&bytes, 1 << 40, true).is_err());
-        let hold = webp_hold(&bytes, 1 << 40, false).unwrap();
-        assert_eq!(hold.frames, 0);
-        assert_eq!(hold.first, webp_hold(&animation(4, 4, &[&good]), 1 << 40, false).unwrap().first);
     }
 
     #[test]

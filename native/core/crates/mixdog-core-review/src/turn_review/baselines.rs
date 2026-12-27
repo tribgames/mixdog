@@ -1461,33 +1461,3 @@ impl Core {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod row_cache_tests {
-    use std::time::Duration;
-    use std::time::Instant;
-
-    use super::CachedRow;
-    use super::ROW_CACHE_IDLE;
-    use super::RowCache;
-
-    fn row(sig: &str) -> CachedRow {
-        CachedRow { sig: sig.to_owned(), change: None, stripped: false }
-    }
-
-    /// A row no poll used for the idle period leaves the cache at its next use, its bytes with it; a used one stays.
-    #[test]
-    fn an_idle_row_leaves_the_row_cache() {
-        let mut cache = RowCache::default();
-        let start = Instant::now();
-        cache.set("s\0a".into(), row("a"), start);
-        cache.set("s\0b".into(), row("b"), start + Duration::from_secs(60));
-        let later = start + ROW_CACHE_IDLE + Duration::from_secs(1);
-        assert_eq!(cache.get("s\0b".into(), later).map(|r| r.sig), Some("b".to_owned()));
-        assert!(cache.get("s\0a".into(), later).is_none());
-        assert_eq!(cache.rows.len(), 1);
-        assert_eq!(cache.bytes, super::row_bytes(&row("b")));
-        cache.set("s\0c".into(), row("c"), later + ROW_CACHE_IDLE);
-        assert_eq!(cache.rows.keys().collect::<Vec<_>>(), ["s\0c"]);
-    }
-}

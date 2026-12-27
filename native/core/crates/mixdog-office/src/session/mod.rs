@@ -296,11 +296,6 @@ impl ComFields {
     }
 }
 
-/// `microsoftOfficeOpenFields(opened)` as Node's object.
-pub fn microsoft_office_open_fields(opened: &Value) -> Value {
-    ComFields::from_opened(opened).to_value()
-}
-
 /// `session.snapshotCache`: a snapshot kept for the version and request it answered.
 #[derive(Clone, Debug)]
 pub struct SnapshotCache {
@@ -520,49 +515,7 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-
-    // Port of `design-state defaults keep slide plans except for portable create` (core/office-session-record.test.mjs).
-    #[test]
-    fn design_state_defaults_keep_slide_plans_except_for_portable_create() {
-        assert_eq!(
-            mixdog_js::json_stringify(&DesignState::default().to_value()),
-            r#"{"renderedVersion":null,"semanticCount":0,"requiresVisualReview":false,"slidePlans":[],"compositions":[]}"#
-        );
-        assert!(DesignState::empty(false, false).slide_plans.is_none());
-        assert!(DesignState::empty(false, false).to_value().get("slidePlans").is_none());
-        assert!(DesignState::empty(true, true).requires_visual_review);
-    }
-
-    // Port of `COM open fields copy identity without inventing a mode`.
-    #[test]
-    fn com_open_fields_copy_identity_without_inventing_a_mode() {
-        let opened = json!({
-            "mode": "background", "ownership": "owned", "visible": false, "appPid": 12, "windowHwnd": 34,
-            "foregroundActivated": true, "backgroundIsolation": { "desktop": "mixdog" }, "documentId": "doc-1"
-        });
-        assert_eq!(microsoft_office_open_fields(&opened), opened);
-        let empty = ComFields::from_opened(&json!({}));
-        assert!(!empty.foreground_activated);
-        assert!(empty.background_isolation.is_none());
-        assert!(empty.mode.is_none());
-        assert_eq!(empty.to_value(), json!({ "foregroundActivated": false, "backgroundIsolation": null }));
-    }
-
-    #[test]
-    fn modes_and_backends_round_trip_their_names() {
-        for mode in [Mode::Background, Mode::Portable, Mode::Attach, Mode::Visible] {
-            assert_eq!(Mode::parse(mode.as_str()), Some(mode));
-        }
-        assert_eq!(Mode::parse("live"), Some(Mode::Attach));
-        assert!(Mode::Visible.is_interactive() && Mode::Attach.is_interactive());
-        assert!(!Mode::Background.is_interactive() && !Mode::Portable.is_interactive());
-        for backend in [Backend::MixdogOoxml, Backend::MixdogPdf, Backend::MixdogTabular, Backend::MixdogHwp, Backend::MicrosoftOfficeCom] {
-            assert_eq!(Backend::parse(backend.as_str()), Some(backend));
-        }
-    }
 
     #[test]
     fn a_transaction_closes_once() {

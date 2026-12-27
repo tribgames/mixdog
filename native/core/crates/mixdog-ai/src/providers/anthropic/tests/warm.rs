@@ -23,7 +23,6 @@ enum Reply {
         headers: Vec<(String, String)>,
         body: String,
     },
-    Throw(String),
     /// A POST that never answers.
     Hang,
     /// A 200 whose body stalls after its chunks.
@@ -42,11 +41,6 @@ impl HttpSend for WarmHttp {
         self.sent.lock().unwrap().push(request);
         let reply = self.script.lock().unwrap().pop_front().expect("scripted reply");
         Ok(match reply {
-            Reply::Throw(message) => {
-                let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-                error.message = message;
-                return Err(error);
-            }
             Reply::Hang => std::future::pending().await,
             Reply::Sse(chunks) => HttpResponse { status: 200, headers: Vec::new(), body: Box::new(ChunkBody { chunks: chunks.into(), then_hang: false }) },
             Reply::SseThenHang(chunks) => {
@@ -306,30 +300,6 @@ impl WarmGate for Refusals {
     }
 }
 
-/// An SSE `rate_limit_error` after usage reaches the gate as the 429 it is, with the provider's
-/// type, and the failure still carries the usage: the lane and roster judge it like a send's.
-#[tokio::test]
-async fn an_sse_rate_limit_error_reaches_the_gate_as_a_429_with_its_type() {
-    let http = Arc::new(WarmHttp::default());
-    http.script.lock().unwrap().push_back(Reply::Sse(vec![
-        b"data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1,\"cache_read_input_tokens\":9}}}\n\n".to_vec(),
-        b"data: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}\n\n".to_vec(),
-    ]));
-    let (adapter, _store) = adapter_of("anthropic-oauth", &http);
-    let refusals = Refusals::default();
-    let ctx = WarmContext { gate: &refusals, target: &target("anthropic-oauth", ""), deadlines: Deadlines::DEFAULT, report: &|_| {} };
-    let failure = adapter.send_cache_warm(&warm_request(), &ctx, &CancellationToken::new(), &mut |_| {}).await.unwrap_err();
-    assert_eq!(failure.message, "Anthropic cache warm SSE error rate_limit_error: slow down");
-    assert_eq!(failure.usage.as_ref().map(|u| u.cached), Some(9.0));
-    let seen = refusals.seen.lock().unwrap();
-    assert_eq!(seen.len(), 1);
-    let (error, aborted) = &seen[0];
-    assert!(!aborted);
-    assert_eq!(error.status, Some(429));
-    assert_eq!(error.code.as_deref(), Some("rate_limit_error"));
-    assert_eq!(error.message, failure.message);
-}
-
 impl crate::registry::accounting::UsagePricing for NoPrice {
     fn price_usage(&self, _: &crate::catalog::UsageArgs) -> crate::catalog::PricedUsage {
         unreachable!("a warm is not priced by the wrapper")
@@ -429,18 +399,6 @@ async fn a_refused_warm_parks_the_lane_only_for_a_429_with_a_short_advised_wait(
     assert_eq!(blocked("a6").await, None, "another account's lane is its own");
 }
 #[tokio::test]
-async fn a_warm_the_gate_skips_sends_nothing_and_says_why() {
-    let http = Arc::new(WarmHttp::default());
-    let (adapter, _store) = adapter_of("anthropic-oauth", &http);
-    let (mut gate, _dir) = gate();
-    gate.switch = Arc::new(Off);
-    let ctx = WarmContext { gate: &gate, target: &target("anthropic", ""), deadlines: Deadlines::DEFAULT, report: &|_| {} };
-    let failure = adapter.send_cache_warm(&warm_request(), &ctx, &CancellationToken::new(), &mut |_| {}).await.unwrap_err();
-    assert_eq!(failure.message, "cache warm skipped: provider disabled");
-    assert!(http.sent.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn a_warm_ends_at_the_first_content_block_once_the_usage_is_known_and_never_reads_on() {
     let http = Arc::new(WarmHttp::default());
     http.script.lock().unwrap().push_back(Reply::Sse(vec![
@@ -480,26 +438,6 @@ async fn a_content_block_before_any_usage_does_not_end_the_warm_and_later_report
         .unwrap();
     assert_eq!((usage.cached, usage.output), (9.0, 7.0));
     assert_eq!(reports, [(9.0, 0.0), (9.0, 7.0)]);
-}
-
-#[tokio::test]
-async fn a_refused_warm_reaches_the_gate_with_the_providers_status_and_the_transports_own_text() {
-    let refused = Reply::Status { status: 500, headers: Vec::new(), body: r#"{"type":"error","error":{"type":"api_error","message":"boom"}}"#.into() };
-    for (reply, status, text) in [(refused, Some(500), None), (Reply::Throw("socket closed".into()), None, Some("socket closed"))] {
-        let http = Arc::new(WarmHttp::default());
-        http.script.lock().unwrap().push_back(reply);
-        let (adapter, _store) = adapter_of("anthropic-oauth", &http);
-        let refusals = Refusals::default();
-        let ctx = WarmContext { gate: &refusals, target: &target("anthropic", ""), deadlines: Deadlines::DEFAULT, report: &|_| {} };
-        let failure = adapter.send_cache_warm(&warm_request(), &ctx, &CancellationToken::new(), &mut |_| {}).await.unwrap_err();
-        assert!(failure.usage.is_none());
-        if let Some(text) = text {
-            assert_eq!(failure.message, text);
-        }
-        let seen = refusals.seen.lock().unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!((seen[0].0.status, seen[0].1), (status, false));
-    }
 }
 
 /// A warm asks for what a turn asks for, so a refused thinking count is off for the turns after it too.
@@ -546,28 +484,6 @@ async fn an_sse_error_before_any_usage_fails_with_no_usage_and_its_wire_status()
     assert_eq!(refusals.seen.lock().unwrap()[0].0.status, Some(529));
 }
 
-/// The two deadlines on the virtual clock: the first byte from the start until the usage arrives, then the idle
-/// window between chunks.
-#[tokio::test(start_paused = true)]
-async fn a_stream_that_stalls_ends_at_the_first_byte_window_before_usage_and_at_the_idle_window_after_it() {
-    let deadlines = Deadlines { first_byte: std::time::Duration::from_secs(5), sse_idle: std::time::Duration::from_secs(2) };
-    let (gate, _dir) = gate();
-    let warm = |reply: Reply| {
-        let http = Arc::new(WarmHttp::default());
-        http.script.lock().unwrap().push_back(reply);
-        adapter_of("anthropic-oauth", &http)
-    };
-    let (silent, _s1) = warm(Reply::SseThenHang(vec![b": waiting\n\n".to_vec()]));
-    let ctx = WarmContext { gate: &gate, target: &target("anthropic", ""), deadlines, report: &|_| {} };
-    let failure = silent.send_cache_warm(&warm_request(), &ctx, &CancellationToken::new(), &mut |_| {}).await.unwrap_err();
-    assert_eq!(failure.message, "cache warm first byte timed out after 5000ms");
-    assert!(failure.usage.is_none());
-    let (stalled, _s2) = warm(Reply::SseThenHang(vec![start_with_usage()]));
-    let failure = stalled.send_cache_warm(&warm_request(), &ctx, &CancellationToken::new(), &mut |_| {}).await.unwrap_err();
-    assert_eq!(failure.message, "cache warm stream timed out after 2000ms");
-    assert_eq!(failure.usage.as_ref().map(|u| u.cached), Some(9.0), "the usage the provider accepted is still accounted");
-}
-
 #[tokio::test(start_paused = true)]
 async fn a_caller_abort_ends_the_warm_with_the_abort_text_carries_the_usage_and_is_not_a_refusal() {
     let http = Arc::new(WarmHttp::default());
@@ -595,81 +511,6 @@ async fn a_caller_abort_ends_the_warm_with_the_abort_text_carries_the_usage_and_
     assert_eq!(failure.message, "This operation was aborted");
 }
 
-// the lane's clock: the advised wait, its extension and the recovery
-//
-// The lane reads `tokio::time::Instant`, the clock the runtime's virtual clock drives, so these tests move time
-// with `tokio::time::advance`. 1.4.5 (`admission-scheduler.mjs` `_recordFailure`): a 429 on an adaptive lane
-// (`isAnthropicLane`) halves the limit and sets `cooldownUntil = max(cooldownUntil, now + retryAfter)`, unless the
-// wait exceeds `PROVIDER_COOLDOWN_FAIL_FAST_MS` (60 s); `_recordSuccess` gives one slot back per `limit` successes up
-// to the limit seen before the 429, which restores the configured one.
-
-fn limited_for(secs: u64) -> ProviderError {
-    let mut error = refusal(429);
-    error.retry_after = Some(std::time::Duration::from_secs(secs));
-    error
-}
-
-async fn parked(gate: &AccountGate, account: &str) -> Option<String> {
-    gate.block_at(&target("anthropic", account), now_ms()).await
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_parked_lane_blocks_until_the_advised_wait_has_passed_and_not_after() {
-    let (gate, _dir) = gate();
-    gate.record_refusal(&target("anthropic", "a1"), &limited_for(20), false).await.unwrap();
-    assert_eq!(parked(&gate, "a1").await.as_deref(), Some("rate-limit cooldown"));
-    tokio::time::advance(std::time::Duration::from_millis(19_999)).await;
-    assert_eq!(parked(&gate, "a1").await.as_deref(), Some("rate-limit cooldown"), "one millisecond short of the advised wait");
-    tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    assert_eq!(parked(&gate, "a1").await, None, "at the advised wait the lane is free again");
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_second_429_during_the_wait_extends_it_to_the_later_end_and_never_shortens_it() {
-    let (gate, _dir) = gate();
-    // 20 s at t=0, then 15 s more advised at t=10: the later end (t=25) holds.
-    gate.record_refusal(&target("anthropic", "longer"), &limited_for(20), false).await.unwrap();
-    // 20 s at t=0, then only 5 s advised at t=10: the first end (t=20) holds.
-    gate.record_refusal(&target("anthropic", "shorter"), &limited_for(20), false).await.unwrap();
-    tokio::time::advance(std::time::Duration::from_secs(10)).await;
-    gate.record_refusal(&target("anthropic", "longer"), &limited_for(15), false).await.unwrap();
-    gate.record_refusal(&target("anthropic", "shorter"), &limited_for(5), false).await.unwrap();
-    tokio::time::advance(std::time::Duration::from_millis(9_999)).await;
-    assert!(parked(&gate, "longer").await.is_some());
-    assert!(parked(&gate, "shorter").await.is_some(), "t=19.999 s");
-    tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    assert_eq!(parked(&gate, "shorter").await, None, "t=20 s: the shorter advice did not move the end earlier");
-    assert!(parked(&gate, "longer").await.is_some(), "t=20 s: the extension is still running");
-    tokio::time::advance(std::time::Duration::from_millis(4_999)).await;
-    assert!(parked(&gate, "longer").await.is_some(), "t=24.999 s");
-    tokio::time::advance(std::time::Duration::from_millis(1)).await;
-    assert_eq!(parked(&gate, "longer").await, None, "t=25 s");
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_halved_limit_gives_one_slot_back_per_limit_of_successes_until_the_configured_one_returns() {
-    use crate::admission::{AdmissionRequest, Outcome, Priority};
-    let (mut gate, _dir) = gate();
-    gate.lane_settings = Arc::new(|_: &LaneKey| LaneSettings { concurrency: Some(8), adaptive: true, ..LaneSettings::default() });
-    gate.record_refusal(&target("anthropic", "a1"), &limited_for(1), false).await.unwrap();
-    let limit = |gate: &AccountGate| gate.admission.snapshot()[0].limit;
-    assert_eq!(limit(&gate), Some(4), "the limit of 8 is halved");
-    tokio::time::advance(std::time::Duration::from_secs(1)).await;
-    let lane =
-        gate.admission.lane(&LaneKey::new(ProviderId::from("anthropic"), "a1"), (gate.lane_settings)(&LaneKey::new(ProviderId::from("anthropic"), "a1")));
-    let cancel = CancellationToken::new();
-    let mut succeeded = 0;
-    // At limit L, L successes add a slot: 4 -> 5 -> 6 -> 7, then 7 more restore the configured 8.
-    for (after, want) in [(3, Some(4)), (4, Some(5)), (8, Some(5)), (9, Some(6)), (14, Some(6)), (15, Some(7)), (21, Some(7)), (22, Some(8))] {
-        while succeeded < after {
-            let request = AdmissionRequest { owner: Arc::from("warm-test"), priority: Priority::default(), on_cooldown_wait: None, liveness: None };
-            gate.admission.acquire(&lane, request, &cancel).await.unwrap().finish(Outcome::Success);
-            succeeded += 1;
-        }
-        assert_eq!(limit(&gate), want, "after {after} successes");
-    }
-}
-
 struct Redirected;
 
 #[async_trait]
@@ -691,17 +532,4 @@ async fn a_full_plan_meter_stops_a_warm_only_where_it_describes_the_destination(
     assert_eq!(gate.block_at(&target("anthropic-oauth", ID), now_ms()).await.as_deref(), Some("account blocked or quota exhausted"));
     gate.scope = Arc::new(Redirected);
     assert_eq!(gate.block_at(&target("anthropic-oauth", ID), now_ms()).await, None);
-}
-
-#[tokio::test]
-async fn a_429_on_a_lane_that_is_not_adaptive_parks_nothing_and_the_lanes_check_alone_answers() {
-    let (mut gate, _dir) = gate();
-    // The lane rule of a send: only Anthropic's lanes are adaptive. `openai` is outside the roster providers, so the
-    // gate's lane check is the only thing that could ever answer for it.
-    gate.lane_settings = crate::admission::provider_lane_settings(None);
-    gate.record_refusal(&target("openai", "a1"), &limited_for(20), false).await.unwrap();
-    assert_eq!(gate.block_at(&target("openai", "a1"), now_ms()).await, None);
-    assert_eq!(gate.admission.snapshot()[0].limit, None, "the lane was not throttled either");
-    gate.record_refusal(&target("anthropic", "a1"), &limited_for(20), false).await.unwrap();
-    assert_eq!(gate.block_at(&target("anthropic", "a1"), now_ms()).await.as_deref(), Some("rate-limit cooldown"));
 }

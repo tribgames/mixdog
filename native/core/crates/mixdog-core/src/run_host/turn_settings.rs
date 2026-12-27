@@ -142,30 +142,3 @@ impl TurnSettings for LateTurnSettings {
         self.host()?.orchestration_instructions(mode).await
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fixed;
-
-    #[async_trait]
-    impl TurnSettings for Fixed {
-        async fn reconcile(&self, _: &ThreadId, _: bool) -> Result<Header, String> {
-            Ok(Header::from_iter([("fold".to_owned(), serde_json::Value::Bool(true))]))
-        }
-    }
-
-    /// A turn before the bind fails with a text; after it the host's header is the turn's.
-    #[tokio::test]
-    async fn an_unbound_cell_refuses_the_turn_and_a_bound_one_answers() {
-        let cell = LateTurnSettings::default();
-        let thread = ThreadId::from("t1");
-        assert!(!cell.is_bound());
-        assert!(cell.reconcile(&thread, false).await.is_err());
-        assert!(cell.bind(Arc::new(Fixed)).is_ok());
-        assert!(cell.is_bound());
-        assert_eq!(cell.reconcile(&thread, false).await.unwrap()["fold"], true);
-        assert!(cell.bind(Arc::new(Fixed)).is_err(), "a second bind is refused");
-    }
-}

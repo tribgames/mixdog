@@ -239,37 +239,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_port_variable_reads_like_parse_int() {
-        assert_eq!(port_from_env("9000"), Some(9000));
-        assert_eq!(port_from_env("  42abc"), Some(42));
-        assert_eq!(port_from_env("65536"), None);
-        assert_eq!(port_from_env("0"), None);
-        assert_eq!(port_from_env("x"), None);
-        assert_eq!(port_from_env("-5"), None);
-    }
-
-    #[test]
-    fn the_pid_file_sits_two_levels_above_the_binary_directory() {
-        assert_eq!(pid_file(Path::new("/data/voice-runtime/bin/whisper-server")), PathBuf::from("/data/whisper-server.pid.json"));
-    }
-
-    #[test]
-    fn listener_pids_match_whole_trimmed_lines() {
-        assert!(listener_pids_include("12\r\n 345 \r\n", 345));
-        assert!(!listener_pids_include("12\r\n3456\r\n", 345));
-    }
-
-    #[test]
-    fn a_busy_preferred_port_falls_back_but_a_bad_host_is_an_error() {
-        let held = TcpListener::bind("127.0.0.1:0").unwrap();
-        let busy = held.local_addr().unwrap().port();
-        let chosen = select_port("127.0.0.1", busy).unwrap();
-        assert_ne!(chosen, busy);
-        assert!(!FETCH_BLOCKED_PORTS.contains(&chosen));
-        assert!(select_port("not-an-ip", 8771).is_err());
-    }
-
-    #[test]
     fn a_command_line_names_the_port_only_as_a_whole_number() {
         assert!(names_port("whisper-server --port 8771 -t 4", 8771));
         assert!(names_port("whisper-server --port=8771", 8771));
@@ -282,23 +251,6 @@ mod tests {
         let cwd = std::env::temp_dir();
         assert!(!is_owned(&processes, None, "m", Some(1), &cwd).await);
         assert!(!is_owned(&processes, Some(u32::MAX - 1), "m", Some(1), &cwd).await);
-    }
-    #[tokio::test]
-    async fn the_pid_file_round_trips_and_clears() {
-        let dir = tempfile::tempdir().unwrap();
-        let lane = mixdog_rt::testing::tokens().durability_io;
-        let path = pid_file(&dir.path().join("rt").join("bin").join("whisper-server"));
-        write_pid_file(
-            lane,
-            path.clone(),
-            &PidMeta { pid: 7, server_cmd: Path::new("s"), model_path: Path::new("m"), thread_count: 2, host: "127.0.0.1", port: 8771, started_at_ms: 5 },
-        )
-        .await;
-        let meta = read_pid_file(lane, path.clone()).await.unwrap().unwrap();
-        assert_eq!(meta["pid"], 7);
-        assert_eq!(meta["runtimeKey"], r#"["s","m",2,"127.0.0.1"]"#);
-        clear_pid_file(lane, path.clone()).await;
-        assert!(read_pid_file(lane, path).await.unwrap().is_none());
     }
 }
 

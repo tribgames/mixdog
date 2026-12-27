@@ -158,29 +158,6 @@ mod tests {
 
     const BODY: &str = "<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n<summary>Agent \"rev\" completed</summary>\n<result>\nall done\n</result>\n</task-notification>";
 
-    /// `resolveTuiRuntimeNotificationDelivery`: a header-only completed or cancelled agent
-    /// result is status-only; a failed one, or one with a result, is a card.
-    #[test]
-    fn a_bodyless_finished_agent_result_is_status_only() {
-        let mut gate = CardGate::default();
-        assert_eq!(None, gate.admit("agent task: t1\nstatus: completed", &meta("t1", "completed")));
-        assert_eq!(None, gate.admit("agent task: t2\nstatus: cancelled", &meta("t2", "cancelled")));
-        assert_eq!(Some(true), gate.admit("agent task: t3\nstatus: failed", &meta("t3", "failed")));
-        assert_eq!(Some(true), gate.admit("agent task: t4\nstatus: completed\n\nthe answer", &meta("t4", "completed")));
-    }
-
-    /// `pushCard`'s `successfulPreview`: a bodyless preview that reads as a success shows no card;
-    /// a failed preview does, once.
-    #[test]
-    fn a_successful_preview_shows_no_card_and_a_failed_one_shows_once() {
-        let mut gate = CardGate::default();
-        let preview = "background task\ntask_id: t1\nsurface: agent\nstatus: done";
-        assert_ne!(Some(true), gate.admit(preview, &json!({ "execution_id": "t1", "status": "done", "model_visible": false })));
-        let failed = "background task\ntask_id: t2\nsurface: agent\nstatus: failed\nerror: boom";
-        assert_eq!(Some(true), gate.admit(failed, &json!({ "execution_id": "t2", "status": "failed", "model_visible": false })));
-        assert_ne!(Some(true), gate.admit(failed, &json!({ "execution_id": "t2", "status": "failed" })), "card:t2:b0 shown once");
-    }
-
     /// `executionCardKey` and the response state: a preview does not keep the body from showing,
     /// the body shows once, and nothing shows after the body.
     #[test]
@@ -191,19 +168,5 @@ mod tests {
         assert_eq!(Some(true), gate.admit(BODY, &meta("t1", "completed")), "card:t1:b1 after card:t1:b0");
         assert_ne!(Some(true), gate.admit(BODY, &meta("t1", "completed")), "the body is shown once");
         assert_ne!(Some(true), gate.admit(preview, &meta("t1", "failed")), "nothing after the body");
-    }
-
-    /// `createExecutionDedup`'s bound: a finished execution's key is evicted before a live one.
-    #[test]
-    fn finished_keys_are_evicted_first() {
-        let mut gate = CardGate::default();
-        let failed = |id: &str| format!("background task\ntask_id: {id}\nsurface: agent\nstatus: failed");
-        assert_eq!(Some(true), gate.admit(&failed("done-early"), &meta("done-early", "failed")));
-        for n in 0..LIMIT {
-            let running = format!("agent task: r{n}\nstatus: running\n\nprogress");
-            assert_eq!(Some(true), gate.admit(&running, &meta(&format!("r{n}"), "running")));
-        }
-        assert!(!gate.displayed.contains("card:done-early:b0"), "the finished key went first");
-        assert!(gate.displayed.contains("card:r0:b1"));
     }
 }

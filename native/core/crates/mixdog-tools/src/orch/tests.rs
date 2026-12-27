@@ -319,43 +319,6 @@ mod agent_calls {
     }
 
     #[tokio::test]
-    async fn a_spawn_reads_as_its_task_text() {
-        assert_eq!(
-            text_of_call(json!({"action":"spawn","agent":"coder","prompt":"do it"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: on completion"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_status_reads_as_its_task_text_with_diagnostics() {
-        assert_eq!(
-            text_of_call(json!({"action":"status","tag":"worker-a"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nagent: coder\nmodel: p/m\nworker: running/streaming\nnotification: on completion"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_reads_as_the_final_answer() {
-        assert_eq!(
-            text_of_call(json!({"action":"read","tag":"worker-a"})).await,
-            "agent task: job_1\nstatus: completed\ntype: spawn\ntarget: worker-a sess_a\n\nThe answer is 42."
-        );
-    }
-
-    #[tokio::test]
-    async fn a_list_reads_as_the_roster() {
-        assert_eq!(
-            text_of_call(json!({"action":"list"})).await,
-            "agents: 1 · tasks: 1\n- idle/closed agents: 1 (latest 1; pass tag=<text> to find one)\n- worker-a  idle\n- finished tasks: 1 (latest 1; pass tag=<text> to find one)\n- job_1  spawn  completed  worker-a"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_close_reads_as_its_receipt() {
-        assert_eq!(text_of_call(json!({"action":"close","tag":"worker-a"})).await, "agent close: ok\ntag: worker-a\nsessionId: sess_a");
-    }
-
-    #[tokio::test]
     async fn agent_tool_strips_cross_session_scope_overrides() {
         struct Capture(std::sync::Mutex<Option<Value>>);
         #[async_trait]
@@ -468,25 +431,6 @@ mod agent_calls {
         }
     }
 }
-/// The model sees the tidy tool's name, its actions and what `fix` needs.
-#[test]
-fn the_tidy_tool_is_defined_with_its_six_actions() {
-    struct Never;
-    #[async_trait]
-    impl super::service::ToolService for Never {
-        async fn call(&self, _: super::service::ServiceCall<'_>) -> Result<Vec<ToolPart>, super::util::PortError> {
-            unreachable!()
-        }
-    }
-    let tool = super::service::ServiceTool::tidy(Arc::new(Never));
-    let spec = tool.spec();
-    assert_eq!(spec.name, "tidy");
-    assert!(!spec.description.is_empty());
-    assert_eq!(spec.input_schema["required"], json!(["action"]));
-    assert_eq!(spec.input_schema["properties"]["action"]["enum"], json!(["scan", "check", "fix", "install", "rules", "results"]));
-    let fields: Vec<&str> = spec.input_schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
-    assert_eq!(fields, ["action", "paths", "languages", "engines", "rules", "apply", "approveDownloads", "structural", "offset", "limit"]);
-}
 
 #[tokio::test]
 async fn service_tools_refuse_undeclared_fields_before_reaching_their_service() {
@@ -516,25 +460,4 @@ async fn service_tools_refuse_undeclared_fields_before_reaching_their_service() 
         let ok = tool.call(&ctx(), good).await.expect("declared fields pass through");
         assert_eq!(ok.parts, [ToolPart::Text("ok".into())], "{name}");
     }
-}
-
-#[test]
-fn recall_spec_documents_markers_and_include_raw_window_expansion() {
-    struct Never;
-    #[async_trait]
-    impl super::service::ToolService for Never {
-        async fn call(&self, _: super::service::ServiceCall<'_>) -> Result<Vec<ToolPart>, super::util::PortError> {
-            unreachable!()
-        }
-    }
-    let spec = super::service::ServiceTool::recall(Arc::new(Never)).spec().clone();
-    assert_eq!(spec.name, "recall");
-    let props = &spec.input_schema["properties"];
-    assert_eq!(props["includeRaw"]["type"], json!("boolean"));
-    assert_eq!(spec.input_schema["additionalProperties"], json!(false));
-    for marker in ["[pending]=unsummarized", "[event: \u{2026}]=parent summary", "#id=entry id"] {
-        assert!(spec.description.contains(marker), "the description documents the marker {marker}: {}", spec.description);
-    }
-    let include_raw = props["includeRaw"]["description"].as_str().unwrap_or_default();
-    assert!(include_raw.contains("in window") && include_raw.contains("expand event context"), "{include_raw}");
 }

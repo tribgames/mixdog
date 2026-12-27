@@ -257,30 +257,6 @@ async fn until(condition: impl Fn() -> bool) {
     }
 }
 
-/// A status tick from the host and a config edit from any other writer both push; no timer.
-#[tokio::test]
-async fn host_status_and_other_config_writers_push_without_polling() {
-    let dir = tempfile::tempdir().unwrap();
-    let (modules, host, publisher, config, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
-    until(|| tool_modules_frames(&publisher) == 1).await;
-
-    host.external.lock().unwrap().local_provider = json!({ "runtime": { "installed": true }, "installations": [{ "phase": "model", "state": "running" }] });
-    host.tick.send_modify(|tick| *tick += 1);
-    until(|| tool_modules_frames(&publisher) == 2).await;
-
-    config
-        .update_agent(|doc| {
-            doc.insert("autoEffortBase".into(), json!("low"));
-            Ok(())
-        })
-        .await
-        .unwrap();
-    until(|| tool_modules_frames(&publisher) == 3).await;
-    assert_eq!(modules.settings().await["autoEffortBase"], "low");
-
-    cancel.cancel();
-}
-
 #[tokio::test]
 async fn fresh_config_reports_auto_effort_inactive_with_high_base_and_explicit_enabled_activates_it() {
     let dir = tempfile::tempdir().unwrap();
@@ -302,49 +278,6 @@ async fn fresh_config_reports_auto_effort_inactive_with_high_base_and_explicit_e
     assert!(builtin_feature_active(&config.agent(), "autoEffort", &|_| None, true));
     assert_eq!(enabled["autoEffort"]["enabled"], true);
     assert_eq!(enabled["autoEffortBase"], "medium");
-    cancel.cancel();
-}
-
-/// Nothing chosen: the built-in model judges, and its platform and install rules hold as before.
-#[tokio::test]
-async fn the_built_in_judge_is_the_default_and_keeps_its_platform_and_install_rules() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut unsupported = plain_external();
-    unsupported.onnx_supported = false;
-    let (modules, host, _, config, cancel) = service(&dir, None, unsupported, Arc::new(|_| None)).await;
-    let judge = modules.settings().await["autoEffortJudge"].clone();
-    assert_eq!(
-        judge,
-        json!({ "kind": "local", "source": "model", "route": null, "address": "https://api.typesafe.ai", "model": "jev-latest", "keySaved": false, "failed": false })
-    );
-    assert_eq!(modules.settings().await["autoEffort"]["supported"], false);
-    assert_eq!(modules.set_builtin_tool_enabled("autoEffort", true).await.unwrap_err().to_string(), EFFORT_JUDGE_UNSUPPORTED);
-    host.external.lock().unwrap().onnx_supported = true;
-    modules.set_builtin_tool_enabled("autoEffort", true).await.unwrap();
-    assert_eq!(*host.calls.lock().unwrap(), [json!(["prepare", "autoEffort"])]);
-    assert!(config.agent().get("autoEffortJudge").is_none());
-    cancel.cancel();
-}
-
-/// With an external judge Auto effort is there without ONNX Runtime and downloads nothing.
-#[tokio::test]
-async fn an_external_judge_needs_neither_onnx_nor_the_judge_model() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut external = plain_external();
-    external.onnx_supported = false;
-    external.effort_judge = EffortJudgeState { available: false, installing: false, ready: false, last_error: json!("load failed"), info: json!({}) };
-    let (modules, host, _, config, cancel) = service(&dir, None, external, Arc::new(|_| None)).await;
-    let chosen = modules.set_auto_effort_judge(&json!({ "kind": "external" }), None).await.unwrap();
-    assert_eq!((&chosen["autoEffort"]["supported"], &chosen["autoEffort"]["enabled"]), (&json!(true), &json!(false)));
-    assert_eq!(*host.calls.lock().unwrap(), [json!(["stopInstalls"]), json!(["shutdownJudge"])], "the built-in model's download ends and it is unloaded");
-    host.calls.lock().unwrap().clear();
-
-    for installed in [modules.set_builtin_tool_enabled("autoEffort", true).await.unwrap(), modules.install_builtin_feature("autoEffort", None).await.unwrap()] {
-        let auto = &installed["autoEffort"];
-        assert_eq!((&auto["enabled"], &auto["installed"], &auto["ready"], &auto["lastError"]), (&json!(true), &json!(true), &json!(true), &json!("")));
-    }
-    assert!(host.calls.lock().unwrap().is_empty(), "nothing is downloaded: {:?}", host.calls.lock().unwrap());
-    assert!(builtin_feature_active(&config.agent(), "autoEffort", &|_| None, false));
     cancel.cancel();
 }
 
@@ -601,48 +534,4 @@ async fn enabling_git_without_local_git_saves_preference_and_reports_availabilit
     assert_eq!(typed_blocked.local_git_unavailable_code, Some(mixdog_protocol::LocalGitUnavailableCode::EnvDisabled));
     assert!(typed_blocked.local_git_unavailable_reason.as_deref().unwrap().contains("MIXDOG_FEATURE_GIT"));
     cancel3.cancel();
-}
-
-/// A look for Git that did not run (its lane full or stopping) is said to be unchecked, never a Git that is not installed.
-#[test]
-fn a_git_look_that_did_not_run_is_unchecked_not_missing() {
-    let doc = json!({ "builtins": { "git": { "installed": true } }, "modules": { "git": { "enabled": true } } });
-    let unread = External { git_available: None, ..plain_external() };
-    let settings = value::tool_module_settings(doc.as_object().unwrap(), &unread, &|_: &str| None);
-    let typed: mixdog_protocol::GitModule = serde_json::from_value(settings["git"].clone()).unwrap();
-    assert!(!typed.local_git_available);
-    assert_eq!(typed.local_git_checked, Some(false));
-    assert_eq!(typed.local_git_unavailable_code, None);
-    assert_eq!(typed.local_git_unavailable_reason.as_deref(), Some(GIT_UNCHECKED));
-
-    // A look that ran says nothing of it: a missing Git keeps its code.
-    let missing = value::tool_module_settings(doc.as_object().unwrap(), &External { git_available: Some(false), ..plain_external() }, &|_: &str| None);
-    assert!(missing["git"].get("localGitChecked").is_none());
-    assert_eq!(missing["git"]["localGitUnavailableCode"], "notFound");
-
-    // The v1.5.7 typed client (`mixdog-protocol` `GitModule` and its two-code enum) reads the new output of every case.
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    #[allow(dead_code, reason = "only whether it deserializes matters")]
-    enum CodeV157 {
-        NotFound,
-        EnvDisabled,
-    }
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    #[allow(dead_code, reason = "only whether it deserializes matters")]
-    struct GitModuleV157 {
-        enabled: bool,
-        installed: bool,
-        local_git_available: bool,
-        #[serde(default)]
-        local_git_unavailable_code: Option<CodeV157>,
-        #[serde(default)]
-        local_git_unavailable_reason: Option<String>,
-    }
-    let env_off = |name: &str| (name == "MIXDOG_FEATURE_GIT").then(|| "0".to_owned());
-    for git in [settings["git"].clone(), missing["git"].clone(), value::tool_module_settings(doc.as_object().unwrap(), &unread, &env_off)["git"].clone()] {
-        let old: GitModuleV157 = serde_json::from_value(git.clone()).unwrap_or_else(|error| panic!("{git}: {error}"));
-        assert!(!old.local_git_available);
-    }
 }

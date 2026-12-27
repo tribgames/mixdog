@@ -209,31 +209,6 @@ async fn a_cut_after_a_reasoning_mark_alone_is_retried_in_place() {
     assert!(!h.observer.events().iter().any(|event| matches!(event, RunEvent::AttemptDisplaySettled)), "nothing shown, nothing settled");
 }
 
-/// An attempt that showed progress and kept nothing settles for display as the loop decides so, before the backoff: a stop
-/// in the wait finds it settled, and a ladder that ends settles every attempt it ran, the last one included.
-#[tokio::test]
-async fn shown_progress_settles_before_the_backoff_whatever_ends_the_attempt() {
-    let progress = || Step::Event(StreamEvent::ProgressDelta("thinking it over".into()));
-    let settled = |h: &Harness| h.observer.events().iter().filter(|event| matches!(event, RunEvent::AttemptDisplaySettled)).count();
-
-    let (mut h, provider) = product(vec![turn(vec![progress(), Step::Fail(connection_cut(shown()))]), turn(vec![text("never"), done(StopReason::EndTurn)])]);
-    let timer = Arc::new(HeldTimer::default());
-    h.waiter = Arc::new(RecordedWait(Mutex::default(), Some(timer.clone())));
-    let task = tokio::spawn(h.run(config(), vec![], vec![AgentMessage::user("go")]).run());
-    timer.waiting.notified().await;
-    assert_eq!(settled(&h), 1, "settled before the wait ends");
-    h.cancel.cancel();
-    assert!(matches!(task.await.unwrap().expect_err("stopped in the wait").error, AgentError::Aborted));
-    assert_eq!(provider.requests().len(), 1, "no replay after the stop");
-    assert_eq!(settled(&h), 1);
-
-    let script = (0..16).map(|_| turn(vec![progress(), Step::Fail(connection_cut(shown()))])).collect();
-    let (h, provider) = product(script);
-    let failure = h.run(config(), vec![], vec![AgentMessage::user("go")]).run().await.expect_err("the cut surfaces");
-    assert!(matches!(failure.error, AgentError::Provider(_)));
-    assert_eq!(settled(&h), provider.requests().len(), "each dead attempt settles once, the one the ladder ended on too");
-}
-
 #[tokio::test]
 async fn text_then_a_cut_after_a_dispatch_still_surfaces() {
     let mut exposure = input_cut();

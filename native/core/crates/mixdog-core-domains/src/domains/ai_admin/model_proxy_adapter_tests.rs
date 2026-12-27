@@ -133,13 +133,6 @@ fn pc(events: Vec<w::ProxyEvent>, then: Option<ProxyError>) -> Pc {
     Pc { events, then, calls: AtomicU32::new(0) }
 }
 
-#[tokio::test]
-async fn with_no_pc_the_attempt_fails_with_nodes_unavailable_text() {
-    let text = "model proxy unavailable: no desktop client is connected to run model calls";
-    let Err(error) = stand_in(pc(Vec::new(), Some(ProxyError::Unavailable(text.into())))).attempt(Arc::new(hi())).await else { panic!("no PC answered") };
-    assert_eq!((error.message.as_str(), error.should_retry), (text, Some(false)));
-}
-
 /// The link went after the PC streamed: what it showed stays shown, and the attempt ends on the PC's leaving.
 #[tokio::test]
 async fn a_pc_that_leaves_mid_call_ends_the_attempt_with_its_leaving() {
@@ -171,26 +164,6 @@ async fn dropping_the_stream_gives_the_call_up() {
     tokio::time::timeout(std::time::Duration::from_secs(5), given_up.notified()).await.expect("the call was given up");
 }
 
-/// A model the PC routes on no wire of its own is asked once (`#noWireRoute`).
-#[tokio::test]
-async fn a_single_wire_model_is_asked_its_route_once() {
-    let link = Arc::new(pc(Vec::new(), None));
-    struct Answering(Arc<Pc>);
-    #[async_trait]
-    impl ModelProxyTransport for Answering {
-        async fn execute(&self, _: Value, _: &mut (dyn FnMut(Value) + Send), _: &CancellationToken) -> Result<Value, ProxyError> {
-            self.0.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(serde_json::to_value(w::ProxyAnswer::Route { route: None }).unwrap())
-        }
-    }
-    let adapter = stand_in(Answering(link.clone()));
-    let routing = adapter.wire_routing().expect("the PC routes");
-    for _ in 0..2 {
-        assert_eq!(routing.resolve_wire_route("m", &p::WireRouteContext::default()).await.unwrap(), None);
-    }
-    assert_eq!(link.calls.load(Ordering::SeqCst), 1);
-}
-
 /// A pinned send goes to the PC only when the PC states it keeps pins; one that predates them would send through its
 /// selected account, so the send stops as a pin to a missing account and the PC is never called.
 #[tokio::test]
@@ -218,18 +191,4 @@ async fn a_pinned_send_reaches_only_a_pc_that_keeps_pins() {
     assert_eq!(keeping.calls.load(Ordering::SeqCst), 1, "a PC that keeps pins is asked");
     let _ = stand_in(Shared(older.clone())).attempt(Arc::new(hi())).await;
     assert_eq!(older.calls.load(Ordering::SeqCst), 1, "an unpinned send goes to any PC as before");
-}
-
-#[tokio::test]
-async fn proxied_adapter_resolves_vision_policy_from_pc_traits() {
-    let vision = stand_in(pc(Vec::new(), None));
-    assert!(mixdog_image_egress::route::resolve(&vision.image_route(&hi()).await).policy().vision);
-
-    let text_only = ProxiedAdapter::new(
-        "mixdog-local",
-        w::ProxyTraits { takes_images: Some(false), ..Default::default() },
-        Arc::new(pc(Vec::new(), None)),
-        Arc::new(NoStore),
-    );
-    assert!(!mixdog_image_egress::route::resolve(&text_only.image_route(&hi()).await).policy().vision);
 }

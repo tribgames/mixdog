@@ -37,15 +37,6 @@ fn take_if_at(slot: &Mutex<Option<PathBuf>>, data: &Path) -> bool {
 type Rebuild = (PathBuf, Sender<()>, Receiver<()>);
 static REBUILD: Mutex<Option<Rebuild>> = Mutex::new(None);
 
-/// The next rebuild of a session's rows in `data` stops between its purge and its replay until the returned sender
-/// sends (or is dropped); the receiver is told when it got there.
-pub(crate) fn hold_rebuild(data: &Path) -> (Sender<()>, Receiver<()>) {
-    let (release, held) = std::sync::mpsc::channel();
-    let (arrive, arrived) = std::sync::mpsc::channel();
-    *REBUILD.lock().expect("seam") = Some((data.to_path_buf(), arrive, held));
-    (release, arrived)
-}
-
 pub(super) fn wait_in_rebuild(data: &Path) {
     let mut slot = REBUILD.lock().expect("seam");
     if slot.as_ref().is_some_and(|(at, ..)| at == data) {

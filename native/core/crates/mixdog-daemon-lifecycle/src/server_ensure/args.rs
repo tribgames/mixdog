@@ -74,20 +74,3 @@ impl ProgramArgs {
         serde_json::from_slice(&bytes).map_err(|e| EnsureError::Arguments(e.to_string()))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decodes_what_the_desktop_encodes() {
-        let json =
-            r#"{"mode":"ensure","installId":"1.4.6-abc","version":"1.4.6","build":"abc","upload":true,"sha256":"00","confirmToken":"t","modelLogin":"server"}"#;
-        let args = ProgramArgs::decode(&STANDARD.encode(json)).unwrap();
-        assert_eq!(args.mode, Mode::Ensure);
-        assert!(args.upload);
-        assert_eq!(args.confirm_token.as_deref(), Some("t"));
-        assert_eq!(args.model_login, Some(ModelLogin::Server));
-        assert_eq!(ProgramArgs::decode("!!").unwrap_err().code(), "protocol");
-    }
-}

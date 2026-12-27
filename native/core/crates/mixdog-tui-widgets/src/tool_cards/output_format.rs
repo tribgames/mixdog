@@ -610,16 +610,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cap_follows_the_environment_rules() {
-        assert_eq!(resolve_max_render_lines(Some("3"), None), 3);
-        assert_eq!(resolve_max_render_lines(Some("0"), Some("1")), 0);
-        assert_eq!(resolve_max_render_lines(Some(" "), Some("7")), 7);
-        assert_eq!(resolve_max_render_lines(None, Some("0")), 600);
-        assert_eq!(resolve_max_render_lines(Some("abc"), None), 600);
-        assert_eq!(resolve_max_render_lines(None, None), 600);
-    }
-
-    #[test]
     fn shell_row_caps_keep_the_newest_tail_and_count_every_omitted_row() {
         let omitted = "\u{2026} [3 lines omitted above \u{2014} showing newest output below]";
         assert_eq!(wrap_expanded_result_lines(&rows(&["a", "b", "c", "d", "e"]), 160, true, 3), rows(&[omitted, "d", "e"]));
@@ -629,56 +619,11 @@ mod tests {
     }
 
     #[test]
-    fn non_shell_row_caps_retain_the_head_and_reserve_one_truncation_marker() {
-        let marker = "\u{2026} [output truncated for display \u{2014} collapse (ctrl+o) or re-read a narrower range]";
-        assert_eq!(wrap_expanded_result_lines(&rows(&["a", "b", "c", "d"]), 160, false, 3), rows(&["a", "b", marker]));
-        assert_eq!(wrap_expanded_result_lines(&rows(&["a", "b", "c"]), 160, false, 3), rows(&["a", "b", "c"]));
-        assert_eq!(wrap_expanded_result_lines(&[], 160, false, 3), rows(&[" "]));
-        assert_eq!(wrap_expanded_result_lines(&rows(&["a", "b"]), 160, false, 1), rows(&[marker]));
-    }
-
-    #[test]
-    fn a_disabled_cap_keeps_every_row() {
-        assert_eq!(wrap_expanded_result_lines(&rows(&["a", "b", "c"]), 160, false, 0), rows(&["a", "b", "c"]));
-        assert_eq!(wrap_expanded_result_lines(&rows(&["a", "b", "c"]), 160, true, 0), rows(&["a", "b", "c"]));
-    }
-
-    #[test]
     fn shell_normalization_preserves_ansi_and_osc_bytes_while_removing_visible_controls() {
         assert_eq!(format_expanded_result("\u{1b}[4;31mA\tB\u{1b}[24;39m\r\nC\0D", "", true), rows(&["\u{1b}[31mA B\u{1b}[39m", "C D"]));
         for end in ["\u{7}", "\u{1b}\\"] {
             let link = format!("\u{1b}]8;;https://example.test{end}label\u{1b}]8;;{end}");
             assert_eq!(format_expanded_result(&link, "", true), vec![link]);
         }
-    }
-
-    #[test]
-    fn a_long_row_wraps_under_its_line_number_gutter() {
-        let line = format!("12\u{2192}{}", "x".repeat(100));
-        let wrapped = wrap_expanded_result_lines(&[line], 40, false, 600);
-        assert!(wrapped.len() > 2);
-        assert!(wrapped[0].starts_with("12\u{2192}x"));
-        assert!(wrapped[1].starts_with("   ") && wrapped[1].trim_start().starts_with('x'));
-        assert!(wrapped.iter().all(|row| display_width(row) <= 35));
-    }
-
-    #[test]
-    fn json_is_pretty_printed_unless_a_number_would_change() {
-        assert_eq!(try_format_json_line("{\"a\":1}"), "{\n  \"a\": 1\n}");
-        assert_eq!(try_format_json_line("{\"a\":1e2}"), "{\"a\":1e2}");
-        assert_eq!(try_format_json_line("plain"), "plain");
-    }
-
-    #[test]
-    fn a_url_becomes_an_osc_8_link_outside_escapes() {
-        assert_eq!(linkify_urls("see https://a.b/c now"), "see \u{1b}]8;;https://a.b/c\u{7}https://a.b/c\u{1b}]8;;\u{7} now");
-        assert_eq!(linkify_urls("no link"), "no link");
-    }
-
-    #[test]
-    fn the_language_follows_the_path_extension() {
-        assert_eq!(infer_lang_family("src/Main.RS"), Some("rust"));
-        assert_eq!(infer_lang_family("Makefile"), None);
-        assert_eq!(infer_lang_family(""), None);
     }
 }

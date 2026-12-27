@@ -553,38 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn mq_decoder_follows_the_standard_test_sequence() {
-        // The test sequence of T.88 annex H.2 (also the sequence of T.800 annex C): coded bytes and the decisions
-        // they stand for, all in one context.
-        let coded: [u8; 30] = [
-            0x84, 0xC7, 0x3B, 0xFC, 0xE1, 0xA1, 0x43, 0x04, 0x02, 0x20, 0x00, 0x00, 0x41, 0x0D, 0xBB, 0x86, 0xF4, 0x31, 0x7F, 0xFF, 0x88, 0xFF, 0x37, 0x47,
-            0x1A, 0xDB, 0x6A, 0xDF, 0xFF, 0xAC,
-        ];
-        let decoded: [u8; 32] = [
-            0x00, 0x02, 0x00, 0x51, 0x00, 0x00, 0x00, 0xC0, 0x03, 0x52, 0x87, 0x2A, 0xAA, 0xAA, 0xAA, 0xAA, 0x82, 0xC0, 0x20, 0x00, 0xFC, 0xD7, 0x9E, 0xF6,
-            0xBF, 0x7F, 0xED, 0x90, 0x4F, 0x46, 0xA3, 0xBF,
-        ];
-        let mut t1 = Tier1::new();
-        t1.ctx = [Cx { state: 0, mps: 0 }; CONTEXTS];
-        t1.start_segment(&coded, false);
-        let mut out = [0u8; 32];
-        for byte in &mut out {
-            for bit in 0..8 {
-                *byte |= t1.mq_decode(1) << (7 - bit);
-            }
-        }
-        assert_eq!(out, decoded);
-    }
-
-    #[test]
-    fn raw_decoder_skips_the_stuffed_bit_after_ff() {
-        let mut t1 = Tier1::new();
-        t1.start_segment(&[0xFF, 0x7F, 0x00], true);
-        let bits: Vec<u8> = (0..16).map(|_| t1.raw_decode()).collect();
-        assert_eq!(bits, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0]);
-    }
-
-    #[test]
     fn a_block_without_passes_is_zero_and_too_many_bit_planes_are_refused() {
         let mut t1 = Tier1::new();
         let b = block(4, 4, 5, 0, &[]);

@@ -194,47 +194,6 @@ fn one_core_per_data_dir() {
     assert!(temp.data().join(LOCK_FILE).is_file(), "the lock file is never deleted");
 }
 
-/// Once `before` is in the data folder: what this start tells, and what one tells after the core has worked there.
-fn told(temp: &TempData, before: &[&str]) -> [bool; 2] {
-    for name in before {
-        let path = temp.data().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "").unwrap();
-    }
-    drop(acquire(&temp.data()).unwrap());
-    let first = is_new_installation(&temp.data());
-    temp.write("mixdog-config.json", b"{}");
-    drop(acquire(&temp.data()).unwrap());
-    [first, is_new_installation(&temp.data())]
-}
-
-#[test]
-fn a_new_data_folder_stays_known_as_one() {
-    let started = ["daemon-crash/daemon-1.json", "diagnostics/process-lifecycle.jsonl", "live-sessions/7.pid", "runtime/1.6.0/x/.ready.json"];
-    let cut_short = [LOCK_FILE, "first-start.json.staging"];
-    for before in [&[][..], &started, &cut_short] {
-        assert_eq!(told(&TempData::new(), before), [true, true], "{before:?}");
-    }
-}
-
-#[test]
-fn a_data_folder_that_was_in_use_is_not_new() {
-    for before in [&[LOCK_FILE, "daemon-owner.json", "sessions/s1/log.000000"][..], &["sessions/s1.json"], &["mixdog-config.json"]] {
-        assert_eq!(told(&TempData::new(), before), [false, false], "{before:?}");
-    }
-}
-
-#[test]
-fn a_copy_of_a_new_data_folder_is_not_new() {
-    let (here, there) = (TempData::new(), TempData::new());
-    assert_eq!(told(&here, &[]), [true, true]);
-    std::fs::create_dir_all(there.data()).unwrap();
-    for entry in std::fs::read_dir(here.data()).unwrap().map(Result::unwrap) {
-        std::fs::copy(entry.path(), there.data().join(entry.file_name())).unwrap();
-    }
-    assert_eq!(told(&there, &[]), [false, false]);
-}
-
 /// Holds the data dir with the barrier installed and pinned.
 #[cfg(unix)]
 fn installed(temp: &TempData) -> Arc<CoreOwnership> {

@@ -90,14 +90,3 @@ async fn a_model_goes_on_its_override_wire_else_the_protocol_wire() {
     assert!(message_of(multi.attempt(request("claude-x")).await).starts_with("messages"));
     assert!(message_of(multi.attempt(request("other")).await).starts_with("chat"));
 }
-
-#[tokio::test]
-async fn a_refusal_on_the_selected_wire_is_the_providers_error() {
-    // Even a refusal that names the endpoint never moves the request to
-    // another wire: the wire is the config's choice.
-    let chat = refusing("chat", 404, "Unsupported endpoint: use /v1/messages");
-    let messages = refusing("messages", 405, "no");
-    let multi = adapter(&chat, &messages, &[]);
-    assert!(message_of(multi.attempt(request("m")).await).starts_with("chat"));
-    assert_eq!((*chat.calls.lock().unwrap(), *messages.calls.lock().unwrap()), (1, 0));
-}

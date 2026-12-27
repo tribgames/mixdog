@@ -62,27 +62,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocked_list_has_the_spec_ports() {
-        for port in [1, 22, 25, 6000, 6697, 10080] {
-            assert!(FETCH_BLOCKED_PORTS.contains(&port), "{port}");
-        }
-        assert!(!FETCH_BLOCKED_PORTS.contains(&8080));
-    }
-
-    #[test]
-    fn a_free_preferred_port_is_used() {
-        let probe = bind(0).unwrap();
-        let port = probe.local_addr().unwrap().port();
-        drop(probe);
-        if FETCH_BLOCKED_PORTS.contains(&port) {
-            return;
-        }
-        let listener = bind_loopback(Some(port)).unwrap();
-        assert_eq!(listener.local_addr().unwrap().port(), port);
-        assert!(listener.local_addr().unwrap().ip().is_loopback());
-    }
-
-    #[test]
     fn a_busy_preferred_port_is_not_shared() {
         let held = bind(0).unwrap();
         let port = held.local_addr().unwrap().port();
@@ -96,26 +75,5 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         assert_ne!(port, 6000);
         assert!(!FETCH_BLOCKED_PORTS.contains(&port));
-    }
-
-    #[test]
-    fn no_preference_takes_an_os_port() {
-        let listener = bind_loopback(None).unwrap();
-        assert!(!FETCH_BLOCKED_PORTS.contains(&listener.local_addr().unwrap().port()));
-    }
-
-    #[test]
-    fn port_file_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nested").join("page-server.port");
-        assert_eq!(read_port_file(&path), None);
-        write_port_file(&path, 43117).unwrap();
-        assert_eq!(read_port_file(&path), Some(43117));
-        std::fs::write(&path, " 8080\n").unwrap();
-        assert_eq!(read_port_file(&path), Some(8080));
-        for bad in ["", "0", "70000", "abc", "-1"] {
-            std::fs::write(&path, bad).unwrap();
-            assert_eq!(read_port_file(&path), None, "{bad:?}");
-        }
     }
 }

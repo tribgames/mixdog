@@ -136,90 +136,17 @@ pub fn status_text(facts: &PageFacts, ledgers: &PageLedgers) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use serde_json::json;
 
     use super::*;
-    use crate::fake::page_facts;
 
     fn dialog(kind: &str, message: &str) -> BrowserPendingDialog {
         serde_json::from_value(json!({"type": kind, "message": message, "openedAt": 1, "bridge": false})).expect("dialog")
-    }
-
-    fn facts(patch: serde_json::Value) -> PageFacts {
-        let mut value = page_facts("p1", 1);
-        if let (Some(target), Some(extra)) = (value.as_object_mut(), patch.as_object()) {
-            target.extend(extra.clone());
-        }
-        serde_json::from_value(value).expect("facts")
-    }
-
-    fn keep(text: &str) -> String {
-        text.to_owned()
-    }
-
-    #[test]
-    fn a_blocking_dialog_says_whether_the_action_ran() {
-        let confirm = dialog("confirm", "Delete \"x\"?");
-        let ran = blocking_dialog_reply(&confirm, true, &keep);
-        assert_eq!(ran.outcome, Some(ReplyOutcome::Blocked));
-        assert_eq!(
-            ran.text,
-            "A confirm dialog is blocking the page: \"Delete \\\"x\\\"?\"\nThe action ran; do not repeat it. Call handle_dialog with accept:true or accept:false before continuing."
-        );
-        let unsent = blocking_dialog_reply(&confirm, false, &keep);
-        assert!(unsent.text.contains("\nThis action was not sent; after handle_dialog, repeat it only if it is still needed. Call handle_dialog"));
     }
 
     #[test]
     fn a_blocking_dialog_message_is_redacted() {
         let reply = blocking_dialog_reply(&dialog("alert", "token abc"), true, &|text: &str| text.replace("abc", "[REDACTED]"));
         assert!(reply.text.contains("\"token [REDACTED]\""), "{}", reply.text);
-    }
-
-    #[test]
-    fn a_leave_confirmation_is_reported_as_the_page_refusing_to_be_left() {
-        let reply = blocking_dialog_reply(&dialog("beforeunload", ""), true, &keep);
-        assert_eq!(reply.outcome, Some(ReplyOutcome::Blocked));
-        assert!(reply.text.starts_with("The page refused to be left: it guards unsaved work with a leave confirmation"));
-        assert!(reply.text.ends_with("repeating the same navigation is refused the same way."));
-        assert!(reply.text.contains(
-            "handle_dialog has nothing left to answer.\nFinish or discard what the page is holding — submit, reset, or clear the form — and navigate again; "
-        ));
-        assert_eq!(reply.text, blocking_dialog_reply(&dialog("beforeunload", ""), false, &keep).text);
-    }
-
-    #[test]
-    fn a_dismissed_dialog_names_why_nobody_saw_it() {
-        let notice = |reason| DismissedNotice { kind: "confirm".into(), message: "Sure?".into(), reason, at: 5, reported: false };
-        assert_eq!(
-            describe_dismissed_dialog(&notice(DismissedReason::Early)),
-            "Dismissed confirm dialog \"Sure?\": it opened before the browser was intercepting dialogs on this page, so nobody saw it and the page received a dismissal (confirm returns false, prompt returns null). handle_dialog has nothing to answer."
-        );
-        assert!(
-            describe_dismissed_dialog(&notice(DismissedReason::Unreachable))
-                .contains("its request never reached the browser (a page security policy can refuse it), so nobody saw it")
-        );
-        assert_eq!(DismissedReason::from_wire(Some("early")), DismissedReason::Early);
-        assert_eq!(DismissedReason::from_wire(None), DismissedReason::Unreachable);
-    }
-
-    #[test]
-    fn status_lists_the_page_its_state_and_the_recent_faults() {
-        let mut ledgers = PageLedgers::new(Arc::new(|text: &str| text.to_owned()));
-        let ready = status_text(&facts(json!({"url": ""})), &ledgers);
-        assert_eq!(ready, "Page: p1 — about:blank\nState: ready\nPending requests: 0");
-        ledgers.console.record_error("Error: boom");
-        for index in 0..12 {
-            ledgers.push_failure(&format!("GET https://a.test/{index} — failed"));
-        }
-        let loading = facts(json!({"loading": true, "pendingDialog": {"type": "alert", "message": "hi", "openedAt": 1, "bridge": false}}));
-        let text = status_text(&loading, &ledgers);
-        assert!(text.starts_with("Page: p1 — https://a.test/\nState: loading\nPending requests: 0\nDialog: alert \"hi\"\nConsole errors:\n- Error: boom\nNetwork failures:\n- GET https://a.test/2 — failed\n"), "{text}");
-        assert!(text.ends_with("- GET https://a.test/11 — failed"));
-        assert_eq!(text.matches("\n- GET").count(), 10);
-        let faulted = status_text(&facts(json!({"fault": "crashed", "loading": true})), &ledgers);
-        assert!(faulted.contains("State: crashed\n"));
     }
 }

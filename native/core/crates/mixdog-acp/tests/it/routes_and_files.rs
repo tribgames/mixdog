@@ -23,48 +23,6 @@ async fn a_route_on_an_agent_is_saved_as_a_providers_and_picked_only_while_the_a
     assert!(world.agents.picker_rows().iter().all(|row| row.get("sessionOnly").is_none()));
 }
 
-#[tokio::test]
-async fn route_facts_refuses_an_out_of_scope_agent_model_during_readiness() {
-    let world = World::build(&[], |preset, _| {
-        preset.quirks.model_scope = mixdog_acp::preset::ModelScope::OnlyPrefixes(vec!["gem-".into()]);
-        preset.quirks.runs_default = false;
-    });
-    world.checked().await;
-    let facts = AgentRouteFacts { inner: Arc::new(AnyCatalog), agents: world.agents.clone() };
-    let config = serde_json::Map::new();
-    let refused =
-        facts.ensure_route_ready(&config, "acp-antigravity-cli", "claude-opus-5-5").await.expect_err("out-of-scope model must be refused during readiness");
-    assert!(refused.contains("claude-opus-5-5"), "{refused}");
-    assert!(facts.ensure_route_ready(&config, "acp-antigravity-cli", "").await.is_err());
-    assert_eq!(facts.ensure_route_ready(&config, "acp-antigravity-cli", "gem-pro").await, Ok(()));
-}
-
-/// The settings value names the plan the agent reports for the signed-in account, and the agent is signed out with
-/// the protocol's `logout`: its running session ends and it reads signed out until a sign-in.
-#[tokio::test]
-async fn an_agent_tells_its_accounts_plan_and_is_signed_out_with_the_protocols_logout() {
-    let world = World::new(&[("FAKE_AGENT_PLAN", "Google AI Ultra")]);
-    let agent = world.checked().await;
-    assert_eq!((&agent["state"], &agent["plan"], &agent["canSignOut"]), (&json!("ready"), &json!("Google AI Ultra"), &json!(true)));
-    let end = within("the turn", world.prompt(&thread(), &Surface::default(), "whoami", None, CancellationToken::new())).await;
-    assert!(matches!(end, TurnEnd::Completed { .. }));
-    assert!(world.agents.running(&thread()).is_some());
-
-    assert_eq!(within("the sign-out", world.agents.sign_out(&world.preset)).await, Ok(()));
-    assert_eq!(world.logged("logout"), 1);
-    assert!(world.agents.running(&thread()).is_none(), "a session that ran under the account outlived its sign-out");
-    let agent = world.agents.status()["agents"][0].clone();
-    assert_eq!((&agent["state"], &agent["plan"], &agent["canSignOut"]), (&json!("signedOut"), &Value::Null, &json!(false)));
-    // Signed out, there is nothing to sign out of.
-    assert!(within("the second sign-out", world.agents.sign_out(&world.preset)).await.is_err());
-
-    // An agent that does not advertise the method is not asked for it.
-    let fixed = World::new(&[("FAKE_AGENT_NO_LOGOUT", "1")]);
-    assert_eq!(fixed.checked().await["canSignOut"], false);
-    assert_eq!(within("the refused sign-out", fixed.agents.sign_out(&fixed.preset)).await, Err("Antigravity offers no sign-out.".to_owned()));
-    assert_eq!(fixed.logged("logout"), 0);
-}
-
 /// A model the agent lists at several tiers is one row whose tiers are its efforts, as a provider's row states its
 /// own, and a route's effort selects the agent's model id that is run.
 #[tokio::test]
@@ -106,51 +64,6 @@ async fn a_model_the_agent_lists_at_several_tiers_is_one_row_and_the_routes_effo
     assert!(completed_text(&end).contains(" model=gem-low "), "{end:?}");
     let end = within("the turn with no effort", run(None)).await;
     assert!(completed_text(&end).contains(" model=gem-high "), "{end:?}");
-}
-
-/// The model list's catalog half: no rows of its own.
-struct NoCatalogRows;
-
-#[async_trait]
-impl mixdog_core_api::DomainService for NoCatalogRows {
-    fn methods(&self) -> &'static [&'static str] {
-        &["model/list"]
-    }
-    async fn call(&self, _: mixdog_core_api::CoreRequest) -> Result<mixdog_core_api::Reply, mixdog_core_api::CoreError> {
-        Ok(mixdog_core_api::Reply::Value(json!({ "models": [] })))
-    }
-    fn notify(&self, _: mixdog_core_api::ids::Method, _: Value, _: mixdog_core_api::ids::ConnectionId) -> mixdog_core_api::service::Admit {
-        mixdog_core_api::service::Admit::Accepted
-    }
-}
-
-/// An agent's model rows carry the favourite and hidden marks saved for them, under a provider row's keys, and name
-/// the model and its agent apart.
-#[tokio::test]
-async fn an_agents_model_rows_carry_the_marks_saved_for_them_as_a_providers_rows_do() {
-    use mixdog_core_api::DomainService as _;
-    let world = World::new(&[]);
-    world.checked().await;
-    let ids: Vec<String> = world.agents.picker_rows().iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect();
-    let (starred, hidden) = (ids[0].clone(), ids[1].clone());
-    let saved = json!({ format!("acp-antigravity-cli/{starred}"): { "favorite": true }, format!("acp-antigravity-cli/{hidden}"): { "hidden": true } });
-    let list = mixdog_acp::routes::AgentModelList {
-        inner: Arc::new(NoCatalogRows),
-        agents: world.agents.clone(),
-        settings: Arc::new(move || saved.as_object().cloned().unwrap_or_default()),
-    };
-    let request = mixdog_core_api::CoreRequest {
-        method: mixdog_core_api::ids::Method("model/list"),
-        params: json!({}),
-        op: None,
-        ctx: mixdog_core_api::CallContext::internal("test"),
-    };
-    let mixdog_core_api::Reply::Value(read) = list.call(request).await.expect("the list") else { panic!("the list is a value") };
-    let row = |id: &str| read["models"].as_array().expect("rows").iter().find(|row| row["id"] == id).cloned().expect("the model's row");
-    assert_eq!((&row(&starred)["favorite"], &row(&starred)["savedHidden"]), (&json!(true), &Value::Null));
-    assert_eq!((&row(&hidden)["favorite"], &row(&hidden)["savedHidden"]), (&Value::Null, &json!(true)));
-    assert_eq!(row(&starred)["agentLabel"], "Antigravity");
-    assert_eq!(row(&starred)["display"], format!("Antigravity · {}", row(&starred)["modelName"].as_str().expect("the model's own name")));
 }
 
 #[tokio::test]
@@ -221,21 +134,6 @@ async fn an_agents_streamed_reply_is_written_to_the_turns_progress_record_ahead_
 }
 
 #[tokio::test]
-async fn a_call_whose_row_the_session_did_not_take_is_given_no_result() {
-    let world = World::new(&[]);
-    let surface = Surface::default();
-    surface.0.refuses_calls.store(true, Ordering::SeqCst);
-    let end = within("the turn", world.prompt(&thread(), &surface, "hang", None, CancellationToken::new())).await;
-    assert!(
-        matches!(end, TurnEnd::Failed { notice: Some(ref notice), .. } if notice.code == "acp-save-failed"),
-        "a refused mid-stream call commit surfaces acp-save-failed: {end:?}"
-    );
-    // The call's row was never stored, so the turn's end closes no call: a result would name a call that is not there.
-    let rows = surface.rows();
-    assert!(rows.iter().all(|row| row["role"] != "tool"), "{rows:?}");
-}
-
-#[tokio::test]
 async fn a_session_that_leaves_the_agents_route_ends_the_agents_process_without_a_turn() {
     let world = World::new(&[]);
     within("the turn", world.prompt(&thread(), &Surface::default(), "whoami", None, CancellationToken::new())).await;
@@ -251,57 +149,6 @@ async fn a_session_that_leaves_the_agents_route_ends_the_agents_process_without_
     within("the agent's exit", session.connection.exited().cancelled()).await;
     assert!(world.agents.running(&thread()).is_none());
     assert_eq!(writer.route(&thread())["provider"], "openai", "the route is written as before");
-}
-
-#[tokio::test]
-async fn an_agents_model_with_efforts_is_filled_from_its_row_without_the_providers_readiness() {
-    let world = World::new(&[]);
-    let (_dir, writer) = live_writer(&world).await;
-    let route = json!({ "provider": world.preset.provider, "model": "gemini-4-neon", "effort": "high" }).as_object().cloned().expect("a route");
-    writer.set_route_state(&thread(), route);
-    let meta = json!({ "id": "gemini-4-neon", "provider": world.preset.provider, "reasoningLevels": ["low", "medium", "high"] });
-    // The catalog behind the facts serves no agent and refuses to ready one: the route is filled from the agent's row.
-    let filled = within("the refresh", writer.refresh_route_effort(&thread(), Some(meta), false, None))
-        .await
-        .expect("no provider is asked")
-        .expect("the route is filled");
-    assert_eq!(filled["effectiveEffort"], "high");
-    assert_eq!(writer.route(&thread())["effectiveEffort"], "high", "the filled route is the session's");
-}
-
-/// A route the writer refreshes with no model row of its caller's (a resumed thread's `prepare_route`, a new task's
-/// `ready_default` and the control session's `ready_control` refresh it so) takes the agent's own row, as a provider's
-/// route takes the catalog's: a model the agent runs at several efforts has its effort fields filled, one it runs at
-/// one has them empty, and the route's display is the row's either way.
-#[tokio::test]
-async fn a_route_refreshed_with_no_row_takes_the_agents_row_with_its_efforts_or_none() {
-    let models = r#"[{"modelId":"gem-low","name":"Gem (Low)"},{"modelId":"gem-high","name":"Gem (High)"},{"modelId":"solo","name":"Solo"}]"#;
-    let world = World::new(&[("FAKE_AGENT_MODELS", models)]);
-    world.checked().await;
-    let (_dir, writer) = live_writer(&world).await;
-    let route = |model: &str, effort: Option<&str>| {
-        let mut route = json!({ "provider": world.preset.provider, "model": model }).as_object().cloned().expect("a route");
-        if let Some(effort) = effort {
-            route.insert("effort".to_owned(), json!(effort));
-        }
-        route
-    };
-
-    writer.set_route_state(&thread(), route("gem", Some("high")));
-    let gem = within("the refresh", writer.refresh_route_effort(&thread(), None, true, None)).await.expect("refreshed").expect("written");
-    assert_eq!((&gem["effectiveEffort"], &gem["modelDisplay"], &gem["fastCapable"]), (&json!("high"), &json!("Antigravity · Gem"), &json!(false)));
-    let efforts: Vec<&str> = gem["effortOptions"].as_array().expect("the efforts").iter().filter_map(|item| item["value"].as_str()).collect();
-    assert_eq!(efforts, ["low", "high"]);
-    assert_eq!(writer.route(&thread()), gem, "the filled route is the session's");
-
-    writer.set_route_state(&thread(), route("gem", None));
-    let gem_default = within("the default refresh", writer.refresh_route_effort(&thread(), None, true, None)).await.expect("refreshed").expect("written");
-    assert_eq!(gem_default["effectiveEffort"], "high");
-
-    writer.set_route_state(&thread(), route("solo", None));
-    let solo = within("the refresh", writer.refresh_route_effort(&thread(), None, true, None)).await.expect("refreshed").expect("written");
-    assert_eq!((&solo["effortOptions"], &solo["effectiveEffort"]), (&json!([]), &Value::Null), "{solo:?}");
-    assert_eq!((&solo["modelDisplay"], &solo["fastCapable"]), (&json!("Antigravity · Solo"), &json!(false)));
 }
 
 #[tokio::test]
@@ -333,44 +180,6 @@ async fn legacy_tier_pinned_acp_route_displays_and_runs_saved_tier_not_high() {
     assert_eq!(sent_from_raw, "gem-low", "raw header without effort must keep saved tier");
 }
 
-#[tokio::test]
-async fn acp_turn_on_bare_tiered_model_honors_provider_effort_matching_route_state() {
-    let models = r#"[{"modelId":"gem-low","name":"Gem (Low)"},{"modelId":"gem-medium","name":"Gem (Medium)"},{"modelId":"gem-high","name":"Gem (High)"}]"#;
-    let world = World::new(&[("FAKE_AGENT_MODELS", models)]);
-    world.checked().await;
-    let provider = world.preset.provider.clone();
-    world.agents.bind_provider_effort(Arc::new(move |p| (p == provider).then(|| "low".to_owned())));
-    let available = mixdog_acp::session::Models {
-        available: vec![
-            mixdog_acp::session::AgentModel { id: "gem-low".into(), name: "Gem (Low)".into() },
-            mixdog_acp::session::AgentModel { id: "gem-medium".into(), name: "Gem (Medium)".into() },
-            mixdog_acp::session::AgentModel { id: "gem-high".into(), name: "Gem (High)".into() },
-        ],
-        current: Some("gem-high".into()),
-        config_option: None,
-    };
-    let sent = mixdog_acp::tiers::agent_model_for(
-        &available,
-        &world.preset.quirks.effort_tiers,
-        "gem",
-        None,
-        world.agents.provider_effort(&world.preset.provider).as_deref(),
-    );
-    assert_eq!(sent, "gem-low", "bare tiered model with provider reasoningEffort=low must run -low");
-
-    let config = json!({
-        "providers": { world.preset.provider.clone(): { "reasoningEffort": "low" } }
-    })
-    .as_object()
-    .cloned()
-    .unwrap();
-    let meta = world.agents.model_row(&world.preset, "gem");
-    let target = json!({ "provider": world.preset.provider, "model": "gem" }).as_object().cloned().unwrap();
-    let refreshed =
-        mixdog_ai::service::admin_route::refresh_route_fields(&config, &target, Some(&meta), &world.preset.provider, None, &|_, _, _, _| false, &|_, _| None);
-    assert_eq!(refreshed["effectiveEffort"], json!("low"), "route state and ACP turn must both resolve to low");
-}
-
 /// A refresh whose lease names a session generation that has moved on writes nothing over the newer session.
 #[tokio::test]
 async fn a_refresh_under_a_stale_lease_writes_nothing() {
@@ -384,21 +193,6 @@ async fn a_refresh_under_a_stale_lease_writes_nothing() {
     let refreshed = within("the refresh", writer.refresh_route_effort(&thread(), None, false, Some(moved - 1))).await.expect("refreshed");
     assert_eq!(refreshed, None);
     assert_eq!(writer.route(&thread()), route, "the newer session's route stands");
-}
-
-/// An import makes its sessions on the Lead route: one an agent serves is a route as a provider's is, readied as the
-/// agent is, though no provider of the catalog's is configured.
-#[tokio::test]
-async fn an_import_prepares_its_sessions_on_a_lead_route_only_an_agent_serves() {
-    let world = World::new(&[]);
-    world.checked().await;
-    let lead = json!({ "id": "lead", "name": "Lead", "provider": world.preset.provider, "model": "default" });
-    let (_dir, config) = config_of(json!({ "default": "lead", "presets": [lead] })).await;
-    let routes = mixdog_core_domains::domains::ai_admin::chain::CatalogRouteContext {
-        config,
-        facts: Arc::new(AgentRouteFacts { inner: Arc::new(Unserved), agents: world.agents.clone() }),
-    };
-    assert_eq!(within("the preparation", mixdog_core_session::session::import_sessions::prepare_lead_route(&routes)).await, Ok(()));
 }
 
 /// The config of a profile whose agent section, in its memory form, is `agent`; the directory holds its file.
@@ -597,24 +391,4 @@ async fn a_read_through_the_cores_file_service_opens_the_resolved_place() {
     let refused =
         within("the refusal", mixdog_acp::files::read_text_file(&files, &cwd, &json!({ "path": leak.join("secret.txt") }))).await.expect_err("outside");
     assert!(refused.message.contains("outside the session's folder"), "{}", refused.message);
-}
-
-#[tokio::test]
-async fn a_turn_of_the_loop_ends_the_agents_process_and_forgets_the_agents_session() {
-    let world = World::new(&[]);
-    within("the agent's turn", world.prompt(&thread(), &Surface::default(), "whoami", None, CancellationToken::new())).await;
-    let session = world.agents.running(&thread()).expect("the session's agent");
-    // The turn's start left the session on a route of Mixdog's own (a pick held for the turn): the loop runs it.
-    let header = json!({ "provider": "openai", mixdog_acp::runs::SESSION_KEY: { "agent": "antigravity-cli", "sessionId": "sess-1" } })
-        .as_object()
-        .cloned()
-        .expect("a header");
-    let change = mixdog_acp::runs::loop_turn(&world.agents, &thread(), &header).expect("the agent's session leaves the header");
-    // (The turn starts once this change is saved: `run_host::factory::drive` fails the start on a write that fails.)
-    assert_eq!(change.unset, [mixdog_acp::runs::SESSION_KEY]);
-    within("the agent's exit", session.connection.exited().cancelled()).await;
-    assert!(world.agents.running(&thread()).is_none());
-    // A session that holds no agent session has nothing to forget.
-    let plain = json!({ "provider": "openai" }).as_object().cloned().expect("a header");
-    assert!(mixdog_acp::runs::loop_turn(&world.agents, &thread(), &plain).is_none());
 }

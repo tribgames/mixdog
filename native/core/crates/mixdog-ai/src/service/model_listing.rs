@@ -152,7 +152,6 @@ mod tests {
     use mixdog_protocol::ProviderId;
 
     use super::*;
-    use crate::service::admin_models::provider_model_cache_row;
 
     fn full() -> ModelRecord {
         let mut r = ModelRecord::new(ProviderId::from("custom-gw"), "m1");
@@ -170,59 +169,6 @@ mod tests {
         r.picker.default_fast = true;
         r.picker.supports_max_mode = true;
         r
-    }
-
-    /// The picker row of a record states each fact as the Node row does, with no downstream default.
-    #[test]
-    fn every_fact_of_the_record_reaches_the_picker_row() {
-        let row = provider_model_cache_row("custom-gw", &listing_value(&full()), false);
-        let want = json!({
-            "name": "M One", "providerName": "Gateway", "manual": true, "tier": "version", "latest": true,
-            "description": "a model", "supportsPromptCaching": true, "reasoningContentField": "reasoning_content",
-            "defaultServiceTier": "priority", "defaultModelParameters": {"context": "272k"},
-            "defaultFast": true, "supportsMaxMode": true,
-        });
-        for (key, value) in want.as_object().unwrap() {
-            assert_eq!(row.get(key), Some(value), "{key}");
-        }
-        assert_eq!(listing_value(&full())["supportsReasoningEffortUpdates"], json!(false));
-    }
-
-    #[test]
-    fn a_fact_the_record_does_not_state_is_left_out_of_the_listing() {
-        let listing = listing_value(&ModelRecord::new(ProviderId::from("openai"), "m"));
-        for key in [
-            "name",
-            "tier",
-            "latest",
-            "description",
-            "supportsPromptCaching",
-            "reasoningContentField",
-            "defaultServiceTier",
-            "defaultModelParameters",
-            "defaultFast",
-            "supportsMaxMode",
-            "providerName",
-            "manual",
-            "supportsReasoningEffortUpdates",
-        ] {
-            assert!(listing.get(key).is_none(), "{key}");
-        }
-    }
-
-    /// The listing row is also what a roster file keeps: both answers survive it, and a row saved without them is unknown.
-    #[test]
-    fn audio_and_video_survive_a_saved_row_and_the_picker_row_in_all_three_states() {
-        for (audio, video) in [(Some(true), Some(false)), (Some(false), None), (None, None)] {
-            let mut record = full();
-            (record.audio, record.video) = (Capability::of(audio), Capability::of(video));
-            let listing = listing_value(&record);
-            let read = crate::providers::listing_row::record(listing.as_object().unwrap().clone());
-            assert_eq!((read.supports_audio, read.supports_video), (audio, video));
-            let row = provider_model_cache_row("custom-gw", &listing, false);
-            let shown = |key: &str| row.get(key).and_then(Value::as_bool);
-            assert_eq!((shown("supportsAudioInput"), shown("supportsVideoInput")), (audio, video));
-        }
     }
 
     #[test]

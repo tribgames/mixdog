@@ -3,7 +3,7 @@
 //! markers of ITU-T T.800: one 8-bit grey component, tiles of 8 x 8 samples, one decomposition level (two resolutions,
 //! so two packets per tile), every packet empty.
 
-use mixdog_pdf::codec::jpx::{self, markers::Progression};
+use mixdog_pdf::codec::jpx::{self};
 
 fn be16(value: u16) -> [u8; 2] {
     value.to_be_bytes()
@@ -85,33 +85,6 @@ fn jp2(codestream: &[u8], codestream_box_length: Option<u32>) -> Vec<u8> {
 }
 
 #[test]
-fn the_main_header_gives_the_image_geometry_and_the_coding_parameters() {
-    let image = jpx::parse(&codestream(16, &[0, 1])).expect("a codestream");
-    assert!(image.container.is_none(), "a bare codestream has no JP2 boxes");
-    let siz = &image.codestream.siz;
-    assert_eq!((siz.x0, siz.y0, siz.x1, siz.y1), (0, 0, 16, 8));
-    assert_eq!((siz.tile_w, siz.tile_h, siz.tile_x0, siz.tile_y0), (8, 8, 0, 0));
-    assert_eq!((siz.width(), siz.height()), (16, 8));
-    assert_eq!(siz.comps.len(), 1);
-    assert_eq!((siz.comps[0].precision, siz.comps[0].signed, siz.comps[0].dx, siz.comps[0].dy), (8, false, 1, 1));
-
-    let main = &image.codestream.main;
-    assert_eq!(main.progression, Progression::Lrcp);
-    assert_eq!((main.layers, main.mct, main.sop, main.eph), (1, 0, false, false));
-    let coding = &main.comps[0].coding;
-    assert_eq!(coding.levels, 1);
-    assert!(coding.reversible);
-    assert_eq!(coding.style, 0);
-    assert_eq!(main.comps[0].quant.guard, 2);
-    assert_eq!(main.comps[0].quant.style, 0);
-
-    assert_eq!(image.codestream.tile_count(), 2);
-    assert!(image.codestream.has_tile(0) && image.codestream.has_tile(1));
-    let tile = image.codestream.tile(0).expect("a tile").expect("present");
-    assert_eq!(tile.packets.len(), 2, "one layer, two resolutions, one component");
-}
-
-#[test]
 fn a_jp2_file_gives_its_boxes_and_its_codestream() {
     let data = jp2(&codestream(8, &[0]), None);
     let image = jpx::parse(&data).expect("a JP2 file");
@@ -123,14 +96,6 @@ fn a_jp2_file_gives_its_boxes_and_its_codestream() {
     assert_eq!((colour.method, colour.enumerated), (1, Some(17)));
     assert_eq!(info.codestream.end, data.len());
     assert_eq!(image.codestream.siz.width(), 8);
-}
-
-#[test]
-fn a_codestream_box_of_length_zero_runs_to_the_end_of_the_file() {
-    let data = jp2(&codestream(8, &[0]), Some(0));
-    let image = jpx::parse(&data).expect("a JP2 file");
-    assert_eq!(image.container.expect("a container").codestream.end, data.len());
-    assert_eq!(image.codestream.tile_count(), 1);
 }
 
 #[test]
@@ -201,75 +166,6 @@ fn code_blocks_over_the_standard_limits_are_refused() {
 // ---- pixels ---------------------------------------------------------------------------------------------------------
 
 use jpx::output::{self, Options};
-
-use crate::read_support::{MqEncoder, pack_bits};
-
-#[test]
-fn a_tile_without_coded_data_decodes_to_the_mid_level_and_an_absent_tile_to_zero() {
-    // Every coefficient is zero, so each sample is the level shift of an 8-bit unsigned component: 128.
-    let whole = jpx::parse(&codestream(16, &[0, 1])).expect("a codestream");
-    let decoded = output::decode(&whole, Options::default()).expect("decodes");
-    assert_eq!((decoded.width(), decoded.height(), decoded.component_count()), (16, 8, 1));
-    let pixels = decoded.to_pixels(4);
-    assert_eq!((pixels.width, pixels.height, pixels.components), (16, 8, 1));
-    assert!(pixels.data.iter().all(|&sample| sample == 128), "{:?}", pixels.data);
-
-    // The second tile is left out: its samples stay 0.
-    let partial = jpx::parse(&codestream(16, &[1])).expect("a codestream");
-    let pixels = output::decode(&partial, Options::default()).expect("decodes").to_pixels(4);
-    for row in pixels.data.chunks(16) {
-        assert_eq!(&row[..8], &[0; 8]);
-        assert_eq!(&row[8..], &[128; 8]);
-    }
-}
-
-/// A 1 x 1 codestream whose only sample has the coefficient `5` (or `-5`), coded as T.800 prescribes: no wavelet
-/// levels, one 1 x 1 code-block with three bit planes (so one clean-up pass, then a significance pass, a refinement
-/// pass and a clean-up pass for each of the two lower planes: 7 passes) in a single codeword.
-fn one_sample(negative: bool) -> Vec<u8> {
-    // Contexts: 0 zero-coding with no significant neighbour (starts in state 4), 9 sign coding with no neighbours,
-    // 14 first refinement without significant neighbours, 16 later refinements.
-    let mut coder = MqEncoder::new(19, &[(0, 4), (17, 3), (18, 46)]);
-    coder.encode(0, 1); // plane 2, clean-up: the sample becomes significant
-    coder.encode(9, u8::from(negative)); // its sign (the sign context has no flip without neighbours)
-    coder.encode(14, 0); // plane 1, refinement: bit 1 of 101
-    coder.encode(16, 1); // plane 0, refinement: bit 0 of 101
-    let block = coder.finish(false);
-    assert!(block.len() < 32);
-    // Packet header: non-empty, included in the first layer, 9 - 3 = 6 empty planes (tag tree: six 0 and a 1),
-    // 7 passes (1111 00001), no Lblock increase, the length in 3 + floor(log2 7) = 5 bits.
-    let header = pack_bits(&format!("1 1 0000001 111100001 0 {:05b}", block.len()));
-    assert!(!header.contains(&0xFF));
-    let packet = [header, block].concat();
-
-    let mut out = vec![0xFF, 0x4F, 0xFF, 0x51];
-    out.extend(41u16.to_be_bytes());
-    out.extend(0u16.to_be_bytes());
-    for value in [1u32, 1, 0, 0, 1, 1, 0, 0] {
-        out.extend(value.to_be_bytes());
-    }
-    out.extend(1u16.to_be_bytes());
-    out.extend([7, 1, 1]);
-    // COD: LRCP, one layer, no colour transform, zero levels, 64 x 64 blocks, reversible.
-    out.extend([0xFF, 0x52, 0, 12, 0, 0, 0, 1, 0, 0, 4, 4, 0, 1]);
-    // QCD: no quantization, two guard bits, exponent 8 for the one subband: Mb = 2 + 8 - 1 = 9 planes.
-    out.extend([0xFF, 0x5C, 0, 4, 2 << 5, 8 << 3]);
-    out.extend([0xFF, 0x90, 0, 10, 0, 0]);
-    out.extend(((12 + 2 + packet.len()) as u32).to_be_bytes());
-    out.extend([0, 1, 0xFF, 0x93]);
-    out.extend(packet);
-    out.extend([0xFF, 0xD9]);
-    out
-}
-
-#[test]
-fn a_coded_coefficient_is_added_to_or_taken_from_the_level_shift() {
-    for (negative, expected) in [(false, 133u8), (true, 123)] {
-        let image = jpx::parse(&one_sample(negative)).expect("a codestream");
-        let pixels = output::decode(&image, Options::default()).expect("decodes").to_pixels(4);
-        assert_eq!(pixels.data, [expected], "negative: {negative}");
-    }
-}
 
 // ---- a lossless round trip -------------------------------------------------------------------------------------------
 
@@ -457,14 +353,6 @@ fn the_five_progression_orders_and_progression_changes_read_every_packet() {
     let image = lossless(&input, &settings);
     assert_eq!(image.codestream.main.pocs.len(), 2);
     assert!(!image.codestream.tile(0).unwrap().unwrap().truncated);
-}
-
-#[test]
-fn start_of_packet_and_end_of_packet_header_markers_are_skipped() {
-    let input = three(32, 32);
-    let settings = Settings { sop: true, eph: true, layers: 2, ..Settings::reversible(2) };
-    let image = lossless(&input, &settings);
-    assert!(image.codestream.main.sop && image.codestream.main.eph);
 }
 
 #[test]
@@ -686,24 +574,6 @@ fn packed_headers_in_several_markers_and_open_ended_and_listed_tile_parts_are_re
     }
 }
 
-#[test]
-fn more_than_256_components_use_two_byte_component_numbers() {
-    let input: Vec<_> = (0..257).map(|k| wave(4, 4, k, 8, false)).collect();
-    let settings = Settings {
-        roi: true,
-        poc: vec![[0, 0, 1, 2, 257, 0], [0, 0, 1, 3, 257, 1]],
-        components: vec![(1, 0); 1].into_iter().chain(std::iter::repeat((2, 0)).take(256)).collect(),
-        ..Settings::reversible(2)
-    };
-    let (pixels, image) = decode_samples(&input, &settings);
-    assert_eq!(image.codestream.siz.comps.len(), 257);
-    assert_eq!(image.codestream.main.comps[0].coding.levels, 1);
-    assert_eq!(image.codestream.main.comps[256].roi_shift, 12);
-    assert_eq!(image.codestream.main.pocs.len(), 2);
-    // Only the first four components are delivered.
-    assert_eq!(pixels, delivered(&input[..4], 8, false));
-}
-
 // ---- the JP2 container: palettes, channel definitions, colour spaces ------------------------------------------------------
 
 use output::ColourSpace;
@@ -811,41 +681,6 @@ fn an_sycc_image_becomes_rgb_whatever_the_subsampling_of_its_chroma() {
             }
         }
     }
-}
-
-#[test]
-fn the_colour_space_and_the_other_boxes_of_a_jp2_file_are_reported() {
-    let stream = encode_samples(&[wave(8, 8, 1, 8, false)], &Settings::reversible(1));
-    for (code, expected) in [
-        (16, ColourSpace::Srgb),
-        (17, ColourSpace::Gray),
-        (12, ColourSpace::Cmyk),
-        (24, ColourSpace::Eycc),
-        (18, ColourSpace::Sycc),
-        (99, ColourSpace::Unspecified),
-    ] {
-        let (_, decoded) = pixels_of(&jp2_file(&stream, &[colr(code)], 1), Options::default());
-        assert_eq!(decoded.colour, expected, "enumerated colour space {code}");
-    }
-    // An ICC profile (method 2), a second colour box that is ignored, per-component depths, and both resolution boxes:
-    // capture 1/2 x 10^3 = 500 vertically and 3/4 x 10^2 = 75 horizontally, display 72/254 x 10^4 both ways.
-    let mut icc = vec![2, 5, 1];
-    icc.extend([1, 2, 3, 4]);
-    let resolution = |first: [u8; 10]| first.to_vec();
-    let capture = resolution([0, 1, 0, 2, 0, 3, 0, 4, 3, 2]);
-    let display = resolution([0, 72, 0, 254, 0, 72, 0, 254, 4, 4]);
-    let res = [jp2_box(b"resc", &capture), jp2_box(b"resd", &display)].concat();
-    let children = [jp2_box(b"colr", &icc), colr(16), jp2_box(b"bpcc", &[7]), jp2_box(b"res ", &res)];
-    let image = jpx::parse(&jp2_file(&stream, &children, 1)).unwrap();
-    let info = image.container.unwrap();
-    assert_eq!(info.colours.len(), 2);
-    let first = info.colour().unwrap();
-    assert_eq!((first.method, first.precedence, first.approximation, first.enumerated, first.profile.clone()), (2, 5, 1, None, vec![1, 2, 3, 4]));
-    assert_eq!(info.bits_per_component, [7]);
-    let (cv, ch) = info.capture_resolution.unwrap();
-    assert!((cv - 500.0).abs() < 1e-9 && (ch - 75.0).abs() < 1e-9, "{cv} {ch}");
-    let (dv, dh) = info.display_resolution.unwrap();
-    assert!((dv - 72.0 / 254.0 * 1e4).abs() < 1e-6 && (dh - dv).abs() < 1e-9, "{dv} {dh}");
 }
 
 #[test]

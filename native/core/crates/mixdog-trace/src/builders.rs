@@ -117,20 +117,6 @@ fn object_of(value: Option<&Value>) -> Option<&Map<String, Value>> {
 // agent-trace.mjs
 // ---------------------------------------------------------------------------
 
-/// `traceAgentPreset`.
-pub fn preset_assign_record(a: &Args) -> Args {
-    Row::new()
-        .copy(a, "sessionId")
-        .text("kind", "preset_assign")
-        .or_null(a, "agent", "agent")
-        .or_null(a, "presetName", "preset_name")
-        .or_null(a, "model", "model")
-        .or_null(a, "provider", "provider")
-        .or_null(a, "parentSessionId", "parent_session_id")
-        .or_null(a, "parentSessionId", "parentSessionId")
-        .done()
-}
-
 /// `traceAgentFetch`.
 pub fn fetch_record(a: &Args) -> Args {
     let retries = number(a.get("handshakeRetries"));
@@ -187,30 +173,6 @@ pub fn sse_record(a: &Args) -> Args {
         .or_null(a, "transport", "transport")
         .put("payload", Value::Object(payload))
         .done()
-}
-
-/// `traceTurnTiming`.
-pub fn turn_timing_record(a: &Args) -> Args {
-    let ms = |key: &str| {
-        let n = number(a.get(key));
-        if n.is_finite() { num_value(round(n)) } else { Value::Null }
-    };
-    let status = match a.get("status") {
-        Some(v) if truthy(v) => v.clone(),
-        _ => Value::String("unknown".into()),
-    };
-    let payload = Row::new()
-        .put("status", status)
-        .or_null(a, "requestId", "request_id")
-        .put("ttft_ms", ms("ttftMs"))
-        .put("end_to_end_ttft_ms", ms("endToEndTtftMs"))
-        .put("queue_ms", ms("queueMs"))
-        .put("route_ms", ms("routeMs"))
-        .put("preflight_ms", ms("preflightMs"))
-        .put("mcp_ms", ms("mcpMs"))
-        .put("provider_ms", ms("providerMs"))
-        .done();
-    Row::new().copy(a, "sessionId").text("kind", "turn_timing").spread(Some(&Value::Object(payload.clone()))).put("payload", Value::Object(payload)).done()
 }
 
 /// `isInclusiveProvider` (`shared/llm/cost.mjs`).
@@ -346,19 +308,6 @@ pub fn usage_raw_record(a: &Args, identity: Option<&Args>) -> Args {
         .done()
 }
 
-/// `grokCacheChainTraceFields`.
-pub fn grok_cache_chain_fields(provider_state: Option<&Value>, request_prev_response_id: Option<&Value>, continuation_reset_reason: Option<&str>) -> Args {
-    let non_empty = |v: Option<&Value>| v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-    let last = non_empty(provider_state.and_then(|s| s.get("xaiResponses")).and_then(|x| x.get("previousResponseId")));
-    let sent = non_empty(request_prev_response_id);
-    let continuous = sent.is_some() && sent == last;
-    Row::new()
-        .put("requestPrevResponseId", sent.map_or(Value::Null, Value::String))
-        .put("chainContinuous", Value::Bool(continuous))
-        .put("continuationResetReason", continuation_reset_reason.filter(|s| !s.is_empty()).map_or(Value::Null, |s| Value::String(s.into())))
-        .done()
-}
-
 // ---------------------------------------------------------------------------
 // agent-trace-format.mjs
 // ---------------------------------------------------------------------------
@@ -377,15 +326,6 @@ pub fn loop_record(a: &Args) -> Args {
         .copy_as(a, "messageCount", "message_count")
         .nullish(a, "bodyBytesEst", "body_bytes_est")
         .done()
-}
-
-/// `traceAgentCompress`.
-pub fn compress_record(a: &Args) -> Args {
-    let before = number(a.get("before"));
-    let after = number(a.get("after"));
-    let savings = if before > 0.0 { round((1.0 - after / before) * 100.0) } else { 0.0 };
-    let payload = Row::new().copy_as(a, "before", "bytes_before").copy_as(a, "after", "bytes_after").put("savings_pct", num_value(savings)).done();
-    Row::new().copy(a, "sessionId").text("kind", "compress").copy_as(a, "toolName", "tool_name").put("payload", Value::Object(payload)).done()
 }
 
 /// `nonNegativeInt(value)`.

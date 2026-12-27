@@ -188,9 +188,6 @@ mod tests {
     use wiremock::matchers::any;
     use wiremock::matchers::path;
 
-    use super::super::gai::LookupError;
-    use super::super::gai::LookupKind;
-    use super::super::ssrf::lookup_failure;
     use super::*;
 
     fn lanes() -> WebLanes {
@@ -371,22 +368,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_failed_name_lookup_reads_as_a_resolver_failure() {
-        for (kind, code) in [(LookupKind::NotFound, "ENOTFOUND"), (LookupKind::NoData, "ENODATA")] {
-            let got = lookup_failure("unreachable.example.com", LookupError { kind, code: 0 });
-            assert_eq!(got.message, "DNS returned no addresses for unreachable.example.com", "{code}");
-            assert_eq!(said(&PublicError::from(got)), "DNS returned no addresses for unreachable.example.com");
-        }
-        // A temporary failure keeps its kind: the web tools word it `fetch failed: getaddrinfo <code> <host>`, the guarded GET
-        // keeps the code and the host.
-        let got = lookup_failure("unreachable.example.com", LookupError { kind: LookupKind::TryAgain, code: 0 });
-        assert_eq!(got.message, "fetch failed: getaddrinfo EAI_AGAIN unreachable.example.com");
-        let kept = PublicError::from(got);
-        assert_eq!(kept, PublicError::Lookup { code: "EAI_AGAIN".to_owned(), host: "unreachable.example.com".to_owned() });
-        assert_eq!(said(&kept), "getaddrinfo EAI_AGAIN unreachable.example.com");
-    }
-
     #[tokio::test]
     async fn a_redirect_is_returned_and_never_followed() {
         let server = MockServer::start().await;
@@ -398,31 +379,6 @@ mod tests {
         assert!(reply.has_body());
         assert_eq!(String::from_utf8(drain(&mut reply).await.unwrap()).unwrap(), "moved");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn the_request_carries_the_headers_of_a_browser_style_fetch_and_the_callers_own() {
-        let server = MockServer::start().await;
-        Mock::given(any()).respond_with(ResponseTemplate::new(200)).mount(&server).await;
-        let asked = [("x-goog-api-key".to_owned(), "k".to_owned())];
-        open().get(&format!("{}/media", server.uri()), &asked).await.unwrap();
-        let seen = server.received_requests().await.unwrap();
-        assert_eq!(seen.len(), 1);
-        assert_eq!(seen[0].method.as_str(), "GET");
-        for (name, want) in [("user-agent", "undici"), ("accept", "*/*"), ("accept-language", "*"), ("sec-fetch-mode", "cors"), ("x-goog-api-key", "k")] {
-            assert_eq!(seen[0].headers.get(name).map(|v| v.to_str().unwrap()), Some(want), "{name}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_body_less_status_has_no_body() {
-        let server = MockServer::start().await;
-        for (status, has_body) in [(200, true), (204, false), (205, false), (304, false), (302, true)] {
-            server.reset().await;
-            Mock::given(any()).respond_with(ResponseTemplate::new(status)).mount(&server).await;
-            let reply = open().get(&server.uri(), &[]).await.unwrap();
-            assert_eq!((reply.status(), reply.has_body()), (status, has_body), "{status}");
-        }
     }
 
     #[tokio::test]

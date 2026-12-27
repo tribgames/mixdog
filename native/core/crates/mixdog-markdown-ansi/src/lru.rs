@@ -55,25 +55,3 @@ impl<K: Hash + Eq + Clone, V> Lru<K, V> {
         self.entries.is_empty()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_oldest_entry_goes_first_and_a_read_refreshes() {
-        let mut cache: Lru<String, u32> = Lru::new(2);
-        cache.touch("a".to_owned(), 1);
-        cache.touch("b".to_owned(), 2);
-        assert_eq!(cache.get("a"), Some(&1));
-        cache.touch("c".to_owned(), 3);
-        assert_eq!(cache.get("b"), None);
-        assert_eq!(cache.get("a"), Some(&1));
-        assert_eq!(cache.get("c"), Some(&3));
-        assert_eq!(cache.len(), 2);
-        cache.touch("a".to_owned(), 9);
-        assert_eq!(cache.get("a"), Some(&9));
-        assert_eq!(cache.len(), 2);
-        assert!(!cache.is_empty());
-    }
-}

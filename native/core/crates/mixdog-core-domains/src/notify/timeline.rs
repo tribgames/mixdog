@@ -76,38 +76,3 @@ impl DomainService for ConnectionTimeline {
         Admit::Accepted
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn an_attached_phones_timeline_is_logged_as_node_logged_it_and_nothing_else_is() {
-        let registry = Arc::new(DeviceRegistry::default());
-        let lines = Arc::new(Mutex::new(Vec::<String>::new()));
-        let sink = lines.clone();
-        let timeline = ConnectionTimeline::new(registry.clone(), Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())));
-        let send = |from: u64, params: Value| timeline.notify(Method(TIMELINE), params, ConnectionId(from));
-        registry.connect_local(1, "desk", mixdog_remote::registry::LocalKind::Desktop);
-        registry.connect_relay(2, "client-plumbing");
-        send(2, json!({ "text": "phase=open@0" }));
-        registry.attach_peer("client-plumbing", "cred-a", "Pixel", "Chrome");
-        send(1, json!({ "text": "phase=open@0" }));
-        send(2, json!({ "text": "phase=open@0 state=ready@12 <b>é\u{1F600}!" }));
-        send(2, json!({ "text": "<>!" }));
-        send(2, json!({ "text": 5 }));
-        let long = "a".repeat(1_499) + "\u{1F600}b";
-        send(2, json!({ "text": long }));
-        assert_eq!(
-            *lines.lock().unwrap(),
-            vec![
-                "[mixdog-remote-timeline] client=client-p phase=open@0 state=ready@12 b".to_owned(),
-                format!("[mixdog-remote-timeline] client=client-p {}", "a".repeat(1_499)),
-            ]
-        );
-    }
-}

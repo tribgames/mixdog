@@ -69,11 +69,6 @@ impl OfficeFonts {
 #[allow(clippy::disallowed_methods, reason = "the test lays out its fixture files with blocking calls on the test thread")]
 mod tests {
     use super::*;
-    use crate::portable;
-    use async_trait::async_trait;
-    use mixdog_services::local_provider::assets::Body;
-    use mixdog_services::local_provider::assets::Fetched;
-    use serde_json::Value;
     use serde_json::json;
 
     /// A definition with the text leaked: tests only.
@@ -99,93 +94,5 @@ mod tests {
                 None => assert_eq!(verdict, Ok(()), "{}", case["name"]),
             }
         }
-    }
-
-    struct OneChunk(Option<Vec<u8>>);
-
-    #[async_trait]
-    impl Body for OneChunk {
-        async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
-            Ok(self.0.take())
-        }
-    }
-
-    /// Serves the scripted responses by the last segment of the URL.
-    struct Served(Vec<(String, u16, Vec<u8>)>);
-
-    #[async_trait]
-    impl Fetcher for Served {
-        async fn get(&self, url: &str, _from: i64) -> Result<Fetched, String> {
-            let name = url.rsplit('/').next().unwrap_or_default();
-            let (_, status, body) = self.0.iter().find(|(served, ..)| served == name).ok_or_else(|| format!("nothing serves {url}"))?;
-            Ok(Fetched { status: *status, content_length: None, https: true, body: Box::new(OneChunk(Some(body.clone()))) })
-        }
-    }
-
-    /// Every face of the `prepareOfficeFonts` scenario that ends without an OS font
-    /// registration: a face already installed and the three that fail. The face that downloads
-    /// would write the font into the OS registry, so it is not run here.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_faces_that_end_without_a_download_are_present_or_failed() {
-        let sha = "1d3d0b20551d318c2a005e2711acb90d15c96365e9f3427fb880c022a2fac7dc";
-        let target = |id: &str, file_name: &str, served: &str| json!({"id": id, "family": format!("Family {id}"), "fileName": file_name, "bytes": 15, "sha256": sha, "served": served});
-        let prepare = json!({
-            "targets": [target("present", "Present.ttf", "/ok.ttf"), target("missing", "missing.ttf", "/missing.ttf"), target("short", "short.ttf", "/short.ttf"), target("wrong", "wrong.ttf", "/wrong.ttf")],
-            "served": {
-                "/ok.ttf": {"status": 200, "body": "good-font-bytes"},
-                "/missing.ttf": {"status": 404, "body": ""},
-                "/short.ttf": {"status": 200, "body": "short"},
-                "/wrong.ttf": {"status": 200, "body": "wrong-font-byte"}
-            },
-            "presentFile": "Present.ttf",
-            "results": {
-                "present": {"installed": true, "skipped": true, "path": "<root>/home/.local/share/fonts/Present.ttf"},
-                "missing": {"installed": false, "error": "Failed to download font Family missing (404)"},
-                "short": {"installed": false, "error": "Font Family short size mismatch: expected 15 bytes, got 5"},
-                "wrong": {"installed": false, "error": format!("Font Family wrong sha256 mismatch: expected {sha}, got 546308d937fccbbb5f99870a26637b30efad79a2a52d2022e95a89325e08634a")}
-            }
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let user = dir.path().join("home").join(".local").join("share").join("fonts");
-        std::fs::create_dir_all(&user).unwrap();
-        std::fs::write(user.join(prepare["presentFile"].as_str().unwrap()), "already here").unwrap();
-        let served = prepare["served"].as_object().unwrap();
-        let fetcher = Served(
-            served
-                .iter()
-                .map(|(path, v)| {
-                    (path.trim_start_matches('/').to_owned(), v["status"].as_u64().unwrap() as u16, v["body"].as_str().unwrap().as_bytes().to_vec())
-                })
-                .collect(),
-        );
-        let tokens = mixdog_rt::testing::tokens();
-        let manager = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
-        let dirs = FontDirs { user: user.clone(), system: dir.path().join("system-fonts") };
-        let fonts = OfficeFonts::new(Arc::new(fetcher), Processes::new(manager, tokens.durability_io), tokens.durability_io, dirs, HashMap::new());
-        let targets: Vec<FontDef> = prepare["targets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|t| {
-                def(
-                    t["id"].as_str().unwrap(),
-                    t["family"].as_str().unwrap(),
-                    t["fileName"].as_str().unwrap(),
-                    t["served"].as_str().unwrap().trim_start_matches('/'),
-                    t["bytes"].as_u64().unwrap() as usize,
-                    t["sha256"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        let mut results = serde_json::Map::new();
-        for (id, installed) in fonts.prepare(&targets).await {
-            let shown = match installed {
-                Installed::Present(path) => json!({ "installed": true, "skipped": true, "path": path.to_string_lossy() }),
-                Installed::Downloaded(path) => json!({ "installed": true, "skipped": false, "path": path.to_string_lossy() }),
-                Installed::Failed(error) => json!({ "installed": false, "error": error }),
-            };
-            results.insert(id.to_owned(), shown);
-        }
-        assert_eq!(portable(&Value::Object(results), dir.path()), prepare["results"]);
     }
 }

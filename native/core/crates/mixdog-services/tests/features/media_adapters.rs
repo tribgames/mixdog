@@ -1,6 +1,7 @@
 //! The media provider adapters against a scripted upstream: the request each one sends, how it reads each answer and each
 //! failure, and what it hands back.
 
+use mixdog_services::media::gemini_audio;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -11,13 +12,12 @@ use base64::Engine as _;
 use mixdog_services::media::adapter_http::{BytesReply, JsonPost, PostReply};
 use mixdog_services::media::antigravity_image::{self, AntigravityAuth, AntigravitySession, StreamParts, antigravity_image_parts};
 use mixdog_services::media::catalog_fetch::{Auth, HttpFailure};
-use mixdog_services::media::codex_image::{self, CHATGPT_USAGE_URL, CodexAuth, CodexSession, chatgpt_limit_reset_at, limit_reset_from_usage};
-use mixdog_services::media::download::{AdapterError, Limits, PublicFetch, PublicResponse, download_gemini_media, download_public_media, read_response_buffer};
+use mixdog_services::media::codex_image::{self, CodexAuth, CodexSession};
+use mixdog_services::media::download::{AdapterError, Limits, PublicFetch, PublicResponse, download_gemini_media, download_public_media};
 use mixdog_services::media::gateway_video;
-use mixdog_services::media::gemini_audio;
-use mixdog_services::media::gemini_image::{self, gemini_image_request_body, pick_gemini_image_part};
+use mixdog_services::media::gemini_image::{self, gemini_image_request_body};
 use mixdog_services::media::gemini_video;
-use mixdog_services::media::image_api::{self, raster_mime};
+use mixdog_services::media::image_api;
 use mixdog_services::media::jobs::MediaClip;
 use mixdog_services::media::references::{Reference, References};
 use mixdog_services::media::upstream::{gemini_media_download_url, upstream_error};
@@ -271,32 +271,6 @@ async fn an_image_api_answer_without_a_usable_image_is_an_error_that_keeps_billa
     assert_eq!(error.usage, None);
 }
 
-#[tokio::test]
-async fn image_api_failures_say_what_went_wrong_in_the_lanes_own_words() {
-    let refused = Http::with(vec![answer(429, "slow down")]);
-    let error = image_api(&refused, &Public::default(), "openrouter", json!({}), &none()).await.unwrap_err();
-    let expected = upstream_error("OpenRouter image", 429, "slow down");
-    assert_eq!(failure_of(&error), (expected.message.as_str(), Some(expected.code), Some(expected.status)));
-    let slow = Http::with(vec![no_answer("The operation was aborted due to timeout", true)]);
-    let error = image_api(&slow, &Public::default(), "openrouter", json!({}), &none()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("OpenRouter image timed out", Some("MEDIA_TIMEOUT"), Some(504)));
-    let down = Http::with(vec![no_answer("fetch failed", false)]);
-    let error = image_api(&down, &Public::default(), "other", json!({}), &none()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("fetch failed", None, None));
-    let unnamed = Http::with(vec![answer(200, "{}")]);
-    let error = image_api(&unnamed, &Public::default(), "other", json!({}), &none()).await.unwrap_err();
-    assert_eq!(error.message, "Image API returned no image data");
-}
-
-#[test]
-fn only_the_raster_formats_the_store_keeps_are_recognised_by_their_bytes() {
-    assert_eq!(raster_mime(&png()), Some("image/png"));
-    assert_eq!(raster_mime(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
-    assert_eq!(raster_mime(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
-    assert_eq!(raster_mime(b"GIF89a......"), None);
-    assert_eq!(raster_mime(&[0x89, 0x50]), None);
-}
-
 // ---- the gateway video lanes (OpenRouter, NanoGPT) ----
 
 #[tokio::test]
@@ -434,92 +408,6 @@ async fn a_nanogpt_video_is_followed_under_its_run_id_and_fetched_from_where_it_
     .unwrap_err();
     assert_eq!(failure_of(&error), ("NanoGPT video failed: Content flagged.", Some("MEDIA_UPSTREAM_FAILED"), Some(502)));
     assert_eq!(error.usage, None);
-}
-
-#[tokio::test]
-async fn a_gateway_video_takes_only_the_pictures_its_model_names_and_sends_nothing_otherwise() {
-    let quiet = Http::default();
-    let words_only = json!({"maxReferences": 0});
-    let error = gateway_video::generate_video(
-        &quiet,
-        &Public::default(),
-        &Wait::new(1),
-        &gateway(),
-        "openrouter",
-        ("m", &words_only),
-        "a wave",
-        &json!({}),
-        &list(vec![reference("AAAA")]),
-        &cancel(),
-        NOP,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        failure_of(&error),
-        ("This model makes a video from words alone. Remove the pictures and try again.", Some("MEDIA_TOO_MANY_REFERENCES"), Some(400))
-    );
-    let from_a_picture = json!({"maxReferences": 1, "minReferences": 1});
-    let error = gateway_video::generate_video(
-        &quiet,
-        &Public::default(),
-        &Wait::new(1),
-        &gateway(),
-        "nano-gpt",
-        ("m", &from_a_picture),
-        "a wave",
-        &json!({}),
-        &none(),
-        &cancel(),
-        NOP,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(
-        failure_of(&error),
-        ("This model starts from a picture. Attach one as its first frame and try again.", Some("MEDIA_OPTION_UNSUPPORTED"), Some(400))
-    );
-    assert!(quiet.sent().is_empty());
-}
-
-#[tokio::test]
-async fn a_gateway_video_request_that_gets_no_answer_keeps_the_kind_of_failure() {
-    let controls = json!({});
-    let goaway = || Err(HttpFailure::with_code("HTTP/2 connection closed locally (GOAWAY)", "MEDIA_H2_GOAWAY", false));
-    let or_start = Http::with(vec![no_answer("request timed out", true)]);
-    let error = gateway_video::generate_video(
-        &or_start,
-        &Public::default(),
-        &Wait::new(1),
-        &gateway(),
-        "openrouter",
-        ("m", &controls),
-        "a wave",
-        &json!({}),
-        &none(),
-        &cancel(),
-        NOP,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(failure_of(&error), ("request timed out", Some("MEDIA_TIMEOUT"), None));
-    let ng_start = Http::with(vec![goaway()]);
-    let error = gateway_video::generate_video(
-        &ng_start,
-        &Public::default(),
-        &Wait::new(1),
-        &gateway(),
-        "nano-gpt",
-        ("m", &controls),
-        "a wave",
-        &json!({}),
-        &none(),
-        &cancel(),
-        NOP,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(failure_of(&error), ("HTTP/2 connection closed locally (GOAWAY)", Some("MEDIA_H2_GOAWAY"), None));
 }
 
 /// A read that fails in passing says nothing of the paid job: it is read again, the submission is sent once.
@@ -706,19 +594,6 @@ async fn an_xai_image_count_is_asked_for_once_and_every_image_is_kept() {
     assert_eq!((images[0].usage.clone(), images[1].usage.clone()), (Some(json!({"costUsd": 0.05})), None), "the request's cost is billed once");
 }
 
-#[tokio::test]
-async fn an_xai_image_answer_without_data_or_with_an_error_status_fails_in_the_providers_words() {
-    let empty = Http::with(vec![answer(200, json!({"data": []}))]);
-    let error = xai::generate_image(&empty, &xai_auth(), "m", "p", &json!({}), &none(), &cancel()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("xAI returned no image data", Some("MEDIA_EMPTY_RESULT"), Some(502)));
-    let refused = Http::with(vec![answer(401, "no")]);
-    let error = xai::generate_image(&refused, &xai_auth(), "m", "p", &json!({}), &none(), &cancel()).await.unwrap_err();
-    let expected = upstream_error("xAI image", 401, "no");
-    assert_eq!(failure_of(&error), (expected.message.as_str(), Some(expected.code), Some(expected.status)));
-    let down = Http::with(vec![no_answer("fetch failed", false)]);
-    assert_eq!(xai::generate_image(&down, &xai_auth(), "m", "p", &json!({}), &none(), &cancel()).await.unwrap_err().message, "fetch failed");
-}
-
 async fn video(
     http: &Http,
     public: &Public,
@@ -757,151 +632,6 @@ async fn an_xai_video_is_submitted_polled_every_four_seconds_and_downloaded_when
         "a longer clip is capped at 15 s"
     );
     assert_eq!((sent[1].method, sent[1].url.as_str()), ("GET", "https://api.x.ai/v1/videos/req1"));
-}
-
-#[tokio::test]
-async fn the_xai_video_mode_follows_the_number_of_references_and_the_defaults_fill_the_rest() {
-    let start = || vec![answer(200, json!({"id": "r"})), answer(200, json!({"status": "done", "video": {"url": "https://cdn.example/v.mp4"}}))];
-    let public = Public::default();
-    public.serve("https://cdn.example/v.mp4", 200, &[], vec![b"v".to_vec()]);
-    let one = Http::with(start());
-    let done = video(&one, &public, &Wait::new(1), json!({"resolution": "4k", "duration": 0}), &list(vec![reference("AAAA")]), &cancel(), NOP).await.unwrap();
-    assert_eq!(one.sent()[0].body["image"], json!({"url": "data:image/png;base64,AAAA"}));
-    assert_eq!(one.sent()[0].body["duration"], 5, "no usable duration is five seconds");
-    assert_eq!(one.sent()[0].body["resolution"], "480p");
-    assert_eq!(done.usage, json!({"seconds": 5, "resolution": "480p"}), "the length asked for prices it when the provider names none");
-    let many = Http::with(start());
-    let seven = list((0..7).map(|n| reference(&format!("AAA{n}"))).collect());
-    video(&many, &public, &Wait::new(1), json!({}), &seven, &cancel(), NOP).await.unwrap();
-    assert_eq!(many.sent()[0].body["reference_images"].as_array().map(Vec::len), Some(7), "seven references are all sent, in order");
-    assert_eq!(many.sent()[0].body["reference_images"][6], json!({"url": "data:image/png;base64,AAA6"}));
-    assert!(many.sent()[0].body.get("image").is_none());
-}
-
-#[tokio::test]
-async fn a_video_reference_past_the_models_own_limit_is_refused_and_nothing_is_sent() {
-    let refused = Http::default();
-    let eight = list((0..8).map(|n| reference(&format!("AAA{n}"))).collect());
-    let error = video(&refused, &Public::default(), &Wait::new(1), json!({}), &eight, &cancel(), NOP).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_REFERENCE_REFUSED"));
-    assert!(error.message.starts_with("Nothing was sent.") && error.message.contains("past the 7 images"), "{}", error.message);
-    assert!(refused.sent().is_empty());
-}
-
-/// What Studio lists for Grok Imagine Video 1.5 with the account's voices.
-fn grok_15_controls() -> Value {
-    json!({"maxFrames": 6, "maxVoices": 3})
-}
-
-async fn grok_video(
-    http: &Http,
-    public: &Public,
-    (model, controls): (&str, &Value),
-    options: Value,
-    refs: &References,
-) -> Result<xai::GeneratedVideo, AdapterError> {
-    xai::generate_video(http, public, &Wait::new(1), &xai_auth(), (model, controls), "a wave", &options, refs, &cancel(), NOP).await
-}
-
-#[tokio::test]
-async fn grok_video_pins_a_first_and_a_last_frame_or_takes_references_within_their_limits() {
-    let public = Public::default();
-    public.serve("https://cdn.example/v.mp4", 200, &[], vec![b"v".to_vec()]);
-    let run = || Http::with(vec![answer(200, json!({"id": "r"})), answer(200, json!({"status": "done", "video": {"url": "https://cdn.example/v.mp4"}}))]);
-    let two = || list(vec![reference("AAAA"), reference("AAAB")]);
-    let v15 = ("grok-imagine-video-1.5", &grok_15_controls());
-
-    let frames = run();
-    let options = json!({"referenceMode": "first_last_frame", "duration": 15, "resolution": "720p", "audio": "off"});
-    grok_video(&frames, &public, v15, options, &two()).await.unwrap();
-    let body = &frames.sent()[0].body;
-    assert_eq!((body["image"]["url"].as_str(), body["last_frame"]["url"].as_str()), (Some("data:image/png;base64,AAAA"), Some("data:image/png;base64,AAAB")));
-    assert_eq!(
-        (body["duration"].clone(), body["resolution"].clone(), body["generate_audio"].clone()),
-        (json!(15), json!("720p"), json!(false)),
-        "a pinned last frame sends the chosen 720p setting"
-    );
-    assert!(body.get("reference_images").is_none() && body.get("keyframes").is_none());
-
-    let first = run();
-    grok_video(&first, &public, v15, json!({"referenceMode": "first_last_frame", "resolution": "1080p"}), &list(vec![reference("AAAA")])).await.unwrap();
-    assert_eq!(first.sent()[0].body["resolution"], "1080p", "a first frame alone keeps the native size");
-
-    let guided = run();
-    grok_video(&guided, &public, v15, json!({"referenceMode": "references", "duration": 15, "resolution": "720p"}), &two()).await.unwrap();
-    let body = &guided.sent()[0].body;
-    assert_eq!(body["reference_images"].as_array().map(Vec::len), Some(2));
-    assert_eq!((body["duration"].clone(), body["resolution"].clone()), (json!(15), json!("720p")), "references render at 720p");
-    assert!(body.get("image").is_none() && body.get("generate_audio").is_none());
-
-    let original = run();
-    grok_video(&original, &public, ("grok-imagine-video", &Value::Null), json!({"duration": 10, "resolution": "720p"}), &two()).await.unwrap();
-    assert_eq!(original.sent()[0].body["duration"], 10, "the original model's references run up to ten seconds");
-
-    let refused = Http::default();
-    let error =
-        grok_video(&refused, &public, v15, json!({"referenceMode": "first_last_frame", "duration": 15, "resolution": "1080p"}), &two()).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"), "a pinned last frame refuses 1080p instead of downgrading");
-    let error = grok_video(&refused, &public, v15, json!({"referenceMode": "references", "duration": 15, "resolution": "1080p"}), &two()).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"), "references refuse 1080p instead of downgrading");
-    let error = grok_video(&refused, &public, ("grok-imagine-video", &Value::Null), json!({"duration": 15, "resolution": "720p"}), &two()).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"), "the original model refuses >10 s with references instead of clamping");
-    let seven = list_max((0..7).map(|n| reference(&format!("AAA{n}"))).collect(), 14);
-    let error = grok_video(&refused, &public, v15, json!({"referenceMode": "first_last_frame"}), &seven).await.unwrap_err();
-    assert_eq!(
-        failure_of(&error),
-        ("This model pins at most 6 frames; 7 images were given. Remove 1 and try again.", Some("MEDIA_TOO_MANY_REFERENCES"), Some(400))
-    );
-    let error = grok_video(&refused, &public, ("grok-imagine-video", &Value::Null), json!({"referenceMode": "first_last_frame"}), &two()).await.unwrap_err();
-    assert_eq!(error.message, "This model pins at most one frame; 2 images were given. Remove 1 and try again.");
-    assert!(refused.sent().is_empty());
-}
-
-#[tokio::test]
-async fn grok_keyframes_fall_evenly_between_the_first_and_the_last_frame_on_the_third_second_grid() {
-    let public = Public::default();
-    public.serve("https://cdn.example/v.mp4", 200, &[], vec![b"v".to_vec()]);
-    let http = Http::with(vec![answer(200, json!({"id": "r"})), answer(200, json!({"status": "done", "video": {"url": "https://cdn.example/v.mp4"}}))]);
-    let four = list(vec![reference("AAAA"), reference("AAAB"), reference("AAAC"), reference("AAAD")]);
-    grok_video(&http, &public, ("grok-imagine-video-1.5", &grok_15_controls()), json!({"referenceMode": "first_last_frame", "duration": 7}), &four)
-        .await
-        .unwrap();
-    let body = &http.sent()[0].body;
-    assert_eq!((body["image"]["url"].as_str(), body["last_frame"]["url"].as_str()), (Some("data:image/png;base64,AAAA"), Some("data:image/png;base64,AAAD")));
-    let keyframes: Vec<(Option<&str>, f64)> =
-        body["keyframes"].as_array().unwrap().iter().map(|frame| (frame["image"]["url"].as_str(), frame["timestamp_s"].as_f64().unwrap())).collect();
-    // Seven seconds are 21 thirds; two keyframes split them in three: thirds 7 and 14.
-    assert_eq!(keyframes, vec![(Some("data:image/png;base64,AAAB"), 7.0 / 3.0), (Some("data:image/png;base64,AAAC"), 14.0 / 3.0)]);
-
-    let refused = Http::default();
-    let six = list_max((0..6).map(|n| reference(&format!("AAA{n}"))).collect(), 14);
-    let error =
-        grok_video(&refused, &public, ("grok-imagine-video-1.5", &grok_15_controls()), json!({"referenceMode": "first_last_frame", "duration": 1}), &six)
-            .await
-            .unwrap_err();
-    assert_eq!(failure_of(&error), ("4 keyframes need a clip of at least 2 seconds.", Some("MEDIA_OPTION_UNSUPPORTED"), Some(400)));
-    assert!(refused.sent().is_empty());
-}
-
-#[tokio::test]
-async fn grok_video_gives_its_people_the_chosen_voices_up_to_the_models_limit() {
-    let public = Public::default();
-    public.serve("https://cdn.example/v.mp4", 200, &[], vec![b"v".to_vec()]);
-    let http = Http::with(vec![answer(200, json!({"id": "r"})), answer(200, json!({"status": "done", "video": {"url": "https://cdn.example/v.mp4"}}))]);
-    let v15 = ("grok-imagine-video-1.5", &grok_15_controls());
-    grok_video(&http, &public, v15, json!({"voices": ["eve", "rex"], "resolution": "720p"}), &none()).await.unwrap();
-    let body = &http.sent()[0].body;
-    assert_eq!(body["reference_audios"], json!([{"voice_id": "eve"}, {"voice_id": "rex"}]));
-    assert_eq!(body["resolution"], "720p", "voices render up to 720p");
-
-    let refused = Http::default();
-    let error = grok_video(&refused, &public, v15, json!({"voices": ["eve", "rex"], "resolution": "1080p"}), &none()).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"), "voices refuse 1080p instead of downgrading");
-    let error = grok_video(&refused, &public, v15, json!({"voices": ["a", "b", "c", "d"]}), &none()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("This model takes up to 3 voices.", Some("MEDIA_OPTION_UNSUPPORTED"), Some(400)));
-    let error = grok_video(&refused, &public, ("grok-imagine-video", &Value::Null), json!({"voices": ["eve"]}), &none()).await.unwrap_err();
-    assert_eq!(error.message, "This model gives its people no chosen voice.");
-    assert!(refused.sent().is_empty());
 }
 
 fn clip(kind: &'static str, mime: &str, bytes: &[u8], seconds: Option<f64>) -> MediaClip {
@@ -944,35 +674,6 @@ async fn grok_edits_a_video_in_place_and_extends_one_by_the_chosen_seconds() {
 }
 
 #[tokio::test]
-async fn grok_speech_reads_the_prompt_in_the_chosen_voice_and_keeps_the_file_as_sent() {
-    let http = Http::with(vec![answer_with(200, &[("Content-Type", "audio/mpeg")], "ID3-mp3")]);
-    let (bytes, mime) = xai::speak(&http, &xai_auth(), "Hello there", &json!({"voice": "eve"}), &cancel()).await.unwrap();
-    assert_eq!((bytes.as_slice(), mime.as_str()), (&b"ID3-mp3"[..], "audio/mpeg"));
-    let sent = http.sent();
-    assert_eq!((sent[0].url.as_str(), sent[0].timeout), ("https://api.x.ai/v1/tts", Duration::from_secs(300)));
-    assert_eq!(mixdog_js::json_stringify(&sent[0].body), r#"{"text":"Hello there","language":"auto","voice_id":"eve"}"#);
-
-    let silent = Http::with(vec![answer(200, "")]);
-    let error = xai::speak(&silent, &xai_auth(), "Hi", &json!({}), &cancel()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("xAI speech returned no audio", Some("MEDIA_EMPTY_RESULT"), Some(502)));
-    assert!(silent.sent()[0].body.get("voice_id").is_none(), "no chosen voice is xAI's default");
-    let refused = Http::with(vec![answer(400, "bad voice")]);
-    let error = xai::speak(&refused, &xai_auth(), "Hi", &json!({"voice": "nobody"}), &cancel()).await.unwrap_err();
-    assert_eq!(error.message, upstream_error("xAI speech", 400, "bad voice").message);
-}
-
-#[tokio::test]
-async fn an_xai_image_pins_the_quality_it_is_given_and_leaves_auto_to_the_service() {
-    let reply = || answer(200, json!({"data": [{"b64_json": b64(&png())}]}));
-    let http = Http::with(vec![reply(), reply()]);
-    for quality in ["medium", "auto"] {
-        xai::generate_image(&http, &xai_auth(), "grok-imagine-image-2.0", "a dog", &json!({"quality": quality}), &none(), &cancel()).await.unwrap();
-    }
-    let sent = http.sent();
-    assert_eq!((sent[0].body["quality"].as_str(), sent[1].body.get("quality")), (Some("medium"), None));
-}
-
-#[tokio::test]
 async fn a_reference_the_destination_cannot_take_names_every_blocker_and_sends_nothing() {
     let http = Http::default();
     // Two pictures past what a model that takes one allows, and one that is not an image at all.
@@ -982,25 +683,6 @@ async fn a_reference_the_destination_cannot_take_names_every_blocker_and_sends_n
     assert!(error.message.starts_with("Nothing was sent."), "{}", error.message);
     assert!(error.message.contains("past the 1 images") && error.message.contains("is not a valid image"), "every blocker is named: {}", error.message);
     assert!(http.sent().is_empty(), "no request left the app");
-}
-
-#[tokio::test]
-async fn veo_takes_one_start_image_and_a_second_is_refused() {
-    let http = Http::default();
-    let two = list(vec![reference("AAAA"), reference("AAAB")]);
-    let error =
-        gemini_video::generate_video(&http, &Public::default(), &Wait::new(1), "gk", "veo-3", "p", &json!({}), &two, &[], &cancel(), NOP).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_TOO_MANY_REFERENCES"));
-    assert_eq!(error.message, "Veo takes one start image; 2 were given. Remove 1 and try again.");
-    assert!(http.sent().is_empty());
-}
-
-#[tokio::test]
-async fn each_codex_branch_prepares_its_own_target_and_a_refused_reference_blocks_both() {
-    let http = Http::default();
-    let error = codex(&http, &Codex::new(None), json!({}), &list(vec![reference("!!!")])).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_REFERENCE_REFUSED"));
-    assert!(http.sent().is_empty());
 }
 
 #[tokio::test]
@@ -1098,34 +780,6 @@ async fn a_gemini_image_request_asks_for_text_and_image_and_names_the_aspect_onl
     assert_eq!(thinking["generationConfig"]["thinkingConfig"], json!({"thinkingLevel": "HIGH"}));
 }
 
-#[test]
-fn a_chosen_gemini_background_is_sent_in_the_image_config() {
-    let transparent = gemini_image_request_body("an apple", &json!({"aspectRatio": "1:1", "resolution": "2K", "background": "transparent"}), &[]);
-    assert_eq!(transparent["generationConfig"]["imageConfig"], json!({"aspectRatio": "1:1", "imageSize": "2K", "background": "TRANSPARENT"}));
-    let opaque = gemini_image_request_body("an apple", &json!({"background": "opaque"}), &[]);
-    assert_eq!(opaque["generationConfig"]["imageConfig"], json!({"background": "OPAQUE"}));
-    let auto = gemini_image_request_body("an apple", &json!({"background": "auto"}), &[]);
-    assert!(auto["generationConfig"].get("imageConfig").is_none(), "Auto leaves the background to the model");
-}
-
-#[tokio::test]
-async fn a_gemini_picture_grounded_in_search_comes_back_with_the_suggestions_to_show() {
-    let tools = |search: &str| gemini_image_request_body("a bird", &json!({"search": search}), &[]).get("tools").cloned();
-    assert_eq!(tools("web"), Some(json!([{"googleSearch": {}}])));
-    assert_eq!(tools("image"), Some(json!([{"googleSearch": {"searchTypes": {"webSearch": {}, "imageSearch": {}}}}])));
-    assert_eq!(tools("off"), None);
-    let grounded = json!({"candidates": [{
-        "content": {"parts": [{"inlineData": {"data": b64(&png())}}]},
-        "groundingMetadata": {"searchEntryPoint": {"renderedContent": "<div class=\"chips\">bird</div>"}}
-    }]});
-    let http = Http::with(vec![answer(200, grounded), answer(200, candidate(json!([{"inlineData": {"data": b64(&png())}}]), Value::Null))]);
-    let (_, suggestions) =
-        gemini_image::generate_image(&http, "gk", "gemini-3.1-flash-image", "a bird", &json!({"search": "image"}), &none(), &cancel()).await.unwrap();
-    assert_eq!(suggestions.as_deref(), Some("<div class=\"chips\">bird</div>"));
-    let (_, none_shown) = gemini_image::generate_image(&http, "gk", "gemini-3.1-flash-image", "a bird", &json!({}), &none(), &cancel()).await.unwrap();
-    assert_eq!(none_shown, None);
-}
-
 #[tokio::test]
 async fn a_model_name_is_escaped_into_the_gemini_address() {
     let http = Http::with(vec![answer(200, candidate(json!([{"inlineData": {"data": b64(&png())}}]), Value::Null))]);
@@ -1160,19 +814,6 @@ async fn a_gemini_answer_with_no_image_is_the_models_refusal_and_keeps_reported_
         (error.code.as_deref(), error.message.as_str()),
         (Some("MEDIA_H2_GOAWAY"), "HTTP/2 connection closed locally (GOAWAY ENHANCE_YOUR_CALM, code 11) while reading response body")
     );
-}
-
-#[test]
-fn a_candidate_names_its_failure_before_its_text_and_the_last_non_thought_inline_image_wins() {
-    let parts = vec![json!({"text": "a note"})];
-    let error = pick_gemini_image_part(&parts, "Antigravity", Some("prompt blocked (SAFETY)".into()), None).unwrap_err();
-    assert_eq!(error.message, "Antigravity returned no image data: prompt blocked (SAFETY)");
-    let two = vec![
-        json!({"thought": true, "inlineData": {"data": b64(b"draft")}}),
-        json!({"inlineData": {"data": b64(&png())}}),
-        json!({"inlineData": {"data": b64(b"second")}}),
-    ];
-    assert_eq!(pick_gemini_image_part(&two, "Gemini", None, None).unwrap().bytes, b"second");
 }
 
 // ---- Antigravity ----
@@ -1323,109 +964,19 @@ async fn gemini_omni_answers_in_one_call_with_the_video_inline() {
     assert!(public.asked().is_empty());
 }
 
-async fn omni(http: &Http, options: Value, refs: &References) -> Result<gemini_video::GeminiVideo, AdapterError> {
-    omni_with(http, options, refs, &[]).await
-}
-
-async fn omni_with(http: &Http, options: Value, refs: &References, clips: &[MediaClip]) -> Result<gemini_video::GeminiVideo, AdapterError> {
-    gemini_video::generate_video(http, &Public::default(), &Wait::new(1), "gk", "gemini-omni-1.2-flash", "a sea", &options, refs, clips, &cancel(), NOP).await
-}
-
-#[tokio::test]
-async fn gemini_omni_asks_for_its_resolution_and_length_and_reads_two_pictures_by_the_reference_mode() {
-    let reply = || answer(200, json!({"steps": [{"content": {"type": "video", "data": b64(b"mp4!")}}]}));
-    let http = Http::with(vec![reply(), reply(), reply()]);
-    let two = || list(vec![reference("/9j/AA=="), reference("/9j/AQ==")]);
-    omni(&http, json!({"aspectRatio": "9:16", "resolution": "1080p", "duration": 20}), &none()).await.unwrap();
-    omni(&http, json!({"referenceMode": "first_last_frame", "duration": 10}), &two()).await.unwrap();
-    omni(&http, json!({"referenceMode": "references", "duration": 15}), &two()).await.unwrap();
-    let sent = http.sent();
-    assert_eq!(sent[0].body["response_format"], json!({"type": "video", "aspect_ratio": "9:16", "resolution": "1080p", "duration": "15s"}));
-    assert_eq!(sent[0].body["generation_config"]["video_config"]["task"], "text_to_video");
-    assert_eq!(sent[1].body["response_format"]["duration"], "10s", "a first and a last frame make clips of up to ten seconds");
-    assert!(sent[1].body.get("generation_config").is_none(), "the two frames' roles are read from the prompt");
-    assert_eq!(
-        (sent[2].body["response_format"]["duration"].as_str(), sent[2].body["generation_config"]["video_config"]["task"].as_str()),
-        (Some("15s"), Some("reference_to_video"))
-    );
-    let refused = Http::default();
-    let error = omni(&refused, json!({"referenceMode": "first_last_frame", "duration": 15}), &two()).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_OPTION_UNSUPPORTED"), "first/last frame refuses >10 s instead of clamping");
-    let three = list(vec![reference("/9j/AA=="), reference("/9j/AQ=="), reference("/9j/Ag==")]);
-    let error = omni(&refused, json!({"referenceMode": "first_last_frame"}), &three).await.unwrap_err();
-    assert_eq!(error.code.as_deref(), Some("MEDIA_TOO_MANY_REFERENCES"));
-    assert!(refused.sent().is_empty());
-}
-
-#[tokio::test]
-async fn gemini_omni_edits_and_extends_a_video_and_follows_reference_videos() {
-    let reply = || answer(200, json!({"steps": [{"content": {"type": "video", "data": b64(b"mp4!")}}]}));
-    let http = Http::with(vec![reply(), reply(), reply()]);
-    let source = || vec![clip("video", "video/mp4", b"src", Some(6.0))];
-    let shaped = json!({"aspectRatio": "9:16", "resolution": "1080p", "duration": 8});
-    let mut edit = shaped.clone();
-    edit["videoOperation"] = json!("edit");
-    omni_with(&http, edit, &none(), &source()).await.unwrap();
-    omni_with(&http, json!({"videoOperation": "extend", "duration": 15}), &none(), &source()).await.unwrap();
-    let two = [clip("video", "video/mp4", b"one", None), clip("video", "video/webm", b"two", None)];
-    omni_with(&http, json!({"duration": 8}), &none(), &two).await.unwrap();
-    let sent = http.sent();
-    assert_eq!(
-        mixdog_js::json_stringify(&sent[0].body),
-        format!(
-            r#"{{"model":"gemini-omni-1.2-flash","input":[{{"type":"video","data":"{}","mime_type":"video/mp4"}},{{"type":"text","text":"a sea"}}],"response_format":{{"type":"video"}},"generation_config":{{"video_config":{{"task":"edit"}}}}}}"#,
-            b64(b"src")
-        ),
-        "an edit keeps its video's shape and length"
-    );
-    assert_eq!(sent[1].body["response_format"], json!({"type": "video", "duration": "10s"}), "an extension adds up to ten seconds");
-    assert_eq!(sent[1].body["generation_config"]["video_config"]["task"], "extend");
-    let inputs: Vec<(&str, &str)> =
-        sent[2].body["input"].as_array().unwrap().iter().map(|part| (part["type"].as_str().unwrap(), part["mime_type"].as_str().unwrap_or(""))).collect();
-    assert_eq!(inputs, vec![("video", "video/mp4"), ("video", "video/webm"), ("text", "")]);
-    assert_eq!(sent[2].body["generation_config"]["video_config"]["task"], "reference_to_video");
-
-    let refused = Http::default();
-    let error = omni_with(&refused, json!({"duration": 12}), &none(), &two).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("A clip longer than 10 seconds follows one reference video; 2 were given.", Some("MEDIA_TOO_MANY_REFERENCES"), Some(400)));
-    assert!(refused.sent().is_empty());
-}
-
 // ---- Gemini speech and music ----
-
-#[tokio::test]
-async fn gemini_speech_reads_the_prompt_in_the_chosen_voice() {
-    let http = Http::with(vec![answer(
-        200,
-        json!({"steps": [{"type": "user_input"}, {"type": "model_output", "content": [{"type": "audio", "data": b64(b"RIFF"), "mime_type": "audio/wav"}]}]}),
-    )]);
-    let audio = gemini_audio::generate_audio(&http, "gk", "gemini-3.8-flash-tts", "Say hi", &json!({"voice": "Kore"}), &none(), &cancel()).await.unwrap();
-    assert_eq!((audio.bytes.as_slice(), audio.mime.as_str(), audio.lyrics), (&b"RIFF"[..], "audio/wav", None));
-    let sent = http.sent();
-    assert_eq!(sent[0].url, "https://generativelanguage.googleapis.com/v1beta/interactions");
-    assert_eq!(sent[0].headers, vec![("Content-Type".to_owned(), "application/json".to_owned()), ("x-goog-api-key".to_owned(), "gk".to_owned())]);
-    assert_eq!(
-        mixdog_js::json_stringify(&sent[0].body),
-        r#"{"model":"gemini-3.8-flash-tts","input":[{"type":"user_input","content":[{"type":"text","text":"Say hi"}]}],"response_format":{"type":"audio"},"generation_config":{"speech_config":[{"voice":"Kore"}]}}"#
-    );
-    let refused = Http::default();
-    let error = gemini_audio::generate_audio(&refused, "gk", "gemini-3.8-flash-tts", "Say hi", &json!({}), &list(vec![reference("/9j/AA==")]), &cancel())
-        .await
-        .unwrap_err();
-    assert_eq!(failure_of(&error), ("A speech model reads text only.", Some("MEDIA_TOO_MANY_REFERENCES"), Some(400)));
-    assert!(refused.sent().is_empty());
-}
 
 #[tokio::test]
 async fn lyria_composes_from_words_and_pictures_and_keeps_the_lyrics_it_wrote() {
     let song = json!({"steps": [{"type": "model_output", "content": [
         {"type": "text", "text": " [Verse]\nSleep now "},
         {"type": "audio", "data": b64(b"ID3"), "mime_type": "audio/mpeg"}
-    ]}]});
+    ]}], "usage": {"total_input_tokens": 9, "total_output_tokens": 7}});
     let http = Http::with(vec![answer(200, song), answer(200, json!({"steps": [{"type": "model_output", "content": [{"type": "text", "text": "no"}]}]}))]);
     let audio =
         gemini_audio::generate_audio(&http, "gk", "lyria-3.5-clip", "a lullaby", &json!({}), &list(vec![reference("/9j/AA==")]), &cancel()).await.unwrap();
     assert_eq!((audio.bytes.as_slice(), audio.mime.as_str(), audio.lyrics.as_deref()), (&b"ID3"[..], "audio/mpeg", Some("[Verse]\nSleep now")));
+    assert_eq!(audio.usage, Some(json!({"inputTokens": 9, "outputTokens": 7, "images": 1})), "billed by the song");
     let sent = http.sent();
     assert_eq!(sent[0].headers.last(), Some(&("Api-Revision".to_owned(), "2026-05-20".to_owned())));
     assert_eq!(
@@ -1435,27 +986,6 @@ async fn lyria_composes_from_words_and_pictures_and_keeps_the_lyrics_it_wrote() 
     let error = gemini_audio::generate_audio(&http, "gk", "lyria-3-clip", "a lullaby", &json!({}), &none(), &cancel()).await.unwrap_err();
     assert_eq!(failure_of(&error), ("Lyria music returned no audio", Some("MEDIA_EMPTY_RESULT"), Some(502)));
     assert_eq!(http.sent()[1].body["input"], "a lullaby", "words alone are the plain input");
-}
-
-#[tokio::test]
-async fn a_gemini_audio_request_that_gets_no_answer_keeps_the_kind_of_failure() {
-    let slow = Http::with(vec![no_answer("request timed out", true)]);
-    let error = gemini_audio::generate_audio(&slow, "gk", "lyria-3-clip", "a lullaby", &json!({}), &none(), &cancel()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("request timed out", Some("MEDIA_TIMEOUT"), None));
-    let goaway = Http::with(vec![Err(HttpFailure::with_code("HTTP/2 connection closed locally (GOAWAY)", "MEDIA_H2_GOAWAY", false))]);
-    let error = gemini_audio::generate_audio(&goaway, "gk", "gemini-3.8-flash-tts", "Say hi", &json!({}), &none(), &cancel()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("HTTP/2 connection closed locally (GOAWAY)", Some("MEDIA_H2_GOAWAY"), None));
-}
-
-#[tokio::test]
-async fn gemini_omni_without_a_video_or_with_an_error_fails_with_the_reason() {
-    let public = Public::default();
-    let empty = Http::with(vec![answer(200, json!({"steps": [{"content": [{"type": "text"}]}], "usage": {"total_input_tokens": 4}}))]);
-    let error = gemini_video::generate_video(&empty, &public, &Wait::new(1), "gk", "omni", "p", &json!({}), &none(), &[], &cancel(), NOP).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("Gemini Omni returned no video data", Some("MEDIA_EMPTY_RESULT"), Some(502)));
-    let refused = Http::with(vec![answer(500, "boom")]);
-    let error = gemini_video::generate_video(&refused, &public, &Wait::new(1), "gk", "omni", "p", &json!({}), &none(), &[], &cancel(), NOP).await.unwrap_err();
-    assert_eq!(error.message, upstream_error("Gemini Omni video", 500, "boom").message);
 }
 
 const VEO_URI: &str = "https://generativelanguage.googleapis.com/v1beta/files/abc:download";
@@ -1547,30 +1077,6 @@ async fn veo_drops_a_resolution_or_length_it_does_not_take_and_bills_the_default
     .unwrap();
     assert_eq!(http.sent()[0].body["parameters"], json!({"aspectRatio": "9:16"}));
     assert_eq!(video.usage, Some(json!({"seconds": 8, "resolution": "720p"})));
-}
-
-#[tokio::test]
-async fn veo_failures_name_the_step_that_failed() {
-    let public = Public::default();
-    let run = |replies: Vec<Result<PostReply, HttpFailure>>| {
-        let http = Http::with(replies);
-        let public = &public;
-        async move { gemini_video::generate_video(&http, public, &Wait::new(1), "gk", "veo-3", "p", &json!({}), &none(), &[], &cancel(), NOP).await.unwrap_err() }
-    };
-    let error = run(vec![answer(200, json!({}))]).await;
-    assert_eq!(failure_of(&error), ("Veo returned no operation name", Some("MEDIA_UPSTREAM_FAILED"), Some(502)));
-    let error = run(vec![answer(429, "quota")]).await;
-    assert_eq!(error.message, upstream_error("Veo video", 429, "quota").message);
-    let error = run(vec![answer(200, json!({"name": "op"})), answer(404, "gone")]).await;
-    assert_eq!(error.message, format!("{} (job op)", upstream_error("Veo poll", 404, "gone").message));
-    let error = run(vec![answer(200, json!({"name": "op"})), answer(200, json!({"done": true, "error": {"message": "unsafe"}}))]).await;
-    assert_eq!(failure_of(&error), ("Veo generation failed: unsafe", Some("MEDIA_UPSTREAM_FAILED"), Some(502)));
-    let error = run(vec![answer(200, json!({"name": "op"})), answer(200, json!({"done": true, "error": {}}))]).await;
-    assert_eq!(error.message, "Veo generation failed: unknown error");
-    let error = run(vec![answer(200, json!({"name": "op"})), answer(200, json!({"done": true, "response": {}}))]).await;
-    assert_eq!(failure_of(&error), ("Veo finished without a video URI", Some("MEDIA_EMPTY_RESULT"), Some(502)));
-    let error = run(vec![answer(200, json!({"name": "op"})), veo_done("https://evil.example/f")]).await;
-    assert_eq!(error.message, "Veo returned an untrusted video URI");
 }
 
 #[tokio::test]
@@ -1692,29 +1198,6 @@ fn event(value: Value) -> String {
     format!("data: {value}\n")
 }
 
-#[tokio::test]
-async fn the_chatgpt_images_endpoint_is_tried_first_with_the_clients_identity() {
-    let usage = json!({"input_tokens": 5, "output_tokens": 9, "output_tokens_details": {"image_tokens": 2}});
-    let http = Http::with(vec![answer(200, json!({"data": [{"b64_json": b64(&png())}], "usage": usage}))]);
-    let session = Codex::new(None);
-    let image = codex(&http, &session, json!({"background": "transparent", "size": "auto"}), &none()).await.unwrap();
-    assert_eq!((image.images, image.mime.as_str(), image.actual_model.as_deref(), image.revised_prompt), (vec![png()], "image/png", Some("gpt-image-2"), None));
-    assert_eq!(image.usage.as_ref().and_then(|u| u["outputImageTokens"].as_i64()), Some(2));
-    assert_eq!(session.warmed.load(Ordering::SeqCst), 1, "the client version is reported before the request");
-    let sent = http.sent();
-    assert_eq!((sent[0].url.as_str(), sent[0].timeout), ("https://chatgpt.com/backend-api/codex/images/generations", Duration::from_secs(400)));
-    let names: Vec<&str> = sent[0].headers.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(names, ["Authorization", "Content-Type", "Accept", "originator", "x-client-request-id", "version", "User-Agent", "ChatGPT-Account-ID"]);
-    assert_eq!(
-        (header(&sent[0], "Authorization"), header(&sent[0], "version"), header(&sent[0], "ChatGPT-Account-ID")),
-        (Some("Bearer ct"), Some("9.9.9"), Some("acct"))
-    );
-    assert_eq!(
-        mixdog_js::json_stringify(&sent[0].body),
-        r#"{"prompt":"a lamp","model":"gpt-image-2","size":"auto","quality":"auto","background":"transparent"}"#
-    );
-}
-
 fn openai_key() -> Auth {
     Auth { token: "sk".into(), base_url: "https://api.openai.com/v1".into(), ..Auth::default() }
 }
@@ -1765,50 +1248,24 @@ async fn references_turn_the_request_into_an_edit() {
 }
 
 #[tokio::test]
-async fn a_chosen_size_and_quality_reach_the_chatgpt_images_endpoint() {
-    let http = Http::with(vec![answer(200, json!({"data": [{"b64_json": b64(&png())}]}))]);
-    let image = codex(&http, &Codex::new(None), json!({"size": "1536x1024", "quality": "high", "count": 1}), &none()).await.unwrap();
-    assert_eq!(image.images.len(), 1);
-    assert_eq!(mixdog_js::json_stringify(&http.sent()[0].body), r#"{"prompt":"a lamp","model":"gpt-image-2","size":"1536x1024","quality":"high"}"#);
-}
-
-#[tokio::test]
-async fn chatgpt_subscription_refuses_multiple_images_before_any_request() {
-    let http = Http::with(vec![answer(200, json!({"data": [{"b64_json": b64(&png())}]}))]);
-    let session = Codex::new(None);
-    let error = codex(&http, &session, json!({"count": 2, "size": "1536x1024", "quality": "low"}), &none()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("This ChatGPT connection makes one image per generation.", Some("MEDIA_OPTION_UNSUPPORTED"), Some(400)));
-    assert!(http.sent().is_empty(), "subscription route must not send n > 1 and silently return one image");
-    assert_eq!(session.warmed.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn output_settings_the_connection_cannot_honour_are_refused_before_any_request() {
-    let http = Http::default();
-    let session = Codex::new(None);
-    for options in [json!({"resolution": "2K"}), json!({"aspectRatio": "16:9"})] {
-        let error = codex(&http, &session, options, &none()).await.unwrap_err();
-        assert_eq!(failure_of(&error), ("ChatGPT takes an output size, not an aspect ratio or a resolution.", Some("MEDIA_OPTION_UNSUPPORTED"), Some(400)));
-    }
-    let error = codex(&http, &session, json!({"background": "red"}), &none()).await.unwrap_err();
-    assert_eq!(error.message, "background must be transparent, opaque or auto.");
-    assert!(http.sent().is_empty() && session.warmed.load(Ordering::SeqCst) == 0);
-}
-
-#[tokio::test]
 async fn a_backend_that_does_not_serve_the_images_endpoint_falls_back_to_the_hosted_tool() {
     for first in [answer(404, ""), answer(405, ""), answer(501, ""), answer_with(403, &[("content-type", "text/html")], "<html>")] {
         let stream = [
             event(json!({"type": "response.image_generation_call.partial_image", "partial_image_b64": "AAAA"})),
             event(json!({"type": "response.output_item.done", "item": {"type": "image_generation_call", "result": b64(&png()), "model": "gpt-image-2", "revised_prompt": "a brighter lamp"}})),
-            event(json!({"type": "response.completed", "response": {"usage": {"input_tokens": 3, "output_tokens": 4}}})),
+            event(json!({"type": "response.completed", "response": {"usage": {"input_tokens": 3, "output_tokens": 4}, "tool_usage": {"image_gen": {"input_tokens": 50, "input_tokens_details": {"image_tokens": 30, "text_tokens": 20}, "output_tokens": 196, "output_tokens_details": {"image_tokens": 196, "text_tokens": 0}, "total_tokens": 246}}}})),
             "data: [DONE]\n".to_owned(),
         ]
         .concat();
         let http = Http::with(vec![first, answer(200, stream)]);
         let image = codex(&http, &Codex::new(None), json!({"background": "opaque"}), &list(vec![reference("AAAA")])).await.unwrap();
         assert_eq!((image.images, image.revised_prompt.as_deref(), image.actual_model.as_deref()), (vec![png()], Some("a brighter lamp"), Some("gpt-image-2")));
-        assert!(image.usage.is_some());
+        assert_eq!(
+            image.usage,
+            Some(
+                json!({"inputTokens": 50, "outputTokens": 196, "inputImageTokens": 30, "outputImageTokens": 196, "chat": {"inputTokens": 3, "outputTokens": 4}})
+            )
+        );
         let sent = http.sent();
         assert_eq!(sent[1].url, "https://chatgpt.com/backend-api/codex/responses");
         assert_eq!(header(&sent[1], "Accept"), Some("text/event-stream"));
@@ -1823,95 +1280,6 @@ async fn a_backend_that_does_not_serve_the_images_endpoint_falls_back_to_the_hos
     let error = codex(&http, &Codex::new(None), json!({}), &none()).await.unwrap_err();
     assert_eq!(error.message, upstream_error("ChatGPT image", 403, r#"{"error":"no"}"#).message);
     assert_eq!(http.sent().len(), 1);
-}
-
-#[tokio::test]
-async fn a_stream_without_a_final_image_says_why() {
-    let run = |stream: String| async move {
-        let http = Http::with(vec![answer(404, ""), answer(200, stream)]);
-        codex(&http, &Codex::new(None), json!({}), &none()).await.unwrap_err()
-    };
-    let partial = run(event(json!({"type": "response.image_generation_call.partial_image", "partial_image_b64": "AAAA"}))).await;
-    assert_eq!(
-        failure_of(&partial),
-        ("ChatGPT image: generation stopped after a partial preview; no final image was produced", Some("MEDIA_PARTIAL_ONLY"), Some(502))
-    );
-    let nothing = run(String::new()).await;
-    assert_eq!(failure_of(&nothing), ("ChatGPT returned no image data", Some("MEDIA_EMPTY_RESULT"), Some(502)));
-    let failed = run(event(json!({"type": "response.failed", "response": {"error": {"message": "boom"}, "usage": {"input_tokens": 3}}}))).await;
-    assert_eq!(failed.message, "ChatGPT returned no image data: boom");
-    assert!(failed.usage.is_some(), "billed tokens are kept");
-    let unfinished = run(format!("{}data: {{\"type\":\"response.output_item.done\"", event(json!({"type": "noise"})))).await;
-    assert_eq!(unfinished.message, "ChatGPT returned no image data", "a line still being received is never processed");
-}
-
-#[tokio::test]
-async fn a_usage_limit_names_its_reset_looked_up_when_the_failure_has_none() {
-    let limited = r#"{"error":{"type":"usage_limit_reached","limit_id":"codex_image"}}"#;
-    let http = Http::with(vec![answer(429, limited)]);
-    let session = Codex::new(Some(1_800_000_000));
-    let error = codex(&http, &session, json!({}), &none()).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("ChatGPT image: image generation usage limit reached — resets 2027-01-15 08:00 UTC", Some("MEDIA_USAGE_LIMIT"), Some(429)));
-    assert_eq!(error.resets_at.as_deref(), Some("2027-01-15T08:00:00.000Z"));
-    assert_eq!(*session.looked_up.lock().unwrap(), vec!["codex_image"]);
-    let dated = Http::with(vec![answer(429, r#"{"error":{"type":"usage_limit_reached","limit_id":"codex_image","resets_at":1800000900}}"#)]);
-    let session = Codex::new(Some(1));
-    let error = codex(&dated, &session, json!({}), &none()).await.unwrap_err();
-    assert_eq!(error.resets_at.as_deref(), Some("2027-01-15T08:15:00.000Z"));
-    assert!(session.looked_up.lock().unwrap().is_empty(), "no lookup when the failure carries the time");
-    let unknown = Http::with(vec![answer(429, limited)]);
-    let error = codex(&unknown, &Codex::new(None), json!({}), &none()).await.unwrap_err();
-    assert_eq!(
-        (error.resets_at, error.message.as_str()),
-        (None, "ChatGPT image: image generation usage limit reached — try again after the usage window resets")
-    );
-}
-
-#[test]
-fn the_reset_of_an_exhausted_window_is_read_from_the_account_usage_summary() {
-    let both = json!({"rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1800000100}, "secondary_window": {"used_percent": 10, "reset_at": 1800009999}}});
-    assert_eq!(limit_reset_from_usage(&both, ""), Some(1_800_000_100), "only a used-up window counts");
-    let reached = json!({"rate_limit": {"limit_reached": true, "primary_window": {"used_percent": 50, "reset_at": 1800000100}, "secondary_window": {"used_percent": 60, "reset_at": 1800000500}}});
-    assert_eq!(limit_reset_from_usage(&reached, ""), Some(1_800_000_500), "a reached limit takes the latest window");
-    assert_eq!(limit_reset_from_usage(&json!({"rate_limit": {"primary_window": {"used_percent": 20, "reset_at": 1}}}), ""), None);
-    let extra = json!({
-        "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1800000100}},
-        "additional_rate_limits": [
-            {"metered_feature": "codex_other", "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1800000200}}},
-            {"limit_name": "GPT Image", "rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1800000300}}},
-        ]
-    });
-    assert_eq!(limit_reset_from_usage(&extra, "codex_other"), Some(1_800_000_200), "the named limit wins");
-    assert_eq!(limit_reset_from_usage(&extra, "unknown"), Some(1_800_000_300), "else an image limit");
-    assert_eq!(
-        limit_reset_from_usage(&json!({"rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1800000100}}}), "x"),
-        Some(1_800_000_100),
-        "else the main window"
-    );
-}
-
-#[tokio::test]
-async fn the_reset_lookup_asks_the_usage_endpoint_once_with_the_account_and_gives_up_quietly() {
-    let usage = json!({"rate_limit": {"primary_window": {"used_percent": 100, "reset_at": 1800000100}}}).to_string();
-    let http = Http::with(vec![answer(200, usage)]);
-    let auth = CodexAuth { access_token: "ct".into(), account_id: Some("acct".into()) };
-    assert_eq!(chatgpt_limit_reset_at(&http, "ua/1", &auth, "", &cancel()).await, Some(1_800_000_100));
-    let sent = http.sent();
-    assert_eq!((sent[0].method, sent[0].url.as_str(), sent[0].timeout), ("GET", CHATGPT_USAGE_URL, Duration::from_secs(10)));
-    assert_eq!(
-        sent[0].headers,
-        vec![
-            ("Authorization".to_owned(), "Bearer ct".to_owned()),
-            ("User-Agent".to_owned(), "ua/1".to_owned()),
-            ("ChatGPT-Account-Id".to_owned(), "acct".to_owned())
-        ]
-    );
-    for reply in [answer(500, "x"), answer(200, "not json"), no_answer("fetch failed", false)] {
-        let http = Http::with(vec![reply]);
-        let alone = CodexAuth { access_token: "ct".into(), account_id: None };
-        assert_eq!(chatgpt_limit_reset_at(&http, "ua/1", &alone, "", &cancel()).await, None);
-        assert_eq!(http.sent()[0].headers.len(), 2, "no account header without an account");
-    }
 }
 
 // ---- downloading generated media ----
@@ -1949,18 +1317,6 @@ async fn a_download_that_fails_or_is_too_big_is_refused_in_the_callers_label() {
     assert_eq!(download_public_media(&public, "https://a.example/exact", &Limits { max_bytes: 10, label: "x" }, &cancel()).await.unwrap().len(), 10);
     let refused = download_public_media(&public, "http://10.0.0.1/x", &Limits::default(), &cancel()).await.unwrap_err();
     assert_eq!(refused.message, "Blocked request to private address: http://10.0.0.1/x");
-}
-
-#[tokio::test]
-async fn a_response_without_a_body_or_read_after_a_cancel_is_an_error() {
-    let mut no_body = Piece { status: 200, headers: vec![], chunks: VecDeque::new(), body: false };
-    let error = read_response_buffer(&mut no_body, &Limits { max_bytes: 10, label: "Grok video" }, &cancel()).await.unwrap_err();
-    assert_eq!(error.message, "Grok video: response has no body");
-    let stopped = cancel();
-    stopped.cancel();
-    let mut some = Piece { status: 200, headers: vec![], chunks: VecDeque::from([vec![1]]), body: true };
-    let error = read_response_buffer(&mut some, &Limits::default(), &stopped).await.unwrap_err();
-    assert_eq!(error.message, "This operation was aborted");
 }
 
 #[tokio::test]

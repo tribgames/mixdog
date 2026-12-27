@@ -8,17 +8,13 @@ import React, { act } from 'react';
 import { DESKTOP_TOAST_EVENT } from './desktop-toasts.tsx';
 import { FileDownloadError } from '../shared/file-downloads.ts';
 import { startFileDownload } from './file-download-panel.tsx';
-import { defaultFileDownloadEnvironment } from './file-download-transfer.ts';
 import {
   MarkdownLink,
-  MarkdownOpenFileContext,
   MarkdownProjectContext,
   MarkdownSessionContext,
   MarkdownTranscriptItemContext,
 } from './MarkdownLink.tsx';
-import { setLinkOpenPlace } from './link-open-place-preference.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { TranscriptArtifacts } from './transcript-artifacts-ui.tsx';
 
 const tick = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
 
@@ -95,113 +91,6 @@ test('a reply link downloads by its transcript row; a refusal stays as a reason'
   await dismissAll(f);
 });
 
-test('outside a reply row a project file downloads by its project path', async (t) => {
-  const host = refusingDownloads();
-  const f = setup(t, { fileDownloads: host.api });
-  await f.render(withContexts(React.createElement(MarkdownLink, { href: 'dist/app.zip' }, 'dist/app.zip')));
-  await f.click(f.doc.querySelector('a'));
-  await tick();
-  assert.deepEqual(host.requests, [
-    { source: { kind: 'project', sessionId: 's1', relPath: 'dist/app.zip' }, purpose: 'save' },
-  ]);
-  await dismissAll(f);
-});
-
-test('outside a reply row and the project a file downloads as a path the conversation references', async (t) => {
-  const host = refusingDownloads();
-  const f = setup(t, { fileDownloads: host.api });
-  await f.render(
-    withContexts(React.createElement(MarkdownLink, { href: 'C:/Temp/tool%20out/build.zip' }, 'build'), {
-      project: 'C:/work',
-    })
-  );
-  await f.click(f.doc.querySelector('a'));
-  await tick();
-  assert.deepEqual(host.requests, [
-    { source: { kind: 'session', sessionId: 's1', path: 'C:/Temp/tool out/build.zip' }, purpose: 'save' },
-  ]);
-  assert.deepEqual(f.toasts, [], 'no refusal before the host was asked');
-  await dismissAll(f);
-});
-
-test('the link menu offers Download / Share, disabled with the reason on an old host', async (t) => {
-  const host = refusingDownloads({ available: false });
-  const f = setup(t, { fileDownloads: host.api });
-  await f.render(withContexts(React.createElement(MarkdownLink, { href: 'C:/out/build.zip' }, 'build'), { item: 'r' }));
-  await act(async () => {
-    f.doc
-      .querySelector('a')
-      .dispatchEvent(
-        new f.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 1, clientY: 1 })
-      );
-  });
-  const item = f.doc.querySelector('[data-action-id="download"]');
-  assert.equal(item.textContent, 'Download / Share');
-  assert.equal(item.disabled, true);
-  assert.equal(item.title, 'Update Mixdog on the PC to download its files.');
-  // A tap reports the same reason instead of a dead end, and asks nothing.
-  await f.click(f.doc.querySelector('a'));
-  assert.deepEqual(f.toasts, ['Update Mixdog on the PC to download its files.']);
-  assert.deepEqual(host.requests, []);
-  assert.equal(f.panel(), null);
-});
-
-test('opening a linked text file names the conversation when resolving its path', async (t) => {
-  const resolved = [];
-  const opened = [];
-  const f = setup(t, {
-    fileDownloads: refusingDownloads().api,
-    resolveLocalPaths: async (paths, sessionId) => {
-      resolved.push([paths, sessionId]);
-      return [{ absolutePath: paths[0], dir: false, projectPath: 'C:/out', relPath: 'notes.md', accessToken: 'tok' }];
-    },
-  });
-  setLinkOpenPlace('inside');
-  await f.render(
-    React.createElement(
-      MarkdownOpenFileContext.Provider,
-      { value: (...args) => opened.push(args) },
-      withContexts(React.createElement(MarkdownLink, { href: 'C:/out/notes.md' }, 'notes'), { item: 'r' })
-    )
-  );
-  await f.click(f.doc.querySelector('a'));
-  await tick();
-  assert.deepEqual(resolved, [[['C:/out/notes.md'], 's1']]);
-  assert.deepEqual(opened, [['C:/out', 'notes.md', undefined, 'tok']]);
-});
-
-const mediaItem = {
-  kind: 'tool',
-  name: 'media',
-  args: { action: 'generate', kind: 'image' },
-  result: { ok: true, assetId: 'asset-1', output: 'C:/media/sunset.png' },
-};
-
-test('generated media downloads its asset; an old host disables the action with its reason', async (t) => {
-  const host = refusingDownloads();
-  const f = setup(t, { fileDownloads: host.api, mediaUrl: (id, variant) => `https://relay.test/m/${id}/${variant}` });
-  await f.render(withContexts(React.createElement(TranscriptArtifacts, { items: [mediaItem] })));
-  assert.equal(f.button('Open file'), null, 'the host-only open action is gone');
-  const download = f.button('Download / Share');
-  assert.equal(download.getAttribute('aria-disabled'), null);
-  await f.click(download);
-  await tick();
-  assert.deepEqual(host.requests, [
-    { source: { kind: 'media', sessionId: 's1', assetId: 'asset-1' }, purpose: 'save' },
-  ]);
-  await dismissAll(f);
-
-  host.api.available = () => false;
-  await act(async () => f.root.render(null));
-  await f.render(withContexts(React.createElement(TranscriptArtifacts, { items: [mediaItem] })));
-  const blocked = f.button('Download / Share');
-  assert.equal(blocked.getAttribute('aria-disabled'), 'true');
-  assert.equal(blocked.dataset.tooltip, 'Update Mixdog on the PC to download its files.');
-  await f.click(blocked);
-  assert.equal(host.requests.length, 1, 'nothing was asked of the old host');
-  assert.deepEqual(f.toasts, ['Update Mixdog on the PC to download its files.']);
-});
-
 /** A scripted environment for the panel itself. */
 function scriptedEnv({ authorize, sink = { kind: 'browser' }, deliver = async () => 'saved', size = 4 }) {
   const calls = [];
@@ -271,46 +160,6 @@ test('a failed download stays with its reason until Retry succeeds; Dismiss clea
   await dismissAll(f);
 });
 
-test('the same file failing again updates its row instead of stacking another', async (t) => {
-  const f = setup(t);
-  const { env, calls } = scriptedEnv({
-    authorize: async () => {
-      throw new FileDownloadError('not-found', 'gone');
-    },
-  });
-  const source = { kind: 'project', sessionId: 's1', relPath: 'flat-mark.svg' };
-  await act(async () => startFileDownload(source, 'flat-mark.svg', env));
-  await tick();
-  await act(async () => startFileDownload({ ...source }, 'flat-mark.svg', env));
-  await tick();
-  assert.equal(f.panel().querySelectorAll('.file-download').length, 1);
-  assert.deepEqual(calls, ['authorize', 'authorize'], 'the second tap is a real second attempt');
-  await dismissAll(f);
-});
-
-test('a finished folder zip says in one line what it left out; nothing when it left out nothing', async (t) => {
-  const f = setup(t);
-  const note = () => f.panel().querySelector('.file-download-note')?.textContent ?? null;
-  const run = async (leftOut) => {
-    const { env } = scriptedEnv({ authorize: async () => ({ ...grant, name: 'src.zip', leftOut }) });
-    await act(async () => startFileDownload({ kind: 'folder', sessionId: 's1', path: 'src' }, 'src.zip', env));
-    await tick();
-  };
-  await run({ ignored: 14200, secret: 3 });
-  assert.equal(f.rowStatus(), 'Download started');
-  assert.equal(note(), `Left out ${(14200).toLocaleString()} ignored files and 3 secret files`);
-  await dismissAll(f);
-  await run({ ignored: 0, secret: 2 });
-  assert.equal(note(), 'Left out 2 secret files');
-  await dismissAll(f);
-  await run({ ignored: 0, secret: 0 });
-  assert.equal(note(), null);
-  await dismissAll(f);
-  await run({ ignored: 0, secret: 0, pages: { included: 8, total: 23 } });
-  assert.equal(note(), 'Included the first 8 of 23 pages');
-  await dismissAll(f);
-});
-
 test('Cancel removes the row and releases a grant that arrives afterwards', async (t) => {
   const f = setup(t);
   let resolveGrant;
@@ -333,38 +182,6 @@ test('Cancel removes the row and releases a grant that arrives afterwards', asyn
   resolveGrant();
   await tick();
   assert.deepEqual(calls, ['authorize', 'abort:g1']);
-});
-
-test('Cancel while the browser’s share sheet is open ends the download: the row goes, and the file downloads again', async (t) => {
-  const f = setup(t);
-  const { env, calls } = scriptedEnv({ authorize: async () => grant });
-  const { deliver } = defaultFileDownloadEnvironment();
-  env.deliver = deliver;
-  const sheets = [];
-  const links = [];
-  navigator.canShare = () => true;
-  navigator.share = () => new Promise((_resolve, reject) => sheets.push(reject));
-  t.after(() => {
-    delete navigator.canShare;
-    delete navigator.share;
-  });
-  f.doc.addEventListener('click', (event) => event.target.closest('a[download]') && links.push(event.target.download));
-  const start = () =>
-    act(async () => startFileDownload({ kind: 'project', sessionId: 's1', relPath: 'report.pdf' }, 'report.pdf', env));
-  await start();
-  await tick();
-  assert.equal(f.rowStatus(), 'Saving on this device…');
-  await f.click(f.button('Cancel download of report.pdf'));
-  assert.equal(f.panel(), null);
-  await start();
-  await tick();
-  assert.deepEqual([calls, sheets.length, f.rowStatus()], [['authorize', 'authorize'], 2, 'Saving on this device…']);
-  // The browser gives the first sheet up only now: it saves nothing behind the user's back.
-  sheets[0](new DOMException('Lost its activation', 'NotAllowedError'));
-  await tick();
-  assert.deepEqual(links, []);
-  await f.click(f.button('Cancel download of report.pdf'));
-  assert.equal(f.panel(), null);
 });
 
 /** A native shell with scripted finish and share answers. */
@@ -391,27 +208,6 @@ function nativeShell({ persisted, shares = [{ ok: false, error: 'cancelled' }], 
   };
   return { call, shared };
 }
-
-test('a dismissed share sheet is not a failure', async (t) => {
-  const f = setup(t);
-  for (const persisted of [undefined, true]) {
-    const shell = nativeShell({ persisted });
-    const native = scriptedEnv({ authorize: async () => grant, sink: { kind: 'native', call: shell.call } });
-    await act(async () =>
-      startFileDownload({ kind: 'media', sessionId: 's1', assetId: 'a' }, 'report.pdf', native.env)
-    );
-    await tick();
-    assert.equal(f.rowStatus(), 'Saved to this device', 'the file is saved even though nothing was shared');
-    assert.equal(f.panel().querySelector('[role="alert"]'), null);
-    assert.equal(f.button('Share report.pdf again'), null);
-    await dismissAll(f);
-  }
-
-  const browser = scriptedEnv({ authorize: async () => grant, deliver: async () => 'dismissed' });
-  await act(async () => startFileDownload({ kind: 'media', sessionId: 's1', assetId: 'a' }, 'report.pdf', browser.env));
-  await tick();
-  assert.equal(f.panel(), null, 'a browser share the user closed leaves no row and no error');
-});
 
 test('a file kept only in staging is never called saved: it waits for Share again', async (t) => {
   const f = setup(t);

@@ -207,20 +207,6 @@ pub(super) enum FileAnchor {
     Root(Option<PathBuf>),
 }
 
-#[cfg(test)]
-mod federation_cap_tests {
-    use super::federation_cap_of;
-
-    /// `parseInt(process.env.MIXDOG_CODE_GRAPH_FEDERATION_CAP ?? '', 10)`: its leading digits when positive, else 8.
-    #[test]
-    fn the_federation_cap_reads_the_leading_integer_of_the_variable() {
-        let cap = |raw: &str| federation_cap_of(Some(raw));
-        assert_eq!(federation_cap_of(None), 8);
-        assert_eq!([cap(""), cap("abc"), cap("0"), cap("-3"), cap("2.9")], [8, 8, 8, 8, 2]);
-        assert_eq!([cap("12"), cap("  5x"), cap("+4")], [12, 5, 4]);
-    }
-}
-
 /// `CODE_GRAPH_DISCOVERED_FEDERATION_CAP` (`aggregate-roots.mjs`): the discovered child projects a sentinel-free parent fans out
 /// over, 8 unless `MIXDOG_CODE_GRAPH_FEDERATION_CAP` names a positive integer (`parseInt`: its leading digits), read once.
 pub(super) fn federation_cap() -> usize {

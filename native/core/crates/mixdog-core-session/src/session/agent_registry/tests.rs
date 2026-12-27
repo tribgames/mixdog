@@ -270,12 +270,6 @@ impl Live {
             }
         })
     }
-
-    /// The session leaves memory: its published header goes with it.
-    fn unload(&self, session: &str) {
-        self.headers.lock().unwrap().remove(session);
-        self.stamped.lock().unwrap().remove(session);
-    }
 }
 
 impl LiveSessions for Live {
@@ -844,28 +838,6 @@ impl OwnerQueue {
     }
 }
 
-/// The Lead pool row of `pool_index`'s Lead half, if any.
-async fn lead_row_of(registry: &AgentRegistry, id: &str) -> Option<Value> {
-    let (_, leads) = registry.pool_index().await.unwrap();
-    leads["workers"].as_array().unwrap().iter().find(|row| row["sessionId"] == id).cloned()
-}
-
-/// Resolves once `done` holds, re-checked at every row write; fails at the deadline naming `what`.
-async fn until_written(store: &Store, what: &str, done: impl Fn() -> bool) {
-    let wait = async {
-        loop {
-            let written = store.written.notified();
-            tokio::pin!(written);
-            written.as_mut().enable();
-            if done() {
-                return;
-            }
-            written.await;
-        }
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("timed out waiting for {what}"));
-}
-
 /// The owners whose shells a close cancelled.
 #[derive(Default)]
 struct ClosedShells(Mutex<Vec<String>>);
@@ -882,37 +854,6 @@ struct Statusline(Mutex<Vec<String>>);
 impl AgentStatusline for Statusline {
     fn clear(&self, session: &str) {
         self.0.lock().unwrap().push(session.to_owned());
-    }
-}
-
-/// A virtual clock: it moves only when the test advances it, and a wait on it resolves at the advance that reaches it.
-struct Virtual(tokio::sync::watch::Sender<i64>);
-
-impl Virtual {
-    fn advance(&self, ms: i64) {
-        self.0.send_modify(|now| *now += ms);
-    }
-}
-
-impl Clock for Virtual {
-    fn now_ms(&self) -> i64 {
-        *self.0.borrow()
-    }
-    fn until_ms(&self, at_ms: i64) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
-        let mut now = self.0.subscribe();
-        Box::pin(async move {
-            let _ = now.wait_for(|now| *now >= at_ms).await;
-        })
-    }
-}
-
-#[derive(Default)]
-struct CountedSweeps(std::sync::atomic::AtomicUsize);
-
-#[async_trait::async_trait]
-impl restart::RestartSweep for CountedSweeps {
-    async fn sweep(&self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -963,32 +904,6 @@ async fn park_world() -> ParkWorld {
     );
     let workers = super::workers::AgentWorkers::new(directory, threads, registry.clone(), Arc::new(NoJobs), rig.clock.clone());
     ParkWorld { _srig: srig, registry, loaded, sessions, workers }
-}
-
-/// A cleanup over a tree of the first worker and a descendant `sess_kid` (whose header stamp `refused_stamp` names, if any is
-/// refused), run until the root's close stamp waits: the descendant's has landed. The world, the root, the cleanup and the
-/// release of the root's stamp.
-async fn cleanup_held_at_the_root_stamp(
-    refused_stamp: Option<&str>,
-) -> (CleanupWorld, String, tokio::task::JoinHandle<Result<mixdog_agent::agent_tool::dispatch::CleanupReport, String>>, tokio::sync::oneshot::Sender<()>) {
-    let (world, arrived, go) = cleanup_world(0).await;
-    let parent = world.workers[0].0.clone();
-    let below = json!({ "parentSessionId": parent, "ownerSessionId": parent });
-    world.rig.store.sessions.lock().unwrap().push(session("sess_kid", "kid", &at(NOW - HOUR), below.clone()));
-    world.rig.store.write_row("sess_kid", Some(worker_row("sess_kid", "kid", below)));
-    world.rig.store.touch_sessions();
-    if let Some(id) = refused_stamp {
-        world.threads.refused.lock().unwrap().insert(id.to_owned());
-    }
-    // The root is stamped last: while its stamp waits, the descendant's has landed and the tree is not released yet.
-    let (root_told, root_arrived) = tokio::sync::oneshot::channel();
-    let (root_go, root_held) = tokio::sync::oneshot::channel();
-    *world.threads.hold_of.lock().unwrap() = Some((parent.clone(), root_told, root_held));
-    let cleanup = world.cleanup(mixdog_rt::CancellationToken::new());
-    arrived.await.expect("the first close stamps");
-    go.send(()).unwrap();
-    root_arrived.await.expect("the root's close stamps");
-    (world, parent, cleanup, root_go)
 }
 
 /// While the worker rows are held (the session of the stored tag `t` is not projected yet), a pool listing, a spawn naming
@@ -1115,23 +1030,6 @@ fn lost_task_world() -> (Rig, AgentRegistry, mixdog_agent::agent_tool::board::Jo
     (rig, registry, mixdog_agent::agent_tool::board::JobBoard::new(Arc::new(Frozen), None, None))
 }
 
-/// Many rows and tombstones on top of [`tombstone_rig`]'s: sessions with a settled row, and sessions that kept
-/// only the tombstone their reap left.
-fn crowd(rig: &Rig, count: usize) {
-    let (created, reaped) = (at(NOW - 3 * HOUR), at(NOW - HOUR));
-    for i in 0..count {
-        let id = format!("s-crowd-{i}");
-        rig.store.write(&id, Some(worker_row(&id, &format!("c{i}"), json!({ "createdAt": created }))));
-        let gone = obj(json!({ "tombstone": tombstone(&format!("g{i}"), &reaped, json!({})) }));
-        rig.store.write(&format!("s-gone-{i}"), without_row(&gone));
-    }
-}
-
-/// The work the views do, without the comparison each reload of the index makes with what is held (the signal test counts that).
-fn view_counts() -> rows::work::Counts {
-    rows::work::Counts { maps_rebuilt: 0, maps_compared: 0, sessions_compared: 0, stamps_taken: 0, reloads: 0, ..rows::work::counts() }
-}
-
 /// What the registry's reads answer, whole, at its clock.
 fn index_reads(registry: &AgentRegistry) -> (Vec<Row>, Vec<Row>, Vec<Row>, Vec<Row>) {
     let now = registry.now();
@@ -1144,194 +1042,9 @@ fn index_reads(registry: &AgentRegistry) -> (Vec<Row>, Vec<Row>, Vec<Row>, Vec<R
     )
 }
 
-/// A session that loads between the directory's answers: it has no published header when the tag facts ask, and a live
-/// header right after.
-struct LoadsMeanwhile(Row);
-
-impl LiveSessions for LoadsMeanwhile {
-    fn while_idle(&self, _session: &str, at: &mut dyn FnMut() -> bool) -> bool {
-        at()
-    }
-
-    fn loaded(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn header(&self, _: &str) -> Option<Row> {
-        Some(self.0.clone())
-    }
-
-    fn shared_header(&self, _: &str) -> Option<Arc<Row>> {
-        None
-    }
-
-    fn running(&self, _: &str) -> bool {
-        false
-    }
-
-    fn has_live_work(&self, _: &str) -> bool {
-        false
-    }
-
-    fn runtime_stage(&self, _: &str) -> Option<String> {
-        None
-    }
-}
-
-/// A worker session over the real actor whose turns run until released, with the views that read its model: the agent
-/// tool's card (`Workers`) and its worker row.
-struct ShownWorld {
-    _srig: crate::session::testing::Rig,
-    rig: Rig,
-    registry: Arc<AgentRegistry>,
-    threads: Arc<crate::session::thread_state::SessionThreads>,
-    workers: super::workers::AgentWorkers,
-    handle: Arc<crate::session::SessionHandle>,
-    release: Arc<tokio::sync::Notify>,
-}
-
-impl ShownWorld {
-    async fn up() -> Self {
-        use crate::session::seams::RunOutcome;
-
-        struct NoJobs;
-        impl mixdog_core_run::run_host::progress::WaitedJobs for NoJobs {
-            fn silence(&self, _: &[String], _: i64) -> Option<mixdog_agent::agent_tool::progress::ToolSilence> {
-                None
-            }
-        }
-        let srig = crate::session::testing::Rig::new();
-        let release = Arc::new(tokio::sync::Notify::new());
-        let gate = release.clone();
-        srig.set_script(Arc::new(move |_| {
-            let gate = gate.clone();
-            Box::pin(async move {
-                gate.notified().await;
-                RunOutcome::Completed(Default::default())
-            })
-        }));
-        let directory = Arc::new(crate::session::SessionDirectory::new(srig.deps()));
-        let rig = Rig::new();
-        let registry = Arc::new(AgentRegistry::new(rig.store.clone(), directory.clone(), Arc::new(Hour), rig.clock.clone()));
-        let threads = Arc::new(crate::session::thread_state::SessionThreads::new(directory.clone()));
-        let workers = super::workers::AgentWorkers::new(directory.clone(), threads.clone(), registry.clone(), Arc::new(NoJobs), rig.clock.clone());
-        let handle = crate::session::tests::start_thread(&directory).await;
-        let world = Self { _srig: srig, rig, registry, threads, workers, handle, release };
-        world.patch(json!({ "provider": "p", "model": "m-a", "effort": "high", "fast": false }), &[]).await;
-        world
-    }
-
-    async fn patch(&self, set: Value, unset: &[&str]) {
-        let unset = unset.iter().map(|key| (*key).to_owned()).collect();
-        ThreadState::patch_header(&*self.threads, &self.handle.id, obj(set), unset).await.expect("the header patch");
-    }
-
-    /// A model picked for the worker's next turn, as the route API holds it.
-    async fn hold(&self, model: &str) {
-        self.patch(json!({ "pendingRoute": { "provider": "p", "model": model, "effortAuto": false, "effectiveEffort": "low", "fast": true } }), &[]).await;
-    }
-
-    /// The model, effort and Fast the worker's card shows, and the model its worker row is written with.
-    async fn shown(&self) -> ((Option<String>, Option<String>, bool), Value) {
-        use mixdog_agent::agent_tool::views::Workers;
-
-        let id = self.handle.id.as_str();
-        let facts = self.workers.session_status(id).await.expect("the worker");
-        let session = self.registry.session_of(id).await.expect("the session");
-        self.registry.upsert_session_row(&session, "w1", &Row::new());
-        let row = self.rig.store.maps.lock().unwrap().iter().find(|(session, _)| session == id).map(|(_, row)| row["model"].clone()).expect("the row");
-        ((facts.model, facts.effort, facts.fast), row)
-    }
-}
-
-/// The status-signal scenario of the Node daemon's profile (`status-pulse.test.mjs` "activity bursts over a large unchanged
-/// index") over the product's store (the index, `StoreWorkers`, the session directory): one Lead, 300 worker rows (30
-/// running, 270 finished and kept for the day) with their stored agent sessions, 500 tag tombstones, and 30 loaded threads
-/// (the Lead and 29 running workers, real threads whose rows the registry wrote through the store).
-struct Crowd {
-    core: Core,
-    _dir: tempfile::TempDir,
-    /// The scope of every loaded thread, as `AgentToolStatus::status` reads it.
-    scopes: Vec<Scope>,
-    /// A loaded running worker's session record and tag.
-    running: Vec<(Row, String)>,
-}
-
 async fn put_stored(core: &Core, id: &str, header: Row) {
     core.index.upsert(stored_head(id, header), mixdog_store::sqlite::DirtyMark::Clear).await.expect("the index takes the row");
 }
-
-async fn crowd_rig() -> Crowd {
-    // What is counted is the work of a signal, read back from the running OS: no flush to the device changes a count, and the
-    // 800 index rows of the data set and the single-row writes each waited for one (over 120 s on the Windows runner, where
-    // the same test took 31 s on Linux; release gate run 44959677392).
-    mixdog_store::fsio::elide_syncs();
-    let began = std::time::Instant::now();
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let lead = core.start("op-lead", json!({})).await.as_str().to_owned();
-    core.set_header(&lead, obj(json!({ "status": "idle", "updatedAt": at(NOW - 60_000), "clientHostPid": PID }))).await;
-    let scope_of = |id: &str| Scope { caller_session_id: Some(id.to_owned()), host_pid: Some(PID) };
-    let owned = json!({ "parentSessionId": lead, "ownerSessionId": lead });
-    let mut scopes = vec![scope_of(&lead)];
-    let mut running = Vec::new();
-    let mut stored = Vec::with_capacity(800);
-    for i in 0..300 {
-        let busy = i < 30;
-        let tag = if busy { format!("r{i}") } else { format!("d{i}") };
-        let (status, created, updated) = if busy { ("running", NOW - HOUR, NOW - 60_000) } else { ("completed", NOW - 3 * HOUR, NOW - 2 * HOUR) };
-        let mut fields = obj(json!({ "status": if busy { "running" } else { "idle" }, "updatedAt": at(updated), "cwd": "/w", "visibility": "agent-only" }));
-        fields.extend(obj(owned.clone()));
-        if busy && i < LOADED - 1 {
-            let id = core.start(&format!("op-w{i}"), json!({})).await.as_str().to_owned();
-            let session = session(&id, &tag, &at(created), Value::Object(fields));
-            let mut live = session.clone();
-            live.shift_remove("id");
-            core.set_header(&id, live).await;
-            core.registry.upsert_worker_row(&session, &tag, &obj(json!({ "status": "running", "stage": "running" })));
-            scopes.push(scope_of(&id));
-            running.push((session, tag));
-            continue;
-        }
-        let id = format!("sess_crowd_{i}");
-        let mut row = worker_row(&id, &tag, json!({ "status": status, "stage": status, "createdAt": at(created), "updatedAt": at(updated), "cwd": "/w" }));
-        row.extend(obj(owned.clone()));
-        if !busy {
-            row.insert("finishedAt".into(), json!(at(updated)));
-        }
-        let mut header = session(&id, &tag, &at(created), Value::Object(fields));
-        header.insert("worker".into(), Value::Object(row));
-        stored.push((id, header));
-    }
-    for i in 0..500 {
-        let id = format!("sess_gone_{i}");
-        let gone = obj(json!({ "tombstone": tombstone(&format!("g{i}"), &at(NOW - HOUR - i), owned.clone()) }));
-        let mut header = obj(json!({ "createdAt": at(NOW - 4 * HOUR) }));
-        header.insert("worker".into(), Value::Object(without_row(&gone).unwrap()));
-        stored.push((id, header));
-    }
-    let core_ref = &core;
-    futures::future::join_all(stored.into_iter().map(|(id, header)| async move { put_stored(core_ref, &id, header).await })).await;
-    core.written().await;
-    eprintln!("[crowd] the data set was written in {:?}", began.elapsed());
-    Crowd { core, _dir: dir, scopes, running }
-}
-
-/// A status signal as the product runs it (`AgentActivity::everyone`): every loaded thread re-reads its status at once
-/// (`AgentToolStatus::status`): `refresh_tags_from_sessions`, which reloads the index, then the scope's agents. The tags
-/// each lists.
-async fn signal(crowd: &Crowd) -> Vec<Vec<String>> {
-    let registry = &crowd.core.registry;
-    futures::future::join_all(crowd.scopes.iter().map(|scope| async move {
-        registry.refresh_tags_from_sessions(false, scope).await.unwrap();
-        registry.status_entries(scope).iter().map(|(tag, _)| tag.clone()).collect::<Vec<_>>()
-    }))
-    .await
-}
-
-/// The signals of each status-signal test, and the single-row writes of the one that writes: work that grows with them outruns
-/// the per-signal budgets on the first signals, and in a dev build one signal of the loaded threads costs a macOS runner up to 0.16 s.
-const SIGNALS: usize = 20;
 
 struct TurnWorld {
     _srig: crate::session::testing::Rig,
@@ -1366,44 +1079,11 @@ fn sessions_over(world: &TurnWorld, statusline: Arc<Statusline>, shells: Arc<Clo
     )
 }
 
-const LOADED: usize = 30;
-
 /// A stored session's catalog row, as the index writes it from the session's header.
 fn stored_head(id: &str, mut header: Row) -> mixdog_store::summary::CatalogHead {
     header.insert("id".into(), json!(id));
     mixdog_store::summary::CatalogHead { session: id.to_owned(), log_id: "log".into(), base_session: None, header: header.into() }
 }
-
-/// The index loads a signal may make: one per thread at most (threads that ask while a load is under way share the next
-/// one, `a_reload_waiting_behind_*`; here a load of an unchanged index ends before the next thread asks). A load of an
-/// unchanged index reads the revision and finds no row past it.
-const SIGNAL_LOADS: usize = LOADED;
-
-/// The rows a signal may visit one by one: the Lead's 30 working rows checked for staleness, and the row written, bound
-/// again; never the 270 finished ones.
-const VISITED_PER_SIGNAL: usize = LOADED + 4;
-
-/// The per-row, per-tombstone and per-tag operations a status signal may cost: each loaded thread's re-read (its refresh and
-/// its listing) takes the stamp of every loaded session, and the Lead's refresh visits its working rows and reads their sessions for staleness; never a
-/// pass over the finished rows or the tombstones, no tag's session read again while its stamp holds, and no comparison of
-/// a load with the index held.
-fn signal_budget() -> usize {
-    2 * LOADED * LOADED + 2 * VISITED_PER_SIGNAL
-}
-
-/// The operations that are not a loaded thread looking at what it holds (the stamps, the tags and sessions behind them, the
-/// rows it visits): loading, normalising, keying, copying and scoping rows and tombstones, and comparing a load with what is
-/// held. They follow what was written.
-fn index_work(c: &rows::work::Counts) -> usize {
-    c.total() - c.tags_visited - c.sessions_visited - c.rows_tested - c.rows_visited - c.stamps_taken
-}
-
-/// What one written row may cost besides the threads' re-reads: its row normalised twice, compared once, and tested against
-/// each loaded thread's scope.
-const WRITE_WORK: usize = LOADED + 8;
-
-/// The session records one written row has read again: the written session's, whose header and row changed.
-const WRITE_READS: usize = 8;
 
 /// The product's store answering every load whole: the registry over it is what a registry fed deltas is compared with.
 /// While held ([`Self::hold_writes`]), its map writes wait here instead of reaching the store.
@@ -1852,7 +1532,6 @@ mod parking_and_release;
 mod pool_and_recovery;
 mod restart_sweeps;
 mod scans_and_reads;
-mod shown_models;
 mod status_signals;
 mod tags_and_owner_close;
 mod turns;

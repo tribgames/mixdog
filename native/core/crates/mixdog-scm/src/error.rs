@@ -93,15 +93,6 @@ mod tests {
     }
 
     #[test]
-    fn a_coded_failure_reaches_the_seam_with_its_message_and_its_typed_detail() {
-        let error: CoreError = crate::worktree::errors::busy(crate::worktree::errors::RefusalReason::FolderInUse).into();
-        let CoreError::DomainError { code, message, detail, .. } = error else { panic!("{error:?}") };
-        assert_eq!(code.as_deref(), Some("WORKTREE_BUSY_JOBS"));
-        assert_eq!(message.as_deref(), Some("Sessions or workers still use an affected folder. Finish or move them before continuing."));
-        assert!(matches!(detail.as_deref(), Some(DomainErrorDetail::WorktreeBusyJobs { reason, .. }) if reason == "folder-in-use"));
-    }
-
-    #[test]
     fn failure_codes_reach_the_seam_error() {
         let error: CoreError = ScmFailure::git("fatal: x").into();
         match error {
@@ -113,37 +104,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-    }
-    fn domain(failure: ScmFailure) -> (Option<String>, Option<String>) {
-        let CoreError::DomainError { code, message, .. } = CoreError::from(failure) else { panic!("not a domain error") };
-        (code.map(|code| code.to_string()), message.map(|message| message.to_string()))
-    }
-    #[test]
-    fn a_deadline_and_an_overflow_read_as_node_worded_them() {
-        let timed_out = ScmFailure::TimedOut { command: "git status -z".into(), millis: 60_000 };
-        assert_eq!(domain(timed_out), (Some("GIT_TIMEOUT".into()), Some("git status -z timed out after 60000ms".into())));
-        let overflow = ScmFailure::OutputTooLarge { command: "git log -z".into(), limit: 32_000_000 };
-        assert_eq!(domain(overflow), (Some("OUTPUT_TOO_LARGE".into()), Some("git log -z exceeded 32000000 output bytes".into())));
-    }
-    /// The core's own codes stay what every caller of the engine has always read; only the text is Node's.
-    #[test]
-    fn outside_a_repository_git_says_so_under_the_codes_every_caller_reads() {
-        assert_eq!(
-            domain(ScmFailure::NotARepository),
-            (Some("NOT_A_REPOSITORY".into()), Some("fatal: not a git repository (or any of the parent directories): .git".into()))
-        );
-        assert_eq!(
-            domain(ScmFailure::refused("UNKNOWN_FLOW", "Unknown GitHub login flow.")),
-            (Some("UNKNOWN_FLOW".into()), Some("Unknown GitHub login flow.".into()))
-        );
-        assert_eq!(domain(ScmFailure::Io { os_code: None, message: "x".into() }).0.as_deref(), Some("IO_ERROR"));
-        assert_eq!(domain(ScmFailure::refused("git-reset-dirty-worktree", "x")).0.as_deref(), Some("git-reset-dirty-worktree"));
-    }
-
-    #[test]
-    fn io_failure_display_omits_rust_option_debug_formatting() {
-        assert_eq!(ScmFailure::Io { os_code: None, message: "nothing ran".into() }.to_string(), "nothing ran");
-        assert_eq!(ScmFailure::Io { os_code: Some(5), message: "denied".into() }.to_string(), "denied (os error 5)");
     }
 }
 

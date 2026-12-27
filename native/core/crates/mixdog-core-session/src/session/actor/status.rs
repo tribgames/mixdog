@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The spinner's mode while a turn waits for the installs of its session's new worktree.
+const INSTALLING: &str = "worktree-setup";
+
 impl SessionActor {
     /// The session store's `setup-ui` action (`set({ setupUiRequest: { id, at: Date.now() } })`):
     /// the request is thread state, so a snapshot carries it as a replay does, until it is
@@ -24,6 +27,35 @@ impl SessionActor {
         if self.projected.sections.setup_ui_request.as_ref().is_some_and(|request| request.id == id) {
             self.accept_view(Change::Section(Section::SetupUiRequest(None)), Vec::new());
         }
+    }
+
+    /// The installs of the session's new worktree, which the turn waits for: the working line names them while they run, and
+    /// a stored notice of the turn says that they did not end well.
+    pub(super) fn worktree_setup(&mut self, event: &Value) {
+        let status = event["status"].as_str().unwrap_or_default();
+        let installing = self.spinner().is_some_and(|spinner| spinner["mode"] == INSTALLING);
+        if status == "running" {
+            if !installing {
+                self.patch_spinner([("mode", json!(INSTALLING))]);
+            }
+            return;
+        }
+        if installing {
+            self.patch_spinner([("mode", json!("requesting"))]);
+        }
+        let text = match status {
+            "completed" => return,
+            "cancelled" => "Installing dependencies was cancelled.",
+            _ => "Some dependencies were not installed.",
+        };
+        let mut notice = mixdog_agent::env::NoticePayload::new("worktree-setup").param("status", status);
+        if let Some(step) = event["steps"].as_array().and_then(|steps| steps.last()) {
+            let output = super::super::worktree::worktree_setup_run::output_tail(step["output"].as_str().unwrap_or_default());
+            let detail = format!("{}\n{output}", step["command"].as_str().unwrap_or_default());
+            notice = notice.detail(self.deps.sensitive.redact_text(&self.id, &detail));
+        }
+        let turn = self.run.as_ref().map(|run| run.turn.clone());
+        self.notice_coded(turn.as_ref(), text, "warn", notice);
     }
 
     /// The agent status is read again (the agent tool's `statusMayHaveChanged`). When the signal is `named`, a job of this

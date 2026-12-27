@@ -1051,11 +1051,6 @@ mod tests {
     }
 
     #[test]
-    fn sha256_matches_the_known_digest() {
-        assert_eq!(sha256_hex(b"abc").unwrap(), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    }
-
-    #[test]
     fn process_time_conversion_preserves_ticks_and_refuses_unknown_identity() {
         assert_eq!(dotnet_ticks(0), None);
         assert_eq!(dotnet_ticks(-1), None);

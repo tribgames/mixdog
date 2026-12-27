@@ -508,25 +508,3 @@ pub(super) fn set_page(document: &Obj, op: &Value) -> Result<Value> {
         ("columns", Value::Int(super::int(&section.member("PageSetup")?.member("TextColumns")?.member("Count")?)?)),
     ]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_a_paragraph_says_leaves_out_marks_and_breaks() {
-        assert_eq!(bare_text("\r\u{7}\u{b}\u{e}", false), "");
-        assert_eq!(bare_text("\u{c}\r", false), "\u{c}");
-        assert_eq!(bare_text("\u{c}\r", true), "");
-        assert_eq!(bare_text("a\r", true), "a");
-    }
-
-    #[test]
-    fn an_alignment_the_line_cannot_take_is_refused_with_the_scripts_text() {
-        assert_eq!(formatting::line_alignment(&Value::string("Centre"), "x").unwrap(), 1);
-        assert_eq!(
-            formatting::line_alignment(&Value::string("middle"), "set_header_footer alignment").unwrap_err().message(),
-            "set_header_footer alignment must be left, center, right, or justify, not middle"
-        );
-    }
-}

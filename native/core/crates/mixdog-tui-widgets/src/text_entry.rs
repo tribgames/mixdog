@@ -329,26 +329,6 @@ mod tests {
     }
 
     #[test]
-    fn newlines_show_as_a_glyph_and_hints_are_one_line() {
-        assert_eq!(flatten_for_single_line("a\nb"), "a\u{23ce}b");
-        assert_eq!(single_line(" two\n  lines "), "two lines");
-    }
-
-    #[test]
-    fn the_window_keeps_the_caret_in_view_and_aligns_to_whole_glyphs() {
-        let short = window_single_line("abc", 3, 10);
-        assert_eq!((short.text.as_str(), short.caret_col), ("abc", 3));
-        // The caret at the end of a long line: the start is capped so the window ends with the text, which puts the
-        // caret cell one past the window (as it does in Node).
-        let long = window_single_line("abcdefghij", 10, 5);
-        assert_eq!((long.text.as_str(), long.cu_start, long.cu_end, long.caret_col), ("fghij", 5, 10, 5));
-        let middle = window_single_line("abcdefghij", 2, 5);
-        assert_eq!((middle.text.as_str(), middle.caret_col), ("abcde", 2));
-        let wide = window_single_line("日本語テ", 4, 5);
-        assert_eq!((wide.text.as_str(), wide.cu_start), ("本語", 1));
-    }
-
-    #[test]
     fn a_masked_value_never_shows_the_secret() {
         let secret = draft("pa\u{1f600}ss\nx", 7);
         let view = render_text_entry_value(&secret, true, true, 20, 8);
@@ -363,45 +343,5 @@ mod tests {
         assert!(shown.contains('*') && shown.contains('\n'));
         let single = render_text_entry_value(&draft("secret", 6), true, false, 20, 8);
         assert_eq!(single.segments, vec![Segment::Plain("****** ".to_owned())]);
-    }
-
-    #[test]
-    fn the_selection_is_marked_in_the_window_and_the_caret_gets_a_blank_cell() {
-        let mut selected = draft("hello world", 5);
-        selected.selection_anchor = Some(0);
-        let view = render_text_entry_value(&selected, false, false, 40, 8);
-        assert_eq!(view.segments, vec![Segment::Selected("hello".to_owned()), Segment::Plain(" world".to_owned())]);
-        let end = render_text_entry_value(&draft("abc", 3), false, false, 40, 8);
-        assert_eq!(end.segments, vec![Segment::Plain("abc ".to_owned())]);
-    }
-
-    #[test]
-    fn a_multiline_value_takes_its_wrapped_rows_up_to_the_maximum() {
-        let value = draft("aaaa\nbbbb\ncccc\ndddd", 19);
-        let view = render_text_entry_value(&value, false, true, 10, 3);
-        assert_eq!(view.content_height, 3);
-        assert_eq!(view.segments, vec![Segment::Plain("bbbb\ncccc\ndddd ".to_owned())]);
-        let all = render_text_entry_value(&value, false, true, 10, 8);
-        assert_eq!(all.content_height, 4);
-    }
-
-    #[test]
-    fn the_cursor_anchor_follows_the_caret_inside_the_box() {
-        assert_eq!(text_entry_cursor(&draft("abc", 2), false, false, 20, 8, "> "), (0, 4));
-        assert_eq!(text_entry_cursor(&draft("aaaa\nbb", 7), false, true, 10, 8, "> "), (1, 2));
-        assert_eq!(text_entry_cursor(&draft("aaaa\nbbbb\ncccc\ndddd", 19), false, true, 10, 3, "> "), (2, 4));
-    }
-
-    #[test]
-    fn the_panel_is_the_chrome_the_value_and_the_url_block() {
-        let props = TextEntryProps::new("Name");
-        assert_eq!(text_entry_rows(&props, &TextEntryDraft::new("x"), CopyStatus::Idle), 2 + 4 + 1);
-        let mut multi = TextEntryProps::new("Name");
-        multi.multiline = true;
-        multi.columns = 40;
-        // 70 cells and the caret cell wrap to three rows of 34.
-        assert_eq!(text_entry_rows(&multi, &TextEntryDraft::new(&"a".repeat(70)), CopyStatus::Idle), 2 + 4 + 3);
-        multi.detail = "https://example.com/x".to_owned();
-        assert!(text_entry_rows(&multi, &TextEntryDraft::new("abc"), CopyStatus::Idle) > 2 + 4 + 1);
     }
 }

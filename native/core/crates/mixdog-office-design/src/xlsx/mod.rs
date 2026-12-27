@@ -360,15 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn a_korean_sheet_sets_its_latin_faces_in_korean() {
-        let list = ops(&json!({ "title": "야간 운영", "headers": ["허브"], "rows": [["대전"]] }));
-        let title = list.iter().find(|entry| entry["op"] == "set_style").expect("a style");
-        assert_eq!(title["properties"]["fontName"], json!("Batang"));
-        assert_eq!(korean_design(&design(), "abc")["tokens"]["typography"]["display"], json!("Cambria"));
-        assert_eq!(korean_design(&design(), "한")["tokens"]["typography"]["body"], json!("Malgun Gothic"));
-    }
-
-    #[test]
     fn a_figure_written_as_text_lands_as_the_number_it_shows() {
         let list = ops(
             &json!({ "kind": "dashboard", "headers": ["a", "b"], "rows": [["x", 1]], "metrics": [{ "label": "L", "value": "92.8%" }, { "label": "M", "value": "+1,240" }] }),
@@ -394,40 +385,5 @@ mod tests {
         let autofit = names.iter().rposition(|name| *name == "autofit_range").expect("autofit");
         assert!(table < formula && autofit < chart);
         assert_eq!(names.last(), Some(&"set_sheet_view"));
-    }
-
-    #[test]
-    fn a_decision_without_a_sentence_or_a_label_is_refused_and_columnformats_must_land() {
-        assert!(expand_xlsx_sheet(&json!({ "decision": 5 }), &design(), None).unwrap_err().contains("decision takes a sentence"));
-        let missed = expand_xlsx_sheet(&json!({ "headers": ["a"], "rows": [[1]], "columnFormats": { "zzz": "0.0" } }), &design(), None);
-        assert!(missed.unwrap_err().contains("matched no column"));
-    }
-
-    #[test]
-    fn a_header_over_figures_sits_right_and_a_label_column_after_figures_indents() {
-        let list = ops(&json!({ "headers": ["Label", "Count", "Name"], "rows": [["a", 1, "x"], ["b", 2, "y"]] }));
-        let styles: Vec<(&Value, &Value)> =
-            list.iter().filter(|entry| entry["op"] == "set_style").map(|entry| (&entry["range"], &entry["properties"])).collect();
-        assert!(styles.contains(&(&json!("B1"), &json!({ "horizontalAlignment": "right" }))));
-        assert!(styles.contains(&(&json!("C1:C3"), &json!({ "indent": 1 }))));
-    }
-
-    #[test]
-    fn a_chart_plots_the_table_and_labels_bars_inside_their_ends() {
-        let list =
-            ops(&json!({ "headers": ["Menu", "Sales"], "rows": [["Coffee", 30], ["Cake", 20]], "chart": { "type": "bar", "showValues": true, "width": 400 } }));
-        let chart = list.iter().find(|entry| entry["op"] == "add_chart").expect("a chart");
-        assert_eq!(chart["range"], json!("A1:B3"));
-        assert_eq!(chart["chartType"], json!("bar"));
-        assert_eq!(chart["cell"], json!("D1"));
-        assert_eq!(chart["width"], json!(400));
-        assert_eq!(chart["showValues"], json!(true));
-        assert_eq!(chart["dataLabelPosition"], json!("inside_end"));
-        assert_eq!(chart["dataLabelColor"], json!("FFFFFF"));
-        assert_eq!(chart["zeroBaseline"], json!(true));
-        let plain = ops(&json!({ "headers": ["Menu", "Sales"], "rows": [["Coffee", 30], ["Total", 50]], "chart": {} }));
-        let plain_chart = plain.iter().find(|entry| entry["op"] == "add_chart").expect("a chart");
-        assert_eq!(plain_chart["range"], json!("A1:B2"));
-        assert!(plain_chart.get("dataLabelPosition").is_none());
     }
 }

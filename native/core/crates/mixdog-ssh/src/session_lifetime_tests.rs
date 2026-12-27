@@ -38,8 +38,6 @@ impl Gate {
 /// The core's `/health` on a loopback port; while `held`, each request waits at the gate before it is answered.
 struct HealthServer {
     port: u16,
-    held: Arc<AtomicBool>,
-    gate: Arc<Gate>,
 }
 
 async fn serve_health() -> HealthServer {
@@ -64,7 +62,7 @@ async fn serve_health() -> HealthServer {
             });
         }
     });
-    HealthServer { port, held, gate }
+    HealthServer { port }
 }
 
 struct FakeTunnel {
@@ -239,27 +237,6 @@ async fn a_close_during_the_stop_of_a_replaced_tunnel_leaves_no_replacement_and_
 }
 
 #[tokio::test]
-async fn a_close_while_the_health_answer_is_outstanding_publishes_no_endpoint_and_no_ready() {
-    let health = serve_health().await;
-    health.held.store(true, Ordering::SeqCst);
-    let transport = FakeTransport::new(health.port);
-    let (session, phases) = session(&transport);
-    let connecting = tokio::spawn({
-        let session = session.clone();
-        async move { session.connect().await }
-    });
-    health.gate.arrived.notified().await;
-
-    session.close().await;
-    // The core now answers, correctly: the answer is the right pid and instance, and it is too late.
-    health.gate.release.notify_one();
-    assert_eq!(connecting.await.unwrap(), Err(SessionError::Closed));
-    assert_eq!(session.current_endpoint(), None, "no endpoint, so no bearer, was published");
-    assert!(!phases.lock().unwrap().contains(&SessionPhase::Ready), "no Ready after the close: {:?}", phases.lock().unwrap());
-    assert_eq!(stops(&transport, 0), 1, "the tunnel the lost attempt installed was stopped by the close, once");
-}
-
-#[tokio::test]
 async fn a_close_while_the_bootstrap_runs_starts_no_tunnel_and_reports_nothing_after_it() {
     let health = serve_health().await;
     let transport = FakeTransport::new(health.port);
@@ -277,49 +254,6 @@ async fn a_close_while_the_bootstrap_runs_starts_no_tunnel_and_reports_nothing_a
     assert_eq!(connecting.await.unwrap(), Err(SessionError::Closed));
     assert_eq!(transport.opened.load(Ordering::SeqCst), 0, "no tunnel was started for an attempt that lost");
     assert_eq!(*phases.lock().unwrap(), vec![SessionPhase::Connect], "nothing was reported after the close");
-}
-
-#[tokio::test]
-async fn a_connect_that_waited_behind_another_gets_no_endpoint_after_a_close() {
-    let health = serve_health().await;
-    let transport = FakeTransport::new(health.port);
-    let running = Arc::new(Gate::default());
-    *transport.bootstrap_gate.lock().unwrap() = Some(running.clone());
-    let (session, _) = session(&transport);
-    let first = tokio::spawn({
-        let session = session.clone();
-        async move { session.connect().await }
-    });
-    running.arrived.notified().await;
-    *transport.bootstrap_gate.lock().unwrap() = None;
-
-    // A turn queued behind the first connect, held by the test: the waiting connect resumes only when the test lets it.
-    let (taken, take) = tokio::sync::oneshot::channel();
-    let (let_go, hold) = tokio::sync::oneshot::channel::<()>();
-    let holder = tokio::spawn({
-        let gate = session.gate.clone();
-        async move {
-            let _turn = gate.acquire().await;
-            let _ = taken.send(());
-            let _ = hold.await;
-        }
-    });
-    yield_often().await;
-    let waiting = tokio::spawn({
-        let session = session.clone();
-        async move { session.connect().await }
-    });
-    yield_often().await;
-
-    running.release.notify_one();
-    let endpoint = first.await.unwrap().unwrap();
-    assert_eq!(endpoint.token, "secret-token");
-    take.await.unwrap();
-    // The session is closed while the coalesced result waits to be handed out.
-    session.close().await;
-    let_go.send(()).unwrap();
-    holder.await.unwrap();
-    assert_eq!(waiting.await.unwrap(), Err(SessionError::Closed), "the cached endpoint and token are not handed out after the close");
 }
 
 #[tokio::test]

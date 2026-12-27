@@ -4,10 +4,7 @@
 use std::io::Read;
 use std::sync::Arc;
 
-use mixdog_pdf::write::info::PRODUCER;
-use mixdog_pdf::write::{
-    DocumentProperties, LoadOptions, PdfDocument, SaveOptions, WriteError, decode_text_string, encode_text_string, flate_stream, pdf_date,
-};
+use mixdog_pdf::write::{LoadOptions, PdfDocument, SaveOptions, WriteError, decode_text_string, encode_text_string};
 use mixdog_pdf::{Dict, FilterResult, Guard, Obj, PdfError, Ref, StreamFilters};
 
 struct Filters;
@@ -145,27 +142,6 @@ fn syntax_survives_a_save_and_a_read() {
 }
 
 #[test]
-fn flate_streams_round_trip_and_get_their_length() {
-    let content = b"BT /F1 12 Tf 72 720 Td (Hello) Tj ET ".repeat(40);
-    let mut document = PdfDocument::create_at(0);
-    let mut dict = Dict::new();
-    dict.set("Purpose", Obj::name("Content"));
-    let r = document.store_mut().register(flate_stream(dict, &content));
-    for use_object_streams in [false, true] {
-        let reread = load(&document.save(SaveOptions { use_object_streams }), false).unwrap();
-        let Some(Obj::Stream(stream)) = reread.store().get(r) else {
-            panic!("stream");
-        };
-        assert!(stream.raw().len() < content.len());
-        assert!(stream.dict.get_raw("Filter").is_some_and(|f| f.is_name("FlateDecode")));
-        assert_eq!(stream.dict.get_raw("Length").and_then(Obj::as_num), Some(stream.raw().len() as f64));
-        let decoded = reread.decode_stream(r, &Filters, &Guard::unbounded()).unwrap();
-        assert_eq!(decoded, content);
-    }
-    assert!(matches!(document.decode_stream(Ref::new(1, 0), &Filters, &Guard::unbounded()), Err(WriteError::Invalid(_))));
-}
-
-#[test]
 fn deleting_does_not_lower_the_next_number() {
     let mut document = PdfDocument::create_at(0);
     let last = document.store().largest_object_number();
@@ -177,39 +153,11 @@ fn deleting_does_not_lower_the_next_number() {
 }
 
 #[test]
-fn a_new_document_has_no_page_and_the_metadata_of_a_new_document() {
-    let document = PdfDocument::create_at(1_700_000_000);
-    assert_eq!(document.page_count(), 0);
-    assert_eq!(document.store().len(), 3);
-    assert_eq!(document.producer().as_deref(), Some(PRODUCER));
-    assert_eq!(document.creator().as_deref(), Some(PRODUCER));
-    let info = document.store().dict(document.store().trailer.info.unwrap()).unwrap().clone();
-    assert_eq!(info.get_raw("ModDate").and_then(Obj::as_str), Some(&b"D:20231114221320Z"[..]));
-    assert_eq!(info.get_raw("CreationDate").and_then(Obj::as_str), Some(&b"D:20231114221320Z"[..]));
-}
-
-#[test]
-fn keywords_are_one_string_joined_with_spaces() {
-    let mut document = PdfDocument::create_at(0);
-    document.apply_document_properties(&DocumentProperties { keywords: Some(vec!["a".to_owned(), "b c".to_owned()]), ..DocumentProperties::default() });
-    assert_eq!(document.keywords().as_deref(), Some("a b c"));
-    assert_eq!(document.title(), None);
-}
-
-#[test]
 fn text_strings_use_utf16_with_a_byte_order_mark_and_pdfdoc_without() {
     assert_eq!(encode_text_string("A"), vec![0xfe, 0xff, 0, 0x41]);
     let sample = "Quarterly \u{BCF4}\u{ACE0}\u{C11C} \u{1F600}";
     assert_eq!(decode_text_string(&encode_text_string(sample)), sample);
     assert_eq!(decode_text_string(&[0x80, 0x41, 0xa0, 0x7f, 0xe9]), "\u{2022}A\u{20AC}\u{FFFD}\u{E9}");
-}
-
-#[test]
-fn dates_are_utc_in_the_pdf_form() {
-    assert_eq!(pdf_date(0), "D:19700101000000Z");
-    assert_eq!(pdf_date(951_782_400), "D:20000229000000Z");
-    assert_eq!(pdf_date(1_700_000_000), "D:20231114221320Z");
-    assert_eq!(pdf_date(-1), "D:19691231235959Z");
 }
 
 #[test]

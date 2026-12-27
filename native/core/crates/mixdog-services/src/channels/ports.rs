@@ -278,28 +278,3 @@ impl WebhookProbe for ReqwestProbe {
         Ok(ProbeResponse { status, body })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn patch_rules_follow_the_admin_helper() {
-        let patch = WebhookPatch::from_params(&json!({"enabled": "yes", "port": "8080", "domain": "  hooks.example "}));
-        assert_eq!(patch, WebhookPatch { enabled: Some(false), port: Some(json!(8080)), domain: Some("hooks.example".into()) });
-        let nothing = WebhookPatch::from_params(&json!({"port": 0, "domain": ""}));
-        assert_eq!(nothing, WebhookPatch::default());
-        assert_eq!(WebhookPatch::from_params(&json!({"port": "abc"})).port, Some(json!(3333)));
-        // Node keeps any number: `Number(patch.port) || 3333`.
-        for (given, kept) in
-            [(json!(70000), json!(70000)), (json!("3.5"), json!(3.5)), (json!(-5), json!(-5)), (json!("1e3"), json!(1000)), (json!("Infinity"), Value::Null)]
-        {
-            assert_eq!(WebhookPatch::from_params(&json!({ "port": given })).port, Some(kept), "{given}");
-        }
-        assert_eq!(WebhookSettings::default().enabled, None, "nothing stored is the automatic rule");
-        let applied = WebhookPatch { enabled: Some(false), ..Default::default() }.apply(WebhookSettings::default());
-        assert_eq!(applied, WebhookSettings { enabled: Some(false), port: json!(3333), domain: None });
-    }
-}

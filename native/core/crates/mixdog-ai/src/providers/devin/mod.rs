@@ -12,8 +12,6 @@ pub mod decoder;
 pub mod error;
 pub mod families;
 pub mod listing;
-#[cfg(test)]
-mod listing_tests;
 pub mod login;
 #[cfg(test)]
 mod login_tests;

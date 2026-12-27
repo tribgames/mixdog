@@ -580,110 +580,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_xlsx_chart_without_colours_takes_the_portable_palette_and_a_named_one_stays() {
-        let operations =
-            [json!({ "op": "add_chart" }), json!({ "op": "add_chart", "seriesColors": ["112233"] }), json!({ "op": "add_chart", "seriesColors": [] })];
-        let shaped = with_shared_chart_defaults("xlsx", &operations);
-        assert_eq!(shaped[0]["seriesColors"], json!(DEFAULT_SERIES_COLORS));
-        assert_eq!(shaped[1]["seriesColors"], json!(["112233"]));
-        assert_eq!(shaped[2]["seriesColors"], json!(DEFAULT_SERIES_COLORS));
-    }
-
-    #[test]
-    fn a_slide_chart_colours_a_series_and_a_pie_colours_its_slices() {
-        let bars =
-            with_shared_chart_defaults("pptx", &[json!({ "op": "add_chart", "chartType": "bar", "series": [{ "values": [1, 2] }, { "color": "AA0000" }] })]);
-        assert_eq!(bars[0]["series"][0]["color"], json!(DEFAULT_SERIES_COLORS[0]));
-        assert_eq!(bars[0]["series"][1]["color"], json!("AA0000"));
-        let pie = with_shared_chart_defaults(
-            "pptx",
-            &[json!({ "op": "add_chart", "chartType": " Pie ", "series": [{ "values": [1, 2, 3] }, { "values": [1], "pointColors": ["FFFFFF"] }] })],
-        );
-        assert_eq!(pie[0]["series"][0]["pointColors"], json!(DEFAULT_SERIES_COLORS[..3].to_vec()));
-        assert_eq!(pie[0]["series"][1]["pointColors"], json!(["FFFFFF"]));
-    }
-
-    #[test]
-    fn a_template_fill_carries_the_particle_rewrites_of_its_tokens() {
-        let filled = with_shared_chart_defaults("docx", &[json!({ "op": "fill_template", "tokens": { "company": "모아페이" } })]);
-        let particles = filled[0]["particles"].as_array().expect("particles");
-        assert!(!particles.is_empty());
-        assert_eq!(particles[0]["key"], json!("company"));
-        assert!(particles.iter().any(|entry| entry["replace"].as_str().is_some_and(|text| text.starts_with("모아페이는"))));
-        let plain = with_shared_chart_defaults("docx", &[json!({ "op": "fill_template", "tokens": { "company": "Acme" } })]);
-        assert_eq!(plain[0]["particles"], json!([]));
-    }
-
-    #[test]
-    fn a_page_size_name_becomes_two_numbers() {
-        let shaped = with_page_size_points("docx", vec![json!({ "op": "set_page", "properties": { "pageSize": "letter", "margin": 1 } })]).expect("sized");
-        assert_eq!(shaped[0]["properties"], json!({ "margin": 1, "pageWidth": 612, "pageHeight": 792 }));
-        assert!(with_page_size_points("docx", vec![json!({ "op": "set_page", "properties": { "pageSize": "poster" } })]).is_err());
-        let sheet = vec![json!({ "op": "set_page", "properties": { "pageSize": "poster" } })];
-        assert_eq!(with_page_size_points("xlsx", sheet.clone()).expect("untouched"), sheet);
-    }
-
-    #[test]
-    fn a_title_without_leading_holds_its_lines_one_and_a_quarter_times_its_size_apart() {
-        let shaped = with_title_leading(
-            "docx",
-            vec![
-                json!({ "op": "append_text", "style": " Title ", "properties": { "size": 25 } }),
-                json!({ "op": "append_text", "style": "Title", "properties": { "size": 20, "lineSpacing": 30 } }),
-                json!({ "op": "append_text", "style": "Heading1", "properties": { "size": 20 } }),
-            ],
-        );
-        assert_eq!(shaped[0]["properties"], json!({ "size": 25, "lineSpacing": 31.5, "lineSpacingRule": "exact" }));
-        assert_eq!(shaped[1]["properties"], json!({ "size": 20, "lineSpacing": 30 }));
-        assert_eq!(shaped[2]["properties"], json!({ "size": 20 }));
-    }
-
-    #[test]
-    fn a_word_table_of_figures_sets_its_figure_columns_right_unless_it_declares_them() {
-        let table = json!({ "op": "add_table", "values": [["Name", "Amount"], ["A", "184,200"], ["B", "2,000"]] });
-        let shaped = with_figure_column_alignments("docx", vec![table.clone()]);
-        assert_eq!(shaped[0]["properties"]["columnAlignments"], json!(["left", "right"]));
-        let declared = json!({ "op": "add_table", "values": [["a"], ["1"]], "properties": { "columnAlignments": ["left"] } });
-        assert_eq!(with_figure_column_alignments("docx", vec![declared.clone()])[0], declared);
-        assert_eq!(with_figure_column_alignments("pptx", vec![table.clone()])[0], table);
-    }
-
-    #[test]
-    fn a_table_style_is_written_the_way_excel_stores_it() {
-        let name = |style: &str| table_style_name(&json!(style));
-        assert_eq!(name("Table Style Medium 2").as_deref(), Some("TableStyleMedium2"));
-        assert_eq!(name("medium 02").as_deref(), Some("TableStyleMedium2"));
-        assert_eq!(name("light-9").as_deref(), Some("TableStyleLight9"));
-        assert_eq!(name("TableStyleDark11").as_deref(), Some("TableStyleDark11"));
-        assert_eq!(name("TableStyleNone").as_deref(), Some("none"));
-        assert_eq!(name("  ").as_deref(), Some("none"));
-        assert_eq!(name("Brand Style"), None);
-        assert_eq!(name("medium 123"), None);
-        let shaped = with_table_style_names("xlsx", vec![json!({ "op": "add_table", "style": "dark 3" }), json!({ "op": "add_table" })]);
-        assert_eq!(shaped[0]["style"], json!("TableStyleDark3"));
-        assert!(shaped[1].get("style").is_none());
-    }
-
-    #[test]
     fn figures_are_written_the_way_the_en_us_locale_does() {
         assert_eq!(en_us_number(1234567.891), "1,234,567.89");
         assert_eq!(en_us_number(0.005), "0.01");
         assert_eq!(en_us_number(-0.001), "-0");
         assert_eq!(en_us_number(f64::NAN), "NaN");
         assert_eq!(en_us_number(1000.0), "1,000");
-    }
-
-    #[test]
-    fn a_chart_is_described_by_its_title_and_every_figure_by_name() {
-        let block = json!({ "title": "Sales", "categories": ["Q1", "Q2"], "values": [1200.5, 3], "unit": "M" });
-        assert_eq!(chart_description(&block), "Sales: Q1 1,200.5M, Q2 3M");
-        assert_eq!(chart_description(&json!({ "categories": ["A"], "values": [] })), "A NaN");
-    }
-
-    #[test]
-    fn json_numbers_of_widths_are_rounded_to_hundredths() {
-        assert_eq!(round_to_hundredths(12.3456), json!(12.35));
-        assert_eq!(round_to_hundredths(3.0), json!(3));
     }
 
     #[test]

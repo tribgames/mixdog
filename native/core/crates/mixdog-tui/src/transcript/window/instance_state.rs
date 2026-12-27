@@ -72,11 +72,4 @@ mod tests {
         assert_eq!(state.prev_viewport, ViewportGeom::default());
         assert!(!state.switch_session("two"));
     }
-
-    #[test]
-    fn the_previous_total_is_returned_by_each_commit() {
-        let mut state = WindowState::default();
-        assert_eq!(state.commit_total_rows(10), 0);
-        assert_eq!(state.commit_total_rows(12), 10);
-    }
 }

@@ -241,11 +241,6 @@ export function resetSkin(): void {
   save({ id: 'none', accent: FALLBACK_ACCENT });
 }
 
-/** A skin is painted on the app. */
-export function skinActive(): boolean {
-  return getSkinId() !== 'none';
-}
-
 export function getSkinId(): SkinId {
   const { id } = readStored();
   return skinImage(id) ? id : 'none';

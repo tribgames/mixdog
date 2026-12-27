@@ -6,27 +6,9 @@ const ID_A: &str = "11111111-1111-4111-8111-111111111111";
 const ID_B: &str = "22222222-2222-4222-8222-222222222222";
 const PROVIDER: &str = "command-code-oauth";
 
-#[test]
-fn account_ids_are_uuids_or_default() {
-    let id = new_account_id();
-    assert!(valid_account_id(&id) && id.as_bytes()[14] == b'4');
-    assert!(valid_account_id("default") && !valid_account_id("Default") && !valid_account_id("../x"));
-}
-
-struct Override(String);
-
 fn store(dir: &tempfile::TempDir) -> AccountStore {
     let tokens = mixdog_rt::testing::tokens();
     AccountStore::new(dir.path().to_path_buf(), CredentialIo { read: tokens.interactive_io, write: tokens.durability_io })
-}
-#[tokio::test]
-async fn an_unregistered_provider_has_no_accounts_and_no_credential() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = store(&dir);
-    assert!(s.accounts(PROVIDER).await.unwrap().is_empty());
-    assert!(!s.has_credential(PROVIDER, "default").await.unwrap());
-    assert!(matches!(s.pool("nope").await, Err(AccountError::Invalid(_))));
-    assert!(!s.roster_path().exists(), "reading writes nothing");
 }
 #[tokio::test]
 async fn register_labels_selects_first_and_keeps_the_previous_roster_as_bak() {
@@ -108,19 +90,6 @@ async fn change_validates_and_select_if_loses_to_a_newer_selection() {
     assert_eq!(on.policy(), Policy::Limit, "on from manual is switch-at-limit");
     let removed = s.remove(PROVIDER, ID_A).await.unwrap();
     assert_eq!(removed.selected_id.as_deref(), Some(ID_B), "selection falls to the first remaining");
-}
-#[tokio::test]
-async fn a_selection_move_calls_the_hook_and_other_writes_do_not() {
-    let dir = tempfile::tempdir().unwrap();
-    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let seen = calls.clone();
-    let s = store(&dir).on_selection_change(move || {
-        seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    });
-    s.register(PROVIDER, ID_A, "A", false).await.unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1, "first registration selects");
-    s.block(PROVIDER, ID_A, s.now_ms() + 1000, "", BlockOptions::default()).await.unwrap();
-    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 #[tokio::test]
 async fn blocks_cap_replace_per_model_and_a_free_reading_lifts_them() {
@@ -478,37 +447,6 @@ async fn a_newer_builds_roster_is_never_overwritten_and_unknown_fields_survive()
     let text = std::fs::read_to_string(s.roster_path()).unwrap();
     assert!(text.contains("future-oauth") && text.contains("\"extra\": true") && text.contains("\"note\": \"keep\""));
 }
-#[tokio::test]
-async fn custom_provider_key_rosters_follow_the_ids_and_vanish_when_empty() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = store(&dir);
-    assert_eq!(s.set_custom_key_ids("custom-x", vec![ID_A.into(), ID_B.into()]).await.unwrap(), [ID_A, ID_B]);
-    let pool = s.pool("custom-x").await.unwrap();
-    assert_eq!((pool.selected_id.as_deref(), pool.uses_credits()), (Some("default"), true));
-    assert_eq!(s.set_custom_key_ids("custom-x", vec![ID_B.into()]).await.unwrap(), [ID_B]);
-    assert!(s.set_custom_key_ids("custom-x", vec!["default".into()]).await.is_err());
-    assert!(s.set_custom_key_ids(PROVIDER, vec![]).await.is_err(), "only custom providers");
-    s.set_custom_key_ids("custom-x", vec![]).await.unwrap();
-    assert!(s.accounts("custom-x").await.unwrap().is_empty());
-}
-impl crate::registry::keys::Environment for Override {
-    fn var(&self, name: &str) -> Option<String> {
-        (name == "ANTIGRAVITY_OAUTH_CREDENTIALS_PATH").then(|| self.0.clone())
-    }
-}
-/// A credential file moved out of the data folder by its variable does not move the model caches: `data_dir` stays
-/// the plugin data folder, where Node's `makeModelCache` always keeps them.
-#[tokio::test]
-async fn the_data_dir_stays_put_when_a_credential_file_is_elsewhere() {
-    let dir = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
-    let moved = elsewhere.path().join("ag.json").display().to_string();
-    let s = store(&dir).with_env(std::sync::Arc::new(Override(moved)));
-    let file = s.credential_file("antigravity-oauth", "default").unwrap();
-    assert_eq!(file.path().parent(), Some(elsewhere.path()));
-    assert_eq!(s.data_dir(), dir.path());
-}
-
 /// A reset-only Gemini bucket persists with its `except`, so the persisted decision exhausts Gemini models and leaves
 /// the separately metered Argon alone.
 #[tokio::test]

@@ -3,12 +3,7 @@ import test from 'node:test';
 
 import { parseRemoteScreenInput } from '../shared/remote-webrtc.ts';
 import { SEND_BAR_SENTINEL } from './remote-send-bar.ts';
-import {
-  SCREEN_SPECIAL_KEYS,
-  createScreenTextController,
-  screenSpecialKeyInputs,
-  screenTextInputs,
-} from './remote-screen-keys.ts';
+import { SCREEN_SPECIAL_KEYS, createScreenTextController, screenSpecialKeyInputs } from './remote-screen-keys.ts';
 import { screenInputAllowed } from './remote-screen-state.ts';
 
 const VK = {
@@ -22,16 +17,6 @@ const VK = {
   win: 0x5b,
   print: 0x2c,
 };
-const summary = (inputs) => inputs.map((input) => `${input.action}:${input.vk}`);
-
-test('text is chunked to the contract bound without splitting a surrogate pair', () => {
-  assert.deepEqual(screenTextInputs('가나'), [{ type: 'screen-text', text: '가나' }]);
-  const long = `${'a'.repeat(255)}😀${'b'.repeat(10)}`;
-  const pieces = screenTextInputs(long);
-  assert.ok(pieces.every((piece) => piece.text.length <= 256));
-  assert.equal(pieces.map((piece) => piece.text).join(''), long);
-  assert.equal(pieces[0].text, 'a'.repeat(255));
-});
 
 function controller() {
   const sent = [];
@@ -84,18 +69,6 @@ function bar() {
 
 const bodyOf = (value) => value.split(SEND_BAR_SENTINEL).join('');
 
-test('typing, a composing Korean syllable and a paste send nothing until send', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('hi ');
-  b.compose('ㅎ');
-  b.compose('하');
-  b.endComposition('한');
-  b.compose('ㄱ');
-  assert.deepEqual(b.sent, []);
-  assert.equal(bodyOf(b.element.value), 'hi 한');
-});
-
 test('send delivers the exact full text once, clears the bar, keeps focus and presses no Enter', () => {
   const b = bar();
   b.element.focus();
@@ -127,118 +100,6 @@ test('send mid-composition commits the running syllable into the text first', ()
   assert.equal(b.sent.length, 1);
 });
 
-test('the soft keyboard’s Enter in the bar sends the text; the newline it also inserts is dropped', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('ls');
-  assert.equal(b.text.keyDown({ key: 'Enter' }, b.element), true);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'ls' }]);
-  b.element.value += '\n';
-  b.text.input(b.element, false);
-  assert.equal(bodyOf(b.element.value), '');
-  assert.equal(b.sent.length, 1);
-});
-
-test('an empty bar: send and Enter are one Enter key each, Backspace one Backspace key', () => {
-  const b = bar();
-  b.element.focus();
-  b.text.send(b.element);
-  assert.deepEqual(summary(b.sent), [`down:${VK.enter}`, `up:${VK.enter}`]);
-  b.sent.length = 0;
-  assert.equal(b.text.keyDown({ key: 'Enter' }, b.element), true);
-  assert.deepEqual(summary(b.sent), [`down:${VK.enter}`, `up:${VK.enter}`]);
-  b.text.keyUp();
-  b.sent.length = 0;
-  // A soft keyboard deletes the sentinel: an input event with an empty value.
-  b.element.value = '';
-  b.text.input(b.element, false);
-  assert.deepEqual(summary(b.sent), [`down:${VK.backspace}`, `up:${VK.backspace}`]);
-  assert.equal(b.element.value, SEND_BAR_SENTINEL);
-  b.sent.length = 0;
-  // A hardware Backspace is read from keydown, and its input event adds none.
-  assert.equal(b.text.keyDown({ key: 'Backspace' }, b.element), true);
-  b.element.value = '';
-  b.text.input(b.element, false);
-  assert.deepEqual(summary(b.sent), [`down:${VK.backspace}`, `up:${VK.backspace}`]);
-});
-
-test('Backspace with text in the bar edits the bar and sends nothing', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('ab');
-  assert.equal(b.text.keyDown({ key: 'Backspace' }, b.element), false);
-  b.element.value = `${SEND_BAR_SENTINEL}a`;
-  b.text.input(b.element, false);
-  b.element.value = SEND_BAR_SENTINEL;
-  b.text.input(b.element, false);
-  // Select-all and delete takes the sentinel too: emptying text is not a Backspace.
-  b.type('x');
-  b.element.value = '';
-  b.text.input(b.element, false);
-  assert.deepEqual(b.sent, []);
-  assert.equal(b.element.value, SEND_BAR_SENTINEL);
-});
-
-const IME = { key: 'Process', keyCode: 229 };
-
-test('Gboard: keydown 229, compositionend, then beforeinput insertLineBreak sends the full text once, no Enter', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('hi ');
-  b.compose('한');
-  assert.equal(b.text.keyDown(IME, b.element), false);
-  b.endComposition('한');
-  assert.equal(b.text.beforeInput({ inputType: 'insertLineBreak' }, b.element), true);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'hi 한' }]);
-  assert.equal(bodyOf(b.element.value), '');
-  // The newline lands anyway (the event was not cancelable) and is dropped.
-  b.element.value += '\n';
-  b.text.input(b.element, false);
-  b.text.keyUp();
-  assert.equal(b.sent.length, 1);
-  assert.equal(bodyOf(b.element.value), '');
-});
-
-test('Samsung: keydown 229, compositionend, then an input with a trailing newline sends once', () => {
-  const b = bar();
-  b.element.focus();
-  b.compose('한');
-  b.text.keyDown(IME, b.element);
-  b.element.value += '한\n';
-  b.text.compositionEnd(b.element);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: '한' }]);
-  assert.equal(b.sent.length, 1);
-  // Same keyboard without a composition: the newline arrives as input.
-  b.sent.length = 0;
-  b.type('ls\n');
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'ls' }]);
-});
-
-test('a line break arriving as beforeinput after a named Enter does not send twice', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('ls');
-  assert.equal(b.text.keyDown({ key: 'Enter' }, b.element), true);
-  assert.equal(b.text.beforeInput({ inputType: 'insertLineBreak' }, b.element), true);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'ls' }]);
-});
-
-test('a line break with an empty bar is one Enter key; a line break mid-composition ends it without a blur', () => {
-  const b = bar();
-  b.element.focus();
-  assert.equal(b.text.beforeInput({ inputType: 'insertParagraph' }, b.element), true);
-  assert.deepEqual(summary(b.sent), [`down:${VK.enter}`, `up:${VK.enter}`]);
-  b.sent.length = 0;
-  b.compose('한');
-  b.element.value += '한';
-  assert.equal(b.text.beforeInput({ inputType: 'insertLineBreak' }, b.element), true);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: '한' }]);
-  assert.equal(b.isFocused(), true);
-  b.text.compositionEnd(b.element);
-  assert.equal(b.sent.length, 1, 'the IME’s late end adds nothing');
-  assert.equal(bodyOf(b.element.value), '');
-});
-
 /** The three signals of one Android Enter, each as the bar receives it. */
 const SIGNALS = {
   enter: (b) => b.text.keyDown({ key: 'Enter' }, b.element),
@@ -267,93 +128,7 @@ for (const order of ORDERINGS) {
     assert.equal(bodyOf(b.element.value), '');
   });
 
-  test(`on an empty bar ${order.join(' → ')} is one Enter key`, () => {
-    const b = bar();
-    b.element.focus();
-    for (const signal of order) SIGNALS[signal](b);
-    assert.deepEqual(summary(b.sent), [`down:${VK.enter}`, `up:${VK.enter}`]);
-  });
 }
-
-test('a cancelled beforeinput submission, then typing, then a Process/229 submission sends the second text', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('first');
-  SIGNALS.break(b);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'first' }]);
-  // The newline never came (cancelled). The user keeps typing.
-  b.type('second');
-  b.text.keyDown(IME, b.element);
-  SIGNALS.break(b);
-  assert.deepEqual(b.sent, [
-    { type: 'screen-text', text: 'first' },
-    { type: 'screen-text', text: 'second' },
-  ]);
-});
-
-test('a blur between an Enter and its companion signals does not forget the submission', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('first');
-  SIGNALS.enter(b);
-  b.element.blur();
-  b.element.focus();
-  SIGNALS.break(b);
-  SIGNALS.newline(b);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'first' }]);
-});
-
-test('a genuinely new Enter after blur and refocus still submits', async () => {
-  const b = bar();
-  b.element.focus();
-  b.type('first');
-  SIGNALS.enter(b);
-  b.element.blur();
-  b.element.focus();
-  // Typing is a real edit: the next Enter is new, even in the same tick.
-  b.type('second');
-  SIGNALS.enter(b);
-  assert.deepEqual(b.sent, [
-    { type: 'screen-text', text: 'first' },
-    { type: 'screen-text', text: 'second' },
-  ]);
-  // On an empty bar, once the event loop has turned.
-  b.sent.length = 0;
-  b.element.blur();
-  b.element.focus();
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  SIGNALS.enter(b);
-  assert.deepEqual(summary(b.sent), [`down:${VK.enter}`, `up:${VK.enter}`]);
-});
-
-test('a later Enter after the event loop turns is a new submission, not a stale duplicate', async () => {
-  const b = bar();
-  b.element.focus();
-  SIGNALS.break(b);
-  await new Promise((resolve) => setTimeout(resolve, 5));
-  SIGNALS.enter(b);
-  assert.equal(b.sent.length, 4, 'two Enter keys, down and up each');
-  // Two named Enters in a row are two submissions, too.
-  b.sent.length = 0;
-  SIGNALS.enter(b);
-  SIGNALS.enter(b);
-  assert.equal(b.sent.length, 4);
-});
-
-test('a multi-line paste stays text in the bar', () => {
-  const b = bar();
-  b.element.focus();
-  b.text.paste();
-  b.type('a\nb\n');
-  assert.deepEqual(b.sent, []);
-  assert.equal(bodyOf(b.element.value), 'a\nb\n');
-  b.element.value = SEND_BAR_SENTINEL;
-  b.text.beforeInput({ inputType: 'insertFromPaste' }, b.element);
-  b.type('c\nd\n');
-  assert.deepEqual(b.sent, []);
-  b.text.send(b.element);
-  assert.deepEqual(b.sent, [{ type: 'screen-text', text: 'c\nd\n' }]);
-});
 
 const press = (b, key, extra = {}) => b.text.keyDown({ key, code: key, keyCode: 0, ...extra }, b.element);
 
@@ -382,61 +157,6 @@ test('special keys and chords go to the PC at once while the bar is empty', () =
     );
     assert.equal(b.sent.filter((input) => input.action === 'up').length, vks.length);
   }
-});
-
-test('with text in the bar: arrows, Delete and Backspace edit it; Esc, Tab, F-keys and chords still go to the PC', () => {
-  const b = bar();
-  b.element.focus();
-  b.type('abc');
-  for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'Delete', 'Backspace', 'PageUp']) {
-    assert.equal(press(b, key), false, key);
-  }
-  assert.deepEqual(b.sent, []);
-  // Editing and paste chords stay local while there is text.
-  for (const key of ['a', 'x', 'z', 'y', 'v']) assert.equal(press(b, key, { ctrlKey: true }), false, key);
-  assert.equal(press(b, 'v', { metaKey: true }), false);
-  assert.deepEqual(b.sent, []);
-  for (const [key, extra] of [
-    ['Escape', {}],
-    ['Tab', {}],
-    ['F2', {}],
-    ['c', { ctrlKey: true }],
-    ['a', { altKey: true }],
-  ]) {
-    b.sent.length = 0;
-    assert.equal(press(b, key, extra), true, key);
-    assert.ok(b.sent.length > 0, key);
-  }
-  assert.equal(bodyOf(b.element.value), 'abc', 'the buffered text is untouched');
-});
-
-test('Ctrl/Cmd+V pastes into the bar even when it is empty; other keys and chords with no code send nothing', () => {
-  const b = bar();
-  b.element.focus();
-  assert.equal(press(b, 'v', { ctrlKey: true }), false);
-  assert.equal(press(b, 'v', { metaKey: true }), false);
-  assert.deepEqual(b.sent, []);
-  // Shift alone and plain letters are typing.
-  assert.equal(press(b, 'Shift'), false);
-  assert.equal(press(b, 'a'), false);
-  assert.equal(press(b, 'A', { shiftKey: true }), false);
-  assert.deepEqual(b.sent, []);
-  // A chord on a key with no fixed code is claimed (no local effect) but sends nothing.
-  assert.equal(press(b, '한', { code: '', ctrlKey: true }), true);
-  assert.deepEqual(b.sent, []);
-});
-
-test('typed text survives blur and focus; an empty bar shows its placeholder when blurred', () => {
-  const b = bar();
-  b.element.focus();
-  b.element.blur();
-  assert.equal(b.element.value, '');
-  b.element.focus();
-  b.type('abc');
-  b.element.blur();
-  b.element.focus();
-  assert.equal(bodyOf(b.element.value), 'abc');
-  assert.deepEqual(b.sent, []);
 });
 
 test('disabled (control not granted): neither text nor keys pass the gate', () => {

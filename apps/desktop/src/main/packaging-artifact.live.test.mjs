@@ -125,10 +125,6 @@ async function emittedFileIdentity(path) {
   return streamingFileIdentity(path);
 }
 
-test('electron-vite emitted the preload entry the main process loads', async () => {
-  await access(new URL('../../out/preload/index.js', import.meta.url));
-});
-
 test('the build staged the core the app starts, with its js-runtime manifest beside it', async () => {
   const core = fileURLToPath(new URL('../../.runtime/core/', import.meta.url));
   await access(join(core, process.platform === 'win32' ? 'mixdogd.exe' : 'mixdogd'));

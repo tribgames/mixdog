@@ -8,6 +8,7 @@ import type { Notification } from 'electron';
 
 import type {
   HostNotificationClickedParams,
+  HostNotificationCloseParams,
   HostNotificationShowParams,
   HostNotificationStatus,
 } from '../../../../../packages/protocol/src/index.ts';
@@ -42,11 +43,25 @@ export const TEST_NOTIFICATION_BODY = 'Notifications from Mixdog appear like thi
 export function registerNotificationHost(connection: HostConnection, presenter: NotificationPresenter): () => void {
   const live = new Set<unknown>();
   const byConnection = new Map<string, Set<Pick<Notification, 'on' | 'show' | 'close'>>>();
+  // Of this PC's own approvals and questions, by their id: each until it is clicked or the core tells nothing waits any more. The OS
+  // moves a toast nobody touched to its notification centre and reports it closed, so a `close` does not forget it.
+  const byWait = new Map<string, Pick<Notification, 'close'>>();
   connection.handleNotification(HOST_METHOD.notificationClose, (params) => {
-    const { connectionId } = objectParams<{ connectionId?: unknown }>(params, HOST_METHOD.notificationClose);
+    const { connectionId, waitId } = objectParams<HostNotificationCloseParams>(params, HOST_METHOD.notificationClose);
+    if (typeof waitId === 'string' && waitId) {
+      const notification = byWait.get(waitId);
+      byWait.delete(waitId);
+      notification?.close();
+      return;
+    }
     if (typeof connectionId !== 'string' || !connectionId) return;
     for (const notification of [...(byConnection.get(connectionId) ?? [])]) notification.close();
     byConnection.delete(connectionId);
+  });
+  // What waited ended with the core.
+  connection.onClose(() => {
+    for (const notification of byWait.values()) notification.close();
+    byWait.clear();
   });
   // The `notificationStatus` host method: paired devices hold their pushes while this PC is in use.
   connection.handleRequest(
@@ -57,7 +72,7 @@ export function registerNotificationHost(connection: HostConnection, presenter: 
     })
   );
   connection.handleNotification(HOST_METHOD.notificationShow, (params) => {
-    const { title, body, threadId, connectionId, sound, volume } = objectParams<HostNotificationShowParams>(
+    const { title, body, threadId, connectionId, sound, volume, waitId } = objectParams<HostNotificationShowParams>(
       params,
       HOST_METHOD.notificationShow
     );
@@ -98,6 +113,14 @@ export function registerNotificationHost(connection: HostConnection, presenter: 
       notification.on('click', forget);
       notification.on('failed', forget);
     }
+    if (typeof waitId === 'string' && waitId && !server) {
+      byWait.set(waitId, notification);
+      forget = () => {
+        if (byWait.get(waitId) === notification) byWait.delete(waitId);
+      };
+      notification.on('click', forget);
+      notification.on('failed', forget);
+    }
     // The sound belongs to the toast the OS showed: played when `show` fires, once, not when `show()` merely returned.
     let soundStarted = false;
     notification.on('show', () => {
@@ -135,7 +158,10 @@ export function registerNotificationHost(connection: HostConnection, presenter: 
     }
   });
   return () => {
-    for (const notification of [...live]) (notification as Pick<Notification, 'close'>).close();
+    for (const notification of new Set([...live, ...byWait.values()])) {
+      (notification as Pick<Notification, 'close'>).close();
+    }
     live.clear();
+    byWait.clear();
   };
 }

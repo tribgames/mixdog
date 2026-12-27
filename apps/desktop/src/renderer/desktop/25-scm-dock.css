@@ -1253,6 +1253,11 @@ html:not([data-mixdog-mobile-tabs])
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A row's figure at its end (what is left, how many it is about). */
+.dock-scm-context-value {
+  color: var(--mx-text-muted);
+  font-variant-numeric: tabular-nums;
+}
 /* Empty DRAFT pane: the same watermark as the empty workspace
    — faded brand mark + keycap rows, centered over the (empty) thread as a
    non-interactive overlay. */

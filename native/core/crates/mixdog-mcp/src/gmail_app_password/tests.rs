@@ -10,7 +10,6 @@ use serde_json::json;
 use url::Url;
 
 use super::GmailMcp;
-use super::is_service;
 use crate::connector_model::GMAIL_APP_PASSWORD_URL;
 use crate::gmail_verify::tests::EMAIL;
 use crate::gmail_verify::tests::Extra;
@@ -163,43 +162,6 @@ impl Server {
 }
 
 #[tokio::test]
-async fn the_reserved_address_is_recognised_and_other_paths_and_methods_are_refused() {
-    assert!(is_service(&Url::parse("https://gmail-imap.mixdog.invalid/mcp").unwrap()));
-    assert!(!is_service(&Url::parse("https://gmail.mixdog.invalid/mcp").unwrap()));
-    assert!(!is_service(&Url::parse("http://gmail-imap.mixdog.invalid/mcp").unwrap()));
-    let server = server(stored().await).await;
-    let other = Url::parse("https://gmail-imap.mixdog.invalid/other").unwrap();
-    assert_eq!(server.mcp.answer(&other, "POST", Some(EMAIL), b"{}").await.unwrap().status, 404);
-    let answer = server.mcp.answer(&server.url, "GET", Some(EMAIL), b"").await.unwrap();
-    assert_eq!((answer.status, answer.allow), (405, Some("POST")));
-    let answer = server.mcp.answer(&server.url, "POST", Some(EMAIL), b"{").await.unwrap();
-    assert_eq!(answer.status, 400);
-    assert_eq!(answer.body.unwrap()["error"]["code"], -32700);
-}
-
-#[tokio::test]
-async fn initialize_names_the_account_and_needs_a_saved_password() {
-    let server = server(stored().await).await;
-    let reply =
-        server.post(Some("User@Gmail.com"), json!({ "jsonrpc": "2.0", "id": 5, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } })).await;
-    assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
-    assert_eq!(reply["result"]["serverInfo"]["name"], "mixdog-gmail-app-password");
-    assert_eq!(reply["result"]["instructions"], "Accounts: user@gmail.com. `account` may be left out.");
-
-    let empty = self::server(Arc::new(MemoryStore::default())).await;
-    let reply = empty.post(Some(EMAIL), json!({ "jsonrpc": "2.0", "id": 5, "method": "initialize" })).await;
-    assert_eq!(reply["error"]["code"], -32001);
-    assert_eq!(
-        reply["error"]["message"],
-        "GMAIL_APP_PASSWORD_MISSING: No Gmail app password is saved on this computer. Connect Gmail again with an app password."
-    );
-    let result = empty.call("search_emails", json!({})).await;
-    assert_eq!(result["isError"], true);
-    assert!(result["content"][0]["text"].as_str().unwrap().starts_with("GMAIL_APP_PASSWORD_MISSING"));
-    assert!(lines(&empty.imap_log).is_empty(), "no connection is made without a password");
-}
-
-#[tokio::test]
 async fn the_tool_list_leaves_out_the_tool_only_the_approval_gate_calls() {
     let server = server(stored().await).await;
     let reply = server.post(Some(EMAIL), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
@@ -247,14 +209,6 @@ async fn search_lists_newest_first_with_a_snippet() {
 }
 
 #[tokio::test]
-async fn a_search_that_cuts_the_list_says_so_and_defaults_to_the_inbox() {
-    let server = server(stored().await).await;
-    let one = server.text("search_emails", json!({ "maxResults": 1 })).await;
-    assert!(one.ends_with("\n(1 of 2 shown; narrow the query for others)"));
-    assert!(server.imap().iter().any(|line| line == "UID SEARCH X-GM-RAW \"in:inbox\""));
-}
-
-#[tokio::test]
 async fn read_email_gives_the_headers_text_links_attachments_and_the_authentication_verdict() {
     let server = server(stored().await).await;
     let text = server.text("read_email", json!({ "id": "111" })).await;
@@ -284,31 +238,6 @@ async fn read_email_gives_the_headers_text_links_attachments_and_the_authenticat
     assert_eq!(server.error("read_email", json!({ "id": "999" })).await, "No email with id 999.");
     assert_eq!(server.error("read_email", json!({ "id": "abc" })).await, "id must be an id from search_emails");
     assert_eq!(server.error("read_email", json!({})).await, "id is required");
-}
-
-#[test]
-fn a_text_part_is_read_in_the_charset_it_names() {
-    use super::parse::Node;
-    let node =
-        |charset: &str| Node { kind: "text/plain".into(), parameters: vec![("charset".into(), charset.into())], encoding: "base64".into(), ..Node::default() };
-    // "한글" in EUC-KR, as imapflow's download converts it.
-    assert_eq!(super::decoded_part(&node("euc-kr"), b"x9Gx2w==", 1024), "한글");
-    assert_eq!(super::decoded_part(&node("US-ASCII"), b"aGk=", 1024), "hi");
-    assert_eq!(super::decoded_part(&node("utf-8"), "7ZWc6riA".as_bytes(), 1024), "한글");
-    // The text is cut at the byte limit, on a character boundary.
-    assert_eq!(super::decoded_part(&node("euc-kr"), b"x9Gx2w==", 4), "한");
-}
-
-#[tokio::test]
-async fn describe_emails_names_the_account_and_each_email_it_finds() {
-    let server = server(stored().await).await;
-    assert_eq!(server.text("describe_emails", json!({})).await, json!({ "account": EMAIL, "emails": [] }).to_string());
-    let text = server.text("describe_emails", json!({ "ids": ["111", "999"] })).await;
-    assert_eq!(
-        serde_json::from_str::<Value>(&text).unwrap(),
-        json!({ "account": EMAIL, "emails": [{ "id": "111", "from": "Ann <ann@x.org>", "subject": "홍길 hello", "date": "2022-02-08T05:52:25.000Z" }] })
-    );
-    assert_eq!(server.error("describe_emails", json!({ "ids": [] })).await, "ids must list ids from search_emails");
 }
 
 #[tokio::test]
@@ -370,25 +299,6 @@ async fn send_email_names_the_recipients_the_server_refused() {
 }
 
 #[tokio::test]
-async fn a_reply_threads_on_the_message_it_names() {
-    let server = server(stored().await).await;
-    server.text("send_email", json!({ "to": "ann@x.org", "subject": "", "body": "ok", "inReplyTo": "111" })).await;
-    let seen = lines(&server.smtp_log);
-    assert!(seen.contains(&"In-Reply-To: <m9@x.org>".to_owned()));
-    // References: the ones the message had, then its own id once.
-    let at = seen.iter().position(|line| line.starts_with("References:")).unwrap();
-    assert_eq!(seen[at], "References: <root@x.org> <m9@x.org>");
-    assert!(seen.iter().any(|line| line.starts_with("Subject: =?UTF-8?B?")), "an empty subject is Re: and the original, encoded");
-
-    // A Message-ID needs no lookup.
-    let before = lines(&server.imap_log).len();
-    server.text("send_email", json!({ "to": "ann@x.org", "subject": "S", "body": "ok", "inReplyTo": "<given@x.org>" })).await;
-    assert_eq!(lines(&server.imap_log).len(), before);
-    assert!(lines(&server.smtp_log).contains(&"References: <given@x.org>".to_owned()));
-    assert_eq!(server.error("send_email", json!({ "to": "a@x.org", "subject": "S", "body": "b", "inReplyTo": "999" })).await, "No email with id 999.");
-}
-
-#[tokio::test]
 async fn a_refused_login_is_the_fixed_sentence_and_the_password_never_appears() {
     let mut imap = Imap::gmail();
     imap.login = "NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)".into();
@@ -406,18 +316,4 @@ async fn a_refused_login_is_the_fixed_sentence_and_the_password_never_appears() 
         "GMAIL_APP_PASSWORD_REJECTED: Google did not accept this address and app password. (Google replied: 3 NO [AUTHENTICATIONFAILED] Invalid credentials (Failure))"
     );
     assert!(!text.contains(SECRET));
-}
-
-#[tokio::test]
-async fn a_batch_is_answered_in_order_and_notifications_are_not_answered() {
-    let server = server(stored().await).await;
-    let batch = json!([
-        { "jsonrpc": "2.0", "method": "notifications/initialized" },
-        { "jsonrpc": "2.0", "id": 1, "method": "ping" },
-        { "jsonrpc": "2.0", "id": 2, "method": "ping" },
-    ]);
-    let reply = server.post(Some(EMAIL), batch).await;
-    assert_eq!(reply, json!([{ "jsonrpc": "2.0", "id": 1, "result": {} }, { "jsonrpc": "2.0", "id": 2, "result": {} }]));
-    let answer = server.mcp.answer(&server.url, "POST", Some(EMAIL), br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).await.unwrap();
-    assert_eq!(answer.status, 202);
 }

@@ -72,9 +72,6 @@ pub struct ChannelRuntime {
     /// The newest-reload check and the scheduler's re-arm happen together (`config-reload.mjs:29-34`, with no
     /// await between them); the service sync after it is outside, so a newer edit never waits behind it.
     reload_apply: Mutex<()>,
-    /// Test support: the reloads (by ticket, 1 = the first started) whose load was applied, in order.
-    #[cfg(any(test, feature = "test-support"))]
-    applied: Mutex<Option<Arc<Mutex<Vec<u64>>>>>,
     /// Reloads started so far: the ticket of the newest.
     reloads_started: std::sync::atomic::AtomicU64,
     /// The newest reload that ended, and how.
@@ -154,8 +151,6 @@ impl ChannelRuntime {
             state: Mutex::new(State::default()),
             start_gate: Gate::new(),
             reload_apply: Mutex::new(()),
-            #[cfg(any(test, feature = "test-support"))]
-            applied: Mutex::new(None),
             reloads_started: Default::default(),
             reloads_settled: tokio::sync::watch::Sender::new((0, Ok(()))),
             shutdown: CancellationToken::new(),
@@ -170,13 +165,6 @@ impl ChannelRuntime {
     /// manual ON in flight as acquired.
     pub fn on_bridge_connected(&self, notify: Arc<dyn Fn() + Send + Sync>) {
         let _ = self.connected.set(notify);
-    }
-
-    /// Test support: writes the ticket of each later reload whose load is applied (Node's `setConfig(loaded)`) into
-    /// `log`, in order.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn record_applied_reloads(&self, log: Arc<Mutex<Vec<u64>>>) {
-        *self.applied.lock().unwrap() = Some(log);
     }
 
     /// Binds the writer of the cross-process status snapshot (`startSnapshotWriter` / `stopSnapshotWriter`).
@@ -409,13 +397,7 @@ impl ChannelRuntime {
         // Gated only until the load completed: the newest applies its rows at once, older ones answer with it.
         let live = {
             let _apply = self.reload_apply.lock().unwrap();
-            (newest() == ticket).then(|| {
-                #[cfg(any(test, feature = "test-support"))]
-                if let Some(log) = self.applied.lock().unwrap().clone() {
-                    log.lock().unwrap().push(ticket);
-                }
-                self.rearm(rows)
-            })
+            (newest() == ticket).then(|| self.rearm(rows))
         };
         match live {
             Some(live) => match epoch.run_until_cancelled(self.sync_after_reload(live)).await {

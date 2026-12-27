@@ -9,7 +9,6 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::routes::clean;
-use super::routes::truthy;
 
 fn get<'a>(object: &'a Value, key: &str) -> Option<&'a Value> {
     object.get(key)
@@ -116,91 +115,4 @@ pub fn native_web_search_tool(args: &Value, tool_type: &str, family: &str) -> Va
             Value::Object(tool)
         }
     }
-}
-
-/// `nativeWebSearchToolTypes`: the environment's tool type
-/// (`MIXDOG_NATIVE_WEB_SEARCH_TOOL_TYPE`), else the route's, else the family's.
-pub fn native_web_search_tool_types(route: &Value, family: &str, env_tool_type: Option<&str>) -> Vec<String> {
-    let from_env = env_tool_type.map(|v| mixdog_js::js_trim(v).to_owned()).unwrap_or_default();
-    if !from_env.is_empty() {
-        return vec![from_env];
-    }
-    let configured = clean(get(route, "toolType"));
-    if !configured.is_empty() {
-        return vec![configured];
-    }
-    match family {
-        "gemini" => vec!["google_search".into()],
-        "anthropic" | "xai" => vec!["web_search".into()],
-        _ => vec!["web_search".into(), "web_search_preview".into()],
-    }
-}
-
-/// `nativeWebSearchMessages`: the system prompt and the user's prompt, as
-/// `{role, content}` rows.
-pub fn native_web_search_messages(args: &Value) -> Vec<Value> {
-    // `args.prompt || ''`, passed on as it is.
-    let prompt = truthy(get(args, "prompt")).cloned().unwrap_or_else(|| json!(""));
-    let system = [
-        "You are Mixdog native web search.",
-        "Use the hosted web_search tool for current or external facts.",
-        "Answer concisely, cite source URLs, and do not request local tools or file edits.",
-    ]
-    .join("\n");
-    vec![json!({ "role": "system", "content": system }), json!({ "role": "user", "content": prompt })]
-}
-
-/// `flattenNativeWebSearchSources`: the cited sources of a result, one row per
-/// distinct URL.
-pub fn flatten_sources(result: &Value) -> Vec<Value> {
-    let mut out: Vec<Map<String, Value>> = Vec::new();
-    let mut add = |source: &Value, fallback_title: &str| {
-        if !source.is_object() {
-            return;
-        }
-        let first = |keys: &[&str]| keys.iter().find_map(|k| truthy(source.get(k)));
-        let url = clean(first(&["url", "uri", "href", "source_url"]));
-        if url.is_empty() {
-            return;
-        }
-        let title = match first(&["title", "query", "name"]) {
-            Some(v) => clean(Some(v)),
-            None if !fallback_title.is_empty() => clean(Some(&json!(fallback_title))),
-            None => url.clone(),
-        };
-        let mut row = Map::new();
-        row.insert("title".into(), Value::String(title));
-        row.insert("url".into(), Value::String(url));
-        row.insert("snippet".into(), Value::String(clean(first(&["snippet", "text", "description"]))));
-        row.insert("source".into(), truthy(source.get("source")).cloned().unwrap_or_else(|| json!("native-web-search")));
-        row.insert("provider".into(), truthy(source.get("provider")).cloned().unwrap_or_else(|| json!("native-web-search")));
-        out.push(row);
-    };
-    let array = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
-    for citation in array(result.get("citations")) {
-        add(&citation, "");
-    }
-    for call in array(result.get("webSearchCalls")) {
-        let action = call.get("action").cloned().filter(|a| truthy(Some(a)).is_some()).unwrap_or_else(|| json!({}));
-        let query = clean(truthy(action.get("query")));
-        for source in array(action.get("sources")) {
-            add(&source, &query);
-        }
-        if truthy(action.get("url")).is_some() {
-            add(&json!({ "url": action["url"], "title": query }), "");
-        }
-        for url in array(action.get("urls")) {
-            add(&json!({ "url": url, "title": query }), "");
-        }
-    }
-    let mut seen = HashSet::new();
-    out.into_iter()
-        .filter(|row| {
-            let url = row["url"].as_str().unwrap_or("");
-            let key =
-                if url.is_empty() { format!("{}\n{}", row["title"].as_str().unwrap_or(""), row["snippet"].as_str().unwrap_or("")) } else { url.to_owned() };
-            seen.insert(key)
-        })
-        .map(Value::Object)
-        .collect()
 }

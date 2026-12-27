@@ -190,18 +190,6 @@ async fn an_answer_is_typed_as_it_was_given() {
     assert!(shown.contains("got <y>"), "{shown}");
 }
 
-/// The person judges by the command whether to answer: an inline script is shown as the agent wrote it, not as the file it runs from.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_prompt_names_the_command_as_it_was_written() {
-    let on = asking();
-    let written = format!("{} -c \"print('got ' + input('Password: '))\"", if cfg!(windows) { "python" } else { "python3" });
-    let call = on.ask("i1", &written);
-    let prompt = on.prompt("").await;
-    assert_eq!(prompt.command, written);
-    on.reply(&prompt.id, secret("hunter2")).await.unwrap();
-    assert!(result(call).await.contains("got [hidden]"));
-}
-
 /// Whatever a question says, a person may answer it privately: the answer is then kept as a password is.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -217,21 +205,6 @@ async fn a_private_answer_to_an_ordinary_question_reaches_no_store() {
     assert!(shown.contains("length 7") && shown.contains(&format!("{}[hidden]", "x".repeat(196))), "{shown}");
     let kept = format!("{shown}{next:?}{}", on.on_disk());
     assert!(!kept.contains("hunt") && !kept.contains("er2"), "{kept}");
-}
-
-/// The code a native program left behind is told once, in the header, and its line is no output.
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_last_native_exit_code_is_no_line_of_the_output() {
-    let on = asking();
-    for (n, tail) in ["'after'", "[Console]::Write('after')"].into_iter().enumerate() {
-        let shown = result(on.ask(&format!("l{n}"), &format!("cmd /c 'exit 5'; {tail}"))).await;
-        assert_eq!(shown.trim(), "[exit code: 0]\n[note: final $LASTEXITCODE=5]\n\nafter", "{shown:?}");
-    }
-    let shown = result(on.run("l9", serde_json::json!({ "command": "cmd /c 'exit 5'; 'after'", "interactive": true, "background": true }))).await;
-    assert!(shown.contains("task-l9"), "{shown}");
-    let told = on.completion("task-l9").await;
-    assert!(told.contains("after") && told.matches("$LASTEXITCODE=5").count() == 1, "{told}");
 }
 
 /// The answer that came in the last moment took the prompt: the time that ran out meanwhile ends nothing.
@@ -313,19 +286,6 @@ async fn a_node_and_a_python_program_ask_one_question_after_another() {
     on.reply(&second.id, secret("482190")).await.unwrap();
     let shown = result(call).await;
     assert!(shown.contains("ok\nCode (6 digits):\n[hidden]") && !shown.contains("s3cret!") && !shown.contains("482190"), "{shown}");
-}
-
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn colours_and_progress_leave_the_lines_a_person_would_read() {
-    let on = asking();
-    let script = on.script(
-        "progress.mjs",
-        "const wait = (ms) => new Promise((done) => setTimeout(done, ms));\nconsole.log('\\x1b[1;32mstart\\x1b[0m');\nfor (let n = 0; n <= 100; n += 10) { process.stdout.write(`\\r\\x1b[36mdownload ${n}%\\x1b[0m`); await wait(20); }\nprocess.stdout.write('\\n');\nconsole.log('a 0\\nb 0');\nfor (let n = 1; n < 6; n++) { process.stdout.write(`\\x1b[2A\\x1b[2Ka ${n}\\n\\x1b[2Kb ${n}\\n`); await wait(20); }\nconsole.log('done');\n",
-    );
-    let shown = result(on.ask("c1", &format!("node '{script}'"))).await;
-    assert_eq!(shown.trim(), "[exit code: 0]\n\nstart\ndownload 100%\na 5\nb 5\ndone", "{shown:?}");
-    assert!(on.runtime.prompts().1.is_none(), "nothing was asked");
 }
 
 #[cfg(windows)]

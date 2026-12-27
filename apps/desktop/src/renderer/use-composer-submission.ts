@@ -169,11 +169,7 @@ export function buildSubmissionContent(submittedDraft: string, submittedAttachme
 }
 
 /** The visualize feedback block goes right after the user's own text. */
-export function withFeedbackText(
-  content: DesktopPromptContent,
-  expandedText: string,
-  text: string
-): DesktopPromptContent {
+function withFeedbackText(content: DesktopPromptContent, expandedText: string, text: string): DesktopPromptContent {
   if (!text) return content;
   if (typeof content === 'string') return [content, text].filter(Boolean).join('\n\n');
   const parts = [...content];

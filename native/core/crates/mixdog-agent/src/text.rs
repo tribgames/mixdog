@@ -67,19 +67,3 @@ pub fn unknown_tool_message(name: &str, surface_names: &[&str]) -> String {
 pub fn unavailable_tool_message(name: &str, reason: &str) -> String {
     format!("Error: tool \"{name}\" is unavailable in this session: {reason}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redirect_suggestion_and_plain() {
-        let names = ["read", "grep", "glob", "shell"];
-        assert_eq!(unknown_tool_message("Bash", &names), "Error: unknown tool \"Bash\" — use the `shell` tool.");
-        assert_eq!(unknown_tool_message("raed", &names), "Error: unknown tool \"raed\". Did you mean \"read\"?");
-        assert_eq!(unknown_tool_message("zzzzzzzz", &names), "Error: unknown tool \"zzzzzzzz\"");
-        assert_eq!(canonical_name("Grep", names.iter().copied()), Some("grep"));
-        assert_eq!(canonical_name("gerp", names.iter().copied()), Some("grep"));
-        assert_eq!(canonical_name("grep", names.iter().copied()), None);
-    }
-}

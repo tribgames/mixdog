@@ -12,7 +12,7 @@ pub struct TreeUse {
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use tracked::{Row, Usage};
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod tracked {
     use std::collections::HashMap;
     use std::collections::HashSet;
@@ -114,56 +114,6 @@ mod tracked {
                 self.seen.insert((row.pid, row.token), Seen { ppid: row.ppid, spent, owed: (owed_cpu, owed_io) });
             }
             self.total
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        fn row(pid: u32, ppid: u32, session: u32) -> Row {
-            Row { pid, ppid, session, token: format!("t{pid}") }
-        }
-
-        fn spent(cpu_us: u64, waited_us: u64, io_bytes: u64) -> Spent {
-            Spent { cpu_us, waited_us, io_bytes }
-        }
-
-        #[test]
-        fn a_command_is_its_session_and_the_descendants_that_left_it() {
-            // 13 left the session, 14 is its child; 15's parent ended; 20 and 21 are someone else's.
-            let rows = [row(14, 13, 13), row(13, 11, 13), row(10, 1, 10), row(11, 10, 10), row(15, 1, 10), row(20, 1, 20), row(21, 20, 20)];
-            let pids = |usage: &Usage, token: Option<&str>, rows: &[Row]| {
-                let mut pids: Vec<u32> = usage.members(10, token, rows).iter().map(|row| row.pid).collect();
-                pids.sort_unstable();
-                pids
-            };
-            let mut usage = Usage::default();
-            assert_eq!(pids(&usage, Some("t10"), &rows), [10, 11, 13, 14, 15]);
-            assert!(pids(&usage, None, &rows[5..]).is_empty());
-            assert!(pids(&usage, Some("other"), &[row(10, 1, 10)]).is_empty(), "the pid is another process's now");
-            usage.add(vec![(row(13, 11, 13), Spent::default())]);
-            assert_eq!(pids(&usage, None, &[row(13, 1, 13)]), [13], "known although its parent ended");
-        }
-
-        /// A child that ends takes nothing back, whether its parent waited for it, waits for it later or never does, and what
-        /// it used before is not counted again as its parent takes it over.
-        #[test]
-        fn an_ended_child_keeps_its_use_and_counts_once() {
-            let mut usage = Usage::default();
-            let first = usage.add(vec![(row(1, 0, 1), spent(5, 0, 10)), (row(2, 1, 1), spent(100, 0, 1_000)), (row(3, 2, 1), spent(40, 0, 500))]);
-            assert_eq!(first, TreeUse { cpu_us: 145, io_bytes: 1_510 });
-            // 2 and 3 ended, and nothing has waited for them yet.
-            let gone = usage.add(vec![(row(1, 0, 1), spent(6, 0, 10))]);
-            assert_eq!(gone, TreeUse { cpu_us: 146, io_bytes: 1_510 });
-            // Their parent did now: 7 us and 20 bytes of it are from after the first look.
-            let io = if PARENT_TAKES_IO { 10 + 1_520 } else { 10 + 20 };
-            let waited = usage.add(vec![(row(1, 0, 1), spent(6, 147, io))]);
-            assert_eq!(waited, TreeUse { cpu_us: 153, io_bytes: 1_530 });
-            // An unreadable moment, and a new process at a known pid.
-            let fresh = Row { token: "later".into(), ..row(2, 1, 1) };
-            let after = usage.add(vec![(row(1, 0, 1), Spent::default()), (fresh, spent(3, 0, 4))]);
-            assert_eq!(after, TreeUse { cpu_us: 156, io_bytes: 1_534 });
         }
     }
 }

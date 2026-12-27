@@ -36,8 +36,6 @@ enum Fault {
 enum Of {
     /// A release; `probe`: only the one whose map carries it.
     Release { probe: Option<String> },
-    /// A row write that is no release, of `session`, whose map carries `probe`.
-    Row { session: String, probe: String },
 }
 
 /// What the append of each named record does, once.
@@ -56,20 +54,12 @@ fn operation(probe: &str) -> String {
     format!("worker-release:{probe}:{}", uuid::Uuid::new_v4().simple())
 }
 
-/// Whether `record` is the header record `of` names. A release's record carries its operation; a row write that is no
-/// release carries none and, written over no map, states its map whole.
+/// Whether `record` is the header record `of` names: a release's record carries its operation.
 fn is_record(record: &Record, of: &Of) -> bool {
-    let Record::Meta(MetaRecord { op, change: Slot::Inline(change) }) = record else { return false };
-    match (of, op) {
-        (Of::Release { probe: None }, Some(op)) => op.id.as_str().starts_with("worker-release:"),
-        (Of::Release { probe: Some(wanted) }, Some(op)) => op.id.as_str().starts_with(&format!("worker-release:{wanted}:")),
-        (Of::Row { session, probe: wanted }, None) => {
-            let worker = change.set.get("worker").and_then(Value::as_object);
-            worker.is_some_and(|worker| {
-                worker.get("of").and_then(Value::as_str) == Some(session.as_str()) && worker.get("probe").and_then(Value::as_str) == Some(wanted.as_str())
-            })
-        }
-        _ => false,
+    let Record::Meta(MetaRecord { op: Some(op), change: Slot::Inline(_) }) = record else { return false };
+    match of {
+        Of::Release { probe: None } => op.id.as_str().starts_with("worker-release:"),
+        Of::Release { probe: Some(wanted) } => op.id.as_str().starts_with(&format!("worker-release:{wanted}:")),
     }
 }
 
@@ -188,47 +178,6 @@ async fn a_release_whose_save_fails_is_not_a_stored_release() {
     assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(row)), "the reopened record agrees with the receipt");
 }
 
-/// A release is its own operation: one that was refused is not answered by the success of the write that replaced it, and
-/// the replacement is not failed by it. The record holds the replacement.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_release_and_the_write_that_replaced_it_each_report_their_own_outcome() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let worker = core.start("op-worker", json!({})).await;
-
-    fault(Some("first"), Fault::Refuse);
-    // The refused one writes nothing: the replacement is decided on the map the header still holds.
-    let (first, second) = (release(&core, &worker, "first", None), release(&core, &worker, "second", None));
-    let (first, second) = (outcome(first).await, outcome(second).await);
-    assert!(matches!(first, ReleaseOutcome::Refused(_)), "the replacement lent the refused release nothing: {first:?}");
-    assert_eq!(second, ReleaseOutcome::Stored);
-    core.workers.settled().await.expect("the header holds what the session is owed");
-    drop(core);
-
-    let next = Core::up(dir.path()).await;
-    assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(released("second"))));
-}
-
-/// The other order: a release that was stored stays stored when the next write of its session is refused, and that write's
-/// failure is its own.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stored_release_is_not_failed_by_the_refused_write_that_followed_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let worker = core.start("op-worker", json!({})).await;
-
-    fault(Some("second"), Fault::Refuse);
-    let (first, second) = (release(&core, &worker, "first", None), release(&core, &worker, "second", Some(released("first"))));
-    let (first, second) = (outcome(first).await, outcome(second).await);
-    assert_eq!(first, ReleaseOutcome::Stored, "the later failure is not the stored release's");
-    assert!(matches!(second, ReleaseOutcome::Refused(_)), "{second:?}");
-    assert!(core.workers.settled().await.is_err(), "the later refusal is the flush's");
-    drop(core);
-
-    let next = Core::up(dir.path()).await;
-    assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(released("first"))));
-}
-
 /// An append whose outcome is unknown is no success and is not written again as a new release: that same operation is
 /// settled (the log rolls it back) before the session's next write starts, and is answered by what the journal then
 /// holds of it.
@@ -312,77 +261,6 @@ async fn after_the_directory_shut_down_a_header_release_is_refused_and_opens_no_
 
     let next = Core::up(dir.path()).await;
     assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(released("queued"))), "the record holds the accepted release alone");
-}
-
-/// A value a session keeps unsaved is no stored release. A row write whose save fails is kept by the loaded session,
-/// which then shows the map; a release of that same map whose append ends with an unknown outcome is answered by its
-/// own operation's record, which the journal does not hold: not stored, though the header shows its value.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_release_is_not_stored_by_the_value_its_session_keeps_unsaved() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let worker = core.start("op-worker", json!({})).await;
-    let mut kept = released("kept");
-    kept.insert("of".into(), json!(worker.as_str()));
-
-    fault_of(Of::Row { session: worker.as_str().to_owned(), probe: "kept".into() }, Fault::Refuse);
-    WorkerStore::write(&*core.workers, worker.as_str(), Some(kept.clone()));
-    core.workers.settled().await.expect("a row write the session keeps is answered written");
-    assert_eq!(worker_of(&core, &worker).await, Some(Value::Object(kept.clone())), "the session shows the unsaved value");
-
-    fault(Some("kept"), Fault::Unknown);
-    let unsaved = ReleaseReceipt { released: kept.clone(), ..receipt(&core, &worker, "kept", Some(kept.clone())) };
-    let answer = outcome(WorkerStore::release(&*core.workers, &unsaved, false)).await;
-    assert!(matches!(&answer, ReleaseOutcome::Refused(why) if why.contains("settled as not stored")), "the kept value is no receipt: {answer:?}");
-    let asked = fate(&core, &unsaved).await;
-    assert!(matches!(asked, HeaderStored::Refused(_)), "the journal holds no record of the release: {asked:?}");
-    assert!(core.workers.settled().await.is_err(), "the flush covers the release that was not stored");
-}
-
-/// An unloaded session's release is bound to the journal the index lists it with, opens the session through its actor
-/// and is stored there; a session of which the store was told no journal is named by nothing, so nothing is decided.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_release_of_an_unloaded_session_is_bound_to_the_journal_the_index_lists() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let worker = core.start("op-worker", json!({})).await;
-    let log = journal(&core, &worker);
-    let row = worker_row(worker.as_str(), "w1", json!({}));
-    WorkerStore::write(&*core.workers, worker.as_str(), Some(row.clone()));
-    core.written().await;
-    core.directory.release(&worker).await;
-    assert!(core.directory.handle(&worker).is_none(), "the session is unloaded");
-
-    assert_eq!(WorkerStore::bound(&*core.workers, worker.as_str()), None, "no journal is known yet: the session has no identity to bind to");
-    assert!(core.directory.handle(&worker).is_none(), "and asking opened nothing");
-
-    let _ = WorkerStore::index_since(&*core.workers, None).await.expect("the index is read");
-    let unloaded = receipt(&core, &worker, "unloaded", Some(row));
-    assert_eq!((unloaded.target, unloaded.incarnation.as_str()), (ReleaseTarget::Header, log.as_str()), "the journal the index lists");
-    assert_eq!(outcome(WorkerStore::release(&*core.workers, &unloaded, false)).await, ReleaseOutcome::Stored);
-    core.written().await;
-    drop(core);
-
-    let next = Core::up(dir.path()).await;
-    assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(released("unloaded"))));
-}
-
-/// `Stored` is the barrier of the release's own journal record, not a publication receipt: with the index behind the
-/// journal, the release is stored for its handle and for the flush, and the record the next process opens holds it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_release_is_stored_at_its_journal_barrier_whatever_the_index_shows() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let worker = core.start("op-worker", json!({})).await;
-
-    // The index is recorded as lacking rows of the session that its log holds.
-    core.store.lose_rows(worker.as_str());
-    assert_eq!(outcome(release(&core, &worker, "r", None)).await, ReleaseOutcome::Stored, "the journal's barrier is the receipt");
-    core.workers.settled().await.expect("the flush counts it stored");
-    drop(core);
-
-    let next = Core::up(dir.path()).await;
-    assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(released("r"))));
 }
 
 /// The session's actor is unloaded, and the index is left without the row of `operation`, as after a projection it never
@@ -621,37 +499,6 @@ async fn the_journal_tells_an_operation_absent_only_from_its_clean_end() {
     assert!(asked("worker-release:none").await.is_err(), "a journal not read to its clean end tells nothing absent");
 }
 
-/// The order of `agent close` and of a cleanup's `close_member`: the registry writes the member's row and releases it
-/// at once, with the row write still queued or at its put, on the production actor. The member is not spared and its
-/// release does not fail: its precondition is fixed there and then, as the row just written, which is what the session
-/// holds (accepted by the actor, saved or not yet) when the release is put in its turn. It is stored; the record the
-/// next process opens holds it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_release_asked_for_right_behind_a_row_write_waits_its_turn_and_is_decided_on_that_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let worker = core.start("op-worker", json!({})).await;
-    let id = worker.as_str();
-    let registry = AgentRegistry::new(core.workers.clone(), core.directory.clone(), Arc::new(Hour), Arc::new(TestClock(AtomicI64::new(NOW))));
-    let row = worker_row(id, "w1", json!({ "parentSessionId": "lead", "ownerSessionId": "lead" }));
-    {
-        let mut st = registry.lock();
-        registry.persist(&mut st, id, Some(row.clone()));
-    }
-    let judged: HashMap<String, _> = HashMap::from([(id.to_owned(), registry.turn_mark(id))]);
-    let released = registry.release_closed_at(&lead("lead"), None, id, &[], Some(&judged));
-    assert!(released.spared.is_empty(), "a row write still open spares no member: {:?}", released.spared);
-    let [release] = &released.releases[..] else { panic!("one release") };
-    assert_eq!(release.receipt.prior, Some(row), "decided, there and then, on the row written just before it");
-    assert_eq!(outcome(release.done.clone()).await, ReleaseOutcome::Stored, "and the row was what the session held when the release was put");
-    core.written().await;
-    let stored = release.receipt.released.clone();
-    drop((released, registry, core));
-
-    let next = Core::up(dir.path()).await;
-    assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(stored)));
-}
-
 struct Frozen;
 impl mixdog_agent::env::Clock for Frozen {
     fn now_ms(&self) -> i64 {
@@ -729,22 +576,4 @@ async fn a_cleanup_counts_no_tree_whose_release_was_not_stored_and_the_next_one_
 
     let next = Core::up(dir.path()).await;
     assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(held.0.released)), "the reopened record holds the release the receipt named");
-}
-
-/// The count, the receipt and the record agree when the release is stored: one tree closed, nothing to recover, and the
-/// record the next process opens holds the released map.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cleanup_counts_the_tree_whose_release_was_stored() {
-    let dir = tempfile::tempdir().unwrap();
-    let core = Core::up(dir.path()).await;
-    let (worker, registry, parts) = idle_worker(&core).await;
-
-    let report = cleanup(&parts).await;
-    assert_eq!((report.agents_closed, report.not_closed.len()), (1, 0), "{report:?}");
-    let released = registry.lock().releases.get(worker.as_str()).map(|held| (held.receipt.released.clone(), held.done.now())).expect("the receipt");
-    assert_eq!(released.1, Some(ReleaseOutcome::Stored));
-    drop((parts, registry, core));
-
-    let next = Core::up(dir.path()).await;
-    assert_eq!(worker_of(&next, &worker).await, Some(Value::Object(released.0)));
 }

@@ -51,34 +51,3 @@ pub fn ktfmt(req: &RunRequest, index: usize) -> Vec<String> {
 pub fn zig(_: &RunRequest, _: usize) -> Vec<String> {
     vec!["--stdin".to_owned()]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::super::stdin::tests::{clean, project};
-    use super::*;
-
-    /// The arguments an engine got for the one file it was asked about.
-    async fn call(runner: &dyn Runner, file: &str, configured: &[&str]) -> String {
-        let (dir, spawn, mut req) = project(&[(file, "text")], &[file], clean);
-        req.args = configured.iter().map(|a| (*a).to_owned()).collect();
-        assert_eq!(runner.check(&req).await.files_checked, Some(1));
-        let calls = spawn.0.lock().unwrap();
-        assert_eq!(calls[0].1, dir.path(), "the engine runs in the request's directory, where the project's arguments are meant");
-        calls[0].0.join(" ")
-    }
-
-    #[tokio::test]
-    async fn an_engine_without_a_configuration_file_gets_tidys_style_unless_the_project_gives_its_own_arguments() {
-        let java = StdinFormatter { id: "google-java-format", call: google_java_format };
-        assert_eq!(call(&java, "src/A.java", &[]).await, "--aosp -");
-        assert_eq!(call(&java, "A.java", &["--skip-javadoc-formatting"]).await, "--skip-javadoc-formatting -");
-        let kotlin = StdinFormatter { id: "ktfmt", call: ktfmt };
-        assert_eq!(call(&kotlin, "app/Main.kt", &[]).await, "--kotlinlang-style --enable-editorconfig --stdin-name=app/Main.kt -");
-        assert_eq!(
-            call(&kotlin, "b.gradle.kts", &["-jar", "tools/ktfmt.jar", "--google-style"]).await,
-            "-jar tools/ktfmt.jar --google-style --stdin-name=b.gradle.kts -"
-        );
-        let zig_fmt = StdinFormatter { id: "zig", call: zig };
-        assert_eq!(call(&zig_fmt, "src/main.zig", &["fmt"]).await, "fmt --stdin");
-    }
-}

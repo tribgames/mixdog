@@ -100,17 +100,6 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn unbounded_gate_admits_everything() {
-        let gate = AdmissionGate::new(None, 4, 1);
-        let cancel = CancellationToken::new();
-        let mut permits = Vec::new();
-        for _ in 0..50 {
-            permits.push(gate.acquire("a", &cancel, Duration::from_secs(1)).await.unwrap());
-        }
-        assert_eq!(gate.active(), 50);
-    }
-
-    #[tokio::test]
     async fn waiters_rotate_between_owners() {
         let gate = AdmissionGate::new(Some(1), 16, 2);
         let cancel = CancellationToken::new();

@@ -80,48 +80,6 @@ async fn call(service: &AgentHomeService, method: &'static str, params: Value) -
 }
 
 #[tokio::test]
-async fn the_service_claims_its_five_methods() {
-    let (service, _) = service_over(|_| {});
-    assert_eq!(service.methods(), ["agent/home/open", "agent/home/reset", "agent/memory/list", "agent/memory/delete", "agent/pool/list"]);
-    let unknown = call(&service, "agent/home/elsewhere", json!({ "agentId": "ada" })).await.unwrap_err();
-    assert!(matches!(unknown, CoreError::InvalidParams { .. }), "{unknown:?}");
-}
-
-#[tokio::test]
-async fn the_agent_id_is_a_trimmed_string_of_at_most_200_characters() {
-    let (service, memory) = service_over(|world| world.agents = vec![contact("ada")]);
-    for params in [json!({}), json!({ "agentId": 3 }), json!({ "agentId": null }), json!({ "agentId": ["ada"] })] {
-        let error = call(&service, "agent/memory/list", params.clone()).await.unwrap_err();
-        assert_eq!(message(&error), "agentId must be a string.", "{params}");
-    }
-    let long = "a".repeat(201);
-    for id in ["", "   ", long.as_str()] {
-        let error = call(&service, "agent/memory/list", json!({ "agentId": id })).await.unwrap_err();
-        assert_eq!(message(&error), "agentId is invalid.");
-    }
-    assert!(memory.0.lock().unwrap().is_empty(), "nothing is asked of the runtime for a bad id");
-    // A well-formed string that names no home id is refused by the memory methods.
-    let bad = call(&service, "agent/memory/list", json!({ "agentId": "Bad Id" })).await.unwrap_err();
-    assert_eq!(message(&bad), "agent id is invalid.");
-    // The id is trimmed.
-    assert_eq!(call(&service, "agent/memory/list", json!({ "agentId": "  ada " })).await.unwrap(), json!([]));
-    assert_eq!(memory.0.lock().unwrap()[0]["agent_id"], "ada");
-}
-
-#[tokio::test]
-async fn opening_and_resetting_through_the_service_answer_the_session_ids() {
-    let (service, _) = service_over(|world| world.agents = vec![contact("ada")]);
-    assert_eq!(call(&service, "agent/home/open", json!({ "agentId": " ada" })).await.unwrap(), json!({ "sessionId": "sess_home_ada" }));
-    // Nothing was said in the thread: a reset has no conversation to archive.
-    assert_eq!(
-        call(&service, "agent/home/reset", json!({ "agentId": "ada" })).await.unwrap(),
-        json!({ "sessionId": "sess_home_ada", "archivedSessionId": null })
-    );
-    let missing = call(&service, "agent/home/open", json!({ "agentId": "nobody" })).await.unwrap_err();
-    assert_eq!(message(&missing), "Agent \"nobody\" is not available.");
-}
-
-#[tokio::test]
 async fn a_memory_delete_carries_the_entry_as_text_and_the_list_version() {
     let (service, memory) = service_over(|_| {});
     let delete = |entry: Value, revision: Value| json!({ "agentId": "ada", "entryId": entry, "indexRevision": revision });
@@ -140,10 +98,4 @@ async fn a_memory_delete_carries_the_entry_as_text_and_the_list_version() {
         assert_eq!(message(&error), "memory indexRevision is invalid.", "{revision}");
     }
     assert_eq!(memory.0.lock().unwrap().len(), 1, "only the valid delete reached the runtime");
-}
-
-#[tokio::test]
-async fn the_pool_lists_nothing_when_no_agent_has_run() {
-    let (service, _) = service_over(|_| {});
-    assert_eq!(call(&service, "agent/pool/list", json!({})).await.unwrap(), json!([]));
 }

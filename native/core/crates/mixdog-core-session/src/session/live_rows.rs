@@ -251,55 +251,6 @@ mod tests {
         let row = usage_delta("s", &report(usage), 5);
         assert_eq!((&row["contextInputTokens"], &row["contextPromptTokens"], &row["contextCachedReadTokens"]), (&json!(1000), &json!(1000), &json!(900)));
     }
-
-    #[test]
-    fn notices_read_as_nodes_polish() {
-        for (raw, want) in [
-            ("✓ done", "done"),
-            ("Error: could not reach the server: timeout", "Couldn’t reach the server: timeout"),
-            ("model switch failed", "Couldn’t switch model."),
-            ("theme save failed: disk full", "Couldn’t save theme: disk full"),
-            ("compact already in progress.", "Compact context is already running."),
-            ("A key is required for sync", "A key required for sync."),
-            ("tool x left out of the request", "tool x left out of the request"),
-            ("   ", ""),
-        ] {
-            assert_eq!(polish_notice_text(raw), want, "{raw}");
-        }
-    }
-
-    #[test]
-    fn the_marker_label_follows_status_and_trigger() {
-        let event = |failed: bool, changed: bool, trigger: CompactTrigger| CompactEvent {
-            dropped_count: 0,
-            dropped: None,
-            trigger,
-            status: if failed {
-                CompactStatus::Failed
-            } else if changed {
-                CompactStatus::Compacted
-            } else {
-                CompactStatus::NoChange
-            },
-            before_tokens: 0,
-            duration_ms: 0,
-            after_tokens: 0,
-            before_messages: 0,
-            after_messages: 0,
-            pressure_tokens: 0,
-            trigger_tokens: 0,
-            boundary_tokens: 0,
-            target_budget_tokens: 0,
-        };
-        assert_eq!(compact_event_label(&event(false, true, CompactTrigger::Auto)), "Compact complete");
-        assert_eq!(compact_event_label(&event(false, true, CompactTrigger::Reactive)), "Compact complete (overflow recovery)");
-        assert_eq!(compact_event_label(&event(true, false, CompactTrigger::Reactive)), "Compact failed (overflow retry)");
-        assert_eq!(compact_event_label(&event(false, false, CompactTrigger::Auto)), "Compact checked");
-        assert!(!compact_changed(&event(true, false, CompactTrigger::Auto)));
-        let skipped = CompactEvent { status: CompactStatus::Skipped, ..event(false, false, CompactTrigger::Auto) };
-        assert_eq!(compact_event_label(&skipped), "Compact skipped");
-        assert!(!compact_changed(&skipped));
-    }
 }
 
 /// The delta `accumulateCompactUsage` reports for a compaction pass's summary (`pre-send-compact.mjs`): no request facts

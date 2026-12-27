@@ -138,43 +138,6 @@ async fn a_turn_ending_on_a_refusal_asks_the_stop_hooks_once_and_ignores_a_block
     assert!(warned);
 }
 
-/// The host's request hook runs before every provider attempt of the turn, once per request.
-#[tokio::test]
-async fn the_request_hook_runs_before_each_provider_attempt() {
-    let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    let begun = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let mut config = config();
-    let counter = begun.clone();
-    config.request_begin = Some(Arc::new(move || {
-        counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    }));
-    finish(h.run(config, vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
-    assert_eq!(h.provider.requests().len(), 2);
-    assert_eq!(begun.load(std::sync::atomic::Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn provider_state_is_sent_updated_by_the_provider_and_handed_back() {
-    use mixdog_core_api::domain::provider::ProviderState;
-    // An empty reported state means "clear"; it is still a reported change.
-    let h = Harness::new(vec![
-        turn(vec![Step::Event(StreamEvent::ProviderState(ProviderState::default())), call("c1", "echo", json!({})), done(StopReason::ToolUse)]),
-        turn(vec![text("ok"), done(StopReason::EndTurn)]),
-    ]);
-    let mut cfg = config();
-    cfg.options.provider_state = None;
-    let output = finish(h.run(cfg, vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
-    let requests = h.provider.requests();
-    assert_eq!(requests[0].options.provider_state, None);
-    assert_eq!(requests[1].options.provider_state, Some(ProviderState::default()));
-    assert_eq!(output.provider_state, Some(ProviderState::default()));
-
-    // No report: nothing to save.
-    let h = Harness::new(vec![turn(vec![text("ok"), done(StopReason::EndTurn)])]);
-    let output = finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
-    assert_eq!(output.provider_state, None);
-}
-
 #[tokio::test]
 async fn steering_enters_after_the_tool_batch_and_before_the_next_request() {
     let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);

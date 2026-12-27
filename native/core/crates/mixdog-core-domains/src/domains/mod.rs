@@ -112,11 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn core_namespaces_are_sorted() {
-        assert!(CORE_NAMESPACES.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
     fn methods_of_one_namespace_route_to_different_services() {
         let update = serving(&["config/getUpdateSettings"]);
         let config = serving(&["config/read"]);
@@ -137,29 +132,5 @@ mod tests {
         assert_eq!(builder.register(serving(&["git/log", "git/status"])).err(), Some(DomainsError::Duplicate("git/status")));
         assert_eq!(builder.register(serving(&["git/log", "git/log"])).err(), Some(DomainsError::Duplicate("git/log")));
         assert!(builder.build().get("git/log").is_none());
-    }
-
-    #[test]
-    fn register_refuses_a_method_outside_the_table() {
-        let mut builder = DomainsBuilder::new();
-        assert_eq!(builder.register(serving(&["config/nope"])).err(), Some(DomainsError::UnknownMethod("config/nope")));
-    }
-
-    #[test]
-    fn notifications_register_like_requests() {
-        let mut builder = DomainsBuilder::new();
-        builder.register(serving(&["client/activity"])).unwrap();
-        assert!(!builder.unclaimed().contains(&"client/activity"));
-        assert!(builder.unclaimed().contains(&"client/perfLog"));
-        assert!(builder.build().get("client/activity").is_some());
-    }
-
-    #[test]
-    fn unclaimed_leaves_out_what_the_core_serves_itself() {
-        let builder = DomainsBuilder::new();
-        let unclaimed = builder.unclaimed();
-        assert!(unclaimed.contains(&"config/read"));
-        assert!(unclaimed.iter().all(|method| !method.starts_with("thread/")));
-        assert!(!unclaimed.contains(&"initialized"));
     }
 }

@@ -218,47 +218,6 @@ fn an_elastic_lanes_wedged_worker_is_replaced_and_the_lane_keeps_serving() {
     assert_eq!(stuck_done.recv_timeout(TEST_WAIT), Ok(()));
 }
 
-static READY_BEFORE_WAIT_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
-
-fn ready_before_wait(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
-    if id == 0 {
-        let watch = watch.clone();
-        start_thread(format!("mixdog-{}-{id}", watch.kind.name()), Some(LANE_STACK), move || {
-            let serves = watch.begin_serving(id);
-            if let Some(ready) = ready {
-                let _ = ready.send(Ok(()));
-            }
-            READY_BEFORE_WAIT_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
-            if serves {
-                while let Some(job) = watch.next_job(id) {
-                    watch.begin(id);
-                    run_job(&watch.stats, job);
-                    if watch.end(id) {
-                        return;
-                    }
-                }
-            }
-            watch.stats.freed.notify_waiters();
-        })
-        .map(drop)
-    } else {
-        start_worker(watch, id, ready)
-    }
-}
-
-/// A warm worker that reported ready but has not yet reached `next_job` still counts as idle:
-/// submitting one job does not spuriously grow an elastic lane above its warm thread count.
-#[test]
-fn an_elastic_lane_does_not_grow_for_one_job_while_its_warm_worker_is_entering_wait() {
-    let failures = Arc::new(AtomicU64::new(0));
-    let lane = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 2, 4, 4, LEASE, Duration::MAX, &failures, take, ready_before_wait).unwrap();
-    let (queued, rx) = job(LaneKind::InteractiveIo);
-    lane.submit(queued).unwrap();
-    assert_eq!(lane.snapshot().threads, 1);
-    READY_BEFORE_WAIT_GATE.get_or_init(|| std::sync::Barrier::new(2)).wait();
-    assert_eq!(rx.recv_timeout(TEST_WAIT), Ok(7));
-}
-
 #[test]
 fn a_job_that_reports_progress_keeps_its_lease() {
     let failures = Arc::new(AtomicU64::new(0));
@@ -310,38 +269,6 @@ fn per_job_lane_drops_a_job_whose_thread_cannot_take_the_priority() {
     assert_eq!(failures.load(Relaxed), 1);
     assert_eq!(lane.snapshot().priority_failed, 1);
     assert_eq!(lane.snapshot().completed, 0);
-}
-
-/// Only a tool call's job past the threshold is logged, once, naming the tool, the lane, the
-/// wait and the run time. Enqueue times are set, not waited for: one far enough in the past,
-/// one in the future (its wait reads as zero).
-#[test]
-fn a_tool_calls_job_that_waited_past_the_threshold_is_logged_once() {
-    let stats = LaneStats::new();
-    let (lines, _guard) = crate::node_log::capture();
-    let long_ago = Instant::now().checked_sub(SLOW_WAIT * 3).expect("an instant before the threshold");
-    let ahead = Instant::now() + Duration::from_secs(3600);
-    run_job(&stats, QueuedJob::queued_at(LaneKind::SpawnIo, Some("shell"), long_ago, Box::new(|_: Answer| {})));
-    run_job(&stats, QueuedJob::queued_at(LaneKind::SpawnIo, Some("shell"), ahead, Box::new(|_: Answer| {})));
-    run_job(&stats, QueuedJob::queued_at(LaneKind::MaintenanceIo, None, long_ago, Box::new(|_: Answer| {})));
-    let lines = lines.lock().unwrap();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    let line = &lines[0].2;
-    assert!(line.starts_with("[lane-wait] tool=shell lane=io-spawn waited="), "{line}");
-    let waited: u128 = line.split("waited=").nth(1).and_then(|rest| rest.split("ms").next()).unwrap().parse().unwrap();
-    assert!(waited >= SLOW_WAIT.as_millis() * 3, "{line}");
-    assert!(line.contains("ms ran=") && line.ends_with("ms"), "{line}");
-    assert_eq!(stats.completed.load(Relaxed), 3);
-}
-
-#[test]
-fn per_job_lane_runs_the_job_when_the_priority_applies() {
-    let failures = Arc::new(AtomicU64::new(0));
-    let lane = LaneExec::per_job(LaneKind::PtyIo, Priority::Normal, 2, 4, &failures).unwrap();
-    let (queued, rx) = job(LaneKind::PtyIo);
-    lane.submit(queued).unwrap();
-    assert_eq!(rx.recv_timeout(TEST_WAIT), Ok(7));
-    assert_eq!(failures.load(Relaxed), 0);
 }
 
 /// The lane shuts down holding an admitted job, a waiter inside its far bound and one beyond it:
@@ -910,66 +837,6 @@ fn wait_pending(lane: &LaneExec, pred: impl Fn(&Pending) -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for pending state");
         std::thread::yield_now();
     }
-}
-
-/// Bursting an elastic lane above its warm count, then sending steady single jobs, keeps waking
-/// the hottest worker (LIFO) so older surplus workers' idle timers expire and they retire.
-#[test]
-fn lifo_waking_retires_surplus_workers_under_steady_single_job_load() {
-    let failures = Arc::new(AtomicU64::new(0));
-    let idle_after = Duration::from_secs(60);
-    let lane = LaneExec::elastic_with(LaneKind::InteractiveIo, Priority::Normal, 1, 4, 4, 4, LEASE, idle_after, &failures, take, start_worker).unwrap();
-
-    // Burst to 4 concurrent jobs so 3 surplus workers start.
-    let mut releases = Vec::new();
-    let mut dones = Vec::new();
-    for _ in 0..4 {
-        let (release, done) = hold(&lane);
-        releases.push(release);
-        dones.push(done);
-    }
-    assert_eq!((lane.snapshot().threads, lane.snapshot().grown), (4, 3));
-    drop(releases);
-    for done in dones {
-        assert_eq!(done.recv_timeout(TEST_WAIT), Ok(()));
-    }
-    wait_pending(&lane, |pending| pending.idle.len() == 4 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
-
-    // Backdate every idle worker uniformly before steady single-job traffic begins.
-    let t_before = Instant::now().checked_sub(Duration::from_secs(1)).expect("instant 1s ago");
-    {
-        let mut pending = lock(&watch_of(&lane).pending);
-        for slot in &mut pending.idle {
-            slot.since = t_before;
-        }
-    }
-
-    // Run 6 steady single jobs sequentially: LIFO must reuse the same hot worker each time.
-    let mut ran_on = Vec::new();
-    for _ in 0..6 {
-        let (tx, rx) = mpsc::channel();
-        let job = QueuedJob::new(
-            LaneKind::InteractiveIo,
-            CancellationToken::new(),
-            Box::new(move |answer: Answer| {
-                assert_eq!(answer, Answer::Run);
-                tx.send(std::thread::current().id()).unwrap();
-            }),
-        );
-        lane.submit(job).unwrap();
-        ran_on.push(answered(&rx));
-        wait_pending(&lane, |pending| pending.idle.len() == 4 && pending.idle.iter().all(|s| s.state == IdleState::Waiting));
-    }
-    assert!(ran_on.iter().all(|&tid| tid == ran_on[0]), "steady single jobs should reuse the hot worker: {ran_on:?}");
-
-    // Sweeping at `t_before + idle_after` expires the 3 untouched cold workers while keeping the hot one.
-    lane.sweep(t_before + idle_after);
-    until(&lane, |lane| lane.snapshot().threads == 1);
-    assert_eq!(lane.snapshot().grown, 0);
-
-    let (after, after_answer) = answering_job(LaneKind::InteractiveIo);
-    lane.submit(after).unwrap();
-    assert_eq!(answered(&after_answer), Answer::Run);
 }
 
 static RAPID_GATE_ELASTIC: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();

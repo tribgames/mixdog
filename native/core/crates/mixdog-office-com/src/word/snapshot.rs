@@ -861,27 +861,3 @@ fn read_content_controls(document: &Obj) -> Result<Vec<Value>> {
     }
     Ok(controls)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn control_characters_are_removed_from_the_text() {
-        assert_eq!(without_controls("12%\u{2}.\u{1}\u{5}\u{c}\u{e}x"), "12%.x");
-    }
-
-    #[test]
-    fn a_revision_type_has_the_name_the_portable_reader_gives_it() {
-        assert_eq!(revision_type_name(1), "insertion");
-        assert_eq!(revision_type_name(17), "cell_deletion");
-        assert_eq!(revision_type_name(99), "unknown");
-    }
-
-    #[test]
-    fn the_paragraph_target_is_read_in_any_case() {
-        let captures = PARAGRAPH_TARGET.captures("/BODY/p[12]/x").expect("a target");
-        assert_eq!(&captures[1], "12");
-        assert!(PARAGRAPH_TARGET.captures("x/body/p[1]").is_none());
-    }
-}

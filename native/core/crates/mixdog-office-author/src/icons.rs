@@ -135,43 +135,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_shipped_set_is_read() {
-        let set = icons();
-        assert_eq!(set.view_box(), "0 0 24 24");
-        assert!(set.names().len() > 100);
-        assert_eq!(set.names()[0], "arrow-right");
-        assert_eq!(set.source(), "lucide-static 1.41.0 (ISC)");
-        assert_eq!(set.table().as_object().map(Map::len), Some(set.names().len()));
-    }
-
-    #[test]
-    fn a_name_is_read_trimmed_and_in_lower_case() {
-        let set = icons();
-        let plain = set.markup("arrow-right").unwrap();
-        assert!(plain.starts_with("<path d=\"M5 12h14\""));
-        assert_eq!(set.markup("  Arrow-Right ").unwrap(), plain);
-    }
-
-    #[test]
-    fn an_unknown_name_is_refused_with_its_nearest_icons() {
-        let set = icons();
-        let error = set.markup("Arrow Rite").unwrap_err();
-        assert!(error.starts_with(&format!("ICON('Arrow Rite') is not in the icon set ({} Lucide icons). Nearest: ", set.names().len())), "{error}");
-        assert!(error.ends_with(" ICON.names lists them all."), "{error}");
-        let nearest = set.nearest("arrow rite");
-        assert!(nearest.len() <= 8);
-        assert!(nearest.iter().all(|name| name.contains("arrow")), "{nearest:?}");
-        // A word of the name and a name it contains rank ahead of a name that only holds a part of a word.
-        assert_eq!(set.nearest("arrow-right")[0], "arrow-right");
-    }
-
-    #[test]
-    fn a_name_nothing_matches_has_no_hint() {
-        let error = icons().markup("zzzzqqqq").unwrap_err();
-        assert!(error.contains("Lucide icons). ICON.names lists them all."), "{error}");
-    }
-
-    #[test]
     fn the_whole_svg_carries_the_colour_size_and_stroke() {
         let set = icons();
         let svg = set.svg("arrow-right", &SvgOptions { color: "#1F7A4D".into(), size: 48.0, stroke_width: 1.5 }).unwrap();

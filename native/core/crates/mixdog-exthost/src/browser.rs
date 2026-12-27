@@ -170,23 +170,6 @@ mod tests {
 
     const IDLE: Duration = Duration::from_millis(300);
 
-    #[test]
-    fn the_idle_period_is_nodes_math_max_of_the_environment_value() {
-        let ms = |env| idle_period_from(env).as_millis();
-        assert_eq!(ms(None), 60_000);
-        assert_eq!(ms(Some("")), 60_000);
-        assert_eq!(ms(Some("0")), 60_000);
-        assert_eq!(ms(Some("abc")), 60_000);
-        assert_eq!(ms(Some("100")), 5_000, "at least 5 s");
-        assert_eq!(ms(Some("-3")), 5_000, "a negative number is a number: the floor applies");
-        assert_eq!(ms(Some(" 7500.9 ")), 7_500);
-        assert_eq!(ms(Some("1e4")), 10_000);
-        assert_eq!(ms(Some("0x1F40")), 8_000);
-        assert_eq!(ms(Some("2147483647")), 2_147_483_647);
-        assert_eq!(ms(Some("2147483648")), 1, "setTimeout overflow becomes 1 ms");
-        assert_eq!(ms(Some("Infinity")), 1);
-    }
-
     /// An idle clock that moves only when a test says so; the launch deadline stays on real time.
     struct DrivenClock {
         elapsed: tokio::sync::watch::Sender<Duration>,

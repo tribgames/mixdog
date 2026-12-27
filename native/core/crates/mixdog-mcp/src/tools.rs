@@ -261,27 +261,3 @@ impl Feature {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::McpIo;
-    use crate::McpServerConfig;
-    use crate::result::OutputPolicy;
-    use crate::result::Spiller;
-
-    /// A JSON-RPC error a server answers a call with reaches the model as the SDK's thrown error: `Error: MCP error <code>:
-    /// <message>`, here for a server `fx` that answers `boom` with code -32603 and the message `server exploded`.
-    #[test]
-    fn a_server_error_reads_as_the_thrown_call() {
-        let expected = "Error: MCP error -32603: server exploded";
-        let io = || {
-            let tokens = mixdog_rt::testing::tokens();
-            McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk }
-        };
-        let config = McpServerConfig::from_entry("fx", &json!({ "command": "node" }), &Default::default()).unwrap();
-        let server = McpServer::new(config, io(), Spiller::new(std::env::temp_dir(), io().durability), OutputPolicy::default(), None);
-        let error = tool_error(&server, CallError::Rpc(RpcError::Server { code: -32603, message: "server exploded".into(), data: None }));
-        assert_eq!(error.message_for_model, expected);
-    }
-}

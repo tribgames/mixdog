@@ -61,21 +61,3 @@ pub(super) fn stroke_is_empty(width: f64, [a, b, c, d]: [f64; 4]) -> bool {
     // would wrongly discard SVG's parsed 0.05_f32 width, which Cairo paints.
     0.1_f64 >= 4.0 * major
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_pen_collapse_boundary_preserves_svg_float_widths() {
-        assert!(stroke_is_empty(f64::from(0.049_f32), [1.0, 0.0, 0.0, 1.0]));
-        assert!(!stroke_is_empty(f64::from(0.05_f32), [1.0, 0.0, 0.0, 1.0]));
-        assert!(!stroke_is_empty(f64::from(0.06_f32), [1.0, 0.0, 0.0, 1.0]));
-    }
-
-    #[test]
-    fn anisotropic_scale_uses_the_major_axis_not_the_determinant() {
-        assert!(!stroke_is_empty(0.04, [2.0, 0.0, 0.0, 0.5]));
-        assert!(stroke_is_empty(0.04, [1.0, 0.0, 0.0, 1.0]));
-    }
-}

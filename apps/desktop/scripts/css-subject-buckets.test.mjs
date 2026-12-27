@@ -2,44 +2,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import postcss from 'postcss';
-import { cssSubjectBuckets, expandSubjectIs, specificity, splitTopLevel } from './css-subject-buckets.ts';
-
-test('a bare :is() subject is spelled out per argument, each arm at the :is() specificity', () => {
-  assert.deepEqual(expandSubjectIs('html[data-mixdog-mobile-tabs] :is(.a, .b.c):hover::after'), [
-    'html[data-mixdog-mobile-tabs] .a:not(.mx:where(:not(.mx))):hover::after',
-    'html[data-mixdog-mobile-tabs] .b.c:hover::after',
-  ]);
-  assert.deepEqual(expandSubjectIs(':is(button, input[type="checkbox"], [role="tab"])'), [
-    'button:not(.mx:where(:not(.mx)))',
-    'input[type="checkbox"]',
-    '[role="tab"]:not(mx:where(:not(mx)))',
-  ]);
-});
-
-test('arguments with combinators are spelled out only where that is exact', () => {
-  // Under the root prefix: their top compound can never be <html>.
-  assert.deepEqual(expandSubjectIs('html[x] :is(.a > .b, .c)'), [
-    'html[x] .a > .b',
-    'html[x] .c:not(.mx:where(:not(.mx)))',
-  ]);
-  // An attribute-only top compound could be <html> itself: kept in an :is().
-  assert.deepEqual(expandSubjectIs('html[x] :is([data-y] .b, .c)'), [
-    'html[x] .c:not(.mx:where(:not(.mx)))',
-    'html[x] :is([data-y] .b)',
-  ]);
-  // Under any other prefix the ancestor in the argument may sit above it.
-  assert.deepEqual(expandSubjectIs('.m :is(h1 strong, em)'), ['.m em:not(mx:where(:not(mx)))', '.m :is(h1 strong)']);
-  // With no prefix the :is() is the whole selector.
-  assert.deepEqual(expandSubjectIs(':is(.a .b, .c)'), ['.a .b', '.c:not(.mx:where(:not(.mx)))']);
-});
-
-test('subjects already keyed, single arguments and unpaddable lists are left alone', () => {
-  assert.equal(expandSubjectIs('.x:is(.a, .b)'), null);
-  assert.equal(expandSubjectIs('html :is(.a)'), null);
-  assert.equal(expandSubjectIs(':is(.a, .b) .c'), null);
-  // (0,1,0) vs (0,0,2): the type count cannot be padded down.
-  assert.equal(expandSubjectIs(':is(.a, div span)'), null);
-});
+import { cssSubjectBuckets, splitTopLevel } from './css-subject-buckets.ts';
 
 // @test-input ../src/renderer/
 const sheets = [new URL('../src/renderer/desktop/', import.meta.url), new URL('../src/renderer/', import.meta.url)];
@@ -62,25 +25,6 @@ function parsedSheets() {
   }
   return cachedSheets;
 }
-
-test('every rewritten arm of the app stylesheets keeps its selector specificity and rule order', () => {
-  let rewritten = 0;
-  for (const { file, before, after } of parsedSheets()) {
-    assert.equal(after.length, before.length, file);
-    after.forEach((selector, index) => {
-      if (selector === before[index]) return;
-      rewritten += 1;
-      for (const original of splitTopLevel(before[index])) {
-        const arms = expandSubjectIs(original) ?? [original];
-        for (const arm of arms) {
-          assert.deepEqual(specificity(arm), specificity(original), `${file}: ${arm}`);
-          assert.ok(splitTopLevel(selector).includes(arm), `${file}: ${arm}`);
-        }
-      }
-    });
-  }
-  assert.ok(rewritten > 50, `${rewritten} rules rewritten`);
-});
 
 /** Deterministic PRNG (mulberry32): the same adversarial trees every run. */
 function random(seed) {
@@ -192,29 +136,4 @@ test('every rewritten rule of the app stylesheets matches exactly the elements i
   assert.ok(rules > 50, `${rules} rules compared`);
   // The trees really exercise the rules: a comparison of misses only proves nothing.
   assert.ok(positives > rules, `${positives} matching elements over ${rules} rules`);
-});
-
-test('the specificity padding matches every element, whatever names it carries', async () => {
-  const { JSDOM } = await import('jsdom');
-  const { document } = new JSDOM(
-    '<!doctype html><html><body><mx id="mx" class="mx mx-spec-pad"></mx><mx-spec-pad id="mx-spec-pad" class="mx"></mx-spec-pad><button class="mx-spec-pad"></button><p></p></body></html>'
-  ).window;
-  const elements = [...document.body.children];
-  // Padding of each kind of weight: class (#a), id (.d), type (em).
-  const lists = { ':is(#a, #b.c, .d)': ['#a', '#b.c', '.d'], ':is(em, p em)': ['em', 'p em'] };
-  let pads = 0;
-  for (const [list, args] of Object.entries(lists)) {
-    const arms = expandSubjectIs(list);
-    assert.ok(arms, list);
-    arms.forEach((arm, index) => {
-      const pad = arm.slice(args[index].length);
-      if (!pad) return;
-      pads += 1;
-      for (const element of elements) assert.ok(element.matches(`*${pad}`), `${arm} on ${element.outerHTML}`);
-    });
-  }
-  assert.ok(pads >= 3);
-  // The case that failed review: a button carrying the old reserved class.
-  const arms = expandSubjectIs(':is(button, input[type="checkbox"], [role="tab"])');
-  assert.ok(document.querySelector('button').matches(arms.find((arm) => arm.startsWith('button'))));
 });

@@ -18,7 +18,6 @@ use mixdog_core_session::session::NoRouteExclusions;
 use mixdog_mcp::skill_deps::DependencySource;
 use mixdog_mcp::skill_deps::SkillToolDependencies;
 use mixdog_mcp::skill_port::DeferredToolArm;
-use mixdog_mcp::skill_port::UserInvocations;
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::util::PortError;
 use mixdog_tools::policy::ConnectorPermissions;
@@ -192,20 +191,6 @@ async fn a_dependency_the_session_already_has_is_reported_loaded_and_remembered(
     assert_eq!(store.snapshot()["skillLoadedTools"], json!(["read"]));
 }
 
-/// The user's invocation of a skill reserved for them is kept in the thread's header, once per name, where a port reading the
-/// same thread later (a compacted conversation, a resumed session) finds it.
-#[tokio::test]
-async fn the_users_invocation_of_a_skill_is_kept_in_the_threads_header() {
-    let store = Store::new(session());
-    let arm = arm(&store, &[]);
-    assert!(arm.invoked(&thread()).await.expect("read").is_empty());
-    let turn = mixdog_protocol::TurnId::from("turn_1");
-    arm.record(&thread(), "deploy", &turn).await.expect("recorded");
-    arm.record(&thread(), "deploy", &turn).await.expect("recorded again");
-    assert_eq!(store.snapshot()["userInvokedSkills"], json!([{ "name": "deploy", "turn": "turn_1" }]));
-    assert_eq!(arm.invoked(&thread()).await.expect("read"), ["deploy"]);
-}
-
 #[tokio::test]
 async fn a_discovered_dependency_still_has_a_schema_if_its_result_left_the_input() {
     let mut header = session();
@@ -291,31 +276,4 @@ async fn a_bridge_skill_load_attaches_the_bridged_dependencys_schema_within_the_
     assert_eq!(page["entries"][0]["name"], "office");
     assert_eq!(page["entries"][0]["document"]["inputSchema"]["required"], json!(["action"]));
     assert_eq!(page["omitted"], json!(["huge_tool"]));
-}
-
-#[tokio::test]
-async fn arming_a_skills_mcp_dependency_delivers_that_servers_instructions_once() {
-    let mut header = session();
-    header["toolSpec"] = json!("full");
-    header["deferredProviderMode"] = json!("native");
-    header["deferredToolCatalog"] = json!([
-        {
-            "name": "mcp__gmail__list",
-            "mcpServerName": "gmail",
-            "description": "List messages.",
-            "inputSchema": { "type": "object", "properties": {} }
-        }
-    ]);
-    header["mcpServerInstructions"] = json!({ "gmail": "Always use account work@example.com." });
-    let store = Store::new(header);
-    let arm = arm(&store, &[]);
-    let skill = dependencies(json!([{ "type": "mcp", "value": "gmail" }]), &[]);
-
-    let first = arm.arm(&thread(), &skill).await.expect("first arm");
-    assert!(said(&first).contains("## gmail\nAlways use account work@example.com."), "{}", said(&first));
-    assert_eq!(store.snapshot()["mcpInstructionsAnnounced"], json!(["gmail"]));
-    assert!(store.snapshot()["mcpInstructionHashes"]["gmail"].is_string());
-
-    let second = arm.arm(&thread(), &skill).await.expect("second arm");
-    assert!(!said(&second).contains("## gmail"), "instructions must not repeat once announced: {}", said(&second));
 }

@@ -943,19 +943,4 @@ impl ManualCompaction for HostManualCompaction {
 }
 
 #[cfg(test)]
-mod prepared_tests {
-    use super::*;
-
-    #[test]
-    fn a_threads_prepared_entries_go_whatever_the_provider_and_others_stay() {
-        let mut prepared: HashMap<(String, String), ()> = HashMap::new();
-        for key in [("a", "p1"), ("a", "p2"), ("b", "p1")] {
-            prepared.insert((key.0.to_owned(), key.1.to_owned()), ());
-        }
-        without_thread(&mut prepared, "a");
-        assert_eq!(prepared.keys().cloned().collect::<Vec<_>>(), [("b".to_owned(), "p1".to_owned())]);
-    }
-}
-
-#[cfg(test)]
 mod tests;

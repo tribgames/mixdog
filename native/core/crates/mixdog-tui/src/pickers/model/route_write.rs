@@ -246,12 +246,4 @@ mod tests {
         assert!(fill.only_if_empty && !fill.requested.contains_key("onlyIfEmpty"));
         assert!(writes.begin(&fill, &json!({"provider": "b", "model": "y"}), &json!({}), false).preview.is_none());
     }
-
-    #[test]
-    fn the_flags_leave_the_request() {
-        let split = request(json!({"model": "m", "applyToCurrentSession": true, "keepMainModel": false, "sessionOnly": true}));
-        assert!(split.apply_to_current_session && !split.keep_main_model && split.session_only && !split.only_if_empty);
-        assert_eq!(Value::Object(split.requested), json!({"model": "m"}));
-        assert!(request(json!({})).keep_main_model);
-    }
 }

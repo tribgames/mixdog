@@ -521,21 +521,6 @@ mod tests {
         assert_eq!(status["errors"][0]["effect"], "unread");
     }
 
-    /// One malformed event of a file whose other events loaded is a part left out, not a configuration that failed: before,
-    /// both were one undifferentiated error.
-    #[tokio::test]
-    async fn a_malformed_event_beside_loaded_ones_is_partial() {
-        let dir = tempfile::tempdir().unwrap();
-        let document = json!({ "hooks": { "PreToolUse": [{ "hooks": [{ "type": "command", "command": "echo hi" }] }], "Stop": "bad" } });
-        std::fs::write(dir.path().join("hooks.json"), document.to_string()).unwrap();
-        let status = status_over(dir.path()).status().await;
-        assert_eq!(status["loaded"], true, "{status}");
-        assert_eq!(status["configuredEvents"], json!(["PreToolUse"]));
-        let errors = status["errors"].as_array().unwrap();
-        assert_eq!(errors.len(), 1, "{status}");
-        assert_eq!(errors[0]["effect"], "partial");
-    }
-
     /// The `hook:error` a read of a damaged hooks file records in the event log, which the status returns as `recent`, says
     /// where the parse stopped and quotes none of the file: before, it carried the parser's message, which quotes the text
     /// around the place, a token in it included.

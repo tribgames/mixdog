@@ -179,18 +179,6 @@ impl ListHost {
         }
     }
 
-    /// Tests: the invalidation a concurrent caller makes, if it can take the cache lock now. `false`: the lock is held.
-    #[cfg(test)]
-    pub(super) fn invalidate_unless_locked(&self) -> bool {
-        use std::sync::TryLockError;
-        match self.cache.try_lock() {
-            Ok(mut cache) => cache.invalidate(),
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner().invalidate(),
-            Err(TryLockError::WouldBlock) => return false,
-        }
-        true
-    }
-
     fn cache(&self) -> std::sync::MutexGuard<'_, CacheState> {
         self.cache.lock().unwrap_or_else(PoisonError::into_inner)
     }

@@ -63,8 +63,8 @@ const OTHER_KEY = controllerKey(9);
 
 test('the phone key reaches check and the elevated install', async () => {
   const { port, calls } = fakePort({ states: ['not-installed', 'installed'], elevations: [0] });
-  assert.equal((await createSecureDesktopInstaller(port).request(KEY)).outcome, 'installed');
-  assert.deepEqual(calls.elevateKeys, [KEY]);
+  assert.deepEqual(await createSecureDesktopInstaller(port).request(KEY), { outcome: 'installed', state: 'installed' });
+  assert.deepEqual(calls.elevateKeys, [KEY], 'one prompt');
   assert.deepEqual(calls.checkKeys, [KEY, KEY]);
 });
 
@@ -106,32 +106,19 @@ test('a second phone does not join or take over another phone’s running reques
   assert.deepEqual(calls.elevateKeys, [KEY]);
 });
 
-test('check exit codes map to the install state the phone sees', () => {
-  assert.equal(installStateFromCheckExit(0), 'installed');
-  assert.equal(installStateFromCheckExit(1), 'not-installed');
-  assert.equal(installStateFromCheckExit(2), 'outdated');
-  assert.equal(installStateFromCheckExit(3), 'unavailable');
-  assert.equal(installStateFromCheckExit(4), 'other-user');
-});
-
-test('a request installs a missing helper with one prompt', async () => {
-  const { port, calls } = fakePort({ states: ['not-installed', 'installed'], elevations: [0] });
-  const result = await createSecureDesktopInstaller(port).request(KEY);
-  assert.deepEqual(result, { outcome: 'installed', state: 'installed' });
-  assert.equal(calls.elevate, 1);
-});
-
-test('a request updates an outdated helper and reports it as an update', async () => {
-  const { port, calls } = fakePort({ states: ['outdated', 'installed'], elevations: [0] });
-  assert.deepEqual(await createSecureDesktopInstaller(port).request(KEY), { outcome: 'updated', state: 'installed' });
-  assert.equal(calls.elevate, 1);
-});
-
-test('a stale check is offered as an update to approve, distinct from a fresh install', () => {
-  // check exit 2 (stale) is the outdated state, offered as "approve update".
-  assert.equal(installOfferFor(installStateFromCheckExit(2)), 'update');
-  assert.equal(installOfferFor(installStateFromCheckExit(1)), 'install');
-  for (const exitCode of [0, 3, 4]) assert.equal(installOfferFor(installStateFromCheckExit(exitCode)), 'none');
+test('check exit codes map to the install state the phone sees, and to what it is offered', () => {
+  for (const [exitCode, state, offer] of [
+    [0, 'installed', 'none'],
+    [1, 'not-installed', 'install'],
+    [2, 'outdated', 'update'],
+    [3, 'unavailable', 'none'],
+    [4, 'other-user', 'none'],
+    [SECURE_DESKTOP_NOT_ENROLLED_EXIT, 'not-enrolled', 'update'],
+    [99, 'unavailable', 'none'],
+  ]) {
+    assert.equal(installStateFromCheckExit(exitCode), state, `exit ${exitCode}`);
+    assert.equal(installOfferFor(state), offer, state);
+  }
 });
 
 test('a current, unavailable, or other-user helper never prompts', async () => {
@@ -481,12 +468,6 @@ test('a not-enrolled phone is enrolled, never reinstalled (its key set is kept)'
     credential: undefined,
     delegated: undefined,
   });
-});
-
-test('check exit 7 maps to not-enrolled and offers an enroll, not a reinstall', () => {
-  assert.equal(installStateFromCheckExit(SECURE_DESKTOP_NOT_ENROLLED_EXIT), 'not-enrolled');
-  assert.equal(installStateFromCheckExit(99), 'unavailable', 'unknown codes still fall back');
-  assert.equal(installOfferFor('not-enrolled'), 'update');
 });
 
 test('only one admin action runs at a time across phones (rate limit, no retry)', async () => {

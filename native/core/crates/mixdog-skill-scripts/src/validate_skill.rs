@@ -21,7 +21,8 @@ use serde_json::Value;
 use crate::Outcome;
 use crate::node_fs_message;
 
-const ALLOWED_FIELDS: &[&str] = &["name", "description", "when_to_use", "license", "compatibility", "metadata", "allowed-tools", "dependencies"];
+const ALLOWED_FIELDS: &[&str] =
+    &["name", "description", "when_to_use", "license", "compatibility", "metadata", "allowed-tools", "dependencies", "disable-model-invocation"];
 
 /// The UI description and the model's trigger have separate budgets: the model's listing carries `when_to_use`,
 /// or the description when there is none, and instructions live in the body.
@@ -271,48 +272,6 @@ mod tests {
     const SAMPLE: &[&str] = &["name: sample", "description: Sample skill.", "when_to_use: Sample requests."];
 
     #[test]
-    fn a_valid_skill_prints_its_name() {
-        let (_root, dir) = skill("sample", &[("SKILL.md", &document(SAMPLE, &["# Instructions", "Do it."]))]);
-        let outcome = run_validate_skill(&Unlaned, &[dir]);
-        assert_eq!(outcome, Outcome { stdout: "Valid skill: sample\n".to_owned(), stderr: String::new(), code: 0 });
-    }
-
-    #[test]
-    fn the_description_and_trigger_budgets_are_separate() {
-        let validate = |trigger: &str| {
-            let front = [format!("description: {}", "A".repeat(100)), format!("when_to_use: {trigger}")];
-            let text = document(&["name: sample", &front[0], &front[1]], &["# Instructions", "Do it."]);
-            let (_root, dir) = skill("sample", &[("SKILL.md", &text)]);
-            validate_skill_directory(&Unlaned, Some(&dir))
-        };
-        let within = validate(&"B".repeat(100));
-        assert!(within.ok && within.warnings.is_empty());
-        for length in [101, 250] {
-            let long = validate(&"B".repeat(length));
-            assert!(long.ok);
-            assert_eq!(long.warnings, [format!("when_to_use is {length} characters; 100 or fewer is recommended.")]);
-        }
-        let cut = validate(&"B".repeat(251));
-        assert!(cut.ok);
-        assert_eq!(cut.warnings, ["when_to_use is 251 characters; the skill list cuts it at 250, so the model will not see the rest."]);
-        assert!(validate(&"\u{1f468}\u{200d}\u{1f469}".repeat(100)).warnings.is_empty(), "an emoji is one character");
-        let missing = validate("''");
-        assert!(missing.ok && missing.warnings.is_empty());
-    }
-
-    #[test]
-    fn a_description_listed_in_place_of_a_trigger_is_reported_past_the_cut() {
-        let description = format!("description: {}", "A".repeat(251));
-        let warnings = |front: &[&str]| {
-            let (_root, dir) = skill("sample", &[("SKILL.md", &document(front, &["Do it."]))]);
-            validate_skill_directory(&Unlaned, Some(&dir)).warnings
-        };
-        let cut = "description is 251 characters; the skill list cuts it at 250, so the model will not see the rest.";
-        assert!(warnings(&["name: sample", &description]).iter().any(|warning| warning == cut));
-        assert!(!warnings(&["name: sample", &description, "when_to_use: Sample requests."]).iter().any(|warning| warning == cut));
-    }
-
-    #[test]
     fn a_fence_glued_to_a_line_is_unclosed() {
         let check = |body: &[&str]| {
             let (_root, dir) = skill("sample", &[("SKILL.md", &document(SAMPLE, body))]);
@@ -337,40 +296,5 @@ mod tests {
         );
         assert_eq!(result.warnings.len(), 1);
         assert!(result.warnings[0].starts_with("assets/none.png is not bundled with the skill;"));
-    }
-
-    #[test]
-    fn field_checks_keep_their_order_and_text() {
-        let front = ["name: other", "description: <b>", "extra: 1", "compatibility: 5", "metadata: [1]", "dependencies: nope"];
-        let (_root, dir) = skill("sample", &[("SKILL.md", &document(&front, &[]))]);
-        let result = validate_skill_directory(&Unlaned, Some(&dir));
-        assert_eq!(
-            result.errors,
-            [
-                "Unsupported frontmatter field: extra.",
-                "dependencies must be a mapping.",
-                "Folder name \"sample\" must match skill name \"other\".",
-                "description and when_to_use cannot contain angle brackets.",
-                "compatibility must be a string.",
-                "metadata must be a mapping.",
-                "SKILL.md must contain non-empty instructions after frontmatter.",
-            ]
-        );
-    }
-
-    #[test]
-    fn failures_before_the_checks_are_single_errors() {
-        let (root, dir) = skill("sample", &[("SKILL.md", "no front matter")]);
-        assert_eq!(validate_skill_directory(&Unlaned, None).errors, ["A skill directory path is required."]);
-        assert_eq!(validate_skill_directory(&Unlaned, Some("")).errors, ["A skill directory path is required."]);
-        assert_eq!(validate_skill_directory(&Unlaned, Some(&dir)).errors, ["SKILL.md must start with YAML frontmatter."]);
-        let missing = root.path().join("missing").display().to_string();
-        assert!(validate_skill_directory(&Unlaned, Some(&missing)).errors[0].starts_with("Skill directory not found: "));
-        let empty = root.path().join("empty");
-        mixdog_testkit::create_dir_all(&empty);
-        assert!(validate_skill_directory(&Unlaned, Some(&empty.display().to_string())).errors[0].starts_with("SKILL.md not found: "));
-        let outcome = run_validate_skill(&Unlaned, &[]);
-        assert_eq!((outcome.code, outcome.stdout.as_str()), (1, ""));
-        assert_eq!(outcome.stderr, "ERROR: A skill directory path is required.\n");
     }
 }

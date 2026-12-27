@@ -45,7 +45,7 @@ test('undo and redo across a reload that changed the line endings return the exa
   }
 });
 
-test('a reload that changed only the line endings is one undo step', () => {
+test('a reload that changed only the line endings is one undo step; a text without a line break keeps them', () => {
   const model = textModel('one\r\ntwo\r\n');
   replaceEditorModelText(model, 'one\ntwo\n');
   model.undo();
@@ -53,6 +53,11 @@ test('a reload that changed only the line endings is one undo step', () => {
   assert.equal(model.canUndo(), false);
   model.redo();
   assert.equal(model.getValue(), 'one\ntwo\n');
+  replaceEditorModelText(model, 'single line');
+  assert.equal(model.getEOL(), '\n');
+  const crlf = textModel('a\r\nb');
+  replaceEditorModelText(crlf, 'single line');
+  assert.equal(crlf.getEOL(), '\r\n');
 });
 
 test('a reload keeps the indentation of a blank line the user has just made', () => {

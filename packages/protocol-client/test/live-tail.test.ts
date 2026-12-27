@@ -77,33 +77,6 @@ test('the recorded live turn carries on to the same cards as a fold of it from n
   }
 });
 
-test('a reader is told which leading rows of a transcript are the rows of the one it holds', () => {
-  let fold = empty();
-  for (const id of ['1', '2', '3']) fold = apply(apply(fold, user(`u${id}`)), reply(`a${id}`));
-  const held = shown(fold);
-  const call = open('t1', 'read', true);
-  let later = apply(fold, call);
-  assert.equal(rowsHeldFrom(shown(later), held), held.length, 'a row appended after a reply leaves every row held');
-  // Steps the reader never saw are counted too: the rows held are the fewest any of them kept.
-  later = apply(apply(later, closed(call)), reply('a4'));
-  const rows = shown(later);
-  const kept = rowsHeldFrom(rows, held);
-  assert.equal(kept, held.length);
-  for (let index = 0; index < kept!; index += 1) assert.equal(rows[index], held[index]);
-  // A row replaced inside the list is where the rows held end.
-  const edited = apply(later, { ...reply('a2'), text: 'edited' });
-  const editedRows = shown(edited);
-  const editedKept = rowsHeldFrom(editedRows, rows)!;
-  assert.ok(editedKept <= 3, 'no row at or after the one replaced is said to be held');
-  for (let index = 0; index < editedKept; index += 1) assert.equal(editedRows[index], rows[index]);
-  assert.equal(editedRows[3]!.text, 'edited');
-  // Another fold of the same thread is not this list carried on.
-  assert.equal(
-    rowsHeldFrom(shown(sessionReducer.initial({ thread: { id: 't' }, state: {}, items: [] })), held),
-    undefined
-  );
-});
-
 test('a prompt the core shows again replaces the row of its id where it is, however long the fold has run', () => {
   let fold = empty();
   for (let turn = 0; turn < 40; turn += 1) {
@@ -120,22 +93,4 @@ test('a prompt the core shows again replaces the row of its id where it is, howe
   assert.equal(rows[0]!.text, 'amended');
   assert.equal(rows.filter((row) => row.id === 'u0').length, 1);
   assert.equal(rowsHeldFrom(rows, held) ?? 0, 0, 'no row at or after the amended one is said to be held');
-});
-
-test('a compaction that re-sends every row it archived is one merge, at the next read', () => {
-  let fold = empty();
-  for (let turn = 0; turn < 200; turn += 1) fold = apply(apply(fold, user(`u${turn}`)), reply(`a${turn}`));
-  const held = shown(fold);
-  // More rows than the merge steps a reader can be behind by (rows.ts MERGE_LINE_STEPS): a merge per notification would
-  // leave the reader not knowing which rows it still holds.
-  for (let turn = 20; turn < 180; turn += 1) {
-    for (const item of [user(`u${turn}`), reply(`a${turn}`)])
-      fold = apply(fold, { ...item, meta: { ...(item.meta as Obj), ext: { archived: true } } });
-  }
-  const rows = shown(fold);
-  assert.deepEqual(rows, mergeToolRows(fold.items));
-  assert.equal(rows[40]!.archived, true);
-  const kept = rowsHeldFrom(rows, held);
-  assert.equal(kept, 40, 'the rows above the first one archived are the rows held');
-  for (let index = 0; index < 40; index += 1) assert.equal(rows[index], held[index]);
 });

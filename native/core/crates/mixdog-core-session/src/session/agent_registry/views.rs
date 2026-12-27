@@ -625,12 +625,6 @@ impl Views {
         self.derived.get(session).is_some_and(|derived| derived.row.is_some())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    pub(super) fn scopes_held(&self) -> usize {
-        self.scoped.len()
-    }
-
     /// A session was written: its row and tombstone are read again before the next read.
     pub(super) fn touched(&mut self, session: &str) {
         if self.dirty_set.insert(session.to_owned()) {

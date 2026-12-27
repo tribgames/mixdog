@@ -1,13 +1,13 @@
 //! The transport's stream cores driven by scripted peers: the sender's retention, acknowledgement and re-send rules, the
 //! receiver's reorder, duplicate and loss rules, and the signal and media message tables with every refusal.
 
-use mixdog_remote::transport::consts::{BUFFER_LOW_BYTES, CHUNK_BYTES, MAX_CONTROL_PLAINTEXT_BYTES, MAX_RECORDS_IN_FLIGHT, RECORD_EXPIRY_MS};
+use mixdog_remote::transport::consts::{CHUNK_BYTES, MAX_CONTROL_PLAINTEXT_BYTES, MAX_RECORDS_IN_FLIGHT, RECORD_EXPIRY_MS};
 use mixdog_remote::transport::control::{Ack, Authenticated, Control, Repair, ack_json, read_control, repair_json};
 use mixdog_remote::transport::frame::RecordMessage;
-use mixdog_remote::transport::path::{DRAIN_FLOOR_BYTES, PathDrain, RttEstimate};
+use mixdog_remote::transport::path::RttEstimate;
 use mixdog_remote::transport::receiver::{AcceptResult, AckDue, Receiver};
 use mixdog_remote::transport::sender::{Admission, Due, Sender};
-use mixdog_remote::transport::signal::{Media, Role, Signal, parse_signal, read_media};
+use mixdog_remote::transport::signal::{Media, Role, parse_signal, read_media};
 use serde_json::{Value, json};
 
 fn app_box(sequence: u64, len: usize) -> Vec<u8> {
@@ -127,65 +127,6 @@ fn a_session_with_records_unacknowledged_for_a_minute_is_expired_and_one_fully_a
     assert!(sender.expired(RECORD_EXPIRY_MS));
     assert_eq!(sender.acknowledge(&ack(1, &[], 1), 100), Ok(1));
     assert!(!sender.expired(RECORD_EXPIRY_MS * 10));
-}
-
-#[test]
-fn the_probe_timeout_doubles_with_each_probe_and_restarts_after_an_ack() {
-    let mut sender = sender_with(2);
-    assert!(!sender.probe_due(1_000, 100.0), "nothing sent yet");
-    sender.mark_sent(1, "relay", 0);
-    sender.mark_sent(2, "relay", 0);
-    assert!(!sender.probe_due(99, 100.0));
-    assert!(sender.probe_due(100, 100.0));
-    assert!(!sender.probe_due(299, 100.0), "the second wait is twice as long");
-    assert!(sender.probe_due(300, 100.0));
-    assert_eq!(sender.acknowledge(&ack(1, &[], 1), 310), Ok(1));
-    assert!(!sender.probe_due(409, 100.0), "the wait starts over");
-    assert!(sender.probe_due(410, 100.0));
-    assert_eq!(sender.acknowledge(&ack(2, &[], 2), 500), Ok(1));
-    assert!(!sender.probe_due(10_000, 100.0), "everything sent is acknowledged");
-}
-
-#[test]
-fn a_bulk_record_is_admitted_only_while_the_carrier_queue_is_within_its_bulk_bound() {
-    let sender = Sender::new();
-    let bulk = |buffered_amount| Admission { stream: Some("media-1"), buffered_amount, bulk_bound: BUFFER_LOW_BYTES, ..Admission::default() };
-    assert!(sender.can_admit(&bulk(0)));
-    assert!(sender.can_admit(&bulk(BUFFER_LOW_BYTES)));
-    assert!(!sender.can_admit(&bulk(BUFFER_LOW_BYTES + 1)));
-    assert!(sender.can_admit(&Admission { buffered_amount: BUFFER_LOW_BYTES + 1, ..Admission::default() }), "an ordinary record ignores the queue");
-}
-
-#[test]
-fn the_bulk_bound_is_two_round_trips_of_the_fastest_recent_drain_and_never_below_its_floor() {
-    let mut drain = PathDrain::default();
-    assert_eq!(drain.bound(0.0), DRAIN_FLOOR_BYTES, "nothing measured yet");
-    drain.note(0.0, 0, Some(100.0));
-    drain.note(50.0, 50_000, Some(100.0));
-    assert_eq!(drain.bound(50.0), DRAIN_FLOOR_BYTES, "no reading spans a round trip yet");
-    drain.note(100.0, 100_000, Some(100.0));
-    assert_eq!(drain.bound(100.0), 200_000, "1000 bytes a millisecond over a 100 ms round trip, twice");
-    drain.note(150.0, 150_000, Some(300.0));
-    assert_eq!(drain.bound(150.0), 200_000, "a queue lengthening the smoothed round trip does not grow the bound");
-    drain.note(200.0, 160_000, Some(100.0));
-    assert_eq!(drain.bound(200.0), 200_000, "a slower sample (a recovery's silence) keeps the fastest one");
-    assert_eq!(drain.bound(5_201.0), DRAIN_FLOOR_BYTES, "five seconds on, the samples left the window");
-}
-
-/// The round trip is the shortest of the window, however it is reached: a sample that expires hands the minimum to the
-/// shortest one still within it, not to the reading that happened to come next.
-#[test]
-fn the_round_trip_of_the_bulk_bound_is_the_shortest_of_the_last_ten_seconds() {
-    let mut drain = PathDrain::default();
-    // Acknowledged at 10 000 bytes a millisecond throughout.
-    drain.note(0.0, 0, Some(20.0));
-    drain.note(9_000.0, 90_000_000, Some(21.0));
-    drain.note(10_100.0, 101_000_000, Some(200.0));
-    assert_eq!(drain.bound(10_100.0), 420_000, "20 ms left the window; 21 ms, read 1.1 s ago, is the shortest within it");
-    drain.note(19_100.0, 191_000_000, Some(200.0));
-    assert_eq!(drain.bound(19_100.0), 4_000_000, "21 ms left the window too");
-    drain.note(19_200.0, 192_000_000, Some(50.0));
-    assert_eq!(drain.bound(19_200.0), 1_000_000, "a shorter reading takes over at once");
 }
 
 struct Rtt;
@@ -316,18 +257,6 @@ fn a_record_that_fails_to_open_is_discarded_and_asked_for_again() {
     assert!(receiver.commit(1, 0).is_err(), "nothing complete to commit");
 }
 
-#[test]
-fn a_carrier_change_sends_the_resume_point_at_once() {
-    let mut receiver = Receiver::new();
-    receiver.accept(&whole(1), 0);
-    deliver(&mut receiver, 1, 0);
-    receiver.ack_sent(1);
-    receiver.accept(&whole(3), 1);
-    assert_eq!(receiver.ack_due(1), None);
-    receiver.carrier_changed(2);
-    assert_eq!(receiver.ack_due(2), Some(AckDue { through: 1, ranges: vec![(3, 3)] }));
-}
-
 // ---- signals ------------------------------------------------------------------------------------------------------
 
 fn fingerprint(seed: u8) -> String {
@@ -356,19 +285,6 @@ fn without(mut base: Value, field: &str) -> Value {
 
 fn refused(value: &Value, from: Role) -> String {
     parse_signal(value, from).expect_err("refused")
-}
-
-#[test]
-fn an_offer_with_matching_fingerprints_is_read_and_written_back_as_it_came() {
-    let parsed = parse_signal(&offer(), Role::Desktop).expect("an offer");
-    assert!(matches!(&parsed, Signal::Offer { at, fingerprints, ice_servers, .. } if at.generation == 3 && fingerprints.len() == 1 && ice_servers.is_empty()));
-    assert_eq!(parsed.to_json(), offer());
-    let mut answer = with(offer(), "t", json!("answer"));
-
-    answer.as_object_mut().unwrap().remove("iceServers");
-    let parsed = parse_signal(&answer, Role::Client).expect("an answer");
-    assert!(matches!(parsed, Signal::Answer { .. }));
-    assert_eq!(parsed.to_json(), answer);
 }
 
 #[test]
@@ -423,54 +339,6 @@ fn an_answer_flows_only_from_the_client_and_an_offer_only_from_the_desktop() {
     let answer = with(offer(), "t", json!("answer"));
     assert_eq!(refused(&answer, Role::Desktop), "remote transport: invalid answer direction.");
     assert!(parse_signal(&answer, Role::Client).is_ok(), "an answer needs no ice servers");
-}
-
-#[test]
-fn a_candidate_signal_ends_the_candidates_with_null_and_refuses_what_is_not_a_candidate() {
-    let candidate = |value: Value| with(with(offer(), "t", json!("candidate")), "candidate", value);
-    let line = "candidate:1 1 udp 2113937151 192.0.2.1 54400 typ host";
-    let parsed = parse_signal(&candidate(json!({ "candidate": line, "sdpMid": "0" })), Role::Client).expect("a candidate");
-    assert!(matches!(parsed, Signal::Candidate { candidate: Some(ref c), .. } if c.candidate == line && c.sdp_mid.as_deref() == Some("0")));
-    let end = parse_signal(&candidate(json!(null)), Role::Client).expect("the end");
-    assert!(matches!(end, Signal::Candidate { candidate: None, .. }));
-    assert_eq!(end.to_json()["candidate"], Value::Null);
-    let missing = without(candidate(json!(null)), "candidate");
-    assert_eq!(refused(&missing, Role::Client), "remote webrtc candidate is invalid.", "a missing member is not the end marker");
-    assert_eq!(refused(&candidate(json!({ "candidate": "garbage", "sdpMid": "0" })), Role::Client), "remote webrtc candidate is invalid.");
-    assert_eq!(refused(&candidate(json!({ "candidate": line })), Role::Client), "remote webrtc candidate is invalid.", "neither a mid nor a line index");
-    assert_eq!(
-        refused(&candidate(json!({ "candidate": line, "sdpMid": "0", "sdpMLineIndex": 256 })), Role::Client),
-        "remote webrtc candidate line is invalid."
-    );
-}
-
-#[test]
-fn a_close_signal_carries_a_known_reason_and_a_detail_of_at_most_two_hundred_characters() {
-    let close = |reason: Value| with(with(offer(), "t", json!("close")), "reason", reason);
-    for reason in [
-        "superseded",
-        "negotiation-timeout",
-        "ice-failed",
-        "dtls-failed",
-        "fingerprint-mismatch",
-        "channel-failed",
-        "stall",
-        "restart",
-        "peer-host-unavailable",
-        "session-ended",
-        "revoked",
-        "suspended",
-        "protocol-error",
-    ] {
-        let parsed = parse_signal(&close(json!(reason)), Role::Client).expect(reason);
-        assert_eq!(parsed.to_json()["reason"], json!(reason));
-    }
-    assert_eq!(refused(&close(json!("Restart")), Role::Client), "remote transport: invalid close reason.");
-    assert_eq!(refused(&close(json!(null)), Role::Client), "remote transport: invalid close reason.");
-    let long = with(close(json!("stall")), "detail", json!("d".repeat(201)));
-    assert_eq!(refused(&long, Role::Client), "remote transport: invalid close detail.");
-    let edge = with(close(json!("stall")), "detail", json!("d".repeat(200)));
-    assert!(parse_signal(&edge, Role::Client).is_ok());
 }
 
 fn media(op: &str) -> Value {

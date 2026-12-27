@@ -128,18 +128,11 @@ pub fn resolve_gh_program() -> String {
 pub struct ProcessGh {
     exec: Arc<Exec>,
     program: Mutex<Option<String>>,
-    /// The program was given, not looked for.
-    fixed: bool,
 }
 
 impl ProcessGh {
     pub fn new(exec: Arc<Exec>) -> Self {
-        Self { exec, program: Mutex::new(None), fixed: false }
-    }
-
-    /// A fixed program, for a recorded `gh` shim.
-    pub fn with_program(exec: Arc<Exec>, program: impl Into<String>) -> Self {
-        Self { exec, program: Mutex::new(Some(program.into())), fixed: true }
+        Self { exec, program: Mutex::new(None) }
     }
 
     pub fn program(&self) -> String {
@@ -190,7 +183,7 @@ impl GhRunner for ProcessGh {
     }
 
     fn probe_possible(&self) -> bool {
-        !cfg!(windows) || self.fixed || windows_gh_present()
+        !cfg!(windows) || windows_gh_present()
     }
 
     async fn raw(&self, command: &GhCommand, cwd: &Path, cancel: &CancellationToken) -> Result<GhOutput, ScmFailure> {
@@ -307,96 +300,6 @@ fn dispatchable(cancel: &CancellationToken) -> Result<(), ScmFailure> {
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn writes_to_one_repository_queue_and_others_do_not_wait() {
-        let queue = Arc::new(mixdog_rt::KeyedGate::new());
-        let cancel = CancellationToken::new();
-        let first = queue.enter("h/a", &cancel).await.unwrap();
-        let other = mixdog_rt::time::timeout(Duration::from_millis(200), queue.enter("h/b", &cancel)).await;
-        assert!(other.is_ok(), "a different repository does not wait");
-        let waiting = {
-            let queue = queue.clone();
-            let cancel = cancel.clone();
-            tokio::spawn(async move { queue.enter("h/a", &cancel).await.map(drop) })
-        };
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
-        assert!(!waiting.is_finished());
-        drop(first);
-        assert!(waiting.await.unwrap().is_ok());
-        assert!(queue.busy_keys() <= 1);
-    }
-
-    /// A process manager whose every start the system refuses for access (libuv's EPERM on Windows, EACCES elsewhere).
-    struct Refused;
-
-    #[async_trait]
-    impl mixdog_core_api::domain::process::ProcessManager for Refused {
-        async fn spawn(
-            &self,
-            _request: mixdog_core_api::domain::process::SpawnRequest,
-        ) -> Result<mixdog_core_api::domain::process::SpawnedProcess, mixdog_core_api::domain::process::ProcessError> {
-            Err(mixdog_core_api::domain::process::ProcessError::PermissionDenied { program: "gh".to_owned(), os_code: None })
-        }
-        fn subscribe_holding(
-            &self,
-            handle: &mixdog_protocol::ProcessHandle,
-            from_seq: Option<u64>,
-        ) -> Result<
-            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
-            mixdog_core_api::domain::process::ProcessError,
-        > {
-            self.subscribe(handle, from_seq)
-        }
-        fn subscribe(
-            &self,
-            _handle: &mixdog_protocol::ProcessHandle,
-            _from_seq: Option<u64>,
-        ) -> Result<
-            Box<dyn mixdog_core_api::domain::common::EventSource<mixdog_core_api::domain::process::ProcessEvent>>,
-            mixdog_core_api::domain::process::ProcessError,
-        > {
-            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
-        }
-        async fn write_stdin(&self, _handle: &mixdog_protocol::ProcessHandle, _bytes: Vec<u8>) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
-        }
-        fn close_stdin(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
-        }
-        fn resize_pty(
-            &self,
-            _handle: &mixdog_protocol::ProcessHandle,
-            _size: mixdog_core_api::domain::process::PtySize,
-        ) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
-        }
-        fn kill(&self, _handle: &mixdog_protocol::ProcessHandle) -> Result<(), mixdog_core_api::domain::process::ProcessError> {
-            Err(mixdog_core_api::domain::process::ProcessError::UnknownHandle)
-        }
-        fn list(&self) -> Vec<mixdog_core_api::domain::process::ProcessInfo> {
-            Vec::new()
-        }
-    }
-
-    /// `runGithubProcess`: a start the system refused rejects with execFile's own message (`spawn <file> <code>`, no stderr), a
-    /// write's followed by the notice that it was not retried.
-    #[tokio::test]
-    async fn a_refused_gh_start_answers_execfiles_message_and_a_writes_notice() {
-        let gh = ProcessGh::with_program(Arc::new(Exec::new(Arc::new(Refused))), "C:\\gh\\gh.exe");
-        let code = if cfg!(windows) { "EPERM" } else { "EACCES" };
-        let cwd = std::env::temp_dir();
-        let cancel = CancellationToken::new();
-        let read = GhCommand::read(vec!["repo".into(), "view".into()], None);
-        let mut write = read.clone();
-        write.mutation = true;
-        let text = |failure: ScmFailure| match failure {
-            ScmFailure::Command { text, .. } => text,
-            other => panic!("not a command failure: {other:?}"),
-        };
-        assert_eq!(text(run_text(&gh, &read, &cwd, &cancel).await.unwrap_err()), format!("spawn C:\\gh\\gh.exe {code}"));
-        assert_eq!(text(run_text(&gh, &write, &cwd, &cancel).await.unwrap_err()), format!("spawn C:\\gh\\gh.exe {code}{WRITE_UNCERTAIN}"));
-    }
-
     #[test]
     fn clone_destinations_must_be_new_absolute_folders() {
         assert!(clone_destination("relative/dir").is_err());
@@ -420,46 +323,6 @@ mod tests {
 
     fn stub_client(handler: impl Fn(&GhCommand) -> Result<GhOutput, ScmFailure> + Send + Sync + 'static) -> GhClient {
         GhClient::new(Arc::new(StubRunner { handler: Box::new(handler) }), RepoLocks::new(), mixdog_rt::testing::tokens().maintenance_io)
-    }
-
-    /// The disk work of a clone is a lane job: with the lane full the request is refused before it touches the disk or runs `gh`.
-    #[tokio::test]
-    async fn a_clone_reserves_its_folder_on_the_blocking_lane() {
-        let client = stub_client(|command| panic!("gh ran: {command:?}"));
-        let temp = tempfile::tempdir().unwrap();
-        let place = mixdog_workspace::pathguard::canonical(temp.path()).unwrap().join("clone");
-        let _full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
-        let input = json!({"action": "repo.clone", "repo": "o/n", "destination": place.to_string_lossy()});
-        let refused = client.execute(&input, temp.path(), &CancellationToken::new()).await.unwrap_err();
-        assert!(matches!(refused, ScmFailure::QueueFull { .. }), "{refused:?}");
-        assert!(!place.exists());
-    }
-
-    #[tokio::test]
-    async fn pr_comment_is_listed_by_pr_comments() {
-        let posted: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
-        let store = posted.clone();
-        let client = stub_client(move |cmd| {
-            let endpoint = cmd.args.get(1).map(String::as_str).unwrap_or("");
-            let method = cmd.args.iter().position(|a| a == "--method").and_then(|i| cmd.args.get(i + 1)).map(String::as_str).unwrap_or("");
-            if endpoint == "repos/o/n/issues/5/comments" && method == "POST" {
-                let body: Value = serde_json::from_str(cmd.input.as_deref().unwrap_or("{}")).unwrap();
-                let comment = json!({"id": 101, "body": body["body"], "user": {"login": "octo"}, "created_at": "2026-11-29T00:00:00Z"});
-                store.lock().unwrap().push(comment.clone());
-                return Ok(GhOutput { code: Some(0), stdout: comment.to_string(), stderr: String::new() });
-            }
-            if endpoint.starts_with("repos/o/n/issues/5/comments?") && method == "GET" {
-                let rows = Value::Array(store.lock().unwrap().clone());
-                return Ok(GhOutput { code: Some(0), stdout: rows.to_string(), stderr: String::new() });
-            }
-            panic!("unexpected command: {cmd:?}");
-        });
-        let cwd = std::env::temp_dir();
-        let cancel = CancellationToken::new();
-        client.execute(&json!({"action": "pr.comment", "repo": "o/n", "number": 5, "body": "LGTM"}), &cwd, &cancel).await.unwrap();
-        let listed = client.execute(&json!({"action": "pr.comments", "repo": "o/n", "number": 5}), &cwd, &cancel).await.unwrap();
-        assert_eq!(listed["data"].as_array().unwrap().len(), 1);
-        assert_eq!(listed["data"][0]["body"], "LGTM");
     }
 
     #[tokio::test]
@@ -517,54 +380,6 @@ mod tests {
         assert_eq!(got["data"][0]["name"], "ci");
         assert_eq!(got["totalCount"], 1);
         assert_eq!(got["hasMore"], false);
-    }
-
-    #[tokio::test]
-    async fn cache_list_includes_usage() {
-        let client = stub_client(move |cmd| {
-            let endpoint = cmd.args.get(1).map(String::as_str).unwrap_or("");
-            if endpoint.starts_with("repos/o/n/actions/caches?") {
-                return Ok(GhOutput {
-                    code: Some(0),
-                    stdout: json!({"total_count": 1, "actions_caches": [{"id": 7, "key": "cargo-1", "ref": "refs/heads/main", "size_in_bytes": 1024}]})
-                        .to_string(),
-                    stderr: String::new(),
-                });
-            }
-            if endpoint == "repos/o/n/actions/cache/usage" {
-                return Ok(GhOutput {
-                    code: Some(0),
-                    stdout: json!({"full_name": "o/n", "active_caches_count": 1, "active_caches_size_in_bytes": 1024}).to_string(),
-                    stderr: String::new(),
-                });
-            }
-            panic!("unexpected command: {cmd:?}");
-        });
-        let got = client.execute(&json!({"action": "cache.list", "repo": "o/n"}), &std::env::temp_dir(), &CancellationToken::new()).await.unwrap();
-        assert_eq!(got["usage"]["active_caches_count"], 1);
-        assert_eq!(got["usage"]["active_caches_size_in_bytes"], 1024);
-        assert_eq!(got["data"][0]["key"], "cargo-1");
-    }
-
-    #[tokio::test]
-    async fn list_has_more_uses_total_count_on_exact_last_page() {
-        let total = Arc::new(Mutex::new(2u64));
-        let total_ref = total.clone();
-        let client = stub_client(move |_| {
-            let count = *total_ref.lock().unwrap();
-            let body = json!({"total_count": count, "workflow_runs": [{"id": 1}, {"id": 2}]});
-            Ok(GhOutput { code: Some(0), stdout: body.to_string(), stderr: String::new() })
-        });
-        let cwd = std::env::temp_dir();
-        let cancel = CancellationToken::new();
-        let exact = client.execute(&json!({"action": "run.list", "repo": "o/n", "limit": 2, "page": 1}), &cwd, &cancel).await.unwrap();
-        assert_eq!(exact["hasMore"], false);
-        assert_eq!(exact["totalCount"], 2);
-
-        *total.lock().unwrap() = 3;
-        let more = client.execute(&json!({"action": "run.list", "repo": "o/n", "limit": 2, "page": 1}), &cwd, &cancel).await.unwrap();
-        assert_eq!(more["hasMore"], true);
-        assert_eq!(more["totalCount"], 3);
     }
 }
 

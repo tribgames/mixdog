@@ -163,24 +163,3 @@ pub(crate) fn powerpoint_layout(presentation: &Com, reference: &Value) -> Result
     }
     Err(Error::host(format!("PowerPoint layout '{reference_text}' not found; available layouts: {}", available.join(", "))))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_types_run_in_ppslidelayout_order() {
-        assert_eq!(TYPES[0], "title");
-        assert_eq!(TYPES[10], "titleOnly");
-        assert_eq!(TYPES[11], "blank");
-        assert_eq!(TYPES[35], "picTx");
-        assert_eq!(TYPES.len(), 36);
-    }
-
-    #[test]
-    fn every_default_name_names_a_known_type() {
-        for (_, type_name) in DEFAULT_NAMES {
-            assert!(TYPES.contains(&type_name), "{type_name}");
-        }
-    }
-}

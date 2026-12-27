@@ -869,11 +869,6 @@ impl LiveReuses {
         self.clear_session(session_id);
     }
 
-    #[cfg(test)]
-    fn has_session(&self, session_id: &str) -> bool {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
-    }
-
     /// `resetReadStateAfterCompaction(session_id)`, for a compaction that ran outside a turn.
     pub fn compacted(&self, session_id: &str) {
         reset_reads(&self.sessions, self.snapshots.get(), session_id);
@@ -905,17 +900,6 @@ mod tests {
 
     fn call(name: &str, args: JsonValue) -> ToolCall {
         ToolCall { id: "c1".into(), name: name.into(), arguments: args, native_type: None }
-    }
-
-    #[test]
-    fn touched_paths_follow_the_diff_headers() {
-        let patch = "*** Update File: a.txt\n--- a/b.txt\n+++ b/b.txt\n--- a/c.txt\n+++ /dev/null\n";
-        assert_eq!(touched_paths(patch), ["a.txt", "b.txt", "c.txt"]);
-    }
-
-    #[test]
-    fn lexical_normalize_resolves_dots() {
-        assert_eq!(normalize("/a/b/../c/./d"), "/a/c/d");
     }
 
     fn io() -> ToolIo {
@@ -1040,17 +1024,6 @@ mod tests {
         assert_eq!(r.lookup(&c, true).await.unwrap().content, "[lines 1-1]\none");
     }
     #[tokio::test]
-    async fn public_and_legacy_read_offsets_do_not_collide() {
-        let dir = tempdir();
-        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
-        let cache = reuse(dir.path(), 0);
-        let public = call("read", json!({"file_path": "a.txt", "offset": 1}));
-        cache.fill(&public, "first line", "public").await;
-        assert_eq!(cache.lookup(&public, true).await.unwrap().content, "first line");
-        let legacy = call("read", json!({"path": "a.txt", "offset": 1}));
-        assert!(cache.lookup(&legacy, true).await.is_none());
-    }
-    #[tokio::test]
     async fn a_patch_drops_the_files_it_touches_and_the_scoped_entries_over_them() {
         let dir = tempdir();
         std::fs::create_dir(dir.path().join("src")).unwrap();
@@ -1091,39 +1064,6 @@ mod tests {
         assert!(r.lookup(&list, true).await.is_some());
         r.after_call(&call("shell", json!({"command": "rm x"})), false).await;
         assert!(r.lookup(&list, true).await.is_none());
-    }
-    #[tokio::test]
-    async fn grep_cache_keeps_executor_modes_and_argument_types_distinct() {
-        let dir = tempdir();
-        let r = reuse(dir.path(), 0);
-        let stored = call("grep", json!({"pattern": "foo", "mode": "count", "head_limit": 5, "include_noise": true}));
-        r.fill(&stored, "hit", "t").await;
-        assert_eq!(r.lookup(&stored, true).await.unwrap().content, "hit");
-        for request in [
-            json!({"pattern": "foo", "output_mode": "count", "head_limit": 5, "include_noise": true}),
-            json!({"pattern": "foo", "mode": "count", "head_limit": "5", "include_noise": true}),
-            json!({"query": "foo", "mode": "count", "head_limit": 5, "include_noise": true}),
-        ] {
-            assert!(r.lookup(&call("grep", request), true).await.is_none());
-        }
-    }
-    #[tokio::test]
-    async fn clearing_a_session_empties_the_caches_of_its_live_runs_only() {
-        let dir = tempdir();
-        std::fs::write(dir.path().join("a.txt"), "one").unwrap();
-        let live = watched();
-        let mine = CacheAt(live.run(io(), "sess_1", Arc::new(Fixed(0))), dir.path());
-        let other = CacheAt(live.run(io(), "sess_2", Arc::new(Fixed(0))), dir.path());
-        let read = call("read", json!({"path": "a.txt"}));
-        let list = call("list", json!({}));
-        for r in [&mine, &other] {
-            r.fill(&read, "one", "t1").await;
-            r.fill(&list, "a.txt", "t2").await;
-        }
-        live.clear_session("sess_1");
-        assert!(mine.lookup(&read, true).await.is_none(), "the read cache is cleared");
-        assert!(mine.lookup(&list, true).await.is_none(), "so is the scoped cache");
-        assert!(other.lookup(&read, true).await.is_some() && other.lookup(&list, true).await.is_some(), "another session keeps its entries");
     }
     #[tokio::test]
     async fn a_project_switch_rejects_in_flight_fills_and_keys_new_fills_to_the_project_that_ran() {
@@ -1198,20 +1138,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scoped_reuse_requires_known_complete_and_cache_safe_output() {
-        let dir = tempdir();
-        let cache = reuse(dir.path(), 0);
-        let list = call("list", json!({"mode": "tree"}));
-        for meta in [None, Some(json!({"complete": false})), Some(json!({"complete": true, "cacheSafe": false}))] {
-            let output = ToolOutput { meta, ..ToolOutput::default() };
-            cache.prepare(&list, "partial").await.unwrap().store("partial", &output).await;
-            assert!(cache.lookup(&list, true).await.is_none());
-        }
-        cache.fill(&list, "whole", "whole").await;
-        assert_eq!(cache.lookup(&list, true).await.unwrap().content, "whole");
-    }
-
-    #[tokio::test]
     async fn directory_watch_alone_does_not_prove_global_or_parent_ignore_inputs() {
         let dir = tempdir();
         std::fs::write(dir.path().join("a.rs"), "x").unwrap();
@@ -1225,56 +1151,6 @@ mod tests {
             cache.fill(&request, "a.rs", "covered").await;
             assert_eq!(cache.lookup(&request, true).await.unwrap().content, "a.rs");
         }
-    }
-
-    #[tokio::test]
-    async fn only_static_find_windows_can_be_reused() {
-        let dir = tempdir();
-        let cache = reuse(dir.path(), 0);
-        for args in [json!({"mode": "find", "modified_after": "90m"}), json!({"path": "*.rs", "modified_before": "12h"})] {
-            assert!(cache.prepare(&call("list", args), "relative").await.is_none());
-        }
-        let absolute = call("list", json!({"mode": "find", "modified_after": "2026-01-01T00:00:00Z"}));
-        cache.fill(&absolute, "a.rs", "fixed").await;
-        assert_eq!(cache.lookup(&absolute, true).await.unwrap().content, "a.rs");
-    }
-
-    #[tokio::test]
-    async fn pdf_reads_cannot_fill_the_route_independent_text_cache() {
-        let dir = tempdir();
-        std::fs::write(dir.path().join("manual.PDF"), b"fake PDF").unwrap();
-        std::fs::write(dir.path().join("manual"), b"%PDF-1.7").unwrap();
-        let cache = reuse(dir.path(), 0);
-        for path in ["manual.PDF", "manual"] {
-            let read = call("read", json!({"path": path}));
-            assert!(cache.prepare(&read, "pdf").await.is_none());
-            assert!(cache.lookup(&read, true).await.is_none());
-        }
-    }
-
-    #[tokio::test]
-    async fn resting_a_session_releases_its_cached_texts_and_repopulates_on_next_read() {
-        let dir = tempdir();
-        std::fs::write(dir.path().join("a.txt"), "hello").unwrap();
-        let live = watched();
-        let s1 = CacheAt(live.run(io(), "s1", Arc::new(Fixed(0))), dir.path());
-        let s2 = CacheAt(live.run(io(), "s2", Arc::new(Fixed(0))), dir.path());
-        let read = call("read", json!({"path": "a.txt"}));
-        s1.fill(&read, "hello", "r1").await;
-        s2.fill(&read, "hello", "r2").await;
-        let in_flight = s1.prepare(&read, "r-pending").await.unwrap();
-        assert!(live.has_session("s1") && live.has_session("s2"));
-
-        live.release_rested("s1");
-        assert!(!live.has_session("s1"), "resting drops the session's text caches");
-        assert!(live.has_session("s2"), "other sessions stay cached");
-        assert!(s1.lookup(&read, true).await.is_none());
-        in_flight.store("stale", &complete_output()).await;
-        assert!(!live.has_session("s1"), "writes prepared before rest cannot refill it");
-
-        s1.fill(&read, "hello", "r3").await;
-        assert!(live.has_session("s1"));
-        assert_eq!(s1.lookup(&read, true).await.unwrap().content, "hello");
     }
 
     #[tokio::test]

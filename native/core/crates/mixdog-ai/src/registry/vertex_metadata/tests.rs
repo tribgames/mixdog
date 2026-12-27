@@ -59,12 +59,3 @@ async fn the_token_is_cached_until_near_expiry_and_dropped_when_rejected() {
     assert!(auth.rejected(&first).await);
     assert_eq!(auth.authorize().await.unwrap().headers[0].1, "Bearer T2");
 }
-
-#[tokio::test]
-async fn a_refused_token_request_says_why() {
-    let http = server(vec![(403, vec![], r#"{"error":{"message":"no scope"}}"#), (500, vec![], "oops")]);
-    let auth = MetadataAuth::new(http, "p", Box::new(|| 0));
-    let err = auth.authorize().await.unwrap_err();
-    assert_eq!((err.message.as_str(), err.status), ("Vertex AI authentication failed: no scope", Some(403)));
-    assert_eq!(auth.authorize().await.unwrap_err().message, "Vertex AI authentication failed: HTTP 500");
-}

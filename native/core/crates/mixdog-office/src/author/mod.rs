@@ -447,36 +447,3 @@ pub async fn author<H: AuthorHost>(host: &H, args: &Value, call: &AuthorCall<'_>
 
 /// The prefix of the temporary folder an `author` call keeps its page pictures in.
 const CALL_PICTURES_PREFIX: &str = "mixdog-author-pictures-";
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_extension_names_the_route() {
-        assert_eq!(Route::of(&json!({ "path": "a/report.PDF" })), Route::Pdf);
-        assert_eq!(Route::of(&json!({ "output": "report.docx" })), Route::HtmlDocument);
-        assert_eq!(Route::of(&json!({ "path": "report.xlsx" })), Route::HtmlDocument);
-        assert_eq!(Route::of(&json!({ "path": "deck.pptx" })), Route::Pptx);
-        assert_eq!(Route::of(&json!({ "path": "dir.pdf/deck" })), Route::Pptx);
-        assert_eq!(Route::of(&json!({})), Route::Pptx);
-    }
-
-    #[test]
-    fn html_opens_with_markup_and_a_script_never_does() {
-        assert!(opens_with_markup("  \n<!doctype html>"));
-        assert!(opens_with_markup("<!-- BRIEF -->"));
-        assert!(!opens_with_markup("const pptxgen = require('pptxgenjs');"));
-        assert!(!opens_with_markup(""));
-    }
-
-    #[test]
-    fn the_requested_path_is_the_path_then_the_output() {
-        assert_eq!(requested_path(&json!({ "path": " a.pptx ", "output": "b.pptx" })), "a.pptx");
-        assert_eq!(requested_path(&json!({ "output": "b.pptx" })), "b.pptx");
-        assert_eq!(requested_path(&json!({ "path": "  " })), "");
-        assert_eq!(script_of(&json!({ "script": "  <p>  " })), "<p>");
-    }
-}

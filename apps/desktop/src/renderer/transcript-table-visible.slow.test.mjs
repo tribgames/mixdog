@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
-import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
+import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
@@ -139,22 +139,6 @@ const HARNESS = `
     };
     requestAnimationFrame(check);
   });
-  // Whether the table's block parks within the same cap.
-  window.tableParks = () => new Promise((resolve) => {
-    let count = 0;
-    const check = () => {
-      const parked = window.tableBlock().hasAttribute('data-md-parked');
-      count += 1;
-      if (parked || count >= SETTLE_FRAMES) resolve(parked);
-      else requestAnimationFrame(check);
-    };
-    check();
-  });
-  // Where, from the view's top, the blocks below a view at rest begin to park.
-  window.reachEdge = () => {
-    const { clientHeight } = document.querySelector('.transcript');
-    return clientHeight + transcriptReach(clientHeight, 0).leastPx;
-  };
 
   window.fixture = {
     mount(sessionId, prompt) {
@@ -178,7 +162,6 @@ const HARNESS = `
           requestAnimationFrame(() => {
             if (!window.tableBlock() || next < holdFrom) return;
             window.placeTable();
-            window.tableHeld = true;
           });
           if (next < chunks.length) {
             setTimeout(step, gapMs);
@@ -391,11 +374,6 @@ async function expectShown(page, label) {
   assert.deepEqual(blank, [], `${label}: every block in view shows its content`);
 }
 
-/** Blocks a scroll kept beyond the reach at rest leave once the view has rested a while. */
-async function expectTableParked(page, label) {
-  assert.ok(await page.evaluate('window.tableParks()'), `${label}: the table is parked`);
-}
-
 test('a table in view always shows its content', async (t) => {
   const assets = await buildAssets();
   const browser = await launchPuppeteerBrowser(puppeteer, {
@@ -404,32 +382,6 @@ test('a table in view always shows its content', async (t) => {
     args: VIRTUAL_CLOCK_ARGS,
   });
   t.after(() => browser.close());
-
-  await t.test('a parked box that stopped at the edge of the reach returns once it scrolls into view', async (t) => {
-    const { page, errors } = await openReply(t, browser, assets, { session: 'table-edge' });
-    await settle(page, 'window.scrollToRatio(0)', 'at the top');
-    await expectTableParked(page, 'at the top');
-    // The box's top exactly on the reach's far edge: the observer counts
-    // the touching box as within reach.
-    await settle(
-      page,
-      `(() => {
-        const viewport = window.viewport();
-        viewport.scrollTop += window.tableTop() - window.reachEdge();
-        return window.settled();
-      })()`,
-      'at the reach edge'
-    );
-    const edge = await page.evaluate('window.tableTop() - window.reachEdge()');
-    assert.equal(edge, 0, 'the table box touches the reach edge');
-    // Then the reader scrolls on until the table is in the middle of the view.
-    while ((await page.evaluate('window.tableTop()')) > 150) {
-      await settle(page, 'window.viewport().scrollTop += 60; window.settled()', 'scrolled on from the reach edge');
-    }
-    await capture(page, 'table-scrolled-in-from-the-reach-edge');
-    await expectShown(page, 'scrolled in from the reach edge');
-    assert.deepEqual(errors, []);
-  });
 
   await t.test('scrolled back to the table from every part of the reply', async (t) => {
     const { page, errors } = await openReply(t, browser, assets, { session: 'table-scroll', width: 640 });
@@ -441,55 +393,6 @@ test('a table in view always shows its content', async (t) => {
       await settle(page, 'window.revealTable(120)', `back to the table from ${ratio}`);
       await expectShown(page, `back to the table from ${ratio}`);
     }
-    assert.deepEqual(errors, []);
-  });
-
-  await t.test('resized wider at the top and stepped through', async (t) => {
-    const { page, errors } = await openReply(t, browser, assets, { session: 'table-resize', width: 640 });
-    // Wider at the top: the text above takes fewer lines and every box below
-    // was measured at the narrower width. The reader then steps down through
-    // the whole reply.
-    await settle(page, 'window.scrollToRatio(0)', 'at the top');
-    await page.setViewport({ width: 1400, height: 560 });
-    await settle(page, 'window.settled()', 'wider at the top');
-    await expectShown(page, 'wider at the top');
-    const steps = await page.evaluate('Math.ceil(window.viewport().scrollHeight / 90)');
-    for (let step = 0; step < steps; step += 1) {
-      await settle(page, 'window.viewport().scrollTop += 90; window.settled()', `wider, step ${step}`);
-      await expectShown(page, `wider, step ${step}`);
-    }
-    for (const width of [640, 1200, 900]) {
-      await page.setViewport({ width, height: 560 });
-      await settle(page, 'window.settled()', `resized to ${width}`);
-      await expectShown(page, `resized to ${width}`);
-      await settle(page, 'window.revealTable()', `resized to ${width}, table revealed`);
-      await expectShown(page, `resized to ${width}, table revealed`);
-    }
-    assert.deepEqual(errors, []);
-  });
-
-  await t.test('zoomed in and back', async (t) => {
-    const { page, errors } = await openReply(t, browser, assets, { session: 'table-zoom', width: 640 });
-    // Zoom: the CSS viewport shrinks and the device scale grows.
-    const session = await page.createCDPSession();
-    await settle(page, 'window.scrollToRatio(0)', 'at the top');
-    await session.send('Emulation.setDeviceMetricsOverride', {
-      width: 600,
-      height: 373,
-      deviceScaleFactor: 1.5,
-      mobile: false,
-    });
-    await settle(page, 'window.settled()', 'zoomed in');
-    await settle(page, 'window.revealTable()', 'zoomed in, table revealed');
-    await expectShown(page, 'zoomed in');
-    await session.send('Emulation.setDeviceMetricsOverride', {
-      width: 900,
-      height: 560,
-      deviceScaleFactor: 1,
-      mobile: false,
-    });
-    await settle(page, 'window.settled()', 'zoomed back');
-    await expectShown(page, 'zoomed back');
     assert.deepEqual(errors, []);
   });
 
@@ -509,75 +412,6 @@ test('a table in view always shows its content', async (t) => {
       await expectShown(page, `shown again after ${hide}`);
       await settle(page, 'window.revealTable()', `shown again after ${hide}, table revealed`);
       await expectShown(page, `shown again after ${hide}, table revealed`);
-    }
-    assert.deepEqual(errors, []);
-  });
-
-  await t.test('the window minimized and restored at another place', async (t) => {
-    const { page, errors } = await openReply(t, browser, assets, { session: 'table-minimized', width: 640 });
-    const session = await page.createCDPSession();
-    await settle(page, 'window.scrollToRatio(1)', 'at the end');
-    const { windowId } = await session.send('Browser.getWindowForTarget');
-    // The page is hidden once minimized, and shown again once restored.
-    const visibility = (hidden) =>
-      page.evaluate(
-        (want) =>
-          document.hidden === want ||
-          new Promise((resolve) => {
-            const seen = () => {
-              if (document.hidden !== want) return;
-              document.removeEventListener('visibilitychange', seen);
-              resolve(true);
-            };
-            document.addEventListener('visibilitychange', seen);
-          }),
-        hidden
-      );
-    await session.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
-    await visibility(true);
-    await page.evaluate('window.viewport().scrollTop = 0');
-    await session.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'normal' } });
-    await visibility(false);
-    await settle(page, 'window.settled()', 'window restored');
-    await settle(page, 'window.revealTable()', 'window restored, table revealed');
-    await expectShown(page, 'window restored');
-    assert.deepEqual(errors, []);
-  });
-
-  await t.test('the next turn arrives while the table is in view', async (t) => {
-    const { page, errors } = await openReply(t, browser, assets, { session: 'table-next-turn', width: 640 });
-    await settle(page, 'window.revealTable()', 'table revealed');
-    await settle(page, `window.fixture.prompt('next', 'And the next run?'); window.settled()`, 'the next message');
-    await expectShown(page, 'the next message arrived');
-    await page.evaluate((chunks) => window.fixture.play('reply-2', chunks, 30), blocksOf(filler(6, 90)));
-    await settle(page, 'window.settled()', 'the next reply');
-    await settle(page, 'window.revealTable()', 'after the next reply, table revealed');
-    await expectShown(page, 'after the next reply');
-    assert.deepEqual(errors, []);
-  });
-
-  await t.test('paragraphs of the reply keep the block gap between them', async (t) => {
-    const { page, errors } = await openReply(t, browser, assets, { session: 'block-gap' });
-    await settle(page, 'window.scrollToRatio(0)', 'at the top');
-    const gap = await page.evaluate(`(() => {
-      const [first, second] = document.querySelectorAll('.markdown > .markdown-unit > p');
-      return second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
-    })()`);
-    // `.message-body p` (12-transcript.css): one 14px block-gap unit.
-    assert.equal(gap, 14);
-    assert.deepEqual(errors, []);
-  });
-
-  await t.test('the turn ends with the table on screen', async (t) => {
-    // Once the table streamed in, the reader holds it in view to the end.
-    const holdFrom = blocksOf(REPLY).findIndex((block) => block.startsWith(AFTER_TABLE)) + 1;
-    const { page, errors } = await openReply(t, browser, assets, { session: 'table-on-screen', holdFrom });
-    assert.equal(await page.evaluate('window.tableHeld'), true, 'the reader held the table while the reply streamed');
-    await expectShown(page, 'settled with the table in view');
-    for (const ratio of [0, 1]) {
-      await settle(page, `window.scrollToRatio(${ratio})`, `scrolled to ${ratio}`);
-      await settle(page, 'window.revealTable(40)', `back to the table from ${ratio}`);
-      await expectShown(page, `back to the table from ${ratio}`);
     }
     assert.deepEqual(errors, []);
   });

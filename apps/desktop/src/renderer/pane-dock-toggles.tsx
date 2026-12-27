@@ -321,12 +321,24 @@ function TerminalDockDot({ sessionId, open }: { sessionId: string; open: boolean
 }
 
 /** The phone header's ⋯: the strip's other panels as one menu. It reads pressed
- *  while one of them is open and carries the terminal's run dot. */
-function PanelOverflowMenu({ items, pressed, dot }: { items: ScmContextMenuItem[]; pressed: boolean; dot: ReactNode }) {
+ *  while one of them is open and carries the terminal's run dot. With no rows
+ *  it stays in its slot, dimmed. */
+export function PanelOverflowMenu({
+  items,
+  pressed = false,
+  dot,
+  menuLabel = t('Utility panel'),
+}: {
+  items: ScmContextMenuItem[];
+  pressed?: boolean;
+  dot?: ReactNode;
+  menuLabel?: string;
+}) {
   const anchor = useRef<HTMLButtonElement>(null);
   const [point, setPoint] = useState<{ x: number; y: number; flipY: number } | null>(null);
   const close = useCallback(() => setPoint(null), []);
   const label = t('More');
+  const inert = items.length === 0;
   return (
     <>
       <button
@@ -335,12 +347,14 @@ function PanelOverflowMenu({ items, pressed, dot }: { items: ScmContextMenuItem[
         className="pane-dock-toggle"
         data-view="more"
         aria-pressed={pressed}
+        aria-disabled={inert || undefined}
         aria-haspopup="menu"
         aria-expanded={point !== null}
         aria-label={label}
         data-tooltip={label}
         onClick={(event) => {
           if (point) return close();
+          if (inert) return;
           const rect = event.currentTarget.getBoundingClientRect();
           setPoint({ x: rect.right, y: rect.bottom, flipY: rect.top });
         }}
@@ -351,7 +365,7 @@ function PanelOverflowMenu({ items, pressed, dot }: { items: ScmContextMenuItem[
       <ScmContextMenu
         anchorRef={anchor}
         onClose={close}
-        state={point && { ...point, alignEnd: true, label: t('Utility panel'), items }}
+        state={point && { ...point, alignEnd: true, label: menuLabel, items }}
       />
     </>
   );

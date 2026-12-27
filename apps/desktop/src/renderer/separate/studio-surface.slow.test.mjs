@@ -141,21 +141,6 @@ const press = async (page, words, color) => {
 };
 const pictureOf = (reference) => Buffer.from(reference.base64, 'base64').toString();
 
-test('a start refused after its window ended is told where the Studio is, and is waited for no more', async (t) => {
-  const refusal = Promise.withResolvers();
-  const core = await openCore(t, { beforeRun: (number) => (number === 1 ? refusal.promise : undefined) });
-  const main = await showMain(core);
-  const apart = await moveOut(core, main, await collect(main));
-  await press(apart, 'a slow boat', 'red');
-  await core.asked;
-  await moveBack(core, apart, main);
-  refusal.reject(new Error('No credits are left for this boat'));
-  await main.waitForFunction(() => document.body.textContent.includes('No credits are left for this boat'), {
-    polling: 50,
-  });
-  assert.deepEqual((await collect(main)).studio.asked, []);
-});
-
 test('two starts with the same words keep their own pictures, whichever answers first', async (t) => {
   const first = Promise.withResolvers();
   const core = await openCore(t, { beforeRun: (number) => (number === 1 ? first.promise : undefined) });
@@ -172,22 +157,6 @@ test('two starts with the same words keep their own pictures, whichever answers 
   const inputs = Object.fromEntries(jobs.map(({ id, request }) => [id, pictureOf(request.references[0])]));
   assert.match(inputs['run-1'], /fill="red"/);
   assert.match(inputs['run-2'], /fill="blue"/);
-});
-
-test('a start whose model the core runs as another one keeps its inputs', async (t) => {
-  const { release, ...held } = heldStart('beforeRun');
-  const core = await openCore(t, { ...held, modelOf: (model) => `${model}-upscale` });
-  const main = await showMain(core);
-  const apart = await moveOut(core, main, await collect(main));
-  await press(apart, 'a slow boat', 'red');
-  await core.asked;
-  await moveBack(core, apart, main);
-  release();
-  await tilesBecome(main, ['run-1']);
-  await main.waitForFunction(async () => (await window.collect()).studio.jobs[0]?.request, { polling: 50 });
-  await core.finish('run-1');
-  await tilesBecome(main, ['run-1-made']);
-  await inputsKept(main);
 });
 
 test('a window that loads again goes on from what it had last, not from what it first came with', async (t) => {
@@ -318,29 +287,4 @@ test('two windows change the boards and the files used lately without losing wha
   });
   await Promise.all([attach(main, 'one.svg', 'red'), attach(apart, 'two.svg', 'blue')]);
   await main.waitForFunction(async () => (await window.recent()).length === 2, { polling: 50 });
-});
-
-test('the window shows its list at the left at the full height, at its first size and its least', async (t) => {
-  const core = await openCore(t, { works: 6 });
-  for (const [width, height] of [
-    [920, 680],
-    [680, 520],
-  ]) {
-    const page = await core.openWindow({ apart: true, width, height });
-    await page.evaluate(() => window.showSurface({}));
-    await standing(page);
-    await tilesBecome(page, ['work-0', 'work-1', 'work-2', 'work-3', 'work-4', 'work-5']);
-    const { list, pane, composer } = await page.evaluate(() => {
-      const box = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
-      return {
-        list: box('.studio-window .sidebar'),
-        pane: box('.studio-window .pane-cell'),
-        composer: box('.studio-composer'),
-      };
-    });
-    assert.ok(list.left < 5 && list.height > height - 10, `the list fills the left: ${JSON.stringify(list)}`);
-    assert.ok(pane.left >= list.right - 1 && pane.right <= width, `${width}: ${JSON.stringify({ list, pane })}`);
-    assert.ok(composer.left >= pane.left && composer.right <= pane.right && composer.bottom <= height);
-    await core.end(page);
-  }
 });

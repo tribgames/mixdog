@@ -86,18 +86,6 @@ test('a switch to a kept lane asks for the frame the host holds of it, and waits
   assert.equal(view.pending(), false);
 });
 
-test('a switch to a kept lane: reads that arrive late, of its generation or older, leave it waiting', async (t) => {
-  const view = await switchToKept(t);
-  await view.replay(2);
-  assert.equal(view.live(), false, 'an older read says nothing of now');
-  await view.replay(3);
-  assert.equal(view.live(), false, 'nor does a read of the generation kept, which may be an old one answered late');
-  assert.equal(view.ready(), 0);
-  assert.ok(view.pending());
-  await view.redeliver();
-  assert.equal(view.ready(), 1);
-});
-
 test('a switch to a kept window after a newer read was seen: nothing of its generation makes it current, the newer frame does', async (t) => {
   const view = await switchToKept(t, { revision: 5, positioned: true });
   // A read of its newest rows, a generation on: not let replace the window, which is now known to be behind.

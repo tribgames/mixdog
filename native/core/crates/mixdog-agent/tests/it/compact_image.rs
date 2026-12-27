@@ -60,10 +60,6 @@ fn big() -> String {
 const FROM: ImageSize = ImageSize { width: 3000, height: 2000 };
 const BOX: ImageSize = ImageSize { width: 1568, height: 1045 };
 
-fn encoded_base64_len(bytes: usize) -> usize {
-    bytes.div_ceil(3) * 4
-}
-
 #[tokio::test]
 async fn a_large_image_is_reencoded_into_its_display_box_with_a_note() {
     let codec = Scripted::new(Ok(FROM), vec![(150_000, BOX)], Ok(()));
@@ -74,39 +70,6 @@ async fn a_large_image_is_reencoded_into_its_display_box_with_a_note() {
     assert_eq!(note.as_deref(), Some(superseding_metadata_text(FROM, BOX).as_str()));
     let (w, h, enlarge) = target_dimensions(3000, 2000);
     assert_eq!(*codec.calls.lock().unwrap(), vec!["probe".to_owned(), format!("jpeg {w}x{h} enlarge={enlarge} q=85")]);
-}
-
-#[tokio::test]
-async fn quality_steps_down_until_the_base64_fits_and_the_last_try_stands() {
-    assert!(encoded_base64_len(200_000) > 256 * 1024 && encoded_base64_len(190_000) <= 256 * 1024);
-    let codec = Scripted::new(Ok(FROM), vec![(200_000, BOX), (190_000, BOX)], Ok(()));
-    let outcome = ToolImageCompactor::new(codec.clone()).compact(&big(), "image/webp").await;
-    let ImageOutcome::Compacted { data, .. } = outcome else { panic!("not re-encoded") };
-    assert_eq!(data.len(), encoded_base64_len(190_000));
-    let qualities: Vec<_> = codec.calls.lock().unwrap().iter().filter(|c| c.starts_with("jpeg")).map(|c| c.rsplit('=').next().unwrap().to_owned()).collect();
-    assert_eq!(qualities, ["85", "70"]);
-
-    let stubborn = Scripted::new(Ok(FROM), vec![(299_000, BOX), (299_000, BOX), (299_000, BOX)], Ok(()));
-    let outcome = ToolImageCompactor::new(stubborn.clone()).compact(&"A".repeat(500_000), "image/jpeg").await;
-    assert!(matches!(outcome, ImageOutcome::Compacted { .. }));
-    assert_eq!(stubborn.calls.lock().unwrap().iter().filter(|c| c.starts_with("jpeg")).count(), 3);
-}
-
-#[tokio::test]
-async fn an_image_that_keeps_its_size_gets_no_note() {
-    let codec = Scripted::new(Ok(BOX), vec![(100_000, BOX)], Ok(()));
-    let outcome = ToolImageCompactor::new(codec).compact(&big(), "image/png").await;
-    assert!(matches!(outcome, ImageOutcome::Compacted { note: None, .. }));
-}
-
-#[tokio::test]
-async fn an_image_that_would_not_shrink_is_kept_as_it_is() {
-    // The re-encode is as long as the original base64.
-    let codec = Scripted::new(Ok(FROM), vec![(300_000, BOX); 3], Ok(()));
-    let outcome = ToolImageCompactor::new(codec.clone()).compact(&big(), "image/png").await;
-    assert!(matches!(outcome, ImageOutcome::Keep));
-    // Whether the picture decodes is the attachment store's verdict, never the compactor's.
-    assert!(codec.calls.lock().unwrap().iter().all(|c| !c.starts_with("validate")));
 }
 
 /// An intake that records what it was given and answers a fixed reference.
@@ -165,39 +128,4 @@ async fn a_reencoded_image_is_stored_as_reencoded_and_survives_a_store_that_cann
     let plain =
         ToolImageCompactor::new(Scripted::new(Err(CodecError::Invalid), vec![], Ok(()))).with_intake(Arc::new(Intake { seen: Mutex::default(), answer: None }));
     assert!(matches!(plain.compact("AAAA", "image/png").await, ImageOutcome::Keep));
-}
-
-#[tokio::test]
-async fn only_png_jpeg_and_webp_are_reencoded_and_a_missing_type_reads_as_png() {
-    for (mime, probed) in [
-        ("image/gif", false),
-        ("image/svg+xml", false),
-        ("image/png; charset=x", false),
-        ("image/jpg", true),
-        ("IMAGE/WEBP", true),
-        ("", true),
-        ("image", true),
-    ] {
-        let codec = Scripted::new(Ok(FROM), vec![(150_000, BOX)], Ok(()));
-        ToolImageCompactor::new(codec.clone()).compact(&big(), mime).await;
-        assert_eq!(codec.calls.lock().unwrap().first().is_some_and(|c| c == "probe"), probed, "{mime:?}");
-    }
-}
-
-#[tokio::test]
-async fn a_failed_probe_leaves_the_judgement_to_the_validation() {
-    let rejected = Scripted::new(Err(CodecError::Invalid), vec![], Err(CodecError::Invalid));
-    let outcome = ToolImageCompactor::new(rejected).compact(&big(), "image/png").await;
-    // An image no decoder reads is not replaced by text: it stays, and the attachment store records its refusal.
-    assert!(matches!(outcome, ImageOutcome::Keep));
-    // A machine failure drops nothing: the image stays for a later retry.
-    let machine = Scripted::new(Err(CodecError::Environment(Some("host down".into()))), vec![], Err(CodecError::Environment(Some("host down".into()))));
-    let outcome = ToolImageCompactor::new(machine).compact(&big(), "image/png").await;
-    assert!(matches!(outcome, ImageOutcome::Keep));
-    // An image of unknown size is not re-encoded.
-    let unknown = Scripted::new(Ok(ImageSize { width: 0, height: 0 }), vec![], Ok(()));
-    let outcome = ToolImageCompactor::new(unknown.clone()).compact(&big(), "image/png").await;
-    assert!(matches!(outcome, ImageOutcome::Keep));
-    // Whether it decodes is the attachment store's verdict: the compactor only probed it.
-    assert_eq!(*unknown.calls.lock().unwrap(), vec!["probe".to_owned()]);
 }

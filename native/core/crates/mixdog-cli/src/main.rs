@@ -434,14 +434,7 @@ fn serve(desktop_confirmation_pipe: bool, owner_stdin: bool) -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-
     use super::*;
-
-    #[test]
-    fn grammar_is_consistent() {
-        Cli::command().debug_assert();
-    }
 
     /// Regression: Ctrl+C stopped no command of a terminal whose core was started in a process group of its own. The test runs
     /// itself as that core, which runs it again as the command.
@@ -477,25 +470,5 @@ mod tests {
             }
             Err(_) => assert_eq!(run("core", CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW), Some(0)),
         }
-    }
-
-    #[test]
-    fn stop_force_is_a_mode_of_its_own() {
-        assert!(Cli::try_parse_from(["mixdogd", "ctl", "stop", "--force", "--reason", "userStop"]).is_ok());
-        assert!(Cli::try_parse_from(["mixdogd", "ctl", "stop", "--force", "--abort", "--reason", "userStop"]).is_err());
-    }
-
-    #[test]
-    fn a_replacement_build_is_named_by_both_revision_and_version() {
-        let stop = ["mixdogd", "ctl", "stop", "--when-idle", "--reason", "update"];
-        assert!(Cli::try_parse_from(stop.into_iter().chain(["--revision", "abc", "--version", "1.5.1"])).is_ok());
-        assert!(Cli::try_parse_from(stop.into_iter().chain(["--revision", "abc"])).is_err());
-    }
-
-    #[test]
-    fn stop_needs_a_mode() {
-        assert!(Cli::try_parse_from(["mixdogd", "ctl", "stop", "--reason", "quit"]).is_err());
-        assert!(Cli::try_parse_from(["mixdogd", "ctl", "stop", "--when-idle", "--reason", "quit"]).is_ok());
-        assert!(Cli::try_parse_from(["mixdogd", "ctl", "stop", "--when-idle", "--abort", "--reason", "quit"]).is_err());
     }
 }

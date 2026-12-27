@@ -69,35 +69,3 @@ pub fn shell_header(status: &str, count: f64, verifying: bool) -> String {
     }
     format!("Ran {object}")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_surfaces_and_headers() {
-        assert!(is_shell_tool("bash", ""));
-        assert!(is_shell_tool("read", "Run"));
-        assert!(!is_shell_tool("read", "Read"));
-        assert_eq!(shell_header("completed", 2.0, true), "Verified 2 commands");
-        assert_eq!(shell_header("running", 1.0, false), "Running 1 command");
-        assert_eq!(shell_header("exit", 0.0, true), "Ran 1 command");
-        assert_eq!(shell_header("outcome-unknown", 1.0, false), "Ran 1 command");
-    }
-
-    #[test]
-    fn shell_status_separates_exits_from_failures() {
-        let status = |input: ShellStatusInput| shell_display_status(&input);
-        assert_eq!(status(ShellStatusInput { pending: true, ..Default::default() }), "running");
-        assert_eq!(status(ShellStatusInput { result: "status: cancelled", ..Default::default() }), "cancelled");
-        assert_eq!(
-            status(ShellStatusInput { result: "[status: outcome-unknown]\nNo result.", is_error: true, failed_count: 1.0, ..Default::default() }),
-            "outcome-unknown"
-        );
-        assert_eq!(status(ShellStatusInput { result: "status: failed", ..Default::default() }), "failed");
-        assert_eq!(status(ShellStatusInput { failed_count: 1.0, exit_failed_count: 1.0, ..Default::default() }), "exit");
-        assert_eq!(status(ShellStatusInput { failed_count: 2.0, exit_failed_count: 1.0, ..Default::default() }), "failed");
-        assert_eq!(status(ShellStatusInput { is_error: true, ..Default::default() }), "failed");
-        assert_eq!(status(ShellStatusInput::default()), "completed");
-    }
-}

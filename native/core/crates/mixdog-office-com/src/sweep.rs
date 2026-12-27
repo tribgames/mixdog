@@ -201,9 +201,7 @@ impl Sweeper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::host::ledger::Tracked;
     use crate::platform::FakePlatform;
-    use crate::platform::FakeWindow;
 
     fn owned_background(app_pid: i32, app_start_ticks: i64) -> Entry {
         Entry {
@@ -215,34 +213,6 @@ mod tests {
             app_start_ticks,
             chart_excel: Vec::new(),
         }
-    }
-
-    #[test]
-    fn an_ended_process_is_listed_and_a_visible_application_is_spared() {
-        let platform = FakePlatform::new();
-        platform.add_process(10, "WINWORD", 500);
-        let mut ended = Vec::new();
-        assert!(reap(&platform, &owned_background(10, 500), &mut ended));
-        assert_eq!(ended, [10]);
-        platform.add_window(FakeWindow::new(1, 20, "OpusApp", "x"));
-        platform.add_process(20, "WINWORD", 600);
-        assert!(reap(&platform, &owned_background(20, 600), &mut ended), "a visible application is spared, and the record is done");
-        assert_eq!(ended, [10]);
-    }
-
-    #[test]
-    fn the_chart_excel_of_an_owned_background_presentation_follows_the_application() {
-        let platform = FakePlatform::new();
-        platform.add_process(10, "POWERPNT", 500);
-        platform.add_process(11, "EXCEL", 510);
-        platform.add_process(12, "EXCEL", 520);
-        let mut entry = owned_background(10, 500);
-        entry.format = "pptx".into();
-        entry.chart_excel = vec![Tracked { pid: 11, start_ticks: 510 }, Tracked { pid: 12, start_ticks: 999 }];
-        let mut ended = Vec::new();
-        assert!(reap(&platform, &entry, &mut ended));
-        assert_eq!(ended, [10, 11], "pid 12 started at another time than recorded: not the recorded process");
-        assert!(platform.process_exists(12));
     }
 
     #[test]

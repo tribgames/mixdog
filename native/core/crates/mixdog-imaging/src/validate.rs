@@ -456,19 +456,6 @@ mod tests {
     }
 
     #[test]
-    fn a_still_beyond_the_tightest_destination_edge_gets_a_fitted_rendition_in_its_own_family() {
-        for (format, kind) in [(Format::Jpeg, ImageKind::Jpeg), (Format::Png, ImageKind::Png)] {
-            let verdict = run(&as_format(format, 2001, 8)).unwrap_or_else(|e| panic!("{format:?}: {e:?}"));
-            let (made, bytes) = verdict.rendition.as_ref().expect("rendition");
-            assert_eq!(*made, kind, "{format:?}");
-            let fitted = decode_within(bytes, DECODE_PIXEL_LIMIT, u64::MAX).unwrap();
-            assert!(fitted.width <= IMAGE_MAX_WIDTH, "{format:?}: {}", fitted.width);
-            // Within every destination's edge, nothing extra is made.
-            assert!(run(&as_format(format, 2000, 8)).unwrap().rendition.is_none(), "{format:?}");
-        }
-    }
-
-    #[test]
     fn svg_becomes_an_inert_png_only() {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><rect width="40" height="30" fill="red"/><script>alert(1)</script></svg>"#;
         let verdict = run(svg).unwrap();

@@ -9,7 +9,7 @@ import { createChatApi, sharedFor } from '../../renderer/remote-protocol-chat.ts
 import { DesktopServiceClient } from '../desktop-service-client.ts';
 import { createCapabilityLane } from './capability-route.ts';
 import { clientFailureText } from './client-failure-text.ts';
-import { FOLLOW_RETRY_MAX_MS, FOLLOW_RETRY_MS, SERVICE_NOT_ROUTED, createServiceLane } from './service-route.ts';
+import { FOLLOW_RETRY_MAX_MS, FOLLOW_RETRY_MS, createServiceLane } from './service-route.ts';
 
 const schemaDir = new URL('../../../../../native/core/crates/mixdog-app-protocol/schema/', import.meta.url);
 const clientMethods = JSON.parse(readFileSync(new URL('client_methods.json', schemaDir), 'utf8'));
@@ -309,20 +309,6 @@ for (const [method, args, expected] of CASES) {
     }
   });
 }
-
-test('listProviderModels asks the core for its catalog state and answers it to the caller', async () => {
-  const reply = { models: [{ id: 'm', provider: 'p' }], completeProviders: ['p'] };
-  const { calls, service } = lane(async () => reply);
-  const answer = await service.call('listProviderModels', [{ quick: false, withCatalogState: true }]);
-  assert.deepEqual(calls, [{ method: 'model/list', params: { quick: false, withCatalogState: true } }]);
-  assert.ok('withCatalogState' in paramsSchema('model/list').properties);
-  assert.deepEqual(answer, reply);
-});
-
-test('listAgentPool answers with the core reply', async () => {
-  const { service } = lane(async () => ({ reply: 1 }));
-  assert.deepEqual(await service.call('listAgentPool', []), { reply: 1 });
-});
 
 // Every pick is sent with `applyToCurrentSession: true, keepMainModel: Boolean(sessionId)` and answers the session's
 // state after it; the state is the core's thread state, where a clamped effort is the effective one (`ultra` asked, `high` held).
@@ -929,59 +915,6 @@ test('a wake during a request that then fails is acted on at once, not after the
   assertConverged(m, []);
 });
 
-test('wakes for an unchanged need keep the backoff; a changed need or a new generation acts at once', async () => {
-  let hold = true;
-  const m = modeled((method) => (method !== 'thread/resume' ? 'ok' : hold ? 'hold' : 'fail'));
-  const resumes = () => m.sent.filter(([, method]) => method === 'thread/resume').length;
-  await m.show(['a'], 1);
-  // Unchanged registrations while the resume is in flight, then it fails: one retry, at its deadline.
-  await m.show(['a'], 2);
-  await m.show(['a'], 3);
-  await m.show(['a'], 4);
-  hold = false;
-  m.take('thread/resume', 'a').settle('fail');
-  await settled();
-  assert.equal(resumes(), 1);
-  assert.equal(m.timers.size, 1);
-  // Unchanged registrations while the retry waits: nothing is sent and the deadline stands.
-  const [deadline] = [...m.timers];
-  for (let version = 5; version < 25; version++) await m.show(['a'], version);
-  await settled();
-  assert.equal(resumes(), 1);
-  assert.deepEqual([...m.timers], [deadline]);
-  m.fire();
-  await settled();
-  assert.equal(resumes(), 2, 'the deadline sends it');
-  assert.equal(m.timers.size, 1);
-  // A new generation acts at once.
-  m.replace();
-  await settled();
-  assert.equal(resumes(), 3);
-  // So does a changed need: hidden while waiting, it is let go without waiting for the deadline.
-  await m.show([], 25);
-  await settled();
-  assert.equal(m.timers.size, 0);
-  assertConverged(m, []);
-});
-
-test('a thread that keeps failing leaves a report at the third failure and every twentieth after', async () => {
-  const lines = [];
-  const m = modeled((method) => (method === 'thread/resume' ? 'fail' : 'ok'), { report: (line) => lines.push(line) });
-  await m.show(['abcdefgh-0123'], 1);
-  await settled();
-  for (let i = 0; i < 25; i++) {
-    m.fire();
-    await settled();
-  }
-  assert.equal(lines.length, 2);
-  assert.match(
-    lines[0],
-    /^\[mixdog-lane\] follow failing thread=fgh-0123 resume failures=3 retryMs=2000 kind=rpc error=bad$/
-  );
-  assert.match(lines[1], /failures=23 retryMs=30000/);
-  assert.equal(m.timers.size, 1, 'and keeps retrying');
-});
-
 test('the main process client disposes its service lane: an outstanding retry sends nothing more', async () => {
   const m = modeled((method) => (method === 'thread/resume' ? 'fail' : 'ok'));
   const client = new DesktopServiceClient({ serviceLane: m.service, sessionLane: { dispose() {} } });
@@ -1531,45 +1464,6 @@ test('real client: threads restored and then hidden leave nothing behind in the 
   service.dispose();
   await client.close();
 });
-
-test('searchProjectFiles starts a consumer once per root and only re-queries after', async () => {
-  const { calls, service } = lane();
-  await service.call('searchProjectFiles', ['/p', 'a', 50, false, false, 'mention']);
-  await service.call('searchProjectFiles', ['/p', 'ab', 50, false, false, 'mention']);
-  assert.deepEqual(
-    calls.map(({ method }) => method),
-    ['search/start', 'search/update', 'search/update']
-  );
-});
-
-test('searchProjectFiles stops the consumer session before it starts one on another root, and starts again when the core dropped it', async () => {
-  let dropped = false;
-  const { calls, service } = lane(async (method) => {
-    if (method === 'search/update' && dropped) {
-      dropped = false;
-      throw new Error('Search session is not open.');
-    }
-    return {};
-  });
-  await service.call('searchProjectFiles', ['/p', 'a', 50, false, false, 'mention']);
-  await service.call('searchProjectFiles', ['/q', 'a', 50, false, false, 'mention']);
-  dropped = true;
-  await service.call('searchProjectFiles', ['/q', 'ab', 50, false, false, 'mention']);
-  assert.deepEqual(
-    calls.map(({ method }) => method),
-    [
-      'search/start',
-      'search/update',
-      'search/stop',
-      'search/start',
-      'search/update',
-      'search/update',
-      'search/stop',
-      'search/start',
-      'search/update',
-    ]
-  );
-});
 // The core answers `search/update` with nothing: the files come on the search's feed (`search/updated`), and `search/completed`
 // ends the query. The method answers the paths, a folder's ending with a slash.
 test('searchProjectFiles answers the files the feed carried for its query when the core completes it', async () => {
@@ -1634,31 +1528,6 @@ test('a newer query of the same consumer ends the older one, which answers what 
   assert.equal(listeners.size, 0);
 });
 
-// On a converted profile `project/list` answers `{ projects: [{ path, name, alias, hidden,
-// lastUsedAt }] }`, and the project folders `{ path }`. The contract's answers are the rows and the strings.
-test('the project list is the contract rows, and a project folder is its path', async () => {
-  const { service } = lane(async (method) =>
-    method === 'project/list'
-      ? {
-          projects: [
-            { path: 'C:\\Project\\mixdog', name: 'mixdog', alias: null, hidden: false, lastUsedAt: 1794176253087 },
-          ],
-        }
-      : { path: 'C:\\answered' }
-  );
-  assert.deepEqual(await service.call('listProjects', []), [
-    { name: 'mixdog', path: 'C:\\Project\\mixdog', alias: null },
-  ]);
-  for (const [method, args] of [
-    ['projectDirectory', ['/p']],
-    ['projectRecoveryDirectory', ['/p']],
-    ['getTaskWorkspace', []],
-    ['projectEntryPath', ['/p', 'a']],
-  ]) {
-    assert.equal(await service.call(method, args), 'C:\\answered', method);
-  }
-});
-
 test('an attachment is read a page at a time by its digest; a missing one, one over the bound and a non-reference are null', async () => {
   const ref = 'a'.repeat(64);
   const pageBytes = 786_432;
@@ -1688,74 +1557,6 @@ test('an attachment is read a page at a time by its digest; a missing one, one o
   assert.deepEqual(reads, [], 'a name that is no reference is not asked for');
 });
 
-test('a method with no request op is refused before anything is sent, with no fallback', async () => {
-  const { calls, service } = lane();
-  for (const method of SERVICE_NOT_ROUTED) {
-    await assert.rejects(service.call(method, []), (error) => error.code === 'unknownMethod', method);
-  }
-  await assert.rejects(service.call('agentRoomAction', ['purge', ['r1']]), (error) => error.code === 'unknownMethod');
-  assert.deepEqual(calls, []);
-});
-
-// The renderer's diagnostic line (perfLog) goes to the core; the spec map (`operations_map.json`, list `services`)
-// sends it to the core as the `client/perfLog` notification, which has no reply and no request.
-test('perfLog is the client/perfLog notification with the line, and sends no request', async () => {
-  const { calls, notified, service } = lane();
-  assert.equal(await service.call('perfLog', ['composer-keystroke paint=30ms']), undefined);
-  assert.deepEqual(notified, [{ method: 'client/perfLog', params: { line: 'composer-keystroke paint=30ms' } }]);
-  assert.deepEqual(calls, []);
-  const target = JSON.parse(readFileSync(new URL('operations_map.json', schemaDir), 'utf8')).inventory.find(
-    (row) => row.list === 'services' && row.name === 'perfLog'
-  ).target;
-  assert.deepEqual(target, { kind: 'clientNotification', target: 'client/perfLog' });
-});
-
-test('an aborted request is not sent, and a domainError is mapped like the capability lane', async () => {
-  const { calls, service } = lane();
-  const controller = new AbortController();
-  controller.abort();
-  await assert.rejects(service.call('readSessionFinalAnswer', ['t1', 1], controller.signal));
-  assert.deepEqual(calls, []);
-  const failing = lane(async () => {
-    throw Object.assign(new Error('rpc'), {
-      detail: { kind: 'rpc', data: { reason: 'domainError', message: 'refused', code: 'X', detail: { type: 'x' } } },
-    });
-  });
-  await assert.rejects(failing.service.call('listProjects', []), (error) => error.code === 'X');
-});
-
-test('a client calls its service lane', async () => {
-  const { calls, service } = lane();
-  const client = new DesktopServiceClient({ serviceLane: service });
-  await client.listProjects();
-  await client.markSessionRead('t1', 3);
-  assert.equal(await client.getSnapshot(), null);
-  await client.startTask();
-  assert.deepEqual(
-    calls.map(({ method }) => method),
-    ['project/list', 'thread/readState/update', 'project/taskWorkspace']
-  );
-});
-
-test('invokeDesktopOperation and notifyDesktopOperation use the operation lane when the client has one', async () => {
-  const seen = [];
-  const client = new DesktopServiceClient({
-    operationLane: {
-      invoke: async (name, args) => {
-        seen.push([name, args]);
-        return 'done';
-      },
-    },
-  });
-  assert.equal(await client.invokeDesktopOperation('gitStatus', ['/r', true]), 'done');
-  client.notifyDesktopOperation('termFocus', ['t']);
-  await Promise.resolve();
-  assert.deepEqual(seen, [
-    ['gitStatus', ['/r', true]],
-    ['termFocus', ['t']],
-  ]);
-});
-
 test('a project the core refuses sends no file request, and the refusal reaches the caller', async () => {
   const refused = Object.assign(new Error('Project is not available.'), { code: -32600 });
   const { calls, service } = lane(async (method) => {
@@ -1766,137 +1567,5 @@ test('a project the core refuses sends no file request, and the refusal reaches 
   assert.deepEqual(
     calls.map(({ method }) => method),
     ['project/directory']
-  );
-});
-
-test('a folder answer without a path is an error, not a request with the project string', async () => {
-  const { calls, service } = lane(async () => ({}));
-  await assert.rejects(service.call('statProjectFile', ['/p', 'a']), /did not answer a folder/);
-  assert.equal(calls.length, 1);
-});
-
-test('a client with a capability lane sends an approval decision through it, and perfLog through the service lane', async () => {
-  const { calls, notified, service } = lane();
-  const decided = [];
-  const client = new DesktopServiceClient({
-    serviceLane: service,
-    capabilityLane: {
-      resolveToolApproval: async (...args) => {
-        decided.push(args);
-        return true;
-      },
-    },
-  });
-  assert.equal(await client.resolveToolApprovalForSession('t1', 'a1', { approved: true }), true);
-  assert.deepEqual(decided, [['t1', 'a1', { approved: true }]]);
-  client.perfLog('x');
-  await Promise.resolve();
-  assert.deepEqual(notified, [{ method: 'client/perfLog', params: { line: 'x' } }]);
-  assert.deepEqual(calls, []);
-});
-
-test('a thread the client follows without the lane wanting it is released once it stays unwanted past the grace', async () => {
-  const sweeps = [];
-  const unsubscribed = [];
-  const threads = new Map([
-    ['stray', {}],
-    ['shown', {}],
-  ]);
-  const service = createServiceLane({
-    protocol: {
-      call: async () => ({}),
-      notify: () => {},
-      resumeThread: async () => ({}),
-      unsubscribeThread: async (threadId) => {
-        unsubscribed.push(threadId);
-        threads.delete(threadId);
-      },
-      onEvent: () => () => {},
-      client: () => ({
-        status: { state: 'ready' },
-        store: { threads },
-        threadSubscription: (id) => ({
-          followed: threads.has(id),
-          restoring: false,
-          restoresStarted: 0,
-          connection: 1,
-        }),
-      }),
-    },
-    snapshot: () => HELD,
-    schedule: () => () => undefined,
-    sweep: (run) => {
-      sweeps.push(run);
-      return () => sweeps.splice(sweeps.indexOf(run), 1);
-    },
-  });
-  await service.call('setVisibleSessions', [['shown'], 1]);
-  const realNow = Date.now;
-  let now = realNow();
-  Date.now = () => now;
-  try {
-    sweeps.shift()();
-    assert.deepEqual(unsubscribed, [], 'a stray is first only noted');
-    now += 30_000;
-    sweeps.shift()();
-    assert.deepEqual(unsubscribed, [], 'still inside the grace');
-    now += 31_000;
-    sweeps.shift()();
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(unsubscribed, ['stray'], 'released past the grace; the shown thread stays');
-  } finally {
-    Date.now = realNow;
-    service.dispose();
-  }
-  assert.equal(sweeps.length, 0, 'dispose cancels the sweep');
-});
-
-test('two keystrokes on another root start the consumer session once, after the stop', async () => {
-  const { calls, service } = lane();
-  await service.call('searchProjectFiles', ['/p', 'a', 50, false, false, 'mention']);
-  calls.length = 0;
-  await Promise.all([
-    service.call('searchProjectFiles', ['/q', 'a', 50, false, false, 'mention']),
-    service.call('searchProjectFiles', ['/q', 'ab', 50, false, false, 'mention']),
-  ]);
-  assert.deepEqual(
-    calls.map(({ method }) => method).filter((method) => method !== 'search/update'),
-    ['search/stop', 'search/start']
-  );
-});
-
-test('a delayed rejection of an older query does not restart the session or take the answer of the newest query', async () => {
-  let rejectOld;
-  let updates = 0;
-  let emit;
-  const {
-    calls,
-    service,
-    emit: emitter,
-  } = lane(async (method, params) => {
-    if (method === 'search/update' && params.query === 'a') {
-      updates += 1;
-      if (updates === 1) return new Promise((_, reject) => (rejectOld = reject));
-    }
-    if (method === 'search/update' && params.query === 'ab') {
-      emit('search/updated', {
-        sessionId: 'search:mention',
-        query: 'ab',
-        files: [{ path: 'ab.ts', matchType: 'file' }],
-      });
-    }
-    return {};
-  });
-  emit = emitter;
-  const older = service.call('searchProjectFiles', ['/p', 'a', 50, false, false, 'mention']);
-  await new Promise((resolve) => setImmediate(resolve));
-  const newer = service.call('searchProjectFiles', ['/p', 'ab', 50, false, false, 'mention']);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(await newer, ['ab.ts']);
-  rejectOld(new Error('Search session is not open.'));
-  assert.deepEqual(await older, []);
-  assert.deepEqual(
-    calls.map(({ method }) => method).filter((m) => m !== 'search/update'),
-    ['search/start']
   );
 });

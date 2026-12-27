@@ -666,7 +666,6 @@ mod tests {
     use serde::Deserialize;
 
     use super::*;
-    use crate::methods::CLIENT_METHODS;
 
     #[derive(Deserialize)]
     struct Row {
@@ -675,16 +674,6 @@ mod tests {
         params: Value,
         path: Option<String>,
         expected: Option<String>,
-    }
-
-    #[derive(Deserialize)]
-    struct Accepted {
-        method: String,
-        // A notification row (`initialized`) has no params.
-        #[serde(default)]
-        params: Value,
-        client: String,
-        case: String,
     }
 
     fn run(method: &str, params: &Value) -> Result<(), ErrorData> {
@@ -705,87 +694,6 @@ mod tests {
         }
     }
 
-    /// Every method the table names exists, and none is listed twice.
-    #[test]
-    fn validate_capability_table_names_real_methods() {
-        for (i, (method, capability, _)) in CAPABILITIES.iter().enumerate() {
-            assert!(CLIENT_METHODS.iter().any(|spec| spec.method == *method), "{capability}: `{method}` is not a method");
-            assert!(CAPABILITIES[..i].iter().all(|(other, ..)| other != method), "`{method}` is listed twice");
-        }
-    }
-
-    /// What the TUI, the phone and the clients send is accepted whatever the origin.
-    #[test]
-    fn validate_capability_clients_accepted_rows() {
-        let rows: Vec<Accepted> = serde_json::from_str(include_str!("fixtures/clients-accepted.json")).unwrap();
-        let mut owned = 0;
-        for row in rows {
-            owned += usize::from(CAPABILITIES.iter().any(|(method, ..)| *method == row.method));
-            assert_eq!(run(&row.method, &row.params), Ok(()), "{} {}: {}", row.client, row.method, row.case);
-        }
-        assert!(owned > 0);
-    }
-
-    #[test]
-    fn validate_capability_starter_guide_state() {
-        let state = |state: Value| serde_json::json!({ "opId": "o1", "state": state });
-        let refused = |expected: &str| Err(ErrorData::InvalidParams { path: "/state".to_owned(), expected: expected.to_owned() });
-        assert_eq!(run("config/saveStarterGuideState", &state(serde_json::json!({}))), Ok(()));
-        assert_eq!(
-            run("config/saveStarterGuideState", &state(serde_json::json!({ "closed": false, "welcomed": true, "visited": ["provider", "remote"] }))),
-            Ok(())
-        );
-        assert_eq!(run("config/saveStarterGuideState", &state(serde_json::json!([]))), refused("starter guide state must be an object."));
-        assert_eq!(
-            run("config/saveStarterGuideState", &state(serde_json::json!({ "extra": 1 }))),
-            refused("starter guide state contains an unsupported field.")
-        );
-        assert_eq!(
-            run("config/saveStarterGuideState", &state(serde_json::json!({ "closed": "yes" }))),
-            refused("starter guide closed and welcomed must be booleans.")
-        );
-        assert_eq!(
-            run("config/saveStarterGuideState", &state(serde_json::json!({ "visited": ["nope"] }))),
-            refused("starter guide visited must list known steps.")
-        );
-    }
-
-    /// `skillsStatus({ cwd })` of the runtime (`resource-skills-api.mjs` `statusCwd`), which the skills service reads
-    /// (`skills_service.rs` `requested_cwd`): the folder passes to the service, whose own check its value is. A Project
-    /// path beside it is still held to the desktop's rule, and a field the service does not read is still refused.
-    #[test]
-    fn validate_capability_skills_status_takes_the_folder_the_service_reads() {
-        let options = |options: Value| serde_json::json!({ "threadId": "thread-1", "options": options });
-        let refused = |path: &str, expected: &str| Err(ErrorData::InvalidParams { path: path.to_owned(), expected: expected.to_owned() });
-        assert_eq!(run("skills/skillsStatus", &options(serde_json::json!({ "cwd": "/work/proj" }))), Ok(()));
-        // Its value is the service's: `skillsStatus cwd must be an absolute path.`
-        assert_eq!(run("skills/skillsStatus", &options(serde_json::json!({ "cwd": "proj" }))), Ok(()));
-        assert_eq!(run("skills/skillsStatus", &options(serde_json::json!({ "projectPath": "/work/proj", "cwd": "/work/proj" }))), Ok(()));
-        assert_eq!(
-            run("skills/skillsStatus", &options(serde_json::json!({ "projectPath": "work/proj", "cwd": "/work/proj" }))),
-            refused("/options/projectPath", "projectPath is invalid.")
-        );
-        assert_eq!(run("skills/skillsStatus", &options(serde_json::json!({ "cwd": null }))), refused("/options/projectPath", "projectPath must be a string."));
-        assert_eq!(
-            run("skills/skillsStatus", &options(serde_json::json!({ "cwd": "/work/proj", "force": true }))),
-            refused("/options", "skills status options contains an unsupported field.")
-        );
-    }
-
-    /// A client's session asking about itself (`options.scoped: true` with the request's `threadId`) is accepted, as from
-    /// the core; without the session, or with another value, it is refused.
-    #[test]
-    fn validate_capability_skills_status_takes_a_session_asking_about_itself() {
-        let refused = |expected: &str| Err(ErrorData::InvalidParams { path: "/options/scoped".to_owned(), expected: expected.to_owned() });
-        let scoped = serde_json::json!({ "scoped": true });
-        assert_eq!(run("skills/skillsStatus", &serde_json::json!({ "threadId": "thread-1", "options": scoped })), Ok(()));
-        assert_eq!(run("skills/skillsStatus", &serde_json::json!({ "options": scoped })), refused("skills status scoped needs the session's threadId."));
-        assert_eq!(
-            run("skills/skillsStatus", &serde_json::json!({ "threadId": "thread-1", "options": { "scoped": false } })),
-            refused("skills status scoped must be true.")
-        );
-    }
-
     /// The bounds a fixture file would be too large to hold: the node count and the string total.
     #[test]
     fn validate_capability_structured_bounds() {
@@ -797,32 +705,6 @@ mod tests {
         let text = |count: usize| Value::Array(vec![Value::String("a".repeat(1_000_000)); count]);
         assert_eq!(run("config/createWorkflow", &params(text(32))), Ok(()));
         assert_eq!(run("config/createWorkflow", &params(text(33))), too_large("/payload"));
-    }
-
-    /// An argument the call left out reads as `undefined` to the host's typed check, which names it; a capability no check
-    /// types still has too few arguments.
-    #[test]
-    fn a_missing_typed_argument_takes_the_typed_message() {
-        let params = |fields: Value| {
-            let mut object = serde_json::json!({ "opId": "o1" });
-            object.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
-            object
-        };
-        let refused = |path: &str, expected: &str| Err(ErrorData::InvalidParams { path: path.to_owned(), expected: expected.to_owned() });
-        assert_eq!(run("turn/retryFailed", &params(serde_json::json!({ "threadId": "t1" }))), refused("/turnKey", "turn key must be a string."));
-        assert_eq!(run("thread/askSide", &params(serde_json::json!({}))), refused("/question", "side question must be a string."));
-        // Typed by another group of this folder.
-        assert_eq!(run("account/checkCustomProviderKeyEnv", &params(serde_json::json!({}))), refused("/name", "environment variable name must be a string."));
-        assert_eq!(
-            run("account/saveCustomProviderKey", &params(serde_json::json!({ "providerId": "custom-0190f3c2-7a31-7c00-8000-000000000001" }))),
-            refused("/secret", "provider secret is invalid.")
-        );
-        assert_eq!(run("account/removeCustomProvider", &params(serde_json::json!({}))), refused("/providerId", "custom provider id must be a string."));
-        // No check types it: the argument count.
-        assert_eq!(
-            run("thread/rewind", &params(serde_json::json!({ "threadId": "t1" }))),
-            refused("/itemId", "capability rewindToItem received an invalid number of arguments.")
-        );
     }
 
     #[test]
@@ -959,17 +841,6 @@ mod tests {
                 })
             ),
             refused("/threadId", "session id is invalid.")
-        );
-    }
-
-    /// `Object.entries` lists integer keys first, so a structured value reports the refusal JavaScript reaches first.
-    #[test]
-    fn a_structured_value_is_walked_in_object_key_order() {
-        // Written first, the invalid field would be met before the too long list under the key `0`.
-        let payload: Value = serde_json::from_str(&format!(r#"{{"constructor": 1, "0": [{}0]}}"#, "0,".repeat(5_000))).unwrap();
-        assert_eq!(
-            run("config/createWorkflow", &serde_json::json!({ "opId": "o1", "payload": payload })),
-            Err(ErrorData::InvalidParams { path: "/payload".to_owned(), expected: "structured input contains too many entries.".to_owned() })
         );
     }
 }

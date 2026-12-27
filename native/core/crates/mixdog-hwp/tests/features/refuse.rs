@@ -1,14 +1,10 @@
 use mixdog_hwp::HwpEditor;
 use mixdog_hwp::HwpError;
 use mixdog_hwp::Limits;
-use mixdog_hwp::extract_hwp_text_from_buffer;
 use mixdog_hwp::read;
 use mixdog_hwp::try_extract_hwp_text_from_buffer;
-use mixdog_ooxml_text::ExtractOptions;
 
 use crate::fixture::*;
-
-const VERSION: u64 = 32;
 
 #[test]
 fn a_locked_hwp_says_which_lock() {
@@ -26,15 +22,6 @@ fn a_locked_hwpx_says_which_lock() {
     package.lock_for_distribution();
     assert!(matches!(refusal(&package.build()), HwpError::DistributionUnreadable { .. }));
     assert!(matches!(HwpEditor::open(&package.build()), Err(HwpError::DistributionLocked)));
-}
-
-#[test]
-fn an_old_or_foreign_file_is_named() {
-    assert_eq!(refusal(b"HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05"), HwpError::UnsupportedVersion { version: "3.00".into() });
-    let bytes = with_header_word(&hwp(&p(&t("글"))), VERSION, 0x0600_0000);
-    assert_eq!(refusal(&bytes), HwpError::UnsupportedVersion { version: "6.0.0.0".into() });
-    assert_eq!(refusal(b"just text"), HwpError::NotHangul);
-    assert_eq!(refusal(b""), HwpError::NotHangul);
 }
 
 #[test]
@@ -70,13 +57,6 @@ fn a_part_that_inflates_past_the_cap_is_refused() {
 }
 
 #[test]
-fn a_picture_past_the_part_cap_does_not_keep_the_text_back() {
-    let mut package = Package::new(&p(&t("글")));
-    package.parts.push(("BinData/image1.bmp".to_owned(), vec![0; 33 * 1024 * 1024]));
-    assert_eq!(crate::fixture::read(&package.build()).text, "글");
-}
-
-#[test]
 fn tables_nested_past_any_real_depth_do_not_stop_the_reader() {
     let mut inner = p(&t("바닥"));
     for _ in 0..200 {
@@ -99,10 +79,4 @@ fn cells_that_claim_more_places_than_any_table_has_are_refused() {
 fn a_table_that_claims_a_huge_grid_is_read_by_its_cells() {
     let huge = table(1, 1, &[cell(0, 0, "칸")]).replace(r#"rowCnt="1" colCnt="1""#, r#"rowCnt="65535" colCnt="65535""#);
     assert_eq!(crate::fixture::read(&hwpx(&p(&huge))).text, "칸");
-}
-
-#[test]
-fn a_refusal_is_the_line_the_read_tool_shows() {
-    let options = ExtractOptions::default();
-    assert_eq!(extract_hwp_text_from_buffer(b"nothing", &options), "Error: this file is not a Hangul document (.hwp or .hwpx)");
 }

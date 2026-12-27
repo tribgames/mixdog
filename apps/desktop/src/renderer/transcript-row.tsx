@@ -195,7 +195,7 @@ export function transcriptItemsEqual(previous: TranscriptItem | undefined, next:
 /** The note under a sent message that lost the full-size original of some images (`originalImagesMissing`, the count the core
  *  recorded on the message itself): the same sentence on every reload and device, in the reader's language. Null when the
  *  message lost none. */
-export function originalImagesMissingText(count: unknown): string | null {
+function originalImagesMissingText(count: unknown): string | null {
   if (typeof count !== 'number' || !Number.isInteger(count) || count < 1) return null;
   return count === 1
     ? t('The full-size original of an image could not be found, so it was sent at its smaller size.')
@@ -275,7 +275,7 @@ function readsVisible(item: TranscriptItem): boolean {
   );
 }
 
-export function transcriptSourceLabel(item: TranscriptItem): string {
+function transcriptSourceLabel(item: TranscriptItem): string {
   if (item.kind !== 'user' || item.fromAgent) return '';
   return String(item.sender || '').toLowerCase() === 'lead' ? 'LEAD' : '';
 }

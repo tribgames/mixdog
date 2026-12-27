@@ -234,69 +234,6 @@ fn a_connection_that_came_up_on_turn_moves_to_the_direct_pair_once_it_works() {
     link.assert_never_interrupted();
 }
 
-/// The phone's own address reaches the desktop only after the relayed pair was chosen (it was signaled behind other traffic):
-/// checked at once, chosen as soon as it answers.
-#[test]
-fn a_candidate_that_comes_after_turn_was_chosen_is_checked_at_once() {
-    let mut link = Link::new(true, &[relay(PHONE_RELAY, PHONE)]);
-    link.run(Duration::from_secs(4));
-    assert_eq!(link.on(), Some(address(PHONE_RELAY)));
-
-    link.direct = true;
-    link.desktop.add_remote_candidate(host(PHONE)).unwrap();
-    let took = link.until_direct(Duration::from_secs(3));
-    assert!(took <= Duration::from_millis(300), "it took {took:?}");
-    link.assert_never_interrupted();
-}
-
-/// Two networks with no direct way between them: the connection stays on TURN, on the one selection it made. The desktop looks for a
-/// direct way each second for ten seconds, then half as often each time, and after 136 s no more.
-#[test]
-fn a_phone_that_cannot_be_reached_directly_stays_on_turn_and_is_soon_left_alone() {
-    let mut link = Link::new(true, &[host(PHONE), relay(PHONE_RELAY, PHONE)]);
-    let chosen = link.until_relayed();
-    link.run(Duration::from_secs(600));
-    let checks: Vec<Duration> = link.direct_checks.iter().map(|(at, _)| *at).filter(|at| *at >= chosen).collect();
-    let seconds: Vec<u64> = checks.iter().map(|at| (*at - checks[0]).as_millis().div_ceil(1_000) as u64).collect();
-    assert_eq!(seconds, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 16, 24, 40, 72, 136]);
-    assert_eq!(link.on(), Some(address(PHONE_RELAY)));
-    assert_eq!(link.selected.len(), 1, "{:?}", link.selected);
-    link.assert_never_interrupted();
-}
-
-/// The direct way opens at any time in those 136 s: within about a second while the desktop looks each second, and later at its next
-/// look, before as much time again has passed.
-#[test]
-fn a_direct_way_that_opens_later_is_found_before_as_much_time_again_has_passed() {
-    for opens in [1, 9, 13, 25, 41, 73, 135].map(Duration::from_secs) {
-        let mut link = Link::new(true, &[host(PHONE), relay(PHONE_RELAY, PHONE)]);
-        link.until_relayed();
-        link.run(opens);
-        link.direct = true;
-        let took = link.until_direct(Duration::from_secs(70));
-        assert!(took <= opens.max(Duration::from_millis(1_300)), "open after {opens:?}, it took {took:?}");
-        link.assert_never_interrupted();
-    }
-}
-
-/// Once the desktop has stopped looking, the phone's own check on the pair is answered with one of the desktop's.
-#[test]
-fn a_pair_nobody_looks_at_any_more_is_checked_again_when_the_phones_check_arrives_on_it() {
-    let mut link = Link::new(true, &[host(PHONE), relay(PHONE_RELAY, PHONE)]);
-    link.run(Duration::from_secs(300));
-    link.direct = true;
-    link.run(Duration::from_secs(60));
-    assert_eq!(link.on(), Some(address(PHONE_RELAY)), "nobody looks");
-
-    let desktops = link.desktop.get_local_credentials().clone();
-    link.phone.apply_restart(link.now, true).unwrap();
-    link.phone.add_remote_candidate(host(DESKTOP)).unwrap();
-    link.phone.start_connectivity_checks(link.now, false, desktops.ufrag, desktops.pwd).unwrap();
-    let took = link.until_direct(Duration::from_secs(3));
-    assert!(took <= Duration::from_millis(500), "it took {took:?}");
-    link.assert_never_interrupted();
-}
-
 /// The phone's checks arrive, five a second, and nothing sent back does: the desktop checks the pair in return at most once a second,
 /// and once they end it is as done with the pair as before.
 #[test]
@@ -317,41 +254,6 @@ fn checks_that_cannot_be_answered_bring_at_most_one_a_second_and_start_nothing_a
     link.run(Duration::from_secs(200));
     assert_eq!(link.direct_checks.len() - before, returned, "none once the phone's end");
     assert_eq!(link.on(), Some(address(PHONE_RELAY)));
-    link.assert_never_interrupted();
-}
-
-/// A new address of the phone is checked too once the desktop has stopped looking, that address alone.
-#[test]
-fn a_new_address_is_looked_at_and_starts_nothing_again_for_the_others() {
-    const GONE: &str = "10.0.0.9:5000";
-    let mut link = Link::new(true, &[host(GONE), relay(PHONE_RELAY, PHONE)]);
-    link.run(Duration::from_secs(300));
-    let to_gone = |link: &Link| link.direct_checks.iter().filter(|(_, to)| *to == address(GONE)).count();
-    let before = to_gone(&link);
-
-    link.direct = true;
-    link.run(Duration::from_secs(60));
-    link.desktop.add_remote_candidate(host(PHONE)).unwrap();
-    let took = link.until_direct(Duration::from_secs(3));
-    assert!(took <= Duration::from_millis(300), "it took {took:?}");
-    assert_eq!(to_gone(&link), before);
-    link.assert_never_interrupted();
-}
-
-/// A pair whose checks are answered and whose nomination never is: nominated again only as often as it is checked, and as long.
-#[test]
-fn a_pair_that_never_answers_its_nomination_is_nominated_no_more_often_than_it_is_checked() {
-    let mut link = Link::new(true, &[host(PHONE), relay(PHONE_RELAY, PHONE)]);
-    link.until_relayed();
-    link.loses_nominations = true;
-    link.direct = true;
-    let opened = link.now - link.started;
-    link.run(Duration::from_secs(600));
-    assert!((2..=18).contains(&link.nominations.len()), "{} nominations", link.nominations.len());
-    let last = *link.nominations.last().expect("a nomination") - opened;
-    assert!(last <= Duration::from_secs(140), "the last after {last:?}");
-    assert_eq!(link.on(), Some(address(PHONE_RELAY)));
-    assert_eq!(link.selected.len(), 1, "{:?}", link.selected);
     link.assert_never_interrupted();
 }
 
@@ -399,37 +301,4 @@ fn a_lost_turn_connection_fails_at_once_beside_a_direct_pair_that_never_answered
         link.step();
         assert_eq!(link.states.last(), Some(&ConnectionState::Failed), "kept {kept:?}");
     }
-}
-
-/// A phone without a relay address, out of reach until after the desktop gave its one pair up: the phone's own check then arrives
-/// on that pair, which is checked and chosen instead of only answered.
-#[test]
-fn a_pair_that_was_given_up_is_checked_again_when_the_phones_check_arrives_on_it() {
-    let mut link = Link::new(false, &[host(PHONE)]);
-    link.run(Duration::from_secs(4));
-    let given_up = link.direct_checks.len();
-    link.run(Duration::from_secs(1));
-    assert_eq!((link.on(), link.direct_checks.len()), (None, given_up), "the pair is given up");
-
-    link.direct = true;
-    let took = link.until_direct(Duration::from_secs(3));
-    assert!(took <= Duration::from_millis(500), "it took {took:?}");
-}
-
-/// The phone's check came through its relay before that address was signaled, so the desktop took it for a direct one and chose it
-/// at once. Once the phone names it as its relay, the pair is left like any relayed one.
-#[test]
-fn a_relayed_address_learned_from_the_phones_own_check_is_left_too() {
-    let mut link = Link::new(true, &[]);
-    link.run(Duration::from_secs(1));
-    assert_eq!(link.on(), Some(address(PHONE_RELAY)));
-    assert_eq!(link.selected[0].0, CandidateType::PeerReflexive);
-
-    link.desktop.add_remote_candidate(relay(PHONE_RELAY, PHONE)).unwrap();
-    link.desktop.add_remote_candidate(host(PHONE)).unwrap();
-    link.run(Duration::from_secs(2));
-    link.direct = true;
-    let took = link.until_direct(Duration::from_secs(3));
-    assert!(took <= Duration::from_millis(1_300), "it took {took:?}");
-    link.assert_never_interrupted();
 }

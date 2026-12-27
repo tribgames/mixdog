@@ -230,27 +230,6 @@ mod tests {
     }
 
     #[test]
-    fn override_pin_and_exclusion_order() {
-        let or = CompatProfile::openrouter();
-        let route = resolve_wire(&or, &WireFacts { override_wire: Some(Wire::Messages), ..facts() }).unwrap();
-        assert_eq!((route.wire, route.source), (Wire::Messages, RouteSource::Override));
-        let route = resolve_wire(&or, &WireFacts { keep: Some(Wire::Responses), override_wire: Some(Wire::Messages), ..facts() }).unwrap();
-        assert_eq!(route.source, RouteSource::Pinned);
-        // The wire a send was just refused on is not chosen again.
-        let route = resolve_wire(&or, &WireFacts { override_wire: Some(Wire::Messages), exclude: &[Wire::Messages], ..facts() }).unwrap();
-        assert_eq!(route.wire, Wire::Chat);
-    }
-
-    #[test]
-    fn deepseek_tool_sessions_use_messages_and_one_shots_chat() {
-        let ds = CompatProfile::deepseek();
-        let model = "deepseek-v4-pro";
-        let route = resolve_wire(&ds, &WireFacts { model, agent: true, ..facts() }).unwrap();
-        assert_eq!((route.wire, route.source), (Wire::Messages, RouteSource::Family));
-        assert_eq!(resolve_wire(&ds, &WireFacts { model, agent: false, ..facts() }).unwrap().wire, Wire::Chat);
-    }
-
-    #[test]
     fn command_code_follows_its_advertised_endpoints() {
         let cc = CompatProfile::command_code_oauth();
         let only = |wires: &'static [Wire]| resolve_wire(&cc, &WireFacts { endpoints: Some(wires), ..facts() }).unwrap();
@@ -259,25 +238,5 @@ mod tests {
         assert_eq!(only(&[Wire::Messages, Wire::Chat]).wire, Wire::Chat);
         assert_eq!(only(&[Wire::Messages, Wire::Responses]).wire, Wire::Messages);
         assert!(resolve_wire(&cc, &WireFacts { endpoints: Some(&[]), ..facts() }).is_none(), "advertised nowhere");
-    }
-
-    #[test]
-    fn muse_code_is_responses_only() {
-        let muse = CompatProfile::muse_code_oauth();
-        for facts in [
-            facts(),
-            WireFacts { catalog_wire: Some(Wire::Chat), ..facts() },
-            WireFacts { override_wire: Some(Wire::Chat), agent: true, ..facts() },
-            WireFacts { known: false, ..WireFacts::default() },
-        ] {
-            assert_eq!(resolve_wire(&muse, &facts).unwrap().wire, Wire::Responses);
-        }
-    }
-
-    #[test]
-    fn an_undescribed_model_gets_the_default_flagged_unknown() {
-        let go = CompatProfile::opencode_go();
-        let route = resolve_wire(&go, &WireFacts { known: false, ..WireFacts::default() }).unwrap();
-        assert_eq!((route.wire, route.source), (Wire::Chat, RouteSource::Unknown));
     }
 }

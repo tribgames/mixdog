@@ -53,7 +53,6 @@ export const ALLOW = [
   {
     path: exact(
       'apps/desktop/src/renderer/transcript-tool-live-rows.fixture.json',
-      'apps/desktop/src/renderer/transcript-tool-row-pairs.test.mjs',
       'apps/desktop/src/main/desktop-state-project.test.mjs',
       'packages/protocol-client/test/live-turn-items.json',
       'native/core/crates/mixdog-highlight/tests/corpus/bash.docs.txt',

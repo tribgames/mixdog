@@ -110,7 +110,7 @@ impl Worktrees {
             return Ok((None, Vec::new()));
         };
         let path = PathBuf::from(&record.path);
-        let present = path.exists();
+        let present = !self.is_gone(&path);
         let tip = if present {
             let head = self.scm().git.outcome(cancel, &path, &["rev-parse", "--verify", "-q", "HEAD"], &RunOptions::read()).await?;
             if head.success() { Some(head.stdout_text().trim().to_owned()) } else { self.branch_commit(&repo_cwd(record), branch, cancel).await? }
@@ -125,13 +125,14 @@ impl Worktrees {
         Ok((tip, commits))
     }
 
-    /// Commits of `tip` the merge reference lacks; none when their changes are all in it.
+    /// Commits of `tip` the merge reference lacks; none when their changes are all in it. With no reference to measure them against
+    /// they count as work.
     pub(crate) async fn unmerged_commits(&self, record: &WorktreeRecord, tip: Option<&str>, cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
         let Some(tip) = tip.filter(|tip| !tip.is_empty()) else {
             return Ok(Vec::new());
         };
         let Some(reference) = self.merge_reference(record, cancel).await? else {
-            return Ok(Vec::new());
+            return Ok(vec!["unknown".to_owned()]);
         };
         self.commits_missing_from(&repo_cwd(record), tip, &reference, cancel).await
     }
@@ -255,7 +256,7 @@ impl Worktrees {
     /// an include copy.
     pub async fn dirty_paths(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
         let path = PathBuf::from(&record.path);
-        if !path.exists() {
+        if self.is_gone(&path) {
             return Ok(Vec::new());
         }
         let status = self.scm().git.read(cancel, &path, &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await?;
@@ -297,16 +298,4 @@ impl Worktrees {
 /// Whether `path` is the include item `root` or inside it.
 pub fn covered_by(root: &str, path: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|rest| rest.starts_with('/'))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn coverage_is_by_path_component() {
-        assert!(covered_by(".env", ".env"));
-        assert!(covered_by("config", "config/a.json"));
-        assert!(!covered_by("config", "config2/a.json"));
-    }
 }

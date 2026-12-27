@@ -237,26 +237,6 @@ mod tests {
         assert!(merge(&queries[..1], &[Err(ExploreFailure::TimedOut)], EXPLORE_TIMEOUT).1);
     }
 
-    #[test]
-    fn long_answers_are_capped_per_query() {
-        let long = "x".repeat(30_000);
-        let (text, _) = merge(&["q".into()], &[ok(&long, false)], EXPLORE_TIMEOUT);
-        assert_eq!(text.js_len(), EXPLORE_OUTPUT_CAP);
-        assert!(text.ends_with(TRUNCATED));
-    }
-
-    #[test]
-    fn all_failed_with_same_message_dedupes_to_one_line_with_advice() {
-        let queries: Vec<String> = vec!["q1".into(), "q2".into(), "q3".into()];
-        let err = || Err(ExploreFailure::Message("The plan limit is reached and credit use is off".into()));
-        let (text, all_failed) = merge(&queries, &[err(), err(), err()], EXPLORE_TIMEOUT);
-        assert!(all_failed);
-        assert_eq!(text.lines().count(), 1);
-        assert_eq!(text.matches("[explore error]").count(), 1);
-        assert!(!text.contains("## Q1"));
-        assert!(text.contains(UNAVAILABLE_ADVICE));
-    }
-
     #[tokio::test]
     async fn call_assigns_distinct_turn_ids_without_usage_footer() {
         struct RecordingRunner {

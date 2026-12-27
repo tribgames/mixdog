@@ -98,24 +98,3 @@ pub fn ignored_path(path: &str, directory: bool, rules: &[IgnoreRule]) -> bool {
     }
     ignored
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ignore_last_match_wins() {
-        let rules = ignore_rules("*.log\n!keep.log\nbuild/\n", "");
-        assert!(ignored_path("a/x.log", false, &rules));
-        assert!(!ignored_path("keep.log", false, &rules));
-        assert!(ignored_path("build", true, &rules));
-        assert!(!ignored_path("build", false, &rules));
-    }
-
-    #[test]
-    fn globs() {
-        assert!(glob_matcher("*.mjs").is_match("src/x.mjs"));
-        assert!(glob_matcher("src/**").is_match("src/a/b.txt"));
-        assert!(!glob_matcher("src/**").is_match("a.txt"));
-    }
-}

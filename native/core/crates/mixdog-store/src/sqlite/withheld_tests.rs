@@ -81,26 +81,8 @@ async fn a_session_owing_its_rewrite_is_answered_without_its_content_until_relea
     assert!(release.before.as_ref().is_some_and(|before| !holds(&before.summary)) && holds(&release.after.summary));
 }
 
-/// A worker-index load made while a worker session was withheld holds it without its content: its release moves the row's
-/// revision, so the next load since then reads it again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_release_moves_the_worker_revision_of_the_row() {
-    let dir = tempfile::tempdir().unwrap();
-    let index = index_in(dir.path()).await;
-    let header = json!({ "id": "w", "title": format!("code {CODE}"), "updatedAt": 1, "worker": { "tag": "rev", "agent": "worker", "parentSessionId": "p" } });
-    let head =
-        CatalogHead { session: "w".into(), log_id: "4f1c2a9e0b7d3c5a6e8f9012".into(), base_session: None, header: header.as_object().unwrap().clone().into() };
-    index.upsert(head, DirtyMark::Clear).await.unwrap();
-    index.withhold(vec!["w".to_owned()]).await.unwrap();
-    let held = index.worker_index_since(None, Vec::new()).await.unwrap();
-    assert!(held.sessions.iter().any(|session| session.session == "w"), "the worker is listed while withheld");
-    let unchanged = index.worker_index_since(Some((held.generation, held.revision)), Vec::new()).await.unwrap();
-    assert!(!unchanged.full && unchanged.sessions.is_empty(), "nothing moved yet");
-    index.release_withheld("w").await.unwrap();
-    let after = index.worker_index_since(Some((held.generation, held.revision)), Vec::new()).await.unwrap();
-    assert!(!after.full && after.sessions.iter().any(|session| session.session == "w"), "the released row is read again");
-}
-
+/// A worker-index load made while a worker session was withheld holds it without its content, also one that spans the release: the
+/// release moves the row's revision, so the next load since then reads it again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_load_spanning_a_release_answers_the_row_its_revision_holds() {
     let dir = tempfile::tempdir().unwrap();
@@ -114,6 +96,8 @@ async fn a_worker_load_spanning_a_release_answers_the_row_its_revision_holds() {
         read.sessions.iter().find(|session| session.session == "w").and_then(|session| session.worker.clone()).map(|w| Value::Object(w).to_string())
     };
     let before = index.worker_index_since(None, Vec::new()).await.unwrap();
+    let unchanged = index.worker_index_since(Some((before.generation, before.revision)), Vec::new()).await.unwrap();
+    assert!(!unchanged.full && unchanged.sessions.is_empty(), "nothing moved yet");
 
     // The load stops inside its read transaction, its rows read; the release commits meanwhile.
     let (arrived, at) = std::sync::mpsc::channel::<()>();
@@ -133,7 +117,7 @@ async fn a_worker_load_spanning_a_release_answers_the_row_its_revision_holds() {
     assert_eq!(spanning.revision, before.revision, "the load answers the revision of the rows it read");
     assert!(!worker_of(&spanning).expect("the worker").contains(CODE), "its rows were read withheld, and are answered so");
     let after = index.worker_index_since(Some((spanning.generation, spanning.revision)), Vec::new()).await.unwrap();
-    assert!(after.revision > spanning.revision);
+    assert!(!after.full && after.revision > spanning.revision);
     assert!(worker_of(&after).expect("the release moved the row").contains(CODE), "the next load reads the released row in full");
     let settled = index.worker_index_since(Some((after.generation, after.revision)), Vec::new()).await.unwrap();
     assert!(settled.sessions.is_empty(), "nothing is left to correct");

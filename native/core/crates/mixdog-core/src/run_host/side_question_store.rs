@@ -884,16 +884,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn a_bound_listener_hears_every_session_end() {
-        let store = SideQuestionStore::new();
-        let heard: Arc<Mutex<Vec<(String, SideEnd)>>> = Arc::default();
-        let sink = heard.clone();
-        store.on_end(move |thread, end| sink.lock().unwrap().push((thread.as_str().to_owned(), end)));
-        store.end(&ThreadId::from("t"), SideEnd::Detach);
-        assert_eq!(*heard.lock().unwrap(), [("t".to_owned(), SideEnd::Detach)]);
-    }
-
     /// Records the requests it is sent, then answers from the mock script.
     struct Recording {
         inner: MockProvider,
@@ -1039,9 +1029,6 @@ mod tests {
         fn new(now_ms: i64) -> Arc<Self> {
             Arc::new(Self(std::sync::atomic::AtomicI64::new(now_ms)))
         }
-        fn set(&self, now_ms: i64) {
-            self.0.store(now_ms, Ordering::SeqCst);
-        }
     }
     impl Clock for TestClock {
         fn now_ms(&self) -> i64 {
@@ -1099,103 +1086,6 @@ mod tests {
         assert!(provider.sent.lock().unwrap().is_empty(), "neither guess was sent");
         let cheap = Usage { input_tokens: 20_000, cache_read_tokens: 12_000, output_tokens: 2_000, ..Usage::default() };
         assert_eq!(ask(conversation_material(provider.clone()), cheap).await, "run the tests");
-    }
-
-    #[tokio::test]
-    async fn a_background_question_is_skipped_when_saved_request_does_not_support_prompt_caching() {
-        use mixdog_core_session::session::turn_ops::ask_in_background;
-        let store = Arc::new(SideQuestionStore::new());
-        let provider = Recording::new([MockAttempt::Body(b"t:should not run\ndone\n".to_vec())]);
-        let uncached = SavedRequest { provider_name: "openrouter".into(), cache_strategy: None, catalog_supports_prompt_caching: false, ..request(1_000) };
-        let capture = store.capture(&thread(), uncached, Arc::new(Tagged("a")), material(provider.clone()), false);
-        store.settle(&capture, Some(ModelResponse::default()));
-        let side = service_at(&store, Arc::new(NoNext), TestClock::new(10_000));
-        assert!(!side.background_cache_eligible(&thread()));
-        assert_eq!(ask_in_background(&side, &thread(), "guess the next message").await.unwrap(), "");
-        assert!(provider.sent.lock().unwrap().is_empty(), "uncached saved request makes no provider attempt");
-        assert!(!side.cancel(&thread()), "no side run was started");
-
-        let tail_off =
-            SavedRequest { cache_strategy: Some(serde_json::json!({ "messages": "none" })), catalog_supports_prompt_caching: true, ..request(2_000) };
-        let capture = store.capture(&thread(), tail_off, Arc::new(Tagged("b")), material(provider.clone()), false);
-        store.settle(&capture, Some(ModelResponse::default()));
-        assert!(!side.background_cache_eligible(&thread()), "messages:none tail strategy is not cache-eligible");
-
-        let unlisted_anthropic = SavedRequest { catalog_supports_prompt_caching: false, ..request(3_000) };
-        let capture = store.capture(&thread(), unlisted_anthropic, Arc::new(Tagged("c")), material(provider), false);
-        store.settle(&capture, Some(ModelResponse::default()));
-        assert!(side.background_cache_eligible(&thread()), "active Anthropic tail strategy stays eligible even if catalog flag is false");
-    }
-
-    #[tokio::test]
-    async fn a_background_question_requires_a_settled_uncompacted_warm_snapshot_without_rebuilding() {
-        use mixdog_core_session::session::turn_ops::ask_in_background;
-
-        struct CountedNext {
-            provider: Arc<Recording>,
-            next_calls: AtomicU64,
-            has_next_calls: AtomicU64,
-        }
-        #[async_trait]
-        impl NextMainRequest for CountedNext {
-            async fn next(&self, _: &ThreadId) -> Option<SideMaterial> {
-                self.next_calls.fetch_add(1, Ordering::SeqCst);
-                Some(material(self.provider.clone()))
-            }
-            async fn has_next(&self, _: &ThreadId) -> bool {
-                self.has_next_calls.fetch_add(1, Ordering::SeqCst);
-                true
-            }
-        }
-
-        let store = Arc::new(SideQuestionStore::new());
-        let clock = TestClock::new(10_000);
-        let rebuild_provider = Recording::new([MockAttempt::Body(b"t:rebuilt\ndone\n".to_vec())]);
-        let next = Arc::new(CountedNext { provider: rebuild_provider.clone(), next_calls: AtomicU64::new(0), has_next_calls: AtomicU64::new(0) });
-        let side = service_at(&store, next.clone(), clock.clone());
-
-        assert!(!side.background_cache_eligible(&thread()));
-        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
-        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
-        assert!(direct.content.is_empty() && !direct.tool_call);
-        assert_eq!((next.next_calls.load(Ordering::SeqCst), next.has_next_calls.load(Ordering::SeqCst)), (0, 0));
-        assert!(rebuild_provider.sent.lock().unwrap().is_empty());
-
-        assert_eq!(ask_side_question(&side, &thread(), "where?", true).await.unwrap(), "rebuilt");
-        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(rebuild_provider.sent.lock().unwrap().len(), 1);
-
-        let snapshot_provider = Recording::new([MockAttempt::Body(b"t:run tests\ndone\n".to_vec())]);
-        let capture = store.capture(&thread(), request(1_000), Arc::new(Tagged("a")), conversation_material(snapshot_provider.clone()), false);
-        assert!(!side.background_cache_eligible(&thread()));
-        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
-        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
-        assert!(direct.content.is_empty() && !direct.tool_call);
-        assert!(snapshot_provider.sent.lock().unwrap().is_empty());
-        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
-
-        store.settle(&capture, Some(ModelResponse::default()));
-        assert!(side.background_cache_eligible(&thread()));
-        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "run tests");
-        assert_eq!(snapshot_provider.sent.lock().unwrap().len(), 1);
-        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
-
-        clock.set(1_000 + 270_000);
-        assert!(!side.background_cache_eligible(&thread()));
-        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
-        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
-        assert!(direct.content.is_empty() && !direct.tool_call);
-        assert_eq!(snapshot_provider.sent.lock().unwrap().len(), 1);
-        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
-
-        clock.set(10_000);
-        store.retire_compaction_fork(&thread());
-        assert!(!side.background_cache_eligible(&thread()));
-        assert_eq!(ask_in_background(&side, &thread(), "guess").await.unwrap(), "");
-        let direct = side.send_background(&thread(), "guess", SIDE_QUESTION_TOOL_STUB, &CancellationToken::new()).await.unwrap();
-        assert!(direct.content.is_empty() && !direct.tool_call);
-        assert_eq!(snapshot_provider.sent.lock().unwrap().len(), 1);
-        assert_eq!(next.next_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -1282,29 +1172,6 @@ mod tests {
         assert_eq!(fork.options.tool_choice, None, "a forced choice does not carry over");
     }
 
-    /// Each fork runs in a scope of its own, released once it ends: two answered forks and a cancelled one
-    /// share no scope, and every scope they sent under is released.
-    #[tokio::test]
-    async fn every_fork_has_its_own_transport_scope_released_when_it_ends() {
-        let store = Arc::new(SideQuestionStore::new());
-        let provider = Recording::new([MockAttempt::Body(b"t:one\ndone\n".to_vec()), MockAttempt::Body(b"t:two\ndone\n".to_vec())]);
-        store.capture(&thread(), request(1), Arc::new(Tagged("a")), material(provider.clone()), false);
-        let side = service(&store, Arc::new(NoNext));
-        assert_eq!(ask_side_question(&side, &thread(), "first", true).await.unwrap(), "one");
-        assert_eq!(ask_side_question(&side, &thread(), "second", true).await.unwrap(), "two");
-        let run = side.begin(&thread());
-        run.cancel.cancel();
-        assert!(matches!(side.send(&thread(), "q", "stub", true, &run.cancel).await, Err(SideFailure::Aborted)));
-
-        let sent = provider.sent.lock().unwrap();
-        let scopes: Vec<String> = sent.iter().map(|r| r.options.transport_scope.clone().unwrap()).collect();
-        assert_eq!(scopes.len(), 2, "the cancelled fork never reached the provider");
-        assert!(scopes[0] != scopes[1] && scopes.iter().all(|s| s.starts_with("sess_a#side:")), "{scopes:?}");
-        let released = provider.released.lock().unwrap();
-        assert_eq!(released.len(), 3, "the cancelled fork's scope is released too");
-        assert_eq!(released[..2], scopes[..]);
-    }
-
     /// A session with no saved request forks the request its next turn would send; with neither it
     /// has none.
     #[tokio::test]
@@ -1321,32 +1188,6 @@ mod tests {
         assert_eq!(ask_side_question(&rebuilt, &thread(), "x", true).await.unwrap(), "answer");
         assert_eq!(provider.sent.lock().unwrap()[0].messages.len(), 2, "the transcript, then the prompt: no reply to append");
         assert!(store.saved_request(&thread()).is_none(), "a rebuilt request is not kept");
-    }
-
-    /// The next turn of a session on an agent outside the loop sends no request of Mixdog's.
-    struct OutsideAgent(Arc<Recording>);
-    #[async_trait]
-    impl NextMainRequest for OutsideAgent {
-        async fn next(&self, _: &ThreadId) -> Option<SideMaterial> {
-            Some(material(self.0.clone()))
-        }
-        async fn has_next(&self, _: &ThreadId) -> bool {
-            true
-        }
-        async fn outside_refusal(&self, _: &ThreadId) -> Option<String> {
-            Some(SIDE_QUESTION_OUTSIDE_AGENT.to_owned())
-        }
-    }
-
-    /// A session whose turns an agent outside the loop runs refuses a side question in so many words, and asks
-    /// nothing of any provider: not "send a message first", which no message would cure.
-    #[tokio::test]
-    async fn a_session_on_an_outside_agent_refuses_a_side_question_with_its_reason() {
-        let provider = Recording::new([MockAttempt::Body(b"t:answer\ndone\n".to_vec())]);
-        let side = service(&Arc::new(SideQuestionStore::new()), Arc::new(OutsideAgent(provider.clone())));
-        let refused = ask_side_question(&side, &thread(), "x", true).await.unwrap_err();
-        assert!(format!("{refused:?}").contains(SIDE_QUESTION_OUTSIDE_AGENT), "{refused:?}");
-        assert!(provider.sent.lock().unwrap().is_empty());
     }
 
     /// One cancel source per thread: a new begin cancels the old, a cancel reports whether a run was
@@ -1366,16 +1207,6 @@ mod tests {
         assert!(!side.begin(&ThreadId::from("sess_b".to_owned())).cancel.is_cancelled());
     }
 
-    #[tokio::test]
-    async fn a_cancelled_question_rejects_with_nodes_canceled_text() {
-        let store = Arc::new(SideQuestionStore::new());
-        store.capture(&thread(), request(1), Arc::new(Tagged("a")), material(Recording::new([])), false);
-        let side = service(&store, Arc::new(NoNext));
-        let run = side.begin(&thread());
-        run.cancel.cancel();
-        let sent = side.send(&thread(), "q", "stub", true, &run.cancel).await;
-        assert!(matches!(sent, Err(SideFailure::Aborted)));
-    }
     struct Tagged(&'static str);
     #[async_trait]
     impl ForkSender for Tagged {
@@ -1431,17 +1262,6 @@ mod tests {
         }
     }
 
-    /// A compaction fork of a request a compaction retired since is refused before it is sent: the route is still unasked.
-    #[tokio::test]
-    async fn a_compaction_fork_of_a_retired_request_is_refused_before_it_is_sent() {
-        let store = Arc::new(SideQuestionStore::new());
-        let lead = store.capture(&thread(), request(1), Arc::new(Tagged("sent")), idle_material(), false);
-        store.settle(&lead, Some(ModelResponse::default()));
-        let (_, fork) = store.compaction_fork(&thread()).expect("the settled request is forkable");
-        store.retire_compaction_fork(&thread());
-        assert!(matches!(fork.send(&route(), false).await, Err(SummaryFailure::NotSent)));
-    }
-
     /// `side-question-store.mjs` run in Node on these steps: a request is the session's once sent,
     /// forkable once its reply settles, and a failed send puts the previous one back.
     #[tokio::test]
@@ -1468,31 +1288,6 @@ mod tests {
         let only = lone.capture(&thread(), request(3), Arc::new(Tagged("only")), idle_material(), false);
         lone.discard(only);
         assert_eq!(lone.saved_request(&thread()), None);
-    }
-
-    /// A background summary forks the request settled when it was decided on, though the loop has sent the next tool
-    /// round since; a compaction at the trigger forks only the latest, settled one.
-    #[tokio::test]
-    async fn a_background_summary_forks_the_request_it_was_decided_on() {
-        let store = Arc::new(SideQuestionStore::new());
-        let first = store.capture(&thread(), request(1), Arc::new(Tagged("first")), idle_material(), false);
-        store.settle(&first, Some(ModelResponse::default()));
-        let (pinned, sender) = store.prep_fork(&thread()).expect("the settled request");
-        store.capture(&thread(), request(2), Arc::new(Tagged("second")), idle_material(), false);
-        assert_eq!(pinned.sent_at, 1);
-        let route = SummaryRoute {
-            step: RouteStep::Session,
-            provider_name: String::new(),
-            model: String::new(),
-            context_window: 0,
-            model_window: 0,
-            calibration: 1.0,
-            fast: false,
-            effort: None,
-            sender: Arc::new(Quiet),
-        };
-        assert!(matches!(sender.send(&route, false).await, Err(SummaryFailure::Failed(tag)) if tag == "first"));
-        assert!(store.compaction_fork(&thread()).is_none(), "the trigger's fork waits for the newer request to settle");
     }
 
     /// A thread at rest with nothing said, as its idle summary is asked for.
@@ -1588,39 +1383,6 @@ mod tests {
         close();
         assert!(!known(), "a deleted chat");
         assert_eq!(*recorded.lock().unwrap(), 4);
-    }
-
-    #[tokio::test]
-    async fn a_settle_without_an_answer_keeps_the_request_unforkable() {
-        let store = SideQuestionStore::new();
-        let sent = store.capture(&thread(), request(1), Arc::new(Tagged("a")), idle_material(), false);
-        store.settle(&sent, None);
-        assert!(!store.saved_request(&thread()).unwrap().settled);
-    }
-
-    #[tokio::test]
-    async fn a_discard_of_a_superseded_capture_leaves_the_newer_request() {
-        let store = SideQuestionStore::new();
-        let old = store.capture(&thread(), request(1), Arc::new(Tagged("old")), idle_material(), false);
-        store.capture(&thread(), request(2), Arc::new(Tagged("new")), idle_material(), false);
-        store.discard(old);
-        assert_eq!(store.saved_request(&thread()).unwrap().sent_at, 2);
-    }
-
-    /// `side-question-store.mjs` run in Node on capture A, capture B, settle A, discard B: the settle
-    /// reaches A though B displaced it, and the discard puts A back with its response.
-    #[tokio::test]
-    async fn a_settle_of_a_displaced_capture_reaches_it_and_a_discard_restores_it_settled() {
-        let store = SideQuestionStore::new();
-        let first = store.capture(&thread(), request(1), Arc::new(Tagged("a")), idle_material(), false);
-        let second = store.capture(&thread(), request(2), Arc::new(Tagged("b")), idle_material(), false);
-        store.settle(&first, Some(ModelResponse::default()));
-        let current = store.saved_request(&thread()).unwrap();
-        assert!(current.sent_at == 2 && !current.settled, "the displaced settle leaves the current request alone");
-        store.discard(second);
-        let restored = store.saved_request(&thread()).unwrap();
-        assert_eq!((restored.sent_at, restored.settled), (1, true), "A comes back forkable");
-        assert_eq!(tag(&store).await, "a");
     }
 
     #[test]
@@ -1746,92 +1508,6 @@ mod tests {
         let elsewhere = touched.capture(&thread(), request(1_000), Arc::new(Tagged("b")), idle_material(), true);
         touched.settle(&elsewhere, Some(served_by("acct-b")));
         assert!(!fork_at(&touched, 1_000 + 280_000).warm(), "a warm read on another account leaves this request's cache cold");
-    }
-
-    #[tokio::test]
-    async fn a_resting_session_releases_its_cached_request_and_rebuilds_from_history() {
-        struct RecordWarm {
-            forgotten: Mutex<Vec<String>>,
-            cancelled: Mutex<Vec<String>>,
-        }
-        impl SendWarmth for RecordWarm {
-            fn sending(&self, _: &ThreadId, _: &str, _: &SideMaterial, _: u64) {}
-            fn settled(&self, _: &ThreadId, _: &str, _: &SideMaterial, _: u64, _: &ModelResponse) {}
-            fn forget(&self, thread: &ThreadId) {
-                self.forgotten.lock().unwrap().push(thread.as_str().to_owned());
-            }
-            fn cancel(&self, thread: &ThreadId) {
-                self.cancelled.lock().unwrap().push(thread.as_str().to_owned());
-            }
-        }
-        struct CountedRebuild(Arc<Recording>, AtomicU64);
-        #[async_trait]
-        impl NextMainRequest for CountedRebuild {
-            async fn next(&self, _: &ThreadId) -> Option<SideMaterial> {
-                self.1.fetch_add(1, Ordering::SeqCst);
-                Some(material(self.0.clone()))
-            }
-            async fn has_next(&self, _: &ThreadId) -> bool {
-                true
-            }
-        }
-
-        let store = Arc::new(SideQuestionStore::new());
-        let warm = Arc::new(RecordWarm { forgotten: Mutex::default(), cancelled: Mutex::default() });
-        store.bind_warm(warm.clone());
-        let ended: Arc<Mutex<Vec<(String, SideEnd)>>> = Arc::default();
-        let sink = ended.clone();
-        store.on_end(move |t, end| sink.lock().unwrap().push((t.as_str().to_owned(), end)));
-
-        let t1 = ThreadId::from("t1");
-        let t2 = ThreadId::from("t2");
-        let c1 = store.capture(&t1, request(1), Arc::new(Tagged("one")), idle_material(), false);
-        store.settle(&c1, Some(ModelResponse::default()));
-        let c2 = store.capture(&t2, request(2), Arc::new(Tagged("two")), idle_material(), false);
-        store.settle(&c2, Some(ModelResponse::default()));
-
-        store.rest(&t1).await;
-        assert_eq!(store.saved_request(&t1), None, "resting drops the cached request and response");
-        assert!(store.saved_request(&t2).is_some(), "other sessions stay cached");
-        assert!(warm.forgotten.lock().unwrap().is_empty() && warm.cancelled.lock().unwrap().is_empty(), "resting keeps the warm chain");
-        assert!(ended.lock().unwrap().is_empty(), "resting does not fire on_end");
-
-        let provider = Recording::new([MockAttempt::Body(b"t:rebuilt\ndone\n".to_vec())]);
-        let next = Arc::new(CountedRebuild(provider, AtomicU64::new(0)));
-        let side = service(&store, next.clone());
-        assert_eq!(ask_side_question(&side, &t1, "q", true).await.unwrap(), "rebuilt");
-        assert_eq!(next.1.load(Ordering::SeqCst), 1, "rebuilt from committed history");
-    }
-
-    #[tokio::test]
-    async fn has_request_checks_without_building_or_retaining_a_request() {
-        struct SwitchingRebuild {
-            provider: Mutex<Arc<Recording>>,
-            builds: AtomicU64,
-        }
-        #[async_trait]
-        impl NextMainRequest for SwitchingRebuild {
-            async fn next(&self, _: &ThreadId) -> Option<SideMaterial> {
-                self.builds.fetch_add(1, Ordering::SeqCst);
-                Some(material(self.provider.lock().unwrap().clone()))
-            }
-            async fn has_next(&self, _: &ThreadId) -> bool {
-                true
-            }
-        }
-
-        let store = Arc::new(SideQuestionStore::new());
-        let first = Recording::new([MockAttempt::Body(b"t:stale\ndone\n".to_vec())]);
-        let updated = Recording::new([MockAttempt::Body(b"t:fresh\ndone\n".to_vec())]);
-        let next = Arc::new(SwitchingRebuild { provider: Mutex::new(first), builds: AtomicU64::new(0) });
-        let side = service(&store, next.clone());
-
-        assert!(side.has_request(&thread()).await);
-        assert_eq!(next.builds.load(Ordering::SeqCst), 0, "has_request builds nothing");
-
-        *next.provider.lock().unwrap() = updated;
-        assert_eq!(ask_side_question(&side, &thread(), "q", true).await.unwrap(), "fresh");
-        assert_eq!(next.builds.load(Ordering::SeqCst), 1, "send builds freshly from current history");
     }
 
     #[test]

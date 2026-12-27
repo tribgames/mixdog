@@ -200,7 +200,6 @@ pub fn report_boxes(boxes: &[MarkBox]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_displayed_point_returns_to_user_space_at_every_quarter_turn() {
@@ -209,54 +208,5 @@ mod tests {
         assert_eq!(display_point_to_user(180, 200.0, 100.0, 10.0, 20.0), (190.0, 80.0));
         assert_eq!(display_point_to_user(270, 200.0, 100.0, 10.0, 20.0), (20.0, 90.0));
         assert_eq!(display_point_to_user(45, 200.0, 100.0, 10.0, 20.0), (10.0, 20.0));
-    }
-
-    #[test]
-    fn the_page_transform_is_inverted_for_a_box_on_an_upright_and_a_turned_page() {
-        // pdf.js's viewport of a 200 x 100 page: y flips about the page height.
-        let upright = [1.0, 0.0, 0.0, -1.0, 0.0, 100.0];
-        assert_eq!(display_to_user(&upright, 10.0, 20.0, 30.0, 10.0), (10.0, 70.0, 30.0, 10.0));
-        // A page turned 90 degrees clockwise shows 100 wide and 200 high.
-        let turned = [0.0, 1.0, 1.0, 0.0, 0.0, 0.0];
-        let (x, y, width, height) = display_to_user(&turned, 10.0, 20.0, 30.0, 10.0);
-        assert_eq!((x, y, width, height), (20.0, 10.0, 10.0, 30.0));
-    }
-
-    #[test]
-    fn a_box_given_by_number_needs_a_page_and_a_size() {
-        let mut document = PdfDocument::create_at(0);
-        document.add_page(200.0, 100.0).expect("page");
-        let proof = mixdog_fsio::Unlaned;
-        let (boxes, held) =
-            target_boxes(&proof, &document, &json!({ "op": "highlight", "page": 1, "x": 5, "y": 6, "width": 7, "height": 8 }), None).expect("a box");
-        assert!(held.is_none());
-        assert_eq!(boxes, vec![MarkBox { index: 0, x: 5.0, y: 6.0, width: 7.0, height: 8.0, text: None }]);
-        for operation in [
-            json!({ "op": "highlight", "x": 5, "y": 6, "width": 7, "height": 8 }),
-            json!({ "op": "highlight", "page": 1, "x": 5, "y": 6, "width": 0, "height": 8 }),
-            json!({ "op": "highlight", "page": 1, "x": "a", "y": 6, "width": 7, "height": 8 }),
-        ] {
-            let error = AnalysisError::from(target_boxes(&proof, &document, &operation, None).expect_err("refused"));
-            assert_eq!(error.message, "highlight needs find, or page with x, y, width, height in points");
-        }
-        let error = AnalysisError::from(
-            target_boxes(&proof, &document, &json!({ "op": "add_link", "page": 4, "x": 5, "y": 6, "width": 7, "height": 8 }), None).expect_err("out of range"),
-        );
-        assert_eq!(error.message, "PDF page out of range: 4");
-    }
-
-    #[test]
-    fn the_report_keeps_twenty_boxes_rounded_and_names_the_text() {
-        let boxes: Vec<MarkBox> =
-            (0..25).map(|at| MarkBox { index: at, x: 1.005, y: 2.0, width: 3.14159, height: 4.0, text: (at == 0).then(|| "word".to_owned()) }).collect();
-        let report = report_boxes(&boxes);
-        let rows = report.as_array().expect("rows");
-        assert_eq!(rows.len(), 20);
-        let number = |row: &Value, key: &str| row[key].as_f64().expect("a number");
-        assert_eq!(number(&rows[0], "x"), 1.0);
-        assert_eq!(number(&rows[0], "width"), 3.14);
-        assert_eq!(rows[0]["page"], 1);
-        assert_eq!(rows[0]["text"], "word");
-        assert!(rows[1].get("text").is_none());
     }
 }

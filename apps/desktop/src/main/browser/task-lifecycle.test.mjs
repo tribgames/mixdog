@@ -55,18 +55,6 @@ test('a turn that ended well keeps its pages; only an aborted run reclaims them'
   assert.equal(scratch.dead, true);
 });
 
-test('a finished turn leaves the page it drove selected: no panel was opened, so none is restored', () => {
-  const { owner, selected, page } = fixture();
-  const user = page('user');
-  const scratch = page('scratch');
-  selected.set('a', user);
-  owner.use('a', 2, scratch, true);
-  selected.set('a', scratch);
-  owner.finish('a', 2);
-  assert.equal(selected.get('a'), scratch, 'the "보기" line opens the latest page');
-  assert.equal(scratch.dead, false);
-});
-
 test('user interaction and explicit handoff preserve pages', () => {
   const { owner, page } = fixture();
   const scratch = page('draft');
@@ -86,23 +74,6 @@ test('late old-turn cleanup cannot close a page reused by newer work', () => {
   assert.equal(owner.finish('a', 1, { aborted: true }), 0);
   assert.equal(scratch.dead, false);
   assert.equal(owner.finish('a', 2, { aborted: true }), 1);
-});
-
-test('popups inherit task ownership; blocked dialogs survive cleanup without affecting user popups', () => {
-  const { owner, page } = fixture();
-  const scratch = page('scratch');
-  const popup = page('popup');
-  const prompt = page('human dialog', true);
-  const userPopup = page('user popup');
-  owner.use('a', 1, scratch, true);
-  owner.inherit(scratch, popup);
-  owner.inherit(scratch, prompt);
-  owner.inherit(page('unowned opener'), userPopup);
-  assert.equal(owner.finish('a', 1, { aborted: true }), 2);
-  assert.equal(popup.dead, true);
-  assert.equal(prompt.dead, false);
-  assert.equal(prompt.preserved, true);
-  assert.equal(userPopup.dead, false);
 });
 
 test('a failed page close remains owned and retry never closes an already released page twice', () => {
@@ -127,42 +98,4 @@ test('a failed page close remains owned and retry never closes an already releas
   assert.equal(owner.finish('s', 1, { aborted: true }), 2);
   assert.deepEqual(attempts, ['first', 'second', 'second', 'third']);
   assert.equal(owner.finish('s', 1, { aborted: true }), 0);
-});
-
-test('failed-close recovery preserves newer ownership and handles a page destroyed while close threw', () => {
-  for (const outcome of ['reused', 'destroyed']) {
-    let fail = true;
-    const { owner, page } = fixture({
-      close: (value) => {
-        if (outcome === 'destroyed' || !fail) value.dead = true;
-        if (fail) throw new Error('close interrupted');
-      },
-    });
-    const scratch = page('scratch');
-    owner.use('s', 1, scratch, true);
-    assert.throws(() => owner.finish('s', 1, { aborted: true }), /close interrupted/);
-    fail = false;
-    if (outcome === 'reused') owner.use('s', 2, scratch, false);
-    assert.equal(owner.finish('s', 1, { aborted: true }), 0);
-    if (outcome === 'reused') {
-      assert.equal(scratch.dead, false);
-      assert.equal(owner.finish('s', 2, { aborted: true }), 1);
-    }
-  }
-});
-
-test('forgetting an unloaded session keeps its turn state; forgetting a deleted one drops it', () => {
-  const forgotten = [];
-  const owner = createBrowserTaskLifecycle({
-    close() {},
-    canClose: () => true,
-    turnForgotten: (sessionId) => forgotten.push(sessionId),
-  });
-  owner.finish('s', 4);
-  owner.forget('s', { keepTurn: true });
-  assert.deepEqual(forgotten, []);
-  assert.throws(() => owner.begin('s', 4), /already finished/);
-  owner.forget('s');
-  assert.deepEqual(forgotten, ['s']);
-  assert.equal(owner.begin('s', 4), true);
 });

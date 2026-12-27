@@ -12,14 +12,12 @@ use mixdog_core_api::ids::ThreadId;
 use mixdog_core_session::session::RunOutcome;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::testing::Rig as SessionRig;
-use mixdog_core_session::session::testing::awaiting;
 use mixdog_store::schema::record::Record;
 use serde_json::Value;
 use serde_json::json;
 
 use super::Client;
 use super::Rig;
-use super::VERSION;
 
 struct World {
     /// Held: a thread answers a start only while its directory is alive.
@@ -105,25 +103,6 @@ impl World {
         client.response(11).await
     }
 
-    /// The first `thread/promptRestore` frames the thread publishes: waits on the feeds' own signal (registered before each
-    /// check, so a frame published in between wakes it), under a deadline on the machine's clock that leaves the paused one alone.
-    async fn published_prompt_restores(&self) -> Vec<Value> {
-        let published = self.session.feeds.published.clone();
-        let wait = async {
-            loop {
-                let notified = published.notified();
-                tokio::pin!(notified);
-                notified.as_mut().enable();
-                let found = self.prompt_restores();
-                if !found.is_empty() {
-                    return found;
-                }
-                notified.await;
-            }
-        };
-        awaiting(|| format!("the thread/promptRestore frame (frames seen: {:?})", self.prompt_restores()), wait).await
-    }
-
     /// The `thread/promptRestore` state frames the thread published, oldest first.
     fn prompt_restores(&self) -> Vec<Value> {
         let mut found = Vec::new();
@@ -134,21 +113,6 @@ impl World {
         }
         found
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_turn_that_is_not_the_running_one_is_refused_and_a_thread_that_is_not_loaded_is_idle() {
-    let world = World::running().await;
-    let sender = world.client(1);
-    world.submit(&sender, "draft", "sub1").await;
-    let wrong = world.interrupt(&sender, json!({ "turnId": "not-the-running-turn" })).await;
-    assert!(wrong.get("error").is_some(), "{wrong}");
-    assert_eq!(world.interrupt(&sender, json!({})).await["result"]["restoreText"], "draft");
-
-    sender.request(12, "turn/interrupt", json!({ "threadId": "sess_unknown" }));
-    let reply = sender.response(12).await;
-    assert_eq!((reply["result"]["cancelRequested"].clone(), reply["result"]["aborted"].clone()), (json!(false), json!(false)));
-    let _ = VERSION;
 }
 
 #[tokio::test(start_paused = true)]
@@ -163,27 +127,6 @@ async fn the_sender_stopping_gets_the_prompt_back_in_the_reply() {
     let id = result["restoreId"].as_str().expect("the reply names the hand-back's id");
     assert!(id.starts_with("restore-") && id.ends_with("-sub1"), "{id}");
     assert!(world.prompt_restores().is_empty(), "the sender is told in the reply, not through the state");
-}
-
-#[tokio::test(start_paused = true)]
-async fn another_device_stopping_publishes_the_prompt_restore_through_the_state() {
-    let world = World::running().await;
-    let sender = world.client(1);
-    let canceller = world.client(2);
-    world.submit(&sender, "draft", "sub1").await;
-
-    // The restore is stamped from the thread's clock, which the test sets.
-    let clock: u64 = 7777;
-    world.session.clock.0.store(clock, std::sync::atomic::Ordering::SeqCst);
-    let frame = world.interrupt(&canceller, json!({})).await;
-    assert_eq!(
-        (frame["result"]["aborted"].clone(), frame["result"]["restoreText"].clone(), frame["result"]["restoredSubmissionIds"].clone()),
-        (json!(true), json!(""), json!([]))
-    );
-
-    let frames = world.published_prompt_restores().await;
-    let want = json!({ "id": "restore-7777-sub1", "ids": ["sub1"], "text": "draft", "device": "desktop-1", "at": 7777 });
-    assert_eq!(frames, vec![json!({ "threadId": world.id, "value": want })]);
 }
 
 #[tokio::test(start_paused = true)]

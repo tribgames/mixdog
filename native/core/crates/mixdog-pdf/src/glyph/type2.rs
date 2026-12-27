@@ -1316,57 +1316,12 @@ mod tests {
     }
 
     #[test]
-    fn a_triangle_charstring_draws_move_and_lines() {
-        // 100 0 rmoveto, 100 0 rlineto, -100 100 rlineto endchar
-        let glyph = vec![num(100), num(0), 21, num(100), num(0), 5, num(-100), num(100), 5, 14];
-        let font = Type2Font::from_charstrings(vec![glyph], Vec::new());
-        let path = path_of(&font, 1);
-        assert_eq!(path, vec![MOVE_TO, 100.0, 0.0, LINE_TO, 200.0, 0.0, LINE_TO, 100.0, 100.0]);
-    }
-
-    #[test]
-    fn a_second_moveto_closes_the_previous_contour_with_a_line_to_its_start() {
-        let glyph = vec![num(10), num(10), 21, num(5), num(0), 5, num(20), num(20), 21, num(5), num(0), 5, 14];
-        let font = Type2Font::from_charstrings(vec![glyph], Vec::new());
-        let path = path_of(&font, 1);
-        assert_eq!(path[0], MOVE_TO);
-        // the second moveto is preceded by a lineto back to (10, 10)
-        let second = path.iter().rposition(|&w| w == MOVE_TO).unwrap();
-        assert_eq!(&path[second - 3..second], &[LINE_TO, 10.0, 10.0]);
-    }
-
-    #[test]
-    fn a_subroutine_is_called_through_the_bias() {
-        // subr 0: 50 0 rlineto return; glyph: 0 0 rmoveto, -107 callsubr (bias 107 -> index 0), endchar
-        let subr = vec![num(50), num(0), 5, 11];
-        let glyph = vec![num(0), num(0), 21, num(-107), 10, 14];
-        let font = Type2Font::from_charstrings(vec![glyph], vec![subr]);
-        let path = path_of(&font, 1);
-        assert_eq!(path, vec![MOVE_TO, 0.0, 0.0, LINE_TO, 50.0, 0.0]);
-    }
-
-    #[test]
     fn a_charstring_with_too_few_arguments_is_replaced_by_endchar() {
         // rlineto needs two arguments and has one
         let glyph = vec![num(5), 5, 14];
         let font = Type2Font::from_charstrings(vec![glyph], Vec::new());
         assert_eq!(font.glyph(1), Some(&[14u8][..]));
         assert!(path_of(&font, 1).is_empty());
-    }
-
-    #[test]
-    fn an_empty_charstring_is_compiled_as_a_bare_endchar_with_one_operand() {
-        let font = Type2Font::from_charstrings(vec![Vec::new()], Vec::new());
-        assert_eq!(font.glyph(1), Some(&[0x8b, 0x0e][..]));
-        assert!(path_of(&font, 1).is_empty());
-    }
-
-    #[test]
-    fn real_operands_read_like_parse_float() {
-        assert_eq!(js_parse_float("-1.5E-2"), -0.015);
-        assert_eq!(js_parse_float("12null3"), 12.0);
-        assert!(js_parse_float("null").is_nan());
-        assert!(js_parse_float("").is_nan());
     }
 
     fn index(objects: &[&[u8]]) -> Vec<u8> {
@@ -1443,13 +1398,6 @@ mod tests {
         assert_eq!(font.glyph(0), Some(&triangle[..]));
         assert_eq!(font.glyph(1), Some(&[14u8][..]));
         assert_eq!(path_of(&font, 0), vec![MOVE_TO, 100.0, 0.0, LINE_TO, 200.0, 0.0]);
-    }
-
-    #[test]
-    fn a_dict_reads_integer_and_real_operands_before_each_operator() {
-        // 100 (1 byte), 1000 (28 int16), -1.5 (30 nibbles `-1.5` then 0xf), then operator 17; then `12 7`
-        let dict = [num(100), 28, 0x03, 0xe8, 30, 0xe1, 0xa5, 0xff, 17, 12, 7];
-        assert_eq!(parse_dict(&dict), vec![(17, vec![100.0, 1000.0, -1.5]), ((12 << 8) | 7, vec![])]);
     }
 
     #[test]

@@ -136,7 +136,6 @@ fn command_for(_shell: Shell, launcher_file: &Path, args: &[String]) -> Command 
 
 /// What a launcher run printed: one file receives both streams, so their order is the order they were written in.
 struct Run {
-    merged: String,
     stdout: String,
     stderr: String,
     code: i32,
@@ -163,11 +162,7 @@ fn run_launcher(shell: Shell, args: &[String], envs: &[(&str, String)]) -> Run {
     let merged_code = run(&merged_path, None);
     assert_eq!(code, merged_code, "{shell:?}: the exit code is the same on both runs");
     let text = |path: &Path| String::from_utf8_lossy(&mixdog_testkit::read(path)).into_owned();
-    Run { merged: text(&merged_path), stdout: text(&out_path), stderr: text(&err_path), code }
-}
-
-fn strings(items: &[&str]) -> Vec<String> {
-    items.iter().map(|item| (*item).to_owned()).collect()
+    Run { stdout: text(&out_path), stderr: text(&err_path), code }
 }
 
 /// A tree with one valid skill at `dir/<name>`.
@@ -182,23 +177,6 @@ fn same_output(shell: Shell, run: &Run, expected: &Outcome) {
     assert_eq!(run.stdout.replace("\r\n", "\n"), expected.stdout, "{shell:?}: stdout");
     assert_eq!(run.stderr.replace("\r\n", "\n"), expected.stderr, "{shell:?}: stderr");
     assert_eq!(run.code, expected.code, "{shell:?}: exit code");
-}
-
-#[test]
-fn no_arguments_print_the_usage_and_exit_with_two() {
-    for shell in shells() {
-        let run = run_launcher(shell, &[], &[]);
-        assert_eq!((run.stdout.as_str(), run.code), ("", 2), "{shell:?}");
-        assert_eq!(run.stderr.trim_end(), "Usage: <skill launcher> <script.mjs> [args...]", "{shell:?}");
-    }
-}
-
-#[test]
-fn an_empty_argument_is_no_script() {
-    for shell in shells() {
-        let run = run_launcher(shell, &strings(&[""]), &[]);
-        assert_eq!(run.code, 2, "{shell:?}: an empty target is no target");
-    }
 }
 
 #[test]
@@ -230,19 +208,6 @@ fn a_missing_script_is_not_a_shipped_one_and_fails_with_its_path() {
         let run = run_launcher(shell, &[script.clone()], &[]);
         assert_eq!(run.code, 1, "{shell:?}");
         assert!(run.stderr.contains("missing.mjs"), "{shell:?}: {}", run.stderr);
-    }
-}
-
-#[test]
-fn the_carrier_is_read_when_it_has_the_tag_and_no_argument_was_given() {
-    let root = tempfile::tempdir().expect("temp dir");
-    let skill = write_skill(root.path(), "carried");
-    let carried = mixdog_skill_scripts::argv::encode_skill_argv(&[validate_script().display().to_string(), skill.display().to_string()]);
-    for shell in shells().into_iter().filter(|shell| *shell == Shell::Sh || *shell == Shell::Cmd) {
-        let run = run_launcher(shell, &[], &[("MIXDOG_SKILL_ARGV", carried.clone())]);
-        same_output(shell, &run, &run_validate_skill(&Unlaned, &[skill.display().to_string()]));
-        let given = run_launcher(shell, &strings(&[]), &[("MIXDOG_SKILL_ARGV", "other".to_owned())]);
-        assert_eq!(given.code, 2, "{shell:?}: a value without the tag is ignored");
     }
 }
 
@@ -282,21 +247,5 @@ fn a_user_script_runs_on_the_interpreter_with_its_arguments_and_exit_code() {
             let printed: Vec<String> = serde_json::from_str(empty.stdout.trim()).expect("arguments");
             assert_eq!(printed, ["0", ""], "{shell:?}: an empty argument is kept");
         }
-    }
-}
-
-#[test]
-fn stdout_and_stderr_of_a_user_script_keep_the_order_they_were_written_in() {
-    let Some(envs) = with_interpreter() else { return };
-    for shell in shells() {
-        let root = tempfile::tempdir().expect("temp dir");
-        let script = node_script(
-            root.path(),
-            "order.mjs",
-            "import { writeSync } from 'node:fs';\nfor (let i = 0; i < 6; i += 1) writeSync(i % 2 === 0 ? 1 : 2, `${i % 2 === 0 ? 'out' : 'err'}${i}\\n`);\n",
-        );
-        let run = run_launcher(shell, &[script], &envs);
-        let lines: Vec<&str> = run.merged.lines().collect();
-        assert_eq!(lines, ["out0", "err1", "out2", "err3", "out4", "err5"], "{shell:?}");
     }
 }

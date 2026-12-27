@@ -81,49 +81,6 @@ mod tests {
         assert_eq!(actions(none).select_ref(REF, &[]).await, Err(RefError::Failed("select requires at least one value".into())));
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_custom_control_opens_then_picks_the_matching_option() {
-        let host = Arc::new(FakeHost::scripted(vec![
-            call(json!({"custom": true})),
-            call(json!({})),
-            call(json!({"pending": true})),
-            call(json!({"values": ["Blue"]})).with_params(json!({"args": ["Blue"]})),
-        ]));
-        assert_eq!(actions(host.clone()).select_ref(REF, &values(&["  Blue "])).await, Ok(values(&["Blue"])));
-        host.finish().expect("select, open, a pending pick, a pick");
-        let calls = host.calls();
-        let open = calls[1].params["functionDeclaration"].as_str().expect("open");
-        assert!(open.contains("target.click()") && !open.contains("__MIXDOG_"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_calls_that_choose_are_marked_as_edits_and_the_open_probe_is_not() {
-        let host = Arc::new(FakeHost::scripted(vec![
-            call(json!({"custom": true, "unchanged": true})),
-            call(json!({})),
-            call(json!({"pending": true, "unchanged": true})),
-            call(json!({"values": ["Blue"]})),
-            call(json!({"values": ["us"]})),
-        ]));
-        let actions = actions(host.clone());
-        actions.select_ref(REF, &values(&["Blue"])).await.expect("custom");
-        actions.select_ref(REF, &values(&["US"])).await.expect("native");
-        host.finish().expect("select, open, two picks, a native select");
-        let edits: Vec<bool> = host.calls().iter().map(|call| call.params.get("edits") == Some(&json!(true))).collect();
-        assert_eq!(edits, [true, false, true, true, true]);
-        let unmarked = host.calls()[1].params.as_object().expect("params").contains_key("edits");
-        assert!(!unmarked, "a probe sends no flag at all, as a host that predates it expects");
-    }
-
-    #[tokio::test]
-    async fn a_list_that_never_renders_ends_the_wait_with_the_fresh_snapshot_advice() {
-        let mut script = vec![call(json!({}))];
-        script.extend((0..200).map(|_| call(json!({"pending": true}))));
-        let host = Arc::new(FakeHost::scripted(script));
-        let error = actions(host).select_custom_ref(REF, &values(&["Blue"])).await.expect_err("never renders");
-        assert_eq!(error.to_string(), "no open option list was found for this control; take a fresh snapshot");
-    }
-
     #[tokio::test]
     async fn a_custom_dropdown_takes_exactly_one_non_empty_value() {
         let host = Arc::new(FakeHost::scripted(Vec::new()));

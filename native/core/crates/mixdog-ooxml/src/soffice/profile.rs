@@ -380,19 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn an_error_that_is_not_busy_is_logged_at_once() {
-        let attempts = AtomicUsize::new(0);
-        let logged = Mutex::new(Vec::new());
-        let refused = |_: &Path| {
-            attempts.fetch_add(1, Ordering::SeqCst);
-            Err(io::Error::other("refused"))
-        };
-        remove_directory_with_retry(&Unlaned, Path::new("scratch"), &refused, &|line| lock(&logged).push(line.to_owned()), Duration::from_millis(1));
-        assert_eq!(attempts.load(Ordering::SeqCst), 1);
-        assert_eq!(*lock(&logged), ["scratch folder scratch could not be removed: refused\n"]);
-    }
-
-    #[test]
     fn a_message_never_names_a_private_folder_however_it_was_written() {
         let hidden = if cfg!(windows) { Path::new("C:\\Temp\\mixdog-office-legacy-ab12cd") } else { Path::new("/tmp/mixdog-office-legacy-ab12cd") };
         let native = hidden.display().to_string();

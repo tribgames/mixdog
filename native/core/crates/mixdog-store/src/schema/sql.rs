@@ -65,8 +65,6 @@ pub const LEDGER_V4_USER_VERSION: i32 = 4;
 /// route's longest record run on an index.
 pub const LEDGER_V5_DELTA: &str = include_str!("sql/ledger_v5.sql");
 pub const LEDGER_V5_USER_VERSION: i32 = 5;
-/// The ledger keeps 1.4.5's `application_id` (0).
-pub const LEDGER_APPLICATION_ID: i32 = 0;
 
 /// Ledger shapes found at `user_version` 2, told apart by the exact set of
 /// `sqlite_master` objects (name and SQL text), never by row data. Both upgrade, in one
@@ -82,6 +80,3 @@ pub enum LedgerShape {
 
 /// Scripts that create a new v3 ledger, in order, in one transaction.
 pub const LEDGER_NEW_SCRIPTS: [&str; 2] = [LEDGER_V2_BASE, LEDGER_V3_DELTA];
-
-/// Object counts of a v3 ledger: tables, indexes with SQL, views, triggers.
-pub const LEDGER_V3_OBJECTS: (usize, usize, usize, usize) = (19, 7, 1, 31);

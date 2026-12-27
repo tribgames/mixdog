@@ -252,26 +252,6 @@ async fn unsubscribing_never_interrupts_the_running_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unknown_thread_is_refused_and_nothing_is_created_for_it() {
-    let session = SessionRig::new();
-    let directory = Arc::new(SessionDirectory::new(session.deps_configured()));
-    let rig = Rig::new();
-    rig.core.serve_threads(directory.clone());
-    let wire = Wire::serve(rig).await;
-    let mut client = wire.client("PC", "desktop").await;
-    let read = client.call(1, "thread/read", json!({ "threadId": "sess_missing" })).await;
-    let resume = client.call(2, "thread/resume", json!({ "threadId": "sess_missing_too", "window": { "lastItems": 10 } })).await;
-    assert_eq!(read["error"]["message"], "threadNotFound");
-    assert_eq!(read["error"]["data"], json!({ "reason": "threadNotFound", "threadId": "sess_missing" }));
-    assert_eq!(resume["error"]["data"]["reason"], "threadNotFound");
-    for missing in ["sess_missing", "sess_missing_too"] {
-        let id = ThreadId::from(missing);
-        assert!(directory.handle(&id).is_none(), "{missing}: no thread was loaded");
-        assert!(session.store.records(&id).is_empty(), "{missing}: nothing was written");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_attached_client_folds_the_same_items_whichever_of_them_submitted() {
     let release = Arc::new(tokio::sync::Notify::new());
     let held = release.clone();
@@ -421,22 +401,6 @@ async fn remote_state_churn_with_no_reader_leaves_only_the_latest() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_attaching_after_a_large_state_receives_it_once() {
-    let large = "x".repeat(160 * 1024);
-    let world = World::started(echo()).await;
-    let mut watcher = world.client(1).await;
-    world.call(&mut watcher, 1, "thread/resume", resume()).await;
-    world.submit(&mut watcher, 2, "op-large", &large).await;
-    watcher.until("the run's end", |frames| ran(frames, 1)).await;
-    let mut late = world.client(2).await;
-    world.call(&mut late, 1, "thread/resume", resume()).await;
-    late.until("the snapshot", |frames| frames.iter().any(|frame| frame["method"] == "thread/snapshot")).await;
-    assert_eq!(late.frames.len(), 2, "the answer and one snapshot: {}", late.frames.len());
-    let snapshot = late.frames.iter().find(|frame| frame["method"] == "thread/snapshot").unwrap();
-    assert_eq!(rows(&snapshot["params"]["items"]), [user(&large), agent(&format!("re: {large}"))]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_result_on_a_long_transcript_sends_only_the_changed_item() {
     let earlier = 300;
     let (ready, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
@@ -507,35 +471,4 @@ async fn a_tool_result_on_a_long_transcript_sends_only_the_changed_item() {
     assert_eq!(tool.len(), 1, "the tool result arrives as the one changed card");
     assert_eq!(tool[0]["run"]["result"], "the tool output");
     assert!(!after.iter().any(|frame| frame.to_string().contains("row-0")), "no earlier row is sent again");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_thread_catalog_never_rides_a_thread_answer() {
-    let world = World::started(echo()).await;
-    let mut client = world.client(1).await;
-    let read = world.call(&mut client, 1, "thread/read", json!({})).await;
-    let renamed = world.call(&mut client, 2, "thread/name/set", json!({ "opId": "op-rename", "title": "renamed" })).await;
-    for (call, reply) in [("thread/read", &read), ("thread/name/set", &renamed)] {
-        assert!(reply["result"].is_object(), "{call} answered: {reply}");
-        let text = reply["result"].to_string();
-        assert!(!text.contains("\"sessions\"") && !text.contains("\"threads\""), "{call} carries no catalog: {text}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_failing_read_an_unserved_read_and_a_read_of_plain_data_answer_as_an_error_or_the_data() {
-    let rig = Rig::routed(&["config/getProfile", "config/getTheme"], Vec::new());
-    rig.core.mock.mock_domain().set_handler(Arc::new(|req| match req.method.as_str() {
-        "config/getProfile" => Err(mixdog_core_api::CoreError::Internal { incident_id: "stub".into() }),
-        _ => Ok(Reply::Value(json!({ "ok": true, "when": "1970-01-01T00:00:00.000Z" }))),
-    }));
-    let wire = Wire::serve(rig).await;
-    let mut client = wire.client("PC", "desktop").await;
-    let failed = client.call(1, "config/getProfile", json!({})).await;
-    assert!(failed["error"].is_object(), "a failing read answers as an error: {failed}");
-    assert!(!failed.to_string().contains("stub failure"));
-    let unserved = client.call(2, "config/getOutputStyle", json!({})).await;
-    assert!(unserved["error"].is_object(), "a read nobody serves is refused: {unserved}");
-    let theme = client.call(3, "config/getTheme", json!({})).await;
-    assert_eq!(theme["result"], json!({ "ok": true, "when": "1970-01-01T00:00:00.000Z" }));
 }

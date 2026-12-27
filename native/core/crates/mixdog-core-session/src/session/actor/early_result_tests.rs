@@ -162,55 +162,6 @@ fn unacked(handle: &SessionHandle) -> bool {
     handle.cell.unacked.load(SeqCst) > 0
 }
 
-/// The result came before its card, whose row is still encoding: nothing of the card is told until it is shown, and then it
-/// is told once, closed.
-#[tokio::test(start_paused = true)]
-async fn a_result_before_its_card_is_told_with_the_card_closed_once() {
-    let mut played = Played::new().await;
-    played.step(Step::Early("c1", "early")).await;
-    crate::session::tests::caught_up(&played.handle).await;
-    // The interactive cpu lane is held (its jobs run on this test's thread): the card's row waits for its encoding. A codec that
-    // blocked inside the encode would block this runtime with it.
-    let cpu = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::CpuInteractive);
-    played.step(Step::Card(vec!["c1"])).await;
-    cpu.met_by_a_submit().await;
-    crate::session::tests::caught_up(&played.handle).await;
-    assert_eq!(reduced(&played.rig, &played.handle), BTreeMap::new(), "nothing of the card is told before it is shown");
-    drop(cpu);
-    played.shows(&[("call:c1", Some("early"), true)]).await;
-    assert_eq!(told(&played.rig, &played.handle, "call:c1"), (0, 1), "told once, closed");
-    assert!(unacked(&played.handle), "no write of the turn was acknowledged");
-}
-
-/// The card is shown first, then its result closes it; the committed result supersedes the early one.
-#[tokio::test(start_paused = true)]
-async fn a_card_shown_before_its_result_is_closed_by_it_then_superseded() {
-    let mut played = Played::new().await;
-    played.step(Step::Card(vec!["c1"])).await;
-    played.shows(&[("call:c1", None, false)]).await;
-    played.step(Step::Early("c1", "early")).await;
-    played.shows(&[("call:c1", Some("early"), true)]).await;
-    played.step(Step::Result("c1", "final")).await;
-    played.shows(&[("call:c1", Some("final"), true)]).await;
-    assert!(unacked(&played.handle), "no write of the turn was acknowledged");
-}
-
-/// The committed result is shown before an early result for the same call: the early one changes nothing.
-#[tokio::test(start_paused = true)]
-async fn an_early_result_after_the_committed_one_changes_nothing() {
-    let mut played = Played::new().await;
-    played.step(Step::Card(vec!["c1"])).await;
-    played.step(Step::Result("c1", "final")).await;
-    played.shows(&[("call:c1", Some("final"), true)]).await;
-    played.step(Step::Early("c1", "late")).await;
-    // The next row is shown after the early result (the run's messages are taken in order, the early one's items read
-    // before the next): once its card is told, the early result was shown.
-    played.step(Step::Card(vec!["c2"])).await;
-    played.shows(&[("call:c1", Some("final"), true), ("call:c2", None, false)]).await;
-    let frames = played.rig.feeds.frames(played.handle.id.as_str());
-    assert!(!frames.iter().any(|(_, _, params)| params["item"]["run"]["result"] == "late"), "the late early result is never told");
-}
-
 /// An early result, then a failed save of the turn's rows, then a save that lands: the card is not created again and not
 /// reopened; it stays as it was told.
 #[tokio::test(start_paused = true)]

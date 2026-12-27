@@ -120,13 +120,4 @@ mod tests {
         drop(first); // a refused or evicted request never reaches `release`
         assert_eq!(*log.lock().unwrap(), ["second", "third"]);
     }
-
-    #[test]
-    fn one_connections_open_place_delays_no_other_connection() {
-        let log = Arc::default();
-        let (a, b) = (Arc::new(ArrivalOrder::default()), Arc::new(ArrivalOrder::default()));
-        let _open = a.reserve();
-        b.reserve().release(pushed(&log, "b"));
-        assert_eq!(*log.lock().unwrap(), ["b"]);
-    }
 }

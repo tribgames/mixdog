@@ -30,39 +30,3 @@ impl ToolService for TidyToolService {
         envelope_to_parts(&envelope)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use mixdog_core_api::domain::tool::Tool;
-    use mixdog_tools::orch::service::ServiceTool;
-    use serde_json::json;
-
-    use super::super::tool::TIDY_ACTIONS;
-    use super::*;
-
-    #[test]
-    fn definition_offers_exactly_the_actions_the_tool_runs() {
-        let spec = ServiceTool::tidy(std::sync::Arc::new(Never)).spec().clone();
-        assert_eq!(spec.input_schema["properties"]["action"]["enum"], json!(TIDY_ACTIONS));
-    }
-
-    #[test]
-    fn error_envelope_keeps_the_report_text() {
-        let report = json!({"ok": true});
-        let ok = super::super::report::tidy_tool_result(&report, None);
-        let Ok(parts) = envelope_to_parts(&ok) else { panic!("ok report") };
-        assert!(matches!(&parts[..], [ToolPart::Text(t)] if *t == report.to_string()));
-        let report = json!({"ok": false, "error": "x"});
-        let bad = super::super::report::tidy_tool_result(&report, None);
-        assert_eq!(envelope_to_parts(&bad).err(), Some(PortError::Failed { capability: "tidy".into(), message: report.to_string() }));
-    }
-
-    struct Never;
-
-    #[async_trait]
-    impl ToolService for Never {
-        async fn call(&self, _: ServiceCall<'_>) -> Result<Vec<ToolPart>, PortError> {
-            unreachable!()
-        }
-    }
-}

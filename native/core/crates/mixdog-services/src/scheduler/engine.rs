@@ -280,20 +280,6 @@ impl Scheduler {
             .collect()
     }
 
-    /// "Run now": fires without claiming a slot; the message mirrors the outcome.
-    pub async fn trigger_manual(&self, name: &str) -> String {
-        if self.find_schedule(name).is_none() {
-            return format!("schedule \"{name}\" not found");
-        }
-        if self.inner.state.lock().unwrap().running.contains(name) {
-            return format!("\"{name}\" is already running");
-        }
-        match self.inner.fire_timed(name, FireOpts::default()).await {
-            Ok(true) => format!("triggered \"{name}\""),
-            _ => format!("\"{name}\" did not fire (skipped or already running)"),
-        }
-    }
-
     /// Fires a cron or interval slot as the armed timer would; public for hosts that own the timing.
     pub async fn fire_cron_slot(&self, name: &str, scheduled_at: Ts) {
         self.inner.on_cron_fire(name, scheduled_at).await;

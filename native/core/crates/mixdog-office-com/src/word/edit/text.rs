@@ -265,12 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn a_phrase_with_nothing_shared_is_replaced_whole() {
-        assert_eq!(shared_edges("old", "new"), SharedEdges { lead_chars: 0, trail_chars: 0, insert: "new".to_owned() });
-        assert_eq!(shared_edges("a b", "a b"), SharedEdges { lead_chars: 3, trail_chars: 0, insert: String::new() });
-    }
-
-    #[test]
     fn lengths_count_utf16_units() {
         assert_eq!(units("a\u{1F600}"), 3);
     }

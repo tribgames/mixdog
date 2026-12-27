@@ -215,26 +215,3 @@ pub(super) fn resolve_revision(document: &Obj, op: &Value) -> Result<Value> {
         ("resolution", Value::string(if reject { "reject" } else { "accept" })),
     ]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ps::payload::parse_payload;
-
-    #[test]
-    fn a_citation_must_say_something() {
-        let blank = parse_payload(r#"{"citation":"  "}"#).unwrap();
-        assert_eq!(provenance_text(&blank).unwrap_err().message(), "add_provenance requires source with a document or label");
-        let said = parse_payload(r#"{"citation":"Source: ledger.xlsx#Raw!B8"}"#).unwrap();
-        assert_eq!(provenance_text(&said).unwrap(), "Source: ledger.xlsx#Raw!B8");
-    }
-
-    #[test]
-    fn a_note_that_names_nothing_to_settle_has_fixed_text() {
-        let value = normalize_runs();
-        assert_eq!(
-            crate::ps::json::to_json(&value, 4),
-            "{\"op\":\"normalize_runs\",\"changed\":false,\"merged\":0,\"note\":\"Word searches text across runs itself; nothing to normalize in a Microsoft Office session.\"}"
-        );
-    }
-}

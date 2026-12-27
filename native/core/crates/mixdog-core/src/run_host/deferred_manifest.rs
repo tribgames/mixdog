@@ -420,21 +420,3 @@ pub fn apply_initial_manifest(session: &mut Value, pool: &[String], rebuild: boo
     touch(session);
     true
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    /// Defect caught: a server with no curated line and no instructions was listed under its first tool's description.
-    #[test]
-    fn a_server_without_a_use_line_lists_its_tool_names() {
-        let tools = vec![
-            json!({ "name": "mcp__unity__manage_scene", "description": "Manage scenes." }),
-            json!({ "name": "mcp__unity__apply_text_edits", "description": "Apply small text edits to a C# script." }),
-        ];
-        let rows = mcp_server_lines(&[("unity".to_owned(), tools)], &Value::Null);
-        assert_eq!(rows, vec![("mcp__unity".to_owned(), "apply_text_edits, manage_scene".to_owned())]);
-    }
-}

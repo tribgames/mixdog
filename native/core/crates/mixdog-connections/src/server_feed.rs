@@ -695,11 +695,6 @@ impl ServerFeed {
             answer = read => Ok(FinalAnswer::parse(&answer?)),
         }
     }
-
-    /// `read_final_answer_result` for a caller that treats a failed read as no answer yet.
-    pub async fn read_final_answer(&self, session_id: &str, started_at: i64, cancel: &CancellationToken) -> Option<FinalAnswer> {
-        self.read_final_answer_result(session_id, started_at, cancel).await.ok().flatten()
-    }
 }
 
 impl Drop for ServerFeed {

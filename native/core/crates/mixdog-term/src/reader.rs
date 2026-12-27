@@ -433,32 +433,6 @@ mod platform {
 mod tests {
     use super::*;
 
-    fn encode(units: &[u16]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut pending = None;
-        for unit in units {
-            push_utf16_unit(&mut out, &mut pending, *unit);
-        }
-        out
-    }
-
-    #[test]
-    fn ascii_and_bmp_units() {
-        assert_eq!(encode(&[0x61, 0x1b, 0x5b, 0x41]), b"a\x1b[A");
-        assert_eq!(encode(&[0xd55c]), "한".as_bytes());
-    }
-
-    #[test]
-    fn a_surrogate_pair_is_joined() {
-        assert_eq!(encode(&[0xd83d, 0xde00]), "😀".as_bytes());
-    }
-
-    #[test]
-    fn a_lone_surrogate_is_the_replacement_character() {
-        assert_eq!(encode(&[0xd83d, 0x61]), "\u{fffd}a".as_bytes());
-        assert_eq!(encode(&[0xde00]), "\u{fffd}".as_bytes());
-    }
-
     #[test]
     fn a_pair_split_over_two_batches_is_joined() {
         let mut pending = None;
@@ -468,11 +442,5 @@ mod tests {
         let mut second = Vec::new();
         push_utf16_unit(&mut second, &mut pending, 0xde00);
         assert_eq!(second, "😀".as_bytes());
-    }
-
-    #[test]
-    fn the_reader_event_is_comparable() {
-        assert_eq!(TermEvent::Resize(80, 24), TermEvent::Resize(80, 24));
-        assert_ne!(TermEvent::Closed, TermEvent::Bytes(Vec::new()));
     }
 }

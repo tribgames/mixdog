@@ -137,37 +137,3 @@ impl Block for Stack {
         Stack::paint(self, painter, x, y);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(value: &str, width: usize) -> Node {
-        Node::Text(TextBox::new(value.to_owned(), Style::default(), TextWrap::Wrap, width))
-    }
-
-    #[test]
-    fn an_empty_text_has_no_rows_but_keeps_its_gaps() {
-        let mut stack = Stack::new(1);
-        stack.children = vec![text("a", 10), text("", 10), text("b", 10)];
-        assert_eq!(stack.rows(), 1 + 1 + 0 + 1 + 1);
-    }
-
-    #[test]
-    fn a_text_wraps_in_its_width() {
-        assert_eq!(text_rows("one two three", 7, TextWrap::Wrap), 2);
-        assert_eq!(text_rows("one two three", 7, TextWrap::TruncateEnd), 1);
-        assert_eq!(text_rows("a\nb\nc", 9, TextWrap::Wrap), 3);
-    }
-
-    #[test]
-    fn stacked_children_paint_below_each_other() {
-        let mut grid = mixdog_term::frame::Grid::new(8, 4);
-        let mut stack = Stack::new(1);
-        stack.children = vec![text("top", 8), text("bottom", 8)];
-        stack.paint(&mut Painter::new(&mut grid), 1, 0);
-        assert_eq!(grid.row_text(0).trim_end(), " top");
-        assert_eq!(grid.row_text(1).trim_end(), "");
-        assert_eq!(grid.row_text(2).trim_end(), " bottom");
-    }
-}

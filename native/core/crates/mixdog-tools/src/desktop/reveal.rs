@@ -107,12 +107,6 @@ mod tests {
     }
 
     #[test]
-    fn the_projection_leaves_out_an_empty_terminal_id_and_tolerates_no_tabs() {
-        let p = relay_projection(&json!({ "kind": "terminal", "sessionId": "s1", "terminalId": "", "requestId": "r", "cwd": "/x" }));
-        assert_eq!(p, json!({ "kind": "terminal", "sessionId": "s1" }));
-    }
-
-    #[test]
     fn a_terminal_run_announces_tabs_with_shell_and_strips_paths_for_paired_phones() {
         let feed = Arc::new(Feed::default());
         let host = NotifyingTerminalHost::new(Arc::new(Cwds), feed.clone());

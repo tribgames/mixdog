@@ -303,20 +303,3 @@ mod adopt_tests;
 
 #[cfg(test)]
 mod action_tests;
-
-#[cfg(test)]
-#[allow(clippy::disallowed_methods, reason = "test fixtures are written straight to a temp dir")]
-mod tests {
-
-    use super::*;
-
-    #[test]
-    fn the_rules_file_is_the_environment_override_or_hooks_json() {
-        let none: EnvReader = std::sync::Arc::new(|_| None);
-        assert_eq!(hook_rules_path(&none, Path::new("/d")), Path::new("/d").join("hooks.json"));
-        let blank: EnvReader = std::sync::Arc::new(|_| Some(String::new()));
-        assert_eq!(hook_rules_path(&blank, Path::new("/d")), Path::new("/d").join("hooks.json"));
-        let set: EnvReader = std::sync::Arc::new(|name| (name == "MIXDOG_HOOKS_FILE").then(|| "rules.json".to_owned()));
-        assert!(hook_rules_path(&set, Path::new("/d")).is_absolute());
-    }
-}

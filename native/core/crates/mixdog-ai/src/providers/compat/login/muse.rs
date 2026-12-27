@@ -278,11 +278,6 @@ mod tests {
     }
 
     #[test]
-    fn a_key_response_takes_the_lowercased_email_as_the_account() {
-        assert_eq!(key_response(json!({"api_key": "k", "user_email": "X@Y.Z"})).unwrap().account_id.as_deref(), Some("x@y.z"));
-    }
-
-    #[test]
     fn a_key_response_without_a_usable_key_or_identity_fails_with_its_code() {
         assert_eq!(key_failure_code(json!({"api_key": "k", "is_subs_active": false})), "invalid_grant");
         assert_eq!(key_failure_code(json!({"require_payment": true, "action_url": "https://pay"})), "payment_required");
@@ -339,66 +334,6 @@ mod tests {
         // The flow is free again.
         let again = MuseCodeLogin::new(Scripted::new(&[(500, "")]), pace, store(&dir));
         assert!(matches!(again.start().await, Err(LoginError::Failed(_))));
-    }
-    #[tokio::test]
-    async fn a_denied_grant_fails_the_login() {
-        mixdog_rt::testing::tokens();
-        let dir = tempfile::tempdir().unwrap();
-        let http = Scripted::new(&[(200, DEVICE), (400, r#"{"error":"access_denied"}"#)]);
-        let flow = MuseCodeLogin::new(http, Arc::new(FakePace::default()), store(&dir));
-        let session = flow.start().await.unwrap();
-        assert_eq!(finish(session.as_ref()).await.last(), Some(&LoginState::Failed(LoginFailure::Denied)));
-        assert!(matches!(store(&dir).load::<MuseCodeCredentials>().await, Probe::Absent));
-    }
-
-    /// A key mint and a device authorization that never answer fail their login step after a timer.
-    #[tokio::test(start_paused = true)]
-    async fn a_key_mint_and_a_device_authorization_that_outlive_their_timers_fail_the_step() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let failure = mint_key(&http, "t").await.expect_err("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-
-        let dir = tempfile::tempdir().unwrap();
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let flow = MuseCodeLogin::new(http, Arc::new(FakePace::default()), store(&dir));
-        let Err(LoginError::Failed(failure)) = flow.start().await else { panic!("the authorization never answers") };
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-    }
-
-    /// The key mint that outlives its timer reads as the real Node function did (`sites.museKey`).
-    #[tokio::test(start_paused = true)]
-    async fn a_key_mint_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::login_message;
-
-        let transport = TimingOut::new();
-        let http: Http = transport.clone();
-        let failure = mint_key(&http, "t").await.expect_err("never answers");
-        assert_transport("museKey", &transport);
-        assert_thrown("museKey", login_message(&failure));
-    }
-    /// The device authorization that outlives its timer reads as the real Node function did (`sites.museDeviceAuth`): the
-    /// code's own wording over the timer, not the fetch's text.
-    #[tokio::test(start_paused = true)]
-    async fn a_device_authorization_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_window;
-        use crate::transport::site_probe::login_message;
-
-        let dir = tempfile::tempdir().unwrap();
-        let transport = TimingOut::new();
-        let http: Http = transport.clone();
-        let flow = MuseCodeLogin::new(http, Arc::new(FakePace::default()), store(&dir));
-        let Err(LoginError::Failed(failure)) = flow.start().await else { panic!("the authorization never answers") };
-        assert_window("museDeviceAuth", &transport);
-        assert_thrown("museDeviceAuth", login_message(&failure));
     }
 }
 

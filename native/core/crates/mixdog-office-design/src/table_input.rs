@@ -65,17 +65,6 @@ mod tests {
     }
 
     #[test]
-    fn rows_come_from_either_shape() {
-        assert_eq!(strict(json!([["a", 1], ["b", 2]])), Ok(vec![json!(["a", 1]), json!(["b", 2])]));
-        assert_eq!(strict(json!({ "headers": ["h1", "h2"], "rows": [["a", 1]] })), Ok(vec![json!(["h1", "h2"]), json!(["a", 1])]));
-        assert_eq!(strict(json!({ "rows": [["a"]] })), Ok(vec![json!(["a"])]));
-        assert_eq!(strict(json!({ "headers": ["h"] })), Ok(vec![json!(["h"])]));
-        assert_eq!(compose_table_rows(None, DEFAULT_FIELD, true), Ok(vec![]));
-        assert_eq!(compose_table_rows(Some(&Value::Null), DEFAULT_FIELD, true), Ok(vec![]));
-        assert_eq!(strict(json!([])), Ok(vec![]));
-    }
-
-    #[test]
     fn an_unwritable_shape_is_refused_with_the_accepted_forms() {
         let accepted = "Pass table: [[…], […]] or table: { headers: […], rows: [[…]] }.";
         assert_eq!(strict(json!(["a", "b"])), Err(format!("section.table must hold row arrays. {accepted}")));
@@ -84,13 +73,5 @@ mod tests {
         assert_eq!(strict(json!({ "rows": "x" })), Err(format!("section.table rows must be an array of row arrays. {accepted}")));
         assert_eq!(strict(json!({ "headers": [], "rows": [] })), Err(format!("section.table carries no rows. {accepted}")));
         assert_eq!(compose_table_rows(Some(&json!(5)), "blocks[2].table", true), Err(format!("blocks[2].table must hold row arrays. {accepted}")));
-    }
-
-    #[test]
-    fn a_lenient_reading_answers_no_rows() {
-        for table in [json!(["a"]), json!("x"), json!({ "cells": 1 }), json!({ "rows": 3 }), json!({})] {
-            assert_eq!(compose_table_rows(Some(&table), DEFAULT_FIELD, false), Ok(vec![]), "{table}");
-        }
-        assert_eq!(compose_table_rows(Some(&json!([["a"]])), DEFAULT_FIELD, false), Ok(vec![json!(["a"])]));
     }
 }

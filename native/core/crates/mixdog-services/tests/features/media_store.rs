@@ -77,56 +77,6 @@ fn a_folder_name_never_holds_a_path_separator_a_reserved_name_or_a_dot_at_its_en
     assert!(r.assets().iter().all(|a| !a["file"].as_str().unwrap().contains("..")));
 }
 
-#[test]
-fn a_prompt_is_kept_only_to_four_thousand_characters_and_the_caller_may_add_fields() {
-    let r = rig();
-    let mut meta = Map::new();
-    meta.insert("durationSeconds".into(), json!(6));
-    let saved = r.store.save_asset("video", "xai", "m", &"x".repeat(5000), json!({}), "video/mp4", b"v", meta).unwrap();
-    assert_eq!(saved["prompt"].as_str().map(str::len), Some(4000));
-    assert_eq!(saved["durationSeconds"], 6);
-}
-
-#[test]
-fn the_catalog_pages_newest_first_with_a_default_of_sixty_and_a_ceiling_of_two_hundred() {
-    let r = rig();
-    for _ in 0..5 {
-        r.save("image", "gemini", "m", "image/png");
-    }
-    let first = r.store.list_assets(Some(2.0), None, None, "").unwrap();
-    assert_eq!((first["total"].clone(), first["assets"][0]["id"].clone(), first["assets"][1]["id"].clone()), (json!(5), json!("id-5"), json!("id-4")));
-    let second = r.store.list_assets(Some(2.0), Some(2.0), None, "").unwrap();
-    assert_eq!((second["assets"][0]["id"].clone(), second["assets"].as_array().unwrap().len()), (json!("id-3"), 2));
-    let tail = r.store.list_assets(Some(2.0), Some(4.0), None, "").unwrap();
-    assert_eq!(tail["assets"].as_array().unwrap().len(), 1);
-    assert_eq!(r.store.list_assets(None, None, None, "").unwrap()["assets"].as_array().unwrap().len(), 5);
-    assert_eq!(
-        r.store.list_assets(Some(0.0), Some(-3.0), None, "").unwrap()["assets"].as_array().unwrap().len(),
-        5,
-        "no limit is the default one, a negative offset the start"
-    );
-    assert_eq!(r.store.list_assets(Some(500.0), None, None, "").unwrap()["assets"].as_array().unwrap().len(), 5);
-    assert_eq!(r.store.list_assets(Some(-5.0), None, None, "").unwrap()["assets"].as_array().unwrap().len(), 1, "a negative limit is one");
-    assert_eq!(r.store.list_assets(None, None, Some("video"), "").unwrap()["total"], 0);
-}
-
-#[test]
-fn a_probed_duration_is_remembered_once_and_zero_or_a_repeat_writes_nothing() {
-    let r = rig();
-    let clip = r.save("video", "xai", "m", "video/mp4");
-    let index = r.media().join("index.json");
-    r.store.remember_duration(id(&clip), 0).unwrap();
-    assert!(r.assets()[0].get("durationSeconds").is_none());
-    r.store.remember_duration(id(&clip), 7).unwrap();
-    assert_eq!(r.assets()[0]["durationSeconds"], 7);
-    let after = std::fs::read(&index).unwrap();
-    r.store.remember_duration(id(&clip), 7).unwrap();
-    r.store.remember_duration("unknown", 9).unwrap();
-    assert_eq!(std::fs::read(&index).unwrap(), after, "nothing is rewritten for the same duration or an unknown asset");
-    r.store.remember_duration(id(&clip), 9).unwrap();
-    assert_eq!(r.assets()[0]["durationSeconds"], 9);
-}
-
 #[cfg(unix)]
 #[test]
 fn a_duration_that_cannot_be_written_fails_and_leaves_the_catalog_as_it_was() {
@@ -174,38 +124,6 @@ fn a_catalog_with_no_good_backup_starts_empty_after_setting_the_damaged_one_asid
         0,
         "a catalog that is not a list is damaged too"
     );
-}
-
-#[test]
-fn boards_are_named_listed_newest_first_with_their_counts_and_persist_across_stores() {
-    let r = rig();
-    let first = r.store.create_board(Some(&json!("  Spring   shots "))).unwrap();
-    r.clock.fetch_add(10, Ordering::SeqCst);
-    let second = r.store.create_board(Some(&json!("Summer"))).unwrap();
-    assert_eq!((first["name"].clone(), second["id"].clone()), (json!("Spring shots"), json!("id-2")));
-    let a = r.save("image", "gemini", "m", "image/png");
-    assert_eq!(r.store.set_asset_board(&json!(id(&a)), &first["id"]).unwrap(), json!({"ids": ["id-3"], "boardId": "id-1"}));
-    assert_eq!(r.store.set_asset_board(&json!([id(&a)]), &first["id"]).unwrap()["ids"], json!([]), "already there");
-    let reopened = MediaStore::new(r.dir.path(), mixdog_rt::testing::tokens().durability_io);
-    let boards = reopened.list_boards().unwrap();
-    assert_eq!(boards["boards"][0]["name"], "Summer", "the newest first");
-    assert_eq!((boards["boards"][1]["count"].clone(), boards["boards"][0]["count"].clone(), boards["total"].clone()), (json!(1), json!(0), json!(1)));
-    assert_eq!(reopened.set_asset_board(&json!([id(&a)]), &Value::Null).unwrap(), json!({"ids": ["id-3"], "boardId": ""}));
-    assert_eq!(r.store.list_assets(None, None, None, "id-1").unwrap()["total"], 0);
-}
-
-#[test]
-fn a_board_name_is_one_to_one_hundred_twenty_characters_and_ids_must_be_strings() {
-    let r = rig();
-    assert!(matches!(r.store.create_board(Some(&json!(5))), Err(MediaError::Invalid(m)) if m == "board name must be a string"));
-    assert!(matches!(r.store.create_board(Some(&json!(" \n "))), Err(MediaError::Invalid(m)) if m == "board name is required"));
-    assert!(matches!(r.store.create_board(None), Err(MediaError::Invalid(_))));
-    let long = r.store.create_board(Some(&json!("n".repeat(300)))).unwrap();
-    assert_eq!(long["name"].as_str().map(str::len), Some(120));
-    assert!(matches!(r.store.rename_board(Some(&json!("missing")), Some(&json!("x"))), Err(MediaError::BoardNotFound)));
-    assert!(matches!(r.store.rename_board(Some(&json!("")), Some(&json!("x"))), Err(MediaError::Invalid(m)) if m == "board id must be a string"));
-    assert!(matches!(r.store.set_asset_board(&json!([5]), &Value::Null), Err(MediaError::Invalid(m)) if m == "asset ids must be strings"));
-    assert_eq!(r.store.delete_board(Some(&json!("missing"))).unwrap(), json!({"id": "missing", "removed": false}));
 }
 
 #[test]

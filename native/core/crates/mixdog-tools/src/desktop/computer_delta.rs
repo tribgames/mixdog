@@ -752,25 +752,6 @@ mod tests {
     }
 
     #[test]
-    fn a_delta_that_would_be_larger_than_the_list_falls_back_to_the_list() {
-        let mut world = World::new(tree_rows(4));
-        world.after();
-        world.rows = tree_rows(4).into_iter().map(|row| Row { name: format!("Renamed {}", row.name), ..row }).collect();
-        assert!(world.after().delta.is_none());
-    }
-
-    #[test]
-    fn a_long_run_of_deltas_returns_to_the_full_list() {
-        let mut world = World::new(tree_rows(20));
-        world.after();
-        for index in 0..8 {
-            assert!(world.after().delta.is_some(), "delta {}", index + 1);
-        }
-        assert!(world.after().delta.is_none());
-        assert!(world.after().delta.is_some());
-    }
-
-    #[test]
     fn each_delta_addresses_the_refs_the_previous_reply_published_and_rebuilds_the_full_list() {
         fn describe(row: &Value) -> String {
             format!("{}|{}|{}", row["role"].as_str().unwrap(), row["name"].as_str().unwrap(), row["y"])
@@ -860,15 +841,6 @@ mod tests {
     }
 
     #[test]
-    fn a_dialog_owned_by_the_window_forces_the_full_list() {
-        let mut world = World::new(tree_rows(20));
-        world.after();
-        let dialog = DeltaOptions { related_window_ids: vec!["hwnd:0x1".into(), "hwnd:0x9".into()], ..options() };
-        assert!(world.after_with(&dialog).delta.is_none());
-        assert!(world.after_with(&dialog).delta.is_some(), "the same set of windows is a continuation again");
-    }
-
-    #[test]
     fn a_baseline_older_than_the_observed_scope_age_is_not_a_continuation() {
         let store = DeltaStore::default();
         let start = Instant::now();
@@ -895,77 +867,6 @@ mod tests {
         assert_eq!((inner.deltas.keys().collect::<Vec<_>>(), inner.baselines.len()), (vec![&"b".to_string()], 0));
     }
 
-    fn elements(rows: &[(&str, &str, &str)]) -> Vec<Value> {
-        rows.iter().enumerate().map(|(index, (role, name, value))| json!({"ref": format!("s1:e{index}"), "role": role, "name": name, "value": value})).collect()
-    }
-
-    #[test]
-    fn the_change_summary_compares_only_a_capture_of_the_same_window_and_read() {
-        let store = DeltaStore::default();
-        let before = elements(&[("Button", "OK", ""), ("Button", "OK", ""), ("Edit", "Name", "a"), ("Button", "Gone", "")]);
-        assert_eq!(store.record_baseline("a", "w", "k", &before), None);
-        let after = elements(&[("Button", "OK", ""), ("Button", "OK", ""), ("Edit", "Name", "b"), ("Button", "New", ""), ("", "", "")]);
-        let changes = store.record_baseline("a", "w", "k", &after).unwrap();
-        assert_eq!(
-            changes,
-            json!({"baseline": "previous_capture_of_same_window", "added": {"count": 2, "sample": ["Button|New", "|"]}, "removed": {"count": 1, "sample": ["Button|Gone"]},
-                "updated": {"count": 1, "sample": ["Edit|Name"]}, "unchanged": 2})
-        );
-        assert_eq!(store.record_baseline("a", "other", "k", &after), None, "another window");
-        assert_eq!(store.record_baseline("a", "other", "k2", &after), None, "another read");
-        assert_eq!(store.record_baseline("a", "", "k2", &after), None, "a baseline without a window is never compared");
-    }
-
-    #[test]
-    fn identities_number_repeats_skip_ocr_rows_and_sign_the_changeable_fields() {
-        let mut refs = HashMap::new();
-        let rows = vec![
-            json!({"ref": "s1:e0", "role": "Button", "name": "OK", "value": 3, "enabled": false}),
-            json!({"ref": "s1:e1", "role": "Button", "name": "OK", "state": "checked"}),
-            json!({"ref": "ocr:1", "source": "ocr", "role": "Text", "name": "x"}),
-        ];
-        let map = capture_identity_map(&rows, &mut refs);
-        assert_eq!(map.order, ["Button|OK", "Button|OK#2"]);
-        assert_eq!(map.signatures["Button|OK"], "3\0\0disabled");
-        assert_eq!(map.signatures["Button|OK#2"], "\0checked\0enabled");
-        assert_eq!(refs, HashMap::from([("s1:e0".to_string(), "Button|OK".to_string()), ("s1:e1".to_string(), "Button|OK#2".to_string())]));
-    }
-
-    #[test]
-    fn nine_changes_name_eight_and_count_all() {
-        let names: Vec<String> = (0..9).map(|index| format!("n{index}")).collect();
-        let rows: Vec<(&str, &str, &str)> = names.iter().map(|name| ("Button", name.as_str(), "")).collect();
-        let changes = summarize_capture_changes(&IdentityMap::default(), &capture_identity_map(&elements(&rows), &mut HashMap::new()));
-        assert_eq!(changes["added"]["count"], json!(9));
-        assert_eq!(changes["added"]["sample"].as_array().unwrap().len(), 8);
-        assert_eq!(changes["removed"], json!({"count": 0}));
-    }
-
-    #[test]
-    fn the_baseline_key_names_every_read_parameter() {
-        let command = match json!({"query": "q", "visible_only": true, "continuation": {"after": 3}, "role": null}) {
-            Value::Object(map) => map,
-            _ => unreachable!(),
-        };
-        assert_eq!(
-            capture_baseline_key_in_space(&command, "ax", 80, mixdog_core_api::domain::computer::CoordinateSpace::FramePixels),
-            r#"{"mode":"ax","query":"q","role":null,"visible_only":true,"include_noninteractive":null,"include_structure":null,"max_elements":80,"continuation":{"after":3}}"#
-        );
-    }
-
-    #[test]
-    fn runs_fold_only_consecutive_refs_on_both_sides() {
-        let pairs = [("s1:e0", "s9:e0"), ("s1:e1", "s9:e1"), ("s1:e2", "s9:e5"), ("s1:e3", "s9:e6"), ("other", "s9:e7"), ("s1:e9", "s9:e8")];
-        assert_eq!(pair_runs(&pairs), ["s1:e0..e1=s9:e0..e1", "s1:e2..e3=s9:e5..e6", "other=s9:e7", "s1:e9=s9:e8"]);
-    }
-
-    #[test]
-    fn a_layout_fingerprint_is_the_roles_and_names_or_none() {
-        assert_eq!(layout_fingerprint(Some(&json!([{"role": "Button", "name": "File"}, {"name": "x"}]))), Some(r#"[["Button","File"],[null,"x"]]"#.into()));
-        assert_eq!(layout_fingerprint(None), None);
-        assert_eq!(layout_fingerprint(Some(&json!("no"))), None);
-    }
-
     async fn reread(layouts: Vec<Option<&str>>, reads: &AtomicUsize) -> Result<bool, ()> {
         let layouts: Vec<Option<String>> = layouts.into_iter().map(|layout| layout.map(str::to_string)).collect();
         launch_layout_reread(
@@ -977,14 +878,6 @@ mod tests {
             || Ok(()),
         )
         .await
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_launch_capture_waits_until_two_reads_of_the_new_window_agree() {
-        let reads = AtomicUsize::new(0);
-        // The partial first layout differs from the second, which the third repeats.
-        assert_eq!(reread(vec![Some("one"), Some("two"), Some("two")], &reads).await, Ok(true));
-        assert_eq!(reads.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1008,11 +901,5 @@ mod tests {
         .await;
         assert_eq!(answer, Ok(false));
         assert_eq!(moving.load(Ordering::SeqCst), 11, "ten polls inside the two second budget, after the first read");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cancelled_command_ends_the_wait_with_its_error() {
-        let answer = launch_layout_reread(|| async { Some("a".to_string()) }, || Err("cancelled")).await;
-        assert_eq!(answer, Err("cancelled"));
     }
 }

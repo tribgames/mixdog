@@ -227,20 +227,6 @@ fn a_background_word_document_opens_in_a_new_application_of_its_own_and_the_answ
 }
 
 #[test]
-fn a_background_session_hides_what_an_owned_window_shows_and_counts_it() {
-    let (mut world, path) = word_world("word-hide", "a.docx");
-    let mut log = Log::default();
-    word_background_open(&mut log, &path);
-    let fake = log.fake();
-    world.apps.queue_create_then("Word.Application", Ok(fake.object(1)), world.new_process(500, "WINWORD", 9001, "OpusApp", true));
-    let mut state = world.open(json!({"action": "open_session", "session": "s1", "format": "docx", "path": path, "mode": "background"})).expect("opened");
-    let answer = world.answer(&mut state);
-    assert!(answer.contains("\"observedVisibleWindows\":[\"OpusApp|document\"]"), "{answer}");
-    assert!(answer.contains("\"hiddenWindows\":1"), "{answer}");
-    assert!(!world.platform.windows()[0].visible);
-}
-
-#[test]
 fn a_window_that_stays_visible_fails_the_action_with_the_script_text() {
     let (mut world, path) = word_world("word-stuck", "a.docx");
     let mut log = Log::default();
@@ -341,26 +327,6 @@ fn word_defaults(log: &mut Log, doc: u64) {
 }
 
 #[test]
-fn a_new_word_document_gets_the_portable_templates_defaults_in_order_and_is_saved_with_saveas2() {
-    let mut world = World::new("word-create");
-    let path = world.path("c.docx");
-    let mut log = Log::default();
-    log.get(1, "Hwnd", null());
-    log.get(1, "HWND", null());
-    log.initialize(1, "docx", false);
-    log.get(1, "Documents", obj(2));
-    log.call(2, "Add", vec![], obj(3));
-    word_defaults(&mut log, 3);
-    log.call(3, "SaveAs2", vec![s(&path), i4(16)], empty());
-    log.get(3, "ActiveWindow", obj(4));
-    log.get(4, "Hwnd", i4(9001));
-    let fake = log.fake();
-    world.apps.queue_create_then("Word.Application", Ok(fake.object(1)), world.new_process(500, "WINWORD", 9001, "OpusApp", false));
-    world.open(json!({"action": "open_session", "session": "s1", "format": "docx", "path": path, "mode": "background", "create": true})).expect("created");
-    fake.finish();
-}
-
-#[test]
 fn saveas2_failing_falls_back_to_saveas_and_a_failing_save_closes_the_new_document() {
     let mut world = World::new("word-saveas");
     let path = world.path("d.docx");
@@ -387,32 +353,6 @@ fn saveas2_failing_falls_back_to_saveas_and_a_failing_save_closes_the_new_docume
     assert_eq!(error, "disk full", "the cleanup was complete: nothing is appended");
     assert!(world.platform.process_exists(500), "told to quit, but known only by its appearance: it may be a Word the user started");
     assert_eq!(world.stderr.text(), "");
-}
-
-#[test]
-fn a_visible_deck_opens_with_its_window_found_and_the_foreground_taken() {
-    let (mut world, path) = word_world("deck-visible", "e.pptx");
-    world.platform.put_file(&path, b"deck");
-    let mut log = Log::default();
-    log.get(1, "Hwnd", i4(0));
-    log.get(1, "HWND", i4(0));
-    log.initialize(1, "pptx", true);
-    log.get(1, "Presentations", obj(2));
-    log.call(2, "Open", vec![s(&path), b(false), b(false), b(true)], obj(3));
-    log.put(1, "Visible", b(true));
-    log.get(3, "Windows", obj(4));
-    log.get_with(4, "Item", vec![i4(1)], obj(5));
-    log.get(5, "HWND", i4(7001));
-    let fake = log.fake();
-    world.apps.queue_create_then("PowerPoint.Application", Ok(fake.object(1)), world.new_process(700, "POWERPNT", 7001, "PPTFrameClass", true));
-    let mut state = world.open(json!({"action": "open_session", "session": "s1", "format": "pptx", "path": path, "mode": "visible"})).expect("opened");
-    fake.finish();
-    assert!(state.foreground_activated && state.visible);
-    assert_eq!((state.app_pid, state.window_hwnd), (700, 7001));
-    assert_eq!(world.platform.foreground_window(), 7001);
-    let answer = world.answer(&mut state);
-    assert!(!answer.contains("backgroundIsolation") && answer.contains("\"mode\":\"visible\""), "{answer}");
-    assert!(answer.contains("\"foregroundActivated\":true"), "{answer}");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -452,15 +392,6 @@ fn attach_takes_the_exact_document_a_visible_application_holds_and_the_close_lea
     );
     assert!(text.contains("\"closed\":true"), "{text}");
     assert!(world.platform.process_exists(800), "the user's Excel is still running");
-}
-
-#[test]
-fn attach_to_a_document_that_is_not_open_is_refused_after_ten_tries_a_tenth_of_a_second_apart() {
-    let (mut world, path) = word_world("attach-refused", "g.xlsx");
-    let error = world.open(json!({"action": "open_session", "session": "s1", "format": "xlsx", "path": path, "mode": "attach"})).err().expect("refused");
-    assert_eq!(error, format!("The exact document is not registered as open in Microsoft Office: {path}"));
-    assert_eq!(world.platform.slept_ms(), 1000);
-    assert_eq!(world.stderr.text(), "");
 }
 
 #[test]

@@ -390,13 +390,6 @@ impl ProcessComputerBackend {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn keep_record(&self, command: &Map<String, Value>, started: Instant, outcome: &Result<Vec<ToolPart>, ComputerError>) {
-        let Some(files) = &self.files else { return };
-        let (record, stage) = self.record_parts(command, started, outcome);
-        files.keep(&self.config.session_id, record, stage);
-    }
-
     async fn keep_record_io(&self, command: &Map<String, Value>, started: Instant, outcome: &Result<Vec<ToolPart>, ComputerError>) {
         let Some(files) = self.files.clone() else { return };
         let (record, stage) = self.record_parts(command, started, outcome);

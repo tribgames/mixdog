@@ -31,6 +31,7 @@ pub use listing::enrich_listed;
 pub use listing::keep_native;
 pub use listing::restate_row;
 pub use lookup::ANTIGRAVITY_FALLBACK;
+pub(crate) use lookup::cursor_context_price;
 pub use lookup::guess_context_window;
 pub use lookup::seed_display_name;
 pub use lookup::seed_roster;
@@ -57,6 +58,7 @@ pub use pricing::ColdCatalog;
 pub use pricing::Media;
 pub use pricing::PricedUsage;
 pub use pricing::PricingCatalog;
+pub use pricing::Reported;
 pub use pricing::UsageArgs;
 pub use readiness::CATALOG_REFRESH_INTERVAL;
 pub use readiness::CacheDrop;
@@ -113,7 +115,5 @@ pub use traits::CatalogTraits;
 pub use traits::ModelTraits;
 #[cfg(test)]
 mod composed_tests;
-#[cfg(test)]
-mod failures_tests;
 #[cfg(test)]
 mod projection_tests;

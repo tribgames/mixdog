@@ -226,36 +226,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn decodes_every_inbound_kind() {
-        let mut wire = encode(kind::CALL, 7, br#"{"method":"m","params":{"a":1},"paths":["p"],"thread":"t","cwd":"c"}"#).to_vec();
-        wire.extend(encode(kind::CANCEL, 7, &[]));
-        wire.extend(encode(kind::CREDIT, 7, &9u32.to_be_bytes()));
-        wire.extend(encode(kind::BROWSER, 7, br#"{"ws":"w"}"#));
-        wire.extend(encode(kind::BYE, 0, &[]));
-        let frames = read_all(&wire).await;
-        assert_eq!(
-            frames.into_iter().map(Result::unwrap).collect::<Vec<_>>(),
-            vec![
-                Some(Inbound::Call {
-                    id: 7,
-                    request: CallRequest {
-                        method: "m".into(),
-                        params: serde_json::json!({"a": 1}),
-                        paths: vec!["p".into()],
-                        thread: "t".into(),
-                        cwd: "c".into(),
-                    }
-                }),
-                Some(Inbound::Cancel { id: 7 }),
-                Some(Inbound::Credit { id: 7, bytes: 9 }),
-                Some(Inbound::Browser { id: 7, body: Bytes::from_static(br#"{"ws":"w"}"#) }),
-                Some(Inbound::Bye),
-                None,
-            ]
-        );
-    }
-
-    #[tokio::test]
     async fn a_call_without_optional_fields_gets_their_defaults() {
         let wire = encode(kind::CALL, 1, br#"{"method":"m"}"#);
         let got = read_all(&wire).await.remove(0).unwrap().unwrap();

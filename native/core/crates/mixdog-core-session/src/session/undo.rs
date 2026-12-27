@@ -814,16 +814,6 @@ fn refusal_paths(refusals: &[UndoToPointRefusal]) -> Vec<String> {
     paths
 }
 
-#[cfg(test)]
-pub(super) fn abandon_reason_for_refusals_for_test(refusals: &[UndoToPointRefusal]) -> (UndoAbandonReason, Option<String>, Vec<String>, Vec<UndoRefusal>) {
-    abandon_reason_for_refusals(refusals)
-}
-
-#[cfg(test)]
-pub(super) fn attention_for_error_for_test(err: &UndoToPointError) -> (UndoAttentionReason, Vec<String>, Vec<UndoRefusal>, String) {
-    attention_for_error(err)
-}
-
 fn abandon_reason_for_refusals(refusals: &[UndoToPointRefusal]) -> (UndoAbandonReason, Option<String>, Vec<String>, Vec<UndoRefusal>) {
     let is_changed =
         refusals.iter().any(|r| matches!(r.reason, UndoToPointRefusalReason::FileModifiedSinceTurn | UndoToPointRefusalReason::RenameDestinationExists));

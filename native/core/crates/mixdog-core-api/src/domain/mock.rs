@@ -9,7 +9,6 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU32;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -17,7 +16,6 @@ use std::time::Duration;
 use async_trait::async_trait;
 use bytes::Bytes;
 use mixdog_protocol::ApprovalResolution;
-use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProcessHandle;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InteractiveIo;
@@ -62,19 +60,14 @@ use super::keepalive::LinkLiveness;
 use super::keepalive::TransportKeepalive;
 use super::keepalive::TransportKind;
 use super::login::LoginError;
-use super::login::LoginFlow;
 use super::login::LoginInput;
 use super::login::LoginSession;
 use super::login::LoginState;
-use super::login::LoginTarget;
-use super::media::EncodingParams;
 use super::media::FrameSourceKind;
 use super::media::MediaError;
 use super::media::MediaFrameSource;
 use super::media::PixelFormat;
-use super::media::VideoCodec;
 use super::media::VideoFrame;
-use super::media::VideoTrack;
 use super::ownership::FenceReason;
 use super::ownership::Ownership;
 use super::process::CommandSpec;
@@ -112,17 +105,6 @@ use super::provider::UsdTicks;
 use super::provider::WireCodec;
 use super::provider::WireDecoder;
 use super::provider::WireRequest;
-use super::repo::Cached;
-use super::repo::InspectorKey;
-use super::repo::ObjectId;
-use super::repo::RepoEvidence;
-use super::repo::RepoInspector;
-use super::repo::RepoRef;
-use super::repo::RepoStatus;
-use super::repo::ReviewPage;
-use super::repo::ReviewRequest;
-use super::repo::ReviewSummary;
-use super::repo::ScmError;
 use super::retry::AdviceCombine;
 use super::retry::Backoff;
 use super::retry::Decision;
@@ -136,16 +118,8 @@ use super::retry::RetryState;
 use super::retry::ScheduleCount;
 use super::retry::Verdict;
 use super::tool::ProgressSink;
-use super::tool::Tool;
-use super::tool::ToolAnnotations;
-use super::tool::ToolContext;
-use super::tool::ToolError;
-use super::tool::ToolErrorCode;
-use super::tool::ToolOutcome;
-use super::tool::ToolOutput;
 use super::tool::ToolPart;
 use super::tool::ToolProgress;
-use super::tool::ToolSpec;
 use mixdog_protocol::ProviderId;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -542,13 +516,6 @@ impl MockKeepalive {
         Self { kind, armed: Mutex::new(None), dead: Mutex::new(None), age: Mutex::new(Duration::ZERO) }
     }
 
-    /// The peer stops answering; the next probe round fails.
-    pub fn go_half_open(&self) {
-        if lock(&self.armed).is_some() {
-            *lock(&self.dead) = Some(TransportFault::KeepaliveExpired { transport: self.kind });
-        }
-    }
-
     pub fn set_age(&self, age: Duration) {
         *lock(&self.age) = age;
     }
@@ -655,97 +622,6 @@ impl ApprovalGate for MockApprovalGate {
     async fn request(&self, ask: ApprovalAsk) -> ApprovalResolution {
         lock(&self.asks).push(ask);
         lock(&self.script).pop_front().unwrap_or(ApprovalResolution::Interrupted { at: 0 })
-    }
-}
-
-fn mock_spec(name: &str, description: &str, annotations: ToolAnnotations) -> ToolSpec {
-    ToolSpec {
-        name: name.into(),
-        title: None,
-        trigger: None,
-        public: true,
-        aliases: Vec::new(),
-        description: description.into(),
-        input_schema: serde_json::json!({"type": "object"}),
-        annotations,
-        parallel_safe: true,
-        exclusive_with: Vec::new(),
-    }
-}
-
-/// `echo`: returns its arguments as JSON; honours cancellation.
-pub struct EchoTool {
-    spec: ToolSpec,
-}
-
-impl Default for EchoTool {
-    fn default() -> Self {
-        Self { spec: mock_spec("echo", "Returns its arguments.", ToolAnnotations { read_only_hint: Some(true), ..ToolAnnotations::default() }) }
-    }
-}
-
-#[async_trait]
-impl Tool for EchoTool {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-
-    async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        if ctx.cancel.is_cancelled() {
-            return Err(ToolError::new(ToolErrorCode::Cancelled, "cancelled"));
-        }
-        ctx.progress.progress(ToolProgress::Stage("echo".into()));
-        Ok(ToolOutput { parts: vec![ToolPart::Json(args)], ..ToolOutput::default() })
-    }
-}
-
-/// `mcp__mock__fail`: an MCP tool whose server answers every call with `isError: true`
-/// carrying the call's arguments as structured content.
-pub struct FailingMcpTool {
-    spec: ToolSpec,
-}
-
-impl Default for FailingMcpTool {
-    fn default() -> Self {
-        Self { spec: mock_spec("mcp__mock__fail", "Always fails on the server.", ToolAnnotations::default()) }
-    }
-}
-
-#[async_trait]
-impl Tool for FailingMcpTool {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-
-    async fn call(&self, _ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        Err(ToolError::new(
-            ToolErrorCode::McpError { server: "mock".into(), rpc_code: None, data: Some(Box::new(args)) },
-            "Error: the server reported a failure",
-        ))
-    }
-}
-
-/// `mock_run`: an operation that always runs and fails; the call's `why` argument is the
-/// failure text.
-pub struct FailingTool {
-    spec: ToolSpec,
-}
-
-impl Default for FailingTool {
-    fn default() -> Self {
-        Self { spec: mock_spec("mock_run", "Runs and always fails.", ToolAnnotations::default()) }
-    }
-}
-
-#[async_trait]
-impl Tool for FailingTool {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-
-    async fn call(&self, _ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
-        let reason = format!("Error: {}", args["why"].as_str().unwrap_or("failed"));
-        Err(ToolError::new(ToolErrorCode::Failed { reason: reason.clone() }, reason))
     }
 }
 
@@ -1098,61 +974,6 @@ impl ProcessManager for MockProcessManager {
     }
 }
 
-// Repository
-
-/// A repository whose key changes with each piece of evidence.
-pub struct MockRepoInspector {
-    generation: AtomicU64,
-    pub refs: Mutex<HashMap<String, ObjectId>>,
-    summaries: Mutex<HashMap<String, ReviewSummary>>,
-}
-
-impl Default for MockRepoInspector {
-    fn default() -> Self {
-        Self { generation: AtomicU64::new(1), refs: Mutex::new(HashMap::new()), summaries: Mutex::new(HashMap::new()) }
-    }
-}
-
-impl MockRepoInspector {
-    fn current_key(&self) -> InspectorKey {
-        InspectorKey { head: Some(ObjectId("0".repeat(40))), index_checksum: None, worktree_token: self.generation.load(Ordering::Relaxed).to_string() }
-    }
-}
-
-#[async_trait]
-impl RepoInspector for MockRepoInspector {
-    async fn key(&self, _lane: MaintenanceIo, _repo: RepoRef) -> Result<InspectorKey, ScmError> {
-        Ok(self.current_key())
-    }
-
-    async fn status(&self, _lane: MaintenanceIo, _repo: RepoRef) -> Result<Arc<RepoStatus>, ScmError> {
-        let key = self.current_key();
-        Ok(Arc::new(RepoStatus { head: key.head.clone(), key, branch: Some("main".into()), upstream: None, operation: None, entries: Vec::new() }))
-    }
-
-    async fn review_summary(&self, _lane: MaintenanceIo, _request: ReviewRequest) -> Result<Arc<ReviewSummary>, ScmError> {
-        let summary = ReviewSummary { key: self.current_key(), files: Vec::new(), omitted: 0 };
-        lock(&self.summaries).insert(summary.key.worktree_token.clone(), summary.clone());
-        Ok(Arc::new(summary))
-    }
-
-    fn review_page(&self, key: &InspectorKey, _path: Option<&str>, _cursor: Option<&str>) -> Result<Cached<ReviewPage>, ScmError> {
-        Ok(match lock(&self.summaries).get(&key.worktree_token) {
-            Some(_) => Cached::Ready(ReviewPage { key: key.clone(), patch: String::new(), next_cursor: None }),
-            None => Cached::Pending { key: key.clone() },
-        })
-    }
-
-    async fn resolve_refs(&self, _lane: MaintenanceIo, _repo: RepoRef, refs: Vec<String>) -> Result<Vec<Option<ObjectId>>, ScmError> {
-        let known = lock(&self.refs);
-        Ok(refs.iter().map(|r| known.get(r).cloned()).collect())
-    }
-
-    fn evidence(&self, _repo: &RepoRef, _evidence: RepoEvidence) {
-        self.generation.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
 // Extension pool
 
 struct ExtCallSource {
@@ -1309,104 +1130,12 @@ impl ComputerBackend for MockComputerBackend {
     }
 }
 
-pub struct MockVideoTrack {
-    params: Mutex<EncodingParams>,
-    pub keyframes: AtomicU32,
-    pub stopped: Mutex<bool>,
-    source: Mutex<Option<Box<dyn MediaFrameSource>>>,
-}
-
-impl Default for MockVideoTrack {
-    fn default() -> Self {
-        Self { params: Mutex::new(EncodingParams::SCREEN_DEFAULT), keyframes: AtomicU32::new(0), stopped: Mutex::new(false), source: Mutex::new(None) }
-    }
-}
-
-impl MockVideoTrack {
-    pub fn source_kind(&self) -> Option<FrameSourceKind> {
-        lock(&self.source).as_ref().map(|s| s.kind())
-    }
-}
-
-impl VideoTrack for MockVideoTrack {
-    fn codec(&self) -> VideoCodec {
-        VideoCodec::Vp8
-    }
-
-    fn set_source(&self, source: Box<dyn MediaFrameSource>) {
-        *lock(&self.source) = Some(source);
-    }
-
-    fn set_encoding(&self, params: EncodingParams) -> Result<(), MediaError> {
-        if params.max_bitrate_bps == Some(0) || params.max_framerate == Some(0) {
-            return Err(MediaError::Encoder { detail: "zero bitrate or framerate".into() });
-        }
-        *lock(&self.params) = params;
-        Ok(())
-    }
-
-    fn encoding(&self) -> EncodingParams {
-        *lock(&self.params)
-    }
-
-    fn request_keyframe(&self) {
-        self.keyframes.fetch_add(1, Ordering::Relaxed);
-    }
-
-    fn stop(&self) {
-        *lock(&self.stopped) = true;
-    }
-}
-
 // Login and ownership
 
 struct LoginInner {
     queue: VecDeque<LoginState>,
     current: LoginState,
     finished: bool,
-}
-
-pub struct MockLoginSession {
-    inner: Mutex<LoginInner>,
-}
-
-#[async_trait]
-impl LoginSession for MockLoginSession {
-    fn state(&self) -> LoginState {
-        lock(&self.inner).current.clone()
-    }
-
-    async fn next(&self) -> Option<LoginState> {
-        let mut inner = lock(&self.inner);
-        if inner.finished {
-            return None;
-        }
-        let state = inner.queue.pop_front()?;
-        inner.finished = state.is_terminal();
-        inner.current = state.clone();
-        Some(state)
-    }
-
-    async fn provide(&self, input: LoginInput) -> Result<(), LoginError> {
-        let mut inner = lock(&self.inner);
-        if inner.finished {
-            return Err(LoginError::Finished);
-        }
-        match (&inner.current, input) {
-            (LoginState::Authorize { .. }, LoginInput::AuthorizationCode(_)) => {
-                inner.queue = VecDeque::from([LoginState::Done { account: Some("mock".into()) }]);
-                Ok(())
-            }
-            _ => Err(LoginError::InputNotExpected),
-        }
-    }
-
-    fn cancel(&self) {
-        let mut inner = lock(&self.inner);
-        if !inner.finished {
-            inner.queue = VecDeque::from([LoginState::Cancelled]);
-        }
-    }
 }
 
 struct LiveLoginInner {
@@ -1486,31 +1215,6 @@ impl LoginSession for LiveLoginSession {
             inner.queue = VecDeque::from([LoginState::Cancelled]);
         }
         self.inner.wake.notify_one();
-    }
-}
-
-/// Plays a scripted state sequence after `Starting`.
-pub struct MockLoginFlow {
-    target: LoginTarget,
-    script: Vec<LoginState>,
-}
-
-impl MockLoginFlow {
-    pub fn new(target: LoginTarget, script: Vec<LoginState>) -> Self {
-        Self { target, script }
-    }
-}
-
-#[async_trait]
-impl LoginFlow for MockLoginFlow {
-    fn target(&self) -> &LoginTarget {
-        &self.target
-    }
-
-    async fn start(&self) -> Result<Box<dyn LoginSession>, LoginError> {
-        Ok(Box::new(MockLoginSession {
-            inner: Mutex::new(LoginInner { queue: self.script.iter().cloned().collect(), current: LoginState::Starting, finished: false }),
-        }))
     }
 }
 

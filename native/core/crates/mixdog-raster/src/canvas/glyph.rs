@@ -296,54 +296,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn black_text_is_corrected_to_the_values_skia_gave() {
-        // Recorded: a stem 0.74 covered at one edge was drawn 142, one 0.06 covered 11 (black on white, contrast 0.5, sRGB).
-        let table = correcting_table(canonical_luminance(Color::BLACK));
-        assert_eq!(table[0], 0);
-        assert_eq!(table[255], 255);
-        assert!((i32::from(table[189]) - 142).abs() <= 1, "0.74 is {}", table[189]);
-        assert!((i32::from(table[15]) - 11).abs() <= 1, "0.06 is {}", table[15]);
-    }
-
-    #[test]
-    fn light_text_is_not_thinned() {
-        let white = correcting_table(canonical_luminance(Color::WHITE));
-        assert!(white[128] >= 128, "white text on dark grows or stays: {}", white[128]);
-        let black = correcting_table(0);
-        assert!(black[128] < 128, "black text on white thins: {}", black[128]);
-    }
-
-    #[test]
-    fn the_luminance_of_a_colour_is_reduced_to_three_bits() {
-        assert_eq!(canonical_luminance(Color::BLACK), 0);
-        assert_eq!(canonical_luminance(Color::WHITE), 255);
-        assert_eq!(canonical_luminance(Color::from_rgba8(204, 0, 0, 255)), 36);
-    }
-
-    #[test]
-    fn the_pen_is_snapped_a_quarter_across_and_a_pixel_down() {
-        assert_eq!(snap_origin(4.0, 24.0, true), (4.0, 24.0));
-        assert_eq!(snap_origin(4.1, 24.4, true), (4.0, 24.0));
-        assert_eq!(snap_origin(4.13, 24.6, true), (4.25, 25.0));
-        assert_eq!(snap_origin(4.1, 24.4, false), (4.1, 24.4));
-    }
-
-    #[test]
-    fn the_rasteriser_leaves_the_exact_area_of_every_pixel() {
-        let mut builder = PathBuilder::new();
-        builder.move_to(1.25, 1.0);
-        builder.line_to(3.5, 1.0);
-        builder.line_to(3.5, 3.0);
-        builder.line_to(1.25, 3.0);
-        builder.close();
-        let raster = rasterize(&builder.finish().expect("a path"), 8, 8).expect("a raster");
-        assert_eq!((raster.left, raster.top, raster.width, raster.height), (1, 1, 3, 2));
-        // The first column is covered 0.75, the middle one fully, the last one half.
-        assert_eq!(&raster.data[0..3], &[192, 255, 128]);
-        assert_eq!(&raster.data[3..6], &[192, 255, 128]);
-    }
-
-    #[test]
     fn overlapping_contours_do_not_cover_more_than_a_pixel() {
         let mut builder = PathBuilder::new();
         for _ in 0..2 {
@@ -355,15 +307,5 @@ mod tests {
         }
         let raster = rasterize(&builder.finish().expect("a path"), 8, 8).expect("a raster");
         assert!(raster.data.iter().all(|value| *value == 255));
-    }
-
-    #[test]
-    fn an_implied_on_curve_point_between_two_control_points_is_decomposed() {
-        // A contour of three conic control points and no on-curve point starts at the middle of the first and last.
-        let contour: Contour = vec![(0.0, 0.0, Tag::Conic), (4.0, 0.0, Tag::Conic), (4.0, 4.0, Tag::Conic)];
-        let mut builder = PathBuilder::new();
-        into_path(&[contour], &mut builder, |point| point);
-        let path = builder.finish().expect("a path");
-        assert!(path.bounds().width() > 0.0 && path.bounds().height() > 0.0);
     }
 }

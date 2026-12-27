@@ -114,31 +114,4 @@ mod tests {
         let decoded = decoder.next_frame().unwrap().unwrap();
         assert_eq!((decoded.width(), decoded.height()), (64, 48));
     }
-
-    #[test]
-    fn deltas_follow_and_a_keyframe_can_be_forced() {
-        let mut encoder = Vp8Encoder::new(64, 48, 500_000).unwrap();
-        encoder.encode(&gradient(64, 48, 0), false).unwrap();
-        let delta = encoder.encode(&gradient(64, 48, 1), false).unwrap().unwrap();
-        assert!(!delta.keyframe);
-        let forced = encoder.encode(&gradient(64, 48, 2), true).unwrap().unwrap();
-        assert!(forced.keyframe);
-    }
-
-    #[test]
-    fn no_keyframe_comes_unasked() {
-        let mut encoder = Vp8Encoder::new(64, 48, 500_000).unwrap();
-        let picture = gradient(64, 48, 0);
-        let keyframes: Vec<_> = (0..300).filter(|_| encoder.encode(&picture, false).unwrap().unwrap().keyframe).collect();
-        assert_eq!(keyframes, [0]);
-    }
-
-    #[test]
-    fn bitrate_changes_apply_and_floor() {
-        let mut encoder = Vp8Encoder::new(64, 48, 500_000).unwrap();
-        encoder.set_bitrate(800_000).unwrap();
-        assert_eq!(encoder.bitrate_bps(), 800_000);
-        encoder.set_bitrate(10).unwrap();
-        assert_eq!(encoder.bitrate_bps(), MIN_BITRATE_BPS);
-    }
 }

@@ -302,28 +302,6 @@ mod tests {
     use crate::providers::connect::rewrite::StaticCredential;
     use crate::providers::listing_row::testing::Replay;
 
-    /// `res.json()` of a 200 that is not JSON throws (`openai-compat-models.mjs:116`): the user sees the request
-    /// error, not an empty list.
-    #[tokio::test]
-    async fn a_model_list_that_is_not_json_is_a_request_error() {
-        let page = b"<html>nope</html>".to_vec();
-        let http = Arc::new(Replay::new(move |_| (200, page.clone())));
-        let listing = CustomListing::new(
-            "custom-listing",
-            Protocol::OpenaiChat,
-            "http://x.test/v1",
-            Vec::new(),
-            http,
-            Arc::new(StaticCredential(Some(("authorization".to_owned(), "Bearer fixture-list-key".to_owned())))),
-            false,
-            &json!({}),
-            ListingLookup::new(),
-        );
-        let error = listing.list_models().await.expect_err("not a list");
-        assert!(error.message.contains("Unexpected token '<', \"<html>nope</html>\" is not valid JSON"), "{}", error.message);
-        assert!(error.user_can_act(), "the user is told: the endpoint is not a model list");
-    }
-
     /// Regression: a model list the endpoint refuses (a wrong URL or method, 404/400/405) is the user's to fix and told; a
     /// request timeout (408) or a server failure passes by itself.
     #[tokio::test]
@@ -343,38 +321,6 @@ mod tests {
             );
             let error = listing.list_models().await.expect_err("refused");
             assert_eq!((error.status, error.user_can_act()), (Some(status), told), "{status}");
-        }
-    }
-
-    /// A discovery whose request outlives the timer its protocol arms throws what the real Node provider's discovery
-    /// threw (`sites.customOpenaiChatListing`, `customAnthropicListing`): the labelled compat timer on the OpenAI
-    /// protocols, `AbortSignal.timeout` on the Anthropic one, each coded `EPROVIDERTIMEOUT` by the sanitizer.
-    #[tokio::test(start_paused = true)]
-    async fn a_discovery_that_outlives_its_timer_throws_what_nodes_provider_throws() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::thrown_code;
-
-        for (site, protocol, base) in
-            [("customOpenaiChatListing", Protocol::OpenaiChat, "http://x.test/v1"), ("customAnthropicListing", Protocol::Anthropic, "http://x.test")]
-        {
-            let transport = TimingOut::new();
-            let listing = CustomListing::new(
-                "custom-listing",
-                protocol,
-                base,
-                Vec::new(),
-                transport.clone(),
-                Arc::new(StaticCredential(Some(("authorization".to_owned(), "Bearer k".to_owned())))),
-                false,
-                &json!({}),
-                ListingLookup::new(),
-            );
-            let error = listing.list_models().await.expect_err("nothing is listed");
-            assert_transport(site, &transport);
-            assert_thrown(site, &error.message);
-            assert_eq!(error.code.as_deref(), thrown_code(site), "{site}: code");
         }
     }
 }

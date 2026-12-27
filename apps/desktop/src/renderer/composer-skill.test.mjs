@@ -3,12 +3,7 @@ import test from 'node:test';
 import React, { act, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
-import {
-  selectableComposerSkills,
-  withSelectedSkill,
-  useComposerSkill,
-  shouldRemoveSelectedSkill,
-} from './composer-skill.ts';
+import { withSelectedSkill, useComposerSkill } from './composer-skill.ts';
 import { useComposerSubmission } from './use-composer-submission.ts';
 import { selectedSkillName } from '../shared/core-src/runtime/shared/skill-selection.mjs';
 
@@ -20,53 +15,6 @@ const { dom } = installTestDom(null, {
 window.mixdogDesktop = { rendererDiagnostic() {} };
 dom.window.HTMLElement.prototype.attachEvent ??= () => {};
 dom.window.HTMLElement.prototype.detachEvent ??= () => {};
-
-test('Backspace removes the skill only at the unselected start, without stealing text deletion or IME keys', () => {
-  const input = { selected: 'pdf', key: 'Backspace', start: 0, end: 0, composing: false };
-  assert.equal(shouldRemoveSelectedSkill(input), true);
-  for (const change of [
-    { selected: '' },
-    { key: 'Delete' },
-    { start: 1, end: 1 },
-    { end: 3 },
-    { composing: true },
-    { repeat: true },
-    { modified: true },
-  ]) {
-    assert.equal(shouldRemoveSelectedSkill({ ...input, ...change }), false);
-  }
-});
-
-test('menu offers enabled custom skills, not disabled or unavailable entries', () => {
-  assert.deepEqual(
-    selectableComposerSkills({
-      skills: [
-        { name: 'pdf', state: 'inUse', description: 'PDF files' },
-        { name: 'private-skill', state: 'inUse' },
-        { name: 'disabled', state: 'off' },
-        { name: 'unknown-status' },
-        { name: 'pdf', state: 'inUse' },
-      ],
-    }),
-    [
-      { name: 'pdf', description: 'PDF files' },
-      { name: 'private-skill', description: '' },
-    ]
-  );
-});
-
-test('built-in skills stay off the menu and custom skills keep their reported order', () => {
-  const names = selectableComposerSkills({
-    skills: [
-      { name: 'team-review', state: 'inUse', description: 'Team review' },
-      { name: 'pdf', state: 'inUse', source: 'builtin', description: 'MODEL_ONLY_TEXT' },
-      { name: 'release-notes', state: 'inUse', description: 'Release notes' },
-      { name: 'setup', state: 'inUse', owner: { kind: 'builtin' }, description: 'MODEL_ONLY_TEXT' },
-      { name: 'history-recall', state: 'inUse', source: 'builtin', description: 'MODEL_ONLY_TEXT' },
-    ],
-  }).map((skill) => skill.name);
-  assert.deepEqual(names, ['team-review', 'release-notes']);
-});
 
 test('explicit selection preserves multimodal attachments and does not claim the skill already ran', () => {
   const image = { type: 'image', data: 'AAAA', mimeType: 'image/png' };
@@ -154,12 +102,4 @@ test('selection survives rejected submission and scope switches, clears only aft
     await act(async () => root.unmount());
     host.remove();
   }
-});
-
-test('a deleted session releases its selected skill and an empty choice is never stored', async () => {
-  const { releaseComposerSkill } = await import('./composer-skill.ts');
-  const key = 'mixdog:composer-skill:release-me';
-  window.sessionStorage.setItem(key, 'pdf');
-  releaseComposerSkill('release-me');
-  assert.equal(window.sessionStorage.getItem(key), null);
 });

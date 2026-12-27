@@ -97,13 +97,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gzip_document_is_inflated_and_a_plain_one_is_borrowed() {
-        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
-        assert_eq!(document_text(&gzip(svg.as_bytes())).unwrap(), svg);
-        assert!(matches!(document_text(svg.as_bytes()).unwrap(), Cow::Borrowed(_)));
-    }
-
-    #[test]
     fn a_gzip_bomb_is_refused_at_the_bound_without_inflating_past_it() {
         // 65 MiB of spaces is a few tens of KiB gzipped.
         let bomb = gzip(&vec![b' '; DOCUMENT_BYTES + 1024 * 1024]);

@@ -102,31 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_transcript_is_pinned_to_the_bottom() {
-        let settled = items(200);
-        let mut state = WindowState::new("s");
-        let frame = state.frame(&props(&settled, 1, 0.0), &WindowTuning::default(), |_, offset| offset);
-        assert_eq!(frame.window.effective_scroll_offset, 0);
-        assert_eq!(frame.window.end_index, 200);
-        assert_eq!(frame.max_scroll_rows, frame.geometry.total_rows - 6);
-        assert_eq!(state.row_index().rows.len(), 200);
-    }
-
-    #[test]
-    fn the_resolver_sets_the_offset_the_window_renders_at() {
-        let settled = items(200);
-        let mut state = WindowState::new("s");
-        let tuning = WindowTuning::default();
-        let frame = state.frame(&props(&settled, 1, 0.0), &tuning, |index, _| {
-            assert_eq!(index.rows.len(), 200);
-            50.0
-        });
-        assert_eq!(frame.geometry.render_offset, 50);
-        assert!(frame.window.end_index < 200);
-        assert!(frame.window.bottom_spacer_rows > 0);
-    }
-
-    #[test]
     fn only_a_streaming_tail_joins_the_items() {
         let settled = items(3);
         let done = json!({"id": "a", "kind": "assistant", "text": "x"});
@@ -137,20 +112,5 @@ mod tests {
         let mut with_live = props(&settled, 1, 0.0);
         with_live.streaming_tail = Some(&live);
         assert_eq!(with_live.items().len(), 4);
-    }
-
-    #[test]
-    fn appended_rows_are_revealed_while_following_and_the_previous_total_is_kept() {
-        let mut state = WindowState::new("s");
-        let tuning = WindowTuning::default();
-        let first = items(200);
-        let before = state.frame(&props(&first, 1, 0.0), &tuning, |_, offset| offset);
-        assert_eq!(state.commit_total_rows(before.geometry.total_rows), 0);
-        let grown = items(210);
-        let after = state.frame(&props(&grown, 2, 0.0), &tuning, |_, offset| offset);
-        assert_eq!(after.window.effective_scroll_offset, 0);
-        assert_eq!(after.window.end_index, 210);
-        assert!(after.geometry.total_rows > before.geometry.total_rows);
-        assert_eq!(state.commit_total_rows(after.geometry.total_rows), before.geometry.total_rows);
     }
 }

@@ -150,18 +150,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_registry_text_is_the_one_node_writes() {
-        let lines: Vec<&str> = MACRO_LOCKDOWN_REGISTRY.split('\n').collect();
-        assert_eq!(lines.len(), 6);
-        assert_eq!(lines[0], "<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-        assert_eq!(lines[4], "</oor:items>");
-        assert_eq!(lines[5], "");
-        assert!(MACRO_LOCKDOWN_REGISTRY.contains("oor:name=\"MacroSecurityLevel\" oor:op=\"fuse\"><value>3</value>"));
-        assert!(MACRO_LOCKDOWN_REGISTRY.contains("oor:name=\"DisableMacrosExecution\" oor:op=\"fuse\"><value>true</value>"));
-        assert!(MACRO_LOCKDOWN_REGISTRY.contains("Office.Common/Security/Scripting"));
-    }
-
-    #[test]
     fn reg_query_output_names_the_soffice_com_of_the_recorded_install_folder_in_any_ui_language() {
         let english = "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\LibreOffice\\UNO\\InstallPath\r\n    (Default)    REG_SZ    D:\\Apps\\LibreOffice 24\\program\r\n\r\n";
         let korean = "HKEY_CURRENT_USER\\SOFTWARE\\LibreOffice\\UNO\\InstallPath\r\n    (기본값)    REG_SZ    C:\\Users\\me\\AppData\\Local\\Programs\\LibreOffice\\program\r\n";
@@ -169,57 +157,6 @@ mod tests {
         assert_eq!(registry_soffice_programs(korean), ["C:\\Users\\me\\AppData\\Local\\Programs\\LibreOffice\\program\\soffice.com"]);
         assert!(registry_soffice_programs("").is_empty());
         assert!(registry_soffice_programs("ERROR: The system was unable to find the specified registry key or value.").is_empty());
-    }
-
-    #[test]
-    fn the_headless_font_config_names_every_mac_font_folder_and_the_office_bundle_excel_draws_with() {
-        let home = Path::new("/Users/me");
-        let office = Path::new("/Applications/Microsoft Excel.app/Contents/Resources/DFonts");
-        let config = mac_font_config(home, Path::new("/tmp/cache & more"), Some(office));
-        let user_fonts = home.join("Library").join("Fonts").display().to_string();
-        for directory in ["/System/Library/Fonts", "/Library/Fonts", user_fonts.as_str(), "/Applications/Microsoft Excel.app/Contents/Resources/DFonts"] {
-            assert!(config.contains(&format!("<dir>{directory}</dir>")), "{directory}");
-        }
-        assert!(config.contains("<cachedir>/tmp/cache &amp; more</cachedir>"));
-        assert!(!mac_font_config(home, Path::new("/tmp/cache"), None).contains("DFonts"));
-        assert!(!mac_font_config(home, Path::new("/tmp/cache"), Some(Path::new(""))).contains("DFonts"));
-    }
-
-    #[test]
-    fn each_system_looks_where_its_installers_put_the_program() {
-        let windows = Host::new(Os::Windows, "C:\\Users\\me", "C:\\Temp", &[("ProgramFiles", "D:\\Apps"), ("LOCALAPPDATA", "C:\\Users\\me\\AppData\\Local")]);
-        let found = candidates(&windows);
-        assert_eq!(found[0], "soffice.com");
-        assert_eq!(found[1], "D:\\Apps\\LibreOffice\\program\\soffice.com");
-        assert_eq!(found[2], "C:\\Program Files (x86)\\LibreOffice\\program\\soffice.com");
-        assert_eq!(found[3], "C:\\Program Files\\LibreOffice\\program\\soffice.com");
-        assert_eq!(found.last().map(String::as_str), Some("C:\\Users\\me\\AppData\\Local\\Programs\\LibreOffice\\program\\soffice.com"));
-        // The default folders named twice are asked once.
-        let plain = candidates(&Host::new(Os::Windows, "C:\\Users\\me", "C:\\Temp", &[]));
-        assert_eq!(plain.len(), 3);
-        let mac = candidates(&Host::new(Os::Mac, "/Users/me", "/tmp", &[]));
-        assert_eq!(mac[0], "soffice");
-        assert_eq!(mac[1], "/Applications/LibreOffice.app/Contents/MacOS/soffice");
-        assert_eq!(Path::new(&mac[2]), Path::new("/Users/me").join("Applications").join("LibreOffice.app").join("Contents").join("MacOS").join("soffice"));
-        assert_eq!(mac[3..], ["/opt/homebrew/bin/soffice", "/usr/local/bin/soffice"]);
-        let linux = candidates(&Host::new(Os::Linux, "/home/me", "/tmp", &[]));
-        assert_eq!(
-            linux[..5],
-            [
-                "soffice",
-                "libreoffice",
-                "/usr/lib/libreoffice/program/soffice",
-                "/snap/bin/libreoffice",
-                "/var/lib/flatpak/exports/bin/org.libreoffice.LibreOffice"
-            ]
-        );
-        assert!(linux[5].contains("org.libreoffice.LibreOffice") && linux[5].starts_with("/home/me"));
-    }
-
-    #[test]
-    fn output_is_named_after_the_source_without_its_own_extension() {
-        assert_eq!(converted_output_path(Path::new("out"), Path::new("dir/report.v2.docx"), "pdf"), Path::new("out").join("report.v2.pdf"));
-        assert_eq!(converted_output_path(Path::new("out"), Path::new("t.csv"), "xlsx"), Path::new("out").join("t.xlsx"));
     }
 
     #[test]

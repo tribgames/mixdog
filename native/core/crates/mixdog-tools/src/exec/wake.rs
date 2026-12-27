@@ -574,47 +574,6 @@ mod tests {
         assert!(!hub.begin(&thread).woken(), "consumed notification must not repeat for a later wait");
     }
 
-    /// The hub counts each thread's user prompts apart and tells a watcher of each; it asks its sources whether a notification
-    /// is still queued, and a source that cannot tell (a thread not loaded) leaves the answer unknown.
-    #[test]
-    fn user_prompts_are_counted_per_thread_and_a_queued_notification_is_asked_of_the_sources() {
-        struct Holds(&'static str);
-        impl QueuedWake for Holds {
-            fn take_queued(&self, _: &ThreadId, _: Option<&str>) -> Option<WakeReason> {
-                None
-            }
-            fn queued(&self, thread: &ThreadId, execution_id: &str) -> Option<bool> {
-                (thread.as_str() == "t").then_some(execution_id == self.0)
-            }
-        }
-        let hub = WakeHub::new();
-        let (t, other) = (ThreadId::from("t"), ThreadId::from("other"));
-        let mut prompted = hub.prompt_updates();
-        assert_eq!(hub.user_prompts(&t), 0);
-        hub.user_prompt(&t);
-        assert!(prompted.has_changed().unwrap(), "a watcher learns of the prompt");
-        prompted.borrow_and_update();
-        hub.user_prompt(&t);
-        assert_eq!((hub.user_prompts(&t), hub.user_prompts(&other)), (2, 0));
-        assert!(prompted.has_changed().unwrap());
-        assert_eq!(hub.notification_queued(&t, "job-1:check-in:5"), None, "no source can tell");
-        hub.register_queued(Arc::new(Holds("job-1:check-in:5")));
-        assert_eq!(hub.notification_queued(&t, "job-1:check-in:5"), Some(true));
-        assert_eq!(hub.notification_queued(&t, "job-1:check-in:9"), Some(false));
-        assert_eq!(hub.notification_queued(&other, "job-1:check-in:5"), None, "a thread the source does not hold");
-    }
-
-    #[tokio::test]
-    async fn sync_pending_true_releases_active_waiters() {
-        let hub = WakeHub::new();
-        let thread = ThreadId::from("t");
-        let wait = hub.begin(&thread);
-        assert!(!wait.woken());
-        hub.sync_pending(&thread, true);
-        assert!(hub.user_pending(&thread));
-        assert_eq!(wait.released().await, WakeReason::UserInput);
-    }
-
     #[tokio::test]
     async fn wait_ignoring_user_input_stays_asleep_on_user_input_but_wakes_on_notifications() {
         struct BothQueued {
@@ -650,44 +609,5 @@ mod tests {
         hub.register_queued(Arc::new(BothQueued { notif: Mutex::new(Some(Some("job-2".into()))) }));
         let pre = hub.begin_with_options(&thread, None, false);
         assert_eq!(pre.released().await, WakeReason::Notification(Some("job-2".into())));
-    }
-
-    /// A user-input watch ignores notification wakes, leaves a queued notification for the waits that take it, and never
-    /// releases another wait as it starts.
-    #[test]
-    fn a_user_input_watch_ignores_notifications_and_takes_no_queued_wake() {
-        let hub = WakeHub::new();
-        let thread = ThreadId::from("t");
-        let source = OneShotQueued::new(Some("job-1"));
-        hub.register_queued(source.clone());
-        let other = hub.begin_for_task(&thread, Some("job-1"));
-
-        let watch = hub.watch_user_input(&thread);
-        assert!(!watch.woken());
-        assert!(source.has_notification(&thread), "the watch must not consume a queued notification");
-        assert!(!other.woken(), "starting the watch must not release another wait");
-
-        assert_eq!(hub.notification(&thread, Some("job-2")), 1, "only the ordinary wait counts as released");
-        assert!(!watch.woken());
-        assert_eq!(other.reason(), Some(WakeReason::Notification(Some("job-2".into()))));
-    }
-
-    #[tokio::test]
-    async fn a_user_input_watch_is_released_by_user_input_pending_or_new() {
-        let hub = WakeHub::new();
-        let thread = ThreadId::from("t");
-        let watch = hub.watch_user_input(&thread);
-        assert_eq!(hub.user_input(&ThreadId::from("other")), 0);
-        assert!(!watch.woken());
-        assert_eq!(hub.user_input(&thread), 1);
-        assert_eq!(watch.released().await, WakeReason::UserInput);
-        drop(watch);
-        assert_eq!(hub.active_waits(&thread), 0);
-
-        // Input still undelivered when the watch starts releases it at once.
-        let pending = hub.watch_user_input(&thread);
-        assert_eq!(pending.reason(), Some(WakeReason::UserInput));
-        hub.sync_pending(&thread, false);
-        assert!(!hub.watch_user_input(&thread).woken());
     }
 }

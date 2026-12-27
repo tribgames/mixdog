@@ -3,7 +3,6 @@
 //! connection, so its locks are never shared with another connection's work.
 
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
@@ -33,11 +32,12 @@ pub(crate) struct Session {
     pub(crate) client: ClientInfo,
     /// The transport's origin of the connection, as the method table judges it.
     pub(crate) origin: mixdog_protocol::Origin,
-    pub(crate) opt_out_notification_methods: HashSet<String>,
     pub(crate) approvals_inbox: bool,
     pub(crate) host: Option<HostCapabilities>,
     /// `capabilities.modelProxy`: serves `model/proxy/execute` with its own accounts.
     pub(crate) model_proxy: bool,
+    /// `capabilities.openPages`: answers a `setup/hostRequest` that asks for a page.
+    pub(crate) open_pages: bool,
     /// The connection is the socket of a desktop window (the transport's window record), not the desktop's own
     /// connection: a view of the desktop, which neither registers with the boot coordinator nor counts as the
     /// desktop being on.

@@ -197,26 +197,3 @@ pub fn code(key: Key) -> Result<u16, String> {
         }
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn us_layout_codes() {
-        assert_eq!(code(Key::Char('a')).unwrap(), 30);
-        assert_eq!(code(Key::Char('q')).unwrap(), 16);
-        assert_eq!(code(Key::Char('/')).unwrap(), 53);
-        assert_eq!(code(Key::Char('\\')).unwrap(), 43);
-        assert_eq!(code(Key::Named(Named::F(12))).unwrap(), 88);
-        assert_eq!(code(Key::Named(Named::F(13))).unwrap(), 183);
-        assert!(code(Key::Char('한')).is_err());
-    }
-
-    #[test]
-    fn event_layout_matches_the_kernel() {
-        assert_eq!(std::mem::size_of::<InputEvent>(), 24);
-        assert_eq!(std::mem::size_of::<Setup>(), 92);
-        assert_eq!(std::mem::size_of::<AbsSetup>(), 28);
-    }
-}

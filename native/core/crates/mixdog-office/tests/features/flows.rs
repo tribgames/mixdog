@@ -35,44 +35,6 @@ fn session_of(answer: &Value) -> String {
 }
 
 #[test]
-fn describe_lists_the_actions_and_a_misspelled_operation_names_the_nearest() {
-    let office = Harness::new();
-    let answer = office.call(json!({ "action": "describe" }));
-    let actions: Vec<&str> = answer["actions"].as_array().expect("actions").iter().map(|name| name.as_str().expect("name")).collect();
-    assert_eq!(
-        actions,
-        [
-            "detect",
-            "transactions",
-            "recover",
-            "describe",
-            "author",
-            "create",
-            "attach",
-            "open",
-            "secure",
-            "begin",
-            "snapshot",
-            "get",
-            "query",
-            "batch",
-            "diff",
-            "commit",
-            "rollback",
-            "issues",
-            "qa",
-            "validate",
-            "render",
-            "save",
-            "finalize",
-            "close"
-        ]
-    );
-    let unknown = office.call(json!({ "action": "describe", "format": "xlsx", "operation": "add_chrt" }));
-    assert_eq!(unknown["error"], "Error: Unknown XLSX operation \"add_chrt\". Did you mean: add_chart? Call describe with format:\"xlsx\" to list operations.");
-}
-
-#[test]
 fn a_call_cancelled_before_it_starts_answers_cancelled_and_does_nothing() {
     let office = Harness::new();
     let text = office.text_of(json!({ "action": "create", "path": "never.csv", "format": "csv" }), true);

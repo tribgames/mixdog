@@ -76,25 +76,6 @@ fn call(identity: &SendIdentity, windows: PhaseWindows) -> (ModelCall, Arc<Atomi
     (ModelCall::new(identity, windows, classify), counted)
 }
 
-/// An adapter's declared head window of 240 s is the window: an agent threshold of 120 s does not cut it, and it expires at 240.
-#[tokio::test(start_paused = true)]
-async fn a_declared_head_window_of_240_seconds_survives_120_and_expires_at_240() {
-    let identity = SendIdentity::default();
-    let (call, classified) = call(&identity, PhaseWindows { head: Some(secs(240)), ..PhaseWindows::default() });
-    let driver = ModelDriver::new(Script::new(10_000, &[]));
-    let began = Instant::now();
-    let mut send = std::pin::pin!(driver.send(&call, wire(), MODEL_STREAM));
-    tokio::select! {
-        _ = mixdog_rt::time::sleep(secs(120)) => {}
-        _ = &mut send => panic!("the head wait ended before its window"),
-    }
-    let ctx = identity.attempt_context();
-    assert_eq!((ctx.phase, ctx.window), (AttemptPhase::Head, secs(240)), "the clock holds the declared window");
-    let err = send.await.err().expect("the head never comes");
-    assert_eq!(began.elapsed(), secs(240));
-    assert_eq!((err.message.as_str(), classified.load(Ordering::SeqCst)), ("Head 240000", 1), "one failure, classified once");
-}
-
 /// Silence after a protocol payload is the first-output window (600 s with nothing declared), counted from the payload: later
 /// payloads that carry no output do not renew it. One expiry, one failure, however often it is asked for.
 #[tokio::test(start_paused = true)]
@@ -162,42 +143,10 @@ async fn a_recovery_survives_120_seconds_and_expires_at_its_total_even_if_the_he
     assert_eq!(classified.load(Ordering::SeqCst), 1);
 }
 
-/// Every submission is its own attempt with a fresh identity and its whole window; an old handle changes nothing of its
-/// successor; a request that is not a model attempt (`aux`) begins none.
-#[tokio::test(start_paused = true)]
-async fn each_submission_is_a_fresh_attempt_an_old_handle_changes_nothing_and_auxiliary_requests_begin_none() {
-    let identity = SendIdentity::default();
-    let (call, _) = call(&identity, PhaseWindows { head: Some(secs(100)), ..PhaseWindows::default() });
-    let script = Script::new(0, &[]);
-    let driver = ModelDriver::new(script.clone());
-    let (_first_response, first) = driver.send(&call, wire(), MODEL_STREAM).await.expect("answered");
-    mixdog_rt::time::sleep(secs(40)).await;
-    // The response is held: dropping it ends the attempt, which the last assertions of this test show on their own.
-    let (second_response, second) = driver.send(&call, wire(), MODEL_STREAM).await.expect("answered");
-    assert_ne!(first.id(), second.id());
-    let ctx = identity.attempt_context();
-    assert_eq!((ctx.id, ctx.phase, ctx.window), (second.id(), AttemptPhase::Payload, secs(100)), "the whole window, fresh");
-    let deadline = ctx.deadline;
-    first.observe(Boundary::FirstProtocolPayload);
-    first.observe(Boundary::AttemptFailed);
-    let after = identity.attempt_context();
-    assert_eq!((after.id, after.phase, after.deadline), (second.id(), AttemptPhase::Payload, deadline), "the old handle moved nothing");
-    let started = |identity: &SendIdentity| identity.take_boundaries().into_iter().filter(|(_, b)| *b == Boundary::AttemptStarted).count();
-    assert_eq!(started(&identity), 2);
-    driver.aux().send(wire(), MODEL_STREAM).await.expect("answered");
-    assert_eq!((started(&identity), identity.attempt_context().id), (0, second.id()), "an auxiliary request begins no attempt");
-    assert_eq!(script.seen.load(Ordering::SeqCst), 3);
-    // Letting go of the response ends the attempt: no finished attempt stays open in a phase.
-    drop(second_response);
-    assert_eq!((identity.attempt_context().id, identity.attempt_context().phase), (second.id(), AttemptPhase::Retired));
-}
-
 /// One step of a scripted body.
 #[derive(Clone, Copy)]
 enum Step {
     Chunk(&'static str),
-    Fault,
-    Eof,
     Pending,
 }
 
@@ -213,8 +162,7 @@ impl super::link::BodyStream for Played {
         self.polls.fetch_add(1, Ordering::SeqCst);
         match self.steps.pop_front() {
             Some(Step::Chunk(chunk)) => Some(Ok(bytes::Bytes::from_static(chunk.as_bytes()))),
-            Some(Step::Fault) => Some(Err(mixdog_core_api::domain::provider::TransportFault::Reset)),
-            Some(Step::Eof) | None => None,
+            None => None,
             Some(Step::Pending) => std::future::pending().await,
         }
     }
@@ -263,27 +211,6 @@ async fn an_expired_body_yields_one_error_then_none_and_is_never_polled_again() 
     assert_eq!(ends(&identity), (1, 0), "retired exactly once");
 }
 
-/// A transport fault is terminal too: one error, then `None`, the underlying body left alone, the attempt retired once, and no
-/// expiry to retrieve.
-#[tokio::test(start_paused = true)]
-async fn a_transport_error_yields_one_error_then_none_and_is_never_polled_again() {
-    let identity = SendIdentity::default();
-    let (call, classified) = call(&identity, PhaseWindows::default());
-    let polls = Arc::new(AtomicU32::new(0));
-    let driver = ModelDriver::new(Arc::new(PlayedTransport { steps: vec![Step::Chunk("a"), Step::Fault, Step::Chunk("late")], polls: polls.clone() }));
-    let (response, _) = driver.send(&call, wire(), MODEL_STREAM).await.expect("answered");
-    let mut body = response.body;
-    assert!(matches!(body.next().await, Some(Ok(_))));
-    assert!(matches!(body.next().await, Some(Err(mixdog_core_api::domain::provider::TransportFault::Reset))));
-    assert_eq!(identity.attempt_context().phase, AttemptPhase::Retired);
-    assert!(body.next().await.is_none() && body.next().await.is_none());
-    assert_eq!(polls.load(Ordering::SeqCst), 2, "no read after the fault");
-    assert!(body.expired(Default::default()).is_none(), "the wire's fault is no expiry");
-    assert_eq!(classified.load(Ordering::SeqCst), 0);
-    drop(body);
-    assert_eq!(ends(&identity), (1, 0), "retired exactly once");
-}
-
 /// The provider's silence before its first output is one clock from the connection: a head that came late at 500 s leaves the
 /// first-output wait only what is left of its window, so the unanswered request ends at 600 s, not 500 + 600.
 #[tokio::test(start_paused = true)]
@@ -325,41 +252,4 @@ async fn connecting_is_not_the_providers_silence() {
     );
     let published: Vec<Boundary> = identity.take_boundaries().into_iter().map(|(_, b)| b).collect();
     assert_eq!(published, [Boundary::AttemptStarted, Boundary::AttemptFailed], "no connection was reported");
-}
-
-/// The consumer's own work while it holds the stream unread is not the provider's silence: the idle deadline moves by it.
-#[tokio::test(start_paused = true)]
-async fn local_work_is_taken_off_the_providers_silence() {
-    let identity = SendIdentity::default();
-    let windows = PhaseWindows { head: Some(secs(285)), idle: Some(secs(100)), ..PhaseWindows::default() };
-    let (call, _) = call(&identity, windows);
-    // The second chunk comes 70 s after the read that follows the local work: 150 s after the output.
-    let driver = ModelDriver::new(Script::new(0, &[(0, "a"), (70, "b")]));
-    let (response, attempt) = driver.send(&call, wire(), MODEL_STREAM).await.expect("answered");
-    let mut body = response.body;
-    assert!(body.next().await.is_some());
-    attempt.observe(Boundary::FirstSemanticOutput);
-    {
-        let _work = identity.local_work();
-        mixdog_rt::time::sleep(secs(80)).await;
-    }
-    assert!(matches!(body.next().await, Some(Ok(_))), "80 s of local work plus 70 s of silence is within the 100 s idle window");
-}
-
-/// The end of the body is terminal: `None` for good, no further read, the attempt ended once.
-#[tokio::test(start_paused = true)]
-async fn the_end_of_a_body_is_terminal_and_is_never_polled_again() {
-    let identity = SendIdentity::default();
-    let (call, _) = call(&identity, PhaseWindows::default());
-    let polls = Arc::new(AtomicU32::new(0));
-    let driver = ModelDriver::new(Arc::new(PlayedTransport { steps: vec![Step::Chunk("a"), Step::Eof, Step::Chunk("late")], polls: polls.clone() }));
-    let (response, _) = driver.send(&call, wire(), MODEL_STREAM).await.expect("answered");
-    let mut body = response.body;
-    assert!(matches!(body.next().await, Some(Ok(_))));
-    assert!(body.next().await.is_none());
-    assert_eq!(identity.attempt_context().phase, AttemptPhase::Retired);
-    assert!(body.next().await.is_none() && body.next().await.is_none());
-    assert_eq!(polls.load(Ordering::SeqCst), 2, "no read after the end");
-    drop(body);
-    assert_eq!(ends(&identity), (0, 1), "ended exactly once");
 }

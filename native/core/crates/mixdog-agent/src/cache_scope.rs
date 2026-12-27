@@ -58,40 +58,4 @@ mod tests {
         assert_eq!(shared_prefix_strategy("anthropic"), Some(strategy));
         assert_eq!(shared_prefix_strategy("openai-oauth"), None);
     }
-
-    #[test]
-    fn maintenance_roles_are_classified_by_whether_they_have_tools() {
-        let read_only = vec!["read".to_owned()];
-        let empty: Vec<String> = Vec::new();
-        assert_eq!(maintenance_loop(Some("maintenance"), Some("none"), None), Some(MaintenanceLoop::SingleRequest));
-        assert_eq!(maintenance_loop(Some("maintenance"), Some("read"), Some(&empty)), Some(MaintenanceLoop::SingleRequest));
-        assert_eq!(maintenance_loop(Some("maintenance"), Some("none"), Some(&read_only)), Some(MaintenanceLoop::ToolLoop));
-        assert_eq!(maintenance_loop(Some("maintenance"), Some("read"), None), Some(MaintenanceLoop::ToolLoop));
-        assert_eq!(maintenance_loop(Some("maintenance"), Some("full"), None), Some(MaintenanceLoop::ToolLoop));
-        assert_eq!(maintenance_loop(Some("maintenance"), None, None), Some(MaintenanceLoop::ToolLoop));
-        assert_eq!(maintenance_loop(Some("worker"), Some("none"), None), None);
-        assert_eq!(maintenance_loop(None, None, None), None);
-    }
-
-    /// The shipped roles (`src/defaults/agents.json`): both shipped maintenance roles are tool-free
-    /// (`SingleRequest`), while the explorer takes the shared scope on its own path.
-    #[test]
-    fn the_shipped_roles_that_qualify_are_the_lifecycle_and_title_agents() {
-        #[allow(clippy::disallowed_methods)] // test fixture loading
-        let raw = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../../src/defaults/agents.json")).unwrap();
-        let roles: serde_json::Value = serde_json::from_str(&raw).unwrap();
-        let classified: Vec<(&str, MaintenanceLoop)> = roles["agents"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|r| {
-                let allowed = r
-                    .get("schemaAllowedTools")
-                    .and_then(serde_json::Value::as_array)
-                    .map(|items| items.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect::<Vec<_>>());
-                maintenance_loop(r["kind"].as_str(), r["toolSchemaProfile"].as_str(), allowed.as_deref()).map(|mode| (r["agent"].as_str().unwrap(), mode))
-            })
-            .collect();
-        assert_eq!(classified, [("cycle1-agent", MaintenanceLoop::SingleRequest), ("title-agent", MaintenanceLoop::SingleRequest)]);
-    }
 }

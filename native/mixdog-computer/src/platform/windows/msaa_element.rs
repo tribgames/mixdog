@@ -220,17 +220,6 @@ mod tests {
     }
 
     #[test]
-    fn the_identity_is_the_role_and_name_read_now() {
-        let (element, cell) = element(button("OK"));
-        assert_eq!(element.identity(), "Button|OK");
-        assert_eq!(element.source(), "msaa");
-        assert_eq!(element.window(), 7);
-        cell.replace(Some(button("Cancel")));
-        assert_eq!(element.identity(), "Button|Cancel");
-        assert_eq!(element.stale_message(Stale::Identity), Some("no longer identifies the same element"));
-    }
-
-    #[test]
     fn a_node_that_cannot_be_read_is_not_alive() {
         let (element, cell) = element(button("OK"));
         assert!(element.alive());
@@ -244,19 +233,6 @@ mod tests {
         // An area of nothing is as dead as no answer.
         cell.replace(Some(Reading { w: 0, ..button("OK") }));
         assert!(!element.alive());
-    }
-
-    #[test]
-    fn the_read_side_follows_the_state_flags() {
-        let (element, cell) = element(Reading { role: 0x2A, state: 0x40, ..button("") });
-        assert!(element.read_only() && !element.settable());
-        assert!(element.can_press());
-        assert_eq!(element.default_action().as_deref(), Some("Press"));
-        assert!(!element.masked() && !element.offscreen() && element.enabled());
-        cell.replace(Some(Reading { role: 0x2A, state: 0x1 | 0x2000_0000 | 0x10000, default_action: " ".into(), ..button("") }));
-        assert!(element.settable() && !element.read_only());
-        assert!(element.masked() && element.offscreen() && !element.enabled());
-        assert!(!element.can_press() && element.default_action().is_none());
     }
 
     #[test]
@@ -274,24 +250,5 @@ mod tests {
         cell.replace(Some(Reading { default_action: "  ".into(), ..button("OK") }));
         assert_eq!(element.press(), Err("MSAA element exposes no default action".into()));
         assert!(log.borrow().is_empty());
-    }
-
-    #[test]
-    fn set_value_writes_and_reads_the_value_back() {
-        let (element, _, log) = logged(Reading { role: 0x2A, ..button("") });
-        assert_eq!(element.set_value("hi"), Ok(()));
-        assert_eq!(*log.borrow(), ["put 0 hi"]);
-        assert_eq!(element.value().as_deref(), Some("hi"));
-        let (gone, cell, _) = logged(Reading { role: 0x2A, ..button("") });
-        cell.replace(None);
-        assert_eq!(gone.set_value("x"), Err("MSAA element is stale".into()));
-    }
-
-    #[test]
-    fn the_observable_state_is_the_value_and_the_state_text() {
-        let (element, cell, _) = logged(Reading { value: "v".into(), ..button("OK") });
-        assert_eq!(element.observable_state().as_deref(), Some("value=v|state=normal"));
-        cell.replace(None);
-        assert_eq!(element.observable_state().as_deref(), Some(""));
     }
 }

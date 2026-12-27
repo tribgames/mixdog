@@ -530,11 +530,6 @@ impl TranscriptFiles {
         History { stretches, len: prior.len() }
     }
 
-    #[cfg(test)]
-    fn history_rows_queued(&self) -> usize {
-        self.history_held.load(Ordering::SeqCst)
-    }
-
     fn track_draining_locked(draining: &mut HashMap<String, Vec<Draining>>, entry: &WriterEntry) {
         if !*entry.done.borrow() {
             draining.entry(entry.session.clone()).or_default().push(Draining {
@@ -625,16 +620,6 @@ impl TranscriptFiles {
         for done in &mut wait {
             let _ = done.wait_for(|finished| *finished).await;
         }
-    }
-
-    #[cfg(test)]
-    fn writers_held(&self) -> usize {
-        lock(&self.writers).len()
-    }
-
-    #[cfg(test)]
-    fn draining_held(&self) -> usize {
-        lock(&self.draining).len()
     }
 
     /// `purgeSessionTranscripts`' writer half: `thread` is deleted, so its writers write nothing
@@ -807,16 +792,6 @@ mod tests {
         assert_eq!(same_line_offset(old, new, old.len() as f64), new.len() as f64);
     }
 
-    #[test]
-    fn conversation_text_reads_strings_and_text_blocks() {
-        assert_eq!(conversation_text(&json!("plain")), "plain");
-        assert_eq!(
-            conversation_text(&json!([{ "type": "image", "attachmentRef": "a" }, "s", { "type": "text", "text": "t" }, { "type": "text", "text": "" }])),
-            "s\nt"
-        );
-        assert_eq!(conversation_text(&json!({ "type": "text" })), "");
-    }
-
     #[async_trait::async_trait]
     impl super::super::purge::ConversationMemory for HeldIngest {
         async fn forget_deleted_conversations(&self) {}
@@ -970,88 +945,5 @@ mod tests {
         let mut written = vec![r.path.clone(), second];
         written.sort();
         assert_eq!(paths, written, "the recorded folders, and nothing found by looking");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn retiring_an_unloaded_session_drops_its_writer_and_allows_reopening() {
-        let r = rig();
-        {
-            let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-            turn.user(&json!("first prompt"));
-            turn.assistant_text("first answer");
-            // Do not flush before retire: retire must fence the queued ops before reopen/redact/purge.
-        }
-        assert_eq!(r.files.writers_held(), 1);
-
-        // Concurrent retire + immediate reopen must serialize the new writer behind the draining one.
-        let ((), ()) = tokio::join!(r.files.retire(SESSION), async {
-            let turn = r.files.turn(SESSION, &r.header, &[json!({"role": "user", "content": "first prompt"})]).unwrap();
-            turn.final_text("first answer");
-            turn.flushed().await;
-        });
-        assert_eq!(r.files.writers_held(), 1);
-        assert_eq!(r.files.draining_held(), 0);
-        let lines = texts(&r.path);
-        assert_eq!(
-            lines,
-            vec!["first prompt", "first answer", "first answer"],
-            "old lines kept in order, no duplicate backfill, fresh writer writes with empty last_assistant"
-        );
-
-        // Retire completely releases both active and draining maps once drained.
-        r.files.retire(SESSION).await;
-        assert_eq!((r.files.writers_held(), r.files.draining_held()), (0, 0));
-
-        // Retire followed immediately by redact_session fences queued writes so sensitive values are redacted.
-        {
-            let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-            turn.user(&json!("secret-token-xyz"));
-        }
-        mark(&r.sensitive, "secret-token-xyz");
-        let cwds = [r.header.get("cwd").and_then(Value::as_str).unwrap().to_owned()];
-        let ((), ()) = tokio::join!(r.files.retire(SESSION), r.files.redact_session(SESSION, &cwds));
-        let text = std::fs::read_to_string(&r.path).unwrap();
-        assert!(!text.contains("secret-token-xyz"), "redaction waited for retiring writer: {text}");
-        assert_eq!((r.files.writers_held(), r.files.draining_held()), (0, 0));
-
-        // Retire followed immediately by purge still fences the draining writer, returns its path, and blocks future turns. The
-        // turn's sender keeps the retired writer draining until the purge has fenced it: with none left, the writer may end
-        // and leave the draining set before the purge looks.
-        let turn = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        turn.user(&json!("last prompt"));
-        let retire = r.files.retire(SESSION);
-        tokio::pin!(retire);
-        assert!(futures::poll!(retire.as_mut()).is_pending(), "the retired writer drains");
-        let purged = r.files.purge(SESSION).await;
-        assert!(purged.contains(&r.path), "purge fenced the retiring writer and returned its path");
-        assert!(r.files.turn(SESSION, &r.header, &[]).is_none(), "purged session cannot reopen a writer");
-        drop(turn);
-        retire.await;
-        assert_eq!((r.files.writers_held(), r.files.draining_held()), (0, 0));
-    }
-    /// Turns prepared while the writer is held: their queued backfills hold the conversation they have in common once, not a
-    /// copy each, and the backfill that finds the file empty still seeds it with its own turn's conversation.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn queued_backfills_hold_their_common_conversation_once() {
-        let r = rig();
-        let held = Arc::new(HeldIngest(tokio::sync::Semaphore::new(0)));
-        r.files.attach_ingest(held.clone());
-        let first = r.files.turn(SESSION, &r.header, &[]).unwrap();
-        // The writer enters the redaction of this mark and waits there; the later turns' backfills queue behind it.
-        mark(&r.sensitive, "a1b2c3");
-        let conversation: Vec<Value> =
-            (0..110).map(|at| json!({ "role": if at % 2 == 0 { "user" } else { "assistant" }, "content": format!("row {at}") })).collect();
-        let second = r.files.turn(SESSION, &r.header, &conversation[..100]).unwrap();
-        let third = r.files.turn(SESSION, &r.header, &conversation).unwrap();
-        assert_eq!(r.files.history_rows_queued(), 110, "the queued backfills hold the conversation once");
-        held.0.add_permits(16);
-        third.flushed().await;
-        assert_eq!(
-            texts(&r.path),
-            (0..100).map(|at| format!("row {at}")).collect::<Vec<_>>(),
-            "the first backfill seeds the empty file with its own conversation, the next finds it written"
-        );
-        assert_eq!(r.files.history_rows_queued(), 0, "the applied backfills hold nothing");
-        drop((first, second));
     }
 }

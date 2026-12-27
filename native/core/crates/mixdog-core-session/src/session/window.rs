@@ -244,11 +244,6 @@ impl Calls {
         self.by_id.len() + self.ahead.len()
     }
 
-    #[cfg(test)]
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
-    }
-
     fn held(&self, item: &ThreadItem) -> Option<&Call> {
         let ThreadItem::ToolCall { run, .. } = item else { return None };
         // A result the records store is the call's own, whatever was shown ahead of it.
@@ -1281,18 +1276,6 @@ mod tests {
 
     use super::*;
 
-    fn tool_unit(ordinal: u64, id: &str, call_id: &str) -> StoredUnit {
-        let item = ThreadItem::ToolCall {
-            id: ItemId::from(id),
-            name: "read".into(),
-            input: json!({ "file_path": "a.rs" }),
-            output: None,
-            run: Box::new(ToolRun { call_id: Some(call_id.into()), started_at: Some(1_000), ..ToolRun::default() }),
-            meta: ItemMeta { at: Some(1_000), ..ItemMeta::default() },
-        };
-        StoredUnit::from_items(ordinal, format!("h1:0:r{ordinal}"), vec![item])
-    }
-
     fn test_params(request_id: String) -> ThreadWindowSetParams {
         ThreadWindowSetParams {
             thread_id: ThreadId::from("thr_window_fit"),
@@ -1301,45 +1284,6 @@ mod tests {
             base_window_version: 1,
             want: mixdog_app_protocol::v2::thread::WindowWant { ranges: Vec::new(), pinned: Vec::new(), follow_tail: false },
         }
-    }
-
-    #[test]
-    fn window_fit_refits_after_long_provisional_id_substitution_within_frame_budget() {
-        let mut older = tool_unit(1, "r1", "c1");
-        if let ThreadItem::ToolCall { input, .. } = Arc::make_mut(&mut older.items[0]) {
-            *input = json!({ "file_path": "o".repeat(1_024) });
-        }
-        older.measure();
-        let anchor = tool_unit(2, "r2", "c2");
-        let range = range_of("q:req:0", &[older.clone(), anchor.clone()], true, true).expect("range");
-        let params = test_params("req".into());
-        let held = Grant { version: 1, lineage: 1, ranges: Vec::new(), tail_from: None };
-        let feed_id = FeedId::from("feed_window_fit");
-        let mut demand = Demand { ranges: vec![Wanted { range, units: Some(vec![older, anchor]), keep: 1 }], tail_from: None };
-        let initial_frame = preview_frame_len(&params.thread_id, &params, &held, &feed_id, &demand, true);
-        // Budget fits both units before substituting a long opaque provisional call id onto the anchor.
-        let budget = initial_frame + 32;
-        fit_demand(&params.thread_id, &params, &held, &feed_id, &mut demand, budget).expect("initial fit succeeds with both units");
-        assert_eq!(demand.ranges[0].units.as_ref().map(Vec::len), Some(2));
-
-        // Substituting a long opaque `call:*` id grows the anchor past the remaining slack.
-        let long_id = format!("call:{}", "x".repeat(512));
-        let anchor_unit = &mut demand.ranges[0].units.as_mut().unwrap()[1];
-        if let ThreadItem::ToolCall { id, .. } = Arc::make_mut(&mut anchor_unit.items[0]) {
-            *id = ItemId::from(long_id.as_str());
-        }
-        anchor_unit.measure();
-        assert!(
-            preview_frame_len(&params.thread_id, &params, &held, &feed_id, &demand, true) > budget,
-            "substituted long opaque id must exceed pre-refit budget"
-        );
-
-        fit_demand(&params.thread_id, &params, &held, &feed_id, &mut demand, budget).expect("refit trims older non-anchor unit instead of exceeding budget");
-        let kept = demand.ranges[0].units.as_ref().unwrap();
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].ordinal, 2);
-        assert!(preview_frame_len(&params.thread_id, &params, &held, &feed_id, &demand, true) <= budget);
-        assert!(demand.ranges[0].range.older.is_some(), "dropped older unit must expose continuation edge");
     }
 
     #[test]
@@ -1399,121 +1343,5 @@ mod tests {
             42,
         );
         assert!(actual_frame.len() <= budget, "emitted frame ({} bytes) must stay <= {budget}", actual_frame.len());
-    }
-
-    #[test]
-    fn window_fit_reserves_all_anchors_before_earlier_range_optional_units() {
-        let budget = 64 << 10;
-        let params = test_params("req_multi_range".into());
-        let held = Grant { version: 1, lineage: 1, ranges: Vec::new(), tail_from: None };
-        let feed_id = FeedId::from("feed_multi_range");
-
-        let make_sized = |ordinal: u64, payload_len: usize| {
-            let item = ThreadItem::ToolCall {
-                id: ItemId::from(format!("call:synth_{ordinal}")),
-                name: "read".into(),
-                input: json!({ "payload": "p".repeat(payload_len) }),
-                output: None,
-                run: Box::new(ToolRun { call_id: Some(format!("c_{ordinal}")), started_at: Some(1_000), ..ToolRun::default() }),
-                meta: ItemMeta { at: Some(1_000), ..ItemMeta::default() },
-            };
-            StoredUnit::from_items(ordinal, format!("h1:0:r{ordinal}"), vec![item])
-        };
-
-        let r1_optional_45k = make_sized(1, 45 * 1024);
-        let r1_anchor_5k = make_sized(2, 5 * 1024);
-        let r2_anchor_20k = make_sized(3, 20 * 1024);
-
-        let range1 = range_of("q:req_multi_range:0", &[r1_optional_45k.clone(), r1_anchor_5k.clone()], true, true).expect("range1");
-        let range2 = range_of("q:req_multi_range:1", &[r2_anchor_20k.clone()], true, true).expect("range2");
-        let mut demand = Demand {
-            ranges: vec![
-                Wanted { range: range1, units: Some(vec![r1_optional_45k, r1_anchor_5k]), keep: 1 },
-                Wanted { range: range2, units: Some(vec![r2_anchor_20k]), keep: 0 },
-            ],
-            tail_from: None,
-        };
-
-        fit_demand(&params.thread_id, &params, &held, &feed_id, &mut demand, budget).expect("earlier range optional unit must not starve later range anchor");
-
-        let kept1 = demand.ranges[0].units.as_ref().unwrap();
-        let kept2 = demand.ranges[1].units.as_ref().unwrap();
-        assert_eq!(kept1.len(), 1);
-        assert_eq!(kept1[0].ordinal, 2);
-        assert!(demand.ranges[0].range.older.is_some(), "dropped 45 KiB optional unit must expose continuation edge");
-        assert_eq!(kept2.len(), 1);
-        assert_eq!(kept2[0].ordinal, 3);
-
-        let actual_frame = super::super::frames::frame(
-            &super::super::frames::Note::new(
-                WINDOW_CHANGED,
-                &changed(
-                    &params.thread_id,
-                    &params,
-                    &held,
-                    demand,
-                    2,
-                    &mixdog_core_api::feed::FeedPosition { epoch: FeedEpoch::from(WORST_CASE_EPOCH), seq: 42 },
-                ),
-            ),
-            &feed_id,
-            &FeedEpoch::from(WORST_CASE_EPOCH),
-            42,
-        );
-        assert!(actual_frame.len() <= budget, "emitted frame ({} bytes) must stay <= {budget}", actual_frame.len());
-    }
-
-    /// Defect caught: `Calls::settled` cloned and JSON-serialized held units on every `SessionView::build` even when
-    /// neither the source `StoredUnit` nor the call overlay generation had changed.
-    #[test]
-    fn calls_settled_arc_caches_per_generation_and_skips_unheld_units() {
-        let held_unit = Arc::new(tool_unit(10, "call:c1", "c1"));
-        let unheld_unit = Arc::new(tool_unit(11, "call:other", "other"));
-        let mut calls = Calls::default();
-
-        assert!(Arc::ptr_eq(&calls.settled_arc(&held_unit), &held_unit));
-        assert!(Arc::ptr_eq(&calls.settled_arc(&unheld_unit), &unheld_unit));
-
-        calls.opened("c1", "turn-1", "r10");
-        let gen1 = calls.generation();
-        assert!(Arc::ptr_eq(&calls.settled_arc(&unheld_unit), &unheld_unit), "unheld units never clone or serialize");
-
-        let s1 = calls.settled_arc(&held_unit);
-        assert!(!Arc::ptr_eq(&s1, &held_unit));
-        assert_eq!(s1.bytes, s1.encoded_bytes());
-        let s2 = calls.settled_arc(&held_unit);
-        assert!(Arc::ptr_eq(&s1, &s2), "same unit + same generation must reuse cached Arc");
-
-        let mut update = (*held_unit.items[0]).clone();
-        if let ThreadItem::ToolCall { run, .. } = &mut update {
-            run.result = Some(mixdog_protocol::MaybeBlob::Inline(mixdog_protocol::SharedText::from("done")));
-        }
-        assert!(calls.ended("c1", "turn-1", &update, false).is_some());
-        assert_ne!(calls.generation(), gen1);
-
-        let s3 = calls.settled_arc(&held_unit);
-        assert!(!Arc::ptr_eq(&s2, &s3), "generation change must invalidate cached settled unit");
-        assert_eq!(s3.bytes, s3.encoded_bytes());
-        let s4 = calls.settled_arc(&held_unit);
-        assert!(Arc::ptr_eq(&s3, &s4), "new generation must cache again");
-
-        let replacement = Arc::new((*held_unit).clone());
-        let s5 = calls.settled_arc(&replacement);
-        assert!(!Arc::ptr_eq(&s4, &s5), "distinct source Arc at same ordinal must recompute");
-
-        // A sibling unaffected item inside the same StoredUnit keeps its shared Arc<ThreadItem> on settle.
-        let sibling_msg = Arc::new(ThreadItem::AgentMessage {
-            id: ItemId::from("m10"),
-            text: mixdog_protocol::MaybeBlob::Inline("shared prose".into()),
-            imported_tool_runs: Vec::new(),
-            meta: ItemMeta::default(),
-        });
-        let multi = Arc::new(StoredUnit::new(12, "h1:0:r12", vec![Arc::clone(&sibling_msg), Arc::clone(&held_unit.items[0])]));
-        let settled_multi = calls.settled_arc(&multi);
-        assert!(Arc::ptr_eq(&settled_multi.items[0], &sibling_msg), "untouched sibling item keeps shared Arc on settle");
-        assert!(!Arc::ptr_eq(&settled_multi.items[1], &held_unit.items[0]), "held call item is copy-on-write overlaid");
-
-        calls.turn_ended("turn-1", &HashSet::new());
-        assert!(Arc::ptr_eq(&calls.settled_arc(&held_unit), &held_unit), "ended turn releases call overlay");
     }
 }

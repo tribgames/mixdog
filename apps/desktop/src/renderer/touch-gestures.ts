@@ -691,9 +691,9 @@ export function installEdgeSwipe(
   };
 }
 
-// A quick downward flick over the transcript puts the soft keyboard away.
-// Touch events keep coming while the transcript scrolls.
-const FLICK_SURFACE_SELECTOR = '.transcript';
+// A quick downward flick over the transcript or the Studio's gallery puts the soft keyboard away.
+// Touch events keep coming while it scrolls.
+const FLICK_SURFACE_SELECTOR = '.transcript, .studio-results';
 /** Only the composer's own field gives up the keyboard. */
 const COMPOSER_FIELD_SELECTOR = '.composer textarea';
 const FLICK_MIN_PX = 30;

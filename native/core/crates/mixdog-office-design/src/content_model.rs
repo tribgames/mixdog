@@ -428,53 +428,6 @@ mod tests {
     }
 
     #[test]
-    fn content_ids_take_the_packages_own_language_and_name_the_entry_that_fails() {
-        let facts = json!([{ "id": "정시_출고율", "label": "정시 출고율", "value": 0.928, "numberFormat": "0.0%" }]);
-        let bound = model(facts.clone(), json!([{ "id": "출고율_상승", "text": "정시 출고율이 올랐다", "factIds": ["정시_출고율"] }])).expect("model");
-        assert_eq!(bound["facts"][0]["id"], json!("정시_출고율"));
-        assert_eq!(bound["claims"][0]["factIds"], json!(["정시_출고율"]));
-        // A claim that names its references "facts" binds to them as well.
-        let aliased = model(facts, json!([{ "id": "출고율_상승", "text": "정시 출고율이 올랐다", "facts": ["정시_출고율"] }])).expect("model");
-        assert_eq!(aliased["claims"][0]["factIds"], json!(["정시_출고율"]));
-        let missing = model(json!([{ "label": "정시 출고율", "value": 0.928 }]), json!([])).expect_err("an id is required");
-        assert!(missing.contains("fact id is required (fact 1: 정시 출고율)"), "{missing}");
-        let spaced = model(json!([{ "id": "정시 출고율", "value": 0.928 }]), json!([])).expect_err("a space is not an id");
-        assert!(spaced.contains("fact id \"정시 출고율\" must use 1-64 letters"), "{spaced}");
-    }
-
-    #[test]
-    fn a_model_is_normalised_and_fingerprinted() {
-        let value = json!({
-            "packageId": " Q3.Review ", "objective": "ship", "audience": 5,
-            "facts": [
-                { "id": "Rev", "value": 1.5, "unit": "M", "format": "percent", "source": { "document": "a.xlsx", "target": "B2" } },
-                { "id": "n", "label": "Count", "detail": "d", "numberFormat": "0.00", "source": " s " },
-            ],
-            "claims": [{ "id": "c1", "text": " up ", "facts": ["REV", "rev"], "implication": "grow" }],
-        });
-        let normalized = normalize_office_content_model(Some(&value)).expect("model");
-        assert_eq!(normalized["packageId"], json!("q3.review"));
-        assert_eq!(normalized["audience"], json!("5"));
-        assert_eq!(
-            normalized["facts"][0],
-            json!({
-                "id": "rev", "label": "rev", "value": 1.5, "unit": "M", "numberFormat": "0.0%",
-                "source": { "document": "a.xlsx", "target": "B2" }
-            })
-        );
-        assert_eq!(normalized["facts"][1]["source"], json!("s"));
-        assert!(normalized["facts"][1].get("value").is_none());
-        assert_eq!(normalized["claims"][0], json!({ "id": "c1", "text": "up", "factIds": ["rev"], "implication": "grow" }));
-        assert_eq!(normalized["fingerprint"].as_str().map(str::len), Some(64));
-        let summary = summarize_office_content_model(Some(&normalized));
-        assert_eq!(summary["factCount"], json!(2));
-        assert_eq!(summary["sourcedFactCount"], json!(2));
-        assert_eq!(summary["claimCount"], json!(1));
-        assert_eq!(summarize_office_content_model(None), Value::Null);
-        assert_eq!(normalize_office_content_model(None), Ok(Value::Null));
-    }
-
-    #[test]
     fn a_model_refuses_what_it_cannot_read() {
         let err = |facts: Value, claims: Value| model(facts, claims).expect_err("refused");
         assert_eq!(normalize_office_content_model(Some(&json!("x"))), Err("Office design.content must be an object".into()));

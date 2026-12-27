@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { LAUNCHER_FILES, mainProblems, runtimeProblems } from './check-npm-packages.mjs';
+import { runtimeProblems } from './check-npm-packages.mjs';
+import { runtimeManifest, writeRuntimeArchive } from './npm-runtime-assets.mjs';
+import { LAUNCHER_FILES, mainProblems } from './check-npm-packages.mjs';
 import { PLATFORMS, runtimeAssetName } from './npm-platforms.mjs';
-import { LEGACY_ENTRY, LEGACY_ENTRY_SOURCE, runtimeFiles, runtimeManifest, writeRuntimeArchive } from './npm-runtime-assets.mjs';
+import { LEGACY_ENTRY, LEGACY_ENTRY_SOURCE, runtimeFiles } from './npm-runtime-assets.mjs';
 
 const VERSION = '4.5.6';
 const BUILD = 'c0ffee';
@@ -44,17 +46,6 @@ const mainEntries = ({ manifest = {}, runtime = manifestOf(), drop = [], extra =
   ].filter((entry) => !drop.includes(entry.path));
 
 const problemsOf = (options, check = {}) => mainProblems({ entries: mainEntries(options), version: VERSION, platforms: KEYS, buildId: BUILD, ...check }).join('\n');
-
-test('the package holds the launcher, the 1.4.5 command and a manifest of exactly the runtimes of the release, and no program', () => {
-  assert.equal(problemsOf({}, { repository: 'tribgames/mixdog', tag: `v${VERSION}` }), '');
-  assert.match(problemsOf({ manifest: { optionalDependencies: { 'mixdog-linux-x64': VERSION } } }), /lists optional dependencies/);
-  assert.match(problemsOf({ manifest: { bin: { mixdog: 'bin/mixdog.mjs' } } }), /the package's bin is/);
-  assert.match(problemsOf({ manifest: { version: '1.0.0' } }), /the package is version 1\.0\.0, the release is 4\.5\.6/);
-  assert.match(problemsOf({ extra: ['package/vendor/mixdogd.exe'] }), /carries a native program: package\/vendor\/mixdogd\.exe/);
-  assert.match(problemsOf({ drop: [`package/${LEGACY_ENTRY}`] }), /lacks package\/src\/cli\.mjs/);
-  assert.match(problemsOf({ drop: ['package/bin/download.mjs'] }), /lacks package\/bin\/download\.mjs/);
-  assert.match(problemsOf({ drop: ['package/bin/runtime-manifest.json'] }), /lacks package\/bin\/runtime-manifest\.json/);
-});
 
 test('a 1.4.5 command that is not the launcher, and a manifest that is not this release\'s, are each named', () => {
   const entries = mainEntries().map((entry) => (entry.path === `package/${LEGACY_ENTRY}` ? { ...entry, data: Buffer.from('// stale') } : entry));

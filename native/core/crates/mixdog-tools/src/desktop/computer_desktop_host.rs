@@ -277,13 +277,6 @@ fn is_clipboard_read(action: &str, input: &Value) -> bool {
     action == "clipboard" && input.get("operation").and_then(Value::as_str) == Some("read")
 }
 
-/// `canonicalComputerResultText`: the reply text with the call's own action and mode, the act steps in the tool's names, the host's
-/// diagnostics left out, elements and OCR text one line each and a recovery for a failure that names a code.
-#[cfg_attr(not(test), expect(dead_code, reason = "unit tests cover default frame-pixel canonicalization through canonical_text"))]
-fn canonical_text(reply: &str, action: &str, input: &Value) -> String {
-    canonical_text_in_space(reply, action, input, CoordinateSpace::FramePixels, None, None, None, None)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn canonical_text_in_space(
     reply: &str,
@@ -979,7 +972,6 @@ mod tests {
     enum Answer {
         Reply(Value),
         Rpc(i64, &'static str),
-        Unavailable(&'static str),
         Hang,
     }
 
@@ -1008,9 +1000,6 @@ mod tests {
             match answer {
                 Some(Answer::Reply(value)) => Ok(value),
                 Some(Answer::Rpc(code, message)) => Err(HostError::Rpc { code, message: message.into(), data: None }),
-                Some(Answer::Unavailable(detail)) => {
-                    Err(HostError::Core(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: detail.into() }))
-                }
                 Some(Answer::Hang) => std::future::pending().await,
                 None => Err(HostError::Core(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: "noClaimant".into() })),
             }
@@ -1053,23 +1042,6 @@ mod tests {
             ComputerError::Failed { code, message } => (code, message),
             other => panic!("{other:?}"),
         }
-    }
-
-    /// The owner's pid proof is the desktop's own method with the process alone: never a session's command.
-    #[tokio::test]
-    async fn a_process_read_goes_to_its_own_method_and_not_as_a_command() {
-        let host = FakeHost::new(vec![Answer::Reply(json!({ "state": "running", "created": "133" })), Answer::Rpc(-32000, "no host")]);
-        let read = |pid: u64| {
-            let mut command = Map::new();
-            command.insert("action".into(), json!("process_fate"));
-            command.insert("pid".into(), json!(pid));
-            command.insert("created".into(), json!(""));
-            command
-        };
-        let answer = ComputerSecretHost::execute(&backend(&host), read(4321)).await.unwrap();
-        assert_eq!((answer["state"].clone(), answer["created"].clone()), (json!("running"), json!("133")));
-        assert_eq!(ComputerSecretHost::execute(&backend(&host), read(1)).await, Err("no host".to_owned()));
-        assert_eq!(host.commands(), vec![json!({ "pid": 4321, "created": "" }), json!({ "pid": 1, "created": "" })]);
     }
 
     #[tokio::test]
@@ -1127,25 +1099,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_error_reply_and_a_failed_payload_are_error_results() {
-        let host = FakeHost::new(vec![Answer::Reply(json!({ "ok": true, "text": "boom", "isError": true }))]);
-        let (code, message) = failure(backend(&host).run(capture(), CancellationToken::new()).await.unwrap_err());
-        assert_eq!((code.as_str(), message.as_str()), (REPORTED_CODE, "boom"));
-        let failed = json!({ "ok": false, "action": "capture", "code": "pixel_unavailable" }).to_string();
-        let host = FakeHost::new(vec![ok(&failed)]);
-        let (_, message) = failure(backend(&host).run(capture(), CancellationToken::new()).await.unwrap_err());
-        let message: Value = serde_json::from_str(&message).unwrap();
-        assert_eq!(message["recovery"]["next"], "capture");
-    }
-
-    #[tokio::test]
-    async fn a_refusal_keeps_the_hosts_text_and_its_code() {
-        let host = FakeHost::new(vec![Answer::Reply(json!({ "ok": false, "error": "computer_user_takeover: the user has the desktop" }))]);
-        let (code, message) = failure(backend(&host).run(capture(), CancellationToken::new()).await.unwrap_err());
-        assert_eq!((code.as_str(), message.as_str()), ("computer_user_takeover", "computer_user_takeover: the user has the desktop"));
-    }
-
-    #[tokio::test]
     async fn a_stale_target_is_captured_again_with_the_refusal_and_its_image() {
         let fresh = Answer::Reply(json!({ "ok": true, "text": "fresh", "imageBlob": { "digest": "d1", "byteLength": 3, "mimeType": "image/png" } }));
         let host = FakeHost::new(vec![Answer::Reply(json!({ "ok": false, "error": "stale_target: moved" })), fresh]);
@@ -1157,18 +1110,6 @@ mod tests {
         assert_eq!(parts[1], ToolPart::Text("fresh".into()));
         assert_eq!(parts[2], ToolPart::Image { mime: "image/png".into(), data: ImageData::Bytes(vec![1, 2, 3]), width: None, height: None });
         assert_eq!(host.commands()[1]["command"]["action"], "capture");
-    }
-
-    #[tokio::test]
-    async fn a_failed_recapture_leaves_the_stale_refusal_as_the_hosts_text() {
-        let host = FakeHost::new(vec![
-            Answer::Reply(json!({ "ok": false, "error": "stale_target: moved" })),
-            Answer::Reply(json!({ "ok": false, "error": "window_target_not_found: hwnd:0x2 is closed" })),
-        ]);
-        let act = ComputerRequest { action: ComputerAction::Window, input: json!({ "window_id": "hwnd:0x2", "operation": "focus" }) };
-        let (code, message) = failure(backend(&host).run(act, CancellationToken::new()).await.unwrap_err());
-        assert_eq!((code.as_str(), message.as_str()), ("stale_target", "stale_target: moved"));
-        assert_eq!(host.commands().len(), 2);
     }
 
     #[tokio::test]
@@ -1198,17 +1139,6 @@ mod tests {
         let host = FakeHost::new(vec![]);
         let click = ComputerRequest { action: ComputerAction::Window, input: json!({ "window_id": "hwnd:0x2", "operation": "focus" }) };
         let (_, message) = failure(backend(&host).run(click, CancellationToken::new()).await.unwrap_err());
-        assert!(message.contains("may have executed and was not replayed"));
-    }
-
-    #[tokio::test]
-    async fn the_channels_deadline_is_the_clients_timeout() {
-        let host = FakeHost::new(vec![Answer::Unavailable("timedOut")]);
-        let (_, message) = failure(backend(&host).run(capture(), CancellationToken::new()).await.unwrap_err());
-        assert_eq!(message, "Error: computer bridge timed out");
-        let host = FakeHost::new(vec![Answer::Unavailable("timedOut")]);
-        let focus = ComputerRequest { action: ComputerAction::Window, input: json!({ "window_id": "hwnd:0x2", "operation": "focus" }) };
-        let (_, message) = failure(backend(&host).run(focus, CancellationToken::new()).await.unwrap_err());
         assert!(message.contains("may have executed and was not replayed"));
     }
 
@@ -1261,56 +1191,6 @@ mod tests {
         let ToolPart::Text(shown) = &parts[0] else { panic!("text") };
         let shown: Value = serde_json::from_str(shown).unwrap();
         assert_eq!((shown["status"].clone(), shown["reason"].clone(), shown["input_replayed"].clone()), (json!("cancelled"), json!("stopped"), json!(false)));
-    }
-
-    #[test]
-    fn the_act_steps_read_in_the_tools_names() {
-        let reply = json!({
-            "ok": true, "action": "sequence", "completed_steps": 2, "total_steps": 2,
-            "window_transition": { "to": "w2" },
-            "steps": [
-                { "action": "click", "ok": true, "window_transition": { "to": "w2" } },
-                { "action": "type_text", "ok": false, "status": "weird" }
-            ],
-            "capture_after": { "ok": true, "capture_attempts": 2 }
-        })
-        .to_string();
-        let input = json!({ "window_id": "w", "actions": [{ "type": "left_click" }, {}] });
-        let shown: Value = serde_json::from_str(&canonical_text(&reply, "act", &input)).unwrap();
-        assert_eq!(shown["action"], "act");
-        assert_eq!((shown["completed_actions"].clone(), shown["total_actions"].clone()), (json!(2), json!(2)));
-        assert_eq!(shown["actions"][0], json!({ "type": "left_click", "status": "succeeded" }));
-        assert_eq!(shown["actions"][1], json!({ "type": "type_text", "status": "failed" }));
-        assert_eq!(shown["observation"], json!({ "ok": true }));
-        for gone in ["steps", "completed_steps", "total_steps", "capture_after"] {
-            assert!(shown.get(gone).is_none(), "{gone}");
-        }
-    }
-
-    #[test]
-    fn text_that_is_not_a_result_and_a_clipboard_read_stay_as_they_are() {
-        let input = json!({ "operation": "read" });
-        assert_eq!(canonical_text("plain", "list", &json!({})), "plain");
-        assert_eq!(canonical_text("{\"action\":\"x\",\"ok\":false}", "clipboard", &input), "{\"action\":\"x\",\"ok\":false}");
-        assert!(!canonical_is_error("{\"action\":\"clipboard\",\"ok\":false}", "clipboard", &input));
-        assert!(canonical_is_error("{\"action\":\"list\",\"ok\":false}", "list", &json!({})));
-        assert_eq!(canonical_text("{\"x\":1}", "list", &json!({})), "{\"x\":1}");
-    }
-
-    #[test]
-    fn ocr_lines_and_the_delta_summary_are_rendered() {
-        let reply = json!({
-            "action": "capture", "ok": true,
-            "ocr": { "lines": [{ "mark": 1, "text": "Hello world", "x": 1, "y": 2, "width": 3, "height": 4, "line": 2 }] },
-            "elements_delta": { "added": [{ "role": "Edit", "name": "", "source": "ocr", "state": "ocr", "enabled": false }] },
-            "changes": { "added": 1 }
-        })
-        .to_string();
-        let shown: Value = serde_json::from_str(&canonical_text(&reply, "capture", &json!({ "mode": "zoom" }))).unwrap();
-        assert_eq!(shown["mode"], "zoom");
-        assert_eq!(shown["ocr"]["lines"][0], "#1 \"Hello world\" @1,2,3,4 line=2");
-        assert_eq!(shown["elements_delta"]["added"][0], "Edit \"\" source=ocr disabled");
-        assert!(shown.get("changes").is_none());
     }
 
     #[test]

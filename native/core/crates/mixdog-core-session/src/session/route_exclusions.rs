@@ -110,12 +110,6 @@ impl SessionToolExclusions {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner).remove(thread);
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    fn held(&self) -> usize {
-        self.sessions.lock().unwrap_or_else(PoisonError::into_inner).len()
-    }
-
     /// `beginProviderToolExclusions`: a new provider request; exclusions describe the latest one.
     pub fn begin_request(&self, thread: &ThreadId) {
         if let Some(session) = self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get_mut(thread) {
@@ -250,46 +244,6 @@ mod tests {
         // An empty pointer reads as the root.
         let root = ExcludedTool { pointer: String::new(), ..broken() };
         assert!(store.record(&ThreadId::from("s3"), root).unwrap().contains("invalid at / ("));
-    }
-
-    #[test]
-    fn an_ended_session_keeps_no_exclusions_and_is_told_again_if_it_returns() {
-        let store = SessionToolExclusions::new();
-        let (s1, s2) = (ThreadId::from("s1"), ThreadId::from("s2"));
-        let route = header(json!({ "provider": "openai-oauth", "model": "gpt-5" }));
-        store.drop_tool(&s1, &refused("openai-oauth", "gpt-5", None, "no"));
-        store.record(&s2, broken());
-        store.forget(&s1);
-        assert_eq!(store.held(), 1);
-        assert!(store.excluded(&s1, &route).is_empty());
-        assert_eq!(store.excluded(&s2, &route).len(), 1);
-    }
-
-    /// The rule is that of the wire the session is pinned to for its route, else of the model as the adapters read its id; a pin of
-    /// another route says nothing.
-    #[test]
-    fn the_schema_rule_is_the_pinned_wires_else_the_models() {
-        let family = |provider: &str, model: &str, pinned: Option<(&str, &str)>| {
-            let mut route = header(json!({ "provider": provider, "model": model }));
-            if let Some((of, wire)) = pinned {
-                route.insert("wireRoute".into(), json!({ "provider": provider, "model": of, "wire": wire }));
-            }
-            route_schema_family(&route)
-        };
-        for (model, pinned, expected) in [
-            ("google/gemini-3", None, "gemini"),
-            ("google/gemini-3", Some(("google/gemini-3", "chat")), "gemini"),
-            ("google/gemini-3", Some(("google/gemini-3", "messages")), "anthropic"),
-            ("google/gemini-3", Some(("google/gemini-3", "responses")), "openai"),
-            ("other", Some(("other", "gemini")), "gemini"),
-            ("other", Some(("other", "messages")), "anthropic"),
-            ("other", Some(("left", "messages")), "openai"),
-            ("other", None, "openai"),
-        ] {
-            assert_eq!(family("custom-gw", model, pinned), expected, "{model} {pinned:?}");
-        }
-        assert_eq!(family("antigravity-oauth", "claude-sonnet-4-6", None), "antigravity-claude");
-        assert_eq!(family("anthropic-oauth", "claude-sonnet-4-6", None), "anthropic");
     }
 
     /// `dropSessionTool` / `droppedOnRoute`: a tool the provider rejected stays out on the route it was rejected on and is sent

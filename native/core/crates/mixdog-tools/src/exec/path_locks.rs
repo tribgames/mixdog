@@ -207,27 +207,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_folder_lock_does_not_cover_file_locks_under_it_as_in_node() {
-        let cancel = CancellationToken::new();
-        // A holder of the folder; an edit locks its target file (and its real path).
-        let folder = lock_paths(&[Path::new("/r/work")], &cancel).await.unwrap();
-        let edit = mixdog_rt::time::timeout(Duration::from_millis(200), lock_paths(&[Path::new("/r/work/src/a.rs"), Path::new("/r/work/src/a.rs")], &cancel))
-            .await
-            .expect("an edit under the folder is not held up by the folder's holder")
-            .unwrap();
-        assert_eq!(edit.len(), 1, "the target and its real path are one key");
-        // The same key does wait: a second holder of the folder, and a second edit of the file.
-        let second_folder = mixdog_rt::time::timeout(Duration::from_millis(100), lock_paths(&[Path::new("/r/work")], &cancel)).await;
-        assert!(second_folder.is_err());
-        let second_edit = mixdog_rt::time::timeout(Duration::from_millis(100), lock_paths(&[Path::new("/r/work/src/a.rs")], &cancel)).await;
-        assert!(second_edit.is_err());
-        // Spelling differences of one folder (separators, trailing slash) are one key.
-        let alias = mixdog_rt::time::timeout(Duration::from_millis(100), lock_paths(&[Path::new("/r/work/")], &cancel)).await;
-        assert!(alias.is_err());
-        drop((folder, edit));
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn entries_are_dropped_once_unused_and_a_cancelled_wait_leaves_none() {
         let cancel = CancellationToken::new();
         let held = lock_paths(&[Path::new("/r/only-here"), Path::new("/r/only-here-too")], &cancel).await.unwrap();

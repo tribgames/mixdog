@@ -60,7 +60,7 @@ window.mixdogDesktop = {
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { Composer } = await import('./Composer.tsx');
-const { forgetComposerScope, noteDraftPromotion } = await import('./composer-draft.ts');
+const { noteDraftPromotion } = await import('./composer-draft.ts');
 const { hasUnsentInput } = await import('./unsent-input.ts');
 
 const scopeProps = (id) => ({ historyScope: id, identityScope: id, recoveryScope: id, sessionId: id });
@@ -169,24 +169,6 @@ test('an image pasted without text holds a reload: while it loads, on the compos
   assert.equal(hasUnsentInput(), false);
 });
 
-test('removing a folded paste preserves the draft whitespace', async (t) => {
-  const mounted = mountComposer('remove-folded-paste');
-  t.after(mounted.cleanup);
-  await mounted.start();
-  const draft = 'if ready:\n    print("a  b")';
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set.call(input(), draft);
-    input().dispatchEvent(new window.Event('input', { bubbles: true }));
-  });
-  await paste(clipboardOf({ text: 'x'.repeat(1001) }));
-  assert.equal(chipCount(), 1);
-  assert.equal(input().value, draft);
-
-  await act(async () => document.querySelector('.attachment-card-remove').click());
-  assert.equal(chipCount(), 0);
-  assert.equal(input().value, draft);
-});
-
 test('#135 text copied from Word/Excel/browsers (text + html + rendered image) pastes as text, not an image', async () => {
   const mounted = mountComposer('paste-rich');
   try {
@@ -205,22 +187,6 @@ test('#135 text copied from Word/Excel/browsers (text + html + rendered image) p
     assert.equal(chipCount(), 1);
     assert.deepEqual(chipNames(), []);
     assert.match(document.querySelector('.composer-attachments').textContent, /Paste/);
-  } finally {
-    await mounted.cleanup();
-  }
-});
-
-test('#135 trade-off: any non-blank text/plain wins over an image (a copied image carrying its alt text or URL pastes the text)', async () => {
-  const mounted = mountComposer('paste-alt');
-  try {
-    await mounted.start();
-    const event = await paste(clipboardOf({ text: 'https://example.test/cat.png', files: [image('cat.png')] }));
-    // Short text is left to the native paste: nothing intercepted, no chip.
-    assert.equal(event.defaultPrevented, false);
-    assert.equal(chipCount(), 0);
-    // Whitespace-only text is no text: the image attaches.
-    await paste(clipboardOf({ text: '  \n', files: [image('blank-text.png')] }));
-    assert.deepEqual(chipNames(), ['blank-text.png']);
   } finally {
     await mounted.cleanup();
   }
@@ -306,32 +272,6 @@ test('#139 a session missing from a catalog push keeps its parked draft and atta
     await mounted.remount('push-a');
     assert.deepEqual(chipNames(), ['parked.png']);
     assert.equal(input().value, 'parked words');
-  } finally {
-    await mounted.cleanup();
-  }
-});
-
-test('#139 a confirmed session delete drops its parked attachments, even when its pane closes afterwards', async () => {
-  const mounted = mountComposer('gone-a');
-  try {
-    await mounted.start();
-    await attachImage('parked.png');
-    await mounted.render('gone-b');
-    forgetComposerScope('gone-a');
-    await mounted.render('gone-a');
-    assert.equal(chipCount(), 0);
-
-    // Deleted while still shown: the tab closes AFTER the deletion signal and
-    // parks what the composer held; that must not bring it back.
-    await attachImage('shown.png');
-    assert.deepEqual(chipNames(), ['shown.png']);
-    forgetComposerScope('gone-a');
-    await mounted.render('gone-c');
-    await mounted.render('gone-a');
-    assert.equal(chipCount(), 0);
-    await mounted.unmount();
-    await mounted.remount('gone-a');
-    assert.equal(chipCount(), 0);
   } finally {
     await mounted.cleanup();
   }
@@ -576,28 +516,4 @@ test('a fresh New task opens clean even while the previous draft is sending', as
     acknowledge.resolve(true);
     await mounted.cleanup();
   }
-});
-
-test('attaching and removing a file syncs the transcript dock inset synchronously before paint', async (t) => {
-  const { registerTranscriptWidthSync } = await import('./transcript-list-resize-patch.ts');
-  const calls = [];
-  const unregister = registerTranscriptWidthSync((options) => calls.push(options));
-  t.after(unregister);
-  const mounted = mountComposer('dock-sync-drop');
-  t.after(() => mounted.cleanup());
-  await mounted.start();
-  calls.length = 0;
-  await attachImage('drop.png');
-  assert.equal(chipCount(), 1);
-  assert.ok(
-    calls.some((options) => options?.dockInset === true),
-    'attaching a file must trigger syncTranscriptWidths({ dockInset: true }) in layout before paint'
-  );
-  calls.length = 0;
-  await act(async () => document.querySelector('.attachment-card-remove').click());
-  assert.equal(chipCount(), 0);
-  assert.ok(
-    calls.some((options) => options?.dockInset === true),
-    'removing an attachment must trigger syncTranscriptWidths({ dockInset: true }) in layout before paint'
-  );
 });

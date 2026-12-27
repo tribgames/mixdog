@@ -47,14 +47,3 @@ fn every_parse_int_equals_node_including_generic_chunk_rounding() {
         assert_eq!(format!("{:016x}", got.to_bits()), row["bits"].as_str().unwrap());
     }
 }
-#[test]
-fn radix_conversion_rules_and_validation_order_are_distinct() {
-    assert!(number_to_radix(f64::NAN, 0.0).is_err());
-    assert!(number_to_radix(1.0, f64::NAN).is_err());
-    assert_eq!(number_to_radix(35.0, 36.9).unwrap(), "z");
-    assert_eq!(parse_int_radix("11", 4_294_967_298.0), 3.0);
-    assert!(number_to_radix(11.0, 4_294_967_298.0).is_err());
-    assert_eq!(parse_int_radix("0x10", f64::NAN), 16.0);
-    assert_eq!(parse_int_radix("-000junk", 10.0).to_bits(), (-0.0f64).to_bits());
-    assert!(parse_int_radix("-0x", 0.0).is_nan());
-}

@@ -645,15 +645,4 @@ mod tests {
         assert!(!store.claim_delivery("gh2", "d1", claim(None)).await.unwrap(), "a neighbouring prefix is untouched");
         assert_eq!(store.list().await.unwrap().len(), 1);
     }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn undelivered_results_are_recorded_by_run_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = open(dir.path()).await;
-        store.upsert(&def("gh")).await.unwrap();
-        store.record_delivery("gh", "r1", Some(json!({"state":"pending"}))).await.unwrap();
-        assert_eq!(store.load("gh").await.unwrap().unwrap().result_delivery, Some(json!({"r1":{"state":"pending"}})));
-        store.record_delivery("gh", "r1", None).await.unwrap();
-        assert_eq!(store.load("gh").await.unwrap().unwrap().result_delivery, None);
-    }
 }

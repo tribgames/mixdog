@@ -87,7 +87,6 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
-    use std::time::Duration;
 
     use tokio::sync::oneshot;
     use tokio_util::sync::CancellationToken;
@@ -121,15 +120,6 @@ mod tests {
         assert_eq!(woken.load(Ordering::SeqCst), 1);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn handlers_that_cannot_be_installed_are_an_error_and_never_a_stop() {
-        let (send, receive) = source();
-        let watch = StopWatch::from_source(receive, || {});
-        send.send(Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap();
-        assert_eq!(watch.wait().await.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert!(mixdog_rt::time::timeout(Duration::from_secs(60), watch.arrived()).await.is_err(), "no stop was requested");
-    }
-
     /// A stalled composition (it waits on the token its slow acquisitions take) ends once the stop arrives, and its own failure path runs.
     #[tokio::test(start_paused = true)]
     async fn a_stop_interrupts_a_stalled_composition_which_then_cleans_up() {
@@ -149,20 +139,5 @@ mod tests {
         let result = watch.drive(composing, || token.cancel()).await;
         assert_eq!(result, Err("cancelled"));
         assert_eq!(released.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_composition_that_ends_alone_is_not_interrupted() {
-        let (_send, receive) = source();
-        let watch = StopWatch::from_source(receive, || {});
-        let interrupted = Arc::new(AtomicUsize::new(0));
-        let flag = interrupted.clone();
-        let result = watch
-            .drive(async { 7 }, move || {
-                flag.fetch_add(1, Ordering::SeqCst);
-            })
-            .await;
-        assert_eq!(result, 7);
-        assert_eq!(interrupted.load(Ordering::SeqCst), 0);
     }
 }

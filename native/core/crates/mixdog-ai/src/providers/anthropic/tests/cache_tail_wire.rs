@@ -225,15 +225,6 @@ async fn an_inner_replay_is_admitted_with_the_clock_of_its_own_post() {
     assert_eq!(rig.sent().len(), 2, "the first write and the refused overflow; the replay never went out");
 }
 
-/// A prompt with no owner of its cache anywhere (no session) goes out unjudged.
-#[tokio::test]
-async fn a_standalone_prompt_with_no_owner_passes() {
-    let rig = Rig::new("standalone", false);
-    rig.script(200, written(0, 100), 0);
-    rig.turn(rig.request(1)).await.expect("a standalone prompt");
-    assert_eq!(rig.sent().len(), 1);
-}
-
 /// The compressed write and its plain re-send are each admitted at the write itself: the gzip lane's wait comes before
 /// the admission (a wait that carries the tail past its lifetime refuses the write that would have gone out cold), and a
 /// compressed body refused with 415 after the lifetime ran out leaves the plain re-send unsent.

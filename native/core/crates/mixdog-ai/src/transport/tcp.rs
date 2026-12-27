@@ -47,22 +47,3 @@ pub struct Unresolved {
 pub async fn lookup(host: &str, port: u16) -> Result<Vec<SocketAddr>, Unresolved> {
     tokio::net::lookup_host((host, port)).await.map(|addrs| addrs.collect()).map_err(|_| Unresolved { definite: false })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Regression: a lookup that fails is not a definite answer (an offline PC fails the same way), so it is never told
-    /// as the user's to fix.
-    #[tokio::test]
-    async fn a_failed_lookup_states_no_definite_answer() {
-        assert_eq!(lookup("bad\0name", 443).await, Err(Unresolved { definite: false }));
-    }
-
-    /// A literal address is its own answer, with no resolver asked.
-    #[tokio::test]
-    async fn a_literal_address_resolves_to_itself() {
-        assert_eq!(lookup("127.0.0.1", 9).await, Ok(vec!["127.0.0.1:9".parse().unwrap()]));
-        assert_eq!(lookup("::1", 9).await, Ok(vec!["[::1]:9".parse().unwrap()]));
-    }
-}

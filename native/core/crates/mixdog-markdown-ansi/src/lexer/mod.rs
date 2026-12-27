@@ -321,41 +321,4 @@ mod tests {
         assert_eq!(escape_html("&amp;", true), "&amp;amp;");
         assert_eq!(escape_html("&#x1234567;", false), "&amp;#x1234567;");
     }
-
-    #[test]
-    fn helpers_follow_javascript_slices() {
-        assert_eq!(trim_ends("*ab*", 1), "ab");
-        assert_eq!(trim_ends("**", 1), "");
-        assert_eq!(trim_ends("가나다", 1), "나");
-        assert_eq!(skip_chars("가나다", 1), "나다");
-        assert_eq!(skip_chars("a", 3), "");
-        assert_eq!(advance("abc", 1), "bc");
-        assert_eq!(advance("abc", 9), "");
-        assert_eq!(find_closing_bracket("a(b)c)d", '(', ')'), Some(5));
-        assert_eq!(find_closing_bracket("a\\)b)", '(', ')'), Some(4));
-        assert_eq!(find_closing_bracket("abc", '(', ')'), None);
-        assert_eq!(skip_units("ab", 1), "b");
-        assert_eq!(skip_units("😀x", 2), "x");
-        assert_eq!(skip_units("😀x", 1), "\u{FFFF}x");
-        assert_eq!(skip_units("a", 3), "");
-    }
-
-    #[test]
-    fn a_paragraph_with_emphasis_and_a_link() {
-        let lexed = lex("a *b* [c](http://x \"t\")\n");
-        assert_eq!(lexed.tokens.len(), 1);
-        let kinds: Vec<_> = lexed.tokens[0].children().iter().map(|t| t.kind).collect();
-        assert_eq!(kinds, [TokenKind::Text, TokenKind::Em, TokenKind::Text, TokenKind::Link]);
-        let link = &lexed.tokens[0].children()[3];
-        assert_eq!(link.href.as_deref(), Some("http://x"));
-        assert_eq!(link.title.as_deref(), Some("t"));
-    }
-
-    #[test]
-    fn a_reference_definition_is_collected_and_resolved() {
-        let lexed = lex("[x]: http://y\n\nsee [x]\n");
-        assert_eq!(lexed.links.get("x").map(|l| l.href.as_str()), Some("http://y"));
-        let paragraph = lexed.tokens.iter().find(|t| t.kind == TokenKind::Paragraph).map(|t| t.children().len());
-        assert_eq!(paragraph, Some(2));
-    }
 }

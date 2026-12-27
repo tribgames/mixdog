@@ -1,25 +1,28 @@
-name: Feature request
-description: Propose new behavior or a change to existing behavior.
+name: Feature request / 기능 제안
+description: Propose new behavior or a change to existing behavior. / 새 기능이나 기존 동작의 변경을 제안할 때
 labels: ['enhancement']
 body:
   - type: markdown
     attributes:
-      value: Search existing issues first. Wait for a maintainer to confirm before you write code.
+      value: |
+        **One request per issue.** [Search existing issues](https://github.com/tribgames/mixdog/issues?q=is%3Aissue) first. Wait for a maintainer to confirm before you write code. English or Korean is fine.
+
+        **이슈 하나에 제안 하나만** 적어 주세요. [기존 이슈](https://github.com/tribgames/mixdog/issues?q=is%3Aissue)를 먼저 검색해 주세요. 코드는 메인테이너가 확인한 뒤에 작성해 주세요. 한국어로 쓰셔도 됩니다.
   - type: textarea
     id: problem
     attributes:
-      label: Problem
-      description: What you are trying to do and what stops you today.
+      label: Problem / 불편한 점
+      description: What you are trying to do and what stops you today. / 하려는 일과 지금 막히는 점
     validations:
       required: true
   - type: textarea
     id: behavior
     attributes:
-      label: Proposed behavior
-      description: What you would see or do differently.
+      label: Proposed behavior / 제안하는 동작
+      description: What you would see or do differently. / 무엇이 어떻게 달라지면 좋을지
     validations:
       required: true
   - type: textarea
     id: alternatives
     attributes:
-      label: Alternatives you tried (optional)
+      label: Alternatives you tried (optional) / 시도해 본 다른 방법 (선택)

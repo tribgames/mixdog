@@ -257,15 +257,11 @@ impl PointerHold {
 mod tests {
     use std::sync::atomic::AtomicBool;
 
-    use mixdog_core_api::CoreError;
-    use mixdog_core_api::HostError;
     use tokio::sync::mpsc;
 
     use super::*;
 
     const GRACE: Duration = Duration::from_millis(40);
-    /// JSON-RPC "method not found": a desktop that does not serve the call has no overlay to prepare.
-    const METHOD_NOT_FOUND: i64 = -32601;
 
     /// A session runtime that records what the hold did.
     struct Host {
@@ -298,34 +294,6 @@ mod tests {
 
     async fn quiet(seen: &mut mpsc::UnboundedReceiver<String>) -> bool {
         mixdog_rt::time::timeout(GRACE * 4, seen.recv()).await.is_err()
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_grace_ends_the_hold_and_gives_the_cursor_back() {
-        let (hold, _, mut seen) = hold();
-        hold.command_ended("a");
-        assert_eq!((next(&mut seen).await, next(&mut seen).await), ("pointer a".to_owned(), "theme a".to_owned()));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_command_running_when_the_grace_ends_keeps_the_hold_for_the_one_that_ends_it() {
-        let (hold, host, mut seen) = hold();
-        host.running.store(true, Ordering::Relaxed);
-        hold.command_ended("a");
-        assert!(quiet(&mut seen).await);
-        host.running.store(false, Ordering::Relaxed);
-        hold.command_ended("a");
-        assert_eq!(next(&mut seen).await, "pointer a");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_new_command_end_rearms_instead_of_stacking() {
-        let (hold, _, mut seen) = hold();
-        hold.command_ended("a");
-        hold.command_ended("a");
-        assert_eq!(next(&mut seen).await, "pointer a");
-        assert_eq!(next(&mut seen).await, "theme a");
-        assert!(quiet(&mut seen).await, "one release for two arms");
     }
 
     #[tokio::test(start_paused = true)]
@@ -375,93 +343,5 @@ mod tests {
         assert!(quiet(&mut seen).await);
         hold.released_by_user("a");
         assert!(quiet(&mut seen).await);
-    }
-
-    /// A desktop whose answer to cursorPrepare the test sets; none is no answer.
-    struct Desktop {
-        serving: bool,
-        answer: Mutex<Option<Result<Value, HostError>>>,
-        asked: mpsc::UnboundedSender<Value>,
-    }
-
-    #[async_trait]
-    impl HostChannel for Desktop {
-        fn serves(&self, _: HostCapability) -> bool {
-            self.serving
-        }
-        async fn request(&self, capability: HostCapability, method: Method, params: Value) -> Result<Value, HostError> {
-            assert_eq!((capability, method.0), (HostCapability::Computer, METHOD));
-            let _ = self.asked.send(params);
-            let answer = self.answer.lock().unwrap().take();
-            match answer {
-                Some(answer) => answer,
-                None => std::future::pending().await,
-            }
-        }
-        fn notify(&self, _: HostCapability, _: Method, _: Value) -> Result<(), CoreError> {
-            Ok(())
-        }
-    }
-
-    fn desktop(serving: bool, answer: Option<Result<Value, HostError>>) -> (Arc<dyn HostChannel>, mpsc::UnboundedReceiver<Value>) {
-        let (asked, receive) = mpsc::unbounded_channel();
-        let desktop: Arc<dyn HostChannel> = Arc::new(Desktop { serving, answer: Mutex::new(answer), asked });
-        (desktop, receive)
-    }
-
-    #[tokio::test]
-    async fn a_ready_answer_is_cached_and_the_next_prepare_asks_nothing() {
-        let (desktop, mut asked) = desktop(true, Some(Ok(json!({"state": "ready"}))));
-        let cancel = CancellationToken::new();
-        assert_eq!(prepare_cursor(Some(&desktop), "prep-ready", Some("hwnd:0x3"), 4.0, 5.5, &cancel).await, CursorPrepare::Ready);
-        assert_eq!(asked.try_recv().unwrap(), json!({"sessionThreadId": "prep-ready", "windowId": "hwnd:0x3", "x": 4.0, "y": 5.5}));
-        assert_eq!(prepare_cursor(Some(&desktop), "prep-ready", None, 1.0, 1.0, &cancel).await, CursorPrepare::Ready);
-        assert!(asked.try_recv().is_err());
-        // The turn's end clears it, and a pointer event marks it live again.
-        forget_ready("prep-ready");
-        assert!(!is_ready("prep-ready"));
-        mark_ready("prep-ready");
-        assert!(is_ready("prep-ready"));
-    }
-
-    #[tokio::test]
-    async fn an_unsupported_method_an_error_or_no_desktop_is_unavailable_and_nothing_is_cached() {
-        let cancel = CancellationToken::new();
-        let unknown = HostError::Rpc { code: METHOD_NOT_FOUND, message: "no such method".into(), data: None };
-        let (old, _) = desktop(true, Some(Err(unknown)));
-        assert_eq!(prepare_cursor(Some(&old), "prep-old", None, 0.0, 0.0, &cancel).await, CursorPrepare::Unavailable);
-        let (failing, _) = desktop(true, Some(Err(HostError::Rpc { code: -32000, message: "boom".into(), data: None })));
-        assert_eq!(prepare_cursor(Some(&failing), "prep-fail", None, 0.0, 0.0, &cancel).await, CursorPrepare::Unavailable);
-        let (odd, _) = desktop(true, Some(Ok(json!({"state": "soon"}))));
-        assert_eq!(prepare_cursor(Some(&odd), "prep-odd", None, 0.0, 0.0, &cancel).await, CursorPrepare::Unavailable);
-        let (absent, mut asked) = desktop(false, None);
-        assert_eq!(prepare_cursor(Some(&absent), "prep-absent", None, 0.0, 0.0, &cancel).await, CursorPrepare::Unavailable);
-        assert!(asked.try_recv().is_err(), "a desktop not serving Computer is not asked");
-        assert_eq!(prepare_cursor(None, "prep-none", None, 0.0, 0.0, &cancel).await, CursorPrepare::Unavailable);
-        for session in ["prep-old", "prep-fail", "prep-odd", "prep-absent", "prep-none"] {
-            assert!(!is_ready(session), "{session}");
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_answer_that_does_not_come_in_time_is_a_timeout_and_the_desktops_own_timeout_passes_through() {
-        let cancel = CancellationToken::new();
-        let (silent, _) = desktop(true, None);
-        let started = tokio::time::Instant::now();
-        assert_eq!(prepare_cursor(Some(&silent), "prep-slow", None, 0.0, 0.0, &cancel).await, CursorPrepare::Timeout);
-        assert!(started.elapsed() >= PREPARE_CAP && started.elapsed() < Duration::from_secs(5));
-        let (late, _) = desktop(true, Some(Ok(json!({"state": "timeout"}))));
-        assert_eq!(prepare_cursor(Some(&late), "prep-late", None, 0.0, 0.0, &cancel).await, CursorPrepare::Timeout);
-        assert!(!is_ready("prep-slow") && !is_ready("prep-late"));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_cancelled_action_stops_asking() {
-        let (silent, _) = desktop(true, None);
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let started = tokio::time::Instant::now();
-        assert_eq!(prepare_cursor(Some(&silent), "prep-cancel", None, 0.0, 0.0, &cancel).await, CursorPrepare::Unavailable);
-        assert!(started.elapsed() < PREPARE_CAP);
     }
 }

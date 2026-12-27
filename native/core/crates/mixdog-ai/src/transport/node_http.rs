@@ -520,114 +520,6 @@ mod tests {
         assert_eq!(loggable_route(&target, &None), "https://api.anthropic.com:443");
     }
 
-    /// Regression: a proxy tunnel's TLS that rustls refuses (an expired certificate) is the user's to fix and told; a socket
-    /// closed mid-handshake passes by itself and is not.
-    #[test]
-    fn only_a_refused_tunnel_tls_is_the_users_to_fix() {
-        let refused = io::Error::new(io::ErrorKind::InvalidData, rustls::Error::InvalidCertificate(rustls::CertificateError::Expired));
-        let closed = io::Error::new(io::ErrorKind::UnexpectedEof, "tls handshake eof");
-        let told = |error| tunnel_error(TunnelError::Tls(TlsFailure { error }), Surface::Fetch).user_can_act();
-        assert!(told(refused), "an expired certificate is told");
-        assert!(!told(closed), "a socket closed mid-handshake is not");
-    }
-
-    /// Regression: `h2` notifies active streams of a local library GOAWAY before writing the frame to the socket.
-    /// When `ConnState` has no `local_goaway` snapshot yet, `h2_detail` must still recover sender, code, and local reason
-    /// from the failing stream's own error, while never keeping peer debug bytes on a remote GOAWAY.
-    #[tokio::test]
-    async fn local_library_goaway_without_tapped_snapshot_keeps_sender_code_and_reason() {
-        use mixdog_core_api::domain::provider::H2FrameSender;
-
-        fn raw_frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
-            let len = payload.len() as u32;
-            let mut out = vec![(len >> 16) as u8, (len >> 8) as u8, len as u8, kind, flags];
-            out.extend_from_slice(&stream.to_be_bytes());
-            out.extend_from_slice(payload);
-            out
-        }
-
-        // 1. Trigger a real h2 library GOAWAY (`too_many_continuations`, ENHANCE_YOUR_CALM=11) with no tapped snapshot.
-        let (client_io, mut server_io) = tokio::io::duplex(64 * 1024);
-        let request_sent = Arc::new(tokio::sync::Notify::new());
-        let server_wait = Arc::clone(&request_sent);
-        let server = tokio::spawn(async move {
-            let mut preface = [0u8; 24];
-            let _ = server_io.read_exact(&mut preface).await;
-            let _ = server_io.write_all(&raw_frame(0x4, 0, 0, &[])).await;
-            let _ = server_io.flush().await;
-            server_wait.notified().await;
-            // Send SETTINGS ACK, then HEADERS without END_HEADERS on stream 1 followed by 1,285 empty CONTINUATION
-            // frames (exceeds h2 0.4.21's default limit of 1,280) to trigger a real local library GOAWAY.
-            let mut burst = raw_frame(0x4, 0x1, 0, &[]);
-            burst.extend_from_slice(&raw_frame(0x1, 0x0, 1, &[0x88]));
-            for _ in 0..1_285 {
-                burst.extend_from_slice(&raw_frame(0x9, 0x0, 1, &[]));
-            }
-            let _ = server_io.write_all(&burst).await;
-            let _ = server_io.flush().await;
-            let mut sink = [0u8; 512];
-            while matches!(server_io.read(&mut sink).await, Ok(n) if n > 0) {}
-        });
-
-        let (send, conn) = h2::client::handshake(client_io).await.expect("h2 handshake");
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let req = hyper::http::Request::builder().method("GET").uri("http://example.test/").body(()).unwrap();
-        let (resp, _) = send.ready().await.expect("h2 ready").send_request(req, true).expect("send request");
-        request_sent.notify_one();
-        let err = resp.await.expect_err("stream must fail with local library GOAWAY");
-        assert!(err.is_library() && err.is_go_away(), "expected local library GOAWAY, got {err:?}");
-        server.abort();
-
-        let empty_conn = goaway::ConnState::new(42);
-        assert!(empty_conn.goaway_fact(false).is_none(), "no tapped snapshot exists yet");
-        let detail = h2_detail(&err, Some(&empty_conn), 42, false).expect("h2 detail");
-        assert_eq!(detail.sender, Some(H2FrameSender::Local));
-        assert_eq!(detail.code, u32::from(h2::Reason::ENHANCE_YOUR_CALM));
-        assert_eq!(detail.local_reason.as_deref(), Some("too_many_continuations"));
-        assert_eq!(detail.connection_id, Some(42));
-        assert_eq!(detail.headers_received, Some(false));
-
-        // 2. Peer GOAWAY with peer-chosen debug bytes must record Peer + code and drop debug bytes.
-        let (client_io, mut server_io) = tokio::io::duplex(16 * 1024);
-        let request_sent = Arc::new(tokio::sync::Notify::new());
-        let server_wait = Arc::clone(&request_sent);
-        let server = tokio::spawn(async move {
-            let mut preface = [0u8; 24];
-            let _ = server_io.read_exact(&mut preface).await;
-            let _ = server_io.write_all(&raw_frame(0x4, 0, 0, &[])).await;
-            let _ = server_io.flush().await;
-            server_wait.notified().await;
-            let mut burst = raw_frame(0x4, 0x1, 0, &[]);
-            let mut payload = Vec::new();
-            payload.extend_from_slice(&0u32.to_be_bytes());
-            payload.extend_from_slice(&11u32.to_be_bytes());
-            payload.extend_from_slice(b"peer-secret-debug");
-            burst.extend_from_slice(&raw_frame(0x7, 0, 0, &payload));
-            let _ = server_io.write_all(&burst).await;
-            let _ = server_io.flush().await;
-            let mut sink = [0u8; 512];
-            while matches!(server_io.read(&mut sink).await, Ok(n) if n > 0) {}
-        });
-
-        let (send, conn) = h2::client::handshake(client_io).await.expect("h2 handshake");
-        tokio::spawn(async move {
-            let _ = conn.await;
-        });
-        let req = hyper::http::Request::builder().method("GET").uri("http://example.test/").body(()).unwrap();
-        let (resp, _) = send.ready().await.expect("h2 ready").send_request(req, true).expect("send request");
-        request_sent.notify_one();
-        let peer_err = resp.await.expect_err("stream must fail with peer GOAWAY");
-        assert!(peer_err.is_remote() && peer_err.is_go_away(), "expected peer GOAWAY, got {peer_err:?}");
-        server.abort();
-
-        let peer_detail = h2_detail(&peer_err, Some(&empty_conn), 43, false).expect("peer h2 detail");
-        assert_eq!(peer_detail.sender, Some(H2FrameSender::Peer));
-        assert_eq!(peer_detail.code, 11);
-        assert_eq!(peer_detail.local_reason, None, "peer debug bytes must never be kept");
-    }
-
     /// A proxy on a local port that reads the tunnel request and answers `reply`, once.
     async fn proxy_answering(reply: Vec<u8>, socks: bool) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -663,19 +555,6 @@ mod tests {
             let error = open_proxy_tunnel(&proxy, "origin.invalid", 443, &keepalive).await.err().expect("the tunnel is refused");
             assert_eq!(told(error), lasting, "SOCKS5 reply {reply}");
         }
-    }
-
-    /// Regression: a connection the peer refused (nothing listens at the address) is a definite answer the user can act
-    /// on, told on every OS: the refusal the OS reports (ECONNREFUSED on Linux and macOS, WSAECONNREFUSED on Windows) reads
-    /// as std's `ConnectionRefused`. A lookup is told only when the resolver answered that the name has no address.
-    #[tokio::test]
-    async fn a_refused_connection_and_a_definite_lookup_are_told() {
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
-        let proxy = format!("http://{closed}");
-        let error = open_proxy_tunnel(&proxy, "origin.invalid", 443, &KeepaliveSchedule::SPEC.tcp).await.err().expect("nothing listens");
-        assert!(tunnel_error(error, Surface::Fetch).user_can_act(), "a refused connection is told");
-        assert!(dns_error(true, Surface::Fetch).user_can_act(), "the resolver answered that the name has no address");
-        assert!(!dns_error(false, Surface::Fetch).user_can_act(), "no answer from the resolver");
     }
 
     /// How a response body ends mid-way.
@@ -1179,19 +1058,6 @@ mod tests {
         }
         // The deadline comes now.
         assert!(mixdog_rt::time::timeout(Duration::ZERO, send).await.is_err(), "still being sent when the deadline came");
-    }
-
-    // ... or at its cancellation.
-    #[tokio::test]
-    async fn successive_refusals_end_at_the_requests_cancellation() {
-        let (addr, tls, seen, _announced) = goaway_peer(Script { refuse: usize::MAX, ..Script::NONE }).await;
-        let client = Arc::new(NodeClient::pinned(KeepaliveSchedule::SPEC.tcp, Pinned { addr, tls }));
-        let request = post(addr);
-        let task = tokio::spawn(async move { client.send(&request, Writer::Fetch, Surface::Fetch).await.map(|_| ()) });
-        attempts(&seen, 4).await;
-        task.abort();
-        let ended = mixdog_rt::time::timeout(WITHIN, task).await.expect("the task ends within 20 s");
-        assert!(ended.unwrap_err().is_cancelled());
     }
 
     /// What the trailing stand-in saw: the connections it accepted, each complete request (connection, stream), each

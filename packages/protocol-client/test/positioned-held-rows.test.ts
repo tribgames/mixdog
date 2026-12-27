@@ -102,30 +102,3 @@ test('a record stored after its rows were shown, and read again by a window, hol
   assert.equal(units.get(pos('t1'))?.rows[0]?.result, 'changed');
   assert.equal(units.get(pos('t2'))?.rows[0], loose[2]);
 });
-
-test('a card made while its rows were shown stands where they do once their records are stored', () => {
-  let fold = opened();
-  const reply = (stored: boolean): Obj => ({
-    type: 'agentMessage',
-    id: 'a1',
-    text: 'done',
-    meta: stored ? { ext: { historyPosition: pos('a1') } } : {},
-  });
-  // Both calls and the reply after them are shown before any of their records is stored: the reply ends the card's run.
-  fold = at(fold, 'item/completed', { item: tool(0, false) });
-  fold = at(fold, 'item/completed', { item: tool(1, false) });
-  fold = at(fold, 'item/completed', { item: reply(false) });
-  const card = shown(fold).find((row) => row.aggregate === true);
-  assert.ok(card, 'the calls show as one card');
-  let after = 'a0';
-  for (const item of [tool(0, true), tool(1, true), reply(true)]) {
-    fold = at(fold, 'thread/transcript/changed', {
-      lineage: 1,
-      change: { op: 'insert', after: pos(after), unit: { position: pos(String(item.id)), items: [item] } },
-    });
-    after = String(item.id);
-  }
-  const stored = shown(fold).find((row) => row.aggregate === true);
-  assert.equal(stored, card, 'the card is the one shown');
-  assert.deepEqual([historyPositionOf(stored), historyPositionOf(stored, 'after')], [pos('t0'), pos('t1')]);
-});

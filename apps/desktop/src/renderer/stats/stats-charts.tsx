@@ -82,9 +82,9 @@ const TALL_PART = 60;
 /** All subscriptions as one bar cut by provider, the plans run out of it to their names. It fills `high`, whoever there
  *  is, and grows beyond where the lines need more. */
 export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[]; high: number }) {
-  const { phone, tight, width } = useStatsLayout();
+  const { phone, small, tight, width } = useStatsLayout();
   const wide = width - (phone ? 24 : 32);
-  const [left, end] = phone ? [124, 206] : tight ? [130, 238] : [152, 404];
+  const [left, end] = small ? [102, wide - 112] : phone ? [124, 206] : tight ? [130, 238] : [152, 404];
   const thick = 14;
   const gap = 4;
   const space = 8;

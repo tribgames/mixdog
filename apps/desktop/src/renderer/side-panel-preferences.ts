@@ -68,11 +68,11 @@ const DEFAULT_POSITION: SidePanelPosition = 'right';
  *  dock needs the chat's 360px floor, the 280px dock floor (500px for the
  *  browser default), the rail and the session sidebar: below ~1100px the
  *  chat is squeezed to its floor as soon as the browser opens. */
-export const SIDE_PANEL_AUTO_BOTTOM_MAX_WIDTH = 1100;
+const SIDE_PANEL_AUTO_BOTTOM_MAX_WIDTH = 1100;
 let fallbackPosition: SidePanelPosition = DEFAULT_POSITION;
 
 /** Unknown or missing stored values fall back to the right dock. */
-export function normalizeSidePanelPosition(value: unknown): SidePanelPosition {
+function normalizeSidePanelPosition(value: unknown): SidePanelPosition {
   return value === 'right' || value === 'bottom' || value === 'auto' ? value : DEFAULT_POSITION;
 }
 

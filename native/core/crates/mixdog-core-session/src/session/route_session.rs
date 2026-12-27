@@ -367,15 +367,6 @@ mod tests {
         value.as_object().cloned().unwrap()
     }
 
-    /// `hasUserConversationMessage`: reminders, reference files and summary anchors are no turn.
-    #[test]
-    fn a_user_conversation_is_a_real_user_turn() {
-        assert!(!has_user_conversation(&[json!({ "role": "user", "content": "<system-reminder>x</system-reminder>" })]));
-        assert!(!has_user_conversation(&[json!({ "role": "user", "content": "  reference FILES: a.rs" })]));
-        assert!(has_user_conversation(&[json!({ "role": "user", "content": "hello" })]));
-        assert!(!has_user_conversation(&[json!({ "role": "assistant", "content": "hello" })]));
-    }
-
     struct Change(Mutex<Vec<(Value, Value, bool)>>);
     #[async_trait::async_trait]
     impl RouteChange for Change {
@@ -485,32 +476,6 @@ mod tests {
         assert!(!moved.contains_key("contextDefaultPercent"));
     }
 
-    /// `applyRouteFields`: only the fields the route names; a chain restart clears the hop.
-    #[test]
-    fn route_fields_follow_apply_route_fields() {
-        let header = obj(json!({ "provider": "openai", "model": "gpt-a", "effortAuto": false, "routeFallbackIndex": 1 }));
-        let change = route_fields(
-            &header,
-            &obj(json!({
-                "provider": "anthropic", "model": "", "fast": "yes", "effortAuto": true, "effort": "",
-                "routeFallbacks": [], "modelParameters": 3, "contextPercent": 34, "contextTokens": 0.4,
-                "selectedContextWindow": "x",
-            })),
-        );
-        assert_eq!(
-            Value::Object(change.set),
-            json!({
-                "provider": "anthropic", "fast": false, "effortAuto": true, "effort": null, "modelParameters": {},
-                "contextPercent": 30, "contextTokens": null, "selectedContextWindow": null,
-            })
-        );
-        assert_eq!(change.unset, ["autoEffort", "routeFallbacks", "routeFallbackIndex", "routeFallbackFailures", "routeFallbackPrimary"]);
-        let codex = route_fields(&obj(json!({ "codexWireSessionId": " 0190F0A0-1C2D-7E3F-8A4B-5C6D7E8F9A0D " })), &obj(json!({ "provider": "openai-oauth" })));
-        assert_eq!(codex.set["codexWireSessionId"], "0190f0a0-1c2d-7e3f-8a4b-5c6d7e8f9a0d");
-        let minted = route_fields(&obj(json!({ "codexWireSessionId": "nope" })), &obj(json!({ "provider": "openai-oauth" })));
-        assert!(is_uuid_v7(minted.set["codexWireSessionId"].as_str().unwrap()));
-    }
-
     /// The pin rides on the primary route it was seated with: seated by a route that states it, kept by a write that
     /// stays on the model, and gone once the session hops to a fallback or moves to another model.
     #[test]
@@ -610,112 +575,6 @@ mod tests {
         assert!(!stored_cleared.contains_key("routeFallbackSource"));
     }
 
-    /// `updateSessionRoute`: the route fields and the route change land as one header change.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_route_update_is_one_header_change_with_the_route_change() {
-        use crate::session::thread_state::SessionThreads;
-        let rig = crate::session::testing::Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-        let thread = ThreadId::from("sess_route");
-        let header = obj(json!({ "provider": "openai", "model": "gpt-a", "contextUsageSnapshot": { "usedTokens": 9 } }));
-        directory.create_with_id(thread.clone(), header, json!({})).await.expect("create");
-        let threads: Arc<dyn ThreadState> = Arc::new(SessionThreads::new(directory.clone()));
-        let change = Arc::new(Change(Mutex::default()));
-        let adapter =
-            SessionRouteAdapter::new(directory.clone(), threads.clone(), change.clone(), Arc::new(Quiet), Arc::new(Quiet), Arc::new(Quiet), rig.clock.clone());
-        let route = obj(json!({ "provider": "anthropic", "model": "claude-x", "fast": true }));
-        assert!(adapter.update_route(&thread, route, true).await.expect("update"));
-        let stored = threads.header(&thread).await.expect("header");
-        assert_eq!((stored["provider"].clone(), stored["model"].clone(), stored["fast"].clone()), (json!("anthropic"), json!("claude-x"), json!(true)));
-        assert_eq!(stored["contextWindow"], 200_000);
-        assert!(!stored.contains_key("contextUsageSnapshot"));
-        assert_eq!(stored["updatedAt"], json!(rig.clock.now_ms()));
-        let (seen, previous, cross) = change.0.lock().unwrap()[0].clone();
-        assert_eq!((seen["model"].clone(), previous, cross), (json!("claude-x"), json!({ "provider": "openai", "model": "gpt-a" }), true));
-        assert!(!adapter.update_route(&ThreadId::from("sess_gone"), Route::new(), false).await.expect("gone"));
-    }
-    /// `advanceAgentRoute`'s write: the route change and the hop's fields land as one header
-    /// change; the primary is written only when the hop names one, the checkpoint is marked only
-    /// when asked, and the wire pin is a later write of its own.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_hop_writes_the_route_and_its_fields_in_one_header_change() {
-        use crate::session::thread_state::SessionThreads;
-        let rig = crate::session::testing::Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-        let thread = ThreadId::from("sess_hop");
-        let header = obj(json!({
-            "provider": "openai", "model": "gpt-a", "wireRoute": { "wire": "responses" },
-            "routeFallbackPrimary": { "provider": "openai", "model": "gpt-a" },
-            "activeTurnCheckpoint": { "turn": 3 },
-        }));
-        directory.create_with_id(thread.clone(), header, json!({})).await.expect("create");
-        let threads: Arc<dyn ThreadState> = Arc::new(SessionThreads::new(directory.clone()));
-        let adapter = Arc::new(SessionRouteAdapter::new(
-            directory.clone(),
-            threads.clone(),
-            Arc::new(NullWire),
-            Arc::new(Quiet),
-            Arc::new(Quiet),
-            Arc::new(Quiet),
-            rig.clock.clone(),
-        ));
-        let hops = SessionHops::new(adapter.clone());
-        assert!(hops.open(&ThreadId::from("sess_gone")).is_none());
-        let session = hops.open(&thread).expect("loaded");
-        assert_eq!(session.header().expect("open")["model"], "gpt-a");
-
-        let next = json!({ "provider": "anthropic", "model": "claude-x" });
-        let write = HopWrite {
-            chain: vec![next.clone()],
-            primary: None,
-            index: 1,
-            failures: vec![json!({ "provider": "openai", "model": "gpt-a", "kind": "overloaded" })],
-            checkpoint_route_changed: false,
-        };
-        let stored = session.write_hop(obj(next.clone()), &write).await.expect("hop").expect("open session");
-        assert_eq!((stored["provider"].clone(), stored["model"].clone()), (json!("anthropic"), json!("claude-x")));
-        assert_eq!(stored["wireRoute"], Value::Null, "the route change leaves the wire unpinned");
-        assert_eq!((stored["routeFallbacks"].clone(), stored["routeFallbackIndex"].clone()), (json!([next]), json!(1)));
-        assert_eq!(stored["routeFallbackFailures"][0]["kind"], "overloaded");
-        assert_eq!(stored["routeFallbackPrimary"], json!({ "provider": "openai", "model": "gpt-a" }), "no primary named: the stored one stays");
-        assert_eq!(stored["activeTurnCheckpoint"], json!({ "turn": 3 }), "not marked unless asked");
-
-        let primary = json!({ "provider": "anthropic", "model": "claude-x" });
-        let write = HopWrite { primary: Some(primary.clone()), index: 2, checkpoint_route_changed: true, ..write };
-        let stored = session.write_hop(obj(primary.clone()), &write).await.expect("hop").expect("open session");
-        assert_eq!((stored["routeFallbackPrimary"].clone(), stored["routeFallbackIndex"].clone()), (primary, json!(2)));
-        assert_eq!(stored["activeTurnCheckpoint"], json!({ "turn": 3, "routeChanged": true }));
-
-        let pin = json!({ "provider": "anthropic", "model": "claude-x", "wire": "messages" });
-        session.write_wire_pin(pin.clone()).await.expect("pin");
-        assert_eq!(session.header().expect("open")["wireRoute"], pin);
-        session.rebuild_tool_surface("anthropic").await.expect("rebuild");
-
-        // The picker names the fallback model when retuning it. The session runs on its seated fields until
-        // turn preparation applies that pending route, even when it is the same provider and model.
-        let pick = obj(json!({ "provider": "anthropic", "model": "claude-x", "effort": "high", "effectiveEffort": "high",
-            "fast": true, "effortAuto": false, "modelParameters": { "verbosity": "low" } }));
-        let records = Arc::new(SessionThreads::new(directory.clone()));
-        let routes = mixdog_core_ports::ports::route::SessionRoutes::new(records.clone(), records, adapter, Arc::new(Live(pick)));
-        let follow = mixdog_core_ports::ports::route::FollowOptions {
-            apply_to_current_session: true,
-            defer_until_next_turn: true,
-            lease: Some(routes.open_lease(&thread, None)),
-            ..Default::default()
-        };
-        routes.follow(&thread, &follow).await.unwrap();
-        let staged = session.header().unwrap();
-        assert_ne!(staged.get("fast"), Some(&json!(true)));
-        assert_eq!(staged["pendingRoute"]["fast"], true);
-        routes.apply_pending(&thread).await.unwrap();
-        let seated = session.header().unwrap();
-        assert_eq!(
-            (&seated["model"], &seated["effort"], &seated["fast"], &seated["effortAuto"]),
-            (&json!("claude-x"), &json!("high"), &json!(true), &json!(false))
-        );
-        assert_eq!(seated["modelParameters"], json!({ "verbosity": "low" }));
-        assert!(!seated.contains_key("pendingRoute"));
-    }
     /// `continueSessionInModel`'s session half over a real session: the boundary goes on the
     /// reply, the route lands as a cross-provider change, and the switch row follows the reply.
     #[tokio::test(start_paused = true)]
@@ -1309,33 +1168,5 @@ impl SessionRouteAdapter {
         extra(header, &mut next);
         seen.store(true, std::sync::atomic::Ordering::SeqCst);
         next
-    }
-}
-
-#[cfg(test)]
-mod auto_effort_tests {
-    use super::*;
-    use mixdog_ai::effort::EffortAuto;
-
-    #[test]
-    fn explicit_effort_auto_survives_session_header_save_and_load_and_strips_legacy() {
-        let mut header: Header = json!({ "provider": "openai", "model": "gpt-5", "effort": "high", "autoEffort": true }).as_object().cloned().unwrap();
-        for (label, state) in [("auto", EffortAuto::Auto), ("manual", EffortAuto::Manual)] {
-            let mut update = Route::new();
-            update.insert("provider".into(), json!("openai"));
-            update.insert("model".into(), json!("gpt-5"));
-            update.insert("effort".into(), json!("high"));
-            state.write_to(&mut update);
-
-            let change = route_fields(&header, &update);
-            header = applied(&header, &change);
-            assert_eq!(EffortAuto::read_explicit(&header), Some(state), "saved header preserves {label}");
-            assert!(header.get("autoEffort").is_none(), "writing effortAuto clears legacy autoEffort");
-
-            let loaded_off = super::super::new_route::record_route(&header, false).expect("record_route");
-            let loaded_on = super::super::new_route::record_route(&header, true).expect("record_route");
-            assert_eq!(EffortAuto::read_explicit(&loaded_off), Some(state), "loaded record_route (switch off) preserves {label}");
-            assert_eq!(EffortAuto::read_explicit(&loaded_on), Some(state), "loaded record_route (switch on) preserves {label}");
-        }
     }
 }

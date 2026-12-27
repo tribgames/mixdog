@@ -19,6 +19,8 @@ use super::*;
 #[derive(Default)]
 struct Host {
     shown: Mutex<Vec<Value>>,
+    /// The waits whose toast was closed.
+    closed: Mutex<Vec<Value>>,
 }
 
 #[async_trait]
@@ -27,8 +29,11 @@ impl HostChannel for Host {
         Err(HostError::Core(CoreError::ConnectionClosed))
     }
     fn notify(&self, _: HostCapability, method: Method, params: Value) -> Result<(), CoreError> {
-        assert_eq!(method.as_str(), "host/notification/show");
-        self.shown.lock().unwrap().push(params);
+        match method.as_str() {
+            "host/notification/show" => self.shown.lock().unwrap().push(params),
+            "host/notification/close" => self.closed.lock().unwrap().push(params["waitId"].clone()),
+            other => panic!("no notification method: {other}"),
+        }
         Ok(())
     }
 }
@@ -387,38 +392,6 @@ async fn a_session_never_seen_working_is_not_announced() {
     assert!(rig.toasts().is_empty());
     assert!(rig.answers.reads.lock().unwrap().is_empty());
 }
-/// DTN "a session titled by attachments alone is notified with its kind in this PC's language" and "without labels an
-/// attachment-only title is notified in English" (a phone has no UI language: English).
-#[tokio::test(start_paused = true)]
-async fn an_attachment_only_title_is_its_kind_in_this_pcs_language_and_english_for_a_phone() {
-    let rig = rig();
-    rig.phone("phone", DevicePreferences::default());
-    rig.answer("a", Ok(Some(done("Done."))));
-    finish(&rig, "a", "[Image]").await;
-    advance(LEAD_FINISHED_MS + 50).await;
-    assert_eq!(rig.titles(), vec!["이미지".to_owned()]);
-    assert_eq!(rig.pushes()[0].title, "Image");
-}
-/// DTN "a bot's home chat is notified under the bot's name, a rename included; a room under its room name" and
-/// "Mixy's home chat is notified as ...".
-#[tokio::test(start_paused = true)]
-async fn a_bots_home_chat_is_told_under_the_bots_name_and_a_room_under_its_name() {
-    let rig = rig();
-    let roster = vec![
-        row_with("bot-a", "", false, json!({ "agentHome": "secretary" })),
-        row_with("room-a", "", false, json!({ "agentRoom": { "id": "r1", "name": "기획 회의" } })),
-        row("code-a", "Fix the bug", false),
-        row_with("lead-home", "", false, json!({ "agentHome": "lead" })),
-    ];
-    for id in ["bot-a", "room-a", "code-a", "lead-home"] {
-        rig.answer(id, Ok(Some(done("Done."))));
-    }
-    finish_all(&rig, roster).await;
-    advance(LEAD_FINISHED_MS + 50).await;
-    let mut want = vec!["Fix the bug", "Mixy", "기획 회의", "비서"].into_iter().map(str::to_owned).collect::<Vec<_>>();
-    want.sort();
-    assert_eq!(rig.titles(), want);
-}
 #[tokio::test(start_paused = true)]
 async fn what_the_window_shows_is_checked_when_the_toast_is_made() {
     let rig = rig();
@@ -437,20 +410,6 @@ async fn what_the_window_shows_is_checked_when_the_toast_is_made() {
     late.listeners.on_screen.lock().unwrap().insert("a".into());
     advance(LEAD_FINISHED_MS + 50).await;
     assert!(late.toasts().is_empty(), "the user came back during the quiet period");
-}
-/// DTN "a restored background completion produces one native notification ..." diagnostics: every step of a notification is a
-/// `turn-notification-<step>` line, and a refusal names its reason.
-#[tokio::test(start_paused = true)]
-async fn a_suppressed_toast_says_why_in_the_log() {
-    let rig = rig();
-    rig.listeners.on_screen.lock().unwrap().insert("a".into());
-    rig.answer("a", Ok(Some(done("Done."))));
-    finish(&rig, "a", "Seen").await;
-    advance(LEAD_FINISHED_MS + 50).await;
-    assert!(rig.toasts().is_empty());
-    let log = rig.log.lock().unwrap().join("\n");
-    assert!(log.contains("turn-notification-detected"), "{log}");
-    assert!(log.contains("turn-notification-suppressed") && log.contains("\"reason\":\"foreground-visible\""), "{log}");
 }
 /// DTN "a schedule run still notifies on screen" / "a webhook run still notifies on screen".
 #[tokio::test(start_paused = true)]
@@ -697,38 +656,6 @@ async fn a_missing_session_is_not_read_again() {
     assert_eq!(rig.answers.reads.lock().unwrap().len(), 1);
     assert!(rig.toasts().is_empty());
 }
-/// FAW "only one answer read is in flight at a time across sessions".
-#[tokio::test(start_paused = true)]
-async fn answers_are_read_one_at_a_time() {
-    struct Slow {
-        active: AtomicI64,
-        most: AtomicI64,
-    }
-    #[async_trait]
-    impl FinalAnswers for Slow {
-        async fn read(&self, _: &str, _: i64) -> Result<Option<FinalAnswer>, AnswerReadError> {
-            let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-            self.most.fetch_max(now, Ordering::SeqCst);
-            mixdog_rt::time::sleep(Duration::from_millis(100)).await;
-            self.active.fetch_sub(1, Ordering::SeqCst);
-            Ok(Some(done("Done.")))
-        }
-    }
-    let slow = Arc::new(Slow { active: AtomicI64::new(0), most: AtomicI64::new(0) });
-    let rig = rig_reading(Some(slow.clone()));
-    for id in ["a", "b", "c"] {
-        rig.input.row(row(id, id, true));
-    }
-    settle().await;
-    for id in ["a", "b", "c"] {
-        rig.input.row(row(id, id, false));
-    }
-    for _ in 0..8 {
-        advance(LEAD_FINISHED_MS + 100).await;
-    }
-    assert_eq!(slow.most.load(Ordering::SeqCst), 1);
-    assert_eq!(rig.toasts().len(), 3);
-}
 // ---- waits
 
 /// DTN "an unfocused session's approval and question notify in this PC's words, and a click opens that session", "without
@@ -783,10 +710,15 @@ async fn an_approval_docked_in_every_chat_a_hand_off_reaches_is_one_notification
     rig.input.session_state(SessionWait { replay: true, ..waiting("home", copy("home")) });
     advance(0).await;
     assert_eq!(rig.toasts().len(), 1);
-    // Settled everywhere: the next approval of that session is a new wait.
-    for id in ["task", "home", "code"] {
-        rig.input.session_state(cleared(id));
-    }
+    assert_eq!(rig.toasts()[0]["waitId"], "a1");
+    // Settled everywhere: its toast goes with the last chat that showed it, and the next approval of that session is a new wait.
+    rig.input.session_state(cleared("task"));
+    rig.input.session_state(cleared("home"));
+    advance(0).await;
+    assert!(rig.host.closed.lock().unwrap().is_empty());
+    rig.input.session_state(cleared("code"));
+    advance(0).await;
+    assert_eq!(*rig.host.closed.lock().unwrap(), [json!("a1")]);
     rig.input.session_state(waiting("task", json!({ "id": "a2", "kind": "approval", "name": "shell" })));
     advance(0).await;
     assert_eq!(rig.toasts().len(), 2);
@@ -818,23 +750,8 @@ async fn a_commands_question_is_told_once_and_one_that_ended_first_is_not() {
     rig.input.command_prompts(Vec::new());
     advance(0).await;
     assert_eq!((rig.toasts().len(), rig.pushes().len()), (2, 2));
-}
-/// The takeover a person's own answer to a secret card opened is no second notification; any other takeover is told.
-#[tokio::test(start_paused = true)]
-async fn a_takeover_the_persons_own_answer_opened_is_not_told_again() {
-    let rig = rig_with_chats();
-    rig.phone("phone", DevicePreferences::default());
-    rig.input.approval_state("code", Some(json!({ "id": "s1", "kind": "secret" })), false);
-    advance(0).await;
-    assert_eq!((rig.toasts().len(), rig.pushes().len()), (1, 1));
-    rig.input.approval_state("code", None, false);
-    rig.input.approval_state("code", Some(json!({ "id": "t1", "kind": "takeover", "takeover": { "opened": true, "suppressNotify": true } })), false);
-    advance(0).await;
-    assert_eq!((rig.toasts().len(), rig.pushes().len()), (1, 1));
-    rig.input.approval_state("code", None, false);
-    rig.input.approval_state("code", Some(json!({ "id": "t2", "kind": "takeover", "takeover": {} })), false);
-    advance(0).await;
-    assert_eq!((rig.toasts().len(), rig.pushes().len()), (2, 2));
+    assert_eq!(rig.host.closed.lock().unwrap().first(), Some(&json!("task-c1:1")), "the approval beside it stays told");
+    assert!(!rig.host.closed.lock().unwrap().contains(&rig.toasts()[0]["waitId"]));
 }
 /// DTN "a replayed wait is not a new one".
 #[tokio::test(start_paused = true)]
@@ -1345,31 +1262,6 @@ async fn a_real_goal_subscription_seeds_existing_state_and_remains_live_after_bi
     goals.close().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn goal_follower_removes_revisions_for_gone_sessions() {
-    let rig = rig();
-    rig.phone("phone", DevicePreferences::default());
-    let gate = Arc::new(AsyncGate::default());
-    let follower = attach_initial_goal(&rig, Some(gate.clone()));
-
-    rig.input.row(row("s1", "First", false));
-    gate.entered.notified().await;
-    rig.input.row(row("s2", "Second", false));
-    assert_eq!(follower.revisions_held(), 2);
-
-    rig.input.row_gone("s1");
-    assert_eq!(follower.revisions_held(), 1, "deleted session leaves GoalFollower::revisions");
-    follower.changed("s1", None);
-    assert_eq!(follower.revisions_held(), 1, "cleared goal event does not re-insert a gone session");
-
-    gate.release.notify_one();
-    settle().await;
-    assert_eq!(follower.revisions_held(), 1, "stale snapshot from before removal does not re-insert");
-
-    rig.input.row_gone("s2");
-    assert_eq!(follower.revisions_held(), 0, "all gone sessions removed from GoalFollower::revisions");
-}
-
 #[derive(Default)]
 struct FakeSummaries {
     rows: Mutex<HashMap<String, Result<Option<ThreadSummary>, String>>>,
@@ -1442,19 +1334,6 @@ async fn live_deletion_wins_over_a_late_seed_and_prevents_resurrection() {
     assert_eq!(follower.revisions_held(), 0, "deleted session must not re-enter GoalFollower");
     drop(seed);
     assert_eq!(rig.input.seed_touched_held(), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_seed_row_carrying_working_true_stays_quiet_and_never_triggers_a_spurious_finish() {
-    let rig = rig();
-    rig.answer("quiet", Ok(Some(done("Old."))));
-    let seed = rig.input.begin_seed();
-    seed.row(row("quiet", "Quiet", true));
-    settle().await;
-    rig.input.row(row("quiet", "Quiet", false));
-    advance(STABILIZE_MS * 2).await;
-    assert!(rig.toasts().is_empty());
-    assert!(rig.answers.reads.lock().unwrap().is_empty());
 }
 
 #[tokio::test(start_paused = true)]

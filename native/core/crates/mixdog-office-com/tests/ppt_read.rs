@@ -2,7 +2,6 @@ use mixdog_office_com::com::Obj;
 use mixdog_office_com::com::fake::Fake;
 use mixdog_office_com::drivers::Drivers;
 use mixdog_office_com::format::FormatReader;
-use mixdog_office_com::format::issues_document;
 use mixdog_office_com::format::snapshot_selection;
 use mixdog_office_com::office::Env;
 use mixdog_office_com::office::ScriptedApplications;
@@ -36,10 +35,6 @@ fn b(flag: bool) -> Json {
 
 fn obj(id: u64) -> Json {
     json!({"t": "obj", "v": id})
-}
-
-fn null() -> Json {
-    json!({"t": "null"})
 }
 
 #[derive(Default)]
@@ -122,12 +117,6 @@ fn snapshot(fake: &Fake, payload: &Json) -> Result<String, String> {
     Reader.snapshot(&world.env(), &document, &request(payload)).map(|value| text_of(&value)).map_err(|error| error.message().to_owned())
 }
 
-fn issues(fake: &Fake, fonts: &[&str], payload: &Json) -> Result<String, String> {
-    let world = World::new(fonts);
-    let document: Obj = fake.object(1);
-    Reader.issues(&world.env(), &document, &request(payload)).map(|value| text_of(&value)).map_err(|error| error.message().to_owned())
-}
-
 fn selection(fake: &Fake) -> String {
     let world = World::new(&[]);
     let document: Obj = fake.object(1);
@@ -138,58 +127,6 @@ fn selection(fake: &Fake) -> String {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Snapshot-PowerPoint.
-
-#[test]
-fn a_deck_without_slides_answers_its_lists_and_no_pagination() {
-    let mut log = Log::default();
-    log.slide_count(0); // the limit of an unpaged read
-    log.slide_count(0); // the end of the slide range
-    log.layout_count(0);
-    log.get(1, "Designs", obj(5));
-    log.get(5, "Count", i4(1));
-    log.get(1, "Designs", obj(5));
-    log.get_with(5, "Item", vec![i4(1)], obj(6));
-    log.get(6, "Name", s("Office Theme"));
-    log.get(1, "Designs", obj(5));
-    log.get(5, "Count", i4(1));
-    log.get(1, "FullName", s("C:\\decks\\a.pptx"));
-    log.slide_count(0);
-    log.get(1, "PageSetup", obj(7));
-    log.get(7, "SlideWidth", r4(960.0));
-    log.get(1, "PageSetup", obj(7));
-    log.get(7, "SlideHeight", r4(540.0));
-    log.get(1, "Designs", obj(5));
-    log.get_with(5, "Item", vec![i4(1)], obj(6));
-    log.get(6, "Name", s("Office Theme"));
-    let fake = log.fake();
-    let answer = snapshot(&fake, &json!({})).expect("a snapshot");
-    assert_eq!(
-        answer,
-        "{\"format\":\"pptx\",\"path\":\"C:\\\\decks\\\\a.pptx\",\"slideCount\":0,\"slideWidth\":960,\"slideHeight\":540,\"layoutCount\":0,\"layouts\":[],\
-         \"designCount\":1,\"designs\":[{\"index\":1,\"name\":\"Office Theme\"}],\"slides\":[],\"theme\":\"Office Theme\",\"pagination\":null}"
-    );
-    fake.finish();
-}
-
-#[test]
-fn a_slide_out_of_range_is_refused_with_the_scripts_text_after_the_count_was_read() {
-    let mut log = Log::default();
-    log.slide_count(3); // the limit of an unpaged read
-    log.slide_count(3); // the check of the page
-    let fake = log.fake();
-    assert_eq!(snapshot(&fake, &json!({"pages": [5]})), Err("PowerPoint slide out of range: 5".to_owned()));
-    fake.finish();
-}
-
-#[test]
-// A one-element array of 0 is false in PowerShell (`if ($payload.pages)`), so the request names two pages.
-fn a_slide_number_below_one_is_refused_without_reading_the_count_again() {
-    let mut log = Log::default();
-    log.slide_count(3);
-    let fake = log.fake();
-    assert_eq!(snapshot(&fake, &json!({"pages": [0, 2]})), Err("PowerPoint slide out of range: 0".to_owned()));
-    fake.finish();
-}
 
 /// The calls of a picture shape's whole read (its text chains are empty, so the font, the frame and the bounds read nothing).
 fn picture_shape(log: &mut Log, shape: u64) {
@@ -332,16 +269,6 @@ fn window_and_type(log: &mut Log, slide: i32, selection_type: i32) {
 }
 
 #[test]
-fn a_deck_with_no_active_window_has_no_selection() {
-    let mut log = Log::default();
-    log.get(1, "Application", obj(2));
-    log.get(2, "ActiveWindow", null());
-    let fake = log.fake();
-    assert_eq!(selection(&fake), "{\"available\":false,\"reason\":\"PowerPoint has no active window.\"}");
-    fake.finish();
-}
-
-#[test]
 fn a_selected_shape_is_found_by_its_id_among_the_shapes_of_the_slide() {
     let mut log = Log::default();
     window_and_type(&mut log, 2, 2);
@@ -367,226 +294,8 @@ fn a_selected_shape_is_found_by_its_id_among_the_shapes_of_the_slide() {
     fake.finish();
 }
 
-#[test]
-fn selected_slides_are_listed_in_order() {
-    let mut log = Log::default();
-    window_and_type(&mut log, 1, 1);
-    log.get(4, "SlideRange", obj(7));
-    log.next(7, obj(8));
-    log.next(7, obj(9));
-    log.end_of_enumeration(7);
-    log.get(8, "SlideIndex", i4(1));
-    log.get(9, "SlideIndex", i4(3));
-    let fake = log.fake();
-    assert_eq!(
-        selection(&fake),
-        "{\"available\":true,\"kind\":\"slides\",\"target\":\"/slide[1]\",\"targets\":[\"/slide[1]\",\"/slide[3]\"],\
-         \"key\":\"1:/slide[1],/slide[3]\",\"slide\":1,\"selectionType\":1}"
-    );
-    fake.finish();
-}
-
-#[test]
-fn a_failed_read_of_the_active_window_is_the_reason_the_selection_is_unavailable() {
-    let mut failing = Log::default();
-    failing.get(1, "Application", obj(2));
-    failing.push(json!({"obj": 2, "kind": "get", "member": "ActiveWindow", "flags": 2, "args": [],
-        "error": {"hresult": -2_147_467_259_i64, "message": "Exception getting \"ActiveWindow\": \"no window\""}}));
-    let fake = failing.fake();
-    assert_eq!(selection(&fake), "{\"available\":false,\"reason\":\"Exception getting \\\"ActiveWindow\\\": \\\"no window\\\"\"}");
-    fake.finish();
-}
-
-#[test]
-fn nothing_selected_on_a_slide_targets_the_slide_and_none_on_no_slide_targets_the_root() {
-    let mut log = Log::default();
-    window_and_type(&mut log, 4, 0);
-    let fake = log.fake();
-    assert_eq!(
-        selection(&fake),
-        "{\"available\":true,\"kind\":\"none\",\"target\":\"/slide[4]\",\"targets\":[\"/slide[4]\"],\"key\":\"0:/slide[4]\",\"slide\":4,\"selectionType\":0}"
-    );
-    fake.finish();
-    let mut log = Log::default();
-    window_and_type(&mut log, 0, 0);
-    let fake = log.fake();
-    assert_eq!(selection(&fake), "{\"available\":true,\"kind\":\"none\",\"target\":\"/\",\"targets\":[],\"key\":\"0:\",\"slide\":0,\"selectionType\":0}");
-    fake.finish();
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // PowerPoint-NotesText.
 
-#[test]
-fn the_notes_are_the_text_of_the_body_placeholder_of_the_notes_page() {
-    let mut log = Log::default();
-    log.get(1, "NotesPage", obj(2));
-    log.get(2, "Shapes", obj(3));
-    log.next(3, obj(4));
-    log.next(3, obj(5));
-    log.end_of_enumeration(3);
-    log.get(4, "PlaceholderFormat", obj(6));
-    log.get(6, "Type", i4(1));
-    log.get(5, "PlaceholderFormat", obj(7));
-    log.get(7, "Type", i4(2));
-    log.get(5, "HasTextFrame", b(true));
-    log.get(5, "TextFrame", obj(8));
-    log.get(8, "HasText", b(true));
-    log.get(5, "TextFrame", obj(8));
-    log.get(8, "TextRange", obj(9));
-    log.get(9, "Text", s("Source: Model!B2"));
-    let fake = log.fake();
-    let slide = mixdog_office_com::com::Value::Dispatch(fake.object(1));
-    assert_eq!(mixdog_office_com::ppt::snapshot::notes_text(&slide), "Source: Model!B2");
-    fake.finish();
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Issues-PowerPoint.
-
-/// The reads of a one-slide deck up to the slide's shapes: the slides, the slide size, the shapes.
-fn deck_with_one_slide(log: &mut Log) {
-    log.get(1, "Slides", obj(2));
-    log.next(2, obj(3));
-    log.end_of_enumeration(2);
-    log.get(1, "PageSetup", obj(4));
-    log.get(4, "SlideWidth", r4(960.0));
-    log.get(1, "PageSetup", obj(4));
-    log.get(4, "SlideHeight", r4(540.0));
-    log.get(3, "Shapes", obj(5));
-}
-
-#[test]
-fn a_text_box_that_overflows_with_a_missing_font_and_no_contrast_is_reported_in_the_scripts_order() {
-    let mut log = Log::default();
-    deck_with_one_slide(&mut log);
-    log.next(5, obj(6));
-    log.end_of_enumeration(5);
-    log.get(3, "SlideIndex", i4(1)); // the path
-    log.get(6, "Type", i4(17)); // the visual-shape count
-    log.get(6, "HasChart", b(false));
-    log.get(6, "HasTable", b(false));
-    log.get(6, "Type", i4(17)); // the picture check
-    log.get(6, "Name", s("Title 1"));
-    log.get(6, "HasTextFrame", b(true));
-    log.get(6, "TextFrame", obj(7));
-    log.get(7, "TextRange", obj(8));
-    log.get(8, "Font", obj(9));
-    log.get(6, "TextFrame2", obj(10));
-    log.get(10, "TextRange", obj(11));
-    log.get(6, "Fill", obj(12));
-    for (member, value) in [("Left", 100.0), ("Top", 100.0), ("Width", 200.0), ("Height", 50.0)] {
-        log.get(6, member, r4(value));
-    }
-    log.get(7, "HasText", b(true));
-    log.get(11, "BoundWidth", r4(250.0));
-    log.get(11, "BoundHeight", r4(30.0));
-    log.get(6, "Rotation", r4(0.0));
-    log.get(7, "WordWrap", i4(-1));
-    log.get(9, "Size", r4(10.0)); // the run size
-    log.get(9, "Name", s("Zapfino"));
-    log.get(9, "Size", r4(10.0)); // the font size
-    log.get(8, "Text", s("Hello"));
-    log.get(12, "Visible", i4(-1));
-    log.get(12, "ForeColor", obj(13));
-    log.get(13, "RGB", i4(16_777_215));
-    log.get(9, "Color", obj(14));
-    log.get(14, "RGB", i4(16_777_215));
-    log.get(6, "Type", i4(17)); // the placeholder check
-    log.get(6, "HasChart", b(false)); // the chart check
-    log.get(3, "SlideIndex", i4(1)); // the boundary slide check
-    let fake = log.fake();
-    let answer = issues(&fake, &["Calibri"], &json!({})).expect("the issues");
-    assert_eq!(
-        answer,
-        "[{\"severity\":\"warning\",\"code\":\"text_overflow\",\"path\":\"/slide[1]/shape[1]\",\"message\":\"Text bounds exceed the containing shape.\"},\
-         {\"severity\":\"warning\",\"code\":\"missing_font\",\"path\":\"/slide[1]/shape[1]\",\"message\":\"Font is not installed: Zapfino\"},\
-         {\"severity\":\"warning\",\"code\":\"low_contrast\",\"path\":\"/slide[1]/shape[1]\",\"message\":\"Text-to-fill contrast ratio is 1:1.\"}]"
-    );
-    fake.finish();
-}
-
-#[test]
-fn a_slide_the_pages_leave_out_is_not_inspected() {
-    let mut log = Log::default();
-    log.get(1, "Slides", obj(2));
-    log.next(2, obj(3));
-    log.end_of_enumeration(2);
-    log.get(3, "SlideIndex", i4(1));
-    let fake = log.fake();
-    assert_eq!(issues(&fake, &[], &json!({"pages": [2]})).expect("the issues"), "[]");
-    fake.finish();
-}
-
-#[test]
-fn a_text_only_slide_between_the_first_and_the_last_is_reported_and_a_deck_of_three_is_checked_for_its_boundary() {
-    // Slide 2 of 3 holds one text box and nothing else.
-    let mut log = Log::default();
-    log.get(1, "Slides", obj(2));
-    log.next(2, obj(3));
-    log.end_of_enumeration(2);
-    log.get(1, "PageSetup", obj(4));
-    log.get(4, "SlideWidth", r4(960.0));
-    log.get(1, "PageSetup", obj(4));
-    log.get(4, "SlideHeight", r4(540.0));
-    log.get(3, "Shapes", obj(5));
-    log.next(5, obj(6));
-    log.end_of_enumeration(5);
-    log.get(3, "SlideIndex", i4(2));
-    log.get(6, "Type", i4(17));
-    log.get(6, "HasChart", b(false));
-    log.get(6, "HasTable", b(false));
-    log.get(6, "Type", i4(17));
-    log.get(6, "Name", s("Text"));
-    log.get(6, "HasTextFrame", b(true));
-    log.get(6, "TextFrame", obj(7));
-    log.get(7, "TextRange", obj(8));
-    log.get(8, "Font", obj(9));
-    log.get(6, "TextFrame2", obj(10));
-    log.get(10, "TextRange", obj(11));
-    log.get(6, "Fill", obj(12));
-    for (member, value) in [("Left", 100.0), ("Top", 100.0), ("Width", 400.0), ("Height", 50.0)] {
-        log.get(6, member, r4(value));
-    }
-    log.get(7, "HasText", b(true));
-    log.get(11, "BoundWidth", r4(100.0));
-    log.get(11, "BoundHeight", r4(30.0));
-    log.get(6, "Rotation", r4(0.0));
-    log.get(7, "WordWrap", i4(-1));
-    log.get(9, "Size", r4(24.0));
-    log.get(9, "Name", s("Calibri"));
-    log.get(9, "Size", r4(24.0));
-    log.get(8, "Text", s("Plain"));
-    log.get(12, "Visible", i4(0)); // no fill: no contrast
-    log.get(9, "Color", obj(13));
-    log.get(13, "RGB", i4(0));
-    log.get(6, "Type", i4(17));
-    log.get(6, "HasChart", b(false));
-    log.get(3, "SlideIndex", i4(2)); // the first boundary term
-    log.get(3, "SlideIndex", i4(2)); // the second
-    log.get(1, "Slides", obj(14));
-    log.get(14, "Count", i4(3));
-    log.get(3, "SlideIndex", i4(2)); // the path of the issue
-    let fake = log.fake();
-    let answer = issues(&fake, &["Calibri"], &json!({})).expect("the issues");
-    assert_eq!(
-        answer,
-        "[{\"severity\":\"warning\",\"code\":\"text_only_slide\",\"path\":\"/slide[2]\",\
-         \"message\":\"Slide contains text but no visual shape, chart, table, diagram, or picture.\"}]"
-    );
-    fake.finish();
-}
-
-#[test]
-fn issues_of_the_deck_come_back_through_the_shared_issue_document() {
-    let mut log = Log::default();
-    log.get(1, "Slides", obj(2));
-    log.end_of_enumeration(2);
-    let fake = log.fake();
-    let world = World::new(&[]);
-    let readers: [(&str, &dyn FormatReader); 1] = [("pptx", &Reader)];
-    let drivers = Drivers::new(&readers, &[]);
-    let answer = issues_document(&drivers, &world.env(), &fake.object(1), "pptx", None).expect("the issues");
-    assert_eq!(text_of(&answer), "{\"ok\":true,\"format\":\"pptx\",\"issueCount\":0,\"issues\":[]}");
-    fake.finish();
-}

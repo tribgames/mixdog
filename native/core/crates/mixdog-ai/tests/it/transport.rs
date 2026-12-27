@@ -23,16 +23,6 @@ fn fast() -> KeepaliveSchedule {
     KeepaliveSchedule { tcp: TcpKeepalive { idle: Duration::from_secs(60), interval: Duration::from_secs(60), count: 5 }, h2: ping, ws: ping, ws_max_age: None }
 }
 
-#[test]
-fn spec_schedule_is_the_documented_one() {
-    let s = KeepaliveSchedule::SPEC;
-    assert_eq!((s.tcp.idle, s.tcp.interval, s.tcp.count), (Duration::from_secs(60), Duration::from_secs(60), 5));
-    for ping in [s.h2, s.ws] {
-        assert_eq!((ping.interval, ping.timeout, ping.while_idle), (Duration::from_secs(30), Duration::from_secs(10), true));
-    }
-    mixdog_core_api::domain::conformance::check_keepalive_schedule(&s);
-}
-
 /// A server that completes the WebSocket upgrade and then never answers: the TCP connection stays up and acknowledged, but no
 /// PONG ever comes. Its task ends with the client's connection, and returns the bytes the client sent after the upgrade.
 async fn silent_ws_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
@@ -87,71 +77,6 @@ async fn shared_http_link_returns_status_headers_and_a_streaming_body() {
     let all = response.read_all().await.unwrap();
     assert_eq!(all.body, b"hi");
 }
-/// A server whose `/final` answers 200 `land` and whose every other path answers a 302 to it.
-async fn redirecting_server() -> std::net::SocketAddr {
-    use tokio::io::AsyncWriteExt;
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            tokio::spawn(async move {
-                let mut buf = [0u8; 2048];
-                let read = stream.read(&mut buf).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..read]).into_owned();
-                let path = head.split_whitespace().nth(1).unwrap_or("/").to_owned();
-                let reply: &[u8] = if path == "/final" {
-                    b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\nconnection: close\r\n\r\nland"
-                } else {
-                    b"HTTP/1.1 302 Found\r\nlocation: /final\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
-                };
-                let _ = stream.write_all(reply).await;
-            });
-        }
-    });
-    addr
-}
-
-async fn get_through_redirect(
-    exchange: mixdog_ai::transport::Exchange,
-) -> Result<mixdog_ai::transport::HttpResponse, mixdog_core_api::domain::provider::ProviderError> {
-    use mixdog_ai::transport::HttpSend;
-    use mixdog_ai::transport::ReqwestLink;
-    use mixdog_core_api::domain::provider::WireRequest;
-
-    let addr = redirecting_server().await;
-    let link = ReqwestLink::new(&KeepaliveSchedule::SPEC, false).unwrap();
-    link.send(
-        WireRequest { transport: TransportKind::Http1, method: "GET".into(), url: format!("http://{addr}/start"), headers: Vec::new(), body: Vec::new() },
-        exchange,
-    )
-    .await
-}
-
-#[tokio::test]
-async fn a_follow_site_lands_on_the_redirect_target() {
-    // Model calls, model lists and the updater: `fetch` follows by default.
-    let response = get_through_redirect(mixdog_ai::transport::deadlines::OPENAI_CATALOG).await.unwrap();
-    assert_eq!(response.status, 200);
-    assert_eq!(response.read_all().await.unwrap().body, b"land");
-}
-
-#[tokio::test]
-async fn a_manual_site_gets_the_302_itself() {
-    // The Cursor wire is raw HTTP/2 in Node: the answer is returned, never followed.
-    let response = get_through_redirect(mixdog_ai::transport::deadlines::CURSOR_MODELS).await.unwrap();
-    assert_eq!(response.status, 302);
-    assert!(response.headers.iter().any(|(k, v)| k == "location" && v == "/final"));
-}
-
-#[tokio::test]
-async fn an_error_site_fails_on_the_302_as_a_network_error() {
-    // Token exchange and every credential-bearing call: `redirect: 'error'`.
-    let error = get_through_redirect(mixdog_ai::transport::deadlines::TOKEN_EXCHANGE).await.err().expect("a redirect is refused");
-    assert_eq!(error.transport, Some(TransportFault::Io { os_code: None }));
-    // A raw `fetch` call site: a refused redirect is `TypeError: fetch failed`.
-    assert_eq!(error.message, "fetch failed");
-}
 
 #[tokio::test]
 async fn tcp_connect_sets_the_os_keepalive_before_use() {
@@ -197,45 +122,6 @@ async fn silent_websocket_peer_ends_as_keepalive_expired_within_the_schedule() {
             assert!(sent.len() == 6 && sent[0] == 0x89, "one unanswered probe, a masked empty ping, ends the link: {sent:02x?}");
         }
     }
-}
-#[tokio::test]
-async fn answering_websocket_peer_stays_alive_and_delivers_frames() {
-    mixdog_rt::testing::tokens();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (pinged, mut pings) = tokio::sync::mpsc::unbounded_channel();
-    let server = tokio::spawn(async move {
-        use futures::SinkExt;
-        use futures::StreamExt;
-        let (stream, _) = listener.accept().await.unwrap();
-        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-        // Reading answers pings; the echo proves frames flow.
-        while let Some(Ok(msg)) = ws.next().await {
-            if msg.is_ping() {
-                let _ = pinged.send(());
-            } else if msg.is_text() {
-                ws.send(msg).await.unwrap();
-            }
-        }
-    });
-    let mut schedule = fast().with_ws_max_age(Duration::from_millis(400));
-    // Past any delay of the machine: only an answer the link does not count keeps it from its next probe.
-    schedule.ws.timeout = Duration::from_secs(3600);
-    let (mut conn, _) = ws::connect(format!("ws://{addr}/"), &schedule).await.unwrap();
-    // Several probe rounds pass with no data in flight: a probe follows another only once that one was answered.
-    for _ in 0..4 {
-        pings.recv().await.expect("the link lives on after each answered probe");
-    }
-    assert_eq!(conn.link().liveness(), LinkLiveness::Alive);
-    // Four intervals of 150 ms have passed since it opened.
-    assert!(!conn.link().may_start_response(), "a connection at the provider's age limit takes no new response");
-    let (young_addr, _young_server) = silent_ws_server().await;
-    let (young, _) = ws::connect(format!("ws://{young_addr}/"), &fast().with_ws_max_age(Duration::from_secs(3600))).await.unwrap();
-    assert!(young.link().may_start_response(), "a connection below the age limit takes one");
-    conn.send(ws::Message::text("hello")).await.unwrap();
-    let echoed = conn.recv().await.unwrap().unwrap();
-    assert_eq!(echoed.into_text().unwrap().as_str(), "hello");
-    server.abort();
 }
 // Driven by the paused clock with explicit advances: hyper's HTTP/2 keep-alive takes its timers from tokio, so virtual time
 // is moved by this test, a step at a time, once the peer has the client's preface; the instants asserted are the

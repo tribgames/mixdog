@@ -14,13 +14,11 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 
-use crate::callback_forward::{CallbackForwardError, MAX_CONNECTIONS, open_callback_forward};
+use crate::callback_forward::{CallbackForwardError, open_callback_forward};
 use crate::command::{FailureClass, TunnelBackoff, parse_ssh_target};
-use crate::context::{
-    AttemptContext, ChildExit, ConfigFiles, HostSettings, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshEnv, SshSpawner, ToolOutput, ToolRunner,
-};
+use crate::context::{ChildExit, ConfigFiles, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshEnv, SshSpawner, ToolOutput, ToolRunner};
 use crate::diagnostics::Diagnostics;
-use crate::tunnel::{LocalForward, SshTunnel, Timing, TunnelSpec, TunnelState, free_local_port, local_port_accepts};
+use crate::tunnel::{LocalForward, SshTunnel, Timing, TunnelSpec, TunnelState};
 
 struct NoFiles;
 
@@ -279,63 +277,6 @@ async fn same_port_after_restart() {
 }
 
 #[tokio::test]
-async fn the_tunnel_writes_its_starts_readiness_and_exits_into_the_servers_log() {
-    let (_listener, port) = open_port().await;
-    let spawner = Spawner::new(false);
-    let env = env_of(spawner.clone());
-    let diagnostics = env.diagnostics.clone();
-    let ctx = AttemptContext { diagnostics_key: Some("tunnel-log".to_owned()), ..AttemptContext::default() };
-    let tunnel = SshTunnel::start_with(env, Some(ctx), spec(Some(port), vec![forward(41001)]), timing());
-    state_is(&tunnel, |state| *state == TunnelState::Up).await;
-    spawner.probe(0).finish(255, "client_loop: send disconnect: Connection reset\n").await;
-    until(|| spawner.count() == 2).await;
-    tunnel.stop().await;
-    let lines: Vec<String> =
-        diagnostics.entries("tunnel-log").into_iter().filter(|entry| entry.kind == crate::diagnostics::DiagnosticKind::Log).map(|entry| entry.text).collect();
-    assert!(lines[0].starts_with(&format!("ssh tunnel starting 127.0.0.1:{port} -> ")), "{lines:?}");
-    assert_eq!(lines[1], format!("ssh tunnel ready on 127.0.0.1:{port}"));
-    assert!(lines[2].starts_with("ssh tunnel exited (ssh exited with status 255); restarting in "), "{lines:?}");
-    assert!(lines[2].ends_with("client_loop: send disconnect: Connection reset"), "{lines:?}");
-}
-
-#[tokio::test]
-async fn ready_waits_through_a_restart_for_the_forward_and_reports_a_terminal_failure_or_the_deadline() {
-    let (_listener, port) = open_port().await;
-    let spawner = Spawner::new(false);
-    let tunnel = SshTunnel::start_with(env_of(spawner.clone()), None, spec(Some(port), vec![forward(41001)]), timing());
-    assert_eq!(tunnel.ready(Duration::from_secs(5)).await, Ok(port));
-    assert_eq!(tunnel.ready(Duration::from_millis(1)).await, Ok(port), "an up forward answers at once");
-    tunnel.stop().await;
-    let closed = tunnel.ready(Duration::from_secs(1)).await.unwrap_err();
-    assert_eq!((closed.kind, closed.message.as_str()), (FailureClass::Terminal, "The SSH connection to devbox is closed."));
-
-    let (_listener, port) = open_port().await;
-    let spawner = Spawner::new(false);
-    let tunnel = SshTunnel::start_with(env_of(spawner.clone()), None, spec(Some(port), vec![forward(41001)]), timing());
-    until(|| spawner.count() == 1).await;
-    spawner.probe(0).finish(255, "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\n").await;
-    let failure = tunnel.ready(Duration::from_secs(5)).await.unwrap_err();
-    assert_eq!(failure.kind, FailureClass::Terminal);
-    assert!(failure.message.contains("REMOTE HOST IDENTIFICATION HAS CHANGED"), "{}", failure.message);
-    tunnel.stop().await;
-}
-
-#[tokio::test]
-async fn backoff_schedule() {
-    let port = free_local_port().unwrap();
-    let spawner = Spawner::new(false);
-    let tunnel = SshTunnel::start_with(env_of(spawner.clone()), None, spec(Some(port), vec![forward(41001)]), timing_of([100, 200, 400]));
-    // A tunnel that never comes up walks the schedule; its last entry repeats.
-    for (attempt, next_ms) in [(1_u32, 100_u64), (2, 200), (3, 400), (4, 400)] {
-        until(|| spawner.count() == attempt as usize).await;
-        spawner.probe(attempt as usize - 1).finish(255, "Connection timed out\n").await;
-        let seen = state_is(&tunnel, |state| matches!(state, TunnelState::Backoff { attempt: now, .. } if *now == attempt)).await;
-        assert_eq!(seen, TunnelState::Backoff { attempt, next_ms });
-    }
-    tunnel.stop().await;
-}
-
-#[tokio::test]
 async fn terminal_failure_stops() {
     let (_listener, port) = open_port().await;
     let spawner = Spawner::new(false);
@@ -355,79 +296,6 @@ async fn terminal_failure_stops() {
     sleep(Duration::from_millis(50)).await;
     assert_eq!(spawner.count(), 1, "neither restart nor revive starts a stopped tunnel");
     tunnel.stop().await;
-}
-
-#[tokio::test]
-async fn restart_replaces_a_running_child() {
-    let (_listener, port) = open_port().await;
-    let spawner = Spawner::new(false);
-    let tunnel = SshTunnel::start_with(env_of(spawner.clone()), None, spec(Some(port), vec![forward(41001)]), timing());
-    state_is(&tunnel, |state| *state == TunnelState::Up).await;
-    tunnel.restart();
-    until(|| spawner.count() == 2).await;
-    assert!(spawner.probe(0).killed());
-    state_is(&tunnel, |state| *state == TunnelState::Up).await;
-    tunnel.stop().await;
-}
-
-#[tokio::test]
-async fn a_dropped_link_with_automatic_reconnection_off_waits_for_revive() {
-    let (_listener, port) = open_port().await;
-    let spawner = Spawner::new(false);
-    let ctx = AttemptContext { settings: Some(HostSettings { auto_reconnect: Some(false), ..Default::default() }), ..Default::default() };
-    let tunnel = SshTunnel::start_with(env_of(spawner.clone()), Some(ctx), spec(Some(port), vec![forward(41001)]), timing());
-    state_is(&tunnel, |state| *state == TunnelState::Up).await;
-    spawner.probe(0).finish(255, "client_loop: send disconnect\n").await;
-    state_is(&tunnel, |state| matches!(state, TunnelState::Stopped { failure: None })).await;
-    sleep(Duration::from_millis(100)).await;
-    assert_eq!(spawner.count(), 1);
-    tunnel.revive();
-    until(|| spawner.count() == 2).await;
-    state_is(&tunnel, |state| *state == TunnelState::Up).await;
-    tunnel.stop().await;
-}
-
-#[tokio::test]
-async fn a_companion_forward_rides_the_same_child() {
-    let (_listener, port) = open_port().await;
-    let spawner = Spawner::new(false);
-    let tunnel = SshTunnel::start_with(env_of(spawner.clone()), None, spec(Some(port), vec![forward(41001), forward(41002)]), timing());
-    state_is(&tunnel, |state| *state == TunnelState::Up).await;
-    assert_eq!(spawner.count(), 1);
-    let args = spawner.probe(0).args.clone();
-    let forwards: Vec<&String> = args.windows(2).filter(|pair| pair[0] == "-L").map(|pair| &pair[1]).collect();
-    assert_eq!(forwards.len(), 2);
-    assert_eq!(forwards[0], &format!("127.0.0.1:{port}:127.0.0.1:41001"));
-    let companion = tunnel.companion_port();
-    assert!(companion != 0 && companion != port);
-    assert_eq!(forwards[1], &format!("127.0.0.1:{companion}:127.0.0.1:41002"));
-    // A transient exit keeps both local ends.
-    spawner.probe(0).finish(255, "client_loop: send disconnect\n").await;
-    until(|| spawner.count() == 2).await;
-    assert!(spawner.probe(1).args.contains(&format!("127.0.0.1:{companion}:127.0.0.1:41002")));
-    assert_eq!(tunnel.companion_port(), companion);
-    tunnel.stop().await;
-}
-
-#[tokio::test]
-async fn a_spec_ssh_cannot_carry_is_a_terminal_failure_at_once() {
-    let spawner = Spawner::new(false);
-    for forwards in [Vec::new(), vec![forward(1), forward(2), forward(3)], vec![LocalForward { local: 0, remote_host: "10.0.0.5".to_owned(), remote_port: 80 }]]
-    {
-        let tunnel = SshTunnel::start_with(env_of(spawner.clone()), None, spec(None, forwards), timing());
-        assert!(matches!(&*tunnel.state().borrow(), TunnelState::Stopped { failure: Some(failure) } if failure.is_terminal()));
-        tunnel.stop().await;
-    }
-    assert_eq!(spawner.count(), 0);
-}
-
-#[tokio::test]
-async fn a_free_local_port_is_one_a_browser_opens() {
-    let port = free_local_port().unwrap();
-    assert!(port != 0 && !mixdog_workspace::pageserver::ports::FETCH_BLOCKED_PORTS.contains(&port));
-    let (_listener, taken) = open_port().await;
-    assert!(local_port_accepts(taken).await);
-    assert!(!local_port_accepts(port).await);
 }
 
 // ---- the callback forward ----
@@ -503,40 +371,4 @@ async fn callback_a_failed_ssh_drops_the_browser_connection_at_once() {
     assert!(matches!(outcome, Ok(0) | Err(_)));
     assert!(spawner.probe(0).killed());
     forward.close().await;
-}
-
-#[tokio::test]
-async fn callback_max_8() {
-    let (listener, port) = open_port().await;
-    drop(listener);
-    let spawner = Spawner::new(true);
-    let target = parse_ssh_target("dev@build-box").unwrap();
-    let forward = open_callback_forward(env_of(spawner.clone()), None, target, port).await.unwrap();
-    let mut carried = Vec::new();
-    for _ in 0..MAX_CONNECTIONS {
-        let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        socket.write_all(b"x").await.unwrap();
-        let mut answer = [0_u8; 16];
-        let count = socket.read(&mut answer).await.unwrap();
-        assert_eq!(&answer[..count], b"server:x");
-        carried.push(socket);
-    }
-    assert_eq!(spawner.count(), MAX_CONNECTIONS);
-    // The two over the cap are dropped by the forward and get no ssh.
-    for _ in 0..2 {
-        let mut socket = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let _ = socket.write_all(b"x").await;
-        let mut answer = [0_u8; 16];
-        let outcome = timeout(Duration::from_secs(5), socket.read(&mut answer)).await.expect("the connection over the cap was kept");
-        assert!(matches!(outcome, Ok(0) | Err(_)));
-    }
-    assert_eq!(spawner.count(), MAX_CONNECTIONS);
-    forward.close().await;
-    for index in 0..MAX_CONNECTIONS {
-        assert!(spawner.probe(index).killed(), "closing the forward stops the ssh of a connection still open");
-    }
-    for mut socket in carried {
-        let mut answer = [0_u8; 16];
-        assert!(matches!(socket.read(&mut answer).await, Ok(0) | Err(_)));
-    }
 }

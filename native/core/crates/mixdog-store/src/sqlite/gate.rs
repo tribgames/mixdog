@@ -797,12 +797,6 @@ impl Gate {
         self.recovery.waiters.subscribe()
     }
 
-    /// The sessions whose repair ended, in that order.
-    #[cfg(test)]
-    pub(super) fn order(&self) -> Vec<String> {
-        self.recovery.lock().order.clone()
-    }
-
     /// The sessions the repair threads took, in the order they were handed out.
     #[cfg(test)]
     pub(super) fn taken(&self) -> Vec<String> {

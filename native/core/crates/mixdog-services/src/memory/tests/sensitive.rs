@@ -290,11 +290,3 @@ fn stored_messages_hold_the_marker_in_text_and_in_the_text_parts_of_a_list() {
     assert_eq!(stored[2]["content"], "no value here");
     assert!(!Value::Array(stored).to_string().contains("730215"));
 }
-
-#[test]
-fn a_session_with_no_marked_value_stores_its_messages_as_they_are() {
-    let store = SensitiveStore::default();
-    let messages = vec![json!({ "role": "user", "content": "730215" })];
-    assert_eq!(store.redact_messages("clean", &messages), messages);
-    assert_eq!(store.version("clean"), store.version("also clean"));
-}

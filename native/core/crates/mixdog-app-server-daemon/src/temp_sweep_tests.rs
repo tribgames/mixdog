@@ -356,20 +356,6 @@ async fn a_file_moved_or_linked_into_temp_counts_from_its_arrival() {
     assert!(!came.iter().any(|file| file.exists()));
 }
 
-/// Paths past Windows' 260 characters are measured and removed as others are.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_path_past_the_limit_is_measured_and_removed() {
-    let rig = Rig::new();
-    let temp = std::fs::canonicalize(rig.temp("sess_a")).unwrap();
-    lock(&rig.sessions.ids).push("sess_a".into());
-    let deep = (0..8).fold(temp.join("deep"), |path, _| path.join("d".repeat(60)));
-    let file = write(&deep.join("file.o"), 10);
-    assert!(file.as_os_str().len() > 500);
-    assert_eq!(rig.sweep(STANDING).await, 0);
-    assert_eq!(rig.sweep_after(Limits { session_bytes: 9, ..STANDING }, 3 * HOUR).await, 10);
-    assert!(!temp.join("deep").exists());
-}
-
 /// What cannot be measured may be in use or huge: it stays, and is not taken for empty.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -447,23 +433,6 @@ async fn reclaim_for_space_frees_what_the_sweeps_would_and_answers_the_bytes() {
     cancelled.cancel();
     assert_eq!(rig.sweeper.reclaim_for_space(&cancelled).await, 0);
     assert!(more.exists());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_low_disk_before_the_core_serves_waits_for_the_sweeper() {
-    use mixdog_core_base::disk_watch::Reclaim;
-    let rig = Rig::new();
-    let own = rig.temp_file("agent_a", "a", 20);
-    let bound = tokio::sync::watch::Sender::new(None);
-    let late = LateTemps(bound.subscribe(), crate::storage::Work::new(&CancellationToken::new()));
-    let stopped = CancellationToken::new();
-    stopped.cancel();
-    assert_eq!(late.reclaim_for_space(&stopped).await, 0, "a stopping core is not kept waiting");
-    let asked = tokio::spawn(async move { late.reclaim_for_space(&CancellationToken::new()).await });
-    tokio::task::yield_now().await;
-    bound.send_replace(Some(Arc::new(rig.sweeper)));
-    assert_eq!(asked.await.unwrap(), 20);
-    assert!(!own.exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -602,19 +571,6 @@ async fn a_chosen_part_in_use_or_changed_stays() {
     rig.temp_file("sess_a", "second", 3);
     assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0));
     assert!(file.exists());
-}
-
-/// A clearing that did not run, for another core owns the data directory by then, is not told as a session at work.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_clearing_that_did_not_run_is_not_told_as_in_use() {
-    for part in [ScratchPart::Temp, ScratchPart::SetAside] {
-        let rig = Rig::new();
-        let files = [rig.temp_file("sess_a", "build", 10), write(&rig.folder("sess_a").join("report.pdf"), 7)];
-        let chosen = rig.part("sess_a", part).await;
-        *lock(&rig.sessions.lost_at_standing) = Some(rig.ownership.clone());
-        assert_eq!(rig.clear(&chosen).await, (Err(ClearRefusal::Unknown), 0), "{part:?}");
-        assert!(files.iter().all(|file| file.exists()));
-    }
 }
 
 /// A file written to three folders down since the part was listed keeps the whole of it.

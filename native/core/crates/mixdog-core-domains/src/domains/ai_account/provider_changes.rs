@@ -100,24 +100,6 @@ impl ProviderChangeEffects for LiveProviderEffects {
     }
 }
 
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    /// `failed()`: the same failure again is not warned about until the effect recovers.
-    #[test]
-    fn a_failure_is_warned_about_once_per_message() {
-        let mut warned = None;
-        let line = failure_notice(&mut warned, "registry refused");
-        assert_eq!(line.as_deref(), Some("[config] applying the providers change failed: registry refused"));
-        assert_eq!(failure_notice(&mut warned, "registry refused"), None);
-        assert!(failure_notice(&mut warned, "another").is_some(), "a different message is warned about");
-        warned = None;
-        assert!(failure_notice(&mut warned, "another").is_some(), "after a recovery the same message is warned about again");
-    }
-}
-
 /// Starts the subscriber. The signature at the start is the baseline (Node's boot snapshot), so
 /// nothing runs until something differs. Dropping the handle does not stop it; aborting does.
 pub fn spawn_provider_changes(

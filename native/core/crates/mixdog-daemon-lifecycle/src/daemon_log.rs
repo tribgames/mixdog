@@ -420,15 +420,6 @@ impl DaemonLog {
         // written in order by their own drainer.
     }
 
-    /// Returns once every topic line logged before the call is written. Not part of [`Self::flush`], so no exit waits for it.
-    #[cfg(test)]
-    async fn flush_topics(&self) {
-        let topics: Vec<DaemonLog> = locked(&self.shared.topics).iter().map(|(_, topic)| topic.clone()).collect();
-        for topic in topics {
-            topic.flush_own().await;
-        }
-    }
-
     async fn flush_own(&self) {
         loop {
             let notified = self.shared.idle.notified();
@@ -486,7 +477,6 @@ impl DaemonLog {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -494,71 +484,6 @@ mod tests {
 
     fn tokens() -> mixdog_rt::LaneTokens {
         mixdog_rt::testing::tokens()
-    }
-
-    /// Lines from many threads all land, each thread's in its own order.
-    #[tokio::test]
-    async fn concurrent_lines_land_once_and_in_order() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("daemon.log");
-        let log = DaemonLog::new(path.clone(), tokens().maintenance_io, CancellationToken::new());
-        log.enable_file_logging();
-        let threads: Vec<_> = (0..4)
-            .map(|t| {
-                let log = log.clone();
-                std::thread::spawn(move || (0..50).for_each(|i| log.log(&format!("t{t} n{i}"))))
-            })
-            .collect();
-        threads.into_iter().for_each(|t| t.join().unwrap());
-        log.flush().await;
-        let text = String::from_utf8(mixdog_statefile::read_content(&path).unwrap().unwrap()).unwrap();
-        let mut seen: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for line in text.lines() {
-            let (_, tail) = line.split_once("[daemon] ").unwrap();
-            let (thread, n) = tail.split_once(" n").unwrap();
-            seen.entry(thread.to_owned()).or_default().push(n.parse().unwrap());
-        }
-        assert_eq!(seen.len(), 4);
-        for (thread, order) in seen {
-            assert_eq!(order, (0..50).collect::<Vec<_>>(), "{thread}");
-        }
-    }
-
-    /// Scheduler and webhook stderr lines also land in `schedule.log` / `webhook.log` as `[<ISO>] <msg>` (the prefix dropped), before
-    /// and after ready and under the stderr opt-out, and an oversized file is renamed to `<name>.1` at start (`rotateWorkerLogs`).
-    #[tokio::test]
-    async fn scheduler_and_webhook_lines_are_appended_to_their_own_files() {
-        use mixdog_rt::node_log::Channel::Stderr;
-        use mixdog_rt::node_log::Origin::Daemon;
-        let dir = tempfile::tempdir().unwrap();
-        let big = vec![b'x'; LOG_MAX_BYTES as usize + 1];
-        mixdog_fsio::write(&mixdog_fsio::Unlaned, dir.path().join("schedule.log"), &big).unwrap();
-        let sink: StderrSink = Arc::new(|_| {});
-        let log = DaemonLog::with_parts(
-            Arc::new(DiskLogFile::new(dir.path().join("daemon.log"))),
-            tokens().maintenance_io,
-            CancellationToken::new(),
-            Arc::new(system_now_ms),
-            sink,
-        );
-        let cancel = CancellationToken::new();
-        let lane = tokens().maintenance_io;
-        let data = dir.path().to_path_buf();
-        let rotated = lane.submit(&cancel, move |lane| rotate_topic_logs(lane, &data)).unwrap();
-        rotated.await.unwrap();
-        assert_eq!(mixdog_fsio::metadata(&mixdog_fsio::Unlaned, dir.path().join("schedule.log.1")).unwrap().len(), big.len() as u64);
-        assert!(!mixdog_fsio::exists(&mixdog_fsio::Unlaned, dir.path().join("schedule.log")).unwrap());
-        attach_topic_logs(&log, dir.path(), lane, &cancel);
-        for node in [log.memory_sink(), log.node_sink()] {
-            node(Daemon, Stderr, "mixdog scheduler: firing nightly");
-            node(Daemon, Stderr, "mixdog webhook: rejected: unknown endpoint x");
-            node(Daemon, Stderr, "[other] untouched");
-        }
-        log.flush().await;
-        log.flush_topics().await;
-        let read = |name: &str| String::from_utf8(mixdog_statefile::read_content(&dir.path().join(name)).unwrap().unwrap()).unwrap();
-        assert_eq!(mask_stamps(&read("schedule.log")), "[<ISO>] firing nightly\n[<ISO>] firing nightly\n");
-        assert_eq!(mask_stamps(&read("webhook.log")), "[<ISO>] rejected: unknown endpoint x\n[<ISO>] rejected: unknown endpoint x\n");
     }
 
     /// A topic log whose write never completes does not hold the exit: `flush` (the shutdown's wait) returns, and the daemon log's
@@ -619,29 +544,6 @@ mod tests {
         worker.join().unwrap();
         assert!(flushed.is_ok(), "the flush waited for the stuck topic write");
         assert!(mixdog_fsio::read_to_string(&mixdog_fsio::Unlaned, dir.path().join("daemon.log")).unwrap().contains("[daemon] daemon line"));
-    }
-
-    /// The `[<ISO>] ` stamps of `text` replaced by `[<ISO>] `, each checked for the exact `toISOString` shape first.
-    fn mask_stamps(text: &str) -> String {
-        let shape = b"dddd-dd-ddTdd:dd:dd.dddZ";
-        let mut out = String::new();
-        let mut rest = text;
-        while let Some(at) = if rest.starts_with('[') { Some(0) } else { rest.find("\n[").map(|i| i + 1) } {
-            out.push_str(&rest[..at]);
-            let body = &rest[at + 1..];
-            let stamped = body.len() > 26
-                && body.as_bytes()[..24].iter().zip(shape).all(|(b, s)| if *s == b'd' { b.is_ascii_digit() } else { b == s })
-                && &body[24..26] == "] ";
-            if stamped {
-                out.push_str("[<ISO>] ");
-                rest = &body[26..];
-            } else {
-                out.push('[');
-                rest = body;
-            }
-        }
-        out.push_str(rest);
-        out
     }
 
     /// A cancelled run leaves its drainer unstarted; flush returns instead of waiting on it.

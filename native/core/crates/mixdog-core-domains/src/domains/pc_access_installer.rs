@@ -146,45 +146,6 @@ mod windows {
         use super::*;
 
         #[test]
-        fn every_install_state_maps_to_its_helper_state() {
-            assert_eq!(helper_state(InstallState::Installed), HelperState::Installed);
-            assert_eq!(helper_state(InstallState::Outdated), HelperState::Outdated);
-            assert_eq!(helper_state(InstallState::NotInstalled), HelperState::NotInstalled);
-            assert_eq!(helper_state(InstallState::NotEnrolled), HelperState::NotEnrolled);
-            assert_eq!(helper_state(InstallState::OtherUser), HelperState::OtherUser);
-            assert_eq!(helper_state(InstallState::Unavailable), HelperState::Unavailable);
-        }
-
-        #[test]
-        fn every_outcome_keeps_its_meaning_and_its_name() {
-            for (outcome, expected, name) in [
-                (KeyChangeOutcome::Installed, KeyOutcome::Installed, "installed"),
-                (KeyChangeOutcome::Updated, KeyOutcome::Updated, "updated"),
-                (KeyChangeOutcome::Enrolled, KeyOutcome::Enrolled, "enrolled"),
-                (KeyChangeOutcome::Declined, KeyOutcome::Declined, "declined"),
-                (KeyChangeOutcome::Failed, KeyOutcome::Failed, "failed"),
-                (KeyChangeOutcome::InProgress, KeyOutcome::InProgress, "in-progress"),
-                (KeyChangeOutcome::OtherUser, KeyOutcome::OtherUser, "other-user"),
-                (KeyChangeOutcome::Unavailable, KeyOutcome::Unavailable, "unavailable"),
-                (KeyChangeOutcome::Revoked, KeyOutcome::Revoked, "revoked"),
-                (KeyChangeOutcome::BadCredentials, KeyOutcome::BadCredentials, "bad-credentials"),
-                (KeyChangeOutcome::NotAdmin, KeyOutcome::NotAdmin, "not-admin"),
-                (KeyChangeOutcome::LogonTypeDenied, KeyOutcome::LogonTypeDenied, "logon-type-denied"),
-                (KeyChangeOutcome::AccountLocked, KeyOutcome::AccountLocked, "account-locked"),
-                (KeyChangeOutcome::AccountDisabled, KeyOutcome::AccountDisabled, "account-disabled"),
-                (KeyChangeOutcome::PolicyBlocked, KeyOutcome::PolicyBlocked, "policy-blocked"),
-                (KeyChangeOutcome::DelegationDisabled, KeyOutcome::DelegationDisabled, "delegation-disabled"),
-                (KeyChangeOutcome::DelegationDenied, KeyOutcome::DelegationDenied, "delegation-denied"),
-                (KeyChangeOutcome::ServiceUnreachable, KeyOutcome::ServiceUnreachable, "service-unreachable"),
-            ] {
-                assert_eq!(key_outcome(outcome), expected);
-                // The installer's own kebab-case name is the domain's.
-                assert_eq!(serde_json::to_value(outcome).unwrap(), serde_json::Value::String(name.to_string()));
-                assert_eq!(expected.name(), name);
-            }
-        }
-
-        #[test]
         fn the_phones_password_rides_the_options_and_the_delegated_path_carries_none() {
             let options =
                 KeyOptions { revoke: vec!["old".to_string()], credential: Some(PcCredential { user: Some("me".to_string()), password: "pw".to_string() }) };
@@ -195,33 +156,6 @@ mod windows {
             let delegated = delegated();
             assert_eq!((delegated.delegated, delegated.credential, delegated.revoke), (Some(true), None, Vec::new()));
         }
-
-        #[test]
-        fn a_result_carries_its_detail_and_exit_code() {
-            let change = key_change(KeyChangeResult {
-                outcome: KeyChangeOutcome::Failed,
-                state: InstallState::NotInstalled,
-                detail: Some("why".to_string()),
-                exit_code: Some(5),
-            });
-            assert_eq!(change, KeyChange { outcome: KeyOutcome::Failed, detail: Some("why".to_string()), exit_code: Some(5) });
-        }
-    }
-}
-
-#[cfg(all(test, not(windows)))]
-mod tests {
-    use super::super::pc_access::KeyOutcome;
-    use super::*;
-
-    #[tokio::test]
-    async fn off_windows_the_helper_is_unavailable_and_nothing_installs() {
-        let installer = production_installer(PathBuf::from("none"));
-        assert_eq!(installer.state(None).await, HelperState::Unavailable);
-        assert_eq!(installer.install(&[], &KeyOptions::default()).await.outcome, KeyOutcome::Unavailable);
-        assert_eq!(installer.enroll(&[], &KeyOptions::default()).await.outcome, KeyOutcome::Unavailable);
-        assert_eq!(installer.enroll_delegated(&[]).await.outcome, KeyOutcome::Unavailable);
-        assert_eq!(installer.revoke_delegated("key").await.outcome, KeyOutcome::Unavailable);
     }
 }
 

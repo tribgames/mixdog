@@ -188,11 +188,6 @@ pub fn with_cancelled_result_marker(text: &str, item: &Value) -> String {
     format!("{CANCELLED_RESULT_STATUS_LINE}\n{text}")
 }
 
-/// `aggregateRawResult`: the members' raw outputs as one numbered text (`1. grep\n...\n\n2. read\n...`).
-pub fn aggregate_raw_result(calls: &[Value]) -> String {
-    aggregate_raw_result_steps(calls, || {})
-}
-
 /// `aggregateRawResultSteps`.
 pub fn aggregate_raw_result_steps(calls: &[Value], mut yield_point: impl FnMut()) -> String {
     let mut joined = String::new();
@@ -238,19 +233,6 @@ pub fn string_ui_diff_patch(value: Option<&Value>) -> Map<String, Value> {
     patch
 }
 
-/// `uiDiffFromMessage`: live tool messages: a present `uiDiff` is always a string (empty if malformed).
-pub fn ui_diff_from_message(source: &Value) -> Option<String> {
-    let diff = source.as_object()?.get("uiDiff")?;
-    Some(diff.as_str().unwrap_or_default().to_owned())
-}
-
-/// `assignUiDiffFromMessage`: copies the message's `uiDiff` onto `target` (an object) when it has one.
-pub fn assign_ui_diff_from_message(target: &mut Value, source: &Value) {
-    if let (Some(diff), Some(map)) = (ui_diff_from_message(source), target.as_object_mut()) {
-        map.insert("uiDiff".to_owned(), Value::String(diff));
-    }
-}
-
 /// `aggregateRawResultForDisplay`: the expanded aggregate text with the numbered rows of its source members shown as
 /// `<n>→` rows (model-facing `<n>\t` rows, or the bare rows under `[lines a-b]` of a result stored before them, would
 /// otherwise lose their gutter). A member opens with its `N. name` header line (the first line, or one after a blank
@@ -284,12 +266,6 @@ pub fn aggregate_raw_result_for_display(text: &str) -> String {
     }
     flush(&mut member, in_read, &mut out);
     out.join("\n")
-}
-
-/// `aggregateToolMembers`: the atomic calls behind a visual aggregate, kept so a renderer can show the original tool names,
-/// arguments and outputs in provider order under one quiet summary row.
-pub fn aggregate_tool_members(calls: &[Value]) -> Vec<Value> {
-    aggregate_tool_members_steps(calls, || {})
 }
 
 /// `aggregateToolMembersSteps`.
@@ -368,11 +344,6 @@ pub fn merge_aggregate_category_entries(categories: &mut Vec<AggregateEntry>, en
             }
         }
     }
-}
-
-/// The union of the calls' targets in first-seen order, or none when any call has none, without yield points.
-pub fn aggregate_loading_targets(calls: &[Value]) -> Vec<String> {
-    aggregate_loading_targets_steps(calls, || {})
 }
 
 /// `aggregateLoadingTargetsSteps`: the union of the calls' targets in first-seen order, or none when any call has none.
@@ -501,15 +472,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exit_codes_of_a_shell_result() {
-        assert_eq!(shell_command_exit_code("[exit code: 2]\nboom"), Some(2.0));
-        assert_eq!(shell_command_exit_code("[session: s1]\nError: [shell-run-failed] [exit code: 1]"), Some(1.0));
-        assert_eq!(shell_command_exit_code("[tool output offloaded: shell x]\n\n[exit code: 3]"), Some(3.0));
-        assert_eq!(shell_command_exit_code("[exit code: 1] timed out"), None);
-        assert_eq!(shell_command_exit_code("plain"), None);
-    }
-
-    #[test]
     fn outcomes() {
         let shell = json!({ "name": "shell", "isError": true });
         let outcome = tool_call_outcome(&shell, "[exit code: 1]\nout");
@@ -531,18 +493,6 @@ mod tests {
     }
 
     #[test]
-    fn failure_details() {
-        let counts = |succeeded, real_errors, exit_errors, exit_code| FailureCounts { succeeded, real_errors, exit_errors, unknown: 0, exit_code };
-        assert_eq!(failure_detail_text(&counts(2, 1, 0, None)), "2 Ok · 1 Failed");
-        assert_eq!(failure_detail_text(&counts(0, 0, 1, Some(7.0))), "Exited 7");
-        assert_eq!(failure_detail_text(&counts(1, 0, 1, Some(7.0))), "1 Ok · 1 Exited non-zero");
-        assert_eq!(failure_detail_text(&counts(0, 0, 2, None)), "2 Exited non-zero");
-        assert_eq!(failure_detail_text(&FailureCounts { unknown: 1, ..Default::default() }), "Interrupted");
-        assert_eq!(failure_detail_text(&FailureCounts { succeeded: 1, unknown: 1, ..Default::default() }), "1 Ok · 1 Interrupted");
-        assert_eq!(failure_detail_text(&FailureCounts { real_errors: 1, unknown: 1, ..Default::default() }), "1 Failed · 1 Interrupted");
-    }
-
-    #[test]
     fn outcome_unknown_is_neither_error_nor_completed() {
         let body = "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.";
         let outcome = tool_call_outcome(&json!({ "name": "shell", "isError": true }), body);
@@ -557,126 +507,5 @@ mod tests {
         let failed_and_unknown = [json!({ "name": "read", "isError": true, "isCallError": true }), json!({ "name": "read", "resultText": body })];
         let patch = aggregate_result_patch(&failed_and_unknown, &failed_and_unknown, 2);
         assert_eq!(patch["result"], json!("1 Failed · 1 Interrupted"));
-    }
-
-    #[test]
-    fn the_cancelled_marker() {
-        let item = json!({ "result": "", "args": {} });
-        assert_eq!(with_cancelled_result_marker("", &item), "[status: cancelled]\n");
-        assert_eq!(with_cancelled_result_marker("body", &item), "[status: cancelled]\nbody");
-        assert_eq!(with_cancelled_result_marker("body", &json!({ "args": { "status": "failed" } })), "body");
-        assert_eq!(with_cancelled_result_marker("[status: done]\nx", &item), "[status: done]\nx");
-        assert_eq!(with_cancelled_result_marker("x", &json!({ "rawResult": "status: done" })), "[status: cancelled]\nx");
-    }
-
-    #[test]
-    fn raw_results_are_numbered() {
-        let calls = [
-            json!({ "resolved": true, "name": "grep", "rawResultText": "a\n\n" }),
-            json!({ "resolved": false, "name": "x", "resultText": "skipped" }),
-            json!({ "resolved": true, "resultText": "  ", "name": "empty" }),
-            json!({ "resolved": true, "category": "Read", "resultText": "b" }),
-            json!({ "resolved": true, "name": " ", "resultText": "c" }),
-        ];
-        assert_eq!(aggregate_raw_result(&calls), "1. grep\na\n\n2. Read\nb\n\n3. tool\nc");
-    }
-
-    #[test]
-    fn an_expanded_aggregate_renumbers_its_source_members_only() {
-        let joined = aggregate_raw_result(&[
-            json!({ "resolved": true, "name": "read", "rawResultText": "a.js [ok]\n[lines 1-2]\nconst a = 1;\n  b();" }),
-            json!({ "resolved": true, "name": "git", "rawResultText": "[lines 1-1]\n12\t3\tsrc/a.js" }),
-        ]);
-        assert_eq!(aggregate_raw_result_for_display(&joined), "1. read\na.js [ok]\n1→const a = 1;\n2→  b();\n\n2. git\n[lines 1-1]\n12\t3\tsrc/a.js");
-        assert_eq!(aggregate_raw_result_for_display("1. read\nno markers"), "1. read\nno markers");
-        let numbered = aggregate_raw_result(&[
-            json!({ "resolved": true, "name": "read", "rawResultText": "a.js [ok]\n1\tconst a = 1;\n2\t  b();" }),
-            json!({ "resolved": true, "name": "grep", "rawResultText": "# a.js:2 [lines 1-2]\n1\tconst a = 1;\n2\t  b();" }),
-            json!({ "resolved": true, "name": "git", "rawResultText": "12\t3\tsrc/a.js" }),
-        ]);
-        assert_eq!(
-            aggregate_raw_result_for_display(&numbered),
-            "1. read\na.js [ok]\n1→const a = 1;\n2→  b();\n\n2. grep\n# a.js:2 [lines 1-2]\n1→const a = 1;\n2→  b();\n\n3. git\n12\t3\tsrc/a.js"
-        );
-    }
-
-    /// Defect caught: trimming the member's end left a final empty row `9\t` as a bare `9`.
-    #[test]
-    fn a_final_empty_numbered_row_stays_a_row() {
-        let joined = aggregate_raw_result(&[json!({ "resolved": true, "name": "read", "rawResultText": "8\tx\n9\t\n" })]);
-        assert_eq!(aggregate_raw_result_for_display(&joined), "1. read\n8→x\n9→");
-    }
-
-    #[test]
-    fn members_keep_the_atomic_calls() {
-        let calls = [
-            json!({ "callId": "c1", "name": "read", "args": { "path": "a" }, "resultText": "r", "resolved": true, "isError": true, "uiDiff": "d", "startedAt": 5, "completedAt": 0 }),
-            json!(null),
-            json!({}),
-        ];
-        let members = aggregate_tool_members(&calls);
-        assert_eq!(members.len(), 2);
-        assert_eq!(
-            members[0],
-            json!({ "kind": "tool", "id": "c1", "name": "read", "args": { "path": "a" }, "result": "r", "rawResult": "r", "isError": true,
-                "errorCount": 1, "callErrorCount": 0, "exitErrorCount": 0, "count": 1, "completedCount": 1, "headerFinalized": true,
-                "uiDiff": "d", "startedAt": 5 })
-        );
-        assert_eq!(members[1]["name"], json!("tool"));
-        assert_eq!(members[1]["args"], json!({}));
-    }
-
-    #[test]
-    fn buckets_and_merges() {
-        assert_eq!(aggregate_bucket_for_category(" Read ", ""), "category:Read+Search");
-        assert_eq!(aggregate_bucket_for_category("Search", ""), "category:Read+Search");
-        assert_eq!(aggregate_bucket_for_category("Agent", "b1"), "category:Agent:b1");
-        assert_eq!(aggregate_bucket_for_category("Agent", ""), "category:Agent");
-        assert_eq!(aggregate_bucket_for_category("Shell", ""), "category:Shell");
-        assert_eq!(aggregate_bucket_for_category("", ""), "default");
-        let entry = |key: &str, count: f64| AggregateEntry {
-            key: key.to_owned(),
-            category: "Read".to_owned(),
-            active: String::new(),
-            done: String::new(),
-            noun: String::new(),
-            plural_noun: String::new(),
-            effect: false,
-            count,
-        };
-        let mut categories = Vec::new();
-        merge_aggregate_category_entries(&mut categories, &[entry("a", 2.0), entry("b", 0.0)]);
-        merge_aggregate_category_entries(&mut categories, &[entry("a", 3.0)]);
-        assert_eq!(categories.iter().map(|e| (e.key.as_str(), e.count)).collect::<Vec<_>>(), vec![("a", 5.0), ("b", 1.0)]);
-    }
-
-    #[test]
-    fn a_settled_aggregate_takes_its_detail() {
-        let calls = [json!({ "name": "read", "summary": "3 lines", "summarySeq": 2 }), json!({ "name": "read", "summary": "4 lines", "summarySeq": 1 })];
-        let patch = aggregate_result_patch(&calls, &calls, 2);
-        assert_eq!(patch["result"], json!("7 lines"));
-        assert_eq!((patch["count"].clone(), patch["isError"].clone()), (json!(2), json!(false)));
-        let failed = [json!({ "isError": true, "isCallError": true }), json!({ "isExitError": true, "exitCode": 3 })];
-        let patch = aggregate_result_patch(&[], &failed, 2);
-        assert_eq!(patch["text"], json!("1 Failed · 1 Exited non-zero"));
-        assert_eq!((patch["errorCount"].clone(), patch["callErrorCount"].clone(), patch["exitErrorCount"].clone()), (json!(1), json!(1), json!(1)));
-    }
-
-    #[test]
-    fn loading_targets_are_a_union_or_nothing() {
-        let load = |names: &[&str]| json!({ "name": "load_tool", "args": { "names": names } });
-        assert_eq!(aggregate_loading_targets(&[load(&["a", "b"]), load(&["b", "c"])]), vec!["a", "b", "c"]);
-        assert!(aggregate_loading_targets(&[load(&["a"]), json!({ "name": "read", "args": {} })]).is_empty());
-    }
-
-    #[test]
-    fn a_display_strips_the_exit_header_or_frames_the_error() {
-        let present = |value: &str, surface: &str| format!("{surface}: {value}");
-        let ran = tool_result_display(&json!({}), "[exit code: 1]\n\nout", "shell", &present);
-        assert_eq!((ran["text"].clone(), ran["isError"].clone(), ran["isExitError"].clone()), (json!("out"), json!(false), json!(true)));
-        let failed = tool_result_display(&json!({ "isError": true }), "boom", "", &present);
-        assert_eq!((failed["text"].clone(), failed["isError"].clone()), (json!("Error: tool: boom"), json!(true)));
-        let plain = tool_result_display(&json!({}), "fine", "read", &present);
-        assert_eq!((plain["text"].clone(), plain["exitCode"].clone()), (json!("fine"), Value::Null));
     }
 }

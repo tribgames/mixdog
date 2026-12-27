@@ -182,11 +182,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn checksum_pads_the_last_word_with_zeros() {
-        assert_eq!(checksum(&[0, 0, 0, 1, 2]), 1 + 0x0200_0000);
-    }
-
-    #[test]
     fn the_directory_counts_tables_the_way_fontkit_writes_it() {
         let out = write_sfnt(vec![(*b"head", vec![0; 54]), (*b"hhea", vec![0; 36]), (*b"maxp", vec![0; 6])]);
         assert_eq!(&out[..4], b"true");

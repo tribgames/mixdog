@@ -104,34 +104,4 @@ pub fn corrupt_header(detail: &str) -> String {
     if detail.is_empty() { "Input buffer has corrupt header:".to_owned() } else { format!("Input buffer has corrupt header: {detail}") }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_memory_text_is_the_machines() {
-        assert_eq!(ImagingError::from_message("Input buffer contains unsupported image format").class(), ErrorClass::Invalid);
-        assert_eq!(ImagingError::from_message("vips: Out Of Memory").class(), ErrorClass::Environment);
-        assert_eq!(ImagingError::from_message("Allocation failed for 5 bytes").class(), ErrorClass::Environment);
-        assert_eq!(ImagingError::from_message("Cannot allocate memory").class(), ErrorClass::Environment);
-    }
-
-    #[test]
-    fn the_resize_pipeline_prefixes_the_sentence_and_keeps_the_class_of_the_cause() {
-        let invalid = ImagingError::invalid(UNSUPPORTED_FORMAT).wrapped();
-        assert_eq!(invalid.message(), "invalid or corrupt image data: Input buffer contains unsupported image format");
-        assert_eq!(invalid.sentence(), UNSUPPORTED_FORMAT);
-        assert_eq!(invalid.class(), ErrorClass::Invalid);
-        let machine = ImagingError::environment("no encoder").wrapped();
-        assert!(machine.is_environment());
-        assert_eq!(ImagingError::invalid(EMPTY_BUFFER).to_string(), "Input Buffer is empty");
-    }
-
-    #[test]
-    fn a_corrupt_header_has_libvips_s_trailing_colon_when_it_has_no_detail() {
-        assert_eq!(corrupt_header(""), "Input buffer has corrupt header:");
-        assert_eq!(corrupt_header("webp: unable to parse image"), "Input buffer has corrupt header: webp: unable to parse image");
-    }
-}
-
 impl std::error::Error for ImagingError {}

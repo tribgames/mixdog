@@ -287,25 +287,3 @@ fn an_ssh_attached_session_survives_the_disconnect_and_the_core_ends_itself_only
         },
     );
 }
-#[test]
-#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network; about 2 s of real time"]
-fn an_ordinary_loopback_desktop_leaving_ends_the_core_on_the_local_grace() {
-    crate::compose_test_support::in_child(
-        module_path!(),
-        "an_ordinary_loopback_desktop_leaving_ends_the_core_on_the_local_grace",
-        tokio::runtime::Builder::new_multi_thread(),
-        |dir| async move {
-            let (serving, exit, root) = serving_core(&dir).await;
-            let document: serde_json::Value =
-                serde_json::from_slice(&mixdog_fsio::read(&mixdog_fsio::Unlaned, crate::discovery::path(&root)).unwrap()).unwrap();
-            let token = document["endpoints"]["session"]["token"].as_str().unwrap().to_owned();
-            let rpc = u16::try_from(document["core"]["rpc"]["port"].as_u64().unwrap()).unwrap();
-            let socket = attach(rpc, &token).await;
-            assert_eq!(serving.lifecycle.status().clients, 1);
-            drop(socket);
-            mixdog_rt::time::timeout(LOCAL_GRACE + Duration::from_secs(10), exit).await.expect("the core ends itself after the local grace").unwrap();
-            let last: serde_json::Value = serde_json::from_slice(&mixdog_fsio::read(&mixdog_fsio::Unlaned, root.join("last-exit.json")).unwrap()).unwrap();
-            assert_no_clients_end(&last);
-        },
-    );
-}

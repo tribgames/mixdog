@@ -30,7 +30,6 @@ use mixdog_core_api::domain::approval::ApprovalKind;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::mock::MockApprovalGate;
 use mixdog_core_api::domain::mock::MockCodec;
-use mixdog_core_api::domain::mock::MockExecutions;
 use mixdog_core_api::domain::mock::MockFileService;
 use mixdog_core_api::domain::mock::MockProcessManager;
 use mixdog_core_api::domain::mock::MockProgress;
@@ -61,7 +60,6 @@ use mixdog_core_api::domain::tool::ToolIo;
 use mixdog_core_api::domain::tool::ToolOutcome;
 use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolPart;
-use mixdog_core_api::domain::tool::ToolProgress;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_protocol::ApprovalResolution;
 use mixdog_protocol::JsonValue;
@@ -192,11 +190,6 @@ impl Harness {
 
     fn with_policy(script: Vec<Attempt>, policy: RetryPolicy) -> Self {
         Self { provider: Scripted::with_policy(script, policy), ..Self::new(Vec::new()) }
-    }
-
-    fn with_tail(mut self, context: mixdog_agent::tail_rules::TailContext) -> Self {
-        self.tail = Some(Arc::new(mixdog_agent::tail_rules::RuleTailReminder { context, rules: crate::feature_rules::KOREAN_ON_OPUS }));
-        self
     }
 
     fn run(&self, config: RunConfig, tools: Vec<Arc<dyn Tool>>, messages: Vec<AgentMessage>) -> Run {

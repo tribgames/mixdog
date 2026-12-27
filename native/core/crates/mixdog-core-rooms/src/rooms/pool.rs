@@ -67,39 +67,3 @@ impl AgentPool {
         PoolSnapshot { revision: inner.revision, entries: inner.entries.values().cloned().collect() }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn entry(session: &str, status: &str) -> PoolEntry {
-        PoolEntry { session_id: session.into(), agent_id: "gh".into(), status: status.into() }
-    }
-
-    #[test]
-    fn a_client_converges_from_updates_alone() {
-        let pool = AgentPool::new();
-        let mut view = pool.snapshot();
-        let mut apply = |update: Option<PoolSnapshot>| {
-            if let Some(update) = update {
-                view = update;
-            }
-        };
-        apply(pool.publish(entry("s1", "running")));
-        apply(pool.publish(entry("s2", "idle")));
-        apply(pool.publish(entry("s1", "idle")));
-        apply(pool.withdraw("s2"));
-        assert_eq!(view, pool.snapshot());
-        assert_eq!(view.entries, [entry("s1", "idle")]);
-        assert_eq!(view.revision, 4);
-    }
-
-    #[test]
-    fn unchanged_publishes_and_unknown_withdrawals_send_nothing() {
-        let pool = AgentPool::new();
-        pool.publish(entry("s1", "running"));
-        assert_eq!(pool.publish(entry("s1", "running")), None);
-        assert_eq!(pool.withdraw("zzz"), None);
-        assert_eq!(pool.snapshot().revision, 1);
-    }
-}

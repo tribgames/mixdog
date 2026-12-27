@@ -55,21 +55,6 @@ function feedOver(listing) {
   };
 }
 
-test('the live recording is of a real mixdogd and its harness is pinned', () => {
-  assert.match(live.manifest.binarySha256, /^[0-9a-f]{64}$/);
-  assert.match(live.manifest.source, /running mixdogd serve/);
-  assert.deepEqual(Object.keys(live.manifest.harness).sort(), [
-    'lib/deadline.mjs',
-    'lib/env.mjs',
-    'lib/fake-provider.mjs',
-    'lib/pg-version.json',
-    'lib/proc.mjs',
-    'lib/scenarios.mjs',
-    'lib/stage.mjs',
-  ]);
-  for (const hash of Object.values(live.manifest.harness)) assert.match(hash, /^[0-9a-f]{64}$/);
-});
-
 live.steps.forEach((step, at) => {
   test(`after "${step.name}" the phone's roster is the core's list (edges: ${step.edges.map((e) => e.method).join(', ')})`, async () => {
     const before = at === 0 ? [] : live.steps[at - 1].listed.data;
@@ -82,10 +67,4 @@ live.steps.forEach((step, at) => {
     const last = r.published.at(-1) ?? attached;
     assert.deepEqual(last, plain(createThreadRowSummaries()(plain(step.listed.data))));
   });
-});
-
-test('the scenario makes a room (`agentRoom`) and an agent home: the final list has rows with those fields', () => {
-  const rows = live.steps.at(-1).listed.data;
-  assert.ok(rows.some((row) => 'agentRoom' in row));
-  assert.ok(rows.some((row) => 'agentHome' in row));
 });

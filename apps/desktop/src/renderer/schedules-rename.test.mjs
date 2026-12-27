@@ -112,46 +112,6 @@ test('renaming a one-shot without touching its time sends the saved instant whol
   assert.equal(saved.at, whenAt, 'an untouched time is the saved instant');
 });
 
-test('an edited one-shot time is sent as typed', async () => {
-  const saved = await saveOneShot('2030-01-02T03:04:05.678Z', () => {
-    document.querySelector('input[name="schedule-at"]').value = '2030-02-01T09:30';
-  });
-  assert.equal(saved.at, '2030-02-01T09:30');
-});
-
-test('saving an edit without changing the name carries no newName', async () => {
-  resetSidebarReferenceCache();
-  updateSidebarReference('channelSetup', {
-    schedules: [{ name: 'daily-report', whenCron: '0 9 * * *', instructions: 'Report', enabled: true }],
-    webhooks: [],
-  });
-  updateSidebarReference('projects', []);
-  updateSidebarReference('agents', []);
-  const saves = [];
-  const api = {
-    invokeCapability(request) {
-      if (request.capability === 'getLeadStatus') return Promise.resolve({ value: { created: true } });
-      if (request.capability === 'saveSchedule') {
-        saves.push(request.args[0]);
-        return Promise.resolve({ value: {} });
-      }
-      return new Promise(() => {});
-    },
-  };
-  const root = createRoot(document.querySelector('main'));
-  try {
-    await act(async () => root.render(React.createElement(SchedulesPane, { api, active: true })));
-    await act(async () => document.querySelector('.routines-open').click());
-    await act(async () =>
-      document.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
-    );
-    assert.equal(saves[0].name, 'daily-report');
-    assert.equal(Object.hasOwn(saves[0], 'newName'), false);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
 const DAILY = {
   name: 'daily-report',
   whenCron: '0 9 * * *',

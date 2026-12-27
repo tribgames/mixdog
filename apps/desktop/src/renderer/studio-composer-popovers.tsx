@@ -18,8 +18,10 @@ import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
+import { usePhoneSurfaceMarked } from './mobile-surface';
 import { MxIcon } from './MxIcon';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
+import { studioChipFace } from './studio-option-select';
 import type { StudioSliderRow } from './studio-route-menu-model';
 import { StudioSliderPane } from './studio-route-menu-panes';
 import { useSurfaceActive } from './surface-activity';
@@ -107,8 +109,9 @@ const seconds = (value: number) => t('{{seconds}}s', { seconds: value });
 /** A model that takes its length as a range: a chip of the length, opening its slider. */
 export function StudioDurationChip({ slider }: { slider: StudioSliderRow }) {
   const popover = useStudioPopover(240, 96, 'start', 'above');
-  return (
-    <div className="mx-select-root context-pill-select studio-option-chip" data-trigger-style="default">
+  const phone = usePhoneSurfaceMarked();
+  return studioChipFace(phone, <Timer size={14} aria-hidden="true" />, (className, leading) => (
+    <div className={`mx-select-root ${className}`} data-trigger-style="default">
       <button
         {...popover.trigger}
         type="button"
@@ -119,9 +122,7 @@ export function StudioDurationChip({ slider }: { slider: StudioSliderRow }) {
         data-tooltip-side="top"
         disabled={slider.disabled}
       >
-        <span className="mx-select-leading">
-          <Timer size={14} aria-hidden="true" />
-        </span>
+        {leading && <span className="mx-select-leading">{leading}</span>}
         <span className="mx-select-value">{seconds(slider.value)}</span>
         <MxIcon name="chevron-down" size={16} />
       </button>
@@ -138,7 +139,7 @@ export function StudioDurationChip({ slider }: { slider: StudioSliderRow }) {
         </>
       )}
     </div>
-  );
+  ));
 }
 
 /** Where a price shows, whichever state it is in: it holds the focus while the price is checked again. */

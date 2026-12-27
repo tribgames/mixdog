@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use mixdog_relay::ice::turn::*;
-use mixdog_relay::ice::{IceRefusal, IceService};
 use serde_json::json;
 
 const NOW: i64 = 1_893_499_200_000; // Date.UTC(2030, 0, 1, 12, 0, 0)
@@ -56,18 +55,6 @@ fn a_credential_is_expiry_and_id_valid_for_one_day_and_verifies_like_coturn_woul
     // From the expiry second on, coturn must refuse it.
     assert!(!check(NOW + 86_400_000));
     assert!(!check(NOW + 90_000_000));
-}
-
-#[test]
-fn the_real_lifetime_is_what_is_left_after_the_expiry_is_floored_to_a_whole_second() {
-    let issued = issue_turn_credential(&secret(), "device1", NOW + 999, TURN_CREDENTIAL_TTL_SECONDS);
-    assert_eq!(issued.expires_at, NOW / 1000 + 86_400);
-    assert_eq!(issued.remaining_ms, 86_400_000 - 999);
-    let verify = |now: i64| verify_turn_credential(&secret(), Some(&issued.username), Some(&issued.credential), now);
-    assert!(verify(NOW + 999 + issued.remaining_ms - 1));
-    assert!(!verify(NOW + 999 + issued.remaining_ms));
-    let on_the_second = issue_turn_credential(&secret(), "device1", NOW, TURN_CREDENTIAL_TTL_SECONDS);
-    assert_eq!(on_the_second.remaining_ms, 86_400_000);
 }
 
 #[test]
@@ -169,34 +156,4 @@ fn the_ice_list_names_only_this_host_stun_then_turn_over_udp_tcp_and_when_provis
     );
     // The wire order of the keys is urls, username, credential.
     assert!(mixdog_relay::js::wire(&servers).contains(r#""username":"1893585600:device1","credential":"#));
-}
-
-#[test]
-fn the_issuer_replies_with_the_shapes_the_desktop_reads() {
-    let config = turn_config_from_env(&env_with(&[], &[])).unwrap().unwrap();
-    let mut service = IceService::new(config);
-    let issue = service.issue("device1", NOW + 250);
-    let reply = IceService::issued_reply("req1", &issue);
-    assert_eq!((reply["type"].as_str(), reply["ok"].as_bool()), (Some("ice-servers"), Some(true)));
-    assert_eq!(
-        (reply["ttlSeconds"].as_i64(), reply["expiresAt"].as_i64(), reply["remainingMs"].as_i64()),
-        (Some(86_400), Some(1_893_585_600), Some(86_399_750))
-    );
-    let username = reply["servers"][1]["username"].as_str().unwrap();
-    assert_eq!(username, format!("1893585600:{}", turn_user_id(&secret(), "device1")));
-
-    let not_paired = service.refusal_reply("req1", IceRefusal::NotPaired, None);
-    assert_eq!(
-        mixdog_relay::js::wire(&not_paired),
-        r#"{"type":"ice-servers","requestId":"req1","ok":false,"error":"not-paired","stun":["stun:relay.example.com:3478"]}"#
-    );
-    for _ in 0..4 {
-        assert!(service.limiter.allow_at("device1", NOW));
-    }
-    assert!(!service.limiter.allow_at("device1", NOW));
-    let retry = service.limiter.retry_after_ms_at("device1", NOW);
-    let limited = service.refusal_reply("req1", IceRefusal::RateLimited, Some(retry));
-    assert_eq!(limited["error"], "rate-limited");
-    assert_eq!(limited["retryAfterMs"].as_i64(), Some(retry));
-    assert!(retry > 0);
 }

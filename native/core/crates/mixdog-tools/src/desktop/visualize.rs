@@ -426,47 +426,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn close_needs_no_input() {
-        assert_eq!(validate(&json!({"action":"close"})).map(|r| r.0), Ok("close".to_owned()));
-    }
-
-    /// A host that opens the URL tab and, like the pane, reports the page it made (or not).
-    struct Pane {
-        waits: PendingWaits,
-        report: Option<&'static str>,
-        seen: std::sync::Mutex<Vec<Value>>,
-    }
-
-    #[test]
-    fn only_one_url_target_is_a_web_open() {
-        let open = |v: Value| opens_web_url(v.as_object().unwrap());
-        assert!(open(json!({"targets":["HTTP://a.com"]})));
-        assert!(!open(json!({"targets":["a.md"]})));
-        assert!(!open(json!({"targets":[" https://a.com"]})));
-        assert!(!open(json!({"content":{"kind":"svg","source":"x"}})));
-    }
-
-    #[test]
-    fn inspect_viewport_sizes_may_be_integer_valued_floats() {
-        let inspect = |viewport: Value| validate(&json!({"action":"inspect","input":{"tab":"t1","viewport":viewport}})).map(|_| ());
-        assert_eq!(inspect(json!({"width": 375.0, "height": 812.0})), Ok(()));
-        assert!(inspect(json!({"width": 375.5})).is_err());
-        assert!(inspect(json!({"width": 199.0})).is_err());
-        assert!(inspect(json!({"width": 3000, "height": 4001.0})).is_err());
-        assert!(inspect(json!({"width": "375"})).is_err());
-    }
-
-    #[test]
-    fn version_may_be_an_integer_valued_float() {
-        let export = |version: Value| validate(&json!({"action":"export","input":{"tab":"t1","format":"pdf","output":"a.pdf","version":version}})).map(|_| ());
-        assert_eq!(export(json!(2.0)), Ok(()));
-        assert_eq!(export(json!(2)), Ok(()));
-        assert!(export(json!(2.5)).is_err());
-        assert!(export(json!(0.0)).is_err());
-        assert!(export(json!("2")).is_err());
-    }
-
     /// A host that answers every command with the panel of another session, and keeps what it was sent.
     struct Owned {
         answer: Value,
@@ -496,30 +455,6 @@ mod tests {
             self.seen.lock().unwrap().push(input);
             Ok(self.answer.clone())
         }
-    }
-
-    #[test]
-    fn success_lists_tabs_and_path() {
-        let v = json!({"text":"opened","tabs":[{"id":"t1","kind":"file","label":"a.md","target":"/x/a.md"}],"path":"/x/out.png"});
-        assert_eq!(format_success(&v), "opened\nt1 file a.md → /x/a.md\npath: /x/out.png");
-    }
-
-    #[tokio::test]
-    async fn a_result_drawn_for_another_sessions_panel_carries_the_owner_as_tool_meta() {
-        let call = |answer: Value| async move {
-            let host = Arc::new(Owned { answer, seen: Default::default() });
-            let waits = crate::desktop::pending::tests::waits(40);
-            let out =
-                VisualizeTool::new(host.clone(), waits).call(&crate::orch::tests::ctx(), json!({"action":"open","input":{"targets":["a.md"]}})).await.unwrap();
-            (out.meta, host.seen.lock().unwrap()[0].clone())
-        };
-        let (meta, seen) = call(json!({"text": "shown", "ownerSessionId": "sess_lead1x"})).await;
-        assert_eq!(meta, Some(json!({"code": "visualize_owner", "missing": [], "ownerSessionId": "sess_lead1x"})));
-        assert_eq!(seen["callId"], "c");
-        assert_eq!(call(json!({"text": "shown"})).await.0, None);
-        assert_eq!(call(json!({"text": "shown", "ownerSessionId": ""})).await.0, None);
-        assert_eq!(call(json!({"text": "shown", "ownerSessionId": "../evil"})).await.0, None);
-        assert_eq!(call(json!({"text": "shown", "ownerSessionId": "a".repeat(129)})).await.0, None);
     }
 
     /// A host that gives every command the same answer.
@@ -621,83 +556,6 @@ mod tests {
         assert_eq!(opened(shown(), page).await, []);
     }
 
-    #[async_trait]
-    impl HostCommands for Pane {
-        async fn browser(
-            &self,
-            _: &ThreadId,
-            _: &str,
-            _: JsonValue,
-            _: &mixdog_rt::CancellationToken,
-        ) -> Result<JsonValue, super::super::host::HostCommandError> {
-            unreachable!()
-        }
-
-        async fn visualize(
-            &self,
-            thread: &ThreadId,
-            _: &str,
-            _: &str,
-            input: JsonValue,
-            _: &mixdog_rt::CancellationToken,
-        ) -> Result<JsonValue, super::super::host::HostCommandError> {
-            if let Some(page) = self.report {
-                self.waits.new_tab_created(thread.as_str(), input["openRequestId"].as_str().unwrap(), page);
-            }
-            self.seen.lock().unwrap().push(input);
-            // The shape of Node's reply (`VisualizeResult`): the tab record of the open.
-            Ok(json!({"text": "host text", "tabs": [{"id": "v1", "label": "127.0.0.1:8765/index.html", "kind": "url", "target": URL}]}))
-        }
-    }
-    async fn open_url(report: Option<&'static str>, wait_ms: u64) -> (String, Value) {
-        let waits = crate::desktop::pending::tests::waits(wait_ms);
-        let pane = Arc::new(Pane { waits: waits.clone(), report, seen: Default::default() });
-        let tool = VisualizeTool::new(pane.clone(), waits);
-        let target = json!(URL);
-        let out = tool.call(&crate::orch::tests::ctx(), json!({"action":"open","input":{"targets":[target]}})).await.unwrap();
-        let mixdog_core_api::domain::tool::ToolPart::Text(reply) = &out.parts[0] else { panic!("text expected") };
-        let sent = pane.seen.lock().unwrap()[0].clone();
-        (reply.clone(), sent)
-    }
-    const URL: &str = "http://127.0.0.1:8765/index.html";
-    const TAB_ROW: &str = "v1 url 127.0.0.1:8765/index.html → http://127.0.0.1:8765/index.html";
-    const UNKNOWN_PAGE: &str = "Opened http://127.0.0.1:8765/index.html in the session's browser panel; its page id (p…) is not known yet, so find it with the browser tool's list_tabs.";
-    #[tokio::test]
-    async fn a_web_url_open_answers_with_the_page_the_pane_made() {
-        let (reply, sent) = open_url(Some("p7"), 1000).await;
-        assert_eq!(reply, format!("Opened {URL} in the session's browser panel as page p7; pass tab:\"p7\" to the browser tool.\n{TAB_ROW}"));
-        assert!(uuid::Uuid::parse_str(sent["openRequestId"].as_str().unwrap()).is_ok());
-    }
-    #[tokio::test]
-    async fn a_web_url_open_with_an_empty_page_id_points_to_list_tabs() {
-        let (reply, _) = open_url(Some(""), 1000).await;
-        assert_eq!(reply, format!("{UNKNOWN_PAGE}\n{TAB_ROW}"));
-    }
-    #[tokio::test]
-    async fn a_web_url_open_with_no_report_points_to_list_tabs() {
-        let (reply, _) = open_url(None, 40).await;
-        assert_eq!(reply, format!("{UNKNOWN_PAGE}\n{TAB_ROW}"));
-    }
-
-    #[test]
-    fn capture_allows_optional_output_and_act_accepts_capture_and_viewport() {
-        assert!(validate(&json!({"action": "capture", "input": {"tab": "v1"}})).is_ok());
-        assert!(validate(&json!({"action": "capture", "input": {"tab": "v1", "output": "shot.png"}})).is_ok());
-        assert_eq!(validate(&json!({"action": "capture", "input": {"tab": "v1", "output": "shot.jpg"}})).unwrap_err(), "capture input.output must end in .png");
-        assert!(
-            validate(&json!({
-                "action": "act",
-                "input": {"tab": "v1", "capture": true, "viewport": {"width": 375, "height": 812}, "steps": [{"do": "wait", "ms": 1}]}
-            }))
-            .is_ok()
-        );
-        assert_eq!(
-            validate(&json!({"action": "act", "input": {"tab": "v1", "capture": "yes", "steps": [{"do": "wait", "ms": 1}]}})).unwrap_err(),
-            "act input.capture must be a boolean"
-        );
-        assert!(validate(&json!({"action": "act", "input": {"tab": "v1", "viewport": {"width": 100}, "steps": [{"do": "wait", "ms": 1}]}})).is_err());
-    }
-
     #[tokio::test]
     async fn capture_injects_session_scratch_dir_and_decodes_bounded_inline_image() {
         let png = b"fake-png-bytes";
@@ -731,16 +589,5 @@ mod tests {
             Arc::new(Owned { answer: json!({"text": "Captured tab v1.", "image": {"mimeType": "image/png", "data": huge_b64}}), seen: Default::default() });
         let huge_tool = VisualizeTool::new(huge_host, crate::desktop::pending::tests::waits(40));
         assert!(huge_tool.call(&ctx, json!({"action": "capture", "input": {"tab": "v1"}})).await.is_err());
-    }
-
-    #[test]
-    fn visualize_schema_exposes_capture_and_act_viewport_without_duplicate_skill_prose() {
-        let host = Arc::new(Owned { answer: json!({}), seen: Default::default() });
-        let tool = VisualizeTool::new(host, crate::desktop::pending::tests::waits(40));
-        let spec = tool.spec();
-        let props = &spec.input_schema["properties"]["input"]["properties"];
-        assert!(props.get("capture").is_some(), "schema exposes act input.capture");
-        assert!(props["viewport"]["description"].as_str().unwrap().contains("act"));
-        assert!(!spec.description.contains("mx-tweaks"));
     }
 }

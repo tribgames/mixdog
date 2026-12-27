@@ -5,31 +5,6 @@ use serde_json::{Value, json};
 
 use super::setup::VoiceSetup;
 
-/// `voiceFeatureStatus`: the `voice` member of `status domain:"features"`.
-pub fn voice_feature_status(status: &Value) -> Value {
-    json!({
-        "enabled": status["enabled"] == true,
-        "installed": status["installed"] == true,
-        "components": status["components"],
-        "installing": status["busy"] == true,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-
-    use super::*;
-
-    #[test]
-    fn feature_status_adds_installing_to_the_public_view() {
-        let status = json!({"enabled": true, "installed": false, "busy": true, "modelId": "standard", "info": {}, "components": {"whisper": true, "model": false, "ffmpeg": true}});
-        assert_eq!(
-            voice_feature_status(&status),
-            json!({"enabled": true, "installed": false, "components": {"whisper": true, "model": false, "ffmpeg": true}, "installing": true})
-        );
-    }
-}
-
 /// The same toggle the Built-in card uses, then the state read back. `error` is the last warning or
 /// failure the toggle reported (none: null); whether the state is the one asked for is the setup
 /// dispatcher's to judge.

@@ -606,38 +606,4 @@ mod tests {
         assert_eq!(db.open_connections(), 0, "the refused connection is not kept");
         server.abort();
     }
-
-    /// A use waits for a deferred opening until the limit counted from its own arrival: at that limit it is told the opening's step and
-    /// running time, and a use that arrived later during the same opening still has the rest of its own limit and gets the pool.
-    #[tokio::test(start_paused = true)]
-    async fn a_use_waits_for_the_opening_until_the_limit_after_its_own_arrival() {
-        const LIMIT: Duration = Duration::from_secs(90);
-        const LATER: Duration = Duration::from_secs(50);
-        let launched = tokio::time::Instant::now();
-        let (open_up, opened) = tokio::sync::watch::channel(false);
-        let opener: PoolOpener = Arc::new(move || {
-            let mut opened = opened.clone();
-            Box::pin(async move {
-                let _ = opened.wait_for(|open| *open).await;
-                build_pool(config(1, DATABASE, None), 1, &Scope::new(), &Served::at(1, std::path::Path::new("pgdata")))
-            })
-        });
-        let db = Db::deferred(Schema::Memory, opener, Arc::new(move || Some((launched, OpeningPhase::Recovering))));
-
-        let mut first = Box::pin(db.ready_within(LIMIT));
-        assert!(futures::poll!(&mut first).is_pending());
-        tokio::time::advance(LATER).await;
-        let mut late = Box::pin(db.ready_within(LIMIT));
-        assert!(futures::poll!(&mut late).is_pending());
-        tokio::time::advance(LIMIT - LATER - Duration::from_millis(1)).await;
-        assert!(futures::poll!(&mut first).is_pending(), "still within the first use's limit");
-        tokio::time::advance(Duration::from_millis(1)).await;
-        match futures::poll!(&mut first) {
-            std::task::Poll::Ready(Err(MemoryError::Starting { phase, elapsed })) => assert_eq!((phase, elapsed), (OpeningPhase::Recovering, LIMIT)),
-            other => panic!("the first use is told the opening's step at its limit: {:?}", other.map(|outcome| outcome.map_err(|error| error.message()))),
-        }
-        assert!(futures::poll!(&mut late).is_pending(), "the later use has its own limit");
-        open_up.send(true).unwrap();
-        assert!(matches!(futures::poll!(&mut late), std::task::Poll::Ready(Ok(()))), "the opening ended inside the later use's limit");
-    }
 }

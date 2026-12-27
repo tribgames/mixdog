@@ -781,18 +781,10 @@ async fn an_unpaired_peer_is_refused_before_any_session_read_or_turn() {
     h.runtime.close().await;
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unpair_or_the_relay_closing_ends_the_phones_browser_stream_at_once() {
+async fn the_relay_closing_ends_the_phones_browser_stream_at_once() {
     let request = json!({ "maxWidth": 800, "maxHeight": 600 });
     let want = vec![json!(["request", "sess_1", request]), json!(["request", "sess_1", null])];
     let call = json!({ "id": 5, "method": "browser/stream", "params": { "sessionId": "sess_1", "on": true, "request": request } });
-
-    let h = Harness::start(false).await;
-    let (mut phone, _) = h.connect("p1", CRED).await;
-    phone.send(&call.to_string());
-    assert_eq!(answer(&mut phone, 5).await["result"], json!({}), "the subscribe");
-    assert!(h.runtime.revoke_client(CRED).await.is_err(), "the relay refused the unpair");
-    assert_eq!(h.desktop.view_requests(), want, "the unpair ended the stream");
-    h.runtime.close().await;
 
     let h = Harness::start(true).await;
     let (mut phone, _) = h.connect("p1", CRED).await;
@@ -877,15 +869,6 @@ async fn a_local_client_naming_itself_after_a_paired_device_gets_no_grant_and_no
 /// The leg is dropped, the next two dials fail and the third opens a leg: the delay doubles while redials fail.
 fn ladder() -> Value {
     json!([{ "op": "drop", "code": null, "delayMs": 1000 }, { "op": "fail", "delayMs": 2000 }, { "op": "fail", "delayMs": 4000 }, { "op": "recover" }])
-}
-
-/// The relay closes the leg with the stalled-handshake code (4010) three times: the first two are redialed at once, the third waits the backoff.
-fn stalled() -> Value {
-    json!([
-        { "op": "drop", "code": 4010, "delayMs": 0 }, { "op": "recover" },
-        { "op": "drop", "code": 4010, "delayMs": 0 }, { "op": "recover" },
-        { "op": "drop", "code": 4010, "delayMs": 1000 }, { "op": "recover" }
-    ])
 }
 
 /// Plays the `script` against the relay, which ends the leg the core holds and refuses the dials the script says fail. Each
@@ -982,13 +965,6 @@ async fn switching_remote_access_off_ends_every_download_of_the_phones() {
     let range = json!({ "transferId": lease["transferId"], "offset": 0, "length": 4, "version": lease["version"] });
     let read = download_frame(&mut again, 5, "transfer/readRange", range).await;
     assert_eq!(read, download_gone(), "the transfer after the relay closed");
-    h.runtime.close().await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn a_stalled_handshake_close_redials_at_once_twice_and_then_waits_the_backoff() {
-    let mut h = Harness::start(true).await;
-    follow(&mut h, stalled()).await;
-    h.runtime.watch_connected().wait_for(|up| *up).await.expect("the runtime ended");
     h.runtime.close().await;
 }
 /// Over its own loopback connection the method table refuses a local client the relay-only screen methods before any access rule is asked

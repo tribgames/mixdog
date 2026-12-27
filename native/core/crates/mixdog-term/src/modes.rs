@@ -6,7 +6,7 @@
 //!
 //! 1. [`screen_entry_sequence`] before anything else (alternate screen, cleared, blinking bar cursor);
 //! 2. [`ModeEnv::extended_keys_on`] together with raw mode, before the first read;
-//! 3. [`background_sequence`] once the theme is known and [`BRACKETED_PASTE_ON`] while paste is wanted;
+//! 3. the theme's background once it is known and [`BRACKETED_PASTE_ON`] while paste is wanted;
 //! 4. [`ModeEnv::mouse_on`] once the session is ready;
 //! 5. [`restore_sequence`] at the end, through [`TerminalModes::take_restore`] so that it is written once.
 
@@ -80,30 +80,6 @@ pub fn restore_sequence() -> String {
 /// What the hard-exit timer writes before it ends the process.
 pub fn hard_exit_sequence() -> String {
     format!("{TERMINAL_MODE_RESET}{OSC_RESET_BACKGROUND}")
-}
-
-/// OSC 11 for a theme background `rgb(r,g,b)` (spaces allowed, each part clamped to 0-255); OSC 111 (the terminal's own
-/// background) when the text is not in that form.
-pub fn background_sequence(rgb: &str) -> String {
-    match parse_rgb(rgb) {
-        Some([r, g, b]) => format!("\x1b]11;rgb:{r:02x}{r:02x}/{g:02x}{g:02x}/{b:02x}{b:02x}\x07"),
-        None => OSC_RESET_BACKGROUND.to_string(),
-    }
-}
-
-fn parse_rgb(text: &str) -> Option<[u8; 3]> {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace() && *c != '\u{feff}').collect();
-    let inner = compact.strip_prefix("rgb(")?.strip_suffix(')')?;
-    let mut parts = inner.split(',');
-    let mut out = [0u8; 3];
-    for slot in &mut out {
-        let part = parts.next()?;
-        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        *slot = u8::try_from(part.parse::<u128>().unwrap_or(u128::MAX).min(255)).ok()?;
-    }
-    parts.next().is_none().then_some(out)
 }
 
 /// The latch that makes the restore of the terminal happen once, whoever asks first (the end of the session, a signal,
@@ -217,14 +193,6 @@ mod tests {
     }
 
     #[test]
-    fn the_entry_order() {
-        assert_eq!(
-            screen_entry_sequence(),
-            "\x1b[?1006l\x1b[?1005l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[>0s\x1b[?25l\x1b[?1049h\x1b[?1006l\x1b[?1005l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?2004l\x1b[>0s\x1b[?25l\x1b[2J\x1b[H\x1b[5 q"
-        );
-    }
-
-    #[test]
     fn the_restore_order_and_its_latch() {
         let restore = restore_sequence();
         assert!(restore.starts_with(TERMINAL_MODE_RESET));
@@ -238,56 +206,6 @@ mod tests {
         assert!(modes.take_restore());
         assert!(!modes.take_restore());
         assert!(modes.is_restored());
-    }
-
-    #[test]
-    fn the_mouse_modes_follow_the_environment() {
-        assert_eq!(env(&[]).mouse_on(), "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1007l\x1b[>1s");
-        assert_eq!(env(&[("WT_SESSION", "x")]).mouse_on(), "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1007l");
-        for off in ["0", "false", "No", "OFF"] {
-            assert_eq!(env(&[("MIXDOG_TUI_MOUSE", off)]).mouse_on(), "", "{off}");
-        }
-        for on in ["", "1", "on", " 0", "off "] {
-            assert!(env(&[("MIXDOG_TUI_MOUSE", on)]).mouse, "{on:?}");
-        }
-    }
-
-    #[test]
-    fn the_extended_keys_follow_the_gate() {
-        assert_eq!(env(&[("WT_SESSION", "x")]).extended_keys_on(), "\x1b[>1u\x1b[>4;2m");
-        assert_eq!(env(&[]).extended_keys_on(), "");
-    }
-
-    #[test]
-    fn the_background() {
-        assert_eq!(background_sequence("rgb(0, 128, 255)"), "\x1b]11;rgb:0000/8080/ffff\x07");
-        assert_eq!(background_sequence("rgb(999,1,2)"), "\x1b]11;rgb:ffff/0101/0202\x07");
-        for bad in ["", "#112233", "rgb(1,2)", "rgb(1,2,3,4)", "rgb(a,b,c)", "rgba(1,2,3)"] {
-            assert_eq!(background_sequence(bad), "\x1b]111\x07", "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn the_wheel_zoom_passthrough_restores_after_the_delay() {
-        let modes = TerminalModes::new(env(&[]));
-        let mut restore = MouseTrackingRestore::new(modes);
-        let t0 = Instant::now();
-        assert_eq!(restore.passthrough(t0).unwrap(), "\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?1007l");
-        assert!(restore.poll(t0 + Duration::from_millis(699)).is_none());
-        assert_eq!(restore.poll(t0 + Duration::from_millis(700)).unwrap(), "\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?1007l");
-        assert!(restore.poll(t0 + Duration::from_secs(5)).is_none());
-    }
-
-    #[test]
-    fn a_second_passthrough_replaces_the_pending_restore() {
-        let modes = TerminalModes::new(env(&[]));
-        let mut restore = MouseTrackingRestore::new(modes);
-        let t0 = Instant::now();
-        restore.passthrough(t0);
-        let t1 = t0 + Duration::from_millis(500);
-        restore.passthrough(t1);
-        assert!(restore.poll(t0 + Duration::from_millis(700)).is_none());
-        assert!(restore.poll(t1 + MOUSE_RESTORE_DELAY).is_some());
     }
 
     #[test]

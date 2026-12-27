@@ -40,6 +40,9 @@ use std::sync::Arc;
 
 use mixdog_term::frame::Grid;
 use mixdog_term::selection::SelectionState;
+use mixdog_tui_widgets::panels::btw_panel::BtwPanelState;
+use mixdog_tui_widgets::panels::context_panel::ContextPanelState;
+use mixdog_tui_widgets::panels::usage_panel::UsagePanelState;
 use mixdog_tui_widgets::picker::state::PickerState;
 use mixdog_tui_widgets::question::QuestionState;
 use serde_json::Value;
@@ -139,6 +142,12 @@ pub struct AppState {
     /// The frame's width and the rows the layout budgeted for the picker, as the last frame had them (the page keys read them).
     pub(crate) view_columns: usize,
     pub(crate) picker_visible_rows: usize,
+    /// What the context, usage and `/btw` panels keep while open, and the rows the last frame reserved for the panel on screen
+    /// (their page moves read them).
+    pub(crate) context_state: ContextPanelState,
+    pub(crate) usage_state: UsagePanelState,
+    pub(crate) btw_state: BtwPanelState,
+    pub(crate) floating_panel_rows: usize,
     pub(crate) provider_prompt: Option<TextPrompt>,
     pub(crate) settings_prompt: Option<TextPrompt>,
     /// The `writeTokens` of the text-entry prompts (module-global in Node): provider, then settings.
@@ -233,8 +242,6 @@ pub struct AppState {
     /// The terminal mode writes and the restore of mouse tracking after a ctrl+wheel zoom.
     pub(crate) terminal: Option<mixdog_term::guard::TerminalRestorer>,
     pub(crate) zoom: Option<mixdog_term::modes::MouseTrackingRestore>,
-    #[cfg(test)]
-    pub(crate) zoom_clock: Option<std::rc::Rc<std::cell::Cell<std::time::Instant>>>,
     /// The pastes waiting for a read that blocks.
     pub(crate) paste: paste_jobs::PasteJobs,
 }
@@ -255,6 +262,10 @@ impl AppState {
             picker_highlight: None,
             view_columns: 80,
             picker_visible_rows: 0,
+            context_state: ContextPanelState::default(),
+            usage_state: UsagePanelState::default(),
+            btw_state: BtwPanelState::default(),
+            floating_panel_rows: 0,
             provider_prompt: None,
             settings_prompt: None,
             write_tokens: [0; 2],
@@ -320,8 +331,6 @@ impl AppState {
             text_entry: None,
             terminal: None,
             zoom: None,
-            #[cfg(test)]
-            zoom_clock: None,
             paste: paste_jobs::PasteJobs::default(),
         }
     }

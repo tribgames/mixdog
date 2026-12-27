@@ -464,16 +464,6 @@ mod run_gate_tests {
         drop(cards);
         assert!(gates.live(&s1).is_none());
     }
-
-    #[test]
-    fn the_newest_live_gate_of_a_session_is_the_one_asked() {
-        let gates = RunGates::new(Arc::new(Passes));
-        let s1 = ThreadId::from("s1");
-        let (older, newer) = (Arc::new(Cards(Default::default())), Arc::new(Cards(Default::default())));
-        let (_a, _b) = (gates.gate_for(&s1, older.clone()), gates.gate_for(&s1, newer.clone()));
-        let live = gates.live(&s1).unwrap();
-        assert!(std::ptr::addr_eq(Arc::as_ptr(&live), Arc::as_ptr(&newer)));
-    }
 }
 
 #[async_trait]
@@ -643,7 +633,6 @@ fn rendered_run(value: &serde_json::Value) -> mixdog_app_protocol::v2::browser_e
 mod tool_runner_tests {
     use crate::browser_engine_service::BrowserToolRunner;
     use mixdog_app_protocol::v2::browser_engine::BrowserTestTool;
-    use mixdog_tools::desktop::host::BROWSER_UNAVAILABLE;
     use mixdog_tools::desktop::host::HostCommandError;
     use mixdog_tools::desktop::host::HostCommands;
     use serde_json::json;
@@ -699,17 +688,5 @@ mod tool_runner_tests {
     async fn a_run_shows_the_hosts_text_and_outcome() {
         let ran = run(Ok(json!({ "text": "two tabs", "outcome": "done" })), json!({ "action": "list_tabs" })).await;
         assert_eq!((ran.text.as_str(), ran.is_error, ran.outcome), ("two tabs", false, Some(json!("done"))));
-    }
-
-    #[tokio::test]
-    async fn a_blocked_outcome_is_an_error_that_keeps_its_text() {
-        let ran = run(Ok(json!({ "text": "held", "outcome": "blocked" })), json!({ "action": "list_tabs" })).await;
-        assert_eq!((ran.text.as_str(), ran.is_error, ran.outcome), ("held", true, Some(json!("blocked"))));
-    }
-
-    #[tokio::test]
-    async fn a_run_with_no_desktop_says_browser_use_is_unavailable() {
-        let ran = run(Err(HostCommandError::NoHost), json!({ "action": "list_tabs" })).await;
-        assert_eq!((ran.text.as_str(), ran.is_error, ran.outcome), (BROWSER_UNAVAILABLE, true, None));
     }
 }

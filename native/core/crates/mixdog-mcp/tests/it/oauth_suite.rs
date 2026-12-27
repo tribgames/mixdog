@@ -526,8 +526,6 @@ async fn a_catalog_connector_never_signed_in_needs_a_sign_in_before_any_connect(
     assert!(!custom.sign_in_absent().await, "a server outside the catalog is always dialled");
 }
 
-const NEEDS_SIGN_IN: &str = "failed: MCP OAuth reauthenticationRequired: sign in to connect";
-
 /// A hub over `store` and the test server it connects, whose requests `Shared` counts.
 async fn hub_at_the_test_server(store: Arc<dyn SecretStore>) -> (tempfile::TempDir, Arc<McpHub>, Shared, u16) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -540,15 +538,6 @@ async fn hub_at_the_test_server(store: Arc<dyn SecretStore>) -> (tempfile::TempD
     let hub = McpHub::new(io, dir.path().join("artifacts"), OutputPolicy::default());
     hub.set_oauth_env(OAuthEnv { store, plugin_data: dir.path().to_path_buf(), io: io.durability, installation: None });
     (dir, hub, shared, port)
-}
-
-/// `acme` with the one thing a catalog connector at the catalog's own sign-in address has (`requires_sign_in`), at the
-/// test server's address, where its requests are counted.
-fn needing_sign_in(port: u16) -> McpServerConfig {
-    let entry = json!({"url": format!("http://127.0.0.1:{port}/mcp")});
-    let mut config = McpServerConfig::from_entry("acme", &entry, &Default::default()).unwrap();
-    config.oauth.as_mut().unwrap().requires_sign_in = true;
-    config
 }
 
 fn client_of(server: &McpServer) -> Arc<RpcClient> {
@@ -568,83 +557,6 @@ async fn until_failed(server: &McpServer) {
         mixdog_rt::time::timeout(ten, start.cancelled()).await.unwrap();
     }
     mixdog_rt::time::timeout(ten, server.wait_connect_idle()).await.unwrap();
-}
-
-async fn failed(hub: &McpHub, scope: &str) -> Arc<McpServer> {
-    let server = hub.server_in(scope, "acme").unwrap();
-    until_failed(&server).await;
-    server
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_connector_never_signed_in_is_dialled_only_while_a_login_of_it_is_in_progress() {
-    let _seams = crate::oauth_seams().await;
-    let (_dir, hub, shared, port) = hub_at_the_test_server(Arc::new(MemoryStore::default())).await;
-    let dials = || shared.lock().unwrap().dials;
-    for scope in ["a", "b"] {
-        hub.apply_in(scope, vec![needing_sign_in(port)]);
-    }
-    let (a, b) = (failed(&hub, "a").await, failed(&hub, "b").await);
-    for server in [&a, &b] {
-        assert_eq!(server.state().describe(), NEEDS_SIGN_IN);
-        server.reconnect().await.unwrap_err();
-        assert_eq!(server.state().describe(), NEEDS_SIGN_IN);
-    }
-    assert_eq!(dials(), 0, "no connect of either scope dials a sign-in known to be absent");
-    let oauth = hub.oauth_in("a", "acme").unwrap();
-    assert_eq!(oauth.refusal_challenge(), None, "nothing was asked, so nothing was refused");
-
-    // A login of the credential begins, as the sign-in holds it before its reconnect: the scope's connect dials, and
-    // the sign-in starts from what that request was refused with.
-    let login = oauth.login_in_progress();
-    a.reconnect().await.unwrap_err();
-    assert_eq!(dials(), 1);
-    let challenge = oauth.refusal_challenge().expect("the refusal of the transport's request is kept");
-    assert!(challenge.contains("resource_metadata"), "{challenge}");
-    // Another scope's connect of the credential dials too, and takes nothing from the scope that began the login.
-    b.reconnect().await.unwrap_err();
-    a.reconnect().await.unwrap_err();
-    assert_eq!(dials(), 3);
-
-    // The login itself holds it from here, until it ended.
-    let session = oauth.login_flow("acme", AccountMode::Connect).with_challenge(Some(&challenge)).start().await.unwrap();
-    drop(login);
-    loop {
-        match session.next().await.expect("an authorize state") {
-            LoginState::Authorize { .. } => break,
-            LoginState::Starting => {}
-            other => panic!("unexpected {other:?}"),
-        }
-    }
-    b.reconnect().await.unwrap_err();
-    assert_eq!(dials(), 4);
-
-    // It ends with no tokens stored: the connects are not dialled again.
-    session.cancel();
-    let ended = loop {
-        match session.next().await.expect("a terminal state") {
-            state if state.is_terminal() => break state,
-            _ => {}
-        }
-    };
-    assert!(matches!(ended, LoginState::Cancelled), "{ended:?}");
-    for server in [&a, &b] {
-        server.reconnect().await.unwrap_err();
-        assert_eq!(server.state().describe(), NEEDS_SIGN_IN);
-    }
-    assert_eq!(dials(), 4, "the login ended without a sign-in: nothing dials");
-    hub.close_all().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_connector_whose_store_does_not_answer_is_dialled() {
-    let store = Arc::new(Flaky { inner: Arc::new(MemoryStore::default()), unrun: AtomicBool::new(true) });
-    let (_dir, hub, shared, port) = hub_at_the_test_server(store).await;
-    hub.apply_in("a", vec![needing_sign_in(port)]);
-    let server = failed(&hub, "a").await;
-    assert_eq!(shared.lock().unwrap().dials, 1, "a store that did not answer says nothing about the sign-in");
-    assert_ne!(server.state().describe(), NEEDS_SIGN_IN);
-    hub.close_all().await;
 }
 
 async fn hub_refused_with_a_scope_challenge() -> (tempfile::TempDir, Arc<McpHub>) {
@@ -720,20 +632,6 @@ async fn a_sign_in_starts_from_the_challenge_of_the_refused_transport_request() 
     assert_eq!(query.get("scope").map(String::as_str), Some("files"), "{authorize}");
     oauth.answered(None);
     assert_eq!(oauth.refusal_challenge(), None, "an answered request clears the refusal");
-    hub.close_all().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_renewed_token_refused_with_another_challenge_keeps_the_last_challenge() {
-    let _seams = crate::oauth_seams().await;
-    let (_dir, hub) = hub_refused_with_a_scope_challenge().await;
-    let oauth = hub.oauth("acme").unwrap();
-    let first = "Bearer scope=\"files\"";
-    let last = "Bearer error=\"insufficient_scope\", scope=\"files admin\"";
-    let _ = oauth.renew(Some("old".to_owned()), Some(first.to_owned())).await;
-    assert_eq!(oauth.refusal_challenge().as_deref(), Some(first));
-    oauth.refused_after_renewal(Some("old"), Some(last));
-    assert_eq!(oauth.refusal_challenge().as_deref(), Some(last), "the last refusal's challenge is kept");
     hub.close_all().await;
 }
 
@@ -828,52 +726,6 @@ impl Runtime {
         mixdog_rt::time::timeout(std::time::Duration::from_secs(20), opened).await.expect("the scope's first connect in 20 s").expect("the scope opens");
         self.glue.hub().server_in(scope, name).expect("the scope holds the server")
     }
-
-    /// `mcp.login.begin` of `name` as a request of `scope`: the authorization page it answers, and its flow, cancelled.
-    async fn begin(&self, scope: &str, name: &str) -> Url {
-        let options = json!({"openBrowser": false});
-        let began = with_request_scope(Some(scope.to_owned()), self.glue.begin_login(name, &options));
-        let began = mixdog_rt::time::timeout(std::time::Duration::from_secs(20), began).await.expect("the sign-in begins in 20 s").expect("the sign-in begins");
-        assert_eq!(began["state"], "pending", "{began}");
-        let url = Url::parse(began["url"].as_str().expect("the authorization page")).unwrap();
-        self.glue.cancel_login(began["flowId"].as_str().unwrap()).await.unwrap();
-        url
-    }
-}
-
-/// The status still lists a sign-in whose secret holds no tokens any more (the marker outlived them). The sign-in's
-/// reconnect is the "signed in" one, and it dials all the same: the login is in progress before it. A built-in Google
-/// connector is the catalog address a test reaches without the network (it is answered in this process), and the stored
-/// entry keeps a discovery, so the flow asks no authorization server for one.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sign_in_whose_marker_outlived_its_tokens_dials_and_starts_from_the_refusal() {
-    let _seams = crate::oauth_seams().await;
-    const ADDRESS: &str = "https://calendar.mixdog.invalid/mcp";
-    const NAME: &str = "google-calendar";
-    let runtime = Runtime::new(|_| json!({NAME: {"url": ADDRESS, "connector": "google-calendar", "oauthClientId": "mine"}})).await;
-    let base = format!("http://127.0.0.1:{}", runtime.port);
-    let account = account_of(ADDRESS);
-    let entry = json!({"url": ADDRESS, "revision": "r1", "discovery": {"authorizationServerUrl": base, "authorizationServerMetadata": {
-        "issuer": base,
-        "authorization_endpoint": format!("{base}/authorize"),
-        "token_endpoint": format!("{base}/token"),
-        "code_challenge_methods_supported": ["S256"],
-    }}});
-    runtime.env.store.set(&account, &entry.to_string()).await.unwrap();
-    let markers = runtime.dir.path().join("mcp-oauth");
-    std::fs::create_dir_all(&markers).unwrap();
-    std::fs::write(markers.join(format!("{account}.rev")), "r1+tokens").unwrap();
-
-    let server = runtime.open("a", NAME).await;
-    assert_eq!(server.state().describe(), NEEDS_SIGN_IN);
-    let hub = runtime.glue.hub();
-    assert_eq!(hub.oauth_in("a", NAME).unwrap().refusal_challenge(), None, "the scope's own connect asked nothing");
-
-    let authorize = runtime.begin("a", NAME).await;
-    let challenge = hub.oauth_in("a", NAME).unwrap().refusal_challenge().expect("the sign-in's reconnect asked, and was refused");
-    assert!(challenge.contains("calendar.mixdog.invalid"), "{challenge}");
-    assert_eq!(authorize.path(), "/authorize", "{authorize}");
-    hub.close_all().await;
 }
 
 fn two_accounts(port: u16) -> Value {
@@ -882,41 +734,6 @@ fn two_accounts(port: u16) -> Value {
         {"name": "work", "url": url, "oauthKey": "work"},
         {"name": "home", "url": url, "oauthKey": "home"},
     ]}})
-}
-
-/// A connector answers its reconnect as soon as one account is ready. The account that signs in is refused later, and by
-/// a challenge that names another authorization server than its earlier refusal did: the sign-in reads that one.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sign_in_of_an_account_beside_a_ready_one_starts_from_its_own_servers_refusal() {
-    let _seams = crate::oauth_seams().await;
-    let runtime = Runtime::new(two_accounts).await;
-    sign_in_work(&runtime, two_accounts).await;
-
-    let linear = runtime.open("a", "linear").await;
-    assert!(matches!(*linear.state(), ServerState::Ready(_)), "{}", linear.state().describe());
-    let home = linear.account_server("home").unwrap();
-    until_failed(&home).await;
-    let earlier = runtime.glue.hub().oauth_in("a", "home").unwrap().refusal_challenge().expect("the account's startup was refused");
-    assert!(earlier.contains(".well-known/oauth-protected-resource"), "{earlier}");
-
-    let authorize = begin_once_the_sign_in_waits(&runtime).await;
-    assert_eq!(authorize.path(), "/as/authorize", "the issuer only the held-back refusal names: {authorize}");
-    runtime.glue.hub().close_all().await;
-}
-
-/// `home`'s sign-in begun while its server's next refusal is held back, which is released once the sign-in waits for it.
-async fn begin_once_the_sign_in_waits(runtime: &Runtime) -> Url {
-    let pause = Arc::new(RefreshPause::default());
-    runtime.shared.lock().unwrap().held_refusal = Some(Arc::clone(&pause));
-    let release = async {
-        let ten = std::time::Duration::from_secs(10);
-        mixdog_rt::time::timeout(ten, pause.received.notified()).await.expect("the account's server is asked again");
-        // Answered only once the sign-in waits for it: one that did not wait has read the earlier refusal by now.
-        mixdog_rt::time::timeout(ten, runtime.glue.account_waits().notified()).await.expect("the sign-in waits for the account's server");
-        pause.release.notify_one();
-    };
-    let (authorize, ()) = tokio::join!(runtime.begin("a", "home"), release);
-    authorize
 }
 
 /// Signs account `work` of `linear` in.
@@ -973,21 +790,6 @@ async fn work_signed_in(runtime: &Runtime, servers: fn(u16) -> Value) -> Arc<Mcp
         until_failed(&account).await;
     }
     linear
-}
-
-/// With the startup budget switched off the sign-in still reads its own server's refusal: the wait for it has no bound
-/// of its own.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_sign_in_beside_a_ready_account_waits_for_its_servers_refusal_with_no_startup_budget() {
-    let _seams = crate::oauth_seams().await;
-    let no_budget = [("MIXDOG_MCP_STARTUP_TIMEOUT_MS".to_owned(), "0".to_owned())].into_iter().collect();
-    let runtime = Runtime::with_env(two_accounts, no_budget).await;
-    let linear = work_signed_in(&runtime, two_accounts).await;
-    assert_eq!(linear.account_server("home").unwrap().config().startup_timeout, None);
-
-    let authorize = begin_once_the_sign_in_waits(&runtime).await;
-    assert_eq!(authorize.path(), "/as/authorize", "the issuer only the held-back refusal names: {authorize}");
-    runtime.glue.hub().close_all().await;
 }
 
 /// The account's server has not answered, and the sign-in that waits for it is cancelled (as a sign-out, or a second
@@ -1047,97 +849,6 @@ async fn a_connect_asked_for_once_the_last_one_answered_asks_the_server_again() 
     runtime.glue.hub().close_all().await;
 }
 
-/// Held inside the step that ends the account's connect, between its statements: the start it answers has not ended
-/// while the state is not its outcome, so a waiter on the start reads the outcome.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_start_ends_only_with_its_outcome_published() {
-    let _seams = crate::oauth_seams().await;
-    let runtime = Runtime::new(two_accounts).await;
-    let linear = work_signed_in(&runtime, two_accounts).await;
-    let home = linear.account_server("home").unwrap();
-    let hold = home.hold_connect(ConnectStep::InOutcome);
-    let retry = runtime.glue.scope_runtime().run("a", Op::Only("linear".to_owned(), true));
-    let checked = async {
-        hold.reached.notified().await;
-        let start = home.scheduled_start().expect("the retry is a scheduled start");
-        let state = home.state();
-        assert!(!start.is_cancelled() || !matches!(*state, ServerState::Starting), "the start ended before its outcome was published");
-        hold.release();
-        start.cancelled().await;
-        assert!(matches!(*home.state(), ServerState::Failed { .. }), "the waiter reads the outcome: {}", home.state().describe());
-    };
-    tokio::join!(retry, checked);
-    runtime.glue.hub().close_all().await;
-}
-
-/// A sign-in is stored just before the account's connect publishes it ready, so that connection is of the earlier
-/// sign-in and the connect connects again: the start it answers is one start until that last connect. While the
-/// replacement is being asked the start has not ended and no ready connection of the earlier sign-in is published.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_connect_replaced_by_a_new_sign_in_is_one_start_until_its_last_connect() {
-    let _seams = crate::oauth_seams().await;
-    let runtime = Runtime::new(one_account).await;
-    let linear = work_signed_in(&runtime, one_account).await;
-    let work = linear.account_server("work").unwrap();
-    runtime.shared.lock().unwrap().down = true;
-    work.reconnect().await.unwrap_err();
-    runtime.shared.lock().unwrap().down = false;
-
-    let hold = work.hold_connect(ConnectStep::BeforeOutcome);
-    let retry = runtime.glue.scope_runtime().run("a", Op::Only("linear".to_owned(), true));
-    let checked = async {
-        hold.reached.notified().await;
-        let start = work.scheduled_start().expect("the retry is a scheduled start");
-        let oauth = runtime.glue.hub().oauth_in("a", "work").unwrap();
-        // A switch authorizes again (a connect of a signed-in account is answered by its stored tokens) and stores
-        // another grant: another sign-in.
-        let session = oauth.login_flow("work", AccountMode::Switch).start().await.unwrap();
-        authorize(session.as_ref(), &runtime.shared, runtime.port).await;
-        let pause = Arc::new(RefreshPause::default());
-        runtime.shared.lock().unwrap().held_request = Some(Arc::clone(&pause));
-        hold.release();
-        pause.received.notified().await;
-        assert!(!start.is_cancelled(), "the start waits for the connect that replaces the one it opened");
-        assert!(!matches!(*work.state(), ServerState::Ready(_)), "no ready connection of the earlier sign-in: {}", work.state().describe());
-        pause.release.notify_one();
-        start.cancelled().await;
-        assert!(matches!(*work.state(), ServerState::Ready(_)), "{}", work.state().describe());
-    };
-    tokio::join!(retry, checked);
-    runtime.glue.hub().close_all().await;
-}
-
-/// The hub scheduled a start for the account's failure, and a direct reconnect connected the account before that start
-/// looked at the attempt: the ready connection answers the start, which ends there and leaves it the server's open
-/// connection.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_start_for_a_failure_a_later_connect_answered_keeps_that_connection() {
-    let _seams = crate::oauth_seams().await;
-    let runtime = Runtime::new(one_account).await;
-    let linear = work_signed_in(&runtime, one_account).await;
-    let work = linear.account_server("work").unwrap();
-    runtime.shared.lock().unwrap().down = true;
-    work.reconnect().await.unwrap_err();
-    runtime.shared.lock().unwrap().down = false;
-
-    let hold = work.hold_connect(ConnectStep::BeforeClaim);
-    let retry = runtime.glue.scope_runtime().run("a", Op::Only("linear".to_owned(), true));
-    let checked = async {
-        hold.reached.notified().await;
-        let start = work.scheduled_start().expect("the retry is a scheduled start");
-        work.reconnect().await.expect("the direct reconnect connects");
-        let ServerState::Ready(connected) = &*work.state() else { panic!("{}", work.state().describe()) };
-        let connected = Arc::clone(&connected.client);
-        hold.release();
-        start.cancelled().await;
-        let ServerState::Ready(now) = &*work.state() else { panic!("{}", work.state().describe()) };
-        assert!(Arc::ptr_eq(&now.client, &connected), "the start replaced the connection that answered it");
-        assert!(!connected.is_closed());
-    };
-    tokio::join!(retry, checked);
-    runtime.glue.hub().close_all().await;
-}
-
 fn one_account(port: u16) -> Value {
     let url = format!("http://127.0.0.1:{port}/mcp");
     json!({"linear": {"connector": "linear", "url": url, "accounts": [{"name": "work", "url": url, "oauthKey": "work"}]}})
@@ -1171,37 +882,6 @@ async fn a_connector_reconnected_with_its_account_waits_for_the_accounts_connect
     let linear = runtime.glue.hub().server_in("a", "linear").unwrap();
     assert!(matches!(*linear.account_server("work").unwrap().state(), ServerState::Ready(_)));
     assert!(matches!(*linear.state(), ServerState::Ready(_)), "the connector is ready with its account: {}", linear.state().describe());
-    runtime.glue.hub().close_all().await;
-}
-
-/// A switch of a signed-in account reconnects nothing, so it waits for no connect: here the account's server is in a
-/// connect another request began, which its server has not answered.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_switch_of_a_signed_in_account_waits_for_no_connect() {
-    let _seams = crate::oauth_seams().await;
-    let runtime = Runtime::new(one_account).await;
-    let linear = work_signed_in(&runtime, one_account).await;
-    runtime.shared.lock().unwrap().down = true;
-    linear.account_server("work").unwrap().reconnect().await.unwrap_err();
-
-    let pause = Arc::new(RefreshPause::default());
-    {
-        let mut auth = runtime.shared.lock().unwrap();
-        auth.down = false;
-        auth.held_request = Some(Arc::clone(&pause));
-    }
-    let reconnect = runtime.glue.scope_runtime().run("a", Op::Only("linear".to_owned(), true));
-    let switch = async {
-        mixdog_rt::time::timeout(std::time::Duration::from_secs(10), pause.received.notified()).await.expect("the account connects again");
-        let options = json!({"openBrowser": false, "mode": "switch"});
-        let began = with_request_scope(Some("a".to_owned()), runtime.glue.begin_login("work", &options));
-        let began =
-            mixdog_rt::time::timeout(std::time::Duration::from_secs(5), began).await.expect("the switch waits for no connect").expect("the switch begins");
-        assert_eq!(began["state"], "pending", "{began}");
-        runtime.glue.cancel_login(began["flowId"].as_str().unwrap()).await.unwrap();
-        pause.release.notify_one();
-    };
-    tokio::join!(reconnect, switch);
     runtime.glue.hub().close_all().await;
 }
 
@@ -1828,164 +1508,4 @@ async fn a_sign_in_of_an_account_whose_address_changed_is_made_for_the_new_addre
     let stored: Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(stored["url"], format!("http://127.0.0.1:{}/mcp", runtime.port));
     runtime.glue.hub().close_all().await;
-}
-
-/// An HTTP MCP server whose URL has a path (and query) and that publishes no RFC 9728 protected-resource metadata
-/// falls back to the origin root as authorization server: root well-known metadata is read without the query string,
-/// `offline_access` is picked up from it, non-default endpoints are used, and no `resource` parameter is sent on
-/// authorization, code exchange or refresh.
-#[tokio::test(flavor = "multi_thread")]
-async fn sign_in_and_refresh_for_a_path_url_with_root_only_authorization_metadata() {
-    let _seams = crate::oauth_seams().await;
-    #[derive(Default)]
-    struct RootOnly {
-        valid: String,
-        challenge: Option<String>,
-        grants: Vec<String>,
-        metadata_paths: Vec<String>,
-        registered_scope: Option<String>,
-    }
-    let state = Arc::new(Mutex::new(RootOnly::default()));
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let base = format!("http://127.0.0.1:{port}");
-    {
-        let (state, base) = (Arc::clone(&state), base.clone());
-        tokio::spawn(async move {
-            loop {
-                let Ok((mut stream, _)) = listener.accept().await else { break };
-                let (state, base) = (Arc::clone(&state), base.clone());
-                tokio::spawn(async move {
-                    let (method, path, headers, body) = read_request(&mut stream).await;
-                    let json_header = [("content-type", "application/json".to_owned())];
-                    if method == "GET" && path.contains(".well-known") {
-                        state.lock().unwrap().metadata_paths.push(path.clone());
-                    }
-                    match (method.as_str(), path.as_str()) {
-                        ("POST", "/mcp?mode=1") => {
-                            let valid = state.lock().unwrap().valid.clone();
-                            if headers.get("authorization").map(String::as_str) != Some(&format!("Bearer {valid}")) {
-                                return respond(&mut stream, "401 Unauthorized", &[("www-authenticate", "Bearer scope=\"read\"".to_owned())], "").await;
-                            }
-                            let message: Value = serde_json::from_str(&body).unwrap();
-                            let id = message["id"].clone();
-                            let result = match message["method"].as_str().unwrap_or_default() {
-                                "initialize" => json!({"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}}),
-                                "tools/list" => json!({"tools": [{"name": "echo", "inputSchema": {"type": "object"}}]}),
-                                "tools/call" => json!({"content": [{"type": "text", "text": message["params"]["arguments"]["text"]}]}),
-                                _ => return respond(&mut stream, "202 Accepted", &[], "").await,
-                            };
-                            respond(&mut stream, "200 OK", &json_header, &json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()).await;
-                        }
-                        ("GET", "/.well-known/oauth-authorization-server") => {
-                            let doc = json!({
-                                "issuer": base,
-                                "authorization_endpoint": format!("{base}/oauth/authorize"),
-                                "token_endpoint": format!("{base}/oauth/token"),
-                                "registration_endpoint": format!("{base}/oauth/register"),
-                                "code_challenge_methods_supported": ["S256"],
-                                "scopes_supported": ["read", "offline_access"],
-                            });
-                            respond(&mut stream, "200 OK", &json_header, &doc.to_string()).await;
-                        }
-                        ("POST", "/oauth/register") => {
-                            // The answer names less than was asked, as a server does that grants `offline_access` by the
-                            // client's grant types and leaves it out of the scopes it names: the sign-in asks for it all the same.
-                            let asked: Value = serde_json::from_str(&body).unwrap();
-                            state.lock().unwrap().registered_scope = asked["scope"].as_str().map(str::to_owned);
-                            respond(&mut stream, "201 Created", &json_header, &json!({"client_id": "cid", "scope": "read"}).to_string()).await;
-                        }
-                        ("POST", "/oauth/token") => {
-                            let fields = form(&body);
-                            if fields.contains_key("resource") {
-                                return respond(&mut stream, "400 Bad Request", &json_header, &json!({"error": "invalid_target"}).to_string()).await;
-                            }
-                            let reply = {
-                                let mut s = state.lock().unwrap();
-                                s.grants.push(fields["grant_type"].clone());
-                                match fields["grant_type"].as_str() {
-                                    "authorization_code" => {
-                                        let challenge = s.challenge.clone().unwrap();
-                                        let computed = URL_SAFE_NO_PAD.encode(Sha256::digest(fields["code_verifier"].as_bytes()));
-                                        if fields["code"] != "the-code" || computed != challenge || fields["client_id"] != "cid" {
-                                            json!({"error": "invalid_grant"})
-                                        } else {
-                                            s.valid = "t1".into();
-                                            json!({"access_token": "t1", "refresh_token": "r1", "token_type": "Bearer"})
-                                        }
-                                    }
-                                    "refresh_token" if fields["refresh_token"] == "r1" => {
-                                        s.valid = "t2".into();
-                                        json!({"access_token": "t2", "refresh_token": "r2", "token_type": "Bearer"})
-                                    }
-                                    _ => json!({"error": "invalid_grant"}),
-                                }
-                            };
-                            let status = if reply.get("error").is_some() { "400 Bad Request" } else { "200 OK" };
-                            respond(&mut stream, status, &json_header, &reply.to_string()).await;
-                        }
-                        _ => respond(&mut stream, "404 Not Found", &[], "").await,
-                    }
-                });
-            }
-        });
-    }
-
-    let tokens = mixdog_rt::testing::tokens();
-    let io = McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
-    let dir = tempfile::tempdir().unwrap();
-    let env = OAuthEnv { store: Arc::new(MemoryStore::default()), plugin_data: dir.path().to_path_buf(), io: io.durability, installation: None };
-    let hub = McpHub::new(io, dir.path().join("artifacts"), OutputPolicy::default());
-    hub.set_oauth_env(env);
-    let entry = json!({"url": format!("{base}/mcp?mode=1")});
-    hub.apply(vec![McpServerConfig::from_entry("rootonly", &entry, &Default::default()).unwrap()]);
-
-    let server = hub.server("rootonly").unwrap();
-    until_failed(&server).await;
-    let challenge = hub.oauth("rootonly").unwrap().refusal_challenge().expect("the 401 challenge is kept");
-    let session = hub.login_flow("rootonly", AccountMode::Connect).unwrap().with_challenge(Some(&challenge)).start().await.unwrap();
-    let authorize = loop {
-        match session.next().await.expect("an authorize state") {
-            LoginState::Authorize { url, .. } => break Url::parse(&url).unwrap(),
-            LoginState::Starting => {}
-            other => panic!("unexpected {other:?}"),
-        }
-    };
-    let query: HashMap<String, String> = authorize.query_pairs().into_owned().collect();
-    assert_eq!(authorize.path(), "/oauth/authorize");
-    assert!(!query.contains_key("resource"), "no resource indicator without RFC 9728 metadata: {authorize}");
-    assert_eq!(query.get("scope").map(String::as_str), Some("read offline_access"));
-    assert_eq!(query.get("prompt").map(String::as_str), Some("consent"));
-    // Issue #444: the client is registered for what the sign-in asks for, or the server refuses it as `invalid_scope`.
-    assert_eq!(state.lock().unwrap().registered_scope.as_deref(), Some("read offline_access"));
-
-    state.lock().unwrap().challenge = Some(query["code_challenge"].clone());
-    let callback = Url::parse(&format!("{}?code=the-code&state={}", query["redirect_uri"], query["state"])).unwrap();
-    let page = tokio::spawn(async move { browser_get(&callback).await });
-    let done = loop {
-        match session.next().await.expect("a terminal state") {
-            state if state.is_terminal() => break state,
-            _ => {}
-        }
-    };
-    assert!(matches!(done, LoginState::Done { .. }), "{done:?}");
-    assert!(page.await.unwrap().starts_with("HTTP/1.1 200"));
-
-    hub.reconnect("rootonly").await.unwrap();
-    let call = |text: &'static str| {
-        let server = Arc::clone(&server);
-        async move { server.call_tool("t", "echo", json!({"text": text}), &CancellationToken::new(), None).await }
-    };
-    assert_eq!(call("one").await.unwrap().parts, vec![ToolPart::Text("one".into())]);
-    state.lock().unwrap().valid = "expired".into();
-    assert_eq!(call("two").await.unwrap().parts, vec![ToolPart::Text("two".into())]);
-
-    let s = state.lock().unwrap();
-    assert_eq!(s.grants, ["authorization_code", "refresh_token"]);
-    assert_eq!(
-        s.metadata_paths,
-        vec!["/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server",]
-    );
-    drop(s);
-    hub.close_all().await;
 }

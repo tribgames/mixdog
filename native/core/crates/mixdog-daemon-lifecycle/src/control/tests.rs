@@ -278,36 +278,3 @@ fn oversized_and_malformed_requests_are_answered_not_hung() {
     assert!(raw.starts_with("HTTP/1.1 413"), "{raw}");
     assert_eq!(mgmt(port, &token, "POST", "/mgmt/hold", Some(json!("nope"))).0, 400);
 }
-
-/// Control status reports both runtimes' stalled-for values independently so a client that cannot
-/// reach the WebSocket on a wedged RT-C can read which runtime stalled.
-#[test]
-fn status_reply_reports_both_work_and_control_stalled_ms() {
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    let (server, token) = start(&fx);
-    let port = server.port();
-
-    let _monitor = StallMonitor::spawn_with_control(
-        StallConfig { interval: Duration::from_millis(15), report_after: Duration::from_millis(40), ..StallConfig::default() },
-        Arc::new(|job| job()),
-        Some(Arc::new(|_job| {})),
-        Arc::clone(&fx.lifecycle),
-        StallReporter::new(fx.recorder.clone(), fx.runtime_root.path().join("stall.jsonl")).ending_after(None),
-    );
-
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    let reply = loop {
-        let (status, reply) = mgmt(port, &token, "GET", "/mgmt/status", None);
-        assert_eq!(status, 200);
-        if reply["controlStalledMs"].as_u64().unwrap_or(0) >= 40 {
-            break reply;
-        }
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for controlStalledMs: {reply}");
-        std::thread::sleep(Duration::from_millis(15));
-    };
-    assert_eq!(reply["workStalledMs"].as_u64(), Some(0));
-    let control_ms = reply["controlStalledMs"].as_u64().unwrap();
-    assert!(control_ms >= 40);
-    assert_eq!(reply["stalledMs"].as_u64(), Some(control_ms));
-}

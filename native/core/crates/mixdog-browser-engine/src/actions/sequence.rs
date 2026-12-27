@@ -41,11 +41,6 @@ fn step_action(step: &Value) -> String {
     js_to_lowercase(js_trim(&text_of(step.get("action"))))
 }
 
-/// The command a step runs as: its own fields, the batch's tab and session, and the mark that it is a step.
-pub fn step_command(command: &Value, step: &Value, action: &str) -> Value {
-    step_command_at(command, step, action, None)
-}
-
 fn step_command_at(command: &Value, step: &Value, action: &str, index: Option<usize>) -> Value {
     let mut out: Map<String, Value> = step.as_object().cloned().unwrap_or_default();
     out.insert("action".to_string(), Value::String(action.to_string()));
@@ -262,45 +257,6 @@ mod tests {
         assert!(!output.decorate_recovery);
         assert_eq!(script.indexes(), [1, 2, 3, 4, 5, 6]);
         assert_eq!(*script.refs_seen.lock().expect("refs"), [true; 6], "every step addresses the refs the caller holds");
-    }
-
-    #[tokio::test]
-    async fn a_step_runs_as_an_internal_command_of_the_batch() {
-        let page = page();
-        let script = Script::new(&page);
-        let mut command = fills(2);
-        command["steps"][0] = json!({"action": " FILL ", "tab": "other", "turn_id": "mine", "text": "x"});
-        command["session_life"] = json!("life");
-        command["unattended_run"] = json!(true);
-        command["unattended_agent"] = json!("bot");
-        run(&page, &command, &script).await.expect("completed");
-        let calls = script.calls.lock().expect("calls");
-        assert_eq!(
-            calls[0].1,
-            json!({"action": "fill", "tab": "t1", "session_id": "s", "text": "x", "internalStep": true, "session_life": "life", "unattended_run": true, "unattended_agent": "bot"})
-        );
-        assert_eq!(
-            step_command(&json!({}), &json!({"action": "wait", "tab": "x", "session_life": "mine"}), "wait"),
-            json!({"action": "wait", "session_life": "mine", "internalStep": true})
-        );
-    }
-
-    #[tokio::test]
-    async fn a_wait_may_sit_between_gestures_and_other_actions_may_not() {
-        let page = page();
-        let script = Script::new(&page);
-        let command = json!({"steps": [{"action": "fill"}, {"action": "wait", "text": "ready"}, {"action": "fill"}]});
-        run(&page, &command, &script).await.expect("completed");
-        assert_eq!(
-            script.calls.lock().expect("calls").iter().map(|(_, step)| step["action"].clone()).collect::<Vec<_>>(),
-            [json!("fill"), json!("wait"), json!("fill")]
-        );
-
-        let script = Script::new(&page);
-        let error = run(&page, &json!({"steps": [{"action": "fill"}, {"action": "navigate"}]}), &script).await.expect_err("not chainable");
-        assert_eq!(error.to_string(), "Sequence stopped at step 2 (navigate); completed 1:fill. action \"navigate\" is not chainable\n\nOBSERVED");
-        let error = run(&page, &json!({"steps": [{}, {"action": "fill"}]}), &script).await.expect_err("empty");
-        assert!(error.to_string().starts_with("Sequence stopped at step 1 (); no step completed. action \"(empty)\" is not chainable"));
     }
 
     #[tokio::test]

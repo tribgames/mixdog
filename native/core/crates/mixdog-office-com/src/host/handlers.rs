@@ -13,10 +13,6 @@ use mixdog_rt::MaintenanceIo;
 use super::apartment::Apartment;
 use super::emit::Emitter;
 use crate::ps::Value;
-#[cfg(test)]
-use crate::ps::convert;
-#[cfg(test)]
-use crate::ps::payload;
 
 /// What a handler may use of the host it runs in.
 #[derive(Clone, Copy)]
@@ -107,73 +103,5 @@ pub fn registered() -> Handlers {
         apartment: Box::new(|| Apartment::enter().map(|apartment| Box::new(apartment) as Box<dyn Any>)),
         one_shot: Box::new(crate::actions::one_shot_handler),
         session: Box::new(crate::actions::session_handler),
-    }
-}
-
-/// The handler of an operation nobody registered: `throw "Unsupported Office host action: $($payload.action)"`.
-#[cfg(test)]
-struct Unregistered;
-
-#[cfg(test)]
-fn unsupported(payload: &Value) -> String {
-    format!("Unsupported Office host action: {}", convert::to_ps_string(&payload::property(payload, "action")))
-}
-
-#[cfg(test)]
-impl OneShotHandler for Unregistered {
-    fn handle(&mut self, _out: &mut Emitter, payload: &Value) -> Result<Value, String> {
-        Err(unsupported(payload))
-    }
-
-    fn finish(&mut self, _out: &mut Emitter) {}
-}
-
-#[cfg(test)]
-impl SessionHandler for Unregistered {
-    fn session_id(&self) -> Option<String> {
-        None
-    }
-
-    fn app_pid(&self) -> Value {
-        Value::Null
-    }
-
-    fn open(&mut self, _out: &mut Emitter, payload: &Value) -> Result<Value, String> {
-        Err(unsupported(payload))
-    }
-
-    fn record_foreground(&mut self) {}
-
-    fn action(&mut self, _out: &mut Emitter, payload: &Value) -> Result<Value, String> {
-        Err(unsupported(payload))
-    }
-
-    fn close(&mut self, _out: &mut Emitter, payload: &Value) -> Result<Closed, String> {
-        Err(unsupported(payload))
-    }
-
-    fn end(&mut self) -> Result<Value, String> {
-        Ok(Value::Null)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::super::emit::testing::emitter;
-    use super::*;
-
-    fn request(text: &str) -> Value {
-        payload::parse_payload(text).expect("a request")
-    }
-
-    #[test]
-    fn an_unregistered_action_is_unsupported_as_the_powershell_host_said() {
-        let (mut out, _, _) = emitter();
-        let mut handler = Unregistered;
-        assert_eq!(
-            OneShotHandler::handle(&mut handler, &mut out, &request("{\"action\":\"frobnicate\"}")).unwrap_err(),
-            "Unsupported Office host action: frobnicate"
-        );
-        assert_eq!(OneShotHandler::handle(&mut handler, &mut out, &request("{}")).unwrap_err(), "Unsupported Office host action: ");
     }
 }

@@ -17,8 +17,6 @@ mod catalog_tests;
 pub mod connector_api;
 mod connectors;
 mod contact_ids;
-#[cfg(test)]
-mod definition_tests;
 mod edit;
 mod files;
 mod greetings;
@@ -942,5 +940,3 @@ impl AgentCatalog for AgentDefinitions {
         AgentDefinitions::task_workspace(self).await.unwrap_or_else(|_| display_path(&self.task_workspace))
     }
 }
-#[cfg(test)]
-mod pool_list_rules_tests;

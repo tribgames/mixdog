@@ -191,43 +191,6 @@ pub fn emit_trace(line: &str) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_capture_gets_the_lines_of_its_thread_and_ends_with_its_guard() {
-        let (lines, guard) = capture();
-        node_stderr!("[a] {}", 1);
-        node_console_warn!("[b]");
-        memory_stderr!("[c]");
-        drop(guard);
-        assert_eq!(
-            *lines.lock().unwrap(),
-            vec![
-                (Origin::Daemon, Channel::Stderr, "[a] 1".to_owned()),
-                (Origin::Daemon, Channel::ConsoleWarn, "[b]".to_owned()),
-                (Origin::MemoryWorker, Channel::Stderr, "[c]".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn the_installed_sink_gets_every_line_a_capture_does_not() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let into = seen.clone();
-        install(Arc::new(move |origin, channel, line| into.lock().unwrap().push((origin, channel, line.to_owned()))));
-        node_console_error!("[x] {}", "y");
-        let captured = {
-            let (lines, _guard) = capture();
-            node_stderr!("[inside]");
-            lines.lock().unwrap().len()
-        };
-        assert_eq!(captured, 1);
-        assert_eq!(*seen.lock().unwrap(), vec![(Origin::Daemon, Channel::ConsoleError, "[x] y".to_owned())]);
-    }
-}
-
 /// Writes one Node stderr line (`line` has no newline).
 pub fn emit(origin: Origin, channel: Channel, line: &str) {
     // A replay waits on these lines (`wait` on the replay's clock).

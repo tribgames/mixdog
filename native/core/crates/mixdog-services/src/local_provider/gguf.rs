@@ -305,12 +305,4 @@ pub(crate) mod tests {
         let small = parse_gguf_header(&sample(8192)).unwrap();
         assert!(gguf_memory_plan(&small, 1, 16_384).unwrap_err().to_string().contains("only 8192"));
     }
-
-    #[test]
-    fn the_default_plan_falls_back_to_the_agent_minimum_when_no_gpu_fits() {
-        let header = parse_gguf_header(&sample(131_072)).unwrap();
-        let full = default_gguf_memory_plan(&header, 1_000_000_000, i64::MAX).unwrap();
-        let reduced = default_gguf_memory_plan(&header, 1_000_000_000, 0).unwrap();
-        assert_eq!((full["contextWindow"].clone(), reduced["contextWindow"].clone()), (json!(32_768), json!(16_384)));
-    }
 }

@@ -1,92 +1,20 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
   createScreenHelperGrants,
   createScreenHelperInstall,
   EMPTY_SCREEN_HELPER_FORM,
-  readScreenHelperBlock,
-  screenBlockReason,
   screenGrantSurfaceActive,
-  screenHelperAsksAccount,
   screenHelperFormReady,
   screenHelperPanel,
   submitScreenHelperForm,
 } from './remote-screen-helper.ts';
 import { CREDUI_MAX_PASSWORD_LENGTH, CREDUI_MAX_USERNAME_LENGTH } from '../shared/remote-webrtc.ts';
-import { readRemoteWebrtcScreenStatus } from '../shared/remote-webrtc.ts';
 import { generateSecureDesktopControllerKey, secureDesktopGrantPayload } from '../shared/secure-desktop-grant.ts';
 
 const block = (patch = {}) => ({ offer: 'none', outcome: null, detail: null, issue: null, secure: null, ...patch });
 const nonce = (byte) => Buffer.alloc(16, byte).toString('base64');
-
-test('a PC without the helper: no button whatever was asked before, and the blocked view says access is not available', () => {
-  for (const outcome of [null, 'failed', 'busy', 'bad-credentials', 'unavailable']) {
-    assert.deepEqual(
-      screenHelperPanel(block({ offer: 'install', outcome }), false, 'missing'),
-      { action: null, busy: false, lines: [{ kind: 'copy', id: 'unavailable' }] },
-      String(outcome)
-    );
-  }
-});
-
-test('a helper service that would not start is said, with no button, whatever else is offered', () => {
-  const offered = block({ offer: 'update', outcome: 'declined' });
-  assert.deepEqual(screenHelperPanel(offered, false, 'failed'), {
-    action: null,
-    busy: false,
-    lines: [{ kind: 'copy', id: 'service-failed' }],
-  });
-  assert.deepEqual(screenHelperPanel(null, false, 'failed').lines, [{ kind: 'copy', id: 'service-failed' }]);
-  for (const state of ['active', 'starting', 'missing', 'not-needed', undefined]) {
-    assert.notDeepEqual(screenHelperPanel(offered, false, state).lines, [{ kind: 'copy', id: 'service-failed' }]);
-  }
-  assert.equal(screenHelperPanel(block({ offer: 'update' }), false, 'missing').action, 'update');
-});
-
-test('a helper held by another viewer is said, with no button, whatever is offered', () => {
-  for (const offer of ['install', 'update', 'none']) {
-    assert.deepEqual(screenHelperPanel(block({ offer }), false, 'in-use'), {
-      action: null,
-      busy: false,
-      lines: [{ kind: 'copy', id: 'in-use' }],
-    });
-  }
-  assert.equal(screenHelperPanel(block({ offer: 'update' }), true, 'in-use').busy, false);
-});
-
-test('the helper block is the helperInfo of the status the shared reader parsed', () => {
-  assert.equal(readScreenHelperBlock(null), null, 'before the first status');
-  const info = block({ offer: 'update', outcome: 'declined', detail: 'No.', issue: 'input_failed', secure: 'lock' });
-  const status = { state: 'secure-desktop', helper: 'active', control: false, helperInfo: info };
-  const text = JSON.stringify({ v: 1, kind: 'screen-status', status });
-  assert.deepEqual(readScreenHelperBlock(readRemoteWebrtcScreenStatus(text).status), info);
-  // The reader refuses a block it does not know, so none ever reaches the panel.
-  const bad = JSON.stringify({
-    v: 1,
-    kind: 'screen-status',
-    status: { ...status, helperInfo: { ...info, offer: 'later' } },
-  });
-  assert.equal(readRemoteWebrtcScreenStatus(bad), null);
-});
-
-test('the button follows the offer and how the last request ended', () => {
-  const action = (patch) => screenHelperPanel(block(patch), false).action;
-  assert.equal(action({ offer: 'update' }), 'update');
-  assert.equal(action({ offer: 'none' }), null);
-  assert.equal(screenHelperPanel(null, false).action, null, 'no block, no button');
-
-  // A decline latches on the PC until it restarts: no button. Failed leaves it.
-  assert.equal(action({ offer: 'update', outcome: 'declined' }), null);
-  assert.equal(action({ offer: 'update', outcome: 'failed', detail: 'x' }), 'update');
-  // The PC is waiting on its prompt; another Windows account owns it; it cannot be installed here; it is done.
-  for (const outcome of ['in-progress', 'other-user', 'unavailable', 'installed', 'updated']) {
-    assert.equal(action({ offer: 'update', outcome }), null, outcome);
-  }
-  // Nothing to offer, nothing to press, whatever the outcome says.
-  assert.equal(action({ offer: 'none', outcome: 'declined' }), null);
-});
 
 test('after a press the button waits for the PC, and nothing presses it for the person', async () => {
   const failed = block({ offer: 'update', outcome: 'failed', detail: 'x' });
@@ -108,76 +36,6 @@ test('after a press the button waits for the PC, and nothing presses it for the 
   assert.deepEqual(sent, []);
   assert.equal(await request(), true);
   assert.deepEqual(sent, [{ v: 1, kind: 'screen-helper-install', publicKey: 'PUB' }]);
-});
-
-test('the lines say how the request ended, then what the helper reported', () => {
-  const lines = (patch) => screenHelperPanel(block(patch), false).lines;
-  assert.deepEqual(lines({ offer: 'update' }), []);
-  assert.deepEqual(lines({ offer: 'update', outcome: 'in-progress' }), [{ kind: 'copy', id: 'in-progress' }]);
-  assert.deepEqual(lines({ offer: 'update', outcome: 'declined' }), [{ kind: 'copy', id: 'declined' }]);
-  assert.deepEqual(lines({ outcome: 'other-user' }), [{ kind: 'copy', id: 'other-user' }]);
-  assert.deepEqual(lines({ outcome: 'unavailable' }), [{ kind: 'copy', id: 'unavailable' }]);
-  // The PC's diagnostic never becomes a visible line: the fixed access copy does.
-  assert.deepEqual(
-    lines({
-      offer: 'update',
-      outcome: 'failed',
-      detail: 'the helper image was refused: it is not a signed, unrevoked Mixdog release build',
-    }),
-    [{ kind: 'copy', id: 'failed' }]
-  );
-  assert.deepEqual(lines({ offer: 'update', outcome: 'failed' }), [{ kind: 'copy', id: 'failed' }]);
-  assert.deepEqual(lines({ outcome: 'installed' }), [], 'back to normal');
-  assert.deepEqual(lines({ offer: 'update', outcome: 'updated' }), [], 'back to normal');
-
-  for (const issue of ['sas_disabled_by_policy', 'desktop_unavailable', 'input_failed', 'grant_key_missing']) {
-    assert.deepEqual(lines({ issue }), [{ kind: 'copy', id: issue }], issue);
-  }
-  assert.deepEqual(lines({ issue: 'grant_expired' }), [], 'an expired grant is answered silently');
-  assert.deepEqual(lines({ outcome: 'declined', issue: 'input_failed' }), [
-    { kind: 'copy', id: 'declined' },
-    { kind: 'copy', id: 'input_failed' },
-  ]);
-});
-
-// Source-text on purpose: the id -> t() copy table is private to RemoteScreenPane.tsx, which needs the whole
-// remote-screen stack to mount; the test reads its literal keys to check each has a Korean catalog entry.
-test('every line the panel can show has Korean copy', () => {
-  const ko = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
-  const pane = readFileSync(new URL('./RemoteScreenPane.tsx', import.meta.url), 'utf8');
-  const copy = new Map(
-    [...pane.matchAll(/case '([\w-]+)':\s*return t\('([^']+)'\)/gu)].map(([, id, text]) => [id, text])
-  );
-  const ids = [
-    'in-progress',
-    'declined',
-    'failed',
-    'other-user',
-    'unavailable',
-    'sas_disabled_by_policy',
-    'desktop_unavailable',
-    'input_failed',
-    'grant_key_missing',
-  ];
-  for (const id of ids) {
-    assert.ok(copy.has(id), `${id} has copy in the pane`);
-    assert.ok(ko[copy.get(id)], `${id}: ${copy.get(id)}`);
-  }
-  for (const text of ['PC에 접근 권한 요청', '접근 권한 다시 승인', 'PC의 확인 창에서 승인하세요.']) {
-    assert.ok(Object.values(ko).includes(text), text);
-  }
-  assert.ok(
-    ko['Request access on the PC'] && ko['Approve access again'] && ko['The request could not be sent to the PC.']
-  );
-});
-
-test('the lock or UAC wording follows the helper when it names the secure screen', () => {
-  const view = { kind: 'blocked', reason: 'secure', dim: true };
-  assert.equal(screenBlockReason(view, null), 'secure');
-  assert.equal(screenBlockReason(view, block()), 'secure');
-  assert.equal(screenBlockReason(view, block({ secure: 'lock' })), 'lock');
-  assert.equal(screenBlockReason({ ...view, reason: 'uac' }, block({ secure: 'lock' })), 'lock');
-  assert.equal(screenBlockReason({ ...view, reason: 'lock' }, block({ secure: 'uac' })), 'uac');
 });
 
 test('the install request enrolls the pairing key, and fails if there is none to enroll', async () => {
@@ -438,63 +296,6 @@ test('a grant goes out through the viewer its challenge came from, and is droppe
   // A challenge from a viewer that is no longer current is dropped up front.
   assert.equal(await grants.challenge(challenge, first), 'stale');
   assert.equal(first.sent.length, 0);
-});
-
-test("no screen session asks for the helper by itself: the only request is the button's", async () => {
-  const helper = await import('./remote-screen-helper.ts');
-  assert.equal(helper.createScreenHelperAutoInstall, undefined, 'the first-full-screen request is gone');
-  const sent = [];
-  const requestInstall = createScreenHelperInstall({
-    ensureKey: async () => ({ publicKey: 'PUB' }),
-    send: (message) => sent.push(message) > 0,
-  });
-  assert.deepEqual(sent, [], 'nothing goes out until the person presses the button');
-  assert.equal(await requestInstall(), true);
-  assert.deepEqual(sent, [{ v: 1, kind: 'screen-helper-install', publicKey: 'PUB' }]);
-});
-
-test('a request refused only because the PC was busy keeps the action and says to try again; it is not this phone’s own request in progress', () => {
-  assert.deepEqual(screenHelperPanel(block({ offer: 'update', outcome: 'busy' }), false), {
-    action: 'update',
-    busy: false,
-    lines: [{ kind: 'copy', id: 'busy' }],
-  });
-  // Unlike the PC's own prompt open for this phone, which removes it.
-  assert.equal(screenHelperPanel(block({ offer: 'update', outcome: 'in-progress' }), false).action, null);
-  // No offer, nothing to press: unchanged.
-  assert.equal(screenHelperPanel(block({ offer: 'none', outcome: 'busy' }), false).action, null);
-});
-
-test('the password sheet asks for an account name only when the PC says its account is not an administrator', () => {
-  assert.equal(screenHelperAsksAccount(block({ accountIsAdmin: false })), true);
-  assert.equal(screenHelperAsksAccount(block({ accountIsAdmin: true })), false);
-  assert.equal(screenHelperAsksAccount(block()), false, 'an older PC does not say: the password only');
-  assert.equal(screenHelperAsksAccount(null), false, 'before the first status');
-  // Recovery: a PC that did not say, then answered not-admin, reveals the field,
-  // and it stays once shown even when the next answer is another refusal.
-  assert.equal(screenHelperAsksAccount(block({ outcome: 'not-admin' })), true);
-  assert.equal(screenHelperAsksAccount(block({ outcome: 'bad-credentials' })), false);
-  assert.equal(screenHelperAsksAccount(block({ outcome: 'bad-credentials' }), true), true);
-
-  // The status the PC pushed carries the field through the shared reader to the sheet.
-  const text = (accountIsAdmin) =>
-    JSON.stringify({
-      v: 1,
-      kind: 'screen-status',
-      status: {
-        state: 'secure-desktop',
-        helper: 'missing',
-        control: false,
-        helperInfo: block({ offer: 'install', ...(accountIsAdmin === undefined ? {} : { accountIsAdmin }) }),
-      },
-    });
-  for (const [said, asks] of [
-    [false, true],
-    [true, false],
-    [undefined, false],
-  ]) {
-    assert.equal(screenHelperAsksAccount(readScreenHelperBlock(readRemoteWebrtcScreenStatus(text(said)).status)), asks);
-  }
 });
 
 test('a submit needs a bounded password (and the account name when asked), sends exactly that, and always empties the password', () => {

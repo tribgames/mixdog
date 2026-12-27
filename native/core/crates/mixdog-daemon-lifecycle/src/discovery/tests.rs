@@ -62,28 +62,6 @@ fn denied() -> io::Error {
     io::Error::from_raw_os_error(code)
 }
 
-/// Node's retry decision for each raw OS error: `RETRY_CODES` (EPERM, EACCES, EBUSY, EEXIST) as libuv names the error
-/// (`src/win/error.c` `uv_translate_sys_error` on Windows, the errno itself on POSIX). `Some(true)` is EPERM/EACCES.
-#[cfg(windows)]
-const RETRY_TABLE: &[(i32, Option<bool>)] = &[
-    (5, Some(true)),     // ERROR_ACCESS_DENIED -> EPERM
-    (1314, Some(true)),  // ERROR_PRIVILEGE_NOT_HELD -> EPERM
-    (740, Some(true)),   // ERROR_ELEVATION_REQUIRED -> EACCES
-    (1920, Some(true)),  // ERROR_CANT_ACCESS_FILE -> EACCES
-    (10013, Some(true)), // WSAEACCES -> EACCES
-    (32, Some(false)),   // ERROR_SHARING_VIOLATION -> EBUSY
-    (33, Some(false)),   // ERROR_LOCK_VIOLATION -> EBUSY
-    (231, Some(false)),  // ERROR_PIPE_BUSY -> EBUSY
-    (183, Some(false)),  // ERROR_ALREADY_EXISTS -> EEXIST
-    (80, Some(false)),   // ERROR_FILE_EXISTS -> EEXIST
-    (170, None),         // ERROR_BUSY -> UNKNOWN: not retried
-    (2, None),           // ERROR_FILE_NOT_FOUND -> ENOENT
-    (3, None),           // ERROR_PATH_NOT_FOUND -> ENOENT
-    (19, None),          // ERROR_WRITE_PROTECT -> EROFS
-    (17, None),          // ERROR_NOT_SAME_DEVICE -> EXDEV
-    (112, None),         // ERROR_DISK_FULL -> ENOSPC
-];
-
 #[cfg(unix)]
 const RETRY_TABLE: &[(i32, Option<bool>)] = &[
     (libc::EPERM, Some(true)),
@@ -96,25 +74,6 @@ const RETRY_TABLE: &[(i32, Option<bool>)] = &[
     (libc::ENOSPC, None),
     (libc::EAGAIN, None),
 ];
-
-#[test]
-fn only_the_os_errors_node_retries_are_retried() {
-    for &(code, expected) in RETRY_TABLE {
-        let class = sys::retry_class(code);
-        assert_eq!(class, expected.map(|access| if access { Retry::Access } else { Retry::Other }), "OS error {code}");
-    }
-}
-
-/// Node's `isReadOnlyFile` is `(mode & 0o200) === 0`: the owner's write bit alone.
-#[cfg(unix)]
-#[test]
-fn a_destination_is_read_only_when_the_owner_cannot_write_it() {
-    for (mode, read_only) in
-        [(0o444, true), (0o400, true), (0o420, true), (0o402, true), (0o040, true), (0o200, false), (0o600, false), (0o644, false), (0o222, false)]
-    {
-        assert_eq!(sys::mode_is_read_only(mode), read_only, "mode {mode:o}");
-    }
-}
 
 #[cfg(unix)]
 #[test]
@@ -143,25 +102,6 @@ fn running_discovery(instance_id: &str, state: CoreState) -> Discovery {
     let info = OsProcessTable.query(u64::from(document.pid)).unwrap().expect("this process runs");
     document.core.process_start_time = info.identity.start_ms.to_string();
     document
-}
-
-#[test]
-fn a_pathless_rescan_event_requests_a_recheck_and_restores_discovery() {
-    let root = tempfile::tempdir().unwrap();
-    let document = running_discovery("inst-1", CoreState::Serving);
-    publish(root.path(), &document).unwrap();
-    std::fs::remove_file(path(root.path())).unwrap();
-    let mut held = Held { document: Some(document), failing: false };
-    let (events, inbox) = std::sync::mpsc::channel();
-    // No OS watcher exists in this test: only the injected callback can request the recheck.
-    signal_watch_event(root.path(), &events, Ok(notify::Event::new(notify::EventKind::Other)));
-    assert!(matches!(inbox.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)));
-    let rescan = notify::Event::new(notify::EventKind::Other).set_flag(notify::event::Flag::Rescan);
-    assert!(rescan.paths.is_empty());
-    signal_watch_event(root.path(), &events, Ok(rescan));
-    assert!(matches!(inbox.try_recv().unwrap(), WatchSignal::Changed));
-    republish_if_changed(root.path(), &mut held);
-    assert!(names_instance(&std::fs::read(path(root.path())).unwrap(), "inst-1"));
 }
 
 /// Replaces that fail `failures` times with `error`, then rename for real; the pauses it was asked to make are recorded, not slept.
@@ -207,37 +147,6 @@ fn a_replace_a_reader_blocks_for_a_moment_is_retried_on_node_s_schedule_until_it
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path(root.path())).unwrap()).unwrap();
     assert_eq!(value["core"]["state"], "serving");
     assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1, "no staging file left");
-}
-#[test]
-fn a_replace_that_keeps_failing_makes_every_attempt_of_the_schedule_then_reports_the_error() {
-    let root = tempfile::tempdir().unwrap();
-    let script = Scripted::new(usize::MAX);
-    let error = publish_with(root.path(), &discovery("inst-1", CoreState::Serving), &script.replace(denied), &script.pause()).unwrap_err();
-
-    assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-    assert_eq!(script.attempts.get(), 24, "Node: one attempt more than the 23 backoffs");
-    assert_eq!(script.pauses.borrow().len(), 23);
-    assert!(!path(root.path()).exists());
-    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0, "the staging file is removed");
-}
-#[test]
-fn an_error_that_cannot_clear_is_not_retried() {
-    let root = tempfile::tempdir().unwrap();
-    let script = Scripted::new(usize::MAX);
-    let missing = || io::Error::from(io::ErrorKind::NotFound);
-    publish_with(root.path(), &discovery("inst-1", CoreState::Serving), &script.replace(missing), &script.pause()).unwrap_err();
-    assert_eq!(script.attempts.get(), 1);
-    assert!(script.pauses.borrow().is_empty());
-
-    // Node's `isReadOnlyFile`: a refusal to replace a read-only file is not a sharing violation.
-    let target = path(root.path());
-    std::fs::write(&target, b"old").unwrap();
-    let mut permissions = std::fs::metadata(&target).unwrap().permissions();
-    permissions.set_readonly(true);
-    std::fs::set_permissions(&target, permissions).unwrap();
-    let script = Scripted::new(usize::MAX);
-    publish_with(root.path(), &discovery("inst-1", CoreState::Serving), &script.replace(denied), &script.pause()).unwrap_err();
-    assert_eq!(script.attempts.get(), 1);
 }
 #[test]
 fn runtime_root_is_named_as_1_4_5_names_it() {

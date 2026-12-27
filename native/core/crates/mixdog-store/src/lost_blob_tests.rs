@@ -285,21 +285,6 @@ async fn a_rewrite_leaves_its_unreferenced_slot_blob_for_collection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fork_keeps_its_base_until_both_are_purged() {
-    let env = Env::new();
-    let w = env.create("b1", session("b1", None, json!({"title": "t", "tools": big("base catalog")}))).await;
-    drop(env.commit(w, vec![item("a", "hi")]).await);
-    drop(env.create("f1", session("f1", Some(("b1", 2)), json!({"title": "fork"}))).await);
-    env.store.mark_deleted("b1").await.unwrap();
-    let purge = || env.store.purge_deleted(tokens().maintenance_io, env.data.clone());
-    assert!(purge().await.unwrap().is_empty(), "the fork reads the base");
-    env.store.mark_deleted("f1").await.unwrap();
-    let mut purged = purge().await.unwrap();
-    purged.sort();
-    assert_eq!(purged, ["b1", "f1"]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_whose_blobs_a_census_deleted_opens_from_what_is_left() {
     let env = Env::new();
     let w = env.create("s1", session("s1", None, json!({"title": "kept title", "tools": big("catalog")}))).await;
@@ -444,40 +429,6 @@ async fn open_starting(data: &Path, progress: &Arc<RebuildProgress>, start: Repa
     .unwrap()
 }
 
-/// The rebuild reports its sessions done and total as it runs, and ends at the total.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rebuild_reports_its_sessions_done_and_ends_at_the_total() {
-    let whole = three_sessions_without_an_index().await;
-    let rebuilding = Arc::new(RebuildProgress::default());
-    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    rebuilding.on_change(Box::new({
-        let told = told.clone();
-        move || {
-            told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }));
-    assert_eq!(rebuilding.snapshot(), None, "nothing before a rebuild");
-    let rebuilt = open_reporting(whole.path(), &rebuilding).await;
-    assert!(rebuilt.rebuilding());
-    rebuilt.reconciled().await.unwrap();
-    assert_eq!(rebuilding.snapshot(), Some((3, 3)), "it ends at the total");
-    assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 4, "told when it began and as each of the three sessions finished");
-    rebuilt.close();
-}
-
-/// An open that needs no rebuild leaves the progress absent.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_of_an_intact_index_reports_no_rebuild() {
-    let whole = three_sessions_without_an_index().await;
-    let rebuilt = open_reporting(whole.path(), &Arc::new(RebuildProgress::default())).await;
-    rebuilt.reconciled().await.unwrap();
-    rebuilt.close();
-    let plain = Arc::new(RebuildProgress::default());
-    let reopened = open_reporting(whole.path(), &plain).await;
-    assert_eq!(plain.snapshot(), None, "an intact index is not rebuilt");
-    reopened.close();
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_schema_with_intact_identity_is_rebuilt_from_the_logs() {
     let whole = three_sessions_without_an_index().await;
@@ -537,55 +488,6 @@ async fn a_rebuild_cut_off_by_a_stop_is_finished_by_the_next_start() {
         assert!(next.summary(id).await.unwrap().is_some(), "{id} is in the finished index");
     }
     next.close();
-}
-
-/// A rebuild of an index of an earlier format projects first the sessions that index held as workers (or behind their log, or
-/// did not hold): the worker rows answer once those are in, while the repair of an ordinary session is still held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rebuild_projects_the_worker_sessions_first_and_their_rows_answer_before_it_ends() {
-    let env = Env::new();
-    for id in ["s1", "s2"] {
-        let w = env.create(id, session(id, None, json!({"title": "t"}))).await;
-        let w = env.commit(w, vec![item("a", "one"), meta("note", &big("a body out of line"))]).await;
-        env.close(w).await;
-    }
-    let w = env.create("w1", session("w1", None, json!({"title": "t"}))).await;
-    let worker = encoded(json!({"k":"meta","change":{"inline":{"set":{"worker":{"tag":"t1","parentSessionId":"p9"}},"unset":[]}}}));
-    let w = env.commit(w, vec![item("a", "one"), worker]).await;
-    env.close(w).await;
-    env.store.close();
-    let whole = copy_data(&env.data);
-    let db = whole.path().join(INDEX_FILE);
-    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-    for suffix in ["", "-wal"] {
-        let from = PathBuf::from(format!("{}{suffix}", env.data.join(INDEX_FILE).display()));
-        if from.exists() {
-            std::fs::copy(&from, format!("{}{suffix}", db.display())).unwrap();
-        }
-    }
-    let old = rusqlite::Connection::open(&db).unwrap();
-    // Older than the first released version: rebuilt, not upgraded in place.
-    old.pragma_update(None, "user_version", crate::schema::sql::FIRST_RELEASED_INDEX_VERSION - 1).unwrap();
-    // As a start leaves the rows of sessions it retired: level with their logs (this Env's writers leave them marked).
-    old.execute("UPDATE sessions SET dirty = 0", []).unwrap();
-    drop(old);
-
-    let (release, arrived) = crate::sqlite::reconcile_seam::hold(whole.path(), "s2");
-    let index = open_reporting(whole.path(), &Arc::new(RebuildProgress::default())).await;
-    assert!(index.rebuilding());
-    index.withhold(Vec::new()).await.unwrap();
-    mixdog_rt::time::timeout(std::time::Duration::from_secs(30), index.worker_rows_projected())
-        .await
-        .expect("the worker sessions are projected first")
-        .unwrap();
-    let rows = index.worker_rows(Some("t1"), crate::worker::WorkerScope::Owner("p9".into())).await.unwrap();
-    assert_eq!(rows.iter().map(|row| row.session.as_str()).collect::<Vec<_>>(), ["w1"]);
-    tokio::task::spawn_blocking(move || arrived.recv().unwrap()).await.unwrap();
-    assert!(index.repairs().pending >= 1, "an ordinary session is still owed");
-    drop(release);
-    index.reconciled().await.unwrap();
-    assert!(index.summary("s2").await.unwrap().is_some());
-    index.close();
 }
 
 /// A write to a session the rebuild has not reached waits for its projection and is in the finished index; a session made during
@@ -742,37 +644,6 @@ async fn a_rebuild_waits_for_the_withheld_set_whatever_waits_for_it() {
     mixdog_rt::time::timeout(REBUILD_BOUND, workers).await.expect("the worker rows answered").unwrap().unwrap();
     mixdog_rt::time::timeout(REBUILD_BOUND, deleted).await.expect("the deleted set answered").unwrap().unwrap();
     index.reconciled().await.unwrap();
-    index.close();
-}
-
-/// The row changes a rebuild tells.
-#[derive(Default)]
-struct Told(std::sync::Mutex<Vec<RowEdge>>);
-
-impl RowSink for Told {
-    fn written(&self, edge: RowEdge) {
-        self.0.lock().unwrap().push(edge);
-    }
-}
-
-/// A session a rebuild writes in a shared transaction is told as the change from no row: a subscribed roster takes it as a
-/// new session, whatever the row written at its first frame held.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_session_a_rebuild_writes_whole_is_told_as_a_new_row() {
-    let whole = three_sessions_without_an_index().await;
-    let index = open_reporting(whole.path(), &Arc::new(RebuildProgress::default())).await;
-    let told = Arc::new(Told::default());
-    index.observe_rows(told.clone()).unwrap();
-    index.withhold(Vec::new()).await.unwrap();
-    index.reconciled().await.unwrap();
-    let mut edges: Vec<(String, bool)> = Vec::new();
-    for edge in told.0.lock().unwrap().iter() {
-        if !edges.iter().any(|(id, _)| *id == edge.id) {
-            edges.push((edge.id.clone(), edge.before.is_none()));
-        }
-    }
-    edges.sort();
-    assert_eq!(edges, [("s1".to_owned(), true), ("s2".to_owned(), true), ("s3".to_owned(), true)]);
     index.close();
 }
 

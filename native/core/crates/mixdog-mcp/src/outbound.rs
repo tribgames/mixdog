@@ -212,15 +212,10 @@ mod tests {
     }
 
     #[test]
-    fn an_outbound_hint_makes_an_unknown_tool_a_message_and_a_read_only_one_stays_a_read() {
-        assert_eq!(kind("x", "do_thing", &json!({}), Hints { read_only: true, outbound: true }), None);
-        assert_eq!(kind("x", "do_thing", &json!({}), Hints { read_only: false, outbound: true }), Some(ActionKind::Message));
-    }
-
-    #[test]
     fn read_only_hint_exempts_unknown_names_but_not_known_sends() {
         let read_only = Hints { read_only: true, outbound: false };
         assert_eq!(kind("x", "do_thing", &json!({}), read_only), None);
+        assert_eq!(kind("x", "do_thing", &json!({}), Hints { read_only: true, outbound: true }), None);
         assert_eq!(kind("slack", "send_message", &json!({}), read_only), Some(ActionKind::Message));
         assert_eq!(kind("x", "do_thing", &json!({}), Hints { read_only: false, outbound: true }), Some(ActionKind::Message));
     }

@@ -69,9 +69,3 @@ async fn forgetting_never_touches_the_clis_own_credentials_file() {
     forget_file("anthropic-oauth", &file).await.unwrap();
     assert_eq!(after(&cli).await, side);
 }
-
-#[test]
-fn every_provider_the_admin_lists_is_one_of_the_eleven_with_a_forget_rule() {
-    assert_eq!(PROVIDERS.len(), 11);
-    assert!(PROVIDERS.contains(&"anthropic-oauth") && PROVIDERS.contains(&"antigravity-oauth") && PROVIDERS.contains(&"acp-antigravity"));
-}

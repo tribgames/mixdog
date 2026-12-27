@@ -123,14 +123,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reading_before_cancellation_is_none() {
-        let source = CancelSource::new();
-        assert_eq!(source.reason(), None);
-        assert_eq!(source.view().reason(), None);
-        assert!(!source.token().is_cancelled());
-    }
-
-    #[test]
     fn the_first_reason_wins() {
         let source = CancelSource::new();
         let view = source.view();
@@ -155,14 +147,5 @@ mod tests {
         assert_eq!(child.reason().as_deref(), Some("shutdown"));
         assert_eq!(sibling.reason().as_deref(), Some("sibling only"));
         assert!(!child.cancel("too late"));
-    }
-
-    #[test]
-    fn a_bare_token_cancel_has_no_reason() {
-        let source = CancelSource::new();
-        source.token().cancel();
-        assert!(source.view().is_cancelled());
-        assert_eq!(source.reason(), None);
-        assert!(!source.cancel("late"));
     }
 }

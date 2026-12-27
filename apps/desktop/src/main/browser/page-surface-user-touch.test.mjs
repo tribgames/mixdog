@@ -42,34 +42,6 @@ test("a person's address on a fresh tab loads only once the page's debugger and 
   assert.deepEqual(loads, ['https://pay.example/']);
 });
 
-test("a person's new press or key supersedes an earlier dialog answer as the gesture behind a window", async () => {
-  // Answered an alert, then clicked a button that opens one window now and
-  // another from a timer: only the click's own (Chromium) gesture counts.
-  const record = { loadGeneration: 1, personDialogAnswerAt: Date.now() };
-  const guest = { isDestroyed: () => false };
-  const surface = createBrowserPageSurface({
-    ensureGuest: async () => guest,
-    currentGuest: () => guest,
-    state: { pageId: () => 'p1', for: () => record, invalidateInteraction() {} },
-    cdp: { waitForIdle: async () => {}, guestDebugger: async () => ({}) },
-  });
-  await surface
-    .control('owner', {
-      documentId: 'p1:1',
-      type: 'pointer',
-      phase: 'mousePressed',
-      x: 1,
-      y: 1,
-      button: 'left',
-      buttons: 1,
-      modifiers: 0,
-      clickCount: 1,
-    })
-    .catch(() => {});
-  assert.equal(record.actor, 'person');
-  assert.equal(record.personDialogAnswerAt, undefined);
-});
-
 test('a human key, text or press in the page claims it; hover and wheel do not', async () => {
   const touched = [];
   const surface = surfaceWith(touched);

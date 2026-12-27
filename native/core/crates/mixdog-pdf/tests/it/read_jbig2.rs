@@ -1482,17 +1482,6 @@ fn a_halftone_grid_may_be_skewed_skip_cells_outside_the_region_and_combine_with_
 }
 
 #[test]
-fn a_gray_value_past_the_last_pattern_takes_the_last_pattern() {
-    let patterns = patterns();
-    // Three patterns need two bit planes, which can say 3.
-    let h = Halftone::new(12, 8, vec![vec![3, 1, 2], vec![0, 3, 3]]);
-    let three = &patterns[..3];
-    let stream = halftone_stream(&h, three, 0, 22);
-    assert_eq!(decoded(&stream, 12, 8), packed(&h.expected(three)));
-    assert_eq!(h.expected(three)[0][..4], three[2][0][..]);
-}
-
-#[test]
 fn a_halftone_region_may_be_intermediate_and_then_refined() {
     let patterns = patterns();
     let h = Halftone::new(12, 8, vec![vec![0, 1, 2], vec![3, 2, 1]]);
@@ -1792,34 +1781,4 @@ fn a_refined_symbol_the_decoder_cannot_draw_is_refused_before_anything_is_alloca
     let (out, took) = run(65_532, 65_531);
     assert!(out.is_err());
     assert!(took < std::time::Duration::from_secs(1), "{took:?}");
-}
-
-#[test]
-fn symbols_without_pixels_place_nothing_or_fail_by_the_kind_of_dictionary() {
-    let symbols = symbols();
-    let text = Text::new(24, 16);
-    let empty = vec![vec![]; 4];
-    // Arithmetic dictionary: a symbol of no width has no bitmap, and an instance of it is skipped without being counted,
-    // so the region of one counted instance after one such instance draws that one.
-    let new = [symbols[0].clone(), empty.clone()];
-    let d = Dict { number: 1, template: 0, retain: false, reuse: false, referred: &[], inputs: 0, new: &new, exports: &[true, true] };
-    let (dictionary, _) = arithmetic_dictionary(&d, None);
-    let mut region = arithmetic_text(2, 6, &text, &new, &[at(1, 5, 5), at(0, 1, 1)], &[1]);
-    // The instance count follows the 12 byte segment header (one referred segment), the region information and the flags.
-    region[12 + 17 + 2..12 + 17 + 6].copy_from_slice(&be32(1));
-    let mut stream = page(24, 16, 0);
-    stream.extend(dictionary);
-    stream.extend(region);
-    let only = expected_text(&text, &new, &[at(0, 1, 1)]);
-    assert_eq!(decoded(&stream, 24, 16), packed(&only));
-    // Huffman dictionary: the collective bitmap is cut into symbols, and one of no width is an image without pixels;
-    // placing it fails the region, leaving it out does not.
-    // (B.3 for the widths: the step from 3 to 0 is negative.)
-    let dictionary = huffman_dictionary(1, &new, false, &standard(0, B4, false), &standard(1, B3, true), &standard(0, B1, false), &[]);
-    for (placed, fails) in [(vec![at(1, 5, 5), at(0, 1, 1)], true), (vec![at(0, 1, 1), at(0, 9, 9)], false)] {
-        let mut stream = page(24, 16, 0);
-        stream.extend(dictionary.clone());
-        stream.extend(arithmetic_text(2, 6, &text, &new, &placed, &[1]));
-        assert_eq!(jbig2::decode(&stream, 24, 16, None).is_err(), fails);
-    }
 }

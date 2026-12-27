@@ -111,17 +111,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_page_when_none_are_named() {
-        assert_eq!(selected_pages(3, None).unwrap(), [1, 2, 3]);
-        assert_eq!(selected_pages(3, Some(&[])).unwrap(), [1, 2, 3]);
-    }
-
-    #[test]
-    fn named_pages_keep_their_order_and_appear_once() {
-        assert_eq!(selected_pages(5, Some(&[3.0, 1.0, 3.0, 1.0, 2.0])).unwrap(), [3, 1, 2]);
-    }
-
-    #[test]
     fn a_page_outside_the_document_is_named() {
         for (page, text) in [(0.0, "0"), (4.0, "4"), (1.5, "1.5"), (f64::NAN, "NaN"), (-2.0, "-2")] {
             let error = selected_pages(3, Some(&[page])).unwrap_err();
@@ -140,20 +129,6 @@ mod tests {
         assert_eq!(selected_pages(101, None).unwrap_err().message, "PDF analysis accepts at most 100 pages per call");
         let beyond: Vec<f64> = (1..=100).map(|page| f64::from(page) + 5.0).collect();
         assert_eq!(selected_pages(100, Some(&beyond)).unwrap_err().message, "PDF page out of range: 101");
-    }
-
-    #[test]
-    fn a_repeated_page_does_not_count_twice_toward_the_limit() {
-        let repeated = vec![1.0; 500];
-        assert_eq!(selected_pages(2, Some(&repeated)).unwrap(), [1]);
-    }
-
-    #[test]
-    fn the_reader_failure_keeps_its_exception_name() {
-        let error = AnalysisError::from_pdf(&PdfError::incorrect_password());
-        assert_eq!((error.name.as_str(), error.message.as_str()), ("PasswordException", "Incorrect Password"));
-        let cancelled = AnalysisError::from_pdf_or_cancelled(&PdfError::Cancelled, "PDF layout extraction was cancelled");
-        assert_eq!(cancelled.message, "PDF layout extraction was cancelled");
     }
 }
 

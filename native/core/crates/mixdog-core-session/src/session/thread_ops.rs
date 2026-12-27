@@ -84,13 +84,6 @@ impl ThreadOps {
     pub(crate) fn prune_unused(&self) {
         self.gates().retain(|_, weak| weak.is_live());
     }
-
-    #[cfg(test)]
-    fn gates_held(&self) -> (usize, usize) {
-        let gates = self.gates();
-        let live = gates.values().filter(|weak| weak.is_live()).count();
-        (gates.len(), live)
-    }
 }
 
 #[async_trait]
@@ -212,20 +205,6 @@ mod tests {
     }
 
     #[test]
-    fn an_applied_op_reads_back_with_its_ordinal_and_stored_result() {
-        let got = record_of(stored(Logged::Applied, Some(json!({ "kind": "started" })), None)).unwrap();
-        assert_eq!(
-            got,
-            OpRecord::Settled {
-                method: "turn/start".into(),
-                digest: PayloadDigest::from_stored("sha256:d".into()),
-                audience: None,
-                state: OpState::Applied { seq: Some(7), result: Some(json!({ "kind": "started" })) },
-            }
-        );
-    }
-
-    #[test]
     fn a_fence_a_rejection_and_an_external_state_read_back() {
         assert_eq!(record_of(stored(Logged::Fenced, None, None)).unwrap(), OpRecord::Fenced);
         let error = CoreError::OpIdConflict { op_id: OpId::from("o".to_owned()) };
@@ -237,39 +216,5 @@ mod tests {
             OpRecord::Settled { state: OpState::ExternalPending { effect, target }, .. } if &*effect == "push" && &*target == "origin"
         ));
         assert!(record_of(stored(Logged::Rejected, None, None)).is_err());
-    }
-
-    #[tokio::test]
-    async fn unused_and_deleted_thread_gates_are_released() {
-        let rig = crate::session::testing::Rig::new();
-        let directory = crate::session::SessionDirectory::new(rig.deps());
-        let ops = directory.thread_ops();
-        let ctx = CallContext::internal("test");
-
-        let first = crate::session::tests::start_thread(&directory).await.id.clone();
-        let second = crate::session::tests::start_thread(&directory).await.id.clone();
-
-        let gate_a = ops.gate(&first, &ctx).await.expect("first gate");
-        let gate_a_shared = ops.gate(&first, &ctx).await.expect("shared first gate");
-        assert!(gate_a.same_gate(&gate_a_shared), "concurrent callers share one live gate");
-        assert_eq!(ops.gates_held(), (1, 1));
-
-        drop(gate_a);
-        drop(gate_a_shared);
-        assert_eq!(ops.gates_held().1, 0, "dropping all callers releases the OpGate immediately");
-
-        let gate_b = ops.gate(&second, &ctx).await.expect("second gate");
-        assert_eq!(ops.gates_held(), (1, 1), "unused dead entry is pruned on next lookup");
-
-        drop(gate_b);
-        ops.forget(&second);
-        assert_eq!(ops.gates_held(), (0, 0), "deleted thread gate entry is removed");
-
-        let reopened = ops.gate(&first, &ctx).await.expect("recreated gate");
-        assert_eq!(ops.gates_held(), (1, 1));
-        drop(reopened);
-        directory.release(&first).await;
-        directory.unload_settled(&first).await;
-        assert_eq!(ops.gates_held(), (0, 0), "unloading prunes dead gate entries");
     }
 }

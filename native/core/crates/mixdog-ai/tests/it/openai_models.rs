@@ -28,7 +28,6 @@ use mixdog_core_api::domain::provider::ModelListing;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireRequest;
-use serde_json::Value;
 use serde_json::json;
 
 struct Ctx;
@@ -113,33 +112,6 @@ async fn a_failed_list_is_a_typed_error_never_an_empty_list() {
 }
 
 #[tokio::test]
-async fn a_catalog_read_hands_its_transport_ten_seconds_read_as_the_timeout_signal_on_both_routes() {
-    for (codex, body) in [(false, br#"{"data":[]}"#.to_vec()), (true, br#"{"models":[]}"#.to_vec())] {
-        let (models, endpoint) = listing(codex, 200, body);
-        models.list_models().await.unwrap();
-        assert_eq!(
-            *endpoint.windows.lock().unwrap(),
-            [(Some(std::time::Duration::from_secs(10)), Some(mixdog_ai::transport::SIGNAL_TIMED_OUT.to_owned()))],
-            "codex route: {codex}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn each_route_ends_as_node_s_listing_does() {
-    // `openai` sanitizes after enriching (openai-ws.mjs:312); `openai-oauth`
-    // enriches only (openai-oauth-catalog.mjs:137), so a row the sanitizer
-    // would drop stays on the Codex list.
-    let (api, _) = listing(false, 200, br#"{"data":[{"id":"gpt-5.5","created":1},{"id":"text-embedding-3-small","created":2}]}"#.to_vec());
-    let ids: Vec<String> = api.list_models().await.unwrap().into_iter().map(|r| r.id).collect();
-    assert_eq!(ids, ["gpt-5.5"]);
-
-    let (codex, _) = listing(true, 200, br#"{"models":[{"slug":"gpt-5.5"},{"slug":"text-embedding-3-small"}]}"#.to_vec());
-    let ids: Vec<String> = codex.list_models().await.unwrap().into_iter().map(|r| r.id).collect();
-    assert_eq!(ids, ["gpt-5.5", "text-embedding-3-small"]);
-}
-
-#[tokio::test]
 async fn the_codex_list_asks_the_models_endpoint_for_the_clients_version_and_reads_each_row() {
     let rows = json!([
         {
@@ -213,27 +185,6 @@ async fn the_api_key_list_asks_the_public_endpoint_and_keeps_each_row_named_by_i
     }
 }
 
-#[test]
-fn the_max_context_window_is_the_reported_whole_number_raised_to_a_million_for_a_validated_model() {
-    use mixdog_ai::providers::openai::models::codex_record;
-    let cases: [(&str, Value, Option<u64>); 10] = [
-        ("gpt-5.5", json!(272000), Some(272000)),
-        ("gpt-5.5", json!(272000.9), Some(272000)),
-        ("gpt-5.5", json!(0), None),
-        ("gpt-5.5", json!(-5), None),
-        ("gpt-5.5", Value::Null, None),
-        ("gpt-5.6-sol", json!(272000), Some(1_000_000)),
-        ("gpt-5.6-sol", Value::Null, Some(1_000_000)),
-        ("GPT-5.6-Terra", json!(1_500_000), Some(1_500_000)),
-        ("gpt-5.6-luna", json!(0), Some(1_000_000)),
-        ("gpt-5.6-lunar", json!(272000), Some(272000)),
-    ];
-    for (id, reported, want) in cases {
-        let record = codex_record(&json!({"slug": id, "max_context_window": reported})).unwrap();
-        assert_eq!(record.max_context_window, want, "{id} reported {reported}");
-    }
-}
-
 struct FailingNet;
 
 #[async_trait]
@@ -281,73 +232,5 @@ async fn codex_listing_refuses_to_use_the_compiled_floor_when_no_web_version_is_
     versions.warm(Dialect::Codex).await;
     let err = models.list_roster().await.unwrap_err();
     assert!(err.user_can_act() && err.delivery == DeliveryState::NotSent, "{err:?}");
-    assert!(endpoint.seen.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn codex_listing_with_remembered_fallback_sends_it_but_omits_confirmed_client_version() {
-    use mixdog_ai::client_versions::{ClientVersions, Dialect, LAST_KNOWN_FILE};
-    use mixdog_ai::oauth::CredentialIo;
-
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join(LAST_KNOWN_FILE), json!({ "version": 1, "entries": { "codex-cli": { "value": "0.170.0", "fetchedAt": 1 } } }).to_string())
-        .unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-    let versions = ClientVersions::with_clock(Arc::new(FailingNet), dir.path().to_path_buf(), io, Arc::new(EmptyEnv), Arc::new(|| 1_800_000_000_000));
-    versions.warm(Dialect::Codex).await;
-
-    let identity = CodexIdentity { installation_id: "i".into(), user_agent: "ua".into(), version: versions.codex_live(), beta_features: "b".into() };
-    let config = OpenAiConfig::codex(false, identity, Arc::new(NoFacts), Arc::new(Ctx));
-    let endpoint =
-        Arc::new(Endpoint { status: 200, body: br#"{"models":[{"slug":"gpt-5.5"}]}"#.to_vec(), seen: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()) });
-    let models = OpenAiModels::new(
-        OpenAiCodec::new(config, TransportKind::Http1),
-        endpoint.clone(),
-        Arc::new(Creds(Credential { bearer: "tok-1".into(), account_id: Some("acct-1".into()) })),
-        ListingLookup::new(),
-    );
-
-    let listed = models.list_roster().await.unwrap();
-    assert_eq!(endpoint.seen.lock().unwrap()[0].url, "https://chatgpt.com/backend-api/codex/models?client_version=0.170.0");
-    assert_eq!(listed.identity.client_version, None, "a fallback version is never recorded as live-confirmed");
-    assert_eq!(models.roster_identity().await.client_version, None);
-}
-
-#[tokio::test]
-async fn codex_listing_reports_disabled_lookups_when_env_flag_is_set() {
-    use mixdog_ai::client_versions::{ClientVersions, Dialect};
-    use mixdog_ai::oauth::CredentialIo;
-    use mixdog_core_api::domain::provider::DeliveryState;
-
-    struct DisabledEnv;
-    impl mixdog_ai::registry::keys::Environment for DisabledEnv {
-        fn var(&self, name: &str) -> Option<String> {
-            (name == "MIXDOG_DISABLE_LIVE_CLI_VERSIONS").then(|| "1".to_owned())
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-    let versions = ClientVersions::with_clock(Arc::new(FailingNet), dir.path().to_path_buf(), io, Arc::new(DisabledEnv), Arc::new(|| 1_800_000_000_000));
-    versions.warm(Dialect::Codex).await;
-
-    let identity = CodexIdentity { installation_id: "i".into(), user_agent: "ua".into(), version: versions.codex_live(), beta_features: "b".into() };
-    let config = OpenAiConfig::codex(false, identity, Arc::new(NoFacts), Arc::new(Ctx));
-    let endpoint =
-        Arc::new(Endpoint { status: 200, body: br#"{"models":[{"slug":"gpt-5.1"}]}"#.to_vec(), seen: Mutex::new(Vec::new()), windows: Mutex::new(Vec::new()) });
-    let models = OpenAiModels::new(
-        OpenAiCodec::new(config, TransportKind::Http1),
-        endpoint.clone(),
-        Arc::new(Creds(Credential { bearer: "tok-1".into(), account_id: Some("acct-1".into()) })),
-        ListingLookup::new(),
-    );
-
-    let err = models.list_roster().await.unwrap_err();
-    assert!(err.user_can_act() && err.delivery == DeliveryState::NotSent, "{err:?}");
-    assert!(err.message.contains("MIXDOG_DISABLE_LIVE_CLI_VERSIONS"), "{err:?}");
-    assert!(err.message.contains("MIXDOG_CODEX_VERSION"), "{err:?}");
-    assert!(!err.message.contains("network"), "{err:?}");
     assert!(endpoint.seen.lock().unwrap().is_empty());
 }

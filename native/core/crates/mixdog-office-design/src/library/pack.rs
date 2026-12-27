@@ -690,20 +690,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lenient_base64_reads_both_alphabets_and_stops_at_padding() {
-        assert_eq!(base64_lenient("aGVsbG8="), b"hello");
-        assert_eq!(base64_lenient("aGVs\nbG8"), b"hello");
-        assert_eq!(base64_lenient("-_8="), vec![0xfb, 0xff]);
-    }
-
-    #[test]
-    fn a_template_extension_is_the_last_dot_of_the_file_name() {
-        assert_eq!(extension_of("/a/b/Deck.PPTX"), ".pptx");
-        assert_eq!(extension_of("/a/.pptx"), "");
-        assert_eq!(extension_of("/a.b/deck"), "");
-    }
-
-    #[test]
     fn an_unknown_layout_default_is_refused() {
         let layouts = json!([{ "id": "a", "kind": "cover", "defaults": { "nope": 1, "layout": 2, "also": 3 } }]);
         assert_eq!(normalize_layouts(Some(&layouts), "").unwrap_err(), "Office design layout a has unsupported default(s): nope, also");

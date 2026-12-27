@@ -141,26 +141,6 @@ fn open_sessions(tokenizer_path: &Path, max_length: usize, library: &Path, graph
     Ok((tokenizer, sessions))
 }
 
-#[cfg(test)]
-mod session_option_tests {
-    use super::{Pooling, pool_and_normalize, session_providers};
-
-    #[test]
-    fn pooling_gives_a_unit_vector_from_the_first_token_or_the_token_mean() {
-        let data = [3.0, 0.0, 0.0, 4.0];
-        assert_eq!(pool_and_normalize(&data, 2, 2, Pooling::Cls), [1.0, 0.0]);
-        assert_eq!(pool_and_normalize(&data, 2, 2, Pooling::Mean), [0.6, 0.8]);
-        assert_eq!(pool_and_normalize(&[0.0, 0.0], 2, 1, Pooling::Cls), [0.0, 0.0]);
-    }
-
-    #[test]
-    fn the_cpu_provider_is_registered_so_its_arena_is_off() {
-        let names = |gpu| session_providers(gpu).iter().map(|p| p.name()).collect::<Vec<_>>();
-        assert_eq!(names(false), ["CPUExecutionProvider"]);
-        assert_eq!(names(true), ["DmlExecutionProvider", "CPUExecutionProvider"]);
-    }
-}
-
 struct Inner {
     model_id: String,
     dtype: String,

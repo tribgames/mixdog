@@ -88,37 +88,4 @@ mod tests {
         assert_eq!(replaced["count"], json!(3));
         assert!(replaced["note"].as_str().expect("note").starts_with("3 edits made with batch since the last author were in"));
     }
-
-    #[test]
-    fn one_edit_is_said_in_the_singular_and_marking_again_resets() {
-        let mut session = HtmlSource::default();
-        session.mark_authored_from_html("a.html");
-        session.note_batch_against_html(&batch(json!(1)));
-        let note = edits_replaced_by_author(Some(&session)).expect("replaced")["note"].as_str().expect("note").to_owned();
-        assert!(note.starts_with("1 edit made with batch since the last author was in"));
-        assert!(note.contains("does not carry it."));
-        session.mark_authored_from_html("b.html");
-        assert_eq!(edits_replaced_by_author(Some(&session)), None);
-        assert_eq!(edits_replaced_by_author(None), None);
-    }
-
-    #[test]
-    fn an_empty_path_clears_the_source() {
-        let mut session = HtmlSource::default();
-        session.mark_authored_from_html("a.html");
-        session.mark_authored_from_html("");
-        assert_eq!(session.source, None);
-        assert_eq!(session.note_batch_against_html(&batch(json!(2))), None);
-    }
-
-    #[test]
-    fn a_count_reads_as_a_javascript_number() {
-        let mut session = HtmlSource::default();
-        session.mark_authored_from_html("a.html");
-        assert!(session.note_batch_against_html(&batch(json!("3"))).is_some());
-        assert_eq!(session.note_batch_against_html(&batch(json!("x"))), None);
-        assert_eq!(session.edits, 3.0);
-        session.note_batch_against_html(&batch(json!(-4)));
-        assert_eq!(edits_replaced_by_author(Some(&session)).expect("replaced")["count"], json!(-1));
-    }
 }

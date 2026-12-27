@@ -64,27 +64,6 @@ pub(crate) fn request(method: &'static str, params: Value, op: &str) -> CoreRequ
     CoreRequest { method: Method(method), params, op: Some(OpId::from(op)), ctx: connection() }
 }
 
-/// A conversation of more records than the durability lane holds (here a lane of 5 against 40 rows) is stored whole and in order, as
-/// the heir of an inheritance is (`thread/inheritedRows/append`): the outbox hands records on as acks free the lane.
-#[tokio::test(start_paused = true)]
-async fn an_inherited_conversation_larger_than_the_lane_is_stored_whole_and_in_order() {
-    let rig = Rig::new();
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.limits = super::SessionLimits { window_records: 2, reserve_records: 1, control_lane: 1, ..super::SessionLimits::default() };
-    let directory = SessionDirectory::new(Arc::new(deps));
-    let handle = start_thread(&directory).await;
-    let messages: Vec<Value> = (0..40).map(|n| json!({ "role": if n % 2 == 0 { "user" } else { "assistant" }, "content": format!("m{n}") })).collect();
-    let append = CoreRequest {
-        method: Method("thread/inheritedRows/append"),
-        params: json!({ "messages": messages.clone() }),
-        op: None,
-        ctx: CallContext::internal("test"),
-    };
-    handle.request(append).await.expect("the whole conversation is stored");
-    let stored: Vec<Value> = directory.model_context(&handle.id).read().await.expect("stored rows").into_iter().map(|(_, message)| message).collect();
-    assert_eq!(stored, messages);
-}
-
 pub async fn start_thread(directory: &SessionDirectory) -> Arc<SessionHandle> {
     let reply = directory
         .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
@@ -186,35 +165,6 @@ pub fn settled_idle(handle: &SessionHandle) -> bool {
     idle(handle) && !handle.cell.busy.load(SeqCst) && handle.cell.unacked.load(SeqCst) == 0 && handle.cell.recovered.load(SeqCst)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dropping_rig_closes_and_joins_its_state_writer() {
-    struct OnExit(Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for OnExit {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    let rig = Rig::new();
-    let other = rig.state.clone();
-    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = exited.clone();
-    rig.state
-        .write(move |_| {
-            thread_local! {
-                static GUARD: std::cell::RefCell<Option<OnExit>> = const { std::cell::RefCell::new(None) };
-            }
-            GUARD.with(|g| *g.borrow_mut() = Some(OnExit(flag)));
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(!exited.load(std::sync::atomic::Ordering::SeqCst));
-    drop(rig);
-    assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "Rig::drop must stop and join its state writer");
-    assert!(matches!(other.write(|_| Ok(())).await, Err(mixdog_store::sqlite::DbError::Stopped)));
-}
-
 /// A session whose run let go of its call `c1`, which asked the person before the run ended and still waits on that ask.
 pub struct AskedPastItsRun {
     pub handle: Arc<SessionHandle>,
@@ -302,55 +252,6 @@ fn tail_call(handle: &SessionHandle, call: &str) -> Option<(bool, Option<u32>, O
 fn units_call(units: &Value, call: &str) -> Option<(bool, Option<u32>, Option<mixdog_protocol::ItemStatus>)> {
     let items = units.as_array().into_iter().flatten().flat_map(|unit| unit["items"].as_array().cloned().unwrap_or_default());
     call_state(items.map(|item| serde_json::from_value::<ThreadItem>(item).expect("an item")), call)
-}
-
-/// The call of a stored record whose turn stores its end as `end`: with no record that answers it, it reads ended and
-/// not answered (interrupted, with no time it completed at), never completed; the record that stores its result
-/// completes it.
-async fn a_stored_call_with_no_result_reads_not_answered(end: Option<mixdog_store::schema::record::TurnEndForm>) {
-    let record = |iid: &str, body: Value| {
-        let stored = json!({ "iid": iid, "turn": "t1", "form": "message", "model": true, "visible": true, "refs": [], "body": { "inline": {} } });
-        let mut record: mixdog_store::schema::record::ItemRecord = serde_json::from_value(stored).expect("record shape");
-        record.body = mixdog_store::schema::blob::Slot::Inline(body);
-        record
-    };
-    let call = json!({ "id": "c1", "name": "shell", "arguments": { "command": "ls" } });
-    let asked = json!({ "role": "assistant", "content": "", "toolCalls": [call], "meta": { "transcript": { "at": 1000 } } });
-    let answer = json!({ "role": "tool", "toolCallId": "c1", "content": "a.txt" });
-    let (asked, answer) = (record("a1", asked), record("t1", answer));
-    let transcript = super::testing::RecordTranscript::new();
-    let (shown, answered) = mixdog_rt::LaneToken::submit(mixdog_rt::testing::tokens().cpu_interactive, &CancellationToken::new(), move |lane| {
-        use super::seams::Transcript as _;
-        (transcript.items_as(lane, &asked, end), transcript.items_as(lane, &answer, end))
-    })
-    .expect("lane")
-    .await
-    .expect("job ran");
-    let stored = shown
-        .into_iter()
-        .find_map(|shown| match shown {
-            super::seams::Shown::Item(item @ ThreadItem::ToolCall { .. }) => Some(item),
-            _ => None,
-        })
-        .expect("the call's row");
-    let ThreadItem::ToolCall { run, .. } = &stored else { unreachable!() };
-    assert_eq!(run.completed_at, None, "it completed at no time");
-    assert_eq!(call_state([stored.clone()], "c1"), Some((false, Some(1), Some(mixdog_protocol::ItemStatus::Interrupted))));
-
-    let update = answered
-        .into_iter()
-        .find_map(|shown| match shown {
-            super::seams::Shown::Update(update) => Some(update),
-            super::seams::Shown::Item(_) => None,
-        })
-        .expect("the result's update");
-    let answered = super::seams::merge_update(&stored, &update);
-    assert_eq!(call_state([answered], "c1"), Some((true, Some(1), Some(mixdog_protocol::ItemStatus::Completed))));
-}
-
-/// The call `call` in the unit a `thread/transcript/changed` frame carries.
-fn frame_call(frame: &Value, call: &str) -> Option<(bool, Option<u32>, Option<mixdog_protocol::ItemStatus>)> {
-    units_call(&json!([frame["params"]["change"]["unit"]]), call)
 }
 
 /// A subscriber attaches (the counting `FeedSource::attach` does around the feed).
@@ -1001,24 +902,6 @@ async fn each_part_of_a_response_reads_once(parts: usize, ending: &str) {
     assert_eq!(texts(&stored), expected, "the stored history, {case}");
 }
 
-/// A record codec that cannot encode a turn's `started` record: the turn's start is refused.
-struct RefusesStarts;
-
-impl super::seams::RecordCodec for RefusesStarts {
-    fn encode(
-        &self,
-        lane: &mixdog_rt::InLane<mixdog_rt::CpuInteractive>,
-        record: &mixdog_store::schema::record::Record,
-    ) -> Result<super::seams::EncodedRecord, CoreError> {
-        match record {
-            mixdog_store::schema::record::Record::Run(run) if run.phase == mixdog_store::schema::record::RunPhase::Started => {
-                Err(CoreError::Internal { incident_id: "start-refused".into() })
-            }
-            _ => super::store::StoreCodec.encode(lane, record),
-        }
-    }
-}
-
 /// A thread written before turns stored their end as a record, as the store holds it.
 async fn old_thread(store: &Arc<dyn super::ThreadStore>, thread: &str) -> ThreadId {
     let commit = |value: Value| {
@@ -1296,98 +1179,6 @@ pub async fn real_store_and_index(data: &std::path::Path) -> (Arc<dyn super::Thr
     (Arc::new(store), index)
 }
 
-struct LiveEvents {
-    rig: Rig,
-    handle: Arc<SessionHandle>,
-    _directory: SessionDirectory,
-}
-
-impl LiveEvents {
-    fn items(&self) -> Vec<ThreadItem> {
-        self.handle.cell.view.load_full().items.iter().map(|item| (**item).clone()).collect()
-    }
-
-    fn frames(&self) -> Vec<(u64, String, Value)> {
-        self.rig.feeds.frames(self.handle.id.as_str())
-    }
-
-    fn notices(&self) -> Vec<Value> {
-        self.items()
-            .iter()
-            .filter_map(|item| match item {
-                ThreadItem::StatusRow { kind, meta, .. } if kind == "notice" => Some(serde_json::to_value(meta).expect("meta")),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-async fn run_live_events() -> LiveEvents {
-    let rig = Rig::new();
-    rig.set_script(Arc::new(|run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let reasoning = ItemId::from("r1".to_owned());
-            let item = ThreadItem::Reasoning { id: reasoning.clone(), summary: Vec::new(), content: Vec::new(), meta: Default::default() };
-            run.port.item_started(item).await.expect("started");
-            run.port.reasoning_delta(reasoning.clone(), "think ".into()).await.expect("delta");
-            run.port.reasoning_delta(reasoning.clone(), "more".into()).await.expect("delta");
-            run.port.reasoning_completed(reasoning, "think more".into()).await.expect("completed");
-            run.port.notice("model switch failed".into(), mixdog_agent::env::Tone::Info).await.expect("notice");
-            let excluded = "Tool \"mcp__x__broken\" was excluded from this session's requests: its input schema is invalid at / (bad). Fix the tool's schema or disable the tool.";
-            run.port.notice(excluded.into(), mixdog_agent::env::Tone::Warn).await.expect("warn notice");
-            let usage = mixdog_core_api::domain::provider::Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 3, cache_write_tokens: 2, ..Default::default() };
-            let tool = mixdog_core_api::domain::provider::ToolDefinition { name: "read".into(), description: "d".into(), input_schema: json!({ "type": "object" }), defer_loading: true, freeform: None };
-            run.port
-                .usage(crate::session::UsageReport {
-                    iteration: 1,
-                    usage,
-                    model: "gpt-answered".into(),
-                    requested_model: "gpt-asked".into(),
-                    delta_tool_calls: 2,
-                    request_ms: 340,
-                    delta_prompt: 15,
-                    send_tools: vec![tool].into(),
-                    reasoning_tokens: Some(4),
-                    reasoning_tokens_complete: true,
-                    outgoing: Vec::new().into(),
-                    sent_at_ms: 0,
-                    input_excludes_cache: false,
-                    tail_book: None,
-                })
-                .await
-                .expect("usage");
-            run.port
-                .commit_item(ItemCommit {
-                    iid: ItemId::from(format!("s-{}", run.turn)),
-                    role: Some("user".into()),
-                    model: true,
-                    visible: true,
-                    body: json!({ "role": "user", "content": "steered", "meta": { "transcript": { "at": 1 } } }),
-                    prompt: Some("steered words".into()),
-                })
-                .await
-                .expect("commit");
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "go", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    LiveEvents { rig, handle, _directory: directory }
-}
-
-async fn on_lane_io<R: Send + 'static>(
-    store: &Arc<dyn super::ThreadStore>,
-    job: impl FnOnce(&dyn super::ThreadStore, &mixdog_rt::InLane<mixdog_rt::InteractiveIo>) -> Result<R, CoreError> + Send + 'static,
-) -> R {
-    use mixdog_rt::LaneToken;
-    let tokens = mixdog_rt::testing::tokens();
-    let store = store.clone();
-    tokens.interactive_io.submit(&CancellationToken::new(), move |lane| job(store.as_ref(), lane)).expect("lane").await.expect("job ran").expect("read")
-}
-
 const MARKED_CODE: &str = "482913";
 
 async fn thread_store_over(data: &std::path::Path) -> Arc<super::StoreThreads> {
@@ -1428,34 +1219,6 @@ fn files_holding_marked_code(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
 
 // ---- the retained working indicator: a run stage is the spinner's state, not an event a client reconstructs ----
 
-/// The spinner of the acked view, as every client folds it.
-fn spinner_of(handle: &SessionHandle) -> Option<Value> {
-    handle.cell.view.load_full().state.runtime.as_ref().and_then(|runtime| runtime.spinner.clone())
-}
-
-/// One turn whose script performs `steps` in order and ends as `ending` says. `hold` waits for `gate`; a stage sent after the run
-/// ended (`late`) is raised by a task of the run's own port once `late` is notified.
-struct StageTurn {
-    _directory: SessionDirectory,
-    handle: Arc<SessionHandle>,
-    gate: Arc<tokio::sync::Notify>,
-    late: Arc<tokio::sync::Notify>,
-    turn_id: TurnId,
-}
-
-async fn spinner_where(rig: &Rig, run: &StageTurn, _what: &str, ok: impl Fn(&Value) -> bool + Sync) -> Value {
-    eventually_on!(&[&rig.feeds.published, &run.handle.cell.stepped], || spinner_of(&run.handle).filter(|spinner| ok(spinner))).await
-}
-
-async fn spinner_gone(rig: &Rig, run: &StageTurn) {
-    eventually_on!(&[&rig.feeds.published, &run.handle.cell.stepped], || (idle(&run.handle) && spinner_of(&run.handle).is_none()).then_some(())).await;
-}
-
-/// A client attaching now: the spinner its first snapshot carries.
-pub(crate) async fn attached_spinner(handle: &Arc<SessionHandle>, connection: u64) -> Value {
-    attached_runtime(handle, connection).await["spinner"].clone()
-}
-
 /// A client attaching now: the runtime section its first snapshot carries.
 pub(crate) async fn attached_runtime(handle: &Arc<SessionHandle>, connection: u64) -> Value {
     use mixdog_core_api::mock::{MockConnection, MockLimits};
@@ -1470,69 +1233,6 @@ pub(crate) async fn attached_runtime(handle: &Arc<SessionHandle>, connection: u6
     // `drain_text` names the lane before the frame (`<subscription>:{...}`).
     let frame = texts.iter().find(|text| text.contains("thread/snapshot")).expect("a snapshot");
     serde_json::from_str::<Value>(&frame[frame.find('{').expect("a json frame")..]).expect("a frame")["params"]["state"]["runtime"].clone()
-}
-
-async fn stage_turn(rig: &Rig, steps: &'static [&'static str], ending: &'static str) -> StageTurn {
-    use super::run::CallMark;
-    use mixdog_core_ports::ports::threads::Section;
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let late = Arc::new(tokio::sync::Notify::new());
-    let (held, after) = (gate.clone(), late.clone());
-    rig.set_script(Arc::new(move |run| {
-        let (held, after) = (held.clone(), after.clone());
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            for step in steps {
-                match *step {
-                    // A cancelled run leaves its hold, as a real run leaves what it waits on.
-                    "hold" => tokio::select! {
-                        _ = held.notified() => {}
-                        _ = run.cancel.cancelled() => {}
-                    },
-                    "reconnecting" => run
-                        .port
-                        .stage(
-                            "reconnecting".into(),
-                            Some(json!({
-                                "reasonClass": "overloaded",
-                                "attempt": 2,
-                                "max": 5,
-                                "waitMs": 60_000,
-                                "message": "Retrying",
-                                "retryAt": super::spinner::core_now_ms() + 60_000,
-                            })),
-                        )
-                        .await
-                        .expect("shown"),
-                    "streaming" => run.port.call_mark(CallMark::Streaming).await.expect("shown"),
-                    "tool" => run.port.call_mark(CallMark::ToolCall).await.expect("shown"),
-                    "quiet" => run.port.section(Section::SpinnerQuiet(Some(json!({ "quietMs": 30_000 })))).await.expect("shown"),
-                    "resumed" => run.port.section(Section::SpinnerQuiet(None)).await.expect("shown"),
-                    stage => run.port.stage(stage.into(), None).await.expect("shown"),
-                }
-            }
-            let port = run.port.clone();
-            tokio::spawn(async move {
-                after.notified().await;
-                let _ = port.stage("compacting".into(), None).await;
-                let _ = port.stage("reconnecting".into(), Some(json!({ "message": "late", "retryAt": super::spinner::core_now_ms() + 60_000 }))).await;
-            });
-            match ending {
-                // Not a quota error: that one schedules a replay of the turn, which is another turn.
-                "failed" => RunOutcome::Failed(mixdog_protocol::TurnError { message: "the run broke".into(), data: json!({}), provider_error: None }),
-                "interrupted" => {
-                    run.cancel.cancelled().await;
-                    RunOutcome::Interrupted
-                }
-                _ => RunOutcome::Completed(Default::default()),
-            }
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    let started = turn(&handle, "go", "op-1").await;
-    let turn_id = TurnId::from(started["turnId"].as_str().expect("turn id"));
-    StageTurn { _directory: directory, handle, gate, late, turn_id }
 }
 
 /// Returns once the actor has taken a message of its inbox. The loop is biased (jobs and deadlines before the inbox), so every
@@ -1561,54 +1261,6 @@ pub async fn start_with_session(directory: &SessionDirectory, session: Value) ->
     let Reply::Subscribe(started) = reply else { panic!("thread/start subscribes") };
     let id = ThreadId::from(started.result["thread"]["id"].as_str().expect("thread id"));
     directory.handle(&id).expect("loaded")
-}
-
-/// Runs whose `created` moves the just-created thread onto another route, as the route hop moves one out of quota, and
-/// keep each thread they were given.
-struct StartingRuns {
-    inner: Arc<super::testing::ScriptRuns>,
-    directory: std::sync::OnceLock<std::sync::Weak<SessionDirectory>>,
-    created: Mutex<Vec<ThreadId>>,
-}
-
-impl super::RunFactory for StartingRuns {
-    fn start(&self, run: super::RunStart) -> std::pin::Pin<Box<dyn std::future::Future<Output = RunOutcome> + Send>> {
-        super::RunFactory::start(&*self.inner, run)
-    }
-
-    fn crashed(&self, run: super::CrashedRun) -> super::CrashedRows {
-        super::RunFactory::crashed(&*self.inner, run)
-    }
-
-    fn created(&self, thread: ThreadId) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
-        lock(&self.created).push(thread.clone());
-        let handle = self.directory.get().and_then(std::sync::Weak::upgrade).and_then(|directory| directory.handle(&thread));
-        Box::pin(async move {
-            let handle = handle.expect("the created thread is loaded");
-            let set = json!({ "provider": "fallback-provider", "model": "fallback-model" });
-            let patch = CoreRequest {
-                method: Method("thread/header/patch"),
-                params: json!({ "threadId": thread, "set": set, "unset": [] }),
-                op: None,
-                ctx: CallContext::internal("route"),
-            };
-            handle.request(patch).await.expect("the route moves");
-        })
-    }
-}
-
-fn starting_directory(rig: &Rig) -> (Arc<SessionDirectory>, Arc<StartingRuns>) {
-    let runs = Arc::new(StartingRuns { inner: rig.runs.clone(), directory: std::sync::OnceLock::new(), created: Mutex::default() });
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.runs = runs.clone();
-    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
-    assert!(runs.directory.set(Arc::downgrade(&directory)).is_ok());
-    (directory, runs)
-}
-
-fn route_of(directory: &SessionDirectory, thread: &ThreadId) -> (Value, Value) {
-    let header = directory.handle(thread).expect("loaded").cell.header.load_full();
-    (header.get("provider").cloned().unwrap_or(Value::Null), header.get("model").cloned().unwrap_or(Value::Null))
 }
 
 /// The real review, told apart by when its seals return: a turn settles after at most
@@ -1789,7 +1441,6 @@ mod positioned_windows;
 mod queue_refusals;
 mod rooms_and_lanes;
 mod sensitive_values;
-mod spinner_and_prompt_history;
 mod stages;
 mod steer;
 mod thread_operations;

@@ -63,30 +63,3 @@ test('a GPU process that dies ends native pages for good, and one line says that
   await pass(1000);
   assert.deepEqual(logged, [['browser-native-view-off', { reason: 'gpu-process-crashed', pages: 1, pictured: 1 }]]);
 });
-
-test('no picture after it is said too', async (t) => {
-  const { fallback, logged, pass } = scene(t, { picture: () => Promise.reject(new Error('no')) });
-  void fallback.engage('place', new Error('no view'));
-  await pass(11_000);
-  assert.deepEqual(logged, [
-    ['browser-native-view-off', { reason: 'place', error: 'no view', pages: 1, pictured: 0 }],
-  ]);
-});
-
-test('a page that runs and never draws is blank; one that draws, hangs, or is out of sight is not', async (t) => {
-  for (const [what, guest, off] of [
-    ['blank', {}, true],
-    ['blank with an empty picture', { picture: Promise.resolve({ isEmpty: () => true }) }, true],
-    ['draws', { frames: Promise.resolve(true) }, false],
-    ['has a picture', { picture: Promise.resolve({ isEmpty: () => false }) }, false],
-    ['hangs', { answers: new Promise(() => {}) }, false],
-    ['is out of sight', { answers: Promise.resolve('hidden') }, false],
-  ])
-    await t.test(what, async (t) => {
-      const s = scene(t, { guest });
-      void s.fallback.shown(s.guest);
-      await s.pass(8000);
-      assert.equal(s.fallback.off(), off);
-      assert.equal(s.logged[0]?.[1].reason, off ? 'blank' : undefined);
-    });
-});

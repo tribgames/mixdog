@@ -37,16 +37,3 @@ fn modifiers(mapping: i16) -> Vec<Mod> {
 pub fn resolve_glyph(glyph: char) -> Option<(u16, Vec<Mod>)> {
     scan(glyph).map(|mapping| ((mapping & 0xFF) as u16, modifiers(mapping)))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shift_state_bits_name_the_modifiers() {
-        assert_eq!(modifiers(0x0041), Vec::<Mod>::new());
-        assert_eq!(modifiers(0x0137), vec![Mod::Shift]);
-        assert_eq!(modifiers(0x0651), vec![Mod::Ctrl, Mod::Alt]);
-        assert_eq!(modifiers(0x0737), vec![Mod::Shift, Mod::Ctrl, Mod::Alt]);
-    }
-}

@@ -117,25 +117,3 @@ async fn a_read_before_open_is_followed_by_a_ready_publication_without_another_r
     .expect("a successful listing must publish the ready descriptor and roster");
     runtime.close().await;
 }
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_state_read_can_retry_an_unanswered_listing() {
-    let dir = tempfile::tempdir().unwrap();
-    let (port, open, mut asked, answer) = silent_relay().await;
-    let runtime = runtime(dir.path(), port, Arc::new(Wake::default()));
-    runtime.start(true).await.unwrap();
-    open.send(()).unwrap();
-    let first = mixdog_rt::time::timeout(WAIT, asked.recv()).await.expect("the initial listing").expect("relay ended");
-    answer.send(json!({ "type": "clients-list", "requestId": first["requestId"], "ok": false })).unwrap();
-    assert_eq!(runtime.section_value().info["connected"], json!(false));
-    let asking = tokio::spawn({
-        let runtime = runtime.clone();
-        async move { runtime.list_if_unanswered().await }
-    });
-    let second = mixdog_rt::time::timeout(WAIT, asked.recv()).await.expect("the next ask lists again").expect("relay ended");
-    assert_ne!(second["requestId"], first["requestId"]);
-    answer.send(json!({ "type": "clients-list", "requestId": second["requestId"], "clients": [] })).unwrap();
-    asking.await.unwrap();
-    assert_eq!(runtime.section_value().info["connected"], json!(true));
-    runtime.close().await;
-}

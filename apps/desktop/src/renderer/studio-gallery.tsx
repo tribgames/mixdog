@@ -13,6 +13,7 @@ import {
   SquareCheck,
   Trash2,
   Video,
+  X,
   Zap,
 } from 'lucide-react';
 import { openConnectorsTab, openDreaminaSettings } from './connector-connect';
@@ -39,6 +40,7 @@ import {
   type ScmContextMenuItem,
   type ScmContextMenuState,
 } from './ScmContextMenu';
+import { useMobileBack } from './mobile-back';
 import { useScrollProgress } from './scroll-progress';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { isSshConnectionWindow } from './desktop-connection';
@@ -48,11 +50,12 @@ import type { StudioGridSection } from './studio-pane-layout';
 import { ProgressSpinner } from './ProgressSpinner';
 import { BrandTile } from './WorkspaceEmptyState';
 import { t } from './i18n';
-import { type JustifiedTile, mediaFrameRatio } from './studio-gallery-layout';
+import { type JustifiedTile, mediaFrameRatio, studioGridColumns } from './studio-gallery-layout';
 import type { StudioMediaJob } from './studio-media-types';
 import type { StudioActionState } from './studio-pane-asset-routes';
 import {
   assetLabel,
+  creditsLeftText,
   mediaCountLabel,
   mediaJobCount,
   mediaKindLabel,
@@ -60,18 +63,21 @@ import {
   type MediaAsset,
   type MediaKind,
 } from './studio-support';
+import type { StudioSharpPicture } from './studio-sharp-pictures';
 import { StudioThumbnail } from './studio-thumbnail';
+import { Slider } from './ui/slider';
 
 function tileStyle(tile: JustifiedTile, lastRow: boolean, gridWidth: number): CSSProperties {
   // Flex ratios make every tile follow a live pane resize in the same frame;
   // the trailing row keeps proportional widths instead of filling the line.
+  // Shares that add up to less than 1 would leave part of the line empty.
   const ratio = Number((tile.height > 0 ? tile.width / tile.height : 1).toFixed(4));
   return lastRow
     ? {
         width: `${Number(((tile.width / Math.max(1, gridWidth)) * 100).toFixed(3))}%`,
         aspectRatio: String(ratio),
       }
-    : { flexGrow: ratio, flexBasis: 0, aspectRatio: String(ratio) };
+    : { flexGrow: Math.round(ratio * 1e4), flexBasis: 0, aspectRatio: String(ratio) };
 }
 
 function tileSizeBucket(width: number): 'tiny' | 'compact' | 'wide' {
@@ -237,6 +243,10 @@ function bundlePlace(row: readonly JustifiedTile[], index: number): 'start' | 'm
   return before ? 'end' : undefined;
 }
 
+/** A phone's tile narrower than twice its ⋯ leaves the ⋯ out: the button would cover the picture and take the tap that
+ *  opens it. The opened picture has the same actions. */
+const PHONE_MORE_MIN_WIDTH = 76;
+
 const KIND_ICONS = { image: ImageIcon, video: Video, audio: AudioLines } as const;
 
 /** An open board that holds results of other kinds only. */
@@ -245,6 +255,59 @@ function boardLacksText(kind: MediaKind, name: string): string {
   return kind === 'audio' ? t('No audio in “{{name}}” yet', { name }) : t('No images in “{{name}}” yet', { name });
 }
 
+/** The slider's stops run from many small pictures to few large ones, the sizes the other way round. */
+function sizeSteps(tileSize: number, tileSizes: readonly number[], onTileSizeChange: (size: number) => void) {
+  const last = tileSizes.length - 1;
+  return {
+    max: last,
+    value: last - Math.max(0, tileSizes.indexOf(tileSize)),
+    sizeAt: (stop: number) => tileSizes[last - Math.max(0, Math.min(last, stop))] ?? tileSizes[1],
+    pick(stop: number) {
+      const next = this.sizeAt(stop);
+      if (next !== undefined) onTileSizeChange(next);
+    },
+  };
+}
+
+/** A phone's picture size: a bar under the strip, where a conversation has its find bar. */
+function StudioSizeBar({
+  tileSize,
+  tileSizes,
+  onTileSizeChange,
+  onClose,
+}: {
+  tileSize: number;
+  tileSizes: readonly number[];
+  onTileSizeChange: (size: number) => void;
+  onClose: () => void;
+}) {
+  useMobileBack(true, onClose);
+  const steps = sizeSteps(tileSize, tileSizes, onTileSizeChange);
+  return (
+    <div className="conversation-find-anchor" data-docked="true">
+      <div className="terminal-find">
+        <Slider
+          label={t('Thumbnail size')}
+          max={steps.max}
+          value={steps.value}
+          format={(stop) => String(studioGridColumns(steps.sizeAt(stop) ?? tileSize, true))}
+          onChange={(stop) => steps.pick(stop)}
+        />
+        <button
+          type="button"
+          className="terminal-find-button"
+          aria-label={t('Close')}
+          data-tooltip={t('Close')}
+          onClick={onClose}
+        >
+          <X size={16} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** A PC's row over the gallery; a phone has these in its top strip (studio-strip-tools.tsx) and its composer. */
 function StudioTopbar({
   balance,
   kind,
@@ -273,6 +336,7 @@ function StudioTopbar({
   onSelectMode: () => void;
   onTileSizeChange: (size: number) => void;
 }) {
+  const steps = sizeSteps(tileSize, tileSizes, onTileSizeChange);
   return (
     <div className="studio-topbar">
       {/* Only offer what the signed-in providers can produce: one kind hides
@@ -306,21 +370,17 @@ function StudioTopbar({
         {balance !== null && (
           <span className="studio-balance" data-tooltip={t('Dreamina credits left')}>
             <Zap size={14} aria-hidden="true" />
-            {Number.isFinite(Number(balance)) ? Number(balance).toLocaleString() : balance}
+            {creditsLeftText(balance)}
           </span>
         )}
         <label className="studio-density" aria-label={t('Thumbnail size')}>
           <input
             type="range"
             min={0}
-            max={tileSizes.length - 1}
+            max={steps.max}
             step={1}
-            value={tileSizes.length - 1 - Math.max(0, tileSizes.indexOf(tileSize))}
-            onChange={(event) => {
-              const scaleIndex = Math.max(0, Math.min(tileSizes.length - 1, Number(event.currentTarget.value)));
-              const next = tileSizes[tileSizes.length - 1 - scaleIndex] ?? tileSizes[1];
-              if (next !== undefined) onTileSizeChange(next);
-            }}
+            value={steps.value}
+            onChange={(event) => steps.pick(Number(event.currentTarget.value))}
           />
         </label>
         {!selecting && (
@@ -375,6 +435,8 @@ function StudioAssetTile({
   onThumbnailStall,
   onToggleChecked,
   onUseAsReference,
+  phone,
+  sharp,
   dragging,
   onDragStart,
 }: {
@@ -414,6 +476,9 @@ function StudioAssetTile({
   /** `extend`: Shift was held, checking every work from the last one clicked. */
   onToggleChecked: (asset: MediaAsset, extend: boolean) => void;
   onUseAsReference: (asset: MediaAsset) => void;
+  phone: boolean;
+  /** Its picture in the size the detail view shows, for a tile drawn over its thumbnail's. */
+  sharp?: StudioSharpPicture;
   dragging: boolean;
   onDragStart?: (event: DragEvent<HTMLElement>, asset: MediaAsset) => void;
 }) {
@@ -477,6 +542,8 @@ function StudioAssetTile({
           kind={asset.kind}
           eager={assetIndex < eagerThumbnailCount}
           pending={eagerLocalImage && !thumb && !thumbFailed}
+          width={tile.width}
+          sharp={sharp}
           // A missing media route falls back tile-by-tile through RPC.
           onError={thumb ? undefined : () => onThumbnailError(asset.id)}
           // A cold custom-protocol rendition may still be live; start
@@ -509,7 +576,7 @@ function StudioAssetTile({
         <span className="studio-tile-check" aria-hidden="true">
           {checked ? <Check size={14} /> : null}
         </span>
-      ) : (
+      ) : phone && tile.width < PHONE_MORE_MIN_WIDTH ? null : (
         <div className="studio-tile-actions">
           <button
             type="button"
@@ -690,6 +757,9 @@ export function StudioGallery({
   onToggleChecked,
   onUseAsReference,
   referenceActionState,
+  sharpOf,
+  sizing = false,
+  onSizingEnd,
   draggingId = '',
   onTileDragStart,
 }: {
@@ -760,6 +830,11 @@ export function StudioGallery({
   onUseAsReference: (asset: MediaAsset) => void;
   /** Shared availability, disabled reason, and busy state for "Use as reference". */
   referenceActionState?: (asset: MediaAsset) => StudioActionState;
+  /** A picture in the size the detail view shows, for a phone's tile drawn over its thumbnail's. */
+  sharpOf: (asset: MediaAsset) => StudioSharpPicture;
+  /** A phone's size bar is open. */
+  sizing?: boolean;
+  onSizingEnd: () => void;
   /** The work being dragged toward the slots. */
   draggingId?: string;
   /** A work dragged toward the slots, where it joins as Use as reference adds it. */
@@ -883,20 +958,30 @@ export function StudioGallery({
 
   return (
     <>
-      <StudioTopbar
-        balance={balance}
-        kind={kind}
-        kindCounts={kindCounts}
-        kindsOffered={kindsOffered}
-        selecting={selecting}
-        selectable={visibleAssets.length > 0}
-        tileSize={tileSize}
-        tileSizes={tileSizes}
-        cleanup={cleanup}
-        onKindChange={onKindChange}
-        onSelectMode={onSelectMode}
-        onTileSizeChange={onTileSizeChange}
-      />
+      {!phone && (
+        <StudioTopbar
+          balance={balance}
+          kind={kind}
+          kindCounts={kindCounts}
+          kindsOffered={kindsOffered}
+          selecting={selecting}
+          selectable={visibleAssets.length > 0}
+          tileSize={tileSize}
+          tileSizes={tileSizes}
+          cleanup={cleanup}
+          onKindChange={onKindChange}
+          onSelectMode={onSelectMode}
+          onTileSizeChange={onTileSizeChange}
+        />
+      )}
+      {phone && sizing && (
+        <StudioSizeBar
+          tileSize={tileSize}
+          tileSizes={tileSizes}
+          onTileSizeChange={onTileSizeChange}
+          onClose={onSizingEnd}
+        />
+      )}
       {/* The session transcript's top fade (12-transcript.css), driven by the
         results scroller's position; see 19-studio.css for where it sits. */}
       <div className="transcript-scroll-fade" aria-hidden="true" />
@@ -935,7 +1020,13 @@ export function StudioGallery({
         <div className="studio-grid" ref={gridRef} data-motion-ready={gridMotionReady ? 'true' : undefined}>
           {layoutSections.map((section) => (
             <Fragment key={section.id}>
-              <h3 className="studio-day-heading">{section.label}</h3>
+              {phone ? (
+                <h3 className="transcript-day-divider">
+                  <time>{section.label}</time>
+                </h3>
+              ) : (
+                <h3 className="studio-day-heading">{section.label}</h3>
+              )}
               {section.rows.map((row, rowIndex) => (
                 <div className="studio-grid-row" key={row[0]?.asset.id || rowIndex}>
                   {row.map((tile) => {
@@ -990,6 +1081,8 @@ export function StudioGallery({
                         onHoverStart={onHoverStart}
                         onOpen={onOpen}
                         onOpenMenu={openAssetMenu}
+                        phone={phone}
+                        sharp={phone && asset.kind === 'image' ? sharpOf(asset) : undefined}
                         onThumbnailError={onThumbnailError}
                         onThumbnailLoad={onThumbnailLoad}
                         onThumbnailStall={onThumbnailStall}

@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,15 +11,6 @@ export const AUTH_ARTIFACT_BY_PROVIDER = {
 
 export function defaultUserDataDir() {
   return process.env.MIXDOG_DATA_DIR || join(process.env.MIXDOG_HOME || join(homedir(), '.mixdog'), 'data');
-}
-
-export function readUnifiedConfig(dataDir) {
-  try {
-    const unified = JSON.parse(readFileSync(join(dataDir, 'mixdog-config.json'), 'utf8'));
-    return unified && typeof unified === 'object' ? unified : {};
-  } catch {
-    return {};
-  }
 }
 
 export function authArtifactNamesForSandbox(realDataDir, provider) {
@@ -54,10 +45,4 @@ export function copyAuthArtifacts(realDataDir, sandboxDataDir, provider) {
     }
   }
   return { copied, skipped };
-}
-
-export function extractSessionId(text) {
-  const s = String(text || '');
-  const m = s.match(/sessionId:\s*(sess_[A-Za-z0-9_]+)/) || s.match(/\b(sess_[A-Za-z0-9_]+)/);
-  return m ? m[1] : null;
 }

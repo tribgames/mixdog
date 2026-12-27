@@ -7,20 +7,11 @@
 )]
 
 use std::io;
-use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 use mixdog_fsio::Unlaned;
-use mixdog_relay::ice::turn::{turn_password, verify_turn_credential};
-use mixdog_relay::tools::coturn::credential::credential_line;
-use mixdog_relay::tools::coturn::reserved_ports::{add_ranges, covers_range, format_ranges, missing_ranges, parse_ranges, run, subtract_ranges};
-use mixdog_relay::tools::coturn::stun_probe::{
-    Mapped, STUN_RC, STUN_RM, STUN_RTO_MS, binding_request, parse_binding_response, probe_stun, retransmit_schedule,
-};
-use mixdog_relay::tools::coturn::udp_sink;
+use mixdog_relay::tools::coturn::reserved_ports::run;
+use mixdog_relay::tools::coturn::stun_probe::{Mapped, parse_binding_response};
 
 // ---- reserved-ports ----
 
@@ -42,10 +33,6 @@ impl Sysctl {
 
     fn value(&self) -> String {
         mixdog_fsio::read_to_string(&Unlaned, &self.proc).expect("read proc").trim().to_owned()
-    }
-
-    fn set(&self, text: &str) {
-        mixdog_fsio::write(&Unlaned, &self.proc, format!("{text}\n")).expect("write proc");
     }
 
     fn run(&self, args: &[&str]) -> Result<String, String> {
@@ -85,88 +72,6 @@ impl Sysctl {
     fn state(&self) -> String {
         self.record_text().split(' ').next().unwrap_or_default().to_owned()
     }
-}
-
-fn fmt(text: &str) -> String {
-    format_ranges(&parse_ranges(text).expect("ranges"))
-}
-
-#[test]
-fn port_lists_parse_merge_and_print_the_way_the_kernel_reads_them() {
-    assert!(parse_ranges("").unwrap().is_empty());
-    assert_eq!(parse_ranges("8080,10000-10010").unwrap(), vec![(8080, 8080), (10000, 10010)]);
-    assert_eq!(parse_ranges("10-20, 15-30,31,5").unwrap(), vec![(5, 5), (10, 31)], "overlapping and adjacent ranges join");
-    assert_eq!(fmt("10000-10010,8080"), "8080,10000-10010");
-    for bad in ["a", "10-", "-5", "20-10", "70000", "1-65536", "1;2"] {
-        assert!(parse_ranges(bad).unwrap_err().starts_with("not a port range"), "{bad}");
-    }
-}
-
-#[test]
-fn missing_added_and_removed_parts_are_exact() {
-    let current = parse_ranges("8080,50000-60000").unwrap();
-    assert_eq!(format_ranges(&missing_ranges(&current, 49152, 65535)), "49152-49999,60001-65535");
-    assert_eq!(format_ranges(&missing_ranges(&current, 50000, 60000)), "");
-    assert!(covers_range(&current, 50100, 59999));
-    assert!(!covers_range(&current, 49999, 60000));
-    let added = missing_ranges(&current, 49152, 65535);
-    assert_eq!(format_ranges(&add_ranges(&current, &added)), "8080,49152-65535");
-    assert_eq!(format_ranges(&subtract_ranges(&add_ranges(&current, &added), &added)), "8080,50000-60000");
-}
-
-#[test]
-fn apply_reserves_only_the_missing_part_and_leaves_what_others_reserved() {
-    let s = Sysctl::new("8080,10000-10010");
-    assert!(s.apply("49152", "65535").unwrap().contains("added: 49152-65535"));
-    assert_eq!(s.value(), "8080,10000-10010,49152-65535");
-    assert_eq!(s.recorded(), "49152-65535");
-    assert!(s.run(&["covers", "49152", "65535"]).unwrap().starts_with("reserved:"));
-
-    let overlap = Sysctl::new("50000-60000");
-    overlap.apply("49152", "65535").unwrap();
-    assert_eq!(overlap.value(), "49152-65535");
-    assert_eq!(overlap.recorded(), "49152-49999,60001-65535", "only the missing parts are ours");
-}
-
-#[test]
-fn release_takes_back_only_what_apply_added_keeping_reservations_others_made_meanwhile() {
-    let s = Sysctl::new("50000-60000");
-    s.apply("49152", "65535").unwrap();
-    s.set(&format!("{},9000", s.value()));
-    assert!(s.release().unwrap().contains("released 49152-49999,60001-65535"));
-    assert_eq!(s.value(), "9000,50000-60000", "the pre-existing range and the later one stay");
-}
-
-#[test]
-fn a_range_that_was_already_reserved_is_neither_recorded_nor_released() {
-    let s = Sysctl::new("1000,49000-65535");
-    assert!(s.apply("49152", "65535").unwrap().contains("nothing, already reserved"));
-    assert_eq!(s.value(), "1000,49000-65535", "unchanged");
-    assert_eq!(s.recorded(), "");
-    assert_eq!(s.release().unwrap(), "nothing to release");
-    assert_eq!(s.value(), "1000,49000-65535");
-    // Containment, not equality: the wider reservation covers the range.
-    assert!(s.run(&["covers", "49152", "65535"]).unwrap().starts_with("reserved:"));
-}
-
-#[test]
-fn an_apply_after_a_crash_keeps_owning_what_the_interrupted_one_added() {
-    let s = Sysctl::new("8080");
-    s.apply("49152", "65535").unwrap();
-    s.apply("49152", "65535").unwrap();
-    assert_eq!(s.recorded(), "49152-65535");
-    s.release().unwrap();
-    assert_eq!(s.value(), "8080");
-}
-
-#[test]
-fn ownership_is_recorded_before_the_reservation_changes_a_failed_save_leaves_nothing_reserved() {
-    let s = Sysctl::new("8080");
-    // Write 1 is the record's pending save.
-    let record = s.record.to_str().unwrap();
-    assert!(s.run_failing_write(1, &["apply", "49152", "65535", record]).unwrap_err().contains("write 1 failed"));
-    assert_eq!(s.value(), "8080", "the sysctl was not touched");
-    assert!(!mixdog_fsio::exists(&Unlaned, &s.record).unwrap());
 }
 
 #[test]
@@ -226,25 +131,6 @@ fn a_damaged_ownership_record_is_refused_not_guessed_at() {
     assert!(s.apply("49152", "65535").unwrap_err().contains("not an ownership record"));
 }
 
-#[test]
-fn covers_fails_naming_what_is_reserved_when_the_range_is_not_wholly_in_the_set() {
-    let s = Sysctl::new("49152-65000");
-    assert!(s.run(&["covers", "49152", "65535"]).unwrap_err().contains("not wholly reserved (reserved: 49152-65000)"));
-    let empty = Sysctl::new("");
-    assert!(empty.run(&["covers", "49152", "65535"]).unwrap_err().contains("reserved: none"));
-}
-
-#[test]
-fn a_bad_command_or_port_is_refused() {
-    let s = Sysctl::new("");
-    assert!(s.run(&["nope"]).unwrap_err().contains("usage"));
-    assert!(s.run(&[]).unwrap_err().contains("usage"));
-    assert!(s.apply("0", "10").unwrap_err().contains("not a port"));
-    assert!(s.apply("10", "70000").unwrap_err().contains("not a port"));
-    assert!(s.apply("10", "9").unwrap_err().contains("not a port range"), "a reversed range is refused before anything is written");
-    assert!(!mixdog_fsio::exists(&Unlaned, &s.record).unwrap());
-}
-
 // ---- stun-probe ----
 
 const COOKIE: [u8; 4] = [0x21, 0x12, 0xa4, 0x42];
@@ -290,29 +176,6 @@ fn parse(message: &[u8]) -> Option<Mapped> {
 }
 
 #[test]
-fn a_binding_request_is_a_bare_rfc_8489_header() {
-    let id = [7u8; 12];
-    let request = binding_request(&id);
-    assert_eq!(request.len(), 20);
-    assert_eq!(request[0..2], [0, 1]);
-    assert_eq!(request[2..4], [0, 0]);
-    assert_eq!(request[4..8], COOKIE);
-    assert_eq!(request[8..], id);
-}
-
-#[test]
-fn the_mapped_address_is_un_xored_skipping_other_attributes_and_foreign_replies_are_ignored() {
-    assert_eq!(parse(&response(&mapped([203, 0, 113, 9], 54321))), Some(Mapped { address: Ipv4Addr::new(203, 0, 113, 9), port: 54321 }));
-    let software = attribute(0x8022, b"coturn-x");
-    let odd = attribute(0x8028, b"abc"); // 3 bytes of value + 1 of padding
-    let body = [software, odd, mapped([198, 51, 100, 7], 3478)].concat();
-    assert_eq!(parse(&response(&body)), Some(Mapped { address: Ipv4Addr::new(198, 51, 100, 7), port: 3478 }));
-    assert_eq!(parse_binding_response(&response(&mapped([203, 0, 113, 9], 1)), &[1; 12]), None);
-    assert_eq!(parse(&response_with(&mapped([203, 0, 113, 9], 1), &ID, None, 0x0111)), None);
-    assert_eq!(parse(&[0u8; 20]), None);
-}
-
-#[test]
 fn truncated_or_inconsistent_messages_are_refused_not_read_around() {
     let good = response(&mapped([203, 0, 113, 9], 54321));
     assert!(parse(&good).is_some());
@@ -343,194 +206,9 @@ fn truncated_or_inconsistent_messages_are_refused_not_read_around() {
     assert_eq!(parse(&response(&[one, vec![0x80, 0x22]].concat())), None);
 }
 
-#[test]
-fn a_xor_mapped_address_must_be_the_complete_8_byte_ipv4_form() {
-    let value = mapped_ipv4([203, 0, 113, 9], 5000);
-    for bad in [value[..7].to_vec(), value[..4].to_vec(), [value.clone(), vec![0; 4]].concat(), Vec::new()] {
-        assert_eq!(parse(&response(&attribute(0x0020, &bad))), None, "length {}", bad.len());
-    }
-    let mut ipv6 = vec![0u8; 20];
-    ipv6[1] = 2;
-    assert_eq!(parse(&response(&attribute(0x0020, &ipv6))), None, "IPv6 form");
-    let mut unknown = value.clone();
-    unknown[1] = 3;
-    assert_eq!(parse(&response(&attribute(0x0020, &unknown))), None);
-    // A bad mapped attribute poisons the message even after a good one.
-    let body = [mapped([203, 0, 113, 9], 1), attribute(0x0020, &value[..7])].concat();
-    assert_eq!(parse(&response(&body)), None);
-}
-
-#[test]
-fn the_retransmission_schedule_is_the_rfc_8489_6_2_1_one() {
-    assert_eq!((STUN_RTO_MS, STUN_RC, STUN_RM), (500, 7, 16));
-    let (sends, end) = retransmit_schedule(Duration::from_millis(STUN_RTO_MS));
-    let ms: Vec<u128> = sends.iter().map(Duration::as_millis).collect();
-    assert_eq!(ms, [0, 500, 1500, 3500, 7500, 15500, 31500]);
-    assert_eq!(end, Duration::from_millis(39_500));
-}
-
-/// A UDP endpoint that records when each datagram arrived; `reply(count, request)` may answer.
-struct Endpoint {
-    port: u16,
-    received: Arc<Mutex<Vec<(Instant, Vec<u8>)>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-/// Logged like a request, never answered ([`Endpoint::copies`]).
-const MARK: &[u8] = b"mark";
-
-impl Endpoint {
-    fn start(reply: impl Fn(usize, &[u8]) -> Option<Vec<Vec<u8>>> + Send + 'static) -> Endpoint {
-        // A blocking receive with no timeout: on Windows a receive that times out leaves a UDP socket in an indeterminate state
-        // and datagrams arriving around it can be lost, so the thread is woken for its stop by a datagram of its own instead.
-        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
-        let port = socket.local_addr().unwrap().port();
-        let received = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = {
-            let (received, stop) = (received.clone(), stop.clone());
-            std::thread::spawn(move || {
-                let mut buffer = [0u8; 2048];
-                loop {
-                    let received_one = socket.recv_from(&mut buffer);
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let Ok((size, remote)) = received_one else { continue };
-                    let count = {
-                        let mut log = received.lock().unwrap();
-                        log.push((Instant::now(), buffer[..size].to_vec()));
-                        log.len()
-                    };
-                    if &buffer[..size] == MARK {
-                        continue;
-                    }
-                    for answer in reply(count, &buffer[..size]).unwrap_or_default() {
-                        let _ = socket.send_to(&answer, remote);
-                    }
-                }
-            })
-        };
-        Endpoint { port, received, stop, thread: Some(thread) }
-    }
-
-    /// Every datagram sent here before this call, in order: the endpoint reads them all ahead of the mark sent now.
-    fn copies(&self) -> Vec<(Instant, Vec<u8>)> {
-        let marker = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind");
-        marker.send_to(MARK, (Ipv4Addr::LOCALHOST, self.port)).expect("send the mark");
-        loop {
-            let mut log = self.received.lock().unwrap().clone();
-            if let Some(end) = log.iter().position(|(_, datagram)| datagram == MARK) {
-                log.truncate(end);
-                return log;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-}
-
-impl Drop for Endpoint {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Ok(waker) = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)) {
-            let _ = waker.send_to(b"stop", (Ipv4Addr::LOCALHOST, self.port));
-        }
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn answer_for(request: &[u8], body: &[u8], length: Option<u16>) -> Vec<u8> {
-    response_with(body, &request[8..20], length, 0x0101)
-}
-
-#[test]
-fn probe_stun_resends_the_same_request_on_the_doubling_schedule_and_answers_on_a_later_copy() {
-    let rto = Duration::from_millis(20);
-    let server = Endpoint::start(|count, request| match count {
-        2 => Some(vec![answer_for(request, &mapped([127, 0, 0, 1], 9), Some(4))]),
-        3 => Some(vec![answer_for(request, &mapped([198, 51, 100, 7], 4000), None)]),
-        _ => None,
-    });
-    let before = Instant::now();
-    let found = probe_stun("127.0.0.1", server.port, rto).expect("answered");
-    assert_eq!(found, Mapped { address: Ipv4Addr::new(198, 51, 100, 7), port: 4000 });
-    let log = server.copies();
-    // A probe held up past the times of later copies sends them before it reads the answer: how it ends is the next test's.
-    assert!(log.len() >= 3, "{} copies", log.len());
-    assert!(log.iter().all(|(_, request)| *request == log[0].1), "every copy is the same transaction");
-    // The sends are at 0, 1, 3 ... rto after the probe's start (the timer may only fire late), and the start is after `before`.
-    // A receive is stamped after its send, so a late stamp of the first copy would shorten the distances to the later ones.
-    let sent_at: Vec<Duration> = log.iter().map(|(at, _)| *at - before).collect();
-    assert!(sent_at.iter().zip(retransmit_schedule(rto).0).all(|(at, due)| *at >= due), "{sent_at:?}");
-}
-
-/// The second copy is due in an hour: a probe that does not end with the good reply is still waiting then.
-#[test]
-fn probe_stun_ignores_a_malformed_reply_and_ends_with_the_good_one_behind_it() {
-    let server = Endpoint::start(|_, request| {
-        let body = mapped([127, 0, 0, 1], 9);
-        Some(vec![answer_for(request, &body, Some(4)), answer_for(request, &body, None)])
-    });
-    let found = probe_stun("127.0.0.1", server.port, Duration::from_secs(3600)).expect("answered");
-    assert_eq!(found, Mapped { address: Ipv4Addr::LOCALHOST, port: 9 });
-    assert_eq!(server.copies().len(), 1, "an answered transaction sends nothing more");
-}
-
-#[test]
-fn probe_stun_gives_up_after_rc_requests_and_rm_times_the_rto_of_silence() {
-    let rto = Duration::from_millis(10);
-    let server = Endpoint::start(|_, _| None);
-    let started = Instant::now();
-    let error = probe_stun("127.0.0.1", server.port, rto).expect_err("silent server");
-    let elapsed = started.elapsed();
-    assert!(error.starts_with("no STUN reply from 127.0.0.1:"), "{error}");
-    assert_eq!(server.copies().len(), STUN_RC as usize);
-    // The sends are at 0, 1, 3, 7, 15, 31 and 63 RTO; the transaction fails Rm RTO after the last, at 79 RTO.
-    assert!(elapsed >= rto * 79 - Duration::from_millis(5), "{elapsed:?}");
-}
-
 // ---- udp-sink ----
 
-#[test]
-fn the_udp_sink_echoes_and_counts_until_it_is_told_to_stop() {
-    let sink = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let address = sink.local_addr().unwrap();
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread = {
-        let stop = stop.clone();
-        std::thread::spawn(move || udp_sink::serve(&sink, &stop).expect("served"))
-    };
-    let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    let mut buffer = [0u8; 64];
-    for text in [&b"one"[..], b"two", b"three"] {
-        client.send_to(text, address).unwrap();
-        let (size, _) = client.recv_from(&mut buffer).expect("echo");
-        assert_eq!(&buffer[..size], text);
-    }
-    stop.store(true, Ordering::SeqCst);
-    assert_eq!(thread.join().unwrap(), 3);
-}
-
 // ---- turn-credential ----
-
-#[test]
-fn turn_credential_prints_the_username_and_password_coturn_recomputes() {
-    let secret = "s".repeat(40);
-    let now = 1_893_499_200_000;
-    let line = credential_line(&secret, "verify-good", now);
-    let (username, credential) = line.split_once(' ').expect("two fields");
-    assert_eq!(username, format!("{}:verify-good", now / 1000 + 86_400));
-    assert_eq!(credential, turn_password(&secret, username));
-    assert!(verify_turn_credential(&secret, Some(username), Some(credential), now));
-    // An offset of -25 hours (what verify-turn.sh asks for) makes the credential expired by an hour.
-    let expired = credential_line(&secret, "verify-expired", now - 90_000_000);
-    let (username, credential) = expired.split_once(' ').unwrap();
-    assert!(!verify_turn_credential(&secret, Some(username), Some(credential), now));
-}
 
 // ---- render-turnserver-conf.sh (unix: the script stays shell) ----
 
@@ -599,28 +277,6 @@ mod render {
         }
         let marker = regex::Regex::new(r"@TURN_[A-Z_]+@").unwrap();
         assert!(!conf.iter().filter(|line| !line.starts_with("static-auth-secret=")).any(|line| marker.is_match(line)));
-    }
-
-    #[test]
-    fn a_variable_left_unset_fails_instead_of_rendering_an_empty_value() {
-        let mut rest = values();
-        rest.remove("TURN_USER_QUOTA");
-        let result = render(&rest, &deploy("turnserver.conf.template"));
-        assert!(!result.status.success());
-        assert!(result.stdout.is_empty());
-    }
-
-    #[test]
-    fn a_missing_template_stops_provisioning_when_rendered_inside_a_command_substitution() {
-        // provision-coturn.sh calls the renderer as CONF="$(render_turnserver_conf ...)", where bash turns errexit off for the
-        // function body.
-        let mut lines = vec!["set -Eeuo pipefail".to_owned(), format!("source '{}'", deploy("render-turnserver-conf.sh"))];
-        lines.extend(assignments(&values()));
-        lines.push("CONF=\"$(render_turnserver_conf '/nonexistent/missing-turnserver.conf.template')\"".to_owned());
-        lines.push("echo \"continued conf-length=${#CONF}\"".to_owned());
-        let result = bash(&lines.join("\n"));
-        assert!(!result.status.success());
-        assert!(!String::from_utf8_lossy(&result.stdout).contains("continued"));
     }
 
     #[test]

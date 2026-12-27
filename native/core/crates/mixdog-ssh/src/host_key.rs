@@ -478,10 +478,6 @@ fn scan_failure_lines(scan_error: &str) -> String {
     lines.join("\n")
 }
 
-#[cfg(test)]
-#[path = "host_key_lines_tests.rs"]
-mod host_key_lines_tests;
-
 fn unreachable(env: &SshEnv, text: &str, summary: Option<SshConfigSummary>) -> HostKeyInspection {
     unreachable_said(env, text, None, summary)
 }

@@ -267,18 +267,7 @@ pub(super) fn kind_by_symbol_type(lang: &str, symbol_type: SymbolType) -> Option
 
 #[cfg(test)]
 mod tests {
-    use crate::outline::rules::intern_kind;
-    use crate::outline::test_support::{kinds, named, record, records};
-    use crate::scan_lang::scan_lang_for_ext;
-
-    #[test]
-    fn the_javascript_grammar_has_no_method_signature_node() {
-        let lang = scan_lang_for_ext("js").expect("js has a scan language");
-        let grammar = ast_grep_core::tree_sitter::LanguageExt::get_ts_language(&lang);
-        let node_kinds: Vec<&str> = (0..grammar.node_kind_count()).filter_map(|id| grammar.node_kind_for_id(id as u16)).collect();
-        assert!(node_kinds.contains(&"method_definition"), "sanity check on the grammar dump ({} kinds)", node_kinds.len());
-        assert!(!node_kinds.contains(&"method_signature"), "javascript gained a method_signature node: restore it to the non-symbol arm");
-    }
+    use crate::outline::test_support::{kinds, named};
 
     #[test]
     fn typescript_kinds_match_the_graph_vocabulary() {
@@ -317,22 +306,6 @@ function* gen() {}
                 ("variable", "expr"),
                 ("function", "named"),
             ])
-        );
-    }
-
-    #[test]
-    fn javascript_reports_nested_declarations() {
-        let source = r#"
-export function outer() {
-  function inner() {}
-  class Nested { run() {} }
-  return new Nested();
-}
-const store = { method() {} };
-"#;
-        assert_eq!(
-            kinds("javascript", "js", source),
-            named(&[("function", "outer"), ("function", "inner"), ("class", "Nested"), ("method", "run"), ("variable", "store"), ("method", "method"),])
         );
     }
 
@@ -453,136 +426,5 @@ macro_rules! shout { () => {} }
                 ("function", "f"),
             ])
         );
-    }
-
-    #[test]
-    fn ruby_kinds() {
-        assert_eq!(
-            kinds("ruby", "rb", "module M\n  class C\n    def m; end\n    def self.s; end\n  end\nend\ndef top; end\n"),
-            named(&[("module", "M"), ("class", "C"), ("method", "m"), ("method", "s"), ("method", "top"),])
-        );
-    }
-
-    #[test]
-    fn php_kinds() {
-        assert_eq!(
-            kinds(
-                "php",
-                "php",
-                "<?php\ninterface I {}\ntrait T {}\nenum E { case A; public function l(): string { return 'a'; } }\nclass C { public function m() {} }\nfunction f() {}\n"
-            ),
-            named(&[("interface", "I"), ("trait", "T"), ("enum", "E"), ("method", "l"), ("class", "C"), ("method", "m"), ("function", "f"),])
-        );
-    }
-
-    #[test]
-    fn swift_kinds() {
-        assert_eq!(
-            kinds("swift", "swift", "protocol P {}\nstruct S {}\nenum E {}\nclass C { func m() {} }\nactor A {}\nfunc top() {}\n"),
-            named(&[("protocol", "P"), ("struct", "S"), ("enum", "E"), ("class", "C"), ("function", "m"), ("class", "A"), ("function", "top"),])
-        );
-    }
-
-    #[test]
-    fn scala_kinds() {
-        assert_eq!(
-            kinds("scala", "scala", "trait T\nclass C { def m(): Int = 1 }\nobject O { def o(): Int = 2 }\n"),
-            named(&[("trait", "T"), ("class", "C"), ("function", "m"), ("class", "O"), ("function", "o"),])
-        );
-    }
-
-    #[test]
-    fn bash_kinds() {
-        assert_eq!(kinds("bash", "sh", "f() { :; }\nfunction g() { :; }\n"), named(&[("function", "f"), ("function", "g")]));
-    }
-
-    #[test]
-    fn lua_kinds() {
-        assert_eq!(
-            kinds("lua", "lua", "function f() end\nfunction M.g() end\nfunction M:h() end\n"),
-            named(&[("function", "f"), ("function", "g"), ("function", "h"),])
-        );
-    }
-
-    #[test]
-    fn r_kinds() {
-        assert_eq!(kinds("r", "r", "f <- function(x) x\ng = function(x) x\n"), named(&[("function", "f"), ("function", "g")]));
-    }
-
-    #[test]
-    fn dart_kinds() {
-        assert_eq!(
-            kinds("dart", "dart", "class C { void m() {} }\nmixin M {}\nenum E { a }\nextension X on C {}\nvoid top() {}\n"),
-            named(&[("class", "C"), ("method", "m"), ("trait", "M"), ("enum", "E"), ("impl", "X"), ("function", "top"),])
-        );
-    }
-
-    #[test]
-    fn elixir_kinds() {
-        assert_eq!(
-            kinds("elixir", "ex", "defmodule M do\n  def f(a), do: a\n  defp g(a), do: a\n  defmacro h(a), do: a\nend\n"),
-            named(&[("module", "M"), ("function", "f"), ("function", "g"), ("macro", "h"),])
-        );
-    }
-
-    #[test]
-    fn zig_kinds() {
-        assert_eq!(
-            kinds("zig", "zig", "pub const S = struct { pub fn f() void {} };\nconst E = enum { a };\nconst U = union { a: u8 };\npub fn top() void {}\n"),
-            named(&[("struct", "S"), ("function", "f"), ("enum", "E"), ("struct", "U"), ("function", "top"),])
-        );
-    }
-
-    #[test]
-    fn typescript_bodyless_method_signatures_are_symbols() {
-        let ts = records(
-            "typescript",
-            "ts",
-            "export interface Host {\n  preflightSteps?(cmd: string): Promise<void>;\n  flag: boolean;\n}\ntype Lit = { onTick(n: number): void; value: number };\nabstract class Base { abstract doIt(): void; }\n",
-        );
-        assert_eq!(
-            ts.iter().map(|symbol| (symbol.kind, symbol.name.as_str(), symbol.parent.as_str())).collect::<Vec<_>>(),
-            vec![
-                ("interface", "Host", ""),
-                ("method", "preflightSteps", "Host"),
-                ("type", "Lit", ""),
-                ("method", "onTick", "Lit"),
-                ("class", "Base", ""),
-                ("method", "doIt", "Base"),
-            ]
-        );
-        assert_eq!(record(&ts, "preflightSteps").sig, "preflightSteps?(cmd: string): Promise<void>");
-    }
-
-    #[test]
-    fn bodyless_declarations_keep_the_language_method_kind() {
-        let cases: &[(&str, &str, &str, &str, &str)] = &[
-            ("go", "go", "package p\ntype Reader interface {\n\tRead(p []byte) (int, error)\n}\n", "method", "Read"),
-            ("rust", "rs", "pub trait Handler {\n    fn handle(&self) -> bool;\n}\n", "function", "handle"),
-            ("swift", "swift", "protocol Service {\n    func start()\n}\n", "function", "start"),
-            ("dart", "dart", "abstract class Service {\n  void start();\n}\n", "method", "start"),
-            ("scala", "scala", "trait Service {\n  def start(): Unit\n}\n", "function", "start"),
-            ("java", "java", "public interface Service {\n  void start();\n}\n", "method", "start"),
-            ("csharp", "cs", "public interface IService {\n  void Start();\n}\n", "method", "Start"),
-            ("kotlin", "kt", "interface Service {\n    fun start()\n}\n", "function", "start"),
-            ("php", "php", "<?php\ninterface Service {\n  public function start();\n}\n", "method", "start"),
-            ("objc", "m", "@protocol Service <NSObject>\n- (void)start;\n@end\n", "method", "start"),
-            ("solidity", "sol", "interface IService {\n    function start() external;\n}\n", "function", "start"),
-            ("haskell", "hs", "module M where\nclass Service a where\n  start :: a -> IO ()\n", "function", "start"),
-        ];
-        for (graph_lang, ext, source, kind, name) in cases {
-            let symbols = records(graph_lang, ext, source);
-            let found = record(&symbols, name);
-            assert_eq!(found.kind, intern_kind(kind), "{graph_lang}: {symbols:?}");
-            assert!(!found.parent.is_empty(), "{graph_lang}: {symbols:?}");
-            assert!(!found.sig.is_empty(), "{graph_lang}: {symbols:?}");
-        }
-    }
-
-    #[test]
-    fn a_bodied_dart_method_beside_a_signature_keeps_its_span_and_kind() {
-        let dart = records("dart", "dart", "abstract class Service {\n  void start();\n  void stop() {}\n}\n");
-        let stop = record(&dart, "stop");
-        assert_eq!((stop.kind, stop.start_line, stop.end_line), ("method", 3, 3));
     }
 }

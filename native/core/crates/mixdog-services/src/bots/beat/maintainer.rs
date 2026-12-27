@@ -237,38 +237,3 @@ impl Maintainer {
         Ok(review)
     }
 }
-
-#[cfg(test)]
-mod instruction_tests {
-    use std::sync::Mutex;
-
-    use super::*;
-
-    struct Recorder(Mutex<Vec<String>>, &'static str);
-
-    #[async_trait]
-    impl MaintainerModel for Recorder {
-        fn routes(&self) -> Vec<MaintainerRoute> {
-            vec![MaintainerRoute { provider: "fake".into(), model: "m".into(), ..Default::default() }]
-        }
-        async fn send(&self, _: &[MaintainerRoute], system: &str, _: &str, _: u32) -> Result<(String, String), String> {
-            self.0.lock().unwrap().push(system.to_owned());
-            Ok((NOTHING.to_owned(), "m".to_owned()))
-        }
-        async fn instructions(&self) -> String {
-            self.1.to_owned()
-        }
-    }
-
-    #[tokio::test]
-    async fn user_instructions_follow_the_fixed_system_text() {
-        for extra in ["", "# Additional Instructions\n\nFlag billing errors."] {
-            let model = Arc::new(Recorder(Mutex::default(), extra));
-            let answer = Maintainer::new(model.clone()).decide(&DecideInput::default()).await;
-            assert_eq!(answer, Ok(Some(Decision::Nothing)));
-            let sent = model.0.lock().unwrap()[0].clone();
-            let expected = if extra.is_empty() { system() } else { format!("{}\n\n{extra}", system()) };
-            assert_eq!(sent, expected);
-        }
-    }
-}

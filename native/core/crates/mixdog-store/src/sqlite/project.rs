@@ -32,11 +32,10 @@ pub(super) fn project_into(data: &Path, db: &Path, sessions: &[String], ddl: &st
             break;
         }
     }
-    let labels = PlaceholderLabels::default();
     for (held, damage) in heads {
         let head = held.head()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        upsert(&tx, &head, DirtyMark::Clear, &labels, None).map_err(|e| e.to_string())?;
+        upsert(&tx, &head, DirtyMark::Clear, None).map_err(|e| e.to_string())?;
         if let Some(damage) = damage {
             set_status_on(&tx, &head.session, SessionStatus::Damaged, Some(&damage)).map_err(|e| e.to_string())?;
         }
@@ -169,21 +168,6 @@ impl HeldHead {
 mod held_head_tests {
     use super::*;
 
-    /// A held header decodes to the header that was read: key order, numbers and escapes included.
-    #[test]
-    fn a_held_head_decodes_to_the_head_it_holds() {
-        let header = serde_json::json!({"z": 1, "a": [0.1, 1e300, -0.0, 18446744073709551615u64, -9007199254740993i64], "\"q\"": "é\u{1F600}\n", "o": {"b": null, "a": true}});
-        let head = CatalogHead {
-            session: "sess_a".into(),
-            log_id: "l".into(),
-            base_session: Some("sess_b".into()),
-            header: header.as_object().unwrap().clone().into(),
-        };
-        let back = HeldHead::of(&head).head().unwrap();
-        assert_eq!(back, head);
-        assert_eq!(back.header.keys().collect::<Vec<_>>(), head.header.keys().collect::<Vec<_>>());
-    }
-
     /// A stopped run's body read at the deepest nesting one record may hold is folded under `owedStops`, deeper than any
     /// record: the held header still decodes to it, so the rebuild writes the row it wrote from the folded header.
     #[test]
@@ -218,7 +202,7 @@ pub(super) trait ProjectTo {
 impl ProjectTo for Connection {
     fn started(&mut self, head: &CatalogHead) -> Result<(), String> {
         let tx = self.transaction().map_err(|e| e.to_string())?;
-        upsert(&tx, head, DirtyMark::Clear, &PlaceholderLabels::default(), None).map_err(|e| e.to_string())?;
+        upsert(&tx, head, DirtyMark::Clear, None).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
 

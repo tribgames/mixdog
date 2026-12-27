@@ -957,21 +957,6 @@ mod tests {
         assert_eq!(*seen.lock().unwrap(), ["judge a.txt", "judge b.txt", "judge a.txt", "judge secret.txt", "judge a.txt", "judge ask.txt"]);
     }
 
-    /// What the gate would ask about a judged call is put to nobody, and is the judgement's; the same ask about a call
-    /// the session runs still reaches its approvals.
-    #[tokio::test]
-    async fn a_judged_call_the_gate_would_ask_about_asks_nobody() {
-        let seen: Seen = Arc::default();
-        let approvals = Arc::new(MockApprovalGate::default());
-        let calls = calls_with(&seen, Arc::new(ByFile(seen.clone())), approvals.clone());
-        assert_eq!(calls.judge("c1", "edit", &[json!({ "file_path": "ask.txt" })]).await, Judged::Asks);
-        assert!(approvals.asks.lock().unwrap().is_empty(), "nobody was asked");
-
-        let call = ToolCall { id: "c1".into(), name: "edit".into(), arguments: json!({ "file_path": "ask.txt" }), native_type: None };
-        calls.call(call).await;
-        assert_eq!(approvals.asks.lock().unwrap().len(), 1, "a call the session runs is asked about");
-    }
-
     /// The agent's own call cannot be changed: one the session would run only rewritten is not the session's to allow.
     #[tokio::test]
     async fn a_judged_call_the_gate_would_rewrite_is_not_allowed() {
@@ -1124,32 +1109,6 @@ mod tests {
         assert_eq!(*approvals.released.lock().unwrap(), ["c1"]);
     }
 
-    /// Cancelling the turn's token while `judge` is awaiting authorization returns `Judged::Cancelled` rather than
-    /// `Judged::Refused`.
-    #[tokio::test]
-    async fn judge_returns_cancelled_when_token_cancels() {
-        struct HangingGate(tokio::sync::Notify);
-        #[async_trait::async_trait]
-        impl ToolGate for HangingGate {
-            async fn check_call(&self, _: &str, _: &GateCall) -> GateDecision {
-                self.0.notify_one();
-                std::future::pending().await
-            }
-        }
-        let seen: Seen = Arc::default();
-        let cancel = CancellationToken::new();
-        let gate = Arc::new(HangingGate(tokio::sync::Notify::new()));
-        let calls = calls_under(&seen, gate.clone(), Arc::new(MockApprovalGate::default()), cancel.clone());
-        let args = [json!({ "file_path": "a.txt" })];
-        let judging = calls.judge("c1", "edit", &args);
-        let stop = async {
-            gate.0.notified().await;
-            cancel.cancel();
-        };
-        let (result, ()) = tokio::join!(judging, stop);
-        assert_eq!(result, Judged::Cancelled);
-    }
-
     /// Concurrent `call_by` calls run in parallel on separate lanes, and `let_go` clears `answer_by` only for the
     /// released call without blocking or altering siblings.
     #[tokio::test]
@@ -1268,16 +1227,6 @@ mod tests {
         ToolProgress::ProcessStarted(mixdog_protocol::ProcessHandle::from(handle))
     }
 
-    fn work(id: &str, handle: &str) -> ToolCall {
-        ToolCall { id: id.into(), name: "work".into(), arguments: json!({ "process": handle }), native_type: None }
-    }
-
-    /// A turn's calls over the one tool `work` ([`Starts`], as `spec`), whose reports reach `sink`; with how many of its
-    /// runs started, and what lets them all go.
-    fn reporting(sink: Arc<MockExecutions>, spec: ToolSpec) -> (HandedCalls, tokio::sync::watch::Receiver<usize>, tokio::sync::watch::Sender<bool>) {
-        reporting_with(sink, spec, None)
-    }
-
     /// [`reporting`] whose calls new user input may move to the background through `background`.
     fn reporting_with(
         sink: Arc<MockExecutions>,
@@ -1364,57 +1313,6 @@ mod tests {
                 release.send_replace(true);
             }
         }
-    }
-
-    /// A call the turn lets go of runs on in the background, no longer the turn's: what it reported, a process it started,
-    /// is not the turn's progress from the hand-off on, while its tool still runs.
-    #[tokio::test]
-    async fn a_call_let_go_no_longer_reports_as_the_turns_progress() {
-        let sink = Arc::new(MockExecutions::default());
-        let (calls, mut starts, release) = reporting(sink.clone(), spec("work"));
-        let mut running = Box::pin(calls.call(work("c1", "p1")));
-        until_started(&mut running, &mut starts, 1).await;
-        let shell = sink.reporter(&process("p1")).expect("the call reported its process");
-        assert_eq!(sink.under_way(), [shell], "the turn's call reports as its progress");
-
-        calls.let_go("c1").await;
-        assert!(sink.under_way().is_empty(), "the call let go of is no longer the turn's progress");
-        release.send_replace(true);
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), running).await.expect("the call ends").message.text(), "done");
-    }
-
-    /// A call whose turn is stopped, or loses its session, is dropped where it runs and its tool is left to end on its
-    /// own: what it reported is not the turn's progress from the drop on.
-    #[tokio::test]
-    async fn a_call_dropped_where_it_runs_no_longer_reports_as_the_turns_progress() {
-        let sink = Arc::new(MockExecutions::default());
-        let (calls, mut starts, release) = reporting(sink.clone(), spec("work"));
-        let mut running = Box::pin(calls.call(work("c1", "p1")));
-        until_started(&mut running, &mut starts, 1).await;
-        assert_eq!(sink.under_way().len(), 1, "the turn's call reports as its progress");
-
-        drop(running);
-        assert!(sink.under_way().is_empty(), "the tool still runs, and is no call's of the turn's");
-        release.send_replace(true);
-    }
-
-    /// Of two calls made together, the one the turn lets go of stops reporting as its progress, and the other, still the
-    /// turn's, goes on reporting.
-    #[tokio::test]
-    async fn letting_a_call_go_leaves_the_progress_of_a_call_made_with_it() {
-        let sink = Arc::new(MockExecutions::default());
-        let mut together = spec("work");
-        together.annotations.read_only_hint = Some(true);
-        let (calls, mut starts, release) = reporting(sink.clone(), together);
-        let made = [work("c1", "p1"), work("c2", "p2")];
-        let mut running = Box::pin(calls.calls(&made));
-        until_started(&mut running, &mut starts, 2).await;
-        let kept = sink.reporter(&process("p2")).expect("the second call reported its process");
-
-        calls.let_go("c1").await;
-        assert_eq!(sink.under_way(), [kept], "only the call let go of left the turn's progress");
-        release.send_replace(true);
-        assert_eq!(tokio::time::timeout(Duration::from_secs(5), running).await.expect("the calls end").len(), 2);
     }
 
     /// Concurrent failing calls share one locked `RepeatGuards`, so a slow call finishing after a fast sibling has

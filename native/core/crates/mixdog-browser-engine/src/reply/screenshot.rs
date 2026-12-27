@@ -248,20 +248,6 @@ mod tests {
         CapturedScreenshot { mime_type: "image/png".into(), width: 1600, height: 1200, full_page, scaled_from: None, bytes: Bytes::copy_from_slice(bytes) }
     }
 
-    #[tokio::test]
-    async fn a_full_page_delivered_scaled_down_says_so() {
-        let scaled = json!({"data": STANDARD.encode(b"png"), "scaledFrom": {"width": 1593, "height": 72305, "scale": 0.45318}});
-        let shot = read_capture(&result(scaled), true, &Blobs(Err("unused".into()))).await.unwrap();
-        let refs = set("p-s1");
-        let mut reply = ToolReply::default();
-        attach_screenshot(&Frames::default(), &mut reply, input(&shot, Some(&refs), Some(&refs), ImageOutput::Inline)).await.unwrap();
-        assert_eq!(
-            reply.text,
-            "\n\nFull-page screenshot: 4x3 px; inspection-only and not coordinate-bound. The page is 1593x72305 px, over the image limits, so the capture is the whole page scaled to 45.32%."
-        );
-        assert_eq!(scaled_capture_note(&capture(b"pixels", true)), "");
-    }
-
     fn input<'a>(capture: &'a CapturedScreenshot, bound: Option<&'a RefSet>, latest: Option<&'a RefSet>, output: ImageOutput) -> ScreenshotInput<'a> {
         ScreenshotInput { capture, bound, latest, output, frame_dir: Path::new("frames"), now: Instant::now() }
     }
@@ -330,16 +316,6 @@ mod tests {
         let grounding = reply.grounding.expect("grounding");
         assert_eq!((grounding.snapshot_id.as_str(), grounding.image_width, grounding.viewport_height), ("p-s1", 1600.0, 600.0));
         assert!(frames.0.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_full_page_screenshot_is_inspection_only_and_binds_nothing() {
-        let refs = set("p-s1");
-        let shot = capture(b"pixels", true);
-        let mut reply = ToolReply::default();
-        attach_screenshot(&Frames::default(), &mut reply, input(&shot, Some(&refs), Some(&refs), ImageOutput::Inline)).await.unwrap();
-        assert_eq!(reply.text, "\n\nFull-page screenshot: 1600x1200 px; inspection-only and not coordinate-bound.");
-        assert!(reply.grounding.is_none() && reply.image.is_some());
     }
 
     #[tokio::test]

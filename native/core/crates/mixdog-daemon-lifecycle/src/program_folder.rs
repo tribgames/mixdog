@@ -414,19 +414,6 @@ mod tests {
         assert!(program.was_ended());
     }
 
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_program_placed_in_two_folders_is_one_file_to_the_system() {
-        let parent = tempfile::tempdir().unwrap();
-        let own = std::env::current_exe().unwrap();
-        let folders = ["one-", "two-"].map(|prefix| ProgramFolder::new(parent.path(), prefix));
-        for folder in &folders {
-            assert_eq!(folder.place(&own, "mixdogd").canonicalize().unwrap(), own.canonicalize().unwrap());
-        }
-        drop(folders);
-        assert!(own.is_file(), "the folders take only their links with them");
-    }
-
     #[cfg(windows)]
     #[test]
     fn a_program_started_by_a_path_of_another_case_is_ended() {

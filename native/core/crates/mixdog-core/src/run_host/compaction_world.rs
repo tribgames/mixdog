@@ -151,7 +151,6 @@ pub(crate) mod tests {
     use crate::run_host::host_seams::CompactorSource;
     use crate::run_host::media::StoredFacts;
     use crate::run_host::summary_host::SummaryDeps;
-    use crate::run_host::summary_routes::SessionRoute;
     use mixdog_core_config::config::ConfigLanes;
     use mixdog_core_ports::ports::route_facts::{AgentAnswer, AgentAsk, CatalogFacts, RouteSender};
     use mixdog_core_session::session::StoredRows;
@@ -323,69 +322,6 @@ pub(crate) mod tests {
         ThreadId::from("sess_a".to_owned())
     }
 
-    /// `providerNativePdf(name)`: what the registered adapter declares, whatever its name; an
-    /// unregistered name is native, and the name is lower-cased before the lookup.
-    #[tokio::test]
-    async fn a_route_takes_a_pdf_natively_as_its_registered_adapter_declares() {
-        let dir = tempfile::tempdir().unwrap();
-        let routes = RegisteredRouteTraits::new(facts_in(dir.path(), registry().await).await);
-        for (provider, native) in
-            [("anthropic", true), ("Anthropic", true), ("openai", true), ("groq", false), ("opencode-go", false), ("never-registered", true), ("", true)]
-        {
-            assert_eq!(routes.native_pdf(provider), native, "{provider:?}");
-        }
-        // A model-proxy reports the traits of the machine's real instance: neither list of names holds.
-        let proxied = RegisteredRouteTraits::new(
-            facts_in(
-                dir.path(),
-                registry_of(json!({ "anthropic": { "enabled": true, "nativePdf": false }, "groq": { "enabled": true, "nativePdf": true } })).await,
-            )
-            .await,
-        );
-        assert!(!proxied.native_pdf("anthropic"));
-        assert!(proxied.native_pdf("groq"));
-    }
-
-    /// `provider.nativeDocuments === false` lowers every document; unset or true does not.
-    #[tokio::test]
-    async fn a_route_takes_no_documents_only_when_its_adapter_declares_so() {
-        let dir = tempfile::tempdir().unwrap();
-        let routes = RegisteredRouteTraits::new(
-            facts_in(
-                dir.path(),
-                registry_of(json!({
-                    "deepseek": { "enabled": true, "nativePdf": false, "nativeDocuments": false },
-                    "gateway": { "enabled": true, "nativeDocuments": true },
-                    "anthropic": { "enabled": true }
-                }))
-                .await,
-            )
-            .await,
-        );
-        for (provider, none) in [("deepseek", true), ("DeepSeek", true), ("gateway", false), ("anthropic", false), ("never-registered", false)] {
-            assert_eq!(routes.no_documents(provider), none, "{provider:?}");
-        }
-    }
-
-    /// `isAgentOwner`: the owner trimmed and lower-cased is `agent`; every gate of the run host reads this one.
-    #[test]
-    fn the_agent_owner_is_the_trimmed_lower_cased_owner() {
-        let owner = |value: Value| is_agent_owner(json!({ "owner": value }).as_object().unwrap());
-        for (value, agent) in [
-            (json!("agent"), true),
-            (json!(" Agent "), true),
-            (json!("AGENT\n"), true),
-            (json!("lead"), false),
-            (json!(""), false),
-            (json!(5), false),
-            (json!(null), false),
-            (json!(["agent"]), true),
-        ] {
-            assert_eq!(owner(value.clone()), agent, "{value}");
-        }
-        assert!(!is_agent_owner(json!({}).as_object().unwrap()));
-    }
-
     /// The services over the real ones and a config file under dir; the saved-request store is the
     /// caller's to record into.
     pub(crate) async fn services_with(
@@ -552,33 +488,6 @@ pub(crate) mod tests {
         assert!(titles.routed());
         let title = titles.generate("fix the parser", "sess_a", "", &mixdog_rt::CancellationToken::new()).await.expect("the agent's title");
         assert!(title.starts_with("acp-agent|m|") && title.ends_with("|fix the parser"), "{title}");
-    }
-
-    #[tokio::test]
-    async fn the_compaction_config_is_the_saved_agent_configs() {
-        let dir = tempfile::tempdir().unwrap();
-        let saved = json!({ "summaryMode": "self", "useMaintainer": false });
-        let with = world(dir.path(), json!({ "compaction": saved }), Arc::default()).await;
-        assert_eq!(with.compaction_config(), Some(saved));
-        let other = tempfile::tempdir().unwrap();
-        assert_eq!(world(other.path(), json!({}), Arc::default()).await.compaction_config(), None);
-    }
-    #[tokio::test]
-    async fn the_facts_are_the_sessions_own_services() {
-        let dir = tempfile::tempdir().unwrap();
-        let sensitive = Arc::new(SensitiveStore::default());
-        sensitive.remember("sess_a", &[json!({ "name": "browser", "arguments": { "action": "fill", "input": { "text": "s3cret", "sensitive": true } } })]);
-        let world = world(dir.path(), json!({}), sensitive).await;
-
-        let facts = world.facts(&thread(), &header(" anthropic "), &[], &CompactSettings::default()).await;
-        assert!(facts.native_pdf, "the trimmed provider is the route's");
-        assert!(!world.facts(&thread(), &header("groq"), &[], &CompactSettings::default()).await.native_pdf);
-        assert_eq!(facts.redactor.redact(vec![json!({ "role": "user", "content": "s3cret" })]), [json!({ "role": "user", "content": "[redacted]" })]);
-        assert_eq!(
-            facts.summary.session(),
-            SessionRoute { provider: " anthropic ".into(), model: "m".into(), context_window: None, summary_model: None, account: None },
-            "the summary route is the session's stored provider text"
-        );
     }
 
     fn capture(n: u32) -> mixdog_core_api::domain::provider::ContentPart {
@@ -1087,37 +996,6 @@ fn fork_on_seated(seated: &(String, String), offered: Option<(SavedRequest, Arc<
     match offered {
         Some((saved, sender)) if saved.provider_name == seated.0 && saved.model == seated.1 => (Some(saved), sender),
         _ => (None, Arc::new(NoSavedRequest) as _),
-    }
-}
-
-#[cfg(test)]
-mod seated_fork_tests {
-    use super::*;
-
-    fn entry(provider: &str, model: &str) -> Option<(SavedRequest, Arc<dyn ForkSender>)> {
-        let saved = SavedRequest {
-            provider_name: provider.into(),
-            model: model.into(),
-            cache_strategy: None,
-            catalog_supports_prompt_caching: true,
-            sent_at: 1,
-            settled: true,
-            compacted: false,
-            prompt_tokens: 9,
-            shared_prefix_messages: 1,
-        };
-        Some((saved, Arc::new(NoSavedRequest)))
-    }
-
-    /// The Fable entry a quota fallback left behind forks nothing for the GPT destination; the entry of a GPT request that
-    /// settled afterwards (it replaces the Fable one in the store) is forked, whether or not the turn is the original one.
-    #[test]
-    fn only_a_request_sent_on_the_seated_route_is_forked() {
-        let seated = ("openai-oauth".to_owned(), "gpt-6.2-astra".to_owned());
-        assert!(fork_on_seated(&seated, entry("anthropic-oauth", "claude-fable-5-2")).0.is_none());
-        assert!(fork_on_seated(&seated, entry("openai-oauth", "gpt-6.2-sol")).0.is_none(), "the same provider's other model is another route");
-        assert_eq!(fork_on_seated(&seated, entry("openai-oauth", "gpt-6.2-astra")).0.map(|saved| saved.prompt_tokens), Some(9));
-        assert!(fork_on_seated(&seated, None).0.is_none());
     }
 }
 

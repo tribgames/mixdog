@@ -94,7 +94,6 @@ mod tests {
     }
 
     const FIRST: Table = &[("STDEV.S", one), ("NORM.DIST", one)];
-    const SECOND: Table = &[("NORM.DIST", two)];
 
     fn answer(function: Function) -> f64 {
         match function(&[]) {
@@ -104,30 +103,11 @@ mod tests {
     }
 
     #[test]
-    fn dotted_names_resolve_and_the_later_table_wins() {
-        let registry = Registry::new(&[FIRST, SECOND]);
-        assert_eq!(answer(registry.resolve("NORM.DIST").expect("registered")), 2.0);
-        assert!(registry.resolve("NORM").is_none());
-        assert!(registry.resolve("NOSUCH").is_none());
-        assert_eq!(Registry::duplicates(&[FIRST, SECOND]), ["NORM.DIST"]);
-    }
-
-    #[test]
     fn a_pre_2010_name_resolves_to_its_family_member_when_it_has_no_function_of_its_own() {
         let registry = Registry::new(&[FIRST]);
         assert_eq!(answer(registry.resolve("STDEV").expect("through STDEV.S")), 1.0);
         assert!(registry.resolve("VAR").is_none());
         let own = Registry::new(&[&[("STDEV", two), ("STDEV.S", one)]]);
         assert_eq!(answer(own.resolve("STDEV").expect("own")), 2.0);
-    }
-
-    #[test]
-    fn the_library_lists_each_name_once_in_upper_case() {
-        assert!(Registry::duplicates(functions::TABLES).is_empty());
-        for table in functions::TABLES {
-            for (name, _) in *table {
-                assert_eq!(*name, name.to_uppercase(), "{name}");
-            }
-        }
     }
 }

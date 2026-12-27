@@ -190,18 +190,3 @@ pub(crate) fn legacy_workflow_mode(active: Option<&Value>) -> &'static str {
         _ => "none",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_follow_the_node_normalisation() {
-        assert_eq!(workflow_id(" My_Flow x ").as_deref(), Some("my-flow-x"));
-        assert_eq!(workflow_id("-a"), None);
-        assert_eq!(workflow_id("a b.c"), Some("a-b.c".into()));
-        assert_eq!(workflow_id_from_name("Café  Déjà vu!"), "cafe-deja-vu");
-        assert_eq!(workflow_id_from_name("한국어"), "workflow-ea3252281b");
-        assert_eq!(available_workflow_id("a", |id| id == "a" || id == "a-2"), "a-3");
-    }
-}

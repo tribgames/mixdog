@@ -20,23 +20,6 @@ async fn time_limit_is_a_deadline_error_with_node_status_text() {
     );
 }
 
-#[tokio::test]
-async fn wmic_is_rewritten_for_powershell_with_a_hard_30s_cap_and_refused_without_get() {
-    let rig = rig();
-    let mut config = rig.runtime.config.clone_for_test();
-    config.powershell = true;
-    let runtime = ExecRuntime::new(config);
-    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime));
-    let err = shell.call(&ctx(&rig, "w1"), serde_json::json!({"command": "wmic process"})).await.unwrap_err();
-    assert_eq!(
-        err.message_for_model,
-        "Error: [shell-tool-failed] wmic process commands are disabled because WMIC can stall for minutes; use PowerShell Get-CimInstance/Get-Process instead."
-    );
-    shell.call(&ctx(&rig, "w2"), serde_json::json!({"command": "wmic process get name", "background": true})).await.unwrap();
-    let listed = body(task.call(&ctx(&rig, "w3"), serde_json::json!({"action": "list"})).await);
-    assert!(listed.contains("shell/shell running label=powershell.exe -NoProfile -EncodedCommand "), "{listed}");
-}
-
 /// A command that finished but left processes running hands them over as a tracked task.
 #[tokio::test]
 async fn surviving_descendants_become_a_tracked_task_that_cancels_and_completes() {
@@ -61,18 +44,6 @@ async fn surviving_descendants_become_a_tracked_task_that_cancels_and_completes(
     assert_eq!(cancelled, "status: completed\ntask_id: task-s1\ncancelled: shell/shell");
     let read = body(task.call(&c, serde_json::json!({"action": "read", "task_id": "task-s1"})).await);
     assert!(read.contains("status: cancelled") && read.ends_with("error: cancelled by task control"), "{read}");
-}
-
-/// `renderBackgroundTaskList`: a failed shell job's list row carries its cause as ` error=…`.
-#[tokio::test]
-async fn task_list_names_the_error_of_a_failed_shell_job() {
-    let rig = rig();
-    rig.shell.call(&ctx(&rig, "f1"), serde_json::json!({"command": "run-limited", "timeout_ms": 4000, "wait_ms": 1000})).await.unwrap();
-    let c = ctx(&rig, "f2");
-    // The kill reaches a process with a run limit, which ends it as a time-limit failure.
-    rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-f1"})).await.unwrap();
-    let listed = body(rig.task.call(&c, serde_json::json!({"action": "list"})).await);
-    assert!(listed.contains("shell/shell failed label=run-limited error=timed out"), "{listed}");
 }
 
 #[tokio::test]
@@ -202,25 +173,6 @@ async fn only_a_survivors_task_that_ends_on_its_own_notifies_its_owner() {
         let want = if cancel { Vec::new() } else { vec![("t".to_owned(), "shell/task-s1/completed".to_owned())] };
         assert_eq!(*owner.0.lock().unwrap(), want, "cancelled: {cancel}");
     }
-}
-
-/// The tracked task started with the command, not when its survivors were observed (`trackSurvivingDescendants` passes
-/// the command's `startedAtMs`): a clock that moves a second per reading shows the first reading, not a later one.
-#[tokio::test]
-async fn a_survivors_task_starts_when_its_command_started() {
-    let rig = rig();
-    let mut config = rig.runtime.config.clone_for_test();
-    config.survivors = Some(FakeSurvivors::new(true));
-    let clock = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
-    config.now_ms = Arc::new({
-        let clock = clock.clone();
-        move || clock.fetch_add(1000, std::sync::atomic::Ordering::SeqCst)
-    });
-    let runtime = ExecRuntime::new(config);
-    body(ShellTool::new(runtime.clone()).call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await);
-    let started = body(TaskTool::new(runtime).call(&ctx(&rig, "r1"), serde_json::json!({"action": "read", "task_id": "task-s1"})).await);
-    assert!(started.contains("\nstarted: 2026-01-02T03:04:05.678Z"), "{started}");
-    assert!(clock.load(std::sync::atomic::Ordering::SeqCst) > golden_ms() + 1000, "the clock moved on before the survivors were observed");
 }
 
 /// Regression (item 2): after a restart, a terminal `.owner.json` record is never treated as

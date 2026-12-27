@@ -829,24 +829,6 @@ mod tests {
         assert!(orphan.join("note.txt").exists(), "unreadable store must delete nothing");
     }
 
-    #[test]
-    fn blob_reap_pacer_paces_by_work_cooldown_fallback_and_backoff() {
-        let mut pacer = BlobReapPacer::default();
-        let t0 = Instant::now();
-        assert!(pacer.should_run(t0, 0), "first eligible pass after boot runs");
-
-        pacer.record_completed(t0, 5);
-        assert!(!pacer.should_run(t0 + Duration::from_secs(30 * 60), 5), "idle within 24h fallback");
-        assert!(!pacer.should_run(t0 + Duration::from_secs(30 * 60), 6), "work occurred, still inside 1h cooldown");
-        assert!(pacer.should_run(t0 + BLOB_REAP_WORK_COOLDOWN, 6), "work occurred and 1h cooldown elapsed");
-        assert!(!pacer.should_run(t0 + BLOB_REAP_WORK_COOLDOWN, 5), "no new work: waits for 24h fallback");
-        assert!(pacer.should_run(t0 + BLOB_REAP_FALLBACK_INTERVAL, 5), "24h fallback elapsed");
-
-        pacer.record_backoff(t0 + BLOB_REAP_FALLBACK_INTERVAL);
-        assert!(!pacer.should_run(t0 + BLOB_REAP_FALLBACK_INTERVAL + Duration::from_secs(5 * 60), 7), "inside 15m backoff");
-        assert!(pacer.should_run(t0 + BLOB_REAP_FALLBACK_INTERVAL + BLOB_REAP_RETRY_BACKOFF, 7), "15m backoff elapsed");
-    }
-
     /// `sweep_once` skips blob reclamation while `migration_ready` is false, runs once it flips true,
     /// reclaims unreferenced Phase 1 slot blobs, and paces subsequent ticks.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

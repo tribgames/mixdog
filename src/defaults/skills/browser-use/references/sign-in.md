@@ -34,7 +34,7 @@ a CAPTCHA, 2FA or identity step, a single `takeover` (`need:"sign_in"`,
 `purpose:"login"`, `url`) that covers the whole sign-in. For `url` pass the
 site's own page, the tab you are on, never a copied popup or provider address:
 it loses its opener and cannot finish "Continue with <provider>". After the
-secret card, `click` submit (or `submit:true`) yourself with `expect.url` or
+secret card, `click` submit yourself with `expect.url` or
 `expect.text`. After the takeover, observe fresh state first and submit only if
 the sign-in is still pending; the user may already have submitted, and the
 takeover's instructions never bundle your own clicks. A CAPTCHA, 2FA

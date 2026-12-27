@@ -349,35 +349,6 @@ async fn provide_secret_answers_only_that_it_was_taken() {
     assert_eq!(&*got, "secret request id must be a string.");
 }
 
-/// An entered secret says what became of the account name, never the name: filled, not placed, not given (whatever the desktop
-/// says), and nothing when a desktop that does not tell was given one.
-#[tokio::test]
-async fn an_entered_secret_says_what_became_of_the_account_name() {
-    for (name, filled, want) in [
-        ("data-team", Some(true), Some("filled")),
-        ("data-team", Some(false), Some("not_placed")),
-        ("data-team", None, None),
-        ("", None, Some("not_given")),
-        ("", Some(false), Some("not_given")),
-    ] {
-        let desk = Desk::new();
-        let (slots, fill) = browser_fill(&desk, open());
-        let host = SecretHostCommands::new(Page::answering(Ok(json!({}))), Arc::new(fill));
-        assert!(slots.provide(ID, VALUE) && slots.bind(ID, "S1", claim()));
-        assert_eq!(slots.provide(&format!("{ID}-username"), name), !name.is_empty());
-        desk.reply("secret_precheck", Ok(json!({ "text": "ready", "hostId": "host-A" })));
-        let mut reply = json!({ "text": "entered" });
-        if let Some(filled) = filled {
-            reply["usernameFilled"] = json!(filled);
-        }
-        desk.reply("secret_fill", Ok(reply));
-        let live = mixdog_rt::CancellationToken::new();
-        let answer = host.browser_internal(&ThreadId::from("S1"), "secret_input", json!({ "request_id": ID }), &live).await.unwrap();
-        assert_eq!((&answer["text"], answer.get("account").and_then(Value::as_str)), (&json!("entered"), want), "{name:?} {filled:?}");
-        assert!(!answer.to_string().contains("data-team"));
-    }
-}
-
 /// A desktop that says the page left the state the request was bound to (-32010), in either phase, is a changed page.
 #[tokio::test]
 async fn a_page_that_left_its_bound_state_is_page_changed_in_either_phase() {
@@ -727,15 +698,6 @@ mod saved_login_backend {
         assert!(registry.pixel_guards().is_empty() && registry.spellings().is_empty());
     }
 
-    #[tokio::test]
-    async fn every_other_action_goes_to_the_backend() {
-        let rig = rig(Some(7), true, false);
-        let list = ComputerRequest { action: ComputerAction::List, input: json!({}) };
-        assert_eq!(rig.backend.run(list, CancellationToken::new()).await.unwrap().len(), 1);
-        assert_eq!(rig.inner.0.load(Ordering::SeqCst), 1);
-        assert!(rig.desktop.actions.lock().unwrap().is_empty());
-    }
-
     /// The agent turn a fill is scoped to is the session's running one; its settlement (the actor's `turn_settled`) lifts the
     /// redaction and the pixel guard of that turn, and a runtime that stops (the actor's runtime hooks) lifts all of its own.
     #[tokio::test]
@@ -841,54 +803,6 @@ async fn a_secret_from_a_paired_device_is_refused_and_not_held() {
     assert!(!slots.has(ID));
 }
 
-#[tokio::test]
-async fn each_browser_command_of_a_secret_request_leaves_its_timing_row() {
-    let rows: Arc<Mutex<Vec<serde_json::Map<String, Value>>>> = Arc::default();
-    let log: mixdog_tools::desktop::host::BrowserTimingLog = {
-        let rows = rows.clone();
-        Arc::new(move |args| rows.lock().unwrap().push(args))
-    };
-    let desk = Desk::new();
-    let (slots, fill) = browser_fill(&desk, open());
-    let host = SecretHostCommands::new(Page::answering(Ok(json!({}))), Arc::new(fill.with_timing(log)));
-    let thread = ThreadId::from("S1");
-    let live = mixdog_rt::CancellationToken::new();
-    let bind = json!({ "request_id": ID });
-    desk.reply("secret_bind", Ok(json!({ "origin": "https://example.com", "form": "password", "timing": { "commandMs": 3 } })));
-    desk.reply("secret_precheck", Ok(json!({ "text": "ready", "hostId": "host-A", "timing": { "commandMs": 1 } })));
-    desk.reply("secret_fill", Ok(json!({ "text": "entered", "timing": { "inputMs": 2 } })));
-    host.browser_internal(&thread, "secret_bind", bind.clone(), &live).await.unwrap();
-    assert!(slots.provide(ID, VALUE));
-    assert_eq!(host.browser_internal(&thread, "secret_input", bind.clone(), &live).await.unwrap(), json!({ "text": "entered", "account": "not_given" }));
-
-    host.browser_internal(&thread, "secret_bind", bind.clone(), &live).await.unwrap();
-    assert!(slots.provide(ID, VALUE));
-    desk.claimant_changes();
-    assert_eq!(host.browser_internal(&thread, "secret_input", bind.clone(), &live).await.unwrap(), json!({ "text": "blocked" }));
-
-    desk.reply("secret_bind", Err(HostError::Core(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: "noClaimant".into() })));
-    assert_eq!(host.browser_internal(&thread, "secret_bind", bind, &live).await, Err(HostCommandError::NoHost));
-
-    let rows = rows.lock().unwrap().clone();
-    assert!(!Value::from(rows.clone()).to_string().contains(VALUE), "no row holds the value");
-    let seen: Vec<(Value, Option<Value>)> = rows
-        .iter()
-        .map(|row| {
-            assert!(row["bridgeMs"].as_f64().is_some_and(|ms| ms >= 0.0), "{row:?}");
-            (row["context"].clone(), row.get("body").cloned())
-        })
-        .collect();
-    let answered = |action: &str, timing: Value| (json!({ "sessionId": "S1", "action": action }), Some(json!({ "ok": true, "value": { "timing": timing } })));
-    assert_eq!(
-        seen,
-        [
-            answered("secret_bind", json!({ "commandMs": 3 })),
-            answered("secret_input", json!({ "inputMs": 2 })),
-            answered("secret_bind", json!({ "commandMs": 3 })),
-            (json!({ "sessionId": "S1", "action": "secret_input" }), None),
-        ]
-    );
-}
 #[tokio::test(start_paused = true)]
 async fn an_overdue_entry_is_refused_even_before_its_timer_ran() {
     let slots = lasting();

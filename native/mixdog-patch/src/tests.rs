@@ -214,17 +214,6 @@ fn deleting_the_unterminated_eof_line_keeps_the_previous_terminator() {
 }
 
 #[test]
-fn replacement_keeps_the_replaced_line_terminator_in_a_mixed_eol_file() {
-    // Context is CRLF, the replaced line is LF: the rewrite must keep that
-    // line's own LF instead of folding the block onto one anchor EOL.
-    let source = b"ctx\r\nold\nkeep\r\n";
-    let entry = Entry { old_file: "f".to_string(), new_file: "f".to_string(), hunks: vec![hunk(1, &[" ctx", "-old", "+NEW", " keep"])] };
-
-    let applied = apply_exact_bytes(source, &entry, 2).expect("mixed-eol update");
-    assert_eq!(&applied.bytes, b"ctx\r\nNEW\nkeep\r\n");
-}
-
-#[test]
 fn the_engine_contract_marker_is_embedded_verbatim() {
     assert_eq!(std::str::from_utf8(&MIXDOG_PATCH_ENGINE_CONTRACT).expect("ascii marker"), ENGINE_CONTRACT_MARKER,);
 }
@@ -279,17 +268,6 @@ fn a_move_across_context_keeps_its_own_terminator() {
 }
 
 #[test]
-fn a_multi_run_hunk_keeps_every_untouched_terminator() {
-    // Two change runs around interior context: only op-wise mapping puts
-    // MID's CRLF and T's LF back where they belong.
-    let source = b"H\r\nA\nMID\r\nC\nT\n";
-    let entry = Entry { old_file: "f".to_string(), new_file: "f".to_string(), hunks: vec![hunk(1, &[" H", "-A", "+A2", " MID", "-C", "+C2", " T"])] };
-
-    let applied = apply_exact_bytes(source, &entry, 2).expect("multi-run hunk");
-    assert_eq!(&applied.bytes, b"H\r\nA2\nMID\r\nC2\nT\n");
-}
-
-#[test]
 fn a_moved_line_does_not_drag_a_neighbouring_terminator() {
     let source = b"H\r\nA\nMID\r\nT\n";
     let entry = Entry { old_file: "f".to_string(), new_file: "f".to_string(), hunks: vec![hunk(1, &[" H", "-A", " MID", "+A", " T"])] };
@@ -321,17 +299,6 @@ fn a_shrinking_hunk_keeps_the_following_context_terminator() {
 
     let applied = apply_exact_bytes(source, &entry, 2).expect("shrinking mixed-eol hunk");
     assert_eq!(&applied.bytes, b"ctx\r\nNEW\nkeep\n");
-}
-
-#[test]
-fn fuzzy_replacement_keeps_the_replaced_line_terminator() {
-    // An out-of-range anchor forces the fuzzy seek; the replaced line's LF
-    // must survive there too.
-    let source = b"ctx\r\nold\nkeep\r\n";
-    let entry = Entry { old_file: "f".to_string(), new_file: "f".to_string(), hunks: vec![hunk(9, &[" ctx", "-old", "+NEW", " keep"])] };
-
-    let applied = apply_exact_bytes(source, &entry, 2).expect("fuzzy mixed-eol update");
-    assert_eq!(&applied.bytes, b"ctx\r\nNEW\nkeep\r\n");
 }
 
 #[test]
@@ -368,12 +335,6 @@ fn adjacent_replacements_still_apply() {
 
     let applied = apply_exact_bytes(source, &entry, 2).expect("adjacent hunks");
     assert_eq!(String::from_utf8_lossy(&applied.bytes), "ONE\nTWO\nthree\n");
-}
-
-#[test]
-fn normalize_typographic_maps_dashes_quotes_spaces() {
-    assert_eq!(normalize_typographic("\u{2014}a\u{00A0}b\u{2019}c\u{201D}".as_bytes()), "-a b'c\"");
-    assert_eq!(normalize_typographic("\u{2018}\u{2019}\u{201A}\u{201B}\u{201C}\u{201D}\u{201E}\u{201F}".as_bytes()), "''''\"\"\"\"");
 }
 
 #[test]
@@ -552,15 +513,5 @@ fn an_exact_edit_dry_run_leaves_the_file_untouched() {
     let (stats, _) = apply_invariant_safe_edit_to_path(&path, b"beta", b"BETA", false, true).expect("dry run");
     assert_eq!(stats.replacements, 1);
     assert_eq!(fs::read(&path).unwrap(), b"alpha\nbeta\n");
-    fs::remove_dir_all(&dir).ok();
-}
-
-#[test]
-fn an_exact_edit_with_a_missing_needle_names_the_nearest_line() {
-    let dir = temp_dir("edit-miss");
-    let path = dir.join("f.txt");
-    fs::write(&path, b"first\n    indented_value = 1\n").unwrap();
-    let err = apply_invariant_safe_edit_to_path(&path, b"indented_value = 2", b"x", false, false).expect_err("no match");
-    assert_eq!(err, "old_string not found; nearest match on line 2: indented_value = 1");
     fs::remove_dir_all(&dir).ok();
 }

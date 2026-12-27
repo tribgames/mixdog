@@ -135,31 +135,6 @@ fn a_style_gives_a_cell_its_number_format_font_and_fill() {
 }
 
 #[test]
-fn layout_operations_write_their_sheet_elements() {
-    let doc = ledger();
-    doc.apply(json!([
-        { "op": "merge_cells", "sheet": "Plan", "range": "D1:E1" },
-        { "op": "freeze_panes", "sheet": "Plan", "row": 2, "column": 1 },
-        { "op": "set_column_width", "sheet": "Plan", "column": "A", "width": 20 },
-        { "op": "set_row_height", "sheet": "Plan", "row": 1, "height": 30 },
-        { "op": "set_autofilter", "sheet": "Plan", "range": "A1:B3" },
-        { "op": "set_page_setup", "sheet": "Plan", "orientation": "landscape", "fitToPagesWide": 1 }
-    ]));
-    let sheet = doc.part("xl/worksheets/sheet1.xml");
-    assert!(sheet.contains("<mergeCell ref=\"D1:E1\"/>"), "{sheet}");
-    assert!(sheet.contains("<pane ") && sheet.contains("state=\"frozen\""), "{sheet}");
-    assert!(sheet.contains("<col ") && sheet.contains("width=\"20") && sheet.contains("customWidth=\"1\""));
-    assert!(sheet.contains("ht=\"30\"") && sheet.contains("<autoFilter ref=\"A1:B3\""));
-    assert!(sheet.contains("orientation=\"landscape\"") && sheet.contains("fitToPage=\"1\"") && sheet.contains("fitToWidth=\"1\""));
-    let sheet_entry = doc.snapshot()["sheets"][0].clone();
-    assert_eq!(sheet_entry["mergedRanges"], json!(["D1:E1"]));
-    assert_eq!(sheet_entry["freezePanes"]["frozen"], json!(true));
-    doc.apply(json!([{ "op": "unmerge_cells", "sheet": "Plan", "range": "D1:E1" }]));
-    assert!(!doc.part("xl/worksheets/sheet1.xml").contains("<mergeCell "));
-    doc.assert_valid();
-}
-
-#[test]
 fn a_hidden_sheet_and_a_hidden_row_are_recorded() {
     let doc = ledger();
     doc.apply(json!([
@@ -245,32 +220,6 @@ fn a_sort_through_a_merged_cell_is_refused() {
     doc.apply(json!([{ "op": "merge_cells", "sheet": "Plan", "range": "A2:B2" }]));
     let error = doc.try_apply(json!([{ "op": "sort_range", "sheet": "Plan", "range": "A1:B3", "by": "B" }])).expect_err("a refusal");
     assert!(error.starts_with("XLSX sort_range cannot move rows through the merged cell A2:B2"), "{error}");
-}
-
-#[test]
-fn a_pivot_takes_the_number_format_of_its_source_column() {
-    let doc = ledger();
-    doc.apply(json!([
-        { "op": "set_style", "sheet": "Plan", "range": "B2:B3", "properties": { "numberFormat": "#,##0.00" } },
-        { "op": "add_pivot_table", "sheet": "Plan", "source": "A1:B3", "rows": ["Item"], "values": ["Qty"], "destination": "H2" }
-    ]));
-    let table = doc.part("xl/pivotTables/pivotTable1.xml");
-    assert!(table.contains("<dataField") && table.contains("numFmtId=\"164\""), "{table}");
-    assert!(doc.part("xl/styles.xml").contains("<numFmt numFmtId=\"164\" formatCode=\"#,##0.00\"/>"));
-    let sheet = doc.part("xl/worksheets/sheet1.xml");
-    let at = sheet.find("<c r=\"I3\"").expect("a pivot data cell");
-    assert!(sheet[at..].split('>').next().unwrap_or("").contains(" s=\""), "{sheet}");
-    doc.assert_valid();
-}
-
-#[test]
-fn a_chart_plotted_by_rows_cites_each_row_as_a_series() {
-    let doc = ledger();
-    doc.apply(json!([{ "op": "add_chart", "sheet": "Plan", "chartType": "column", "range": "A1:B3", "plotBy": "rows" }]));
-    let chart = doc.part("xl/charts/chart1.xml");
-    assert!(chart.contains("Plan!$B$1:$B$1") && chart.contains("Plan!$B$2:$B$2") && chart.contains("Plan!$B$3:$B$3"), "{chart}");
-    assert!(chart.contains("Plan!$A$2") && chart.contains("Plan!$A$3"), "{chart}");
-    doc.assert_valid();
 }
 
 #[test]

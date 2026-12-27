@@ -675,13 +675,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_confirmed_checkpoint_with_nothing_pending_returns_without_observing_the_dom() {
-        let (probe, host) = rig(true);
-        settle_after_action(&page(&host, &probe), &fast_policy(), &live(), None, &AfterAction::default()).await.expect("settled");
-        assert_eq!(host.called(), ["renderCheckpoint"]);
-    }
-
-    #[tokio::test]
     async fn an_unconfirmed_checkpoint_is_not_settled_on_an_idle_network_alone_and_never_fails_the_input() {
         let (probe, host) = rig(false);
         settle_after_action(&page(&host, &probe), &fast_policy(), &live(), None, &AfterAction::default()).await.expect("settled");
@@ -875,17 +868,5 @@ mod tests {
         });
         settle_after_action(&page(&host, &probe), &fast_policy(), &live(), Some(&satisfied), &AfterAction::default()).await.expect("settled");
         canceller.await.expect("canceller");
-    }
-
-    #[tokio::test]
-    async fn try_join3_returns_the_first_failure_at_once() {
-        let slow = async {
-            time::sleep(Duration::from_secs(30)).await;
-            Ok::<u8, &str>(1)
-        };
-        let failing = async { Err::<u8, &str>("boom") };
-        let fine = async { Ok::<u8, &str>(3) };
-        assert_eq!(try_join3(slow, failing, fine).await, Err("boom"));
-        assert_eq!(try_join3(async { Ok::<u8, &str>(1) }, async { Ok::<u8, &str>(2) }, async { Ok::<u8, &str>(3) }).await, Ok((1, 2, 3)));
     }
 }

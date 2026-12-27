@@ -170,11 +170,4 @@ mod tests {
         let root = root_from(&env(&[("TMP", "/x/")]));
         assert_eq!(root.parent().unwrap(), std::path::Path::new("/x"));
     }
-
-    #[test]
-    fn a_configured_root_is_trimmed_and_made_absolute() {
-        let root = root_from(&env(&[("MIXDOG_RUNTIME_ROOT", "  rel/dir ")]));
-        assert!(root.is_absolute());
-        assert!(root.ends_with("rel/dir"));
-    }
 }

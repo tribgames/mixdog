@@ -83,7 +83,9 @@ mod tests {
         assert_eq!(agent_home_session_id("-x"), None);
         assert_eq!(agent_home_session_id(""), None);
         assert_eq!(agent_id_of_home_session("sess_home_"), None);
-        assert_eq!(agent_id_of_home_session("sess_desktop_x"), None);
+        for id in ["sess_desktop_x", "sess_abc123", "sess_room_abc123", "sess_rmem_abc123_lead", "lead", "sess_home_Upper"] {
+            assert_eq!(agent_id_of_home_session(id), None, "{id}");
+        }
         assert_eq!(agent_home_session_id(&"a".repeat(201)), None);
     }
 
@@ -97,13 +99,6 @@ mod tests {
         assert_eq!(agent_id_of_home_session(&other).as_deref(), Some("reviewer"));
         let pattern = mixdog_js::JsRegex::new_static(SESSION_ID_PATTERN.0, SESSION_ID_PATTERN.1);
         assert!(pattern.is_match(&lead) && pattern.is_match(&agent_home_session_id("a.b-c").unwrap()));
-    }
-
-    #[test]
-    fn an_ordinary_session_or_room_session_is_not_a_home_thread() {
-        for id in ["sess_abc123", "sess_room_abc123", "sess_rmem_abc123_lead", "lead", "sess_home_Upper"] {
-            assert_eq!(agent_id_of_home_session(id), None, "{id}");
-        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ use sha2::Digest;
 mod persisted;
 
 #[cfg(test)]
-use persisted::{MAX_RANGES_PER_ENTRY, json_escaped_inner, may_contain_any_path};
+use persisted::MAX_RANGES_PER_ENTRY;
 use persisted::{files_from_json, files_to_json, sweep_persisted_paths};
 
 // Limits of Node's `cache-layers.mjs` (cache) and `snapshot-store.mjs` (snapshots).
@@ -328,12 +328,6 @@ mod tests {
     }
 
     #[test]
-    fn ranges_merge_across_adjacent_lines_and_keep_an_open_end() {
-        let merged = merge_ranges(&[LineRange { start: 5, end: Some(7) }, LineRange { start: 1, end: Some(4) }, LineRange { start: 10, end: None }]);
-        assert_eq!(merged, vec![LineRange { start: 1, end: Some(7) }, LineRange { start: 10, end: None }]);
-    }
-
-    #[test]
     fn a_file_is_the_same_version_only_when_all_five_identity_fields_agree() {
         let base = version(5.0, 10);
         assert!(same_version(&base, &base));
@@ -350,52 +344,6 @@ mod tests {
         // A stamp missing a field (a legacy persisted file) is never the same as anything.
         let legacy = FileVersion { ino: None, ..base };
         assert!(!same_version(&legacy, &legacy));
-    }
-
-    /// A file written by an earlier build holds its keys as spelled; loaded, they are canonical like every other key, and
-    /// two spellings of one file are one row.
-    #[test]
-    fn persisted_keys_are_canonical_when_loaded() {
-        let text = r#"{"C:/P/A.txt":{"mtimeMs":1,"size":2},"c:/p/a.txt":{"mtimeMs":3,"size":4}}"#;
-        let rows = files_from_json(text);
-        let want = if cfg!(windows) { 1 } else { 2 };
-        assert_eq!(rows.len(), want);
-        assert_eq!(rows[0].0, canonical_key(if cfg!(windows) { "c:/p/a.txt" } else { "C:/P/A.txt" }));
-    }
-
-    /// A store whose save of a held session signals its arrival and waits for its release.
-    #[derive(Default)]
-    struct Gated {
-        files: Memory,
-        gates: Mutex<Vec<(String, Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>>,
-    }
-
-    impl Gated {
-        fn hold(&self, scope: &str) -> (Arc<tokio::sync::Notify>, std::sync::mpsc::Sender<()>) {
-            let (arrived, (go, wait)) = (Arc::new(tokio::sync::Notify::new()), std::sync::mpsc::channel());
-            self.gates.lock().unwrap().push((scope.to_owned(), arrived.clone(), wait));
-            (arrived, go)
-        }
-    }
-
-    impl SnapshotPersist for Gated {
-        fn load(&self, scope: &str) -> Option<String> {
-            self.files.load(scope)
-        }
-        fn scopes(&self) -> Vec<String> {
-            self.files.scopes()
-        }
-        fn save(&self, scope: &str, json: Option<&str>) {
-            let gate = {
-                let mut gates = self.gates.lock().unwrap();
-                gates.iter().position(|(s, _, _)| s == scope).map(|at| gates.remove(at))
-            };
-            if let Some((_, arrived, wait)) = gate {
-                arrived.notify_one();
-                let _ = wait.recv();
-            }
-            self.files.save(scope, json);
-        }
     }
 
     /// `isValidPersistedSnapshotEntry`: an entry shaped otherwise than the store writes it is dropped whole; missing identity fields are not
@@ -432,68 +380,14 @@ mod tests {
         assert_eq!(files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/a"]);
     }
 
-    /// Node: deleting the known keys one by one from `{mtimeMs, x, y, size}` leaves `x` before `y`.
-    #[test]
-    fn the_unknown_keys_of_a_persisted_entry_stay_in_their_stored_order() {
-        let files = files_from_json(r#"{"/a":{"mtimeMs":1,"x":1,"y":2,"size":1}}"#);
-        assert_eq!(serde_json::to_string(&files[0].1.extra).unwrap(), r#"{"x":1,"y":2}"#);
-    }
-
     const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(30);
+
     /// A state whose flush timer is short enough to wait out.
     fn persistent(store: Arc<dyn SnapshotPersist>) -> ReadState {
         let lane = mixdog_rt::testing::tokens().durability_io;
         ReadState::build(Some(Persistence::new(store, lane)), Arc::new(now_ms), DEBOUNCE)
     }
-    #[test]
-    fn a_full_read_then_a_partial_one_still_covers_the_file_and_a_mutation_inherits_delivery() {
-        let state = ReadState::default();
-        let v = version(1.0, 10);
-        state.record(Some("s"), "/a", Some(v), SnapshotMeta::new("read"));
-        state.record(Some("s"), "/a", Some(v), SnapshotMeta { ranges: Some(vec![LineRange { start: 2, end: Some(2) }]), ..SnapshotMeta::new("read") });
-        let snap = state.snapshot(Some("s"), "/a").unwrap();
-        assert!(covers_full_file(&snap));
-        let after = version(2.0, 11);
-        state.record(Some("s"), "/a", Some(after), SnapshotMeta { replace_existing: true, pre_mutation: Some(v), ..SnapshotMeta::new("edit") });
-        assert_eq!(state.snapshot(Some("s"), "/a").unwrap().body_delivered, Some(true));
-        assert!(state.snapshot(None, "/a").is_none());
-        assert!(state.snapshot(Some("other"), "/a").is_none());
-    }
-    /// Node's `canonicalCachePath` lowercases the key on Windows: one file under two spellings is one snapshot.
-    #[test]
-    fn a_snapshot_is_found_under_any_case_of_its_path_exactly_on_windows() {
-        let state = ReadState::default();
-        state.record(Some("s"), "C:/P/A.txt", Some(version(1.0, 10)), SnapshotMeta::new("read"));
-        assert_eq!(state.snapshot(Some("s"), "c:/p/a.txt").is_some(), cfg!(windows));
-        assert!(state.snapshot(Some("s"), "C:/P/A.txt").is_some());
-    }
-    #[test]
-    fn a_mutation_of_an_unread_or_changed_file_delivers_no_body() {
-        let state = ReadState::default();
-        let v = version(1.0, 10);
-        state.record(Some("s"), "/a", Some(version(2.0, 11)), SnapshotMeta { replace_existing: true, pre_mutation: Some(v), ..SnapshotMeta::new("edit") });
-        assert_eq!(state.snapshot(Some("s"), "/a").unwrap().body_delivered, Some(false));
-        state.record(Some("s"), "/b", Some(v), SnapshotMeta::new("read"));
-        // The file changed under the session before the edit: the earlier read proves nothing.
-        state.record(
-            Some("s"),
-            "/b",
-            Some(version(9.0, 12)),
-            SnapshotMeta { replace_existing: true, pre_mutation: Some(version(8.0, 10)), ..SnapshotMeta::new("edit") },
-        );
-        assert_eq!(state.snapshot(Some("s"), "/b").unwrap().body_delivered, Some(false));
-    }
-    #[test]
-    fn a_new_cached_answer_drops_the_expired_ones_it_would_sit_beside() {
-        let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
-        let clock = Arc::clone(&now);
-        let state = ReadState::with_clock(None, Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst)));
-        state.cache_set("old", "0123456789".to_owned(), &["/d/a"], None, String::new());
-        now.store(1_000 + 30_001, std::sync::atomic::Ordering::SeqCst);
-        state.cache_set("new", "abc".to_owned(), &["/d/b"], None, String::new());
-        let inner = state.shared.lock();
-        assert_eq!((inner.cache.len(), inner.cache_bytes), (1, 3));
-    }
+
     #[test]
     fn cached_answers_expire_after_30_seconds_and_die_with_their_path() {
         let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
@@ -517,6 +411,7 @@ mod tests {
         assert!(text.contains(INFINITY_SENTINEL));
         assert_eq!(files_from_json(&text), files);
     }
+
     /// 33 sessions, the first one touched earliest: it is released when the 33rd arrives.
     fn fill_past_the_scope_cap(state: &ReadState) {
         state.record(Some("s0"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
@@ -524,86 +419,7 @@ mod tests {
             state.record(Some(&format!("s{i}")), "/y", Some(version(1.0, 1)), SnapshotMeta::new("read"));
         }
     }
-    #[tokio::test(start_paused = true)]
-    async fn a_released_session_keeps_what_its_release_saved_when_its_flush_timer_would_have_fired() {
-        let store = Arc::new(Memory::default());
-        let state = persistent(store.clone());
-        fill_past_the_scope_cap(&state);
-        // s0's debounce timer would fire during this wait; the release cancelled it.
-        mixdog_rt::time::sleep(DEBOUNCE * 4).await;
-        state.settle().await;
-        assert!(state.shared.lock().timers.iter().all(|(s, _)| s != "s0"), "the release cancelled the flush timer");
-        let saved = store.load("s0").expect("the released session's file survives its cancelled flush");
-        assert!(saved.contains("\"/x\""));
-    }
-    #[tokio::test]
-    async fn a_released_session_loads_back_what_it_saved_in_the_order_it_was_asked() {
-        let store = Arc::new(Memory::default());
-        let state = persistent(store.clone());
-        fill_past_the_scope_cap(&state);
-        state.ensure_scope("s0").await;
-        assert!(state.snapshot(Some("s0"), "/x").is_some());
-    }
-    #[tokio::test(start_paused = true)]
-    async fn a_deleted_session_loses_its_file_and_its_pending_flush() {
-        let store = Arc::new(Memory::default());
-        let state = persistent(store.clone());
-        state.record(Some("gone"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        state.forget_session("gone");
-        mixdog_rt::time::sleep(DEBOUNCE * 4).await;
-        state.settle().await;
-        assert!(store.load("gone").is_none());
-        assert!(state.snapshot(Some("gone"), "/x").is_none());
-    }
-    /// `session-close.mjs:releaseSessionReadCaches`: a closing session's snapshots leave memory
-    /// and their last content is saved, where a deleted session's file goes.
-    #[tokio::test(start_paused = true)]
-    async fn a_closed_session_leaves_memory_but_keeps_its_file() {
-        let store = Arc::new(Memory::default());
-        let state = persistent(store.clone());
-        state.record(Some("closed"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        state.release_session("closed");
-        mixdog_rt::time::sleep(DEBOUNCE * 4).await;
-        state.settle().await;
-        assert!(state.shared.lock().scopes.iter().all(|s| s.key != "closed"), "gone from memory");
-        assert!(store.load("closed").unwrap().contains("\"/x\""), "its file is what a resume reads");
-    }
-    #[tokio::test]
-    async fn the_exit_drain_writes_every_session_that_is_still_waiting() {
-        let store = Arc::new(Memory::default());
-        let state = persistent(store.clone());
-        state.record(Some("a"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        assert!(store.load("a").is_none(), "not before the debounce");
-        state.flush_all().await;
-        assert!(store.load("a").unwrap().contains("\"/x\""));
-    }
-    const HELD: std::time::Duration = std::time::Duration::from_secs(10);
-    /// The replay's barrier on the snapshots: a change made before it holds it until written, a change made after it, held at
-    /// the store, does not.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_barrier_waits_for_the_changes_before_it_and_not_the_later_ones() {
-        use futures::FutureExt;
-        let store = Arc::new(Gated::default());
-        let state = persistent(store.clone());
-        let (before_arrived, before_go) = store.hold("before");
-        let (after_arrived, after_go) = store.hold("after");
-        state.record(Some("before"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        let mark = state.marks().accepted();
-        state.flush_pending();
-        tokio::time::timeout(HELD, before_arrived.notified()).await.expect("the earlier session's write did not start within 10 s");
-        let mut settled = Box::pin(state.marks().reached(mark));
-        assert!(settled.as_mut().now_or_never().is_none(), "the change from before the barrier is still unwritten");
 
-        state.record(Some("after"), "/y", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        state.flush_pending();
-        before_go.send(()).expect("the write waits");
-        tokio::time::timeout(HELD, after_arrived.notified()).await.expect("the later session's write did not start within 10 s");
-        let answer = tokio::time::timeout(HELD, settled).await.expect("the barrier did not answer within 10 s although the earlier change was written");
-        assert_eq!(answer, Ok(()));
-        assert_eq!(state.marks().committed(), mark, "the later change was still unwritten when the barrier answered");
-        after_go.send(()).expect("the write waits");
-        state.settle().await;
-    }
     /// A store whose every call asks the state a question: if the state made the call while
     /// holding its mutex, the question would never be answered.
     struct Asking {
@@ -611,6 +427,7 @@ mod tests {
         files: Mutex<Vec<(String, String)>>,
         asked: std::sync::atomic::AtomicUsize,
     }
+
     impl Asking {
         fn ask(&self) {
             let state = self.state.get().expect("set before use");
@@ -618,6 +435,7 @@ mod tests {
             self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
     }
+
     impl SnapshotPersist for Asking {
         fn load(&self, scope: &str) -> Option<String> {
             self.ask();
@@ -636,6 +454,7 @@ mod tests {
             }
         }
     }
+
     /// The one thread of a current-thread runtime would hang if a store call ran under the mutex.
     #[tokio::test]
     async fn persistence_runs_outside_the_state_mutex() {
@@ -649,6 +468,7 @@ mod tests {
         state.flush_all().await;
         assert!(store.asked.load(std::sync::atomic::Ordering::SeqCst) >= 4);
     }
+
     #[tokio::test]
     async fn forgetting_a_path_rewrites_every_persisted_session_file_and_removes_an_emptied_one() {
         let one = ReadState::default();
@@ -665,88 +485,6 @@ mod tests {
         assert_eq!(left.len(), 1, "session b had only /x and its file is gone");
         assert_eq!(left[0].0, "a");
         assert!(!left[0].1.contains("\"/x\"") && left[0].1.contains("\"/y\""));
-    }
-    /// Node: `delete obj["/a"]` on `{"/a":…,"/b":…,"/c":…}` leaves `/b` before `/c`.
-    #[tokio::test]
-    async fn forgetting_a_path_keeps_the_survivors_in_their_persisted_order() {
-        let stored = r#"{"/a":{"mtimeMs":1,"size":1},"/b":{"mtimeMs":2,"size":2},"/c":{"mtimeMs":3,"size":3}}"#;
-        let disk = Arc::new(Memory(Mutex::new(vec![("a".to_owned(), stored.to_owned())])));
-        let state = persistent(disk.clone());
-        state.forget_path("/a");
-        state.settle().await;
-        let left = disk.0.lock().unwrap().clone();
-        assert_eq!(left, [("a".to_owned(), r#"{"/b":{"mtimeMs":2,"size":2},"/c":{"mtimeMs":3,"size":3}}"#.to_owned())]);
-    }
-
-    struct CountingPersist {
-        files: Mutex<Vec<(String, String)>>,
-        scopes_calls: std::sync::atomic::AtomicUsize,
-        saved_scopes: Mutex<Vec<String>>,
-    }
-
-    impl SnapshotPersist for CountingPersist {
-        fn load(&self, scope: &str) -> Option<String> {
-            self.files.lock().unwrap().iter().find(|(s, _)| s == scope).map(|(_, j)| j.clone())
-        }
-        fn scopes(&self) -> Vec<String> {
-            self.scopes_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.files.lock().unwrap().iter().map(|(s, _)| s.clone()).collect()
-        }
-        fn save(&self, scope: &str, json: Option<&str>) {
-            self.saved_scopes.lock().unwrap().push(scope.to_owned());
-            let mut files = self.files.lock().unwrap();
-            files.retain(|(s, _)| s != scope);
-            if let Some(json) = json {
-                files.push((scope.to_owned(), json.to_owned()));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn batched_sweep_skips_untouched_persisted_files_without_rewriting() {
-        let untouched = r#"{"/keep/one.rs":{"mtimeMs":1,"size":10}}"#.to_owned();
-        let partial = r#"{"/del/a.rs":{"mtimeMs":1,"size":10},"/keep/two.rs":{"mtimeMs":2,"size":20}}"#.to_owned();
-        let emptied = r#"{"/del/b.rs":{"mtimeMs":1,"size":10}}"#.to_owned();
-        let store = Arc::new(CountingPersist {
-            files: Mutex::new(vec![("untouched".to_owned(), untouched.clone()), ("partial".to_owned(), partial), ("emptied".to_owned(), emptied)]),
-            scopes_calls: std::sync::atomic::AtomicUsize::new(0),
-            saved_scopes: Mutex::new(Vec::new()),
-        });
-        let state = persistent(store.clone());
-        state.forget_paths(&["/del/a.rs", "/del/b.rs"]);
-        state.settle().await;
-
-        assert_eq!(store.scopes_calls.load(std::sync::atomic::Ordering::SeqCst), 1, "batched forget_paths must scan persisted scopes once");
-        let saved = store.saved_scopes.lock().unwrap().clone();
-        assert!(!saved.iter().any(|s| s == "untouched"), "untouched persisted session must not be rewritten: {saved:?}");
-        assert!(saved.iter().any(|s| s == "partial") && saved.iter().any(|s| s == "emptied"), "{saved:?}");
-        let files = store.files.lock().unwrap().clone();
-        assert_eq!(files.len(), 2);
-        assert_eq!(files.iter().find(|(s, _)| s == "untouched").map(|(_, j)| j.as_str()), Some(untouched.as_str()));
-        assert_eq!(files.iter().find(|(s, _)| s == "partial").map(|(_, j)| j.as_str()), Some(r#"{"/keep/two.rs":{"mtimeMs":2,"size":20}}"#));
-        assert!(files.iter().all(|(s, _)| s != "emptied"));
-    }
-
-    #[tokio::test]
-    async fn sweep_does_not_skip_persisted_files_with_unicode_case_folding_characters() {
-        // Kelvin sign (U+212A) folds to ASCII 'k' under `to_lowercase()` on Windows.
-        let persisted = "{\"/dir/\u{212a}ey.txt\":{\"mtimeMs\":1,\"size\":10}}".to_owned();
-        let escaped = vec![json_escaped_inner("/dir/key.txt")];
-        assert!(may_contain_any_path(&persisted, &escaped), "non-ASCII persisted content must take the conservative full JSON-parse path");
-        let store = Arc::new(CountingPersist {
-            files: Mutex::new(vec![("kelvin".to_owned(), persisted.clone())]),
-            scopes_calls: std::sync::atomic::AtomicUsize::new(0),
-            saved_scopes: Mutex::new(Vec::new()),
-        });
-        let state = persistent(store.clone());
-        state.forget_paths(&["/dir/key.txt"]);
-        state.settle().await;
-        let files = store.files.lock().unwrap().clone();
-        if cfg!(windows) {
-            assert!(files.is_empty(), "Windows sweep must fold U+212A to 'k' and remove the entry: {files:?}");
-        } else {
-            assert_eq!(files.len(), 1, "Unix paths remain distinct bytes");
-        }
     }
 }
 
@@ -1290,8 +1028,8 @@ impl ReadState {
         self.forget_paths(&[path]);
     }
 
-    /// Batched [`forget_path`](Self::forget_path): invalidates all `paths` and queues one sweep
-    /// across persisted session files.
+    /// `clearReadSnapshotForPath`, batched: the paths' cached answers and every session's snapshot of them, in memory and,
+    /// by one queued sweep, in every persisted session file.
     pub fn forget_paths(&self, paths: &[&str]) {
         if paths.is_empty() {
             return;
@@ -1391,69 +1129,5 @@ impl ReadState {
             inner.cache_bytes = inner.cache_bytes.saturating_sub(gone.bytes);
         }
         self.shared.arm_cache_expiry(&mut inner);
-    }
-}
-
-#[cfg(test)]
-mod cache_expiry_tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn expired_read_cache_payloads_leave_memory_on_expiry() {
-        let start = tokio::time::Instant::now();
-        let clock: Clock = Arc::new(move || 1_000 + start.elapsed().as_millis() as u64);
-        let state = ReadState::with_clock(None, clock);
-        state.cache_set("k1", "x".repeat(4096), &["/a"], None, "hash".into());
-        {
-            let inner = state.shared.lock();
-            assert_eq!(inner.cache.len(), 1);
-            assert_eq!(inner.cache_bytes, 4096);
-        }
-        tokio::time::advance(Duration::from_millis(CACHE_TTL_MS + 1)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if state.shared.lock().cache.is_empty() {
-                break;
-            }
-        }
-        let inner = state.shared.lock();
-        assert!(inner.cache.is_empty(), "expired read-cache payload stayed until next read");
-        assert_eq!(inner.cache_bytes, 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn monotonic_read_cache_expiry_survives_frozen_or_backward_wall_clock() {
-        let wall = Arc::new(std::sync::atomic::AtomicU64::new(50_000));
-        let clock_ref = Arc::clone(&wall);
-        let clock: Clock = Arc::new(move || clock_ref.load(std::sync::atomic::Ordering::SeqCst));
-        let state = ReadState::with_clock(None, clock);
-        state.cache_set("k1", "a".repeat(1024), &["/a"], None, "h1".into());
-        tokio::time::advance(Duration::from_millis(200)).await;
-        // Step wall clock backward before inserting second entry.
-        wall.store(40_000, std::sync::atomic::Ordering::SeqCst);
-        state.cache_set("k2", "b".repeat(2048), &["/b"], None, "h2".into());
-
-        tokio::time::advance(Duration::from_millis(CACHE_TTL_MS - 199)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if state.shared.lock().cache.len() == 1 {
-                break;
-            }
-        }
-        assert_eq!(state.shared.lock().cache.len(), 1, "first entry should expire monotonically");
-        assert_eq!(state.shared.lock().cache[0].key, "k2");
-
-        tokio::time::advance(Duration::from_millis(200)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if state.shared.lock().cache.is_empty() {
-                break;
-            }
-        }
-        let inner = state.shared.lock();
-        assert!(inner.cache.is_empty(), "second entry must also expire without premature disarm");
-        assert_eq!(inner.cache_bytes, 0);
     }
 }

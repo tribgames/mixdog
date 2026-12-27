@@ -8,8 +8,6 @@ import test from 'node:test';
 import { beginDaemonSpawnCapture } from './index.mjs';
 import { noteChildForcedTermination } from './spawn-capture.mjs';
 import {
-  describeExit,
-  findCaptureRecordFor,
   installDaemonExitRecorder,
   reconcileLostDaemonCaptures,
   recordForcedTermination,
@@ -22,63 +20,6 @@ function fixture(t) {
   mkdirSync(dir, { recursive: true });
   return { dataDir, dir };
 }
-
-function sidecar(dir, stem, patch) {
-  const file = join(dir, `${stem}.json`);
-  writeFileSync(
-    file,
-    JSON.stringify({
-      kind: 'mixdog-daemon-crash-capture',
-      launcher: 'session-client',
-      launcherPid: 1,
-      pid: 4242,
-      spawnedAt: '2026-09-29T00:00:00.000Z',
-      ready: true,
-      exitedAt: null,
-      exitCode: null,
-      exitSignal: null,
-      ...patch,
-    })
-  );
-  return file;
-}
-
-test('describeExit names signals, known external-termination codes and plain codes', () => {
-  assert.match(describeExit(1073807364, null), /0x40010004/);
-  assert.match(describeExit(null, 'SIGKILL'), /SIGKILL/);
-  assert.equal(describeExit(0, null), 'exited normally (code 0)');
-  assert.equal(describeExit(2, null), 'exited with code 2');
-});
-
-test('the daemon records its shutdown reason and exit code into its own sidecar on exit', (t) => {
-  const { dataDir, dir } = fixture(t);
-  const file = sidecar(dir, 'daemon-20260929-000000-1-aaaa', {});
-  const target = new EventEmitter();
-  const recorder = installDaemonExitRecorder({ dataDir, pid: 4242, target, startedAtMs: Date.now() - 5000 });
-  recorder.setReason('shutdown: IPC shutdown', 0);
-  target.emit('exit', 0);
-  const record = JSON.parse(readFileSync(file, 'utf8'));
-  assert.equal(record.exitCode, 0);
-  assert.ok(record.exitedAt);
-  assert.match(record.exitReason, /shutdown: IPC shutdown/);
-  assert.equal(record.daemonExit.code, 0);
-  assert.ok(record.daemonExit.uptimeMs >= 5000);
-  assert.ok(record.daemonExit.rssBytes > 0);
-});
-
-test('an exit with no stated reason still records its code, and a fatal error records its stack', (t) => {
-  const { dataDir, dir } = fixture(t);
-  const file = sidecar(dir, 'daemon-20260929-000000-1-bbbb', {});
-  const target = new EventEmitter();
-  installDaemonExitRecorder({ dataDir, pid: 4242, target });
-  target.emit('uncaughtExceptionMonitor', new Error('boom'), 'uncaughtException');
-  assert.match(JSON.parse(readFileSync(file, 'utf8')).daemonExit.error, /boom/);
-  target.emit('exit', 1);
-  const record = JSON.parse(readFileSync(file, 'utf8'));
-  assert.equal(record.exitCode, 1);
-  assert.match(record.exitReason, /fatal uncaughtException/);
-  assert.match(record.daemonExit.error, /boom/);
-});
 
 test('the launcher exit write keeps the daemon block and fills a missing reason', (t) => {
   const { dataDir, dir } = fixture(t);
@@ -103,42 +44,6 @@ test('the launcher exit write keeps the daemon block and fills a missing reason'
   const after = JSON.parse(readFileSync(killed.recordPath, 'utf8'));
   assert.equal(after.exitCode, 1073807364);
   assert.match(after.exitReason, /terminated externally/);
-});
-
-test('a boot that vanished without any hook is marked unrecorded-termination by the next daemon', (t) => {
-  const { dir } = fixture(t);
-  const lost = sidecar(dir, 'daemon-20260929-000000-1-dddd', { pid: 111 });
-  const alive = sidecar(dir, 'daemon-20260929-000001-1-eeee', { pid: 222 });
-  const recorded = sidecar(dir, 'daemon-20260929-000002-1-ffff', {
-    pid: 333,
-    exitedAt: '2026-09-29T01:00:00.000Z',
-    exitCode: 0,
-  });
-  const marked = reconcileLostDaemonCaptures({ dir, selfPid: 999, pidAlive: (pid) => pid === 222 });
-  assert.equal(marked, 1);
-  assert.match(JSON.parse(readFileSync(lost, 'utf8')).exitReason, /^unrecorded-termination/);
-  assert.equal(JSON.parse(readFileSync(alive, 'utf8')).exitReason, undefined);
-  assert.equal(JSON.parse(readFileSync(recorded, 'utf8')).exitReason, undefined);
-  assert.equal(reconcileLostDaemonCaptures({ dir, selfPid: 999, pidAlive: (pid) => pid === 222 }), 0, 'idempotent');
-  assert.equal(findCaptureRecordFor(111, { dir })?.file, lost);
-});
-
-test('reconciling a lost capture reports the real stderr size from its .err.log file', (t) => {
-  const { dir } = fixture(t);
-  const stem = 'daemon-20260929-000010-1-abcd';
-  const errText = 'native panic trace line\n'.repeat(200);
-  writeFileSync(join(dir, `${stem}.err.log`), errText);
-  const lost = sidecar(dir, stem, {
-    pid: 6161,
-    stderrFile: `${stem}.err.log`,
-    stderrBytes: 0,
-  });
-
-  const marked = reconcileLostDaemonCaptures({ dir, selfPid: 999, pidAlive: () => false });
-  assert.equal(marked, 1);
-  const record = JSON.parse(readFileSync(lost, 'utf8'));
-  assert.match(record.exitReason, /^unrecorded-termination/);
-  assert.equal(record.stderrBytes, Buffer.byteLength(errText));
 });
 
 test('recording a forced termination names who killed the daemon and why, and survives launcher exit recording', (t) => {

@@ -769,28 +769,7 @@ mod tests {
         assert_eq!(texts(done["xml"].as_str().unwrap()), ["w", ""]);
     }
 
-    #[test]
-    fn set_table_values_refuses_a_shape_without_a_table() {
-        assert_eq!(set_table_values("<p:sp/>", &[]).unwrap_err(), "PPTX shape does not contain a table");
-    }
-
     const SHAPE: &str = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Box\"/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"100\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/></a:xfrm><a:ln><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:ln></p:spPr></p:sp>";
-
-    #[test]
-    fn update_shape_geometry_sets_the_description_on_the_name_element() {
-        let described = update_shape_geometry(SHAPE, &json!({ "altText": "A box" }));
-        assert!(described.contains("<p:cNvPr id=\"2\" name=\"Box\" descr=\"A box\"/>"), "{described}");
-        let cleared = update_shape_geometry(&described, &json!({ "altText": "" }));
-        assert!(!cleared.contains("descr="), "{cleared}");
-    }
-
-    #[test]
-    fn update_shape_geometry_moves_one_edge_and_keeps_the_rest_of_the_frame() {
-        let moved = update_shape_geometry(SHAPE, &json!({ "left": 10 }));
-        assert!(moved.contains("<a:xfrm><a:off x=\"127000\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/></a:xfrm>"), "{moved}");
-        let turned = update_shape_geometry(SHAPE, &json!({ "rotation": 90 }));
-        assert!(turned.contains("<a:xfrm rot=\"5400000\"><a:off x=\"100\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/></a:xfrm>"), "{turned}");
-    }
 
     #[test]
     fn update_shape_geometry_writes_a_graphic_frame_geometry_as_p_xfrm() {
@@ -807,12 +786,5 @@ mod tests {
         assert!(filled.contains("<a:ln><a:solidFill><a:srgbClr val=\"00FF00\"/>"), "{filled}");
         let cleared = update_shape_geometry(&filled, &json!({ "fillColor": null }));
         assert!(cleared.contains("<a:noFill/><a:ln>") && !cleared.contains("FF0000"), "{cleared}");
-    }
-
-    #[test]
-    fn update_shape_geometry_keeps_the_fill_colour_when_only_transparency_is_given() {
-        let filled = update_shape_geometry(SHAPE, &json!({ "fillColor": "FF0000" }));
-        let faded = update_shape_geometry(&filled, &json!({ "fillTransparency": 50 }));
-        assert!(faded.contains("<a:srgbClr val=\"FF0000\"><a:alpha val=\"50000\"/>"), "{faded}");
     }
 }

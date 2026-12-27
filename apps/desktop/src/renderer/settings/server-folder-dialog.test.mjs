@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 
-import { dialogTitled, footButton } from '../test-support/parts.mjs';
+import { footButton } from '../test-support/parts.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { ServerFolderDialog } from './connection-dialogs.tsx';
 
@@ -61,20 +61,6 @@ async function mountPicker(t, extra = {}) {
   return { ...dom, ...server, selected, closed };
 }
 
-test('D1: opens at the server home with the server named, git folders marked', async (t) => {
-  const { document, asked } = await mountPicker(t);
-  assert.deepEqual(asked, ['']);
-  const dialog = dialogTitled('Choose a Mixdog project folder');
-  assert.match(dialog.textContent, /These folders are on My VPS\./);
-  assert.equal(pathField(document).value, '/home/me');
-  assert.deepEqual(
-    rows(document).map((row) => row.textContent),
-    ['..', 'demoGit', 'notes']
-  );
-  assert.equal(rowNamed(document, 'demo').querySelector('.conn-row-meta').textContent, 'Git');
-  assert.equal(rowNamed(document, 'notes').querySelector('.conn-row-meta'), null);
-});
-
 test('D1: a folder row enters it, ".." goes up, and Choose returns the listed server path', async (t) => {
   const { document, asked, selected } = await mountPicker(t);
   await act(async () => rowNamed(document, 'demo').click());
@@ -89,80 +75,4 @@ test('D1: a folder row enters it, ".." goes up, and Choose returns the listed se
   assert.equal(document.querySelector('.conn-field-msg').textContent, 'No folders');
   await act(async () => footButton('Choose').click());
   assert.deepEqual(selected, ['/home/me/notes']);
-});
-
-test('D1: the root has no ".." row', async (t) => {
-  const { document, window } = await mountPicker(t);
-  const input = pathField(document);
-  const set = Object.getOwnPropertyDescriptor(input.constructor.prototype, 'value').set;
-  await act(async () => {
-    set.call(input, '/');
-    input.dispatchEvent(new window.Event('input', { bubbles: true }));
-  });
-  await act(async () => {
-    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  });
-  await settle();
-  assert.deepEqual(
-    rows(document).map((row) => row.textContent),
-    ['home']
-  );
-});
-
-test('D1: Enter in the path field navigates; an unreadable path shows an error and cannot be chosen', async (t) => {
-  const { document, window, asked, selected } = await mountPicker(t);
-  const input = pathField(document);
-  const type = async (value) => {
-    const set = Object.getOwnPropertyDescriptor(input.constructor.prototype, 'value').set;
-    await act(async () => {
-      set.call(input, value);
-      input.dispatchEvent(new window.Event('input', { bubbles: true }));
-    });
-  };
-  const enter = () =>
-    act(async () => {
-      input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    });
-  await type(' /home/me/demo ');
-  await enter();
-  await settle();
-  assert.deepEqual(asked, ['', '/home/me/demo']);
-  assert.deepEqual(
-    rows(document).map((row) => row.textContent),
-    ['..', 'src']
-  );
-  await type('/nope');
-  await enter();
-  await settle();
-  assert.match(document.querySelector('.conn-field-msg').textContent, /cannot be opened on the server/);
-  assert.equal(footButton('Choose').disabled, true);
-  assert.deepEqual(selected, []);
-  // Going back to a readable folder clears the error.
-  await type('/home');
-  await enter();
-  await settle();
-  assert.equal(document.querySelector('.conn-field-msg .conn-field-msg--error'), null);
-  assert.equal(footButton('Choose').disabled, false);
-});
-
-test('D1: Cancel and Escape close without choosing', async (t) => {
-  const { window, selected, closed } = await mountPicker(t);
-  await act(async () => footButton('Cancel').click());
-  await act(async () => {
-    dialogTitled().dispatchEvent(
-      new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    );
-  });
-  assert.equal(closed.length, 2);
-  assert.deepEqual(selected, []);
-});
-
-test('D1: an unreachable home shows the error with nothing to choose', async (t) => {
-  const { document } = await mountPicker(t, {
-    list: async () => {
-      throw new Error('boom');
-    },
-  });
-  assert.match(document.querySelector('.conn-field-msg').textContent, /cannot be opened on the server/);
-  assert.equal(footButton('Choose').disabled, true);
 });

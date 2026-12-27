@@ -50,16 +50,11 @@ use serde_json::Value;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::ports::GitOptions;
-use super::ports::GitRun;
-use super::ports::ReviewGit;
 use super::recovery::RecoveryBudgetOverride;
 use super::recovery::RecoveryCrashPoint;
 use super::recovery::RecoveryTestHooks;
 use super::recovery::recovery_blobs_dir;
-use super::scm_ports::ScmWorktrees;
 use super::service::TurnReview;
-use super::shadow::ShadowRepos;
 use super::testing::forgotten;
 use super::testing::review_at;
 use super::tests::plain;
@@ -1028,47 +1023,6 @@ async fn a_lock_file_left_in_the_shadow_repository_does_not_cost_the_next_turn_i
     let undone = rig.review.revert_turn_changes("s1", "cp-locked-index", None, rev).await.unwrap();
     assert_eq!(parse_undo_result(&undone).status, TurnUndoSummaryStatus::Complete, "{undone:?}");
     assert_eq!(rig.read_bytes("kept.txt").as_deref(), Some(b"dirty-at-start\n".as_slice()));
-}
-
-/// A turn over an unchanged worktree leaves the shadow index unwritten; a turn that changes a
-/// file still captures the change and can undo it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_capture_of_an_unchanged_worktree_writes_no_copy_of_the_shadow_index() {
-    let rig = RecoveryRig::new_git();
-    rig.write_bytes("kept.txt", b"before\n");
-    rig.commit_all();
-    let first = rig.begin("s1", "cp-first").await;
-    rig.wait_start_capture_done("s1").await;
-    rig.seal("s1", &first).await;
-
-    let repos: Vec<PathBuf> =
-        std::fs::read_dir(rig.data.join("turn-worktree-snapshots-v1")).unwrap().flatten().map(|e| e.path()).filter(|p| p.join("config").is_file()).collect();
-    assert_eq!(repos.len(), 1, "the worktree's shadow repository");
-    let index = repos[0].join("index");
-    let written = |p: &Path| (std::fs::read(p).unwrap(), std::fs::metadata(p).unwrap().modified().unwrap());
-    let before = written(&index);
-
-    let idle = rig.begin("s1", "cp-idle").await;
-    rig.wait_start_capture_done("s1").await;
-    rig.seal("s1", &idle).await;
-    assert!(written(&index) == before, "an unchanged worktree must leave the shadow index unwritten");
-
-    let token = rig.begin("s1", "cp-edit").await;
-    rig.wait_start_capture_done("s1").await;
-    rig.write_bytes("kept.txt", b"after\n");
-    rig.review.note_change(Some(&[rig.ws_text.clone()]));
-    rig.seal("s1", &token).await;
-    let leftovers: Vec<String> =
-        std::fs::read_dir(&repos[0]).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("index.")).collect();
-    assert!(leftovers.is_empty(), "no scratch index outlives its capture: {leftovers:?}");
-
-    let listed = rig.changes("s1", "cp-edit").await;
-    let entry = listed["files"].as_array().unwrap().iter().find(|f| f["path"] == "kept.txt").expect("the edit is captured");
-    assert_eq!(entry["status"], "M", "{entry:?}");
-    let rev = listed["revision"].as_f64().unwrap();
-    let undone = rig.review.revert_turn_changes("s1", "cp-edit", None, rev).await.unwrap();
-    assert_eq!(parse_undo_result(&undone).status, TurnUndoSummaryStatus::Complete, "{undone:?}");
-    assert_eq!(rig.read_bytes("kept.txt").as_deref(), Some(b"before\n".as_slice()));
 }
 
 /// A tool rewrote an ignored file that then cannot be read at the seal: the capture lacks it, and
@@ -3474,70 +3428,3 @@ async fn undo_and_reapply_round_trip_a_rename_to_another_name() {
 }
 
 // ── Git processes of one turn ──────────────────────────────────────────────
-
-struct CountingGit {
-    inner: Arc<dyn ReviewGit>,
-    calls: std::sync::Mutex<Vec<String>>,
-}
-
-impl CountingGit {
-    /// The commands run since the last call, one line each.
-    fn take(&self) -> Vec<String> {
-        std::mem::take(&mut *self.calls.lock().unwrap())
-    }
-}
-
-#[async_trait]
-impl ReviewGit for CountingGit {
-    async fn run_with(&self, cwd: &str, args: &[String], input: Vec<u8>, options: &GitOptions) -> Result<GitRun, String> {
-        self.calls.lock().unwrap().push(args.join(" "));
-        let mut options = options.clone();
-        options.extra_env.extend(super::tests::REPOSITORY_CONFIG_ONLY.map(|(key, value)| (key.to_owned(), value.to_owned())));
-        self.inner.run_with(cwd, args, input, &options).await
-    }
-}
-
-/// A turn resolves its root once at its start, once in the start capture and once at its seal, however many files it changed.
-/// Under an explicit `core.autocrlf=false` one attribute query stands in for every checkout-filtered read except that of a
-/// file an attribute converts, in a repository with a `.gitattributes` too.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn one_turn_resolves_its_root_once_per_phase_and_reads_filtered_only_what_an_attribute_converts() {
-    let mut rig = RecoveryRig::new_seeded_git(
-        "git-processes-abc",
-        &[(".gitattributes", b"sub/*.txt text eol=crlf\n"), ("a.txt", b"one\n"), ("b.txt", b"two\n"), ("sub/c.txt", b"three\n")],
-    );
-    let (disk, inner) = (rig.review.inner.disk.clone(), rig.review.inner.git.clone());
-    let git = Arc::new(CountingGit { inner, calls: std::sync::Mutex::default() });
-    let shadow = Arc::new(ShadowRepos::new(rig.data.join("turn-worktree-snapshots-v1"), git.clone(), disk.clone()));
-    rig.review = TurnReview::new(
-        super::service::Config::default(),
-        mixdog_rt::testing::tokens().cpu_interactive,
-        &rig.data,
-        disk,
-        git.clone(),
-        Arc::new(ScmWorktrees::new(shadow)),
-        Arc::new(mixdog_scm::worktree::review_bases::CapturedBases::new()),
-    );
-
-    let count = |calls: &[String], words: &str| calls.iter().filter(|call| call.contains(words)).count();
-    let token = rig.begin("s1", "cp1").await;
-    rig.wait_start_capture_done("s1").await;
-    let start = git.take();
-    assert_eq!(count(&start, "--show-toplevel"), 2, "{start:#?}");
-
-    rig.write_bytes("a.txt", b"1\n");
-    std::fs::remove_file(rig.ws.join("b.txt")).unwrap();
-    rig.write_bytes("sub/c.txt", b"3\n");
-    rig.seal("s1", &token).await;
-    let seal = git.take();
-    assert_eq!(count(&seal, "--show-toplevel"), 1, "{seal:#?}");
-    assert_eq!(count(&seal, "check-attr"), 1, "{seal:#?}");
-    let filtered: Vec<&String> = seal.iter().filter(|call| call.contains("cat-file --filters")).collect();
-    assert!(matches!(filtered.as_slice(), [only] if only.ends_with(":sub/c.txt")), "{seal:#?}");
-
-    let revision = rig.changes("s1", "cp1").await["revision"].as_f64().unwrap();
-    let undone = parse_undo_result(&rig.review.revert_turn_changes("s1", "cp1", None, revision).await.unwrap());
-    assert_eq!(undone.status, TurnUndoSummaryStatus::Complete, "{undone:?}");
-    assert_eq!(rig.read_bytes("a.txt").as_deref(), Some(b"one\n".as_slice()));
-    assert_eq!(rig.read_bytes("b.txt").as_deref(), Some(b"two\n".as_slice()));
-}

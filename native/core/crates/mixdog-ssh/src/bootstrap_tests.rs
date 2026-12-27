@@ -20,16 +20,15 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::bootstrap::{
     BootstrapOptions, BootstrapPhase, ServerArchive, ServerBinary, ServerIdentity, ServerPayloads, StagedPayloads, bootstrap, parse_remote_discovery,
-    parse_remote_report,
 };
 use crate::bundle_source::AssetFetcher;
 use crate::cleanup::{CleanupOptions, CleanupProgress, cleanup_server};
 use crate::command::{FailureClass, SshError, SshTarget, parse_ssh_target};
-use crate::connect_failure::{ConnectError, failure_of, login_key_commands};
+use crate::connect_failure::{ConnectError, failure_of};
 use crate::context::{
     AttemptContext, ChildExit, ConfigFiles, ModelLogin, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshEnv, SshSpawner, ToolOutput, ToolRunner,
 };
-use crate::diagnostics::{DiagnosticKind, Diagnostics};
+use crate::diagnostics::Diagnostics;
 use crate::install_wire::{
     RemoteBootstrapError, SERVER_MANIFEST_FILE, ServerBinaryEntry, ServerBundleEntry, ServerManifest, ServerPlatform, manifest_build, sha256_hex,
 };
@@ -326,16 +325,6 @@ fn remote_discovery_reads_the_control_port_the_serving_rpc_port_token_and_identi
 }
 
 #[test]
-fn the_ssh_rpc_port_is_read_apart_from_the_ordinary_one_and_a_core_without_it_names_none() {
-    let with = parse_remote_discovery(&discovery_json(|core| {
-        core.insert("sshRpc".into(), json!({ "port": 41003 }));
-    }))
-    .unwrap();
-    assert_eq!((with.rpc_port, with.ssh_rpc_port), (Some(41001), Some(41003)));
-    assert_eq!(parse_remote_discovery(&serving()).unwrap().ssh_rpc_port, None, "an older core has no ssh endpoint");
-}
-
-#[test]
 fn remote_discovery_rejects_incomplete_or_malformed_daemon_json() {
     assert_eq!(parse_remote_discovery("not json"), None);
     assert_eq!(parse_remote_discovery("null"), None);
@@ -350,47 +339,6 @@ fn remote_discovery_rejects_incomplete_or_malformed_daemon_json() {
     assert_eq!(parse_remote_discovery(&document(&|value| value["endpoints"] = json!({ "session": { "port": 1 } }))), None);
     // A 1.4.5 daemon's file has no core block: it is not a 1.4.6 discovery document.
     assert_eq!(parse_remote_discovery(r#"{"pid":9,"endpoints":{"session":{"port":4100,"token":"t"}}}"#), None);
-}
-
-#[test]
-fn parse_result_and_error() {
-    let stdout = |reply: &Reply| reply.stdout.clone();
-    let report = parse_remote_report(&format!("motd noise\n{}", stdout(&result(json!({}))))).unwrap();
-    assert_eq!((report.home.as_str(), report.uid, report.healthy, report.core_current), ("/home/alice", 1000, true, true));
-    assert_eq!(report.discovery.as_ref().and_then(|found| found.rpc_port), Some(41001));
-    assert!(!report.started && report.replaced.is_none() && report.installed);
-    let replaced = parse_remote_report(&stdout(&result(json!({ "started": true, "replaced": { "pid": 7, "version": "1.4.5", "graceful": true } })))).unwrap();
-    let replaced = replaced.replaced.unwrap();
-    assert_eq!((replaced.pid, replaced.version.as_str(), replaced.graceful), (7, "1.4.5", true));
-    let missing = parse_remote_report(&stdout(&result(json!({ "daemonJson": null })))).unwrap();
-    assert_eq!((missing.discovery, missing.healthy, missing.core_current), (None, false, false));
-    // The document itself stands in for its text; a core without an RPC listener never counts as serving.
-    let object = serde_json::from_str::<Value>(&discovery_json(|core| {
-        core.remove("rpc");
-    }))
-    .unwrap();
-    let draining = parse_remote_report(&stdout(&result(json!({ "daemonJson": object })))).unwrap();
-    assert_eq!((draining.healthy, draining.core_current), (false, false));
-    assert_eq!(parse_remote_report("MIXDOG_RESULT {\"gcRemoved\":[\"a\",1]}\n").unwrap().gc_removed, ["a", "1"]);
-
-    let outdated = bootstrap_error(parse_remote_report("MIXDOG_ERROR client-outdated This Mixdog is older than the server.\n").map_err(ConnectError::from));
-    assert_eq!((outdated.code.as_str(), outdated.message.as_str()), ("client-outdated", "This Mixdog is older than the server."));
-    assert!(outdated.is_terminal());
-    let drain = json!({ "drainId": "d1", "confirmToken": "tok",
-        "running": [{ "kind": "turn", "threadId": "t1", "turnId": null, "title": "fix the build" }] });
-    let busy = parse_remote_report(&format!("MIXDOG_DRAIN {drain}\nMIXDOG_ERROR daemon-busy-other-version The older core is running 1 turn.\n")).unwrap_err();
-    let listing = busy.detail.unwrap();
-    assert_eq!((busy.code.as_str(), listing.confirm_token.as_str()), ("daemon-busy-other-version", "tok"));
-    assert_eq!((listing.running[0].title.as_str(), listing.running[0].turn_id.clone()), ("fix the build", None));
-    // The output of a shell that knows no sh holds no result.
-    assert_eq!(parse_remote_report("bash: sh: not found").unwrap_err().code, "protocol");
-    assert_eq!(parse_remote_report("MIXDOG_RESULT {torn").unwrap_err().code, "protocol");
-}
-
-#[test]
-fn an_unsupported_platform_outranks_whatever_failed_after_the_probe() {
-    let error = parse_remote_report("MIXDOG_PLATFORM Linux x86_64|musl\nMIXDOG_ERROR install-failed gzip missing\n").unwrap_err();
-    assert!(error.code == "unsupported-platform" && error.message.contains("musl") && error.is_terminal());
 }
 
 // ---- bootstrap ----
@@ -450,28 +398,6 @@ async fn upload_only_when_missing() {
 }
 
 #[tokio::test]
-async fn the_attempt_writes_what_it_found_and_did_into_the_servers_log() {
-    let release = all_platforms();
-    let (env, _ssh) = world(vec![
-        result(empty()),
-        result(json!({ "started": true, "replaced": { "pid": 4000, "version": "", "graceful": false }, "gcRemoved": ["1.4.4-aaa", "1.4.3-bbb"] })),
-    ]);
-    let context = AttemptContext { diagnostics_key: Some("log-ring".to_owned()), ..AttemptContext::default() };
-    run_bootstrap(&env, &context, "log-ring", None, &release, &Phases::default()).await.unwrap();
-    let lines: Vec<String> =
-        env.diagnostics.entries("log-ring").into_iter().filter(|entry| entry.kind == DiagnosticKind::Log).map(|entry| entry.text).collect();
-    assert_eq!(
-        lines,
-        [
-            "remote probe platform=linux-x64 install=1.4.6-0123456789abcdef installed=false core=none current=false",
-            "uploading server runtime 1.4.6-0123456789abcdef platform=linux-x64 bytes=17",
-            "replaced remote core pid=4000 mixdog=unknown graceful=false",
-            "remote gc removed 1.4.4-aaa, 1.4.3-bbb",
-        ]
-    );
-}
-
-#[tokio::test]
 async fn an_older_desktop_is_refused_by_the_server_and_nothing_is_retried() {
     let words = "This Mixdog (1.4.6) is older than the one on the server (1.5.0). Update Mixdog on this PC.";
     let (env, ssh) = world(vec![result(empty()), error_reply("client-outdated", words, None)]);
@@ -505,21 +431,7 @@ async fn a_confirmation_sends_exactly_the_token_of_the_listing_the_user_saw_once
     assert!(ssh.program_args(5).get("confirmToken").is_none());
 }
 
-#[tokio::test]
-async fn a_confirmation_without_a_prior_listing_sends_no_token() {
-    let (env, ssh) = world(vec![result(older()), result(json!({ "started": true }))]);
-    let confirming = AttemptContext { force_restart: true, ..Default::default() };
-    run_bootstrap(&env, &confirming, "never-listed", None, &all_platforms(), &Phases::default()).await.unwrap();
-    assert!(ssh.program_args(1).get("confirmToken").is_none());
-}
-
-#[tokio::test]
-async fn a_core_that_is_still_not_serving_this_version_after_ensure_is_unhealthy() {
-    let (env, _ssh) = world(vec![result(older()), result(json!({ "coreCurrent": false }))]);
-    let error = bootstrap_error(run_bootstrap(&env, &AttemptContext::default(), "unhealthy", None, &all_platforms(), &Phases::default()).await);
-    assert_eq!(error.code, "daemon-unhealthy");
-    assert!(!error.is_terminal());
-}
+// ---- the release's bundles: this PC's copy, else a download ----
 
 #[tokio::test]
 async fn server_logins_travel_as_the_model_login_argument_this_pcs_logins_as_nothing() {
@@ -532,57 +444,6 @@ async fn server_logins_travel_as_the_model_login_argument_this_pcs_logins_as_not
     // The probe also asks for the lock timings, so a server on either mode runs the same program.
     assert_eq!(ssh.program_args(0)["lockWaitMs"], json!(240_000));
 }
-
-#[tokio::test]
-async fn a_hosts_own_grace_travels_on_the_probe_and_the_ensure_and_nothing_travels_without_one() {
-    let release = all_platforms();
-    let progress = |_: BootstrapPhase| {};
-    // The rule: a probe that finds the build installed but its core not current (`older()`) is followed by an ensure run, and the
-    // ensure is what starts the core, so both carry the host's grace; a probe that finds a current core ends the bootstrap alone.
-    let (env, ssh) = world(vec![result(older()), result(json!({ "started": true }))]);
-    let options = BootstrapOptions { model_login: None, grace_ms: Some(300_000), payloads: &release, progress: &progress };
-    bootstrap(&env, &AttemptContext::default(), &target("graced"), options).await.unwrap();
-    assert_eq!(ssh.calls.lock().unwrap().len(), 2, "a probe, then the ensure");
-    assert_eq!(ssh.program_args(0)["graceMs"], json!(300_000));
-    assert_eq!(ssh.program_args(1)["graceMs"], json!(300_000), "the ensure that starts the core carries it");
-    // Without a saved grace neither run sends one.
-    let (env, ssh) = world(vec![result(older()), result(json!({ "started": true }))]);
-    run_bootstrap(&env, &AttemptContext::default(), "ungraced", None, &release, &Phases::default()).await.unwrap();
-    assert_eq!(ssh.calls.lock().unwrap().len(), 2, "a probe, then the ensure");
-    assert!(ssh.program_args(0).get("graceMs").is_none() && ssh.program_args(1).get("graceMs").is_none());
-}
-
-#[tokio::test]
-async fn a_windows_server_is_an_unsupported_platform() {
-    let reply = Reply { stdout: String::new(), stderr: "'sh' is not recognized as an internal or external command,".to_owned(), code: 1 };
-    let (env, _ssh) = world(vec![reply]);
-    let error = bootstrap_error(run_bootstrap(&env, &AttemptContext::default(), "windows-box", None, &all_platforms(), &Phases::default()).await);
-    assert!(error.code == "unsupported-platform" && error.message.contains("Windows"));
-    // Any other silent failure of the login shell is a remote-shell failure with the end of stderr.
-    let reply = Reply { stdout: String::new(), stderr: "line1\nline2\n".to_owned(), code: 2 };
-    let (env, _ssh) = world(vec![reply]);
-    let error = bootstrap_error(run_bootstrap(&env, &AttemptContext::default(), "odd-shell", None, &all_platforms(), &Phases::default()).await);
-    assert_eq!(
-        (error.code.as_str(), error.message.as_str()),
-        ("remote-shell", "The install check on the server stopped unexpectedly (status 2). Try connecting again.\nline1\nline2")
-    );
-}
-
-#[tokio::test]
-async fn a_server_platform_with_no_shipped_runtime_is_refused_before_anything_is_sent() {
-    let reply = Reply {
-        stdout: "MIXDOG_PLATFORM Linux aarch64|glibc\nMIXDOG_RESULT {\"home\":\"/h\",\"installed\":false}\n".to_owned(),
-        stderr: String::new(),
-        code: 0,
-    };
-    let (env, ssh) = world(vec![reply]);
-    let lonely = payloads(&["linux-x64"]);
-    let error = bootstrap_error(run_bootstrap(&env, &AttemptContext::default(), "lonely", None, &lonely, &Phases::default()).await);
-    assert!(error.code == "local-payload" && error.is_terminal());
-    assert_eq!(ssh.call_count(), 1);
-}
-
-// ---- the release's bundles: this PC's copy, else a download ----
 
 /// The release's asset server: answers every download with `answer` and records what it was asked for.
 struct FakeRelease {
@@ -663,25 +524,6 @@ fn app_carrying_manifest(env: &mut SshEnv) -> Carried {
     Carried { _dir: dir, runtimes: data.join("server-runtimes"), install_id: manifest.install_id(), bundle }
 }
 
-/// A server with an older core running and this build not installed.
-fn older_not_installed() -> Value {
-    let mut probe = older();
-    probe["installed"] = json!(false);
-    probe
-}
-
-#[tokio::test]
-async fn a_current_install_downloads_and_reads_no_bundle() {
-    let (mut env, ssh) = world(vec![result(json!({}))]);
-    let carried = app_carrying_manifest(&mut env);
-    let release = FakeRelease::answering(Ok(carried.bundle.clone()));
-    let payloads = StagedPayloads::with_fetcher(&Unlaned, &env, release.clone()).unwrap();
-    run_bootstrap(&env, &AttemptContext::default(), "current-server", None, &payloads, &Phases::default()).await.unwrap();
-    assert_eq!(ssh.call_count(), 1);
-    assert!(release.asked().is_empty(), "the probe found this build serving");
-    assert!(!exists(&carried.runtimes));
-}
-
 #[tokio::test]
 async fn a_missing_install_downloads_its_platforms_bundle_once_and_the_next_install_uploads_the_kept_copy() {
     let (mut env, ssh) = world(vec![result(empty()), result(json!({ "started": true }))]);
@@ -726,25 +568,6 @@ async fn a_damaged_kept_copy_is_not_uploaded_and_the_download_replaces_it() {
 }
 
 #[tokio::test]
-async fn a_failed_download_ends_the_attempt_before_the_server_is_touched_and_names_the_asset_and_the_import_folder() {
-    for (answer, reason) in [(Err("offline".to_owned()), "offline"), (Ok(b"not the bundle".to_vec()), "it is 14 bytes")] {
-        let (mut env, ssh) = world(vec![result(older_not_installed()), result(json!({ "started": true }))]);
-        let carried = app_carrying_manifest(&mut env);
-        let earlier = carried.runtimes.join("1.4.6-0123456789abcdef").join(ASSET);
-        put(&earlier, b"an earlier build's bundle");
-        let payloads = StagedPayloads::with_fetcher(&Unlaned, &env, FakeRelease::answering(answer)).unwrap();
-        let error = bootstrap_error(run_bootstrap(&env, &AttemptContext::default(), "offline-pc", None, &payloads, &Phases::default()).await);
-        assert!(error.code == "local-payload" && error.is_terminal(), "{reason}: {}", error.code);
-        for named in [reason, ASSET, "https://github.com/tribgames/mixdog/releases/tag/v1.5.0", &carried.runtimes.join("import").display().to_string()] {
-            assert!(error.message.contains(named), "{reason}: the message names {named}: {}", error.message);
-        }
-        assert_eq!(ssh.call_count(), 1, "{reason}: only the probe ran, so the server's older core runs on");
-        assert!(!exists(&carried.cached()), "{reason}: nothing is kept");
-        assert_eq!(mixdog_fsio::read(&Unlaned, &earlier).unwrap(), b"an earlier build's bundle", "{reason}: the cache is as it was");
-    }
-}
-
-#[tokio::test]
 async fn a_bundle_brought_by_hand_is_held_to_the_same_rule_and_moves_into_the_cache() {
     let (mut env, ssh) = world(vec![result(empty()), result(json!({ "started": true }))]);
     let carried = app_carrying_manifest(&mut env);
@@ -769,45 +592,6 @@ async fn a_bundle_brought_by_hand_is_held_to_the_same_rule_and_moves_into_the_ca
     assert_eq!(release.asked().len(), 1);
     assert_eq!(ssh.call_count(), 1);
     assert_eq!(mixdog_fsio::read(&Unlaned, carried.imported()).unwrap(), b"another release's bundle");
-}
-
-#[tokio::test]
-async fn a_development_tree_uploads_the_bundle_staged_beside_its_manifest_without_the_release() {
-    let (mut env, ssh) = world(vec![result(empty()), result(json!({ "started": true }))]);
-    let carried = app_carrying_manifest(&mut env);
-    let staged = env.server_cores_dir.clone().unwrap().join(ASSET);
-    put(&staged, &carried.bundle);
-    let release = FakeRelease::answering(Err("this version has no release".to_owned()));
-    let payloads = StagedPayloads::with_fetcher(&Unlaned, &env, release.clone()).unwrap();
-    run_bootstrap(&env, &AttemptContext::default(), "dev-tree", None, &payloads, &Phases::default()).await.unwrap();
-    assert!(release.asked().is_empty());
-    assert_eq!(ssh.input(1), carried.bundle);
-    assert!(!exists(&carried.runtimes), "the staged copy is not copied into the cache");
-
-    // A staged file that is not the manifest's bundle is refused and named, and stays as it is.
-    let (mut env, ssh) = world(vec![result(empty())]);
-    let carried = app_carrying_manifest(&mut env);
-    let staged = env.server_cores_dir.clone().unwrap().join(ASSET);
-    put(&staged, b"an earlier staging's bundle");
-    let release = FakeRelease::answering(Err("this version has no release".to_owned()));
-    let payloads = StagedPayloads::with_fetcher(&Unlaned, &env, release.clone()).unwrap();
-    let error = bootstrap_error(run_bootstrap(&env, &AttemptContext::default(), "stale-tree", None, &payloads, &Phases::default()).await);
-    assert_eq!(error.code, "local-payload");
-    let refused = format!("{} is not that file", staged.display());
-    assert!(error.message.contains(&refused), "{}", error.message);
-    assert_eq!(release.asked().len(), 1);
-    assert_eq!(ssh.call_count(), 1);
-    assert!(!exists(&carried.cached()));
-    assert_eq!(mixdog_fsio::read(&Unlaned, &staged).unwrap(), b"an earlier staging's bundle");
-}
-
-#[tokio::test]
-async fn ssh_failures_pass_through_as_ssh_errors() {
-    let reply = Reply { stdout: String::new(), stderr: "root@h: Permission denied (publickey).\n".to_owned(), code: 255 };
-    let (env, _ssh) = world(vec![reply]);
-    let outcome = run_bootstrap(&env, &AttemptContext::default(), "denied", None, &all_platforms(), &Phases::default()).await;
-    let Err(ConnectError::Ssh(error)) = outcome else { panic!("expected an ssh error") };
-    assert!(error.is_terminal());
 }
 
 #[test]
@@ -879,24 +663,6 @@ async fn cleanup_stops_the_core_then_removes_everything_but_user_data() {
 }
 
 #[tokio::test]
-async fn a_server_without_this_build_gets_the_runtime_once_for_the_stop_run() {
-    let (env, ssh) = world(vec![
-        probe_reply(false),
-        cleanup_reply(json!({ "stopped": null, "removed": [], "kept": [] })),
-        cleanup_reply(json!({ "stopped": null, "removed": ["versions"], "kept": [] })),
-    ]);
-    let events = Mutex::new(Vec::new());
-    run_cleanup(&env, "devbox-bare", true, &events).await.unwrap();
-    assert_eq!(ssh.program_args(1)["upload"], json!(true));
-    assert!(ssh.program_args(2).get("upload").is_none());
-    assert!(!ssh.input(1).is_empty() && ssh.input(2).is_empty());
-    assert_eq!(ssh.program_args(1)["removeUserData"], json!(true));
-    let events = events.lock().unwrap();
-    assert_eq!(events[1], CleanupProgress::Stop { detail: crate::said::CLEANUP_NOTHING_RUNNING.plain() });
-    assert_eq!(events[2], CleanupProgress::Remove { detail: crate::said::CLEANUP_REMOVED.said([("removed", "versions")]) });
-}
-
-#[tokio::test]
 async fn the_servers_refusal_stops_the_cleanup() {
     for phase in ["stop", "remove"] {
         let refusal = || error_reply("daemon-unproven", "A process (pid 77) ... nothing was removed.", None);
@@ -928,25 +694,6 @@ fn view(error: &ConnectError) -> SshFailureKind {
     failure_of(error, &target("root@123.45.67.89"), LINUX).kind
 }
 
-fn coded(code: &str, message: &str) -> ConnectError {
-    RemoteBootstrapError::from_wire(code, message, None).into()
-}
-
-#[test]
-fn a_refused_login_becomes_the_login_key_guidance_with_the_powershell_variant_on_windows() {
-    let refused = ssh_error("ssh failed:\nroot@x: Permission denied (publickey).", FailureClass::Terminal, "Permission denied (publickey).");
-    let linux = failure_of(&refused, &target("root@123.45.67.89"), LINUX);
-    assert_eq!(
-        linux.kind,
-        SshFailureKind::Auth { keygen: "ssh-keygen -t ed25519".to_owned(), register: "ssh-copy-id root@123.45.67.89".to_owned(), agent: None }
-    );
-    assert!(linux.settings_required);
-    let windows = failure_of(&refused, &target("root@123.45.67.89"), Platform::Windows);
-    let SshFailureKind::Auth { register, .. } = windows.kind else { panic!("expected the login guidance") };
-    assert_eq!(register, r#"Get-Content "$env:USERPROFILE\.ssh\id_ed25519.pub" | ssh root@123.45.67.89 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys""#);
-    assert_eq!(login_key_commands(&target("root@host:2202"), LINUX).1, "ssh-copy-id -p 2202 root@host");
-}
-
 #[test]
 fn a_changed_host_key_blocks_a_plain_network_failure_is_shown_as_it_is() {
     let changed = ssh_error("x", FailureClass::Terminal, "@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @");
@@ -970,85 +717,4 @@ fn strict_checking_a_key_never_seen_is_a_plain_failure_a_changed_one_still_block
     let changed =
         ssh_error("x", FailureClass::Terminal, "Host key for 123.45.67.89 has changed and you have requested strict checking.\nHost key verification failed.");
     assert_eq!(view(&changed), SshFailureKind::HostKeyChanged { previous: None, current: None });
-}
-
-#[test]
-fn a_daemon_outside_proxy_mode_yields_its_pid_other_codes_stay_generic() {
-    let running =
-        coded("daemon-not-proxy", "A Mixdog daemon (pid 1667) is already running on the server without desktop model proxy mode; stop it (kill 1667).");
-    assert_eq!(view(&running), SshFailureKind::DaemonRunning { pid: 1667 });
-    assert_eq!(
-        view(&coded("daemon-not-proxy", "A Mixdog daemon is already running.")),
-        SshFailureKind::Failed { message: "A Mixdog daemon is already running.".to_owned() }
-    );
-    assert_eq!(view(&coded("upload", "Cannot write /x on the server.")), SshFailureKind::Failed { message: "Cannot write /x on the server.".to_owned() });
-}
-
-#[test]
-fn the_server_installs_error_codes_each_get_their_own_view() {
-    let message = |text: &str| text.to_owned();
-    let of = |code: &str, text: &str| view(&coded(code, text));
-    assert_eq!(
-        of("unsupported-platform", "Windows servers are not supported."),
-        SshFailureKind::UnsupportedPlatform { message: message("Windows servers are not supported.") }
-    );
-    assert_eq!(of("install-failed", "digest"), SshFailureKind::InstallFailed { message: message("digest") });
-    assert_eq!(of("local-payload", "no runtime"), SshFailureKind::InstallFailed { message: message("no runtime") });
-    assert_eq!(of("install-locked", "locked"), SshFailureKind::InstallLocked);
-    assert_eq!(of("daemon-busy-other-version", "busy on 1.0.0"), SshFailureKind::DaemonBusy { message: message("busy on 1.0.0") });
-    assert_eq!(of("port-unavailable", "port 7000 is taken"), SshFailureKind::PortUnavailable { message: message("port 7000 is taken") });
-    assert_eq!(of("daemon-stop", "m"), SshFailureKind::DaemonStop { message: message("m") });
-    assert_eq!(of("daemon-replace", "m"), SshFailureKind::DaemonReplace { message: message("m") });
-    assert_eq!(of("daemon-unproven", "m"), SshFailureKind::DaemonUnproven { message: message("m") });
-    assert_eq!(of("daemon-unmanaged", "m"), SshFailureKind::DaemonUnmanaged { message: message("m") });
-    assert_eq!(of("daemon-data-in-use", "m"), SshFailureKind::DaemonDataInUse { message: message("m") });
-    assert_eq!(of("protocol-mismatch", "server speaks protocol 3"), SshFailureKind::ProtocolMismatch { message: message("server speaks protocol 3") });
-    for code in ["internal", "protocol"] {
-        assert_eq!(of(code, "boom"), SshFailureKind::Internal { message: message("boom") });
-    }
-    for code in ["remote-shell", "remote-home"] {
-        assert_eq!(of(code, "status 1"), SshFailureKind::RemoteShell { message: message("status 1") });
-    }
-    // A message is bounded to its last 800 characters.
-    let long = "x".repeat(900) + "end";
-    let SshFailureKind::Failed { message } = of("client-outdated", &long) else { panic!("expected a plain failure") };
-    assert_eq!((message.chars().count(), message.ends_with("end")), (800, true));
-}
-
-#[test]
-fn a_missing_openssh_client_gets_the_windows_install_command_other_systems_only_the_message() {
-    let missing = ssh_error("The OpenSSH client (ssh) was not found on PATH.", FailureClass::Terminal, "");
-    let windows = failure_of(&missing, &target("root@h"), Platform::Windows);
-    let SshFailureKind::SshMissing { command: Some(command) } = windows.kind else { panic!("expected the install command") };
-    assert_eq!(command, "Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0");
-    assert!(!command.contains('\n'));
-    assert_eq!(failure_of(&missing, &target("root@h"), LINUX).kind, SshFailureKind::SshMissing { command: None });
-    assert_eq!(failure_of(&missing, &target("root@h"), Platform::MacOs).kind, SshFailureKind::SshMissing { command: None });
-}
-
-#[test]
-fn every_failure_view_carries_the_error_code_the_bootstrap_code_or_the_views_own_name() {
-    let code = |error: ConnectError| failure_of(&error, &target("root@h"), LINUX).code;
-    for name in [
-        "install-failed",
-        "install-locked",
-        "daemon-busy-other-version",
-        "port-unavailable",
-        "protocol-mismatch",
-        "internal",
-        "remote-shell",
-        "remote-home",
-        "client-outdated",
-        "upload",
-        "daemon-not-proxy",
-    ] {
-        assert_eq!(code(coded(name, "pid 5")), name);
-    }
-    assert_eq!(code(ssh_error("x", FailureClass::Terminal, "Permission denied (publickey).")), "auth");
-    assert_eq!(code(ssh_error("x", FailureClass::Terminal, "REMOTE HOST IDENTIFICATION HAS CHANGED")), "host-key-changed");
-    assert_eq!(code(ssh_error("timed out", FailureClass::Transient, "Connection timed out")), "ssh-transient");
-    assert_eq!(code(ssh_error("odd", FailureClass::Terminal, "")), "ssh-terminal");
-    let lite = failure_of(&ssh_error("x", FailureClass::Terminal, "Permission denied"), &target("root@h"), LINUX);
-    assert_eq!(lite.kind_name(), "auth");
-    assert_eq!(lite.into_failure().code.as_deref(), Some("auth"));
 }

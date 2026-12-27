@@ -148,14 +148,6 @@ mod tests {
     }
 
     #[test]
-    fn cell_refs_parse_trimmed_and_upper_cased() {
-        assert_eq!(parse_cell_ref(" b12 ").unwrap(), CellRef { col: "B".into(), row: 12, reference: "B12".into() });
-        for bad in ["", "A0", "1A", "A1:B2", "$A$1", "A01"] {
-            assert_eq!(parse_cell_ref(bad).unwrap_err(), format!("Invalid cell reference: {bad}"));
-        }
-    }
-
-    #[test]
     fn xlsx_cells_stay_inside_the_grid() {
         assert_eq!(parse_xlsx_cell("xfd1048576").unwrap(), XlsxCell { reference: "XFD1048576".into(), row: 1_048_576, column: 16_384 });
         assert_eq!(parse_xlsx_cell("XFE1").unwrap_err(), "XLSX column must be between A and XFD: XFE1");

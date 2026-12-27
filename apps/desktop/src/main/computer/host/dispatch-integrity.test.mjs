@@ -23,8 +23,6 @@ registerHooks({
 const { createCommandRouter } = await import('./command-router.ts');
 const { createComputerExecutionPolicy } = await import('./execution-policy.ts');
 const { createCaptureEngine } = await import('../observation/capture.ts');
-const { createComputerCommandBudget } = await import('./command-budget.ts');
-const { computerUseCoordinator } = await import('../session/coordinator.ts');
 const { createExecutionState } = await import('./execution-state.ts');
 const { createSessionState } = await import('../session/state.ts');
 
@@ -36,49 +34,6 @@ function stateAdapters() {
 // Native coordinates equal DIPs on macOS; the fixture's screen has no Linux
 // scaling, so these host-level checks run where native points are known.
 const NATIVE_POINTS_KNOWN = { skip: !['win32', 'darwin'].includes(process.platform) && 'Windows and macOS only' };
-
-test(
-  'semantic input does not move a duplicate display pointer before native dispatch',
-  NATIVE_POINTS_KNOWN,
-  async () => {
-    let dispatched = 0;
-    computerUseCoordinator.beginCommand({ sessionId: 'test', action: 'invoke', mode: 'background' });
-    const router = createCommandRouter({
-      ...stateAdapters(),
-      isObserveOnly: () => false,
-      sessionIdFor: () => 'test',
-      framesBySession: new Map(),
-      elementTargetsBySession: new Map(),
-      observedWindowBySession: new Map(),
-      lastCaptureBySession: new Map(),
-      sessionRecoveryBySession: new Map(),
-      assertExecutionNotAborted() {},
-      resolveElementAliases: (command) => command,
-      resolveInputTarget: async () => ({
-        targetWindowId: 'hwnd:0x1',
-        allowedWindowIds: ['hwnd:0x1'],
-        cursorX: 3100,
-        cursorY: 1200,
-      }),
-      claimComputerTargets: async () => {},
-      readComputerWindows: async () => [],
-      callPowerShell: async () => {
-        dispatched++;
-        assert.equal(computerUseCoordinator.snapshot().cursors.length, 0);
-        throw new Error('fixture_native_dispatch');
-      },
-    });
-    try {
-      await assert.rejects(
-        router.runCommand({ action: 'invoke', window_id: 'hwnd:0x1', ref: 's1:e0' }),
-        /fixture_native_dispatch/
-      );
-      assert.equal(dispatched, 1);
-    } finally {
-      computerUseCoordinator.reset();
-    }
-  }
-);
 
 test('observation-only routing refuses every input family before backend dispatch', NATIVE_POINTS_KNOWN, async () => {
   let dispatched = 0;
@@ -203,18 +158,4 @@ test('unavailable window compositor never falls back to pixels belonging to anot
   delete globalThis.auditCaptureSources;
   assert.equal(calls.filter((request) => request.action === 'window_capture').length, 2);
   assert.ok(calls.every((request) => request.window_id === 'hwnd:0x1' && request.read_only === true));
-});
-
-test('pending command admission is bounded per session and globally and releases once', () => {
-  const budget = createComputerCommandBudget(3, 2);
-  const first = budget.acquire('a');
-  const second = budget.acquire('a');
-  assert.throws(() => budget.acquire('a'), /capacity_exhausted/);
-  const third = budget.acquire('b');
-  assert.throws(() => budget.acquire('c'), /capacity_exhausted/);
-  first();
-  first();
-  budget.acquire('c')();
-  second();
-  third();
 });

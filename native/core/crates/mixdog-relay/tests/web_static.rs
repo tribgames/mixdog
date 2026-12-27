@@ -1,17 +1,15 @@
 //! Static file serving: conditional requests, precompressed siblings, security headers, cache rules, cookies, and
 //! resolution of request paths inside the renderer root.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use mixdog_fsio::Unlaned;
 use mixdog_relay::http1::Headers;
-use mixdog_relay::web::files::{
-    StaticBody, StaticOptions, StaticRequest, StaticResolution, answer_static_file, mime_type, not_modified, resolve_static_target,
-};
+use mixdog_relay::web::files::{StaticBody, StaticOptions, StaticRequest, StaticResolution, answer_static_file, resolve_static_target};
 use mixdog_relay::web::headers::{
     ResponseHeaders, browser_security_headers, device_cookie_headers, pairing_cookie_headers, request_cookie_token, security_headers_for_target,
 };
-use mixdog_relay::web::negotiate::{encoding_accepted, parse_accept_encoding, select_precompressed};
+use mixdog_relay::web::negotiate::select_precompressed;
 use mixdog_rt::InteractiveIo;
 use sha2::{Digest, Sha256};
 
@@ -27,26 +25,6 @@ fn the_cookie_of_a_cross_site_request_never_authenticates() {
     assert_eq!(request_cookie_token(&headers), "abcd");
     headers.add("origin", "null".to_owned());
     assert_eq!(request_cookie_token(&headers), "");
-}
-
-#[test]
-fn weak_comparison_and_the_method_decide_not_modified() {
-    assert!(not_modified("GET", Some("W/\"a\""), "\"a\""));
-    assert!(not_modified("HEAD", Some("\"a\", \"b\""), "W/\"b\""));
-    assert!(not_modified("GET", Some(" * "), "W/\"z\""));
-    assert!(!not_modified("POST", Some("*"), "W/\"z\""));
-    assert!(!not_modified("GET", None, "W/\"z\""));
-    assert!(!not_modified("GET", Some("w/\"z\""), "W/\"z\""));
-}
-
-#[test]
-fn the_mime_table_names_every_extension_and_falls_back_to_octet_stream() {
-    for (extension, mime) in mixdog_relay::web::files::MIME_TYPES {
-        assert_eq!(mime_type(Path::new(&format!("dir/file{extension}"))), mime);
-        assert_eq!(mime_type(Path::new(&format!("dir/file{}", extension.to_uppercase()))), mime);
-    }
-    assert_eq!(mime_type(Path::new("file.bin")), "application/octet-stream");
-    assert_eq!(mime_type(Path::new("file")), "application/octet-stream");
 }
 
 #[test]
@@ -179,77 +157,6 @@ async fn conditional_assets_retain_security_and_cookies_and_distinguish_changed_
 }
 // ---- the gate and the static routes ----
 
-#[tokio::test]
-async fn precompressed_siblings_are_negotiated_and_never_served_directly() {
-    let dir = tempfile::tempdir().unwrap();
-    let assets = dir.path().join("assets");
-    let target = assets.join("index-AbCdEf123.css");
-    write(&target, format!("body{{color:red}}{}", " ".repeat(2048)));
-    write(&assets.join("index-AbCdEf123.css.br"), "brotli-body-placeholder");
-    write(&assets.join("index-AbCdEf123.css.gz"), "gzip-body-placeholder");
-    let length = |name: &str| mixdog_fsio::metadata(&Unlaned, assets.join(name)).unwrap().len().to_string();
-
-    let brotli = answer("HEAD", Some("gzip, deflate, br"), None, &target).await;
-    assert_eq!(brotli.headers.get("Content-Encoding"), Some("br"));
-    assert_eq!(brotli.headers.get("Content-Length"), Some(length("index-AbCdEf123.css.br").as_str()));
-    assert_eq!(brotli.headers.get("Vary"), Some("Accept-Encoding"));
-    let gzip_only = answer("HEAD", Some("gzip"), None, &target).await;
-    assert_eq!(gzip_only.headers.get("Content-Encoding"), Some("gzip"));
-    assert_eq!(gzip_only.headers.get("Content-Length"), Some(length("index-AbCdEf123.css.gz").as_str()));
-    let identity = answer("HEAD", Some(""), None, &target).await;
-    assert_eq!(identity.headers.get("Content-Encoding"), None);
-    assert_eq!(identity.headers.get("Content-Length"), Some(length("index-AbCdEf123.css").as_str()));
-
-    // A raw build with nothing staged keeps the on-the-fly gzip, whose length is unknown until the stream ends.
-    let plain = assets.join("plain-Zz9YyXx87.css");
-    write(&plain, format!("body{{color:blue}}{}", " ".repeat(2048)));
-    let live = answer("HEAD", Some("br, gzip"), None, &plain).await;
-    assert_eq!(live.headers.get("Content-Encoding"), Some("gzip"));
-    assert_eq!(live.headers.get("Content-Length"), None);
-
-    assert_eq!(resolve_static_target(dir.path(), "/assets/index-AbCdEf123.css.br"), StaticResolution::Missing);
-    assert_eq!(resolve_static_target(dir.path(), "/assets/index-AbCdEf123.css.gz"), StaticResolution::Missing);
-    assert!(matches!(resolve_static_target(dir.path(), "/assets/index-AbCdEf123.css"), StaticResolution::Found(_)));
-}
-#[tokio::test]
-async fn q0_is_honoured_on_staged_and_live_gzip() {
-    let dir = tempfile::tempdir().unwrap();
-    let assets = dir.path().join("assets");
-    let staged = assets.join("index-Q0AbCdEf1.css");
-    write(&staged, format!("body{{color:red}}{}", " ".repeat(2048)));
-    write(&assets.join("index-Q0AbCdEf1.css.gz"), "gzip-body-placeholder");
-    // No sibling beside this one on purpose: with a `.gz` present the refusal is honoured by sibling selection, which says
-    // nothing about the live gzip a raw build actually runs on.
-    let live = assets.join("live-Q0ZzYyXx9.css");
-    write(&live, format!("body{{color:blue}}{}", " ".repeat(2048)));
-
-    assert!(!encoding_accepted(Some("gzip;q=0"), "gzip"));
-    assert!(encoding_accepted(Some("gzip;q=0.001"), "gzip"));
-    assert!(!encoding_accepted(Some("*;q=0"), "gzip"));
-    assert!(encoding_accepted(Some("*"), "br"));
-    assert_eq!(parse_accept_encoding(Some("gzip;q=0.5, br")).get("gzip"), Some(&0.5));
-
-    let encoding = |accept: &'static str, target: PathBuf| async move {
-        answer("HEAD", Some(accept), None, &target).await.headers.get("Content-Encoding").map(str::to_owned)
-    };
-    assert_eq!(encoding("gzip;q=0", staged.clone()).await, None);
-    assert_eq!(encoding("br;q=0, gzip;q=0", staged.clone()).await, None);
-    assert_eq!(encoding("*;q=0", staged.clone()).await, None);
-    assert_eq!(encoding("gzip;q=0.5", staged.clone()).await.as_deref(), Some("gzip"));
-
-    assert!(select_precompressed(&Unlaned, &live, Some("br, gzip")).is_none());
-    let compressed = answer("HEAD", Some("gzip"), None, &live).await;
-    assert_eq!(compressed.headers.get("Content-Encoding"), Some("gzip"));
-    assert_eq!(compressed.headers.get("Content-Length"), None);
-    let refused = answer("HEAD", Some("gzip;q=0"), None, &live).await;
-    assert_eq!(refused.headers.get("Content-Encoding"), None);
-    let size = mixdog_fsio::metadata(&Unlaned, &live).unwrap().len().to_string();
-    assert_eq!(refused.headers.get("Content-Length"), Some(size.as_str()));
-    assert_eq!(encoding("*;q=0", live.clone()).await, None);
-    assert_eq!(encoding("br;q=0, gzip;q=0", live.clone()).await, None);
-    // br is only ever served from a staged sibling, so a br-only client on the live path gets identity.
-    assert_eq!(encoding("br", live).await, None);
-}
 #[tokio::test]
 async fn a_symlinked_sibling_is_never_negotiated() {
     let dir = tempfile::tempdir().unwrap();

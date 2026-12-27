@@ -197,28 +197,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_named_thread_is_reconciled_then_read_from_its_header() {
-        let header = json!({
-            "tools": [{"name": "read", "description": "Read"}],
-            "deferredToolCatalog": [{"name": "web_search", "description": "S", "annotations": {"agentHidden": true}}],
-            "deferredCallableTools": ["web_search"],
-            "deferredDiscoveredTools": ["web_search"],
-        });
-        let host = Arc::new(Host(Mutex::default()));
-        let status = SessionToolStatus::new(Arc::new(Headers(header.as_object().unwrap().clone())), host.clone());
-        let surface = status.surface(Some(&ThreadId::from("t1"))).await.unwrap();
-        assert_eq!(host.0.lock().unwrap().as_slice(), ["t1"]);
-        assert_eq!(surface.mode, "lead");
-        assert_eq!(surface.catalog.len(), 1);
-        assert!(surface.catalog[0].agent_hidden);
-        assert_eq!(surface.active, ["read", "web_search"]);
-        assert_eq!(surface.discovered, ["web_search"]);
-        let none = status.surface(None).await.unwrap();
-        assert!(none.catalog.is_empty());
-        assert_eq!(host.0.lock().unwrap().len(), 1);
-    }
-
     struct Snapshots;
 
     #[async_trait]

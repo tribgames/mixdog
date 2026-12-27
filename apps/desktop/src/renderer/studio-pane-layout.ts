@@ -83,6 +83,7 @@ export function useStudioGridRows({
   gridWidth,
   jobs,
   kind,
+  phone,
   rowHeight,
   visibleAssets,
 }: {
@@ -90,6 +91,8 @@ export function useStudioGridRows({
   gridWidth: number;
   jobs: StudioMediaJob[];
   kind: MediaKind;
+  /** The rows are solved for the phone's own width instead of the PC column's. */
+  phone: boolean;
   rowHeight: number;
   visibleAssets: MediaAsset[];
 }) {
@@ -125,9 +128,17 @@ export function useStudioGridRows({
     return groups.map((group) => ({
       id: group.id,
       label: group.label,
-      rows: justifiedRows(group.assets, tileRatios, gridWidth, rowHeight, STUDIO_GRID_GAP, STUDIO_GRID_MAX_WIDTH),
+      rows: justifiedRows(
+        group.assets,
+        tileRatios,
+        gridWidth,
+        rowHeight,
+        STUDIO_GRID_GAP,
+        phone ? gridWidth : STUDIO_GRID_MAX_WIDTH,
+        phone
+      ),
     }));
-  }, [pendingJobs, visibleAssets, frameRatios, gridWidth, rowHeight]);
+  }, [pendingJobs, visibleAssets, frameRatios, gridWidth, phone, rowHeight]);
   return { layoutSections, pendingJobs };
 }
 

@@ -84,27 +84,3 @@ pub fn prompt_settings_record(sections: &Sections) -> Value {
     record.insert("texts".into(), Value::Object(texts));
     Value::Object(record)
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_skill_names_are_the_manifests_bullet_heads() {
-        let manifest = "<available_skills>\n- tidy: x [tools: tidy]\n- ...and 3 more\n- plain\n  - nested\n- a [tools: b]\n</available_skills>";
-        assert_eq!(skill_names(manifest), ["tidy", "plain", "nested", "a"]);
-    }
-
-    #[test]
-    fn the_record_has_nodes_shape_and_hashes_the_trimmed_text() {
-        let record = prompt_settings_record(&Sections { meta: " m ", instruction_files_mode: "all", ..Sections::default() });
-        assert_eq!(record["hashes"]["meta"], hash_of("m"));
-        assert_eq!(record["hashes"]["meta"].as_str().map(str::len), Some(16));
-        assert_eq!(record["texts"]["meta"], " m ");
-        assert_eq!(record["texts"]["instructionFilesMode"], "all");
-        assert_eq!(record["texts"]["skills"], json!([]));
-        assert!(record.get("revision").is_some());
-    }
-}

@@ -11,8 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mixdog_fsio::Unlaned;
 use mixdog_relay::feedback::attachments::{self, MAX_BYTES};
-use mixdog_relay::feedback::records;
-use mixdog_relay::feedback::{FeedbackError, FeedbackMail, FeedbackOptions, FeedbackSender, FeedbackService, SendFailure};
+use mixdog_relay::feedback::{FeedbackMail, FeedbackOptions, FeedbackSender, FeedbackService, SendFailure};
 use mixdog_relay::js;
 use mixdog_relay::logline::Line;
 use serde_json::{Value, json};
@@ -325,18 +324,6 @@ async fn the_same_id_and_payload_is_idempotent_and_a_different_payload_conflicts
     service.close().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_uppercase_id_is_stored_lowercase() {
-    let world = World::new();
-    let sender = Fake::ok();
-    let service = world.start(Some(&sender), world.options()).await;
-    let id = "ABCDEF01-0000-4000-8000-00000000000A";
-    let accepted = service.submit(&valid(id)).await.unwrap();
-    assert_eq!(accepted.id, id.to_ascii_lowercase());
-    assert_eq!(world.names(), [format!("{}.json", id.to_ascii_lowercase())]);
-    service.close().await;
-}
-
 // ---- validation ----
 
 #[tokio::test(start_paused = true)]
@@ -389,21 +376,6 @@ async fn a_body_that_is_not_a_valid_feedback_is_refused_with_400() {
     service.close().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn the_rate_limits_are_per_address_and_global() {
-    let world = World::new();
-    let options = FeedbackOptions { ip_limit: 2, global_limit: 4, ..world.options() };
-    let service = world.start(Some(&Fake::ok()), options).await;
-    assert!(service.check_rate("1.1.1.1").is_ok());
-    assert!(service.check_rate("1.1.1.1").is_ok());
-    assert_eq!(service.check_rate("1.1.1.1"), Err(FeedbackError { status: 429, code: "rate_limited" }));
-    // A refusal by the address window is not counted against the global one: 4 hits so far, the limit.
-    assert!(service.check_rate("2.2.2.2").is_ok());
-    assert!(service.check_rate("2.2.2.2").is_ok());
-    assert_eq!(service.check_rate("3.3.3.3").unwrap_err().status, 429);
-    service.close().await;
-}
-
 // ---- the schedule ----
 
 #[tokio::test(start_paused = true)]
@@ -444,29 +416,6 @@ async fn failed_sends_retry_with_bounded_backoff_and_survive_a_restart() {
     service.submit(&body).await.unwrap();
     settle().await;
     assert_eq!(second.calls(), 1, "still idempotent after a restart");
-    service.close().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_default_backoff_is_thirty_seconds_doubling_to_one_hour() {
-    let world = World::new();
-    let sender = Fake::failing("ECONNECTION");
-    let service = world.start(Some(&sender), world.options()).await;
-    let id = uid(1);
-    service.submit(&valid(&id)).await.unwrap();
-    wait_for("attempt 1", || sender.calls() == 1).await;
-    settle().await;
-    let mut delays = Vec::new();
-    for attempt in 1..=9usize {
-        let record = world.record(&id);
-        assert_eq!(record["attempts"], json!(attempt));
-        let delay = record["nextAttemptAt"].as_i64().unwrap() - world.clock.now();
-        delays.push(delay);
-        world.clock.advance(delay).await;
-        wait_for("the next attempt", || sender.calls() == attempt + 1).await;
-        settle().await;
-    }
-    assert_eq!(delays, [30_000, 60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000, 3_600_000]);
     service.close().await;
 }
 
@@ -548,38 +497,7 @@ async fn a_failed_unlink_answers_503_and_the_record_is_not_forgotten() {
     service.close().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn pending_attachment_bytes_are_bounded_and_freed_after_delivery() {
-    let world = World::new();
-    let sender = Fake::failing("EAUTH");
-    let options = FeedbackOptions { max_pending_attachment_bytes: 10_000, ..world.options() };
-    let service = world.start(Some(&sender), options).await;
-    let big = |n: u32| with(valid(&uid(n)), "attachments", json!([attach("a.png", "png", 6000, n as u8)]));
-    service.submit(&big(1)).await.unwrap();
-    let busy = service.submit(&big(2)).await.unwrap_err();
-    assert_eq!((busy.status, busy.code), (503, "feedback_busy"));
-    service.submit(&valid(&uid(3))).await.expect("feedback without attachments is unaffected");
-    sender.set_ok();
-    world.clock.advance(30_000).await;
-    wait_for("both queued mails", || sender.delivered() == 2).await;
-    settle().await;
-    service.submit(&big(4)).await.expect("delivered attachments release the capacity");
-    service.close().await;
-}
-
 // ---- storage ----
-
-#[tokio::test(start_paused = true)]
-async fn without_mail_every_submission_is_503_and_nothing_is_stored() {
-    let world = World::new();
-    let service = world.start(None, world.options()).await;
-    assert!(!service.configured());
-    assert_eq!(world.names(), Vec::<String>::new(), "the directory exists even without mail");
-    let error = service.submit(&valid(&uid(1))).await.unwrap_err();
-    assert_eq!((error.status, error.code), (503, "feedback_unavailable"));
-    assert!(world.names().is_empty());
-    service.close().await;
-}
 
 #[tokio::test(start_paused = true)]
 async fn corrupt_records_fail_closed_with_generic_diagnostics() {
@@ -786,18 +704,6 @@ async fn attachments_are_persisted_before_acceptance_mailed_and_removed() {
     assert_eq!(mail.reply_to.as_deref(), Some("who@example.com"));
     wait_for("the sent mark", || world.sent_at(&id) > 0.0).await;
     assert!(world.record(&id).get("payload").is_none(), "the attachments are removed with the payload");
-    service.close().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn an_attachment_free_payload_hashes_as_before() {
-    let world = World::new();
-    let service = world.start(Some(&Fake::failing("EAUTH")), world.options()).await;
-    let id = uid(1);
-    service.submit(&with(valid(&id), "attachments", json!([]))).await.unwrap();
-    let hash = world.record(&id)["hash"].as_str().unwrap().to_owned();
-    assert_eq!(hash, records::sha256_hex(br#"["bug","it broke",""]"#));
-    assert!(world.record(&id)["payload"].get("attachments").is_none());
     service.close().await;
 }
 

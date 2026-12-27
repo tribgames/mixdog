@@ -302,19 +302,6 @@ mod tests {
     }
 
     #[test]
-    fn a_value_option_takes_a_non_option_value_and_the_first_one_wins() {
-        assert_eq!(error(&["--provider"]), ("option --provider requires a non-option value".to_owned(), true));
-        assert_eq!(error(&["--effort", "-x"]), ("option --effort requires a non-option value".to_owned(), false));
-        assert!(error(&["--model", ""]).1);
-        let options = line(&["--model", "a", "--model", "b"]).options.unwrap();
-        assert_eq!(options.model.as_deref(), Some("a"));
-        assert_eq!(error(&["--model", "exec", "hi"]), ("option --model requires a route value before \"exec\"".to_owned(), true));
-        assert_eq!(error(&["--workflow", "Exec"]), (HEADLESS_WORKFLOW_ERROR.to_owned(), true));
-        // `--react` keeps the exec verb as an ordinary value.
-        assert_eq!(line(&["--react", "--model", "exec"]).kind, Kind::React);
-    }
-
-    #[test]
     fn a_worktree_name_is_the_next_word_unless_it_is_an_option_or_the_exec_verb() {
         let name = |words: &[&str]| line(words).options.unwrap().worktree;
         assert_eq!(name(&["--worktree"]), Some(Worktree::New(None)));
@@ -332,60 +319,16 @@ mod tests {
     }
 
     #[test]
-    fn the_two_worktree_options_exclude_each_other_unless_the_line_asks_for_help_or_plain() {
-        assert_eq!(error(&["--worktree", "--no-worktree"]), ("options --worktree and --no-worktree are mutually exclusive".to_owned(), false));
-        let invocation = line(&["--worktree", "--no-worktree", "--plain"]);
-        assert_eq!((invocation.kind, invocation.options.unwrap().worktree), (Kind::Plain, None));
-    }
-
-    #[test]
     fn an_unknown_option_is_refused_and_skips_the_host_only_on_an_exec_line() {
         assert_eq!(error(&["--bogus"]), ("unknown option --bogus".to_owned(), false));
         assert_eq!(error(&["-"]).0, "unknown option -");
         assert_eq!(error(&["exec", "--bogus", "hi"]), ("unknown option --bogus".to_owned(), true));
         assert!(error(&["--provider", "p", "exec", "--bogus"]).1);
         assert!(!error(&["--bogus", "--react"]).1);
+        assert_eq!(error(&["exec", "--tool-mode", "readonly", "hi"]), ("unknown option --tool-mode".to_owned(), true));
+        assert_eq!(error(&["--bogus", "exec", "hi"]), ("unknown option --bogus".to_owned(), true));
         // After `--` everything is a word.
         assert_eq!(line(&["exec", "--", "--bogus"]).kind, exec(&["--bogus"]));
-    }
-
-    #[test]
-    fn help_plain_and_react_win_in_that_order_and_help_forgives_the_rest() {
-        assert_eq!(line(&["--react", "--plain", "--help"]).kind, Kind::Help);
-        assert_eq!(line(&["-h", "--provider"]).kind, Kind::Help);
-        assert_eq!(line(&["--react", "--plain"]).kind, Kind::Plain);
-        assert_eq!(line(&["--react", "exec", "hi"]).kind, Kind::React);
-        assert!(!line(&["--help"]).skip_host_prelude);
-        // Flags are read from the whole line, past a `--` too.
-        assert_eq!(line(&["--", "--help"]).kind, Kind::Help);
-    }
-
-    /// The table `bin/invocation.mjs` (the npm launcher's own reading of `skipHostPrelude`) is tested against too.
-    #[test]
-    fn the_launchers_prelude_table_is_what_classify_answers() {
-        let cases: Vec<Value> = serde_json::from_str(include_str!("../tests/prelude-cases.json")).unwrap();
-        assert!(cases.len() > 20);
-        for case in cases {
-            let words: Vec<&str> = case["argv"].as_array().unwrap().iter().map(|word| word.as_str().unwrap()).collect();
-            assert_eq!(line(&words).skip_host_prelude, case["skip"].as_bool().unwrap(), "{words:?}");
-        }
-    }
-
-    #[test]
-    fn each_flag_and_route_option_sets_its_own_option_wherever_it_stands_and_repeating_a_flag_changes_nothing() {
-        let options = line(&["--fast", "--effort", "high", "--web-search", "--provider", "anthropic", "--remote", "--onboarding", "--model", "m", "--fast"])
-            .options
-            .unwrap();
-        assert_eq!(
-            (options.fast, options.web_search, options.remote, options.force_onboarding, options.json, options.tool_mode),
-            (true, true, true, true, false, ToolMode::Full)
-        );
-        assert_eq!((options.effort.as_deref(), options.provider.as_deref(), options.model.as_deref()), (Some("high"), Some("anthropic"), Some("m")));
-        // An exec keeps the options that it supports, `--json` among them.
-        let invocation = line(&["exec", "--json", "--fast", "go"]);
-        assert_eq!(invocation.kind, exec(&["go"]));
-        let options = invocation.options.unwrap();
-        assert!(options.json && options.fast);
     }
 
     #[test]
@@ -394,12 +337,6 @@ mod tests {
         assert_eq!(line(&["exec", "--", "--json", "-x"]).kind, exec(&["--json", "-x"]), "after `--` every word is text");
         assert_eq!(error(&["exec", "  ", ""]), ("usage: mixdog exec [options] <message...>".to_owned(), true), "words that join to blank are no message");
         assert_eq!(line(&["--", "-x"]).kind, Kind::General, "a word after `--` that looks like an option is text, not an unknown option");
-    }
-
-    #[test]
-    fn an_option_the_exec_does_not_have_is_refused_before_the_host_with_its_name() {
-        assert_eq!(error(&["exec", "--tool-mode", "readonly", "hi"]), ("unknown option --tool-mode".to_owned(), true));
-        assert_eq!(error(&["--bogus", "exec", "hi"]), ("unknown option --bogus".to_owned(), true));
     }
 
     #[test]

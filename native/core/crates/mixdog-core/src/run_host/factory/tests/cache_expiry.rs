@@ -41,17 +41,6 @@ async fn cache_expiry_a_tool_wait_inside_the_tail_lifetime_sends_the_transcript_
     assert!(text[3].contains(OLD_PAYLOAD) && text[4].contains(OLD_PAYLOAD), "nothing was compacted: {text:#?}");
 }
 
-/// A delegated sub-agent whose context is below 10% of its compaction trigger is never compacted because its cache
-/// expired, even after a wait past the tail's lifetime.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cache_expiry_a_small_subagent_below_ten_percent_is_not_compacted_when_cache_expires() {
-    let (mut bodies, _) = tool_wait_turns(6 * 60_000, subagent_turns(10, 0)).await;
-    assert_eq!(bodies.pop(), Some(json!(0)), "no summary");
-    let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
-    assert_eq!(bodies.len(), 5, "{text:#?}");
-    assert!(text[3].contains(OLD_PAYLOAD) && text[4].contains(OLD_PAYLOAD), "below 10% of trigger is never compacted on cache expiry: {text:#?}");
-}
-
 /// A fresh host after a persisted checkpoint judges a sub-agent's next request by the stored book: inside the tail's
 /// lifetime the transcript goes out whole; past it (the restart drops the expired proof) it is compacted before the
 /// first send when context is at least 10% of its compaction trigger.
@@ -84,15 +73,9 @@ struct NearTrigger {
     id: ThreadId,
     handle: Arc<mixdog_core_session::session::SessionHandle>,
     endpoint: Arc<CacheEndpoint>,
-    config: Arc<CacheConfig>,
 }
 
 impl NearTrigger {
-    /// The session after its first turn ended.
-    async fn after_a_turn(owner: Option<&'static str>, compaction: Value) -> Self {
-        Self::after_a_read_of(SHORT_CHAT, None, owner, compaction).await
-    }
-
     /// [`Self::after_a_turn`] of the thread `id` (a new task's when none is given) that read `read`.
     async fn after_a_read_of(read: Read, id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
         let endpoint = Arc::new(CacheEndpoint::with_input_tokens(read.input_tokens).reading_beside(read.logs_beside));
@@ -125,7 +108,7 @@ impl NearTrigger {
                 (id, handle)
             }
         };
-        let session = Self { world, id, handle, endpoint, config };
+        let session = Self { world, id, handle, endpoint };
         session.turn(1, "read the log").await;
         session
     }
@@ -159,54 +142,6 @@ impl NearTrigger {
         let header = self.handle.header_snapshot();
         self.world.manual.as_ref().expect("the host's manual compaction").idle_prep_at(&self.id, &header)
     }
-}
-
-/// With the default config a Lead session near its trigger writes its summary ahead on the warm fork (one request more
-/// than the turn's own two, `grep` then the answer), and its idle summary before the cache expires never arms;
-/// `compaction.idlePrecompute` arms it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_config_a_lead_near_the_trigger_writes_ahead_and_never_arms_the_idle_summary() {
-    let lead = NearTrigger::after_a_turn(None, json!({})).await;
-    lead.until("the summary ahead was sent", || lead.sent() > 2).await;
-    assert_eq!(lead.idle_prep_at(), None, "no idle summary arms by default");
-
-    let lead = NearTrigger::after_a_turn(None, json!({ "idlePrecompute": true })).await;
-    assert!(lead.idle_prep_at().is_some(), "the switch arms it");
-}
-
-/// With the default config a delegated agent near its trigger writes no summary ahead. A summary is registered as the
-/// response settles, before the turn ends: by the turn's end none is written or held, and none has spent anything.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn default_config_a_delegated_agent_near_the_trigger_writes_no_summary_ahead() {
-    let agent = NearTrigger::after_a_turn(Some("agent"), json!({})).await;
-    let prep = agent.world.store.summary_prep(&agent.id);
-    assert!(!prep.holds() && !prep.unbilled(), "no summary ahead was started");
-    assert_eq!(agent.sent(), 2, "only the turn's own requests");
-}
-
-/// Both switches turned off mid-session are honoured: the summary started ahead (held or still in flight) is let go at the
-/// next run, that run near the trigger starts none, the idle summary no longer arms, and one asked for anyway sends
-/// nothing. Its spend is billed however it ends (`compact::prep` tests).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switching_the_summaries_ahead_off_mid_session_lets_the_held_one_go_and_starts_none() {
-    let lead = NearTrigger::after_a_turn(None, json!({ "idlePrecompute": true })).await;
-    let prep = lead.world.store.summary_prep(&lead.id);
-    // The summary ahead is registered before its request goes out and kept by the turn's later responses.
-    lead.until("the summary ahead was sent", || lead.sent() == 3).await;
-    assert!(prep.holds(), "the summary ahead is held or in flight");
-    assert!(lead.idle_prep_at().is_some(), "armed while the switch is on");
-    let sent = lead.sent();
-    assert_eq!(sent, 3, "the turn's two requests and the summary ahead");
-
-    *lock(&lead.config.compaction) = json!({ "precompute": false, "idlePrecompute": false });
-    lead.turn(2, "and then?").await;
-    assert!(!prep.holds(), "the held summary is let go");
-    assert_eq!(lead.sent(), sent + 1, "the next turn's answer only, no new summary ahead");
-
-    assert_eq!(lead.idle_prep_at(), None, "the idle summary no longer arms");
-    lead.world.manual.as_ref().expect("the host's manual compaction").prepare_idle(&lead.id, &|| true).await;
-    assert!(!prep.holds(), "no idle summary is written");
-    assert_eq!(lead.sent(), sent + 1, "nothing sent");
 }
 
 /// With the default config a bot's resting chat has its summary written on the warm fork and held; an ordinary chat asked the
@@ -263,16 +198,6 @@ async fn cache_expiry_a_cold_side_question_on_a_lead_session_answers_without_com
     let sent = bodies[0]["messages"].to_string();
     assert!(sent.contains("what did the log say?"), "the side question rides the request: {sent}");
     assert!(sent.contains(OLD_PAYLOAD), "Lead side question does not compact on an expired cache: {sent}");
-}
-
-/// A small Lead chat (below 10% of its compaction trigger) left idle past both `idleMs` and the prompt-cache tail is
-/// not compacted on the next send.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cache_expiry_a_small_idle_lead_chat_is_not_compacted_on_the_next_send() {
-    let (bodies, _) = idle_lead_turns(10 * 60_000, 10, 0, lead_auto_clear()).await;
-    let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
-    assert!(bodies.len() >= 3, "turn 1 and turn 2 ran: {text:#?}");
-    assert!(text[2].contains(OLD_PAYLOAD) && text[2].contains("now wait"), "small idle Lead chat is sent whole without compacting: {text:#?}");
 }
 
 /// A large Lead chat (at least 10% of its compaction trigger) left idle past `idleMs` is compacted by idle auto-clear

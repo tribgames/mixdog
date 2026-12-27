@@ -1,5 +1,5 @@
 //! The usage ledger row of a media generation (`media-usage.mjs` `recordMediaUsage`). One row per
-//! generation, from what the provider reported: nothing is estimated, and a ledger failure never
+//! model that ran, from what the provider reported: nothing is estimated, and a ledger failure never
 //! fails the generation (it is logged the way usage accounting logs it).
 
 use std::sync::Arc;
@@ -15,9 +15,6 @@ pub struct MediaUsageCall<'a> {
     /// The lane id: the ledger's provider.
     pub lane: &'a str,
     pub model: &'a str,
-    /// The model that ran, when it is not the one listed (the ChatGPT lane bills the
-    /// orchestrator model that ran the hosted tool).
-    pub pricing_model: Option<&'a str>,
     /// The adapter's normalized usage (`usage::*`), or none when the provider reported nothing.
     pub usage: Option<&'a Value>,
     pub session_id: &'a str,
@@ -44,7 +41,7 @@ pub async fn record_media_usage(sink: &dyn UsageSink, pricing: &dyn UsagePricing
         attempts: 1.0,
         ttft_ms: None,
         elapsed_ms: 0.0,
-        pricing_model: call.pricing_model.map(str::to_owned),
+        pricing_model: None,
         session_id: Some(call.session_id.to_owned()),
         owner_session_id: None,
         source_type: call.source_type.to_owned(),
@@ -58,11 +55,13 @@ pub async fn record_media_usage(sink: &dyn UsageSink, pricing: &dyn UsagePricing
             cache_write_1h_tokens: 0.0,
             cost_usd: usage.and_then(|u| u.get("costUsd")).and_then(Value::as_f64),
             raw_service_tier: None,
+            reported: mixdog_ai::catalog::Reported::NONE,
         },
         // No media lane is Anthropic's, whose prompt totals exclude the cached part.
         input_tokens_inclusive: true,
         media: Some(Media {
             reported_cost_usd: usage.and_then(|u| u.get("costUsd")).and_then(Value::as_f64),
+            input_image_tokens: count("inputImageTokens"),
             output_image_tokens: count("outputImageTokens"),
             output_video_tokens: count("outputVideoTokens"),
             images: count("images"),

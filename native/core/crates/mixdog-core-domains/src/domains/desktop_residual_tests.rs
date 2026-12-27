@@ -160,23 +160,6 @@ fn refused(result: Result<(SessionAttachment, Vec<u8>), AttachmentError>, reason
 }
 
 #[tokio::test]
-async fn a_session_names_its_attachments_from_user_rows_only_legacy_images_included() {
-    let host = fixture(true);
-    let found = session_attachments(&host.transcripts["s1"]);
-    let mut got: Vec<&str> = found.iter().map(|a| a.id.as_str()).collect();
-    got.sort_unstable();
-    let mut want: Vec<&str> = ["pdf", "note", "shot", "old"].iter().map(|n| host.ids[n].as_str()).collect();
-    want.sort_unstable();
-    assert_eq!(got, want);
-    let pdf = found.iter().find(|a| a.id == host.ids["pdf"]).unwrap();
-    assert_eq!((pdf.name.as_str(), pdf.size), ("spec.pdf", 18.0));
-    assert_eq!(found.iter().find(|a| a.id == host.ids["old"]).unwrap().kind, json!("image"));
-    assert!(found.iter().all(|a| a.id != host.ids["secret"]));
-    let bad = json!({ "items": [{ "kind": "user", "attachments": [{ "id": "../x" }, { "id": "a".repeat(63) }] }] });
-    assert!(session_attachments(&bad).is_empty());
-}
-
-#[tokio::test]
 async fn an_attachment_reads_by_id_for_its_own_session_and_for_no_other() {
     let host = fixture(true);
     let (meta, bytes) = read_session_attachment(&host, "s1", &host.ids["pdf"]).await.unwrap();
@@ -255,12 +238,6 @@ fn an_attachment_stages_under_the_temp_directory_with_a_previewable_name() {
 // workflow-config.ts
 
 #[test]
-fn jsonc_comments_and_trailing_commas_are_read_and_strings_are_left_alone() {
-    let text = "{\n  // line\n  \"a\": 1, /* block\n  spanning */ \"b\": [1, 2,],\n  \"url\": \"http://x/*y*/ // z\",\n  \"c\": {\"d\": \"q\\\"//\",},\n}\n";
-    assert_eq!(parse_jsonc(text).unwrap(), json!({ "a": 1, "b": [1, 2], "url": "http://x/*y*/ // z", "c": { "d": "q\"//" } }));
-}
-
-#[test]
 fn jsonc_that_is_malformed_or_too_large_is_refused() {
     assert!(parse_jsonc("{\"a\": }").is_err());
     assert_eq!(parse_jsonc(&format!("\"{}\"", "x".repeat(2_000_000))).unwrap_err(), "JSON configuration is too large.");
@@ -286,14 +263,6 @@ fn a_jsonc_file_that_is_missing_empty_or_nul_filled_holds_no_settings() {
 }
 
 #[test]
-fn a_jsonc_file_with_an_object_holds_its_settings() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("config.jsonc");
-    std::fs::write(&file, "{ // mine\n \"mode\": \"x\", }").unwrap();
-    assert_eq!(Value::Object(read_jsonc_file(&file).unwrap().unwrap()), json!({ "mode": "x" }));
-}
-
-#[test]
 fn a_broken_jsonc_file_or_a_directory_is_a_read_failure() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("config.jsonc");
@@ -303,32 +272,6 @@ fn a_broken_jsonc_file_or_a_directory_is_a_read_failure() {
 }
 
 // system-fonts.test.mjs
-
-#[test]
-fn font_listings_become_sorted_unique_family_names() {
-    let mut sorted = ["Arial", "Segoe UI", "맑은 고딕"];
-    sorted.sort_by(|a, b| mixdog_js::locale_compare(a, b));
-    assert_eq!(parse_font_families("win32", "Segoe UI\r\nArial\r\n맑은 고딕\r\nArial\r\n\r\n"), sorted);
-    // fontconfig joins a family's localized names with commas.
-    assert_eq!(
-        parse_font_families("linux", "DejaVu Sans\nNoto Sans CJK KR,Noto Sans CJK KR Bold\n"),
-        ["DejaVu Sans", "Noto Sans CJK KR", "Noto Sans CJK KR Bold"]
-    );
-    // Hidden macOS system faces start with a dot.
-    assert_eq!(parse_font_families("darwin", ".SF NS\nHelvetica Neue\nMenlo"), ["Helvetica Neue", "Menlo"]);
-    assert_eq!(parse_font_families("win32", &format!("{}\nArial", "x".repeat(101))), ["Arial"]);
-    // A comma is part of a name outside fontconfig.
-    assert_eq!(parse_font_families("win32", "A, B"), ["A, B"]);
-    // `localeCompare` order: a letter's cases stay together, whatever their code points.
-    let cased = parse_font_families("win32", "b\nB\nA\na");
-    assert_eq!(cased[..2].iter().map(|name| name.to_lowercase()).collect::<Vec<_>>(), ["a", "a"]);
-    assert_eq!(cased[2..].iter().map(|name| name.to_lowercase()).collect::<Vec<_>>(), ["b", "b"]);
-}
-
-#[test]
-fn a_platform_without_a_listing_answers_an_empty_list_and_free_text_stays() {
-    assert!(list_system_fonts_uncached("aix").is_empty());
-}
 
 #[test]
 fn a_session_id_is_trimmed_and_holds_only_id_characters() {

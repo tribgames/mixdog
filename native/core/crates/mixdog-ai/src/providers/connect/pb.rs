@@ -132,16 +132,6 @@ impl<'a> Reader<'a> {
         };
         Ok(Some((number, value)))
     }
-
-    /// Every packed varint of a length-delimited value (repeated enums).
-    pub fn packed_varints(bytes: &[u8]) -> Result<Vec<u64>, PbError> {
-        let mut reader = Reader::new(bytes);
-        let mut out = Vec::new();
-        while reader.pos < reader.buf.len() {
-            out.push(reader.varint()?);
-        }
-        Ok(out)
-    }
 }
 
 /// Appends fields to a message body.
@@ -277,16 +267,6 @@ mod tests {
     fn truncated_input_is_an_error() {
         assert!(Reader::new(&[0x0a, 0x05, b'a']).next_field().is_err());
         assert!(Reader::new(&[0x08]).next_field().is_err());
-    }
-
-    #[test]
-    fn packed_varints_decode() {
-        let mut w = Writer::new();
-        w.packed(30, &[3, 4, 6, 7, 8]);
-        let bytes = w.finish();
-        let (n, v) = Reader::new(&bytes).next_field().unwrap().unwrap();
-        assert_eq!(n, 30);
-        assert_eq!(Reader::packed_varints(v.bytes()).unwrap(), vec![3, 4, 6, 7, 8]);
     }
 }
 

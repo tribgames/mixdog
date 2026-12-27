@@ -961,6 +961,9 @@ pub struct HostNotificationShowParams {
     /// The server's name, shown as the notification's source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// The approval or question the notification tells of: `host/notification/close` names it once nothing waits any more.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_id: Option<String>,
 }
 
 /// A subscriber change → `on` with the largest options of the session's subscribers, last subscriber gone → `off`

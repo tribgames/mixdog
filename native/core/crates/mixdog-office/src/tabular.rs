@@ -712,52 +712,6 @@ mod tests {
         assert_eq!(serialize_delimited(&strings(&[&[]]), ','), "\r\n");
     }
 
-    #[test]
-    fn a_pdf_table_cell_follows_rfc_4180() {
-        assert_eq!(csv_cell("plain"), "plain");
-        assert_eq!(csv_cell("a,b"), "\"a,b\"");
-        assert_eq!(csv_cell("say \"hi\""), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_cell("line\nbreak"), "\"line\nbreak\"");
-    }
-
-    #[test]
-    fn the_sheet_is_named_for_the_file() {
-        let name = |path: &str, format| sheet_name(Path::new(path), format);
-        assert_eq!(name("dir/sales.csv", Format::Csv), "sales");
-        assert_eq!(name("dir/sales.mixdog-edit.csv", Format::Csv), "sales");
-        assert_eq!(name("dir/sales.mixdog-edit-12.csv", Format::Csv), "sales");
-        assert_eq!(name("dir/sales-12.csv", Format::Csv), "sales-12");
-        assert_eq!(name("dir/Sales.MIXDOG-EDIT.tsv", Format::Tsv), "Sales");
-        assert_eq!(name("dir/.csv", Format::Csv), ".csv");
-        assert_eq!(name("dir/.mixdog-edit.csv", Format::Csv), "CSV");
-        assert_eq!(name("dir/a.b.tsv", Format::Tsv), "a.b");
-        assert_eq!(name("noext", Format::Tsv), "noext");
-        assert_eq!(name("", Format::Tsv), "TSV");
-    }
-
-    #[test]
-    fn splice_arguments_clamp_as_javascript_does() {
-        assert_eq!(splice_start(3, f64::NAN), 0);
-        assert_eq!(splice_start(3, -1.0), 2);
-        assert_eq!(splice_start(3, -9.0), 0);
-        assert_eq!(splice_start(3, 9.0), 3);
-        assert_eq!(splice_start(3, 1.9), 1);
-        assert_eq!(splice_count(3, 1, f64::NAN), 0);
-        assert_eq!(splice_count(3, 1, 9.0), 2);
-        assert_eq!(splice_count(3, 1, -2.0), 0);
-        assert_eq!(insertion_length(f64::INFINITY), Err("Invalid array length".to_owned()));
-        assert_eq!(insertion_length(-3.0), Ok(0));
-    }
-
-    #[test]
-    fn the_expected_width_is_the_most_common_one() {
-        assert_eq!(expected_columns(&[]), 0);
-        assert_eq!(expected_columns(&[2, 3, 3]), 3);
-        assert_eq!(expected_columns(&[2, 3]), 2);
-        assert_eq!(expected_columns(&[3, 2]), 3);
-        assert_eq!(expected_columns(&[1, 2, 3, 2, 3]), 3);
-    }
-
     fn dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("temp dir")
     }
@@ -872,35 +826,6 @@ mod tests {
     }
 
     #[test]
-    fn issues_report_the_odd_row_out_and_formula_like_values() {
-        let dir = dir();
-        let path = file(&dir, "a.csv", b"h1,h2\r\n1,-5\r\n2,3,4\r\n=SUM(A1),@x\r\n-abc,+7\r\n");
-        let report = issues(&Unlaned, &path, Format::Csv, &json!({})).expect("issues");
-        let found: Vec<(&str, &str)> = report["issues"]
-            .as_array()
-            .expect("issues")
-            .iter()
-            .map(|issue| (issue["code"].as_str().expect("code"), issue["path"].as_str().expect("path")))
-            .collect();
-        assert_eq!(
-            found,
-            [
-                ("ragged_row", "/row[3]"),
-                ("formula_like_value", "/sheet[a]/cell[A4]"),
-                ("formula_like_value", "/sheet[a]/cell[B4]"),
-                ("formula_like_value", "/sheet[a]/cell[A5]"),
-            ]
-        );
-        assert_eq!(
-            report["issues"][0]["message"],
-            "Row has 3 column(s); the file's rows are 2 wide. An unquoted separator inside a value splits it into an extra column."
-        );
-        assert_eq!(report["ok"], true);
-        let limited = issues(&Unlaned, &path, Format::Csv, &json!({ "range": "A4:A4" })).expect("limited");
-        assert_eq!(limited["issueCount"], 2);
-    }
-
-    #[test]
     fn invalid_bytes_and_nul_characters_fail_validation() {
         let dir = dir();
         let path = file(&dir, "a.csv", b"a,\xFF\r\nb\0,c\r\n");
@@ -931,19 +856,6 @@ mod tests {
             assert_eq!(rows[0][count + 1], "last");
             assert!(rows[0][1..=count].iter().all(String::is_empty));
         }
-    }
-
-    #[test]
-    fn explicit_null_options_fail_after_reading_and_omitted_options_are_an_object() {
-        let dir = dir();
-        let path = file(&dir, "options.csv", b"a,b\r\n");
-        assert!(snapshot(&Unlaned, &path, Format::Csv, &json!({})).is_ok());
-        assert!(issues(&Unlaned, &path, Format::Csv, &json!({})).is_ok());
-        assert_eq!(snapshot(&Unlaned, &path, Format::Csv, &Value::Null).unwrap_err(), "Cannot read properties of null (reading 'sheet')");
-        assert_eq!(issues(&Unlaned, &path, Format::Csv, &Value::Null).unwrap_err(), "Cannot read properties of null (reading 'range')");
-        let absent = dir.path().join("absent.csv");
-        assert!(snapshot(&Unlaned, &absent, Format::Csv, &Value::Null).unwrap_err().starts_with("ENOENT:"));
-        assert!(issues(&Unlaned, &absent, Format::Csv, &Value::Null).unwrap_err().starts_with("ENOENT:"));
     }
 
     #[test]

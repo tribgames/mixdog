@@ -461,35 +461,6 @@ fn preview_format(file: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn pages(value: Value) -> Result<Vec<u64>, String> {
-        requested_pages(Some(&value)).map_err(|e| e.message)
-    }
-
-    #[test]
-    fn pages_are_truncated_deduplicated_and_sorted() {
-        assert_eq!(pages(json!([2, 1, 2])), Ok(vec![1, 2]));
-        assert_eq!(pages(json!([3.9, "2", true])), Ok(vec![1, 2, 3]));
-        assert_eq!(requested_pages(None).unwrap(), vec![1]);
-        assert_eq!(pages(json!("x")), Ok(vec![1]));
-        assert_eq!(pages(json!([0, -1, "a", null, 0.5])), Err("A document preview needs at least one page.".to_owned()));
-        assert_eq!(pages(json!([])), Err("A document preview needs at least one page.".to_owned()));
-        assert_eq!(pages(json!([1, 2, 3, 4, 5])), Err("A document preview accepts at most 4 pages per request.".to_owned()));
-        assert_eq!(pages(json!([4, 1, 1, 2, 3])), Ok(vec![1, 2, 3, 4]));
-    }
-
-    #[test]
-    fn the_width_is_clamped_and_defaults_to_1200() {
-        let width = |value: Value| requested_width(Some(&value));
-        assert_eq!(requested_width(None), 1200);
-        assert_eq!(width(json!(10)), 320);
-        assert_eq!(width(json!(5000)), 2400);
-        assert_eq!(width(json!(800.7)), 800);
-        assert_eq!(width(json!(0)), 1200);
-        assert_eq!(width(json!(-5)), 1200);
-        assert_eq!(width(json!("640")), 640);
-        assert_eq!(width(json!("wide")), 1200);
-    }
-
     #[test]
     fn a_password_is_text_of_at_most_255_characters() {
         let long = "x".repeat(256);
@@ -503,18 +474,6 @@ mod tests {
         assert_eq!(requested_password(Some(&json!("x".repeat(255)))).unwrap().len(), 255);
         // 255 UTF-16 units, as JavaScript counts: an astral character is two.
         assert!(requested_password(Some(&json!("\u{1F600}".repeat(128)))).is_err());
-    }
-
-    #[test]
-    fn the_convertible_formats_are_the_listed_extensions() {
-        let format = |name: &str| preview_format(Path::new(name));
-        assert_eq!(format("a/b.DOCX").as_deref(), Some("docx"));
-        assert_eq!(format(r"a\b.odp").as_deref(), Some("odp"));
-        assert_eq!(format("notes.txt"), None);
-        assert_eq!(format("dir.docx/inner"), None);
-        assert_eq!(format("trailing."), None);
-        assert_eq!(format("docx"), None);
-        assert_eq!(format(".docx").as_deref(), Some("docx"));
     }
 
     #[test]

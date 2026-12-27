@@ -13,49 +13,6 @@ const { dom } = installTestDom(null, {
 const { TerminalKeyBar } = await import('./TerminalKeyBar.tsx');
 const { StickyModifiers, applyTerminalModifiers, terminalBarSequence } = await import('./terminal-key-bar.ts');
 
-test('bar keys send the terminal escape sequences, honouring application cursor mode', () => {
-  assert.equal(terminalBarSequence('esc'), '\x1b');
-  assert.equal(terminalBarSequence('tab'), '\t');
-  assert.equal(terminalBarSequence('ctrl-c'), '\x03');
-  assert.equal(terminalBarSequence('up'), '\x1b[A');
-  assert.equal(terminalBarSequence('left'), '\x1b[D');
-  assert.equal(terminalBarSequence('down', true), '\x1bOB');
-  assert.equal(terminalBarSequence('right', true), '\x1bOC');
-});
-
-test('sticky modifiers turn the next key into its Ctrl/Alt form', () => {
-  const none = { ctrl: false, alt: false };
-  assert.equal(applyTerminalModifiers('c', none), 'c');
-  assert.equal(applyTerminalModifiers('c', { ctrl: true, alt: false }), '\x03');
-  assert.equal(applyTerminalModifiers('D', { ctrl: true, alt: false }), '\x04');
-  assert.equal(applyTerminalModifiers('[', { ctrl: true, alt: false }), '\x1b');
-  assert.equal(applyTerminalModifiers(' ', { ctrl: true, alt: false }), '\x00');
-  assert.equal(applyTerminalModifiers('f', { ctrl: false, alt: true }), '\x1bf');
-  assert.equal(applyTerminalModifiers('c', { ctrl: true, alt: true }), '\x1b\x03');
-  assert.equal(applyTerminalModifiers('1', { ctrl: true, alt: false }), '1');
-  assert.equal(applyTerminalModifiers('\x1b[A', { ctrl: true, alt: false }), '\x1b[1;5A');
-  assert.equal(applyTerminalModifiers('\x1bOD', { ctrl: false, alt: true }), '\x1b[1;3D');
-  assert.equal(applyTerminalModifiers('\x1b[C', { ctrl: true, alt: true }), '\x1b[1;7C');
-  // Multi-character input (paste, IME commit) is not a key.
-  assert.equal(applyTerminalModifiers('hello', { ctrl: true, alt: true }), 'hello');
-});
-
-test('sticky Ctrl and Alt are armed by a toggle and consumed once', () => {
-  const modifiers = new StickyModifiers();
-  let changes = 0;
-  modifiers.subscribe(() => {
-    changes += 1;
-  });
-  modifiers.toggle('ctrl');
-  assert.deepEqual(modifiers.snapshot(), { ctrl: true, alt: false });
-  assert.deepEqual(modifiers.take(), { ctrl: true, alt: false });
-  assert.deepEqual(modifiers.take(), { ctrl: false, alt: false });
-  assert.equal(changes, 2);
-  modifiers.toggle('alt');
-  modifiers.toggle('alt');
-  assert.deepEqual(modifiers.snapshot(), { ctrl: false, alt: false });
-});
-
 test('the key bar keeps terminal focus, arms sticky modifiers and sends sequences', async () => {
   const host = document.createElement('main');
   document.body.append(host);

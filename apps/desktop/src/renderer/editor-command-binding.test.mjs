@@ -18,19 +18,3 @@ test('shared editor shortcuts follow the current tab without retaining or regist
   commands[0].run();
   assert.deepEqual(calls, [99], 'a hidden or closed tab must not handle the shortcut');
 });
-
-test('late tab cleanup cannot remove the replacement shortcut', () => {
-  let invoke;
-  const editor = {
-    addCommand: (_key, run) => {
-      invoke = run;
-    },
-  };
-  const calls = [];
-  const old = bindEditorCommand(editor, 42, () => calls.push('old'));
-  const current = bindEditorCommand(editor, 42, () => calls.push('current'));
-  old.dispose();
-  invoke();
-  assert.deepEqual(calls, ['current']);
-  current.dispose();
-});

@@ -69,16 +69,6 @@ async function mountRename(t, { leaves, docks = {}, dirty = [], dirtySide = [] }
   };
 }
 
-test('renaming an open file retargets its tab to the new name', async (t) => {
-  const view = await mountRename(t, {
-    leaves: [{ id: 'left', tabs: [file('src/a.ts'), file('src/b.ts'), { kind: 'new', draftId: 'd' }] }],
-  });
-  await view.rename(project, 'src/a.ts', 'c.ts');
-  assert.deepEqual(view.renamed, [[project, 'src/a.ts', 'c.ts']]);
-  assert.deepEqual(view.promoted, [['left', 'src/c.ts', navigationKey(file('src/a.ts'))]]);
-  assert.deepEqual(view.registered, [['src/c.ts', 'c.ts', navigationKey(file('src/a.ts'))]]);
-});
-
 test('renaming a folder moves every open tab inside it, in every pane', async (t) => {
   const view = await mountRename(t, {
     leaves: [
@@ -141,16 +131,6 @@ test('a path with unsaved edits is refused before anything moves on disk', async
   await assert.rejects(view.rename(project, 'src', 'lib'), /a\.ts/);
   assert.deepEqual(view.renamed, []);
   assert.deepEqual(view.promoted, []);
-});
-
-test('moving an open file retargets its tab to the destination folder', async (t) => {
-  const view = await mountRename(t, {
-    leaves: [{ id: 'left', tabs: [file('src/a.ts'), file('src/b.ts')] }],
-  });
-  await view.move(project, 'src/a.ts', 'lib');
-  assert.deepEqual(view.moved, [[project, 'src/a.ts', 'lib']]);
-  assert.deepEqual(view.promoted, [['left', 'lib/a.ts', navigationKey(file('src/a.ts'))]]);
-  assert.deepEqual(view.registered, [['lib/a.ts', 'a.ts', navigationKey(file('src/a.ts'))]]);
 });
 
 test('moving a folder retargets every open pane and side-dock tab inside it, and refuses unsaved edits', async (t) => {

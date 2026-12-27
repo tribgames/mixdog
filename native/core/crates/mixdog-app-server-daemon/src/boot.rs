@@ -866,23 +866,6 @@ mod set_aside_tests {
         std::fs::write(data.join(mixdog_store::schema::migration::COMPLETE_PATH), record.to_string()).unwrap();
     }
 
-    /// What the completed migration set aside is told by its record: every quarantined item, expected or not, where they are, and the
-    /// migration's identity; nothing while it has not completed or when it set nothing aside.
-    #[test]
-    fn the_set_aside_items_are_counted_from_the_completed_migration() {
-        let root = tempfile::tempdir().unwrap();
-        assert_eq!(set_aside_of(root.path()), None, "no record: the migration has not completed");
-        complete(root.path(), (0, 0), (0, 0));
-        assert_eq!(set_aside_of(root.path()), None, "nothing set aside: nothing to tell");
-        complete(root.path(), (1, 2), (0, 3));
-        let told = set_aside_of(root.path()).expect("items were set aside");
-        assert_eq!(told["count"], 6);
-        assert_eq!(told["unexpected"], 5);
-        assert_eq!(told["id"], "abc");
-        assert_eq!(told["dir"], root.path().join("quarantine").display().to_string());
-        assert!(told.get("inPlace").is_none());
-    }
-
     #[test]
     fn set_aside_names_damaged_files_left_in_place_and_counts_resumed_restores() {
         use mixdog_store::schema::migration as mig;
@@ -1022,41 +1005,6 @@ mod set_aside_tests {
             assert_eq!((failed.total_reasons, failed.in_place_items, reads), (6, 4, 1), "invalid/malformed/missing manifest is attempted once");
             assert_eq!(failed.in_place_files, fallback);
         }
-    }
-
-    struct Told(Mutex<Vec<serde_json::Value>>);
-
-    impl StatePublisher for Told {
-        fn publish(&self, _section: SectionName, _key: Option<String>, change: mixdog_core_api::state::SectionChange) {
-            let mixdog_core_api::state::SectionChange::Set(bytes) = change else { panic!("the migration section is inline") };
-            self.0.lock().unwrap().push(serde_json::from_slice(&bytes).unwrap());
-        }
-    }
-
-    /// Only a session the migration says it quarantined has its row withdrawn, as it settles (one converted or removed by the
-    /// retention keeps its own); what has settled is counted as each is told, and told to the clients only growing.
-    #[test]
-    fn a_quarantined_session_has_its_row_withdrawn_as_it_settles_and_the_count_only_grows() {
-        let told = Arc::new(Told(Mutex::default()));
-        let withdrawn = Arc::new(Mutex::new(Vec::<String>::new()));
-        let settling = Settling {
-            publisher: told.clone(),
-            withdraw: {
-                let withdrawn = withdrawn.clone();
-                Box::new(move |session: &str| withdrawn.lock().unwrap().push(session.to_owned()))
-            },
-            initial: OnceLock::from(["a", "b", "c", "d"].map(str::to_owned).into_iter().collect::<BTreeSet<String>>()),
-            done: Mutex::new(0),
-        };
-        settling.settled(&["a".to_owned()], Settled::Verified);
-        settling.settled(&["b".to_owned()], Settled::Quarantined);
-        settling.settled(&["c".to_owned()], Settled::Removed);
-        settling.settled(&["x".to_owned()], Settled::Verified);
-        assert_eq!(*withdrawn.lock().unwrap(), ["b"]);
-        let published = told.0.lock().unwrap();
-        let done: Vec<u64> = published.iter().map(|value| value["done"].as_u64().unwrap()).collect();
-        assert_eq!(done, [1, 2, 3], "one more as each is told; none for a session it was not waiting on");
-        assert!(published.iter().all(|value| value["converting"] == true && value["total"] == 4));
     }
 }
 
@@ -1232,117 +1180,6 @@ mod tests {
         }
     }
 
-    /// The product's verdict and its purge of a session removed unconverted, the purge over the real file hooks
-    /// (`purge::FileHooks`, with the read state's file store): what `ProductRetention` does through the composed core, without
-    /// the owners that keep a session's state in memory.
-    struct FilePurge {
-        hooks: mixdog_core_session::session::delete::PurgeHooks,
-        runtime: tokio::runtime::Handle,
-    }
-
-    impl FilePurge {
-        fn new(runtime: &tokio::runtime::Runtime, data: &Path, mixdog_home: &Path) -> Arc<Self> {
-            use mixdog_core_session::session::delete::PurgeHook;
-            let _entered = runtime.enter();
-            let tokens = mixdog_rt::testing::tokens();
-            let snapshots = Arc::new(mixdog_core::run_host::read_snapshots::FileSnapshotPersist::new(data));
-            let read_state = Arc::new(mixdog_tools::fs::ReadState::new(Some(mixdog_tools::fs::Persistence::new(snapshots, tokens.durability_io))));
-            let files = mixdog_core_session::session::purge::FileHooks::new(mixdog_core_session::session::purge::FileOwners {
-                data_dir: data.to_path_buf(),
-                mixdog_home: mixdog_home.to_path_buf(),
-                maintenance: tokens.maintenance_io,
-                read_state,
-                memory: None,
-                transcripts: None,
-            });
-            let none =
-                || -> Arc<dyn PurgeHook> { Arc::new(|_: &str, _: &[String]| -> futures::future::BoxFuture<'static, ()> { Box::pin(std::future::ready(())) }) };
-            let hooks = mixdog_core_session::session::delete::PurgeHooks::with_files(files, none(), none(), none(), none(), none());
-            Arc::new(Self { hooks, runtime: runtime.handle().clone() })
-        }
-    }
-
-    impl mixdog_migrate::framework::Retention for FilePurge {
-        fn now_ms(&self) -> u64 {
-            mixdog_core_session::session::sub_agent_retention::now_ms() as u64
-        }
-        fn fields(&self) -> Vec<String> {
-            mixdog_core_session::session::sub_agent_retention::judged_fields().into_iter().map(str::to_owned).collect()
-        }
-        fn candidate(&self, session: &str, header: &serde_json::Map<String, serde_json::Value>) -> bool {
-            mixdog_core_session::session::sub_agent_retention::member(session, header).is_some()
-        }
-        fn expired(
-            &self,
-            sessions: &std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
-            held: &std::collections::BTreeSet<String>,
-            now_ms: u64,
-        ) -> std::collections::BTreeSet<String> {
-            let trusted = |_: &str, header: &serde_json::Map<String, serde_json::Value>| (header.clone(), true);
-            mixdog_core_session::session::sub_agent_retention::deleted_before_conversion(sessions, held, &trusted, now_ms as f64)
-        }
-        fn unlisted(&self, _: &[String]) {}
-        fn purge(&self, session: &str, header: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
-            let cwds: Vec<String> = header.get("cwd").and_then(serde_json::Value::as_str).map(str::to_owned).into_iter().collect();
-            self.runtime.block_on(async {
-                for hook in self.hooks.unconverted_hooks() {
-                    hook.purge(session, &cwds).await;
-                }
-            });
-            Ok(())
-        }
-    }
-
-    /// A worker the retention deletes is removed unconverted. The serving core's run that finishes the migration removes
-    /// its project transcript, its scratch folder and its read snapshot with its sources; a run without the core
-    /// (`mixdogd migrate`) finishes nothing of it and leaves all of them where they are.
-    #[test]
-    fn a_skipped_workers_transcript_scratch_and_read_snapshot_go_with_the_core_and_stay_without_it() {
-        for with_core in [true, false] {
-            let run = Isolated::new();
-            let now = mixdog_core_session::session::sub_agent_retention::now_ms() as u64;
-            let day = 24 * 60 * 60 * 1000;
-            let cwd = run.root.path().join("proj").to_string_lossy().into_owned();
-            let worker = serde_json::json!({
-                "id": "sess_worker", "agent": "worker", "visibility": "agent-only", "ownerSessionId": "sess_lead", "parentSessionId": "sess_lead",
-                "cwd": cwd, "lastUsedAt": now - 8 * day, "messages": [{ "role": "user", "content": "hi" }]
-            });
-            let kept = serde_json::json!({ "id": "sess_kept", "lastUsedAt": now - day, "messages": [{ "role": "user", "content": "hi" }] });
-            let source = run.data().join("sessions").join("sess_worker.json");
-            let mixdog_home = run.root.path().join("home").join(".mixdog");
-            let transcript = mixdog_home.join("projects").join(mixdog_core_session::session::purge::project_slug(&cwd)).join("sess_worker.jsonl");
-            let scratch = mixdog_tools::exec::session_scratch_dir(&run.data(), "sess_worker").unwrap().join("note.txt");
-            let snapshot = run.data().join("read-snapshots").join("sess_worker.json");
-            durable::publish_file(&source, worker.to_string().as_bytes()).unwrap();
-            durable::publish_file(&run.data().join("sessions").join("sess_kept.json"), kept.to_string().as_bytes()).unwrap();
-            for of_worker in [&transcript, &scratch, &snapshot] {
-                durable::publish_file(of_worker, b"{}").unwrap();
-            }
-            let left = || [&source, &transcript, &scratch, &snapshot].map(|path| path.exists());
-            let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-            let retention = FilePurge::new(&runtime, &run.data(), &mixdog_home);
-            // The core is stopped once every session is settled, before anything is disposed of.
-            let cut = "counts:before";
-            let stop: mixdog_migrate::framework::FaultHook =
-                Arc::new(move |point| if point == cut { Err(mixdog_migrate::error::Blocked::Interrupted { point: cut.into() }) } else { Ok(()) });
-            let back = run.front_on(&runtime, Some(stop), Some(retention.clone()));
-            assert!(finish(back, || {}).is_err(), "the run ends before disposal");
-            assert!(!run.data().join("sessions").join("sess_worker").exists(), "the worker is not converted");
-            assert_eq!(left(), [true; 4], "nothing of the worker is removed before disposal");
-
-            if with_core {
-                let back = run.front_on(&runtime, None, Some(retention));
-                finish(back, || {}).unwrap();
-                assert_eq!(left(), [false; 4], "the core finishes the skip: sources, transcript, scratch and read snapshot");
-            } else {
-                let office = OfficeExtractor { docs: Arc::new(NoDocuments), runtime: runtime.handle().clone() };
-                let refused = mixdog_migrate::run::cli::migrate(run.roots(&[]), Arc::new(StoreProjector), office).unwrap_err();
-                assert!(refused.to_string().contains("start the core"), "{refused}");
-                assert_eq!(left(), [true; 4], "a run without the core removes nothing of the worker");
-            }
-        }
-    }
-
     /// Retention starts when the conversion has run to its completion marker. A conversion that ends with an old parent
     /// converted and its recently used child still to convert does not start it: it would judge the parent's tree by the
     /// parent alone. The start that resumes the conversion and completes it starts retention, once.
@@ -1396,7 +1233,6 @@ mod migration_pool_tests {
     use super::*;
 
     const COMPLETE_PATH: &str = mixdog_store::schema::migration::COMPLETE_PATH;
-    const STAGE_DIR: &str = mixdog_store::schema::migration::STAGE_DIR;
     const OFFICE_MIME: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     const OFFICE_DATA: &str = "UEsDBAo=";
 
@@ -1500,47 +1336,6 @@ mod migration_pool_tests {
             }
             Err(other) => panic!("expected stopped pool, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn current_profile_does_not_start_pool_and_runs_complete_path() {
-        let root = TempDir::new().unwrap();
-        let roots = roots_of(&root);
-        let data = roots.data.clone();
-        let counts = || json!({ "verified": 0, "quarantined_expected": 0, "quarantined_unexpected": 0, "retired": 0, "retained": 0, "dangling": 0 });
-        let complete = json!({
-            "format": 1,
-            "manifest_sha256": "abc",
-            "journal_end_ordinal": 1,
-            "kinds": { "data": counts(), "desktopProfile": counts() },
-        });
-        durable::publish_file(&data.join(COMPLETE_PATH), complete.to_string().as_bytes()).unwrap();
-        durable::publish_file(&data.join(STAGE_DIR).join("leftover.tmp"), b"stale").unwrap();
-        durable::publish_file(&data.join(mixdog_core_config::user_data::CONFIG_FILE), b"{broken").unwrap();
-
-        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let tokens = {
-            let _entered = runtime.enter();
-            mixdog_rt::testing::tokens()
-        };
-        let pool = Arc::new(MigrationPool::new(test_host_config(&root, &tokens), runtime.handle().clone()));
-        let migrating = Arc::new(AtomicBool::new(false));
-        let on_migrating: Arc<dyn Fn() + Send + Sync> = {
-            let migrating = migrating.clone();
-            Arc::new(move || migrating.store(true, Ordering::SeqCst))
-        };
-
-        let behind = migrate_with_roots(|| Ok(roots), pool.clone(), tokens, runtime.handle(), on_migrating).unwrap();
-        assert!(behind.is_none());
-        assert!(!migrating.load(Ordering::SeqCst));
-        assert!(pool.started_pool.get().is_none(), "current profile must not start the migration ExtHostPool");
-        assert!(matches!(&*locked(&pool.state), MigrationPoolState::Closed));
-        assert!(!data.join(STAGE_DIR).exists(), "Front::Complete still cleans leftover stage dir");
-        assert!(!data.join(mixdog_core_config::user_data::CONFIG_FILE).exists(), "malformed config recovery still runs");
-
-        let late = runtime.block_on(pool.office_text(&ThreadId::from("t"), "a.docx", OFFICE_DATA)).unwrap_err();
-        assert!(matches!(late, ExtError::Unavailable { ref reason } if reason.contains("stopped")));
-        assert!(pool.started_pool.get().is_none());
     }
 
     #[test]

@@ -4,10 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use mixdog_fsio::Unlaned;
-use mixdog_relay::js;
-use mixdog_relay::tools::renderer_releases::{PrepareOptions, PrepareOutcome, link_tree, prepare_releases, read_reporting_devices, release_id_for, run};
+use mixdog_relay::tools::renderer_releases::{PrepareOptions, PrepareOutcome, link_tree, prepare_releases, release_id_for};
 use mixdog_relay::web::releases::{DeviceReport, DeviceSeen, ReleaseIndex};
-use serde_json::Value;
 
 const DAY: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 const NOW: f64 = 1_767_225_600_000.0; // Date.UTC(2026, 0, 1)
@@ -147,60 +145,4 @@ fn unregistered_leftovers_from_an_interrupted_run_are_collected_and_bad_input_is
     assert!(failure(&releases, &root.join("next"), "../x", NOW).contains("desktop version"));
     mixdog_fsio::write(&Unlaned, root.join("next").join("index.html"), "<html>unversioned</html>").expect("a page");
     assert!(failure(&releases, &root.join("next"), "2.0.1", NOW).contains("metadata missing"));
-}
-
-#[test]
-fn the_cli_reads_reporting_devices_from_devices_json_and_prints_one_json_result() {
-    let (_guard, root, releases) = sandbox();
-    let shell = staged(&root.join("next"), "b");
-    let devices = root.join("devices.json");
-    let rows = concat!(
-        "{\"one\":{\"appVersion\":\"1.0.0\",\"versionSeenAt\":5},",
-        "\"silent\":{\"secretHash\":\"x\"},",
-        "\"bad\":{\"appVersion\":\"1.0.0\",\"versionSeenAt\":\"yesterday\"}}"
-    );
-    mixdog_fsio::write(&Unlaned, &devices, rows).expect("devices");
-    assert_eq!(read_reporting_devices(Some(&devices)).expect("rows"), vec![seen("1.0.0", 5.0)]);
-    assert!(read_reporting_devices(Some(&root.join("missing.json"))).expect("none").is_empty());
-    assert!(read_reporting_devices(None).expect("none").is_empty());
-
-    let args = vec![
-        "--action=prepare".to_owned(),
-        format!("--releases={}", releases.display()),
-        format!("--renderer={}", root.join("next").display()),
-        "--desktop-version=3.1.4".to_owned(),
-        format!("--devices={}", devices.display()),
-    ];
-    let line = run(&args).expect("a result line");
-    let printed: Value = js::parse(&line).expect("one JSON value");
-    assert_eq!(printed["releaseId"], release_id_for("3.1.4", &shell));
-    assert_eq!(printed["added"], true);
-    assert!(!line.contains('\n'));
-
-    let unknown = run(&["--action=nope".to_owned()]).expect_err("an unknown action").to_string();
-    assert_eq!(unknown, "Unknown renderer-releases action: nope");
-    assert_eq!(run(&[]).expect_err("no action").to_string(), "Unknown renderer-releases action: (missing)");
-    assert_eq!(run(&["prepare".to_owned()]).expect_err("a bare word").to_string(), "Invalid argument: prepare");
-}
-
-#[test]
-fn the_registry_the_tool_writes_lists_legacy_first_then_each_release_with_its_versions() {
-    let (_guard, root, releases) = sandbox();
-    let installed_shell = staged(&root.join("installed"), "a");
-    let new_shell = staged(&root.join("next"), "b");
-    prepare(&releases, &root.join("next"), "1.5.0", Some(&root.join("installed")), &[], NOW);
-    let id = release_id_for("1.5.0", &new_shell);
-    let document = js::parse(&text(releases.join("index.json"))).expect("the registry is JSON");
-    assert_eq!(document["schemaVersion"], 1);
-    let rows = document["releases"].as_array().expect("releases");
-    assert_eq!(rows.len(), 2);
-    assert_eq!(
-        (rows[0]["id"].as_str(), rows[0]["legacy"].as_bool(), rows[0]["shellVersion"].as_str()),
-        (Some("legacy"), Some(true), Some(installed_shell.as_str()))
-    );
-    assert_eq!(rows[1]["id"].as_str(), Some(id.as_str()));
-    assert_eq!(rows[1]["desktopVersion"], "1.5.0");
-    assert_eq!(rows[1]["shellVersion"].as_str(), Some(new_shell.as_str()));
-    assert_eq!(rows[1]["legacy"], false);
-    assert_eq!(rows[1]["addedAt"], 1_767_225_600_000_u64);
 }

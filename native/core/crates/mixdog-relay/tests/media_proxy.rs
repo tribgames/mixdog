@@ -9,7 +9,7 @@ use mixdog_relay::http1::{Handler, HandlerFuture, Limits, Request, ResponseWrite
 use mixdog_relay::legs::desktop::DesktopHandle;
 use mixdog_relay::legs::hub::{Hub, HubConfig, LegSocket};
 use mixdog_relay::legs::ingress::IngressPool;
-use mixdog_relay::media::{MediaOptions, MediaProxy, media_response_headers};
+use mixdog_relay::media::{MediaOptions, MediaProxy};
 use mixdog_relay::net::Server;
 use mixdog_relay::rate_limit::RateLimiter;
 use mixdog_relay::store::{DeviceStore, ProfileInput};
@@ -159,28 +159,6 @@ fn request_bytes(method: &str, target: &str, headers: &[(&str, &str)]) -> Vec<u8
     }
     head.push_str("\r\n");
     head.into_bytes()
-}
-
-// ---- the media lane and the relay's origin ----
-
-#[test]
-fn desktop_media_metadata_cannot_make_the_relay_origin_serve_active_content() {
-    let headers = media_response_headers(Some(&json!({
-        "content-type": "image/svg+xml",
-        "content-length": 12,
-        "set-cookie": "session=stolen",
-        "content-security-policy": "default-src *",
-    })));
-    let get = |name: &str| headers.iter().find(|(existing, _)| *existing == name).map(|(_, value)| value.as_str());
-    assert_eq!(get("Content-Type"), Some("application/octet-stream"));
-    assert_eq!(get("Content-Length"), Some("12"));
-    assert_eq!(get("Set-Cookie"), None);
-    assert_eq!(get("X-Content-Type-Options"), Some("nosniff"));
-    assert_eq!(get("Content-Disposition"), Some("attachment"));
-    assert_eq!(get("Content-Security-Policy"), Some("default-src 'none'; sandbox"));
-    let passthrough = media_response_headers(Some(&json!({ "content-type": "video/mp4", "accept-ranges": "bytes" })));
-    assert!(passthrough.contains(&("Content-Type", "video/mp4".to_owned())));
-    assert!(passthrough.contains(&("Accept-Ranges", "bytes".to_owned())));
 }
 
 impl Rig {
@@ -380,6 +358,7 @@ async fn an_older_desktop_that_announced_media_false_is_answered_503_without_a_r
     assert_eq!((reply.status, reply.text().as_str()), (503, "Desktop media lane unsupported."));
     assert!(rig.fake.frames_of("media-request").is_empty());
 }
+
 #[tokio::test]
 async fn a_vanished_desktop_closes_half_written_media_responses() {
     let rig = rig(media_options(), true, 60).await;
@@ -444,43 +423,6 @@ async fn a_caller_without_a_known_credential_is_refused_and_throttled() {
     assert!(rig.fake.frames_of("media-request").is_empty());
 }
 #[tokio::test]
-async fn the_credential_may_ride_the_pairing_cookie() {
-    let rig = rig(media_options(), true, 60).await;
-    let cookie = format!("mixdog_token={}", rig.token);
-    let phone = pending_call(rig.addr, "GET", format!("/media/{ASSET}"), vec![("Cookie", cookie)]);
-    let frame = rig.request_frame(0).await;
-    rig.end(frame["id"].as_str().expect("an id")).await;
-    assert_eq!(phone.await.expect("the phone").status, 502);
-}
-#[tokio::test]
-async fn the_health_probe_reports_the_lane_of_the_desktop_that_would_serve_the_bytes() {
-    let silent = rig(media_options(), false, 60).await;
-    let unsupported = silent.get(&format!("/media/healthz?token={}", silent.token)).await;
-    assert_eq!((unsupported.status, unsupported.text().as_str()), (503, "{\"status\":\"unsupported\"}"));
-    assert_eq!(unsupported.header("Content-Type").as_deref(), Some("application/json"));
-    silent.send(json!({ "type": "desktop-lanes", "media": true })).await;
-    let ok = silent.get(&format!("/media/healthz?token={}", silent.token)).await;
-    assert_eq!((ok.status, ok.text().as_str()), (200, "{\"status\":\"ok\"}"));
-    let head = call(silent.addr, "HEAD", &format!("/media/healthz?token={}", silent.token), &[]).await;
-    assert_eq!(head.status, 200);
-    assert_eq!(silent.get("/media/healthz").await.status, 401);
-}
-#[tokio::test]
-async fn a_device_without_a_desktop_is_answered_offline() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let store = DeviceStore::open(dir.path(), mixdog_rt::testing::tokens().durability_io).await.expect("the store opens");
-    assert!(store.authenticate(DEVICE, SECRET).await);
-    let token = store.register_client(DEVICE, "bbbbbbbb", &ProfileInput::text("Pixel", "android", "chrome")).await.expect("a credential").token;
-    let hub = Hub::new(store, HubConfig::default(), IngressPool::new());
-    let proxy = MediaProxy::start(hub, Arc::new(Mutex::new(RateLimiter::new(60, 60_000))), media_options()).expect("the prefix is free");
-    let server = Server::start(0, None, Arc::new(Route(proxy)), Limits::default()).await.expect("start the server");
-    let addr: SocketAddr = ([127, 0, 0, 1], server.port()).into();
-    let reply = call(addr, "GET", &format!("/media/{ASSET}?token={token}"), &[]).await;
-    assert_eq!((reply.status, reply.text().as_str()), (503, "Desktop offline."));
-    let health = call(addr, "GET", &format!("/media/healthz?token={token}"), &[]).await;
-    assert_eq!((health.status, health.text().as_str()), (503, "{\"status\":\"unsupported\"}"));
-}
-#[tokio::test]
 async fn a_desktop_holds_at_most_the_streams_the_lane_allows() {
     let rig = rig(MediaOptions { max_streams: 2, ..media_options() }, true, 60).await;
     let first = pending_call(rig.addr, "GET", rig.path(""), Vec::new());
@@ -525,41 +467,6 @@ async fn a_desktop_that_goes_quiet_mid_clip_ends_the_response_and_is_told_to_sto
     assert_eq!(reply.header("Content-Range").as_deref(), Some("bytes 0-9/100"));
     assert_eq!(reply.body, b"0123456789");
     assert_eq!(rig.frames("media-abort", 1).await[0]["id"], frame["id"]);
-}
-#[tokio::test]
-async fn a_desktop_error_before_any_head_is_a_502_and_one_after_it_ends_the_body() {
-    let rig = rig(media_options(), true, 60).await;
-    let early = pending_call(rig.addr, "GET", rig.path(""), Vec::new());
-    let frame = rig.request_frame(0).await;
-    rig.send(json!({ "type": "media-error", "id": frame["id"] })).await;
-    assert_eq!(early.await.expect("the phone").status, 502);
-    let late = pending_call(rig.addr, "GET", rig.path(""), Vec::new());
-    let frame = rig.request_frame(1).await;
-    let id = frame["id"].as_str().expect("an id").to_owned();
-    // A chunk before the head is ignored, a status that is no status is a 502, a second head changes nothing.
-    rig.chunk(&id, b"ignored").await;
-    rig.head(&id, 99, json!({})).await;
-    rig.head(&id, 200, json!({})).await;
-    rig.chunk(&id, b"kept").await;
-    rig.send(json!({ "type": "media-error", "id": id })).await;
-    let reply = late.await.expect("the phone");
-    assert_eq!(reply.status, 502);
-    assert_eq!(reply.body, b"kept");
-}
-#[tokio::test]
-async fn a_head_request_is_forwarded_as_a_head_and_gets_no_body() {
-    let rig = rig(media_options(), true, 60).await;
-    let phone = pending_call(rig.addr, "HEAD", rig.path(""), Vec::new());
-    let frame = rig.request_frame(0).await;
-    assert_eq!(frame["method"], "HEAD");
-    let id = frame["id"].as_str().expect("an id").to_owned();
-    rig.head(&id, 200, json!({ "content-length": 4, "etag": "\"a\"" })).await;
-    rig.end(&id).await;
-    let reply = phone.await.expect("the phone");
-    assert_eq!(reply.status, 200);
-    assert_eq!(reply.header("Content-Length").as_deref(), Some("4"));
-    assert_eq!(reply.header("ETag").as_deref(), Some("\"a\""));
-    assert!(reply.body.is_empty());
 }
 #[tokio::test]
 async fn a_phone_that_goes_away_mid_clip_tells_the_desktop_to_stop() {

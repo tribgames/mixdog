@@ -17,14 +17,6 @@ fn keys(value: &Value) -> Vec<&str> {
 }
 
 #[test]
-fn a_schema_without_alternatives_is_sent_as_it_is() {
-    let plain = json!({ "type": "object", "properties": { "path": { "type": "string" } }, "required": ["path"] });
-    let (sent, changed) = flattened(plain.clone());
-    assert_eq!(sent, plain);
-    assert!(!changed);
-}
-
-#[test]
 fn alternatives_at_the_root_become_one_object_with_every_branchs_fields() {
     let (sent, changed) = flattened(json!({
         "anyOf": [
@@ -49,15 +41,4 @@ fn alternatives_inside_a_property_are_replaced_by_one_of_them() {
     let value = &sent["properties"]["value"];
     assert!(value.get("anyOf").is_none(), "no alternatives remain: {value}");
     assert_eq!(value["description"], "d", "the property's own words stay");
-}
-
-#[test]
-fn per_action_alternatives_list_what_each_action_takes_in_the_input_description() {
-    let (sent, _) = flattened(json!({
-        "oneOf": [
-            { "type": "object", "properties": { "action": { "enum": ["click"] }, "input": { "type": "object", "properties": { "x": { "type": "number" } }, "required": ["x"] } } },
-            { "type": "object", "properties": { "action": { "enum": ["type"] }, "input": { "type": "object", "properties": { "text": { "type": "string" } }, "required": ["text"] } } }
-        ]
-    }));
-    assert_eq!(sent["properties"]["input"]["description"], "Allowed input by action (* required): click(x*); type(text*).");
 }

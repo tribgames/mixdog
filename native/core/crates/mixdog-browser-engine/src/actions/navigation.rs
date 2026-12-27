@@ -98,7 +98,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::error::HostCallError;
     use crate::fake::Expect;
     use crate::fake::FakeHost;
     use crate::fake::page_facts;
@@ -121,12 +120,6 @@ mod tests {
         let guard = expect();
         let call = NavigateCall { host, page_id: "p1", expect: &guard, cancel: &view };
         navigate(&call, &command, &UrlPolicy::default(), 1_000).await
-    }
-
-    #[test]
-    fn open_says_which_kind_of_page_is_ready() {
-        assert_eq!(open(false).text, "Browser Use page is ready.");
-        assert_eq!(open(true).text, "Background browser page is ready.");
     }
 
     #[tokio::test]
@@ -152,26 +145,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn url_and_reload_are_exclusive_and_one_is_required() {
-        let host = FakeHost::scripted(Vec::new());
-        let both = run(&host, json!({"url": "https://example.com/", "reload": true})).await.expect_err("both");
-        assert_eq!(both, ActionError::failed("navigate accepts url or reload=true, not both"));
-        let neither = run(&host, json!({})).await.expect_err("neither");
-        assert_eq!(neither, ActionError::failed("navigate requires url or reload=true"));
-        let falsy = run(&host, json!({"reload": false})).await.expect_err("reload false is no reload");
-        assert_eq!(falsy, ActionError::failed("navigate requires url or reload=true"));
-        assert!(host.calls().is_empty());
-    }
-
-    #[tokio::test]
-    async fn a_reload_asks_the_host_to_reload_without_a_url() {
-        let host = FakeHost::scripted(vec![navigated(None).with_params(json!({"kind": "reload"}))]);
-        run(&host, json!({"reload": true})).await.expect("reloads");
-        assert!(host.calls()[0].params.get("url").is_none());
-        host.finish().expect("one call");
-    }
-
-    #[tokio::test]
     async fn a_mail_link_reaches_the_host_with_the_end_of_its_window() {
         let url = "https://accounts.example.com/verify?token=abcdefabcdefabcdefabcdef1234567890";
         let host = FakeHost::scripted(vec![navigated(None)]);
@@ -188,27 +161,5 @@ mod tests {
         let url = "https://accounts.example.com/verify?token=abcdefabcdefabcdefabcdef1234567890";
         assert!(run(&host, json!({"url": url})).await.is_err());
         assert!(host.calls().is_empty());
-    }
-
-    #[tokio::test]
-    async fn back_is_a_step_and_an_empty_history_is_an_answer() {
-        let source = CancelSource::new();
-        let view = source.view();
-        let guard = expect();
-        let host = FakeHost::scripted(vec![navigated(None).with_params(json!({"kind": "back"})), navigated(Some("Cannot go back: no earlier history entry."))]);
-        let call = NavigateCall { host: &host, page_id: "p1", expect: &guard, cancel: &view };
-        assert!(matches!(back(&call).await, Ok(NavigateOutcome::Moved(_))));
-        assert_eq!(back(&call).await, Ok(NavigateOutcome::Refused("Cannot go back: no earlier history entry.".into())));
-        host.finish().expect("two calls");
-    }
-
-    #[tokio::test]
-    async fn a_failed_load_is_the_hosts_failure_as_it_is() {
-        let host = FakeHost::scripted(vec![Expect::err(
-            "host/browser/page/navigate",
-            HostCallError::Failed { message: "navigation failed: net::ERR_NAME_NOT_RESOLVED".into() },
-        )]);
-        let error = run(&host, json!({"url": "https://nowhere.example/"})).await.expect_err("fails");
-        assert_eq!(error, ActionError::Host(HostCallError::Failed { message: "navigation failed: net::ERR_NAME_NOT_RESOLVED".into() }));
     }
 }

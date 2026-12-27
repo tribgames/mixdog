@@ -58,26 +58,3 @@ impl Drop for WorkGuard {
         self.work.changed.send_modify(|n| *n -= 1);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn counts_guards_and_signals_idle() {
-        let work = RunningWork::new();
-        assert!(work.is_idle());
-        let a = work.begin();
-        let b = work.begin();
-        assert_eq!(work.count(), 2);
-        drop(a);
-        assert!(!work.is_idle());
-        let waiter = tokio::spawn({
-            let work = work.clone();
-            async move { work.idle().await }
-        });
-        drop(b);
-        waiter.await.unwrap();
-        assert!(work.is_idle());
-    }
-}

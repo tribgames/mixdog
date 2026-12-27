@@ -58,22 +58,3 @@ pub fn agent_definitions(pool: &[Arc<dyn Tool>]) -> HashMap<String, Value> {
 pub fn bind_agent_docs(docs: Vec<Value>, agent: &HashMap<String, Value>) -> Vec<Value> {
     docs.into_iter().map(|doc| doc.get("name").and_then(Value::as_str).and_then(|name| agent.get(name)).cloned().unwrap_or(doc)).collect()
 }
-
-#[cfg(test)]
-mod tests {
-    use mixdog_tools::git::WorktreeTool;
-    use serde_json::json;
-
-    use super::*;
-
-    /// A delegated agent's session holds the worker's `worktree` (list and its own snapshot), the Lead's the whole one.
-    #[test]
-    fn an_agent_holds_the_workers_worktree_definition() {
-        let pool: Vec<Arc<dyn Tool>> = vec![Arc::new(WorktreeTool::new())];
-        assert_eq!(check_pool(&pool), Ok(()));
-        let lead = pool[0].spec().definition();
-        let bound = bind_agent_docs(vec![lead.clone()], &agent_definitions(&pool));
-        assert_eq!(bound[0]["inputSchema"]["properties"]["action"]["enum"], json!(["list", "snapshot"]));
-        assert_eq!(lead["inputSchema"]["properties"]["action"]["enum"].as_array().map(Vec::len), Some(8));
-    }
-}

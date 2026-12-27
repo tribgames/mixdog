@@ -284,8 +284,6 @@ struct World {
     data: PathBuf,
     /// Each request the Mixdog provider was sent.
     provider_requests: Arc<Mutex<Vec<Sent>>>,
-    /// The core's log.
-    log: PathBuf,
 }
 
 impl World {
@@ -319,7 +317,7 @@ impl World {
         desktop.route(&thread, &preset.provider, FAKE_MODEL).await;
         // The session's approval cards are shown to this client.
         desktop.call("thread/resume", json!({ "threadId": thread, "window": { "lastItems": 10 } })).await;
-        Self { core, desktop, shutdown, preset, thread, data, provider_requests, log: dir.join("daemon.log") }
+        Self { core, desktop, shutdown, preset, thread, data, provider_requests }
     }
 
     /// One prompt of the agent, asked once every turn asked before it has ended, to the end of its own turn; the client answers
@@ -338,21 +336,6 @@ impl World {
 
     fn header(&self) -> mixdog_store::schema::record::Header {
         self.core.real.directory.handle(&self.thread()).expect("the session is loaded").live_header().header().as_ref().clone()
-    }
-
-    /// The lines of the core's log that hold `part`, once there are any.
-    async fn logged(&self, part: &str) -> Vec<String> {
-        let deadline = tokio::time::Instant::now() + LIMIT;
-        loop {
-            self.core.flush_log().await;
-            let text = std::fs::read_to_string(&self.log).unwrap_or_default();
-            let lines: Vec<String> = text.lines().filter(|line| line.contains(part)).map(str::to_owned).collect();
-            if !lines.is_empty() {
-                return lines;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "the log never said {part:?}: {text}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
     }
 
     /// One turn of the session that its agent answers with how it was started.
@@ -454,35 +437,6 @@ fn a_handed_call_and_a_call_tool_each_run_once_through_the_sessions_own_gate_and
     );
 }
 
-#[test]
-#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
-fn a_route_pick_held_for_the_turn_that_leaves_the_agent_runs_the_turn_on_the_route_the_header_then_names() {
-    crate::compose_test_support::in_child(
-        module_path!(),
-        "a_route_pick_held_for_the_turn_that_leaves_the_agent_runs_the_turn_on_the_route_the_header_then_names",
-        runtime(),
-        |dir| async move {
-            let mut world = World::open(&dir).await;
-            world.agent_turn().await;
-            // The Maintainer's title request is no request of the agent's turn.
-            assert!(turn_requests(&world.provider_requests).is_empty(), "an agent's turn sends the Mixdog provider nothing");
-
-            // The pick is held for the next turn: the session's header is the agent's until that turn starts.
-            world.desktop.route(&world.thread, PROVIDER, MODEL).await;
-            assert_eq!(world.header().get("provider").and_then(Value::as_str), Some(world.preset.provider.as_str()));
-            // A prompt queued behind the agent's running turn is taken by that turn, on the agent.
-            world.desktop.turns_ended(&world.thread).await;
-            world.desktop.ask(&world.thread, "over to the provider").await;
-
-            let requests = world.provider_requests.clone();
-            until("the Mixdog provider's request", || turn_requests(&requests).iter().any(|line| line.starts_with("POST")).then_some(())).await;
-            assert_eq!(world.header().get("provider").and_then(Value::as_str), Some(PROVIDER));
-            assert!(world.core.real.acp_agents.running(&world.thread()).is_none(), "the agent's process outlived the session's move off its route");
-            world.shutdown.run().await;
-        },
-    );
-}
-
 /// An agent's model is saved as a workflow agent's route as a provider's is, and a worker spawned on it runs its turn in the agent, on
 /// that model: the Mixdog provider is sent no turn.
 #[test]
@@ -513,37 +467,6 @@ fn a_worker_whose_saved_route_is_an_agents_model_runs_its_turn_in_the_agent() {
             world.desktop.ask(&world.thread, &prompt).await;
             let items = world.desktop.until_shown(&world.thread, "model=m2").await;
             assert!(turn_requests(&world.provider_requests).is_empty(), "a turn was sent to the Mixdog provider: {items}");
-            world.shutdown.run().await;
-        },
-    );
-}
-
-/// The title of a session on an agent's route is asked of the Maintainer's route, the Mixdog provider here, which refuses it: the session
-/// keeps the title its first prompt gave it, and the core's log says once that the title failed.
-#[test]
-#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
-fn a_session_on_an_agents_route_is_titled_through_the_maintainers_route() {
-    crate::compose_test_support::in_child(
-        module_path!(),
-        "a_session_on_an_agents_route_is_titled_through_the_maintainers_route",
-        runtime(),
-        |dir| async move {
-            let mut world = World::open(&dir).await;
-            world.agent_turn().await;
-
-            let requests = world.provider_requests.clone();
-            until("the title request", || requests.lock().unwrap().iter().any(|sent| sent.title).then_some(())).await;
-            assert!(turn_requests(&requests).is_empty(), "the agent's turn was sent to the Mixdog provider: {:?}", requests.lock().unwrap());
-            let failed = world.logged(&format!("[mixdog] llm-title failed id={} stage=first", world.thread)).await;
-            assert_eq!(world.logged(&format!("[mixdog] llm-title start id={} stage=first", world.thread)).await.len(), 1);
-
-            // A second turn is no first prompt: nothing is asked again.
-            world.turn("whoami").await;
-            assert_eq!(world.logged("[mixdog] llm-title failed").await, failed, "one failure line");
-            assert_eq!(failed.len(), 1, "{failed:?}");
-            assert_eq!(requests.lock().unwrap().iter().filter(|sent| sent.title).count(), 1);
-            assert_eq!(world.header().get("title").and_then(Value::as_str), Some("whoami"));
-            assert_eq!(world.header().get("generatedTitleStage"), None);
             world.shutdown.run().await;
         },
     );

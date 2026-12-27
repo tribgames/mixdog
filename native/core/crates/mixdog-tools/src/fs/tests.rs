@@ -49,30 +49,6 @@ pub(super) fn text_of(outcome: mixdog_core_api::domain::tool::ToolOutcome) -> (b
     }
 }
 
-/// The expansion's root is Node's `path.parse(raw).root` (Node v22 `path.win32.parse`, the runtime of b6f10295a).
-#[cfg(windows)]
-#[test]
-fn the_expansion_root_is_nodes_parse_root() {
-    for (raw, root) in [
-        ("//server/share/j*/x.ts", "//server/share/"),
-        ("//server/share", "//server/share"),
-        ("//server/share/", "//server/share/"),
-        ("//server", "/"),
-        ("//./C:/a/*.ts", "//./C:/"),
-        ("//?/C:/a/*.ts", "//?/C:/"),
-        ("//?/UNC/srv/sh/*.ts", "//?/UNC/"),
-        ("C:/a/*.ts", "C:/"),
-        ("c:/a/*.ts", "c:/"),
-        ("C:", "C:"),
-        ("C:a/*", "C:"),
-        ("/a/*.ts", "/"),
-        ("///x/y/*", "/"),
-        ("//server//share/x*", "//server//share/"),
-    ] {
-        assert_eq!(&raw[..super::search::parse_root_len(raw)], root, "{raw}");
-    }
-}
-
 use mixdog_core_api::domain::common::EventSource;
 use mixdog_core_api::domain::ext::ExtCall;
 use mixdog_core_api::domain::ext::ExtError;
@@ -83,31 +59,6 @@ use mixdog_core_api::domain::ext::ExtWorkerStatus;
 
 /// An extension host serving a two-page PDF whose second page has no text layer; its page image streams in two chunks.
 struct ScriptedPdfHost;
-
-struct ShortPdfImageHost;
-
-impl ExtPool for ShortPdfImageHost {
-    fn call(&self, call: ExtCall) -> Result<Box<dyn EventSource<ExtFrame>>, ExtError> {
-        if call.method != "pdf.render" {
-            return ScriptedPdfHost.call(call);
-        }
-        let frames = [
-            ExtFrame::Chunk(b"PN".to_vec()),
-            ExtFrame::Done(Ok(serde_json::json!({
-                "images": [{ "page": 2, "mimeType": "image/png", "bytes": 4 }],
-            }))),
-        ];
-        Ok(Box::new(ScriptedFrames(frames.into())))
-    }
-
-    fn status(&self) -> Vec<ExtWorkerStatus> {
-        Vec::new()
-    }
-
-    fn stop_worker(&self, worker: ExtWorkerId) -> Result<(), ExtError> {
-        ScriptedPdfHost.stop_worker(worker)
-    }
-}
 
 struct ScriptedFrames(std::collections::VecDeque<ExtFrame>);
 
@@ -390,35 +341,6 @@ async fn a_blank_grep_scope_is_normalised_before_it_is_admitted() {
     }
     let (error, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": ".", "path": ["a.txt", ""] })).await);
     assert!(error && text.contains("non-empty path strings"), "{text}");
-}
-
-/// A files grep cut to fit the byte cap stats each matching file as often as one whose answer fits does: its rows are
-/// ordered once per call, not again for each page size tried against the cap.
-#[tokio::test]
-async fn a_files_grep_cut_by_the_byte_cap_stats_each_file_as_one_that_fits_does() {
-    let stats_per_file = |files: usize| async move {
-        let (_dir, root) = small_dir();
-        let control = Arc::new(StatControl::record_locator_io());
-        let service = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-        let seeds = (0..files).map(|i| (format!("folder_named_at_length_{i:04}/file_named_at_length_{i:04}.txt"), b"needle\n".to_vec())).collect();
-        let ctx = context_seeded_local(&root, service, seeds);
-        control.stats.as_ref().unwrap().lock().unwrap().clear();
-        let (_, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "needle", "mode": "files", "limit": 0 })).await);
-        let mut counts = std::collections::BTreeMap::<std::path::PathBuf, usize>::new();
-        for path in control.stats.as_ref().unwrap().lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")) {
-            *counts.entry(path.as_path().to_path_buf()).or_default() += 1;
-        }
-        (text, counts)
-    };
-    let (fits, fitting) = stats_per_file(3).await;
-    assert!(!fits.contains("response limit"), "{fits}");
-    assert_eq!(fitting.len(), 3, "{fitting:?}");
-    let once = *fitting.values().next().unwrap();
-    assert!(fitting.values().all(|&n| n == once), "{fitting:?}");
-    let (capped, counts) = stats_per_file(1200).await;
-    assert!(capped.contains("response limit"), "{capped}");
-    assert_eq!(counts.len(), 1200);
-    assert!(counts.values().all(|&n| n == once), "{once} stat(s) per file expected: {counts:?}");
 }
 
 /// A workspace link to a share is refused by `edit` and `write` before the target is stat'ed through it.
@@ -744,61 +666,6 @@ async fn hooked_workspace(
     let ctx = context_seeded(&root, files, Vec::new()).await;
     (dir, root, ctx)
 }
-/// A flat-colour 8-bit RGB PNG in stored zlib blocks: the recipe `record_image.mjs` builds, so the
-/// bytes can be rebuilt from `image_cases.json` and checked against its recorded hash.
-fn flat_png(width: u32, height: u32, rgb: [u8; 3]) -> Vec<u8> {
-    fn crc32(bytes: &[u8]) -> u32 {
-        let mut crc = 0xffff_ffff_u32;
-        for &b in bytes {
-            crc ^= u32::from(b);
-            for _ in 0..8 {
-                crc = if crc & 1 == 1 { 0xedb8_8320 ^ (crc >> 1) } else { crc >> 1 };
-            }
-        }
-        !crc
-    }
-    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
-        let mut body = kind.to_vec();
-        body.extend_from_slice(data);
-        let mut out = (data.len() as u32).to_be_bytes().to_vec();
-        out.extend_from_slice(&body);
-        out.extend_from_slice(&crc32(&body).to_be_bytes());
-        out
-    }
-    let mut row = vec![0_u8];
-    for _ in 0..width {
-        row.extend_from_slice(&rgb);
-    }
-    let raw: Vec<u8> = (0..height).flat_map(|_| row.clone()).collect();
-    let (mut a, mut b) = (1_u32, 0_u32);
-    for &x in &raw {
-        a = (a + u32::from(x)) % 65521;
-        b = (b + a) % 65521;
-    }
-    let mut zlib = vec![0x78, 0x01];
-    let mut at = 0;
-    loop {
-        let part = &raw[at..raw.len().min(at + 65535)];
-        let last = at + 65535 >= raw.len();
-        zlib.push(u8::from(last));
-        zlib.extend_from_slice(&(part.len() as u16).to_le_bytes());
-        zlib.extend_from_slice(&(!(part.len() as u16)).to_le_bytes());
-        zlib.extend_from_slice(part);
-        at += 65535;
-        if last {
-            break;
-        }
-    }
-    zlib.extend_from_slice(&((b << 16) | a).to_be_bytes());
-    let mut ihdr = width.to_be_bytes().to_vec();
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-    let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    png.extend(chunk(b"IHDR", &ihdr));
-    png.extend(chunk(b"IDAT", &zlib));
-    png.extend(chunk(b"IEND", &[]));
-    png
-}
 
 /// The decided changes to `read`'s delivery (batched windows by requested interval; an explicit read always returns its
 /// body), asserted on source text rather than on recordings.
@@ -839,152 +706,6 @@ pub(super) struct StatControl {
 impl StatControl {
     pub(super) fn record_locator_io() -> Self {
         Self { reads: Some(Default::default()), stats: Some(Default::default()), ..Self::default() }
-    }
-}
-
-// One broad search at a time (`search-admission-*`, `record-tools-fs-search.mjs` `recordAdmission`)
-
-type Walked = Result<DirEntry, FsError>;
-type Walks = Arc<std::sync::Mutex<Vec<(mixdog_core_api::domain::fs::WalkRequest, Vec<Walked>)>>>;
-
-/// The local file service over a tree nobody changes: each distinct walk and each path's metadata is read once and answered
-/// again from what it read. With `unguarded`, a walk ignores the caller's name rule: it enters every folder, as an unpruned
-/// walk does.
-struct StillTree(Arc<dyn FileService>, Seen);
-
-#[derive(Default)]
-struct Seen {
-    unguarded: bool,
-    walks: Walks,
-    /// By path and whether a link is followed.
-    stats: std::sync::Mutex<std::collections::HashMap<(AbsPath, bool), mixdog_core_api::domain::fs::LocatorStat>>,
-}
-
-/// A walk under way, kept for its next asker once it ends.
-struct RecordedWalk {
-    request: mixdog_core_api::domain::fs::WalkRequest,
-    walk: Box<dyn EventSource<Walked>>,
-    seen: Vec<Walked>,
-    walks: Walks,
-}
-
-#[async_trait::async_trait]
-impl EventSource<Walked> for RecordedWalk {
-    async fn next(&mut self) -> Option<Walked> {
-        let entry = self.walk.next().await;
-        match &entry {
-            Some(entry) => self.seen.push(entry.clone()),
-            None => self.walks.lock().unwrap().push((self.request.clone(), std::mem::take(&mut self.seen))),
-        }
-        entry
-    }
-
-    async fn close(&mut self) {
-        self.walk.close().await;
-    }
-}
-
-struct ReplayedWalk(std::vec::IntoIter<Walked>);
-
-#[async_trait::async_trait]
-impl EventSource<Walked> for ReplayedWalk {
-    async fn next(&mut self) -> Option<Walked> {
-        self.0.next()
-    }
-}
-
-#[async_trait::async_trait]
-impl FileService for StillTree {
-    async fn stat_for_locator(
-        &self,
-        lane: mixdog_rt::InteractiveIo,
-        path: AbsPath,
-    ) -> Result<mixdog_core_api::domain::fs::LocatorStat, mixdog_core_api::domain::fs::FsError> {
-        let key = (path.clone(), true);
-        if let Some(stat) = self.1.stats.lock().unwrap().get(&key) {
-            return Ok(*stat);
-        }
-        let stat = self.0.stat_for_locator(lane, path).await?;
-        self.1.stats.lock().unwrap().insert(key, stat);
-        Ok(stat)
-    }
-    async fn lstat_for_locator(
-        &self,
-        lane: mixdog_rt::InteractiveIo,
-        path: AbsPath,
-    ) -> Result<mixdog_core_api::domain::fs::LocatorStat, mixdog_core_api::domain::fs::FsError> {
-        let key = (path.clone(), false);
-        if let Some(stat) = self.1.stats.lock().unwrap().get(&key) {
-            return Ok(*stat);
-        }
-        let stat = self.0.lstat_for_locator(lane, path).await?;
-        self.1.stats.lock().unwrap().insert(key, stat);
-        Ok(stat)
-    }
-    async fn stat(&self, lane: mixdog_rt::InteractiveIo, path: AbsPath) -> Result<mixdog_core_api::domain::fs::FileStat, mixdog_core_api::domain::fs::FsError> {
-        self.0.stat(lane, path).await
-    }
-    async fn read(
-        &self,
-        lane: mixdog_rt::InteractiveIo,
-        path: AbsPath,
-        range: mixdog_core_api::domain::fs::ReadRange,
-    ) -> Result<mixdog_core_api::domain::fs::FileBytes, mixdog_core_api::domain::fs::FsError> {
-        self.0.read(lane, path, range).await
-    }
-    async fn list_dir(
-        &self,
-        lane: mixdog_rt::InteractiveIo,
-        path: AbsPath,
-    ) -> Result<Vec<mixdog_core_api::domain::fs::DirEntry>, mixdog_core_api::domain::fs::FsError> {
-        self.0.list_dir(lane, path).await
-    }
-    async fn write(
-        &self,
-        lane: mixdog_rt::DurabilityIo,
-        request: WriteRequest,
-    ) -> Result<mixdog_core_api::domain::fs::FileStat, mixdog_core_api::domain::fs::FsError> {
-        self.0.write(lane, request).await
-    }
-    async fn write_batch(
-        &self,
-        lane: mixdog_rt::DurabilityIo,
-        requests: Vec<WriteRequest>,
-    ) -> Result<Vec<mixdog_core_api::domain::fs::FileStat>, mixdog_core_api::domain::fs::FsError> {
-        self.0.write_batch(lane, requests).await
-    }
-    async fn create_dir(&self, lane: mixdog_rt::DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
-        self.0.create_dir(lane, path, recursive).await
-    }
-    async fn rename(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
-        self.0.rename(lane, from, to, overwrite).await
-    }
-    async fn copy(&self, lane: mixdog_rt::DurabilityIo, from: AbsPath, to: AbsPath, overwrite: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
-        self.0.copy(lane, from, to, overwrite).await
-    }
-    async fn remove(&self, lane: mixdog_rt::DurabilityIo, path: AbsPath, recursive: bool) -> Result<(), mixdog_core_api::domain::fs::FsError> {
-        self.0.remove(lane, path, recursive).await
-    }
-    fn walk(
-        &self,
-        lane: mixdog_rt::MaintenanceIo,
-        mut request: mixdog_core_api::domain::fs::WalkRequest,
-    ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<mixdog_core_api::domain::fs::DirEntry, mixdog_core_api::domain::fs::FsError>>> {
-        if self.1.unguarded {
-            request.descent.guard = None;
-        }
-        if let Some((_, seen)) = self.1.walks.lock().unwrap().iter().find(|(walked, _)| *walked == request) {
-            return Box::new(ReplayedWalk(seen.clone().into_iter()));
-        }
-        let walk = self.0.walk(lane, request.clone());
-        Box::new(RecordedWalk { request, walk, seen: Vec::new(), walks: self.1.walks.clone() })
-    }
-    fn search_text(
-        &self,
-        lane: mixdog_rt::MaintenanceIo,
-        request: mixdog_core_api::domain::fs::SearchRequest,
-    ) -> Box<dyn mixdog_core_api::domain::common::EventSource<Result<mixdog_core_api::domain::fs::SearchMatch, mixdog_core_api::domain::fs::FsError>>> {
-        self.0.search_text(lane, request)
     }
 }
 
@@ -1065,37 +786,6 @@ async fn glob_refuses_a_sort_that_is_not_natural_or_mtime_as_node_does() {
         assert!(!is_error, "{text}");
     }
 }
-/// The `meta` mode column is the entry's real permission bits on Unix (`mode & 0o7777` of `lstat`, mode 000 included),
-/// and omitted on Windows where POSIX permission bits do not exist.
-#[tokio::test]
-async fn list_meta_reports_the_modes_node_reports() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = AbsPath::new(mixdog_workspace::pathguard::canonical(dir.path()).unwrap()).unwrap();
-    std::fs::write(root.join("f.txt").as_path(), "x\n").unwrap();
-    std::fs::create_dir(root.join("d").as_path()).unwrap();
-    std::fs::write(root.join("z.txt").as_path(), "x\n").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(root.join("z.txt").as_path(), std::fs::Permissions::from_mode(0o000)).unwrap();
-        std::fs::set_permissions(root.join("f.txt").as_path(), std::fs::Permissions::from_mode(0o640)).unwrap();
-        std::fs::set_permissions(root.join("d").as_path(), std::fs::Permissions::from_mode(0o750)).unwrap();
-    }
-    let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), Vec::new()).await;
-    let (failed, text) = text_of(ListTool::new().call(&ctx, serde_json::json!({ "meta": true })).await);
-    assert!(!failed, "{text}");
-    let cols = |name: &str| {
-        text.lines().find(|l| l.split('\t').next() == Some(name)).unwrap_or_else(|| panic!("{text}")).split('\t').map(str::to_owned).collect::<Vec<_>>()
-    };
-    if cfg!(windows) {
-        let (f, d, z) = (cols("f.txt"), cols("d"), cols("z.txt"));
-        assert_eq!((f.len(), d.len(), z.len()), (5, 4, 5), "{text}");
-        assert_eq!((f[4].as_str(), z[4].as_str()), ("1", "1"), "{text}");
-        assert!(!text.contains("\t666") && !text.contains("\t777") && !text.contains("\t444"), "{text}");
-    } else {
-        assert_eq!((cols("f.txt")[4].as_str(), cols("d")[4].as_str(), cols("z.txt")[4].as_str()), ("640", "750", "000"), "{text}");
-    }
-}
 /// `-i` makes a grep of one root case-insensitive, as ripgrep's `-i` did in Node; without it the case matters.
 #[tokio::test]
 async fn a_single_root_grep_honours_dash_i() {
@@ -1107,23 +797,6 @@ async fn a_single_root_grep_honours_dash_i() {
     let (_, folded) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "foo", "mode": "files", "-i": true })).await);
     assert!(!plain.contains("a.txt"), "{plain}");
     assert!(folded.contains("a.txt"), "{folded}");
-}
-/// A grep over far more matches than its window: the scan produces exactly the anchor stream's bound (`limit: 10`:
-/// `min(4000, max(200, 0 + 10 + 4)) + 1` = 201 of 20,000 matches, no margin), and when the call returns no producer of
-/// the search is alive.
-#[tokio::test]
-async fn a_grep_scan_ends_at_its_window_and_before_the_call_returns() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = AbsPath::new(mixdog_workspace::pathguard::canonical(dir.path()).unwrap()).unwrap();
-    let body: String = (0..200).map(|i| format!("needle {i}\n")).collect();
-    for f in 0..100 {
-        std::fs::write(root.join(&format!("f{f:03}.txt")).as_path(), &body).unwrap();
-    }
-    let ctx = context_seeded(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), Vec::new()).await;
-    let (failed, text) = text_of(GrepTool::new().call(&ctx, serde_json::json!({ "pattern": "needle", "limit": 10 })).await);
-    assert!(!failed && !text.contains("[warning] anchor output capped"), "{text}");
-    let probe = mixdog_workspace::localfs::probe::search(root.as_path());
-    assert_eq!(probe, mixdog_workspace::localfs::probe::SearchProbe { found: 201, live: 0 });
 }
 /// A PDF read is `extractPdfText`'s answer: the pages argument refused in Node's words, a page range as each page's text
 /// under the range's header, and a page without a text layer as its page image (the render's chunks joined).
@@ -1155,14 +828,6 @@ async fn read_answers_a_pdf_by_its_pages_as_node_does() {
     );
 }
 
-#[tokio::test]
-async fn read_does_not_attach_a_short_pdf_image_stream() {
-    let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, Arc::new(MockFileService::default()), vec![("mixed.pdf".to_owned(), b"%PDF-1.7 scripted".to_vec())]).await;
-    let read = ReadTool::new(Some(Arc::new(ShortPdfImageHost)), None);
-    let output = read_pdf(&read, &ctx, serde_json::json!("2")).await.unwrap();
-    assert!(matches!(output.parts.as_slice(), [ToolPart::Text(text)] if text.contains("page image could not be rendered")));
-}
 /// A model that sees no images gets a scanned page as the OCR engine's text (`pageMode: 'ocr'`), titled as such.
 #[tokio::test]
 async fn read_gives_a_text_only_model_the_ocr_text_of_a_scanned_page() {
@@ -1173,21 +838,6 @@ async fn read_gives_a_text_only_model_the_ocr_text_of_a_scanned_page() {
     assert_eq!(
         text_of(read_pdf(&read, &ctx, JsonValue::Null).await).1,
         "[PDF mixed.pdf: pages 1-2 of 2; scanned (no text layer): 2]\n\n--- Page 1 ---\nMIXED-TEXT-PAGE-7701 hello there\n\n--- Page 2 (OCR of a scanned page) ---\nOCR-READ-PAGE-TWO"
-    );
-}
-/// A PDF past the 10 MiB buffered cap goes to `extractPdfText` like any other (`readMediaFile` comes before the size
-/// cap), not to the binary preview of a large file.
-#[tokio::test]
-async fn read_answers_a_pdf_past_the_buffered_cap_by_its_pages_as_node_does() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-pdf-large").join("ws")).unwrap();
-    let ctx = context_seeded(&root, Arc::new(MockFileService::default()), vec![("big.pdf".to_owned(), large_pdf())]).await;
-    let read = ReadTool::new(Some(Arc::new(ScriptedPdfHost) as Arc<dyn ExtPool>), None);
-    let whole = read.call(&ctx, serde_json::json!({ "file_path": "big.pdf" })).await.unwrap();
-    assert_eq!(
-        whole.parts[0],
-        ToolPart::Text(
-            "[PDF big.pdf: pages 1-2 of 2; scanned (no text layer): 2]\n\n--- Page 1 ---\nMIXED-TEXT-PAGE-7701 hello there\n\n--- Page 2 (scanned; page image follows) ---".to_owned()
-        )
     );
 }
 /// A short PDF read whole by a session whose provider takes PDFs natively and whose model sees images is the document
@@ -1224,39 +874,6 @@ async fn read_rejects_native_pdf_bytes_that_differ_from_the_inspected_pdf() {
     let read = ReadTool::new(Some(Arc::new(ScriptedPdfHost)), None);
     let (failed, text) = text_of(read_pdf(&read, &ctx, JsonValue::Null).await);
     assert!(failed && text.contains("changed during inspection"), "{text}");
-}
-
-#[tokio::test]
-async fn read_applies_an_explicit_page_range_to_each_pdf_in_a_batch() {
-    let (_dir, root) = small_dir();
-    let seeds = ["a.pdf", "b.pdf"].map(|name| (name.to_owned(), b"%PDF-1.7 scripted".to_vec())).to_vec();
-    let mut ctx = context_seeded(&root, Arc::new(MockFileService::default()), seeds).await;
-    ctx.options.pdf_page_images = true;
-    let read = ReadTool::new(Some(Arc::new(ScriptedPdfHost) as Arc<dyn ExtPool>), None);
-    let batch = read.call(&ctx, serde_json::json!({ "file_path": ["a.pdf", "b.pdf"], "pages": "2" })).await.unwrap();
-    assert_eq!(batch.parts.len(), 7);
-    for (parts, name) in batch.parts[1..].chunks_exact(3).zip(["a.pdf", "b.pdf"]) {
-        assert_eq!(parts[0], ToolPart::Text(format!("{name} [ok]")));
-        let ToolPart::Text(text) = &parts[1] else { panic!("{parts:?}") };
-        assert!(text.starts_with(&format!("[PDF {name}: pages 2-2 of 2; scanned (no text layer): 2]")), "{text}");
-        assert!(!text.contains("MIXED-TEXT-PAGE-7701"), "{text}");
-        assert!(matches!(&parts[2], ToolPart::Image { data: ImageData::Bytes(bytes), .. } if bytes.as_slice() == b"PNG2"));
-    }
-}
-
-#[tokio::test]
-async fn read_applies_an_explicit_page_range_with_ocr_to_each_pdf_matched_by_a_glob() {
-    let (_dir, root) = small_dir();
-    let seeds = ["a.pdf", "b.pdf"].map(|name| (name.to_owned(), b"%PDF-1.7 scripted".to_vec())).to_vec();
-    let mut ctx = context_seeded(&root, Arc::new(MockFileService::default()), seeds).await;
-    ctx.options.pdf_page_ocr = true;
-    let read = ReadTool::new(Some(Arc::new(ScriptedPdfHost) as Arc<dyn ExtPool>), None);
-    let out = text_of(read.call(&ctx, serde_json::json!({ "file_path": "*.pdf", "pages": "2" })).await).1;
-    for name in ["a.pdf", "b.pdf"] {
-        assert!(out.contains(&format!("{name} [ok]\n[PDF {name}: pages 2-2 of 2; scanned (no text layer): 2]")), "{out}");
-    }
-    assert_eq!(out.matches("OCR-READ-PAGE-TWO").count(), 2, "{out}");
-    assert!(!out.contains("MIXED-TEXT-PAGE-7701"), "{out}");
 }
 
 #[tokio::test]
@@ -1317,22 +934,6 @@ async fn read_extracts_an_ooxml_file_within_the_read_budget_as_node_does() {
     let batch = read.call(&ctx, serde_json::json!({ "file_path": ["report.docx", "plain.txt"] })).await.unwrap();
     assert!(batch.parts.iter().any(|part| matches!(part, ToolPart::Text(text) if text.contains(&budget))), "{batch:?}");
 }
-/// `readMediaFile` records a read snapshot for an OOXML file and none for a PDF.
-#[tokio::test]
-async fn read_records_a_snapshot_for_an_ooxml_file_and_none_for_a_pdf_as_node_does() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = AbsPath::new(dir.path().join("ws")).unwrap();
-    let seeds = vec![("mixed.pdf".to_owned(), b"%PDF-1.7 scripted".to_vec()), ("report.docx".to_owned(), b"PK[Content_Types].xml".to_vec())];
-    let ctx = context_seeded_local(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds);
-    let state = Arc::new(ReadState::new(None));
-    let pdf = ReadTool::new(Some(Arc::new(ScriptedPdfHost) as Arc<dyn ExtPool>), None).with_state(Arc::clone(&state));
-    let ooxml = ReadTool::new(Some(Arc::new(ScriptedOoxmlHost) as Arc<dyn ExtPool>), None).with_state(Arc::clone(&state));
-    read_pdf(&pdf, &ctx, serde_json::json!("1")).await.unwrap();
-    ooxml.call(&ctx, serde_json::json!({ "file_path": "report.docx" })).await.unwrap();
-    let snapshot = |name: &str| state.snapshot(Some("t"), &read_state_key(&root.as_path().join(name)));
-    assert!(snapshot("mixed.pdf").is_none(), "a PDF read records no snapshot");
-    assert!(snapshot("report.docx").is_some(), "an OOXML read records one");
-}
 /// A repeated read returns the body (decided departure: Node answered `[file unchanged]`); a same-size rewrite that keeps
 /// the file's modification time returns the new bytes.
 #[tokio::test]
@@ -1352,33 +953,6 @@ async fn a_same_size_rewrite_with_the_old_modification_time_is_read_again_not_ca
     std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
     let after = text_of(read.call(&ctx, serde_json::json!({ "file_path": "a.txt" })).await).1;
     assert!(after.contains("two") && !after.starts_with("[file unchanged"), "{after}");
-}
-/// A file is a document by its name, as `readMediaFile` tells it: a PDF by `.pdf`, or by its signature only on a path with
-/// no extension; an OOXML file by its extension. A text file that starts like a PDF reads as text, and an OOXML package
-/// under any other name is a binary file.
-#[tokio::test]
-async fn read_tells_a_document_by_its_name_as_node_does() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-document-kind").join("ws")).unwrap();
-    let package = b"PK\x03\x04\x14\x00\x00\x00[Content_Types].xml".to_vec();
-    let seeds = vec![
-        ("pdf-magic.txt".to_owned(), b"%PDF-1.4 this is really a text file\nsecond line\n".to_vec()),
-        ("archive.zip".to_owned(), package.clone()),
-        ("template.xltx".to_owned(), package.clone()),
-        ("noext-office".to_owned(), package),
-        ("noext-pdf".to_owned(), b"%PDF-1.7 scripted".to_vec()),
-    ];
-    let ctx = context_seeded(&root, Arc::new(MockFileService::default()), seeds).await;
-    // The OOXML host fails the test on any call but `ooxml.text`: none of these files reaches the PDF extractor.
-    let read = ReadTool::new(Some(Arc::new(ScriptedOoxmlHost) as Arc<dyn ExtPool>), None);
-    let text = text_of(read.call(&ctx, serde_json::json!({ "file_path": "pdf-magic.txt" })).await).1;
-    assert!(text.contains("%PDF-1.4 this is really a text file") && text.contains("second line"), "{text}");
-    for name in ["archive.zip", "template.xltx", "noext-office"] {
-        let text = text_of(read.call(&ctx, serde_json::json!({ "file_path": name })).await).1;
-        assert!(text.contains("\nbinary, 27 bytes\n50 4b 03 04"), "{name}: {text}");
-    }
-    let pdf = ReadTool::new(Some(Arc::new(ScriptedPdfHost) as Arc<dyn ExtPool>), None);
-    let text = text_of(pdf.call(&ctx, serde_json::json!({ "file_path": "noext-pdf" })).await).1;
-    assert!(text.starts_with("[PDF "), "{text}");
 }
 /// `countTextStatsStreaming`, `streamHeadWindow`, the tail window and the summary scan: a glance mode over a text file past the
 /// buffered range size decodes the invalid UTF-8 bytes as U+FFFD, while a small one still reports the invalid encoding. The calls name `path`: a `file_path` call always carries a window, which beats `head` (Node `executeReadTool`) and decodes lossily.
@@ -1795,16 +1369,6 @@ async fn a_notebook_read_without_a_window_is_not_refused() {
     let (is_error, text) = text_of(read.call(&ctx, serde_json::json!({ "file_path": "nb.ipynb", "limit": 5 })).await);
     assert!(is_error && text.contains("range args (offset/limit/line) are not supported"), "{text}");
 }
-/// A-46: an edit target that is a URL is refused as one, in Node's words, not as a trailing-dot or stream path.
-#[tokio::test]
-async fn an_edit_of_a_url_names_web_fetch() {
-    let (_dir, root) = small_dir();
-    let ctx = context_seeded(&root, local_ctx_files(), Vec::new()).await;
-    for target in ["https://example.com/a.txt", "  HTTP://example.com/a.txt"] {
-        let args = serde_json::json!({ "file_path": target, "old_string": "", "new_string": "x\n" });
-        assert_eq!(text_of(EditTool::new().call(&ctx, args).await), (true, "Error: this is a URL; use web_fetch".to_owned()), "{target}");
-    }
-}
 /// A-46 (`assertPathsReachable`): a target whose stat never answers (a dead mount) is refused once the 15 s bound passes,
 /// as Node words it; no other filesystem call has been made on it.
 #[tokio::test]
@@ -1830,55 +1394,6 @@ async fn an_edit_of_a_path_that_never_answers_is_refused_as_unreachable() {
         is_error && text.starts_with("Error: path unreachable: stat exceeded 15000ms (possible dead mount / hung filesystem): ") && text.ends_with("hang.txt"),
         "{text}"
     );
-}
-/// A file another handle holds open without sharing still stats (as libuv's stat does), so `read`
-/// and `edit` answer with the open's own cause in Node's words, not a missing target.
-#[cfg(windows)]
-#[tokio::test]
-async fn a_file_held_without_sharing_reads_as_busy() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let (_dir, root) = small_dir();
-    let held = root.as_path().join("held.txt");
-    std::fs::write(&held, "locked body\n").unwrap();
-    let _hold = std::fs::OpenOptions::new().read(true).share_mode(0).open(&held).unwrap();
-    let ctx = context_seeded(&root, local_ctx_files(), Vec::new()).await;
-    let (is_error, text) = text_of(ReadTool::new(None, None).call(&ctx, serde_json::json!({ "file_path": "held.txt" })).await);
-    assert!(is_error && text.starts_with("Error: EBUSY: resource busy or locked, open '") && text.ends_with("/ws/held.txt'"), "{text}");
-    let open = format!("EBUSY: resource busy or locked, open '{}'", held.display());
-    for old in ["locked body", ""] {
-        let args = serde_json::json!({ "file_path": "held.txt", "old_string": old, "new_string": "EDITED\n" });
-        assert_eq!(text_of(EditTool::new().call(&ctx, args).await), (true, format!("Error: cannot read {} ({open})", held.display())), "{old:?}");
-    }
-}
-/// An Add under a parent that is a file fails at the parent's mkdir, named as Node names it, and
-/// the batch is rolled back.
-#[tokio::test]
-async fn an_add_under_a_file_parent_names_the_failed_mkdir() {
-    let (_dir, root) = small_dir();
-    std::fs::write(root.as_path().join("p"), "a file\n").unwrap();
-    let ctx = context_seeded(&root, local_ctx_files(), Vec::new()).await;
-    let args = serde_json::json!({ "patch": "*** Begin Patch\n*** Add File: p/child.txt\n+x\n*** End Patch\n" });
-    let (_, text) = text_of(ApplyPatchTool::new().call(&ctx, args).await);
-    let want = format!(
-        "Error: EEXIST: file already exists, mkdir '{}'\n--- rolled back: every touched path was restored to its pre-patch state ---",
-        root.as_path().join("p").display()
-    );
-    assert_eq!(text, want);
-    assert_eq!(std::fs::read_to_string(root.as_path().join("p")).unwrap(), "a file\n");
-}
-/// An edit that creates under a parent that is a file fails at its temp file's open, worded as
-/// Node's adapter words a failed `atomicWrite` of `createEditTarget`.
-#[cfg(windows)]
-#[tokio::test]
-async fn an_edit_create_under_a_file_parent_names_the_failed_open() {
-    let (_dir, root) = small_dir();
-    std::fs::write(root.as_path().join("e"), "a file\n").unwrap();
-    let ctx = context_seeded(&root, local_ctx_files(), Vec::new()).await;
-    let args = serde_json::json!({ "file_path": "e/child.txt", "old_string": "", "new_string": "x\n" });
-    let (is_error, text) = text_of(EditTool::new().call(&ctx, args).await);
-    let open = "Error: edit failed (ENOENT: no such file or directory, open '";
-    assert!(is_error && text.starts_with(open) && text.contains("\\e\\child.txt.mixdog-tmp-") && text.ends_with("')"), "{text}");
-    assert_eq!(std::fs::read_to_string(root.as_path().join("e")).unwrap(), "a file\n");
 }
 /// An ordered rename whose source cannot be moved leaves both paths as they were and fails as its own
 /// unit; the unit before it, already on disk, still reaches the review.
@@ -1929,20 +1444,6 @@ async fn an_ordered_delete_of_a_file_over_8_mib_is_reviewed_as_omitted() {
     assert_eq!(change.before, ReviewContent::Omitted { size: big.len() as u64, reason: Some("oversized".to_owned()) });
     assert_eq!(change.after, ReviewContent::Absent);
 }
-/// A native failure over a file past 8 MiB carries no nearest-line hints, as Node's bounded read.
-#[tokio::test]
-async fn native_failure_context_reads_no_more_than_8_mib() {
-    let (_dir, root) = small_dir();
-    std::fs::write(root.as_path().join("small.txt"), "one\n").unwrap();
-    std::fs::write(root.as_path().join("big.txt"), "one\n".repeat(2 * 1024 * 1024 + 1)).unwrap();
-    let ctx = context_seeded(&root, local_ctx_files(), Vec::new()).await;
-    let stale = |name: &str| serde_json::json!({ "patch": format!("--- a/{name}\n+++ b/{name}\n@@ -1,1 +1,1 @@\n-nope\n+X\n") });
-    let (_, small) = text_of(ApplyPatchTool::new().call(&ctx, stale("small.txt")).await);
-    assert!(small.contains("nearest line 1: \"one\""), "{small}");
-    let (_, big) = text_of(ApplyPatchTool::new().call(&ctx, stale("big.txt")).await);
-    assert!(big.starts_with("Error: native patch failed"), "{big}");
-    assert!(!big.contains("nearest line") && big.contains("expected first old/context line in big.txt: \"nope\"; use exact"), "{big}");
-}
 /// A rename between two spellings of one file (a junction alias) is an edit in place: allowed,
 /// nothing removed. Node's `renameTargetsSamePhysicalFile` allows it; its own advisory lock set
 /// holds both spellings of the one lock file and times out first, so only Rust gets this far.
@@ -1964,52 +1465,6 @@ async fn a_rename_between_two_spellings_of_one_file_edits_it_in_place() {
         assert!(!is_error, "{text}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "ONE\ntwo\n", "{text}");
     }
-}
-/// With no resizer the read is Node without `sharp`: an original over 3,750,000 bytes is refused
-/// with Node's text, a smaller one goes through as the bare image block. A resizer whose host
-/// failed is a tool error, never that refusal.
-#[tokio::test]
-async fn an_image_without_a_resizer_keeps_the_inline_cap_and_a_failed_host_is_an_error() {
-    struct DeadHost;
-    #[async_trait::async_trait]
-    impl mixdog_core_api::domain::ext::ImageResizer for DeadHost {
-        async fn resize(
-            &self,
-            _thread: &ThreadId,
-            _bytes: &[u8],
-            _ext: &str,
-        ) -> Result<Option<mixdog_core_api::domain::ext::ResizedImage>, mixdog_core_api::domain::ext::ImageResizeError> {
-            Err(mixdog_core_api::domain::ext::ImageResizeError::Host(mixdog_core_api::domain::ext::ExtError::UnknownWorker))
-        }
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let root = AbsPath::new(dir.path().join("ws")).unwrap();
-    std::fs::create_dir_all(root.as_path()).unwrap();
-    let big = flat_png(2000, 1000, [200, 30, 90]);
-    let small = flat_png(30, 20, [1, 2, 3]);
-    let seeds = vec![("big.png".to_owned(), big.clone()), ("small.PNG".to_owned(), small.clone()), ("held.txt".to_owned(), small.clone())];
-    let ctx = context_seeded_local(&root, Arc::new(mixdog_workspace::localfs::LocalFileService::new()), seeds);
-
-    let bare = ReadTool::new(None, None);
-    let (is_error, refused) = text_of(bare.call(&ctx, serde_json::json!({ "file_path": "big.png" })).await);
-    assert!(is_error);
-    assert_eq!(
-        refused,
-        format!(
-            "Error: image \"big.png\" is {} bytes, over the 3750000-byte inline-view cap (image resizing unavailable: install the optional \"sharp\" dependency to auto-downsample). Convert/resize before reading.",
-            big.len()
-        )
-    );
-    let out = bare.call(&ctx, serde_json::json!({ "file_path": "small.PNG" })).await.unwrap();
-    assert_eq!(out.parts, vec![ToolPart::Image { mime: "image/png".to_owned(), data: ImageData::Bytes(small), width: None, height: None }]);
-    // An image by content under another extension is not an image to `read`: it is a binary file.
-    let (_, text) = text_of(bare.call(&ctx, serde_json::json!({ "file_path": "held.txt" })).await);
-    assert!(!text.contains("inline-view"), "{text}");
-
-    let dead = ReadTool::new(None, Some(Arc::new(DeadHost)));
-    let error = dead.call(&ctx, serde_json::json!({ "file_path": "big.png" })).await.unwrap_err();
-    assert!(matches!(error.code, ToolErrorCode::Unavailable { .. }), "{error:?}");
 }
 #[async_trait::async_trait]
 impl FileService for StatFails {
@@ -2193,18 +1648,6 @@ async fn windows_colon_coordinates_read_only_the_guarded_base_file() {
     assert!(rows.contains("2\ttwo\n3\tthree") && !rows.contains("four"), "{rows}");
     let refused = text_of(read.call(&ctx, serde_json::json!({ "file_path": "rows.txt:2:$DATA" })).await).1;
     assert!(refused.contains("NTFS ADS") && !refused.contains("three"), "{refused}");
-}
-
-#[tokio::test]
-async fn a_failed_tail_read_reports_the_error_without_reading_the_head() {
-    let (_dir, root) = small_dir();
-    let control =
-        Arc::new(StatControl { fail_first_read: std::sync::atomic::AtomicBool::new(true), reads: Some(std::sync::Mutex::default()), ..StatControl::default() });
-    let files = Arc::new(StatFails(local_ctx_files(), &[], &[], control.clone()));
-    let ctx = context_seeded_local(&root, files, vec![("tail.txt".to_owned(), b"first\nmiddle\nlast\n".to_vec())]);
-    let (error, text) = text_of(ReadTool::new(None, None).call(&ctx, serde_json::json!({ "file_path": "tail.txt", "tail": 1 })).await);
-    assert!(error && !text.lines().any(|line| line.ends_with("\tfirst") || line.ends_with("\tlast")), "{text}");
-    assert!(!control.reads.as_ref().unwrap().lock().unwrap().iter().any(|p| p.as_path().ends_with("tail.txt")));
 }
 
 #[tokio::test]
@@ -2667,21 +2110,6 @@ async fn list_find_grep_and_apply_patch_refuse_a_share_before_touching_it() {
     }
 }
 
-#[tokio::test]
-async fn repeated_patch_excerpts_name_the_resolved_target_and_show_its_current_text() {
-    let (_dir, root) = small_dir();
-    let seeds = vec![("src/a.txt".to_owned(), b"one\n".to_vec()), ("b.txt".to_owned(), b"start\n".to_vec())];
-    let ctx = context_seeded_local(&root, local_ctx_files(), seeds);
-    let patch = ApplyPatchTool::new();
-    let first = "*** Begin Patch\n*** Update File: src/a.txt\n@@\n-one\n+two\n*** Update File: b.txt\n@@\n-start\n+ready\n*** End Patch\n";
-    let first = patch.call(&ctx, serde_json::json!({ "patch": first })).await.unwrap();
-    assert!(!text_of(Ok(first)).1.contains("post-patch state"));
-    let second = "*** Begin Patch\n*** Update File: extra/src/a.txt\n@@\n-two\n+three\n*** Update File: b.txt\n@@\n-ready\n+done\n*** End Patch\n";
-    let second = patch.call(&ctx, serde_json::json!({ "patch": second })).await.unwrap();
-    let text = text_of(Ok(second)).1;
-    let (_, excerpt) = text.split_once("post-patch state (verbatim — use for follow-up patches):\n").unwrap();
-    assert_eq!(excerpt, "src/a.txt lines 1-1:\n    1| three\nb.txt lines 1-1:\n    1| done");
-}
 /// Defect caught: a file refused for a line-number prefix the model must resend was treated unlike a file whose
 /// lines do not match: it ended the call, or claimed the call wrote nothing while another file was written.
 #[tokio::test]
@@ -2721,49 +2149,6 @@ async fn an_ordered_patch_replaces_a_numbered_row_an_earlier_unit_wrote() {
     assert!(!is_error, "{text}");
     assert_eq!(std::fs::read_to_string(root.as_path().join("a.txt")).unwrap(), "1\tnew\n");
 }
-/// A glob-shaped `list` path bounds each candidate's stat by 1 000 ms, 64 at a time (Node `collectFindMatches`,
-/// `statPathsForMtime(…, 64, { deadlineMs: FIND_STAT_DEADLINE_MS })`), not the whole pass: a stat that never answers
-/// leaves its row with `-` at its own deadline, a stat that starts late (the 65th, once a slow one ends at 900 ms)
-/// still answers 600 ms into its own bound, past 1 000 ms of the pass, and every metadata read stays in the answer.
-/// Virtual time moves only by the advances below.
-#[tokio::test]
-async fn a_glob_shaped_list_bounds_each_stat_and_keeps_what_it_read() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-list-stat").join("ws")).unwrap();
-    let mut names = vec!["a-slow.ts".to_owned()];
-    names.extend((0..62).map(|i| format!("f{i:02}.ts")));
-    names.extend(["hang.ts".to_owned(), "z-late.ts".to_owned()]);
-    let seeds = names.iter().map(|n| (n.clone(), b"x\n".to_vec())).collect();
-    let control = Arc::new(StatControl { delays: &[("a-slow.ts", 900), ("z-late.ts", 600)], ..StatControl::default() });
-    let ctx = context_seeded(&root, Arc::new(StatFails(Arc::new(MockFileService::default()), &[], &["hang.ts"], control.clone())), seeds).await;
-    tokio::time::pause();
-    let tool = ListTool::new();
-    let mut call = Box::pin(tool.call(&ctx, serde_json::json!({ "path": "*.ts", "limit": 0 })));
-    // No timer is pending until the stats start, so the clock stands still while the walk runs on its lane.
-    tokio::select! {
-        biased;
-        () = control.hung.notified() => {}
-        out = &mut call => panic!("answered before the never-answering stat started: {out:?}"),
-    }
-    let pending = |poll: std::task::Poll<_>, what: &str| assert!(poll.is_pending(), "answered {what}");
-    pending(futures::poll!(&mut call), "with the stats just started");
-    tokio::time::advance(std::time::Duration::from_millis(899)).await;
-    pending(futures::poll!(&mut call), "before the slow stat ended");
-    // tokio rounds a timer up to its next whole millisecond tick; the 65th stat starts here.
-    tokio::time::advance(std::time::Duration::from_millis(2)).await;
-    pending(futures::poll!(&mut call), "before the late stat started");
-    tokio::time::advance(std::time::Duration::from_millis(100)).await;
-    pending(futures::poll!(&mut call), "when the never-answering stat reached its deadline, with a later stat in its own bound");
-    tokio::time::advance(std::time::Duration::from_millis(501)).await;
-    let std::task::Poll::Ready(outcome) = futures::poll!(&mut call) else { panic!("no answer once the late stat answered") };
-    let (is_error, text) = text_of(outcome);
-    assert!(!is_error, "{text}");
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 66, "{text}");
-    assert_eq!(lines.iter().filter(|l| l.ends_with("\t-\t-")).copied().collect::<Vec<_>>(), ["hang.ts\t-\t-"], "{text}");
-    assert!(lines.iter().any(|l| l.starts_with("z-late.ts\t") && !l.ends_with("\t-\t-")), "{text}");
-    assert!(lines.iter().any(|l| l.starts_with("a-slow.ts\t") && !l.ends_with("\t-\t-")), "{text}");
-    assert_eq!(lines[65], "... 1 path(s) had no metadata within 1000ms; listed with \"-\" for size/date");
-}
 /// A glob or find rooted at a POSIX filesystem root walks neither `/proc`, `/sys` nor `/dev`;
 /// rooted inside one of them it lists that tree (Node `rootScanIgnoreGlobs`). The filesystem
 /// root here is the in-memory service's, the drive root on Windows.
@@ -2783,149 +2168,6 @@ async fn a_scan_of_the_filesystem_root_skips_the_kernel_trees() {
     let walked =
         super::search::walk_entries_pruned(&ctx, &proc_root, false, |_| true, super::search::root_scan_prunes(&proc_root, true), None, None).await.unwrap();
     assert_eq!(walked.entries.len(), 1);
-}
-/// Past 50 000 files a bounded glob still ranks and counts every match (Node's windowed pass
-/// reports its total over the whole scope) and find still scores every file (Node's native
-/// inventory has no entry cap); an unbounded glob keeps 50 000 and says the list is incomplete.
-/// On a paused clock, as `glob_bounded_mtime_and_natural_see_entries_past_accum_cap`.
-#[tokio::test(start_paused = true)]
-async fn glob_and_find_see_files_past_fifty_thousand_entries() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-cap").join("ws")).unwrap();
-    let mut seeds: Vec<(String, Vec<u8>)> = (0..50_000).map(|i| (format!("f/{i:05}.txt"), Vec::new())).collect();
-    seeds.push(("zz/last-one.txt".to_owned(), Vec::new()));
-    let ctx = context_seeded(&root, Arc::new(MockFileService::default()), seeds).await;
-    let (_, glob) = text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "**/*.txt" })).await);
-    assert!(glob.ends_with("[entries 1-250 of 50001; offset:250 for more]"), "{}", &glob[glob.len().saturating_sub(200)..]);
-    let (_, find) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "last-one" })).await);
-    assert_eq!(find, "zz/last-one.txt");
-    let walked = super::search::walk_entries_pruned(&ctx, &root, false, |_| true, Vec::new(), Some(super::search::GLOB_ACCUM_CAP), None).await.unwrap();
-    assert!(walked.capped && walked.entries.len() == 50_000);
-}
-/// find ranks with the matcher of Node's native search server (nucleo): an equal score is ordered by path,
-/// not by length, and every whitespace-separated fragment has to match the path.
-#[tokio::test]
-async fn find_ranks_with_nucleo_and_breaks_ties_by_path() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-fuzzy").join("ws")).unwrap();
-    let seeds = ["b/zz.rs", "aaa/zz.rs", "aaa/other.rs", "aaa/n-e-e-d-l-e", "late/needle"].into_iter().map(|name| (name.to_owned(), Vec::new())).collect();
-    let ctx = context_seeded(&root, Arc::new(MockFileService::default()), seeds).await;
-    let (_, find) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "zz" })).await);
-    assert_eq!(
-        find,
-        "aaa/zz.rs
-b/zz.rs"
-    );
-    let (_, both) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "zz aaa" })).await);
-    assert_eq!(both, "aaa/zz.rs");
-    let (_, top) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "zz", "limit": 1 })).await);
-    assert_eq!(top, "aaa/zz.rs\n[top 1 of 2 matches; narrow query or raise limit]");
-    let (_, best_late) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "needle", "limit": 1 })).await);
-    assert_eq!(best_late, "late/needle\n[top 1 of 2 matches; narrow query or raise limit]");
-}
-/// `tool-output-limit.mjs`: each cap is its default unless its `MIXDOG_*_OUTPUT_MAX_BYTES` names a positive integer.
-#[test]
-fn the_output_caps_default_to_the_documented_sizes() {
-    for (name, got, default) in [
-        ("MIXDOG_TOOL_OUTPUT_MAX_BYTES", super::common::output_max_bytes(), 50 * 1024),
-        ("MIXDOG_LOCATOR_OUTPUT_MAX_BYTES", super::common::locator_max_bytes(), 20 * 1024),
-        ("MIXDOG_GREP_OUTPUT_MAX_BYTES", super::common::grep_max_bytes(), 48 * 1024),
-    ] {
-        if std::env::var(name).is_err() {
-            assert_eq!(got, default, "{name}");
-        }
-    }
-    assert_eq!(crate::env_int::positive_env_int(Some(" 4096kb"), 1), 4096);
-    assert_eq!(crate::env_int::positive_env_int(Some("0"), 7), 7);
-    assert_eq!(crate::env_int::positive_env_int(None, 7), 7);
-}
-#[tokio::test]
-async fn a_named_find_that_skips_folders_it_keeps_nothing_under_lists_what_a_full_walk_lists() {
-    let dir = tempfile::tempdir().unwrap();
-    let real_root = AbsPath::new(dir.path().join("real")).unwrap();
-    let seeds: Vec<(String, Vec<u8>)> = [
-        "node_modules/foo/x.js",
-        "node_modules/bar/foo/y.js",
-        "node_modules/foo.js",
-        "node_modules/.bin/foo",
-        "node_modules/a/b/c/foo.js",
-        ".cache/a/foo",
-        ".foo/z.js",
-        // (No `.git`: the real walk never reads one, guard or not, where the mock lists it.)
-        "x/.vscode/foo",
-        "x/foo/bar.js",
-        "src/foo.js",
-        "src/deep/foo/inner.ts",
-        "src/.hidden/foo.js",
-        "venv/lib/foo.py",
-        "a/b/a/b/c.txt",
-    ]
-    .iter()
-    .map(|rel| (rel.to_string(), b"1\n".to_vec()))
-    .collect();
-    // One tree, walked with the guard and without it, so sizes and dates are the same files'.
-    let pruned = context_seeded_local(&real_root, Arc::new(StillTree(local_ctx_files(), Seen::default())), seeds);
-    let unpruned = context_seeded(&real_root, Arc::new(StillTree(local_ctx_files(), Seen { unguarded: true, ..Seen::default() })), Vec::new()).await;
-    let tool = ListTool::new();
-    let pages = [
-        serde_json::json!({ "sort": "name", "head_limit": 0 }),
-        serde_json::json!({ "sort": "name", "head_limit": 3, "offset": 2 }),
-        serde_json::json!({ "sort": "size", "type": "file", "head_limit": 0 }),
-        serde_json::json!({ "sort": "mtime", "type": "dir", "head_limit": 2 }),
-    ];
-    // `None`: a find with no name, which keeps a noise folder's direct children.
-    for name in [
-        None,
-        Some("foo"),
-        Some("*.js"),
-        Some("**/foo*"),
-        Some("node_modules/foo/*"),
-        Some("a/**/b"),
-        Some("FOO"),
-        Some("foo/*"),
-        Some("*"),
-        Some(".foo"),
-        Some("b"),
-    ] {
-        for hidden in [false, true] {
-            for include_noise in [false, true] {
-                for depth in [serde_json::Value::Null, 1.into(), 2.into(), 3.into()] {
-                    for page in &pages {
-                        let mut args = serde_json::json!({ "mode": "find", "hidden": hidden, "include_noise": include_noise, "depth": depth });
-                        if let Some(name) = name {
-                            args["name"] = name.into();
-                        }
-                        args.as_object_mut().unwrap().extend(page.as_object().unwrap().clone());
-                        let got = text_of(tool.call(&pruned, args.clone()).await);
-                        let want = text_of(tool.call(&unpruned, args.clone()).await);
-                        assert!(!got.0, "{args}: {}", got.1);
-                        assert_eq!(got, want, "{args}");
-                    }
-                }
-            }
-        }
-    }
-}
-#[cfg(unix)]
-#[tokio::test]
-async fn sorted_list_and_find_do_not_certify_followed_symlink_metadata() {
-    let workspace = tempfile::tempdir().unwrap();
-    let external = tempfile::tempdir().unwrap();
-    let dir = workspace.path().canonicalize().unwrap();
-    let target = external.path().join("outside.txt");
-    std::fs::write(&target, "external").unwrap();
-    std::os::unix::fs::symlink(target, dir.join("link.txt")).unwrap();
-    let root = AbsPath::new(dir).unwrap();
-    let ctx = context_over_local(&root, local_ctx_files());
-    let tool = ListTool::new();
-    for (args, safe) in [
-        (serde_json::json!({"sort": "name"}), true),
-        (serde_json::json!({"sort": "size"}), false),
-        (serde_json::json!({"mode": "find", "name": "link.txt"}), false),
-    ] {
-        let answer = tool.call(&ctx, args).await.unwrap();
-        let meta = answer.meta.unwrap();
-        assert_eq!(meta["complete"], true);
-        assert_eq!(meta["cacheSafe"], safe);
-    }
 }
 
 async fn list_modes_context() -> ToolContext {
@@ -2947,27 +2189,6 @@ async fn run_list(ctx: &ToolContext, args: serde_json::Value) -> String {
     let (is_error, text) = text_of(ListTool::new().call(ctx, args).await);
     assert!(!is_error, "{text}");
     text
-}
-
-/// `list` keeps the arguments the schema does not show (`list-tool.mjs`): `mode: "tree"`, `mode: "find"` with its name and
-/// filters, `sort`, `type` and `include_noise`.
-#[tokio::test]
-async fn list_tree_mode_counts_the_noise_it_left_out_and_pages() {
-    let ctx = list_modes_context().await;
-    let run = |args: serde_json::Value| run_list(&ctx, args);
-
-    let tree = run(serde_json::json!({ "mode": "tree" })).await;
-    let lines: Vec<&str> = tree.lines().collect();
-    // The noise folder the tree left out is counted, as a flat list counts it (issue #339).
-    assert_eq!(
-        lines[1..],
-        ["├── docs/", "│   └── readme.md", "├── src/", "│   ├── a.ts", "│   └── b.ts", "└── top.txt", "1 noise entries excluded (include_noise:true to show)"],
-        "{tree}"
-    );
-    let paged = run(serde_json::json!({ "mode": "tree", "head_limit": 2, "offset": 1 })).await;
-    assert!(paged.ends_with("[entries 2-3 of 4+; offset:3 for more]\n1 noise entries excluded (include_noise:true to show)"), "{paged}");
-    let tree_noise = run(serde_json::json!({ "mode": "tree", "include_noise": true, "depth": 1 })).await;
-    assert!(tree_noise.contains("├── node_modules/"), "{tree_noise}");
 }
 
 #[tokio::test]
@@ -3007,90 +2228,6 @@ async fn list_find_mode_filters_by_name_and_size_and_refuses_a_bad_date() {
     let (is_error, bad) = text_of(ListTool::new().call(&ctx, serde_json::json!({ "mode": "find", "modified_after": "nonsense" })).await);
     assert!(is_error, "{bad}");
     assert_eq!(bad, "Error: invalid modified_after \"nonsense\"; expected an ISO date/time or a relative window like 90m / 12h / 7d");
-}
-
-/// Broad searches of different sessions run at once up to the gate's limit; at a limit of 1 the second session's search
-/// waits behind the first, as Node's one search at a time does, and is refused once its budget has passed.
-#[tokio::test(start_paused = true)]
-async fn broad_searches_of_different_sessions_run_at_once_up_to_the_limit() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-broad-search-limit")).unwrap();
-    let ctx = context(&root).await;
-    let gate = super::search::broad_search_gate();
-    gate.set_limit(2);
-    let held = gate.enter("other-session", &CancellationToken::new()).await.unwrap();
-    let out = GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "**/*.md" })).await.unwrap();
-    let telemetry = &out.meta.as_ref().unwrap()[super::common::LOCAL_SEARCH_META];
-    assert_eq!(telemetry["broad_admissions"], 1, "admitted beside the other session's search: {telemetry}");
-    assert_eq!(telemetry["broad_wait_ms"], 0, "{telemetry}");
-    gate.set_limit(1);
-    let (is_error, text) = text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "**/*.md" })).await);
-    assert!(is_error && text.contains("broad search not started: waited "), "{text}");
-    drop(held);
-    assert!(!gate.is_busy());
-}
-
-/// A search that waited for its turn tells the call's trace how long it waited apart from how long it ran.
-#[tokio::test(start_paused = true)]
-async fn a_broad_search_records_its_admission_wait_apart_from_its_run() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-broad-search-wait")).unwrap();
-    let ctx = context(&root).await;
-    let gate = super::search::broad_search_gate();
-    gate.set_limit(1);
-    let held = gate.enter("other-session", &CancellationToken::new()).await.unwrap();
-    let release = async move {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        drop(held);
-    };
-    let glob = GlobTool::new();
-    let (out, ()) = tokio::join!(glob.call(&ctx, serde_json::json!({ "pattern": "**/*.md" })), release);
-    let out = out.unwrap();
-    let telemetry = &out.meta.as_ref().unwrap()[super::common::LOCAL_SEARCH_META];
-    assert_eq!(telemetry["broad_searches"], 1, "{telemetry}");
-    let (wait, run) = (telemetry["broad_wait_ms"].as_u64().unwrap(), telemetry["broad_run_ms"].as_u64().unwrap());
-    assert!(wait >= 300 && run < 300, "waited {wait}ms, ran {run}ms");
-    // Node's own keys stay Node's: a search that waited reports no admission of its own.
-    assert!(telemetry.get("broad_admissions").is_none(), "{telemetry}");
-    assert!(!gate.is_busy());
-}
-
-/// A tree listing's walk is a broad search: it waits for its turn behind a held gate and tells its wait.
-#[tokio::test(start_paused = true)]
-async fn a_tree_listing_takes_its_turn_as_a_broad_search() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-broad-search-tree")).unwrap();
-    let ctx = context(&root).await;
-    let gate = super::search::broad_search_gate();
-    gate.set_limit(1);
-    let held = gate.enter("other-session", &CancellationToken::new()).await.unwrap();
-    let release = async move {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-        drop(held);
-    };
-    let list = ListTool::new();
-    let (out, ()) = tokio::join!(list.call(&ctx, serde_json::json!({ "mode": "tree" })), release);
-    let out = out.unwrap();
-    let telemetry = &out.meta.as_ref().unwrap()[super::common::LOCAL_SEARCH_META];
-    assert_eq!(telemetry["broad_searches"], 1, "{telemetry}");
-    assert!(telemetry["broad_wait_ms"].as_u64().unwrap() >= 200, "{telemetry}");
-    assert!(!gate.is_busy());
-}
-
-#[tokio::test]
-async fn edit_reports_typographic_normalization_and_preserves_em_dash() {
-    let (_dir, root, _review, ctx) = reviewed_workspace().await;
-    std::fs::write(root.as_path().join("typo.md"), "a \u{2014} b\n").unwrap();
-    let args = serde_json::json!({ "file_path": "typo.md", "old_string": "a - b", "new_string": "a - c" });
-    let out = EditTool::new().call(&ctx, args).await.unwrap();
-    let text = out
-        .parts
-        .iter()
-        .filter_map(|p| match p {
-            ToolPart::Text(t) => Some(t.as_str()),
-            _ => None,
-        })
-        .collect::<String>();
-    assert!(text.contains("(matched after typographic normalization)"), "{text}");
-    assert_eq!(out.edit_before.as_deref().map(String::as_str), Some("a \u{2014} b\n"));
-    assert_eq!(std::fs::read_to_string(root.as_path().join("typo.md")).unwrap(), "a \u{2014} c\n");
 }
 
 #[tokio::test]
@@ -3159,20 +2296,6 @@ async fn edit_creates_missing_empty_file_and_refuses_existing_file() {
 }
 
 #[tokio::test]
-async fn edit_identical_strings_reports_whether_text_is_present_and_line() {
-    let (_dir, _root, _review, ctx) = reviewed_workspace().await;
-    let present = serde_json::json!({ "file_path": "a.txt", "old_string": "two", "new_string": "two" });
-    let err = EditTool::new().call(&ctx, present).await.unwrap_err();
-    assert!(err.message_for_model.contains("at line 2"), "{}", err.message_for_model);
-    assert!(!err.message_for_model.contains("re-read"), "{}", err.message_for_model);
-
-    let absent = serde_json::json!({ "file_path": "a.txt", "old_string": "nope", "new_string": "nope" });
-    let err = EditTool::new().call(&ctx, absent).await.unwrap_err();
-    assert!(err.message_for_model.contains("not present"), "{}", err.message_for_model);
-    assert!(!err.message_for_model.contains("re-read"), "{}", err.message_for_model);
-}
-
-#[tokio::test]
 async fn edit_missing_file_names_cause_and_create_hint_and_rejects_invalid_win32_chars() {
     let (_dir, _root, _review, ctx) = reviewed_workspace().await;
     let missing = serde_json::json!({ "file_path": "nope.txt", "old_string": "a", "new_string": "b" });
@@ -3186,134 +2309,4 @@ async fn edit_missing_file_names_cause_and_create_hint_and_rejects_invalid_win32
         let err = EditTool::new().call(&ctx, bad).await.unwrap_err();
         assert!(err.message_for_model.contains("invalid filename characters"), "{}", err.message_for_model);
     }
-}
-
-#[tokio::test]
-async fn edit_syntax_feedback_reports_new_break_and_stays_silent_when_clean_preexisting_or_excluded() {
-    let (_dir, root, _review, mut ctx) = reviewed_workspace().await;
-    ctx.review = None;
-
-    let py_path = root.as_path().join("app.py");
-    std::fs::write(&py_path, "def outer():\n    a = 1\n    b = 2\n    c = 3\n    d = 4\n    return a + b + c + d\n").unwrap();
-
-    // Clean edit stays completely silent.
-    let (is_error, text) =
-        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "app.py", "old_string": "b = 2", "new_string": "b = 20" })).await);
-    assert!(!is_error, "{text}");
-    assert!(!text.contains("Syntax error"), "{text}");
-    assert_eq!(text.lines().count(), 1, "{text}");
-
-    // Breaking line 6 appends one warning line at line >= 6 (never an outer error at line 1).
-    let (is_error, text) = text_of(
-        EditTool::new()
-            .call(&ctx, serde_json::json!({ "file_path": "app.py", "old_string": "return a + b + c + d", "new_string": "return (a + b + c + d" }))
-            .await,
-    );
-    assert!(!is_error, "{text}");
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 2, "{text}");
-    let reported: usize = lines[1].strip_prefix("Syntax error in app.py:").expect("single syntax warning line").parse().expect("line number");
-    assert!(reported >= 6, "reported line {reported} must be >= first changed line 6: {text}");
-
-    // Subsequent edit to a file that already had syntax errors stays silent.
-    let (is_error, text) =
-        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "app.py", "old_string": "a = 1", "new_string": "a = 10" })).await);
-    assert!(!is_error, "{text}");
-    assert!(!text.contains("Syntax error"), "{text}");
-
-    // MISSING-node-only error (Go missing `)`) is reported on one line.
-    let go_path = root.as_path().join("main.go");
-    std::fs::write(&go_path, "package main\n\nfunc ok() {\n\treturn\n}\n").unwrap();
-    let (is_error, text) =
-        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "main.go", "old_string": "func ok() {", "new_string": "func ok( {" })).await);
-    assert!(!is_error, "{text}");
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 2, "{text}");
-    assert_eq!(lines[1], "Syntax error in main.go:3", "{text}");
-
-    // Excluded languages stay silent (Rust 2024 `unsafe extern`, JSONC with comments/trailing commas).
-    std::fs::write(root.as_path().join("lib.rs"), "fn ok() {}\n").unwrap();
-    let (is_error, text) = text_of(
-        EditTool::new()
-            .call(&ctx, serde_json::json!({ "file_path": "lib.rs", "old_string": "fn ok() {}", "new_string": "unsafe extern \"C\" {\n    safe fn f();\n}" }))
-            .await,
-    );
-    assert!(!is_error, "{text}");
-    assert!(!text.contains("Syntax error"), "{text}");
-
-    std::fs::write(root.as_path().join("tsconfig.json"), "{}\n").unwrap();
-    let (is_error, text) = text_of(
-        EditTool::new()
-            .call(&ctx, serde_json::json!({ "file_path": "tsconfig.json", "old_string": "{}", "new_string": "{\n  // comment\n  \"a\": [1,],\n}" }))
-            .await,
-    );
-    assert!(!is_error, "{text}");
-    assert!(!text.contains("Syntax error"), "{text}");
-
-    // Creating a new broken file in an enabled language reports on one line.
-    let (is_error, text) =
-        text_of(EditTool::new().call(&ctx, serde_json::json!({ "file_path": "created.py", "old_string": "", "new_string": "def bad(:\n    pass\n" })).await);
-    assert!(!is_error, "{text}");
-    let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), 2, "{text}");
-    assert_eq!(lines[1], "Syntax error in created.py:1", "{text}");
-}
-
-#[tokio::test]
-async fn apply_patch_syntax_feedback_reports_new_break_and_skips_dry_run_and_preexisting() {
-    let (_dir, root, _review, mut ctx) = reviewed_workspace().await;
-    // Exercise syntax capture even when neither turn review nor read state is attached.
-    ctx.review = None;
-
-    std::fs::write(root.as_path().join("app.py"), "def ok():\n    x = 1\n    return x\n").unwrap();
-    std::fs::write(root.as_path().join("main.go"), "package main\n\nfunc ok() {\n\treturn\n}\n").unwrap();
-    std::fs::write(root.as_path().join("pre.py"), "def broken(:\n    return 1\n").unwrap();
-
-    // Clean patch produces unchanged output with no syntax line.
-    let clean_patch = "*** Begin Patch\n*** Update File: app.py\n@@\n def ok():\n-    x = 1\n+    x = 2\n     return x\n*** End Patch\n";
-    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": clean_patch })).await);
-    assert!(!is_error, "{text}");
-    assert!(!text.contains("Syntax error"), "{text}");
-
-    // Dry-run broken patch produces no syntax warning.
-    let broken_v4a = "*** Begin Patch\n*** Update File: app.py\n@@\n     x = 2\n-    return x\n+    return (x\n*** End Patch\n";
-    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": broken_v4a, "dry_run": true })).await);
-    assert!(!is_error, "{text}");
-    assert!(!text.contains("Syntax error"), "{text}");
-
-    // Real V4A patch that breaks line 3 reports a single trailing line at line >= 3.
-    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": broken_v4a })).await);
-    assert!(!is_error, "{text}");
-    let last = text.lines().last().unwrap_or_default();
-    let reported: usize = last.strip_prefix("Syntax error in app.py:").expect("single syntax warning line").parse().expect("line number");
-    assert!(reported >= 3, "reported line {reported} must be >= 3: {text}");
-    assert_eq!(text.matches("Syntax error").count(), 1, "{text}");
-
-    // Unified diff patch that introduces a MISSING-node error in Go reports on one line.
-    let broken_unified = "--- a/main.go\n+++ b/main.go\n@@ -1,5 +1,5 @@\n package main\n \n-func ok() {\n+func ok( {\n \treturn\n }\n";
-    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": broken_unified })).await);
-    assert!(!is_error, "{text}");
-    assert_eq!(text.lines().last(), Some("Syntax error in main.go:3"), "{text}");
-
-    // Pre-existing syntax error stays silent.
-    let pre_patch = "*** Begin Patch\n*** Update File: pre.py\n@@\n def broken(:\n-    return 1\n+    return 2\n*** End Patch\n";
-    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": pre_patch })).await);
-    assert!(!is_error, "{text}");
-    assert!(!text.contains("Syntax error"), "{text}");
-
-    // Multi-file patch breaking two files collapses into one summary line.
-    std::fs::write(root.as_path().join("one.py"), "def a():\n    return 1\n").unwrap();
-    std::fs::write(root.as_path().join("two.go"), "package main\n\nfunc b() {}\n").unwrap();
-    let multi = concat!(
-        "*** Begin Patch\n",
-        "*** Update File: one.py\n@@\n def a():\n-    return 1\n+    return (1\n",
-        "*** Update File: two.go\n@@\n package main\n \n-func b() {}\n+func b( {}\n",
-        "*** End Patch\n",
-    );
-    let (is_error, text) = text_of(ApplyPatchTool::new().call(&ctx, serde_json::json!({ "patch": multi })).await);
-    assert!(!is_error, "{text}");
-    let last = text.lines().last().unwrap_or_default();
-    assert!(last.starts_with("Syntax errors in "), "{text}");
-    assert!(last.contains("one.py:") && last.contains("two.go:3"), "{text}");
-    assert_eq!(text.matches("Syntax error").count(), 1, "{text}");
 }

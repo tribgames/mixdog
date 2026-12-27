@@ -508,7 +508,7 @@ export function trailingOpenTurnKey(rows: readonly TranscriptRowModel[]): string
 
 export const TrailingTurnKeyContext = createContext<string | null>(null);
 
-export function isTrailingTurnTools(rows: readonly TranscriptRowModel[], items: readonly TranscriptItem[]): boolean {
+function isTrailingTurnTools(rows: readonly TranscriptRowModel[], items: readonly TranscriptItem[]): boolean {
   const probe = items[items.length - 1];
   if (!probe) return false;
   for (let index = rows.length - 1; index >= 0; index -= 1) {

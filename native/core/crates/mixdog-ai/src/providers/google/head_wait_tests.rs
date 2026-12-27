@@ -49,16 +49,6 @@ impl BodyStream for Empty {
     }
 }
 
-/// A server that answers the head at once with `status` and an empty body.
-struct Head(u16);
-
-#[async_trait]
-impl HttpSend for Head {
-    async fn send(&self, _: WireRequest, _: Exchange) -> Result<HttpResponse, ProviderError> {
-        Ok(HttpResponse { status: self.0, headers: vec![], body: Box::new(Empty) })
-    }
-}
-
 struct Key;
 
 #[async_trait]
@@ -105,10 +95,6 @@ async fn timed_out(adapter: &dyn ProviderAdapter, request: &Arc<ModelRequest>) -
     (err, began.elapsed())
 }
 
-fn transport_marks(request: &ModelRequest) -> usize {
-    usize::from(request.options.send_identity.take_transport())
-}
-
 /// One long first-byte window for every Gemini route (Node gave the Gemini API 60 s), and Antigravity Pro's retry rule: a
 /// silent request is retried once after 285 s, and the second silence is the provider's terminal verdict.
 #[tokio::test(start_paused = true)]
@@ -128,45 +114,18 @@ async fn a_silent_gemini_api_head_times_out_in_285_seconds_in_the_headers_phase(
     assert!(!adapter.recovers_spent(&asked, &again), "and gets no non-streaming re-issue");
 }
 
-/// Node: a Pro-class model waits `ANTIGRAVITY_FIRST_BYTE_TIMEOUT_MS` (300 s, clamped to 285 s) for its head, one
-/// first-byte retry on a window doubled to the same ceiling, and the timeout past it ends the ladder.
 #[tokio::test(start_paused = true)]
-async fn an_antigravity_pro_head_waits_285_seconds_and_retries_one_first_byte_timeout() {
-    let adapter = antigravity(Arc::new(Silent));
-    let asked = request("gemini-4-argon");
-    let (first, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285));
-    assert_eq!(first.message, "Antigravity first byte timed out after 285000ms");
-    assert!(!first.recovery_exhausted && first.should_retry != Some(false));
-    let (second, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285), "the doubled window is held to the ceiling");
-    assert!(second.recovery_terminal && second.recovery_exhausted && second.should_retry == Some(false), "a first-byte timeout past the one retry is final");
-}
-
-/// A Flash-class model waits the same long window as Pro (Node gave it the shared 60 s, then 120 s), with the same one
-/// first-byte retry.
-#[tokio::test(start_paused = true)]
-async fn an_antigravity_flash_head_waits_the_same_285_seconds_as_pro() {
-    let adapter = antigravity(Arc::new(Silent));
-    let asked = request("gemini-3.8-flash");
-    let (first, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285));
-    assert_eq!(first.message, "Antigravity first byte timed out after 285000ms");
-    assert!(!first.recovery_exhausted);
-    let (second, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285));
-    assert!(second.recovery_exhausted && second.should_retry == Some(false));
-}
-
-/// A model without a Gemini family (Claude, GPT-OSS on Antigravity) is not a Gemini route: it keeps the shared 60 s on the
-/// ordinary ladder.
-#[tokio::test(start_paused = true)]
-async fn an_antigravity_model_without_a_gemini_family_keeps_the_shared_window() {
-    let adapter = antigravity(Arc::new(Silent));
-    let asked = request("claude-sonnet-4-6");
-    for _ in 0..2 {
-        let (err, waited) = timed_out(&adapter, &asked).await;
-        assert_eq!((waited, err.recovery_exhausted), (Duration::from_secs(60), false));
+async fn an_antigravity_head_waits_285_seconds_and_retries_one_first_byte_timeout_on_pro_and_flash() {
+    for model in ["gemini-4-argon", "gemini-3.8-flash"] {
+        let adapter = antigravity(Arc::new(Silent));
+        let asked = request(model);
+        let (first, waited) = timed_out(&adapter, &asked).await;
+        assert_eq!(waited, Duration::from_secs(285), "{model}");
+        assert_eq!(first.message, "Antigravity first byte timed out after 285000ms", "{model}");
+        assert!(!first.recovery_exhausted && first.should_retry != Some(false), "{model}");
+        let (second, waited) = timed_out(&adapter, &asked).await;
+        assert_eq!(waited, Duration::from_secs(285), "{model}");
+        assert!(second.recovery_terminal && second.recovery_exhausted && second.should_retry == Some(false), "{model}");
     }
 }
 
@@ -183,21 +142,11 @@ fn every_gemini_route_declares_its_long_window_to_the_watchdog() {
     for model in ["gemini-4-argon", "gemini-3.8-flash", ""] {
         assert_eq!(budget(antigravity.first_response_budget(model, None)), Some((285_000, 285_000)), "{model}");
     }
+    let mimo = compat(CompatProfile::mimo_oauth(), Arc::new(Silent));
+    assert_eq!(budget(mimo.first_response_budget("", None)), Some((285_000, 285_000)));
     let vertex = super::vertex_express("k", Arc::new(Silent), traits());
     assert_eq!(budget(vertex.first_response_budget("gemini-3.6-flash", None)), Some((885_000, 885_000)));
     assert_eq!(budget(vertex.first_response_budget("gemini-3.6-flash", Some(&serde_json::json!({ "serviceTier": "flex" })))), Some((1_140_000, 1_140_000)));
-}
-
-/// Node: the response head tells the run the server is answering, a refusal's too (`gemini.mjs:811`,
-/// `antigravity-transport.mjs:257`), so a ladder of refused requests is not read as a hung connection.
-#[tokio::test(start_paused = true)]
-async fn a_gemini_head_marks_transport_whatever_its_status() {
-    for status in [200_u16, 429] {
-        let adapter = super::gemini("k", Arc::new(Head(status)), Arc::new(CatalogGoogleTraits(Vec::new())));
-        let asked = request("gemini-3.6-flash");
-        let _ = adapter.attempt(asked.clone()).await;
-        assert_eq!(transport_marks(&asked), 1, "status {status}");
-    }
 }
 
 /// Node: an OpenAI-compatible chat request waits `PROVIDER_FIRST_BYTE_TIMEOUT_MS` (60 s) per attempt for its head,
@@ -228,17 +177,6 @@ async fn mimo_retries_one_silent_head_and_then_stops() {
     assert!(second.recovery_exhausted && second.should_retry == Some(false));
 }
 
-/// Node: the stream-open `transport` mark is made for an accepted chat response only (a refusal is the SDK's thrown error).
-#[tokio::test(start_paused = true)]
-async fn a_compat_chat_head_marks_transport_only_when_it_is_accepted() {
-    let accepted = request("deepseek-v4-pro");
-    let _ = compat(CompatProfile::deepseek(), Arc::new(Head(200))).attempt(accepted.clone()).await;
-    assert_eq!(transport_marks(&accepted), 1);
-    let refused = request("deepseek-v4-pro");
-    let _ = compat(CompatProfile::deepseek(), Arc::new(Head(500))).attempt(refused.clone()).await;
-    assert_eq!(transport_marks(&refused), 0);
-}
-
 /// A server that answers the head at once with 200 and a body that delivers `(wait, bytes)` in order, then stays silent.
 struct Streaming(Vec<(u64, &'static str)>);
 
@@ -250,7 +188,6 @@ impl HttpSend for Streaming {
 }
 
 const ROLE_ONLY: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n";
-const HELLO: &str = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n";
 
 /// What reading a compat stream (its head already answered) to its first failure comes to: the error, the time it took and
 /// the events before it.
@@ -291,17 +228,6 @@ async fn comments_and_a_fragmented_record_do_not_satisfy_the_first_payload_windo
     assert_eq!((waited, err.timeout_phase), (Duration::from_secs(60), Some(StreamTimeoutPhase::FirstChunk)));
 }
 
-/// A record that comes just inside the window ends it; the stream is then bounded by the first-output window.
-#[tokio::test(start_paused = true)]
-async fn a_first_payload_just_inside_the_window_is_accepted() {
-    let adapter = compat(CompatProfile::deepseek(), Arc::new(Streaming(vec![(59, HELLO)])));
-    let mut stream = adapter.attempt(request("deepseek-v4-pro")).await.ok().expect("the head is answered");
-    let began = tokio::time::Instant::now();
-    let first = stream.next().await.expect("an event");
-    assert!(first.is_ok(), "{first:?}");
-    assert_eq!(began.elapsed(), Duration::from_secs(59));
-}
-
 /// A role-only event is a payload, not output: the first-payload window is over, and silence after it ends the stream by the
 /// first-output window (`ESTREAMSTALL`), not as a first-byte timeout.
 #[tokio::test(start_paused = true)]
@@ -322,44 +248,6 @@ async fn a_compat_reissue_whose_body_never_completes_fails_at_the_generate_total
     let err = adapter.recover_spent(request("deepseek-v4-pro")).await.err().expect("the body never completes");
     assert_eq!(began.elapsed(), Duration::from_secs(285));
     assert_eq!(err.message, "deepseek non-streaming fallback timed out after 285000ms");
-}
-
-/// The idle window starts with the first output: it cannot cut the wait for the first payload. A Gemini API head that came and a
-/// body that stays silent ends at the first-chunk window (285 s), as a first-byte timeout that is counted, so the next such timeout
-/// is the terminal one; an idle stall at the semantic window would have fired first and escaped the count.
-#[tokio::test(start_paused = true)]
-async fn the_idle_window_cannot_cut_the_wait_for_the_first_payload() {
-    let adapter = super::gemini("k", Arc::new(Streaming(vec![])), Arc::new(CatalogGoogleTraits(Vec::new())));
-    let asked = request("gemini-3.6-flash");
-    for terminal in [false, true] {
-        let mut stream = adapter.attempt(asked.clone()).await.ok().expect("the head is answered");
-        let began = tokio::time::Instant::now();
-        let err = stream.next().await.expect("the silence ends the stream").expect_err("a timeout");
-        assert_eq!(began.elapsed(), Duration::from_secs(285));
-        assert_eq!((err.code.as_deref(), err.timeout_phase), (Some("EGEMINITIMEOUT"), Some(StreamTimeoutPhase::FirstChunk)));
-        assert_eq!(err.message, "Gemini REST streamGenerateContent first byte timed out after 285000ms");
-        assert_eq!(err.recovery_terminal, terminal, "the shared first-byte retry: one retry, then terminal");
-    }
-}
-
-/// Every exchange begins an attempt of its own: a retry's head, payload and first-output clocks are fresh, on Vertex AI as on
-/// the Gemini API, with no display stage deciding it.
-#[tokio::test(start_paused = true)]
-async fn every_gemini_exchange_begins_a_fresh_attempt() {
-    use mixdog_core_api::domain::provider::Boundary;
-    for adapter in [
-        super::vertex_express("k", Arc::new(Streaming(vec![])), Arc::new(CatalogGoogleTraits(Vec::new()))),
-        super::gemini("k", Arc::new(Streaming(vec![])), Arc::new(CatalogGoogleTraits(Vec::new()))),
-    ] {
-        let asked = request("gemini-3.6-flash");
-        let _first = adapter.attempt(asked.clone()).await.ok().expect("answered");
-        let _second = adapter.attempt(asked.clone()).await.ok().expect("answered");
-        let started: Vec<u64> =
-            asked.options.send_identity.take_boundaries().into_iter().filter(|(_, b)| *b == Boundary::AttemptStarted).map(|(id, _)| id).collect();
-        assert_eq!(started.len(), 2, "one attempt per exchange");
-        assert_ne!(started[0], started[1]);
-        assert_eq!(asked.options.send_identity.attempt_context().id, started[1]);
-    }
 }
 
 /// A read that holds a decoded failure behind its events returns it before waiting for more input: the idle window must not

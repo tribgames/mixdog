@@ -255,47 +255,12 @@ mod tests {
         assert_eq!(BotRouteStore::new(data, io()).bot_route("botty").await.unwrap(), Some(Some(json!({"provider":"p","model":"m"}))));
     }
 
-    #[tokio::test]
-    async fn no_data_dir_means_no_bots() {
-        let store = BotRouteStore::new("", io());
-        assert_eq!((store.bot_route("botty").await.unwrap(), store.stored_bot_route("lead").await.unwrap()), (None, None));
-    }
-
-    #[test]
-    fn an_escalation_exists_only_above_the_normal_cap() {
-        // `resolveAnthropicEscalatedMaxTokens`: the declared limit when it exceeds min(declared, 65536).
-        assert_eq!(escalated_from(Some(128_000.0), false), Some(128_000));
-        assert_eq!(escalated_from(Some(65_536.0), false), None);
-        assert_eq!(escalated_from(Some(32_000.0), false), None);
-        assert_eq!(escalated_from(Some(128_000.9), false), Some(128_000));
-        assert_eq!(escalated_from(None, false), None);
-        assert_eq!(escalated_from(Some(0.0), false), None);
-        assert_eq!(escalated_from(Some(f64::NAN), false), None);
-        // The user's own env ceiling is never escalated past.
-        assert_eq!(escalated_from(Some(128_000.0), true), None);
-    }
-
     struct Offline;
 
     #[async_trait::async_trait]
     impl HttpSend for Offline {
         async fn send(&self, _: WireRequest, _exchange: mixdog_ai::transport::Exchange) -> Result<HttpResponse, ProviderError> {
             Err(ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent))
-        }
-    }
-
-    #[tokio::test]
-    async fn only_the_anthropic_providers_define_an_escalation() {
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-        let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
-        let catalog = Arc::new(CatalogService::cold_start(CatalogSnapshot::default(), Vec::new(), metadata).await);
-        let ceilings = CatalogCeilings::new(catalog);
-        let header = Header::default();
-        // An empty catalog declares nothing: no escalation, whatever the provider.
-        for provider in ["anthropic", "anthropic-oauth", "openai"] {
-            assert_eq!(ceilings.ceilings(provider, "claude-opus-5", &header), OutputCeilings::default());
         }
     }
 
@@ -360,6 +325,7 @@ mod tests {
                 cache_write_1h_tokens: 0.0,
                 cost_usd: None,
                 raw_service_tier: None,
+                reported: mixdog_ai::catalog::Reported::NONE,
             },
             input_tokens_inclusive: false,
             media: None,

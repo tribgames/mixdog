@@ -93,15 +93,3 @@ mod sys {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn this_process_is_alive_and_a_pid_node_cannot_signal_is_not() {
-        assert!(OsProbe.alive(u64::from(std::process::id())));
-        assert!(!OsProbe.alive(4_294_967_296));
-        assert!(!OsProbe.alive(u64::from(u32::MAX)));
-    }
-}

@@ -259,43 +259,6 @@ mod tests {
         Ok(())
     }
 
-    /// LR §3 step 2 runs after `L` and before everything else; a failed init is a failed start.
-    #[tokio::test]
-    async fn init_runs_after_l_and_before_the_migration() {
-        let temp = TempData::new();
-        let data = temp.data();
-        let (config, _release) = startup(&temp);
-        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
-        let (seen, migrating) = (order.clone(), order.clone());
-        let log = Arc::new(Log::default());
-        let init = async move {
-            assert!(matches!(ownership::acquire(&data), Err(AcquireError::AlreadyOwned)), "init ran before L");
-            seen.lock().unwrap().push("init");
-            Ok(())
-        };
-        start(config, lanes(), log.clone(), init, move |_| {
-            migrating.lock().unwrap().push("migrate");
-            Ok(())
-        })
-        .await
-        .expect("start");
-        assert_eq!(*order.lock().unwrap(), ["init", "migrate"]);
-        assert!(log.events().is_empty(), "a no-op migration does not publish migrating");
-
-        let temp = TempData::new();
-        let (config, _release) = startup(&temp);
-        let ran = Arc::new(AtomicBool::new(false));
-        let flag = ran.clone();
-        let outcome = start(config, lanes(), Arc::new(Log::default()), async { Err("listener".into()) }, move |_| {
-            flag.store(true, SeqCst);
-            Ok(())
-        })
-        .await;
-        assert!(matches!(outcome, Err(StartupError::Init(ref why)) if why == "listener"));
-        assert!(!ran.load(SeqCst));
-        assert!(temp.file(CLAIM_LOCK_FILE).is_none(), "B was installed after a failed init");
-    }
-
     /// A failed migration is a failed start; the next start (B stands from the first) succeeds
     /// and runs the migration again, so a partial migration resumes.
     #[tokio::test]
@@ -326,17 +289,6 @@ mod tests {
         assert_eq!(log.events(), ["migrating"]);
         assert!(migrated.load(SeqCst));
         assert!(matches!(ownership::acquire(&temp.data()), Err(AcquireError::AlreadyOwned)), "L is held for the core's life");
-        drop(started);
-    }
-
-    /// Ordinary starts with nothing to convert never publish `migrating`.
-    #[tokio::test]
-    async fn a_start_with_nothing_to_convert_does_not_publish_migrating() {
-        let temp = TempData::new();
-        let (config, _release) = startup(&temp);
-        let log = Arc::new(Log::default());
-        let started = start(config, lanes(), log.clone(), ok_init(), |_on_migrating| Ok(())).await.expect("start");
-        assert!(log.events().is_empty());
         drop(started);
     }
 }

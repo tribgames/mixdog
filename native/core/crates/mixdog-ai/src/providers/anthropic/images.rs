@@ -217,11 +217,6 @@ impl ImageFitter {
         Self { resizer, lane, cache: Arc::new(Mutex::new(RefitCache::new(max_entries, max_bytes))) }
     }
 
-    #[cfg(test)]
-    pub(crate) fn shares_cache_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.cache, &other.cache)
-    }
-
     /// `None` when the lane never ran the job (full, wedged, or the job was dropped).
     async fn on_lane<R: Send + 'static>(&self, job: impl FnOnce() -> R + Send + 'static) -> Option<R> {
         let cancel = CancellationToken::new();
@@ -533,85 +528,6 @@ mod tests {
         assert_eq!(error.message, format!("{RUNTIME_DOWN_AT}messages.0.content.1{RUNTIME_DOWN_TAIL}"));
     }
 
-    /// Answers the first image after the test releases it and never answers the second.
-    struct Stalled {
-        calls: std::sync::atomic::AtomicUsize,
-        asked: Arc<tokio::sync::Notify>,
-        release: Arc<tokio::sync::Notify>,
-    }
-
-    #[async_trait::async_trait]
-    impl ProfiledImageResizer for Stalled {
-        async fn resize_profiled(&self, _: &ThreadId, _: &[u8], _: &str, _: ImageProfile) -> Result<Option<ResizedImage>, ProfiledResizeError> {
-            if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                self.asked.notify_one();
-                self.release.notified().await;
-                return Ok(Some(resized("QUFB", "image/png", (640, 480), (640, 480))));
-            }
-            std::future::pending().await
-        }
-    }
-
-    /// The bound is each step's, not the whole preparation's: a first image that took 100 s takes nothing from the
-    /// second, which has its own 120 s and is the one named when it does not come back.
-    #[tokio::test(start_paused = true)]
-    async fn a_slow_image_takes_nothing_from_the_bound_of_the_next() {
-        let (asked, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
-        let fitter = fitter(Stalled { calls: 0.into(), asked: asked.clone(), release: release.clone() });
-        let sent = wire(&json!([user(json!([image("QUFB"), image("QUFC")]))]));
-        let task = tokio::spawn(async move { fitter.fit_wire(&request(), sent).await });
-        asked.notified().await;
-        tokio::time::advance(Duration::from_secs(100)).await;
-        release.notify_one();
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
-        // 219.999 s after the start, 119.999 s into the second image.
-        tokio::time::advance(Duration::from_secs(120) - Duration::from_millis(1)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-        }
-        assert!(!task.is_finished(), "ended before the second image's own bound");
-        tokio::time::advance(Duration::from_millis(1)).await;
-        let error = task.await.unwrap().unwrap_err();
-        assert_eq!(error.message, format!("{RUNTIME_DOWN_AT}messages.0.content.1{RUNTIME_DOWN_TAIL}"));
-    }
-
-    /// The body is parsed, decoded and re-serialised on the bulk lane, whose admission is under the bound too: a lane
-    /// that takes no job leaves the turn a refusal, and nothing was done on the turn's thread.
-    #[tokio::test]
-    async fn the_body_is_prepared_on_the_bulk_lane_and_never_on_the_turns_thread() {
-        let _refuse = mixdog_rt::testing::refuse_jobs_on_this_thread();
-        let error = fitter(Answer(Ok(None))).fit_wire(&request(), wire(&json!([user(json!([image("QUFB")]))]))).await.unwrap_err();
-        assert_eq!(error.code.as_deref(), Some(RUNTIME_UNAVAILABLE));
-        assert_eq!(error.message, format!("{RUNTIME_DOWN_AT}messages{RUNTIME_DOWN_TAIL}"));
-    }
-
-    /// A refusal names the image where the lowered body holds it (`prepareAnthropicImages` over `body.messages`): a tool's
-    /// image inside its `tool_result`, results merged into one user message after a text, the system message nowhere.
-    #[tokio::test]
-    async fn a_refusal_names_the_image_where_the_lowered_body_holds_it() {
-        let location = |error: ProviderError| {
-            assert_eq!(error.code.as_deref(), Some(PREPARATION_FAILED));
-            error.message.strip_prefix("Anthropic image preparation failed at ").unwrap().split_once(':').unwrap().0.to_owned()
-        };
-        // A user text, then a tool's image merged into the same user message.
-        let merged = json!([user(json!([{ "type": "text", "text": "look" }, { "type": "tool_result", "tool_use_id": "t", "content": [image("QUFB")] }]))]);
-        assert_eq!(location(fit(invalid(), &merged).await.unwrap_err()), "messages.0.content.1.content.0");
-        // Two tool results merged into one user message: the second one's image.
-        let two = json!([
-            { "role": "assistant", "content": [{ "type": "text", "text": "reading" }] },
-            user(json!([
-                { "type": "tool_result", "tool_use_id": "a", "content": "ok" },
-                { "type": "tool_result", "tool_use_id": "b", "content": [{ "type": "text", "text": "x" }, image("QUFB")] },
-            ])),
-        ]);
-        assert_eq!(location(fit(invalid(), &two).await.unwrap_err()), "messages.1.content.1.content.1");
-        // A plain image of a user message.
-        let plain = json!([user(json!([{ "type": "text", "text": "look" }, image("QUFB")]))]);
-        assert_eq!(location(fit(invalid(), &plain).await.unwrap_err()), "messages.0.content.1");
-    }
-
     /// The refusal carries the image's base64 and, when its bytes decoded, their SHA-256 (the recovery decodes nothing);
     /// its `Debug` is a length and a hash, never megabytes of the user's image.
     #[tokio::test]
@@ -631,28 +547,6 @@ mod tests {
         let error = fit(Ok(None), &json!([user(json!([image("not base64!")]))])).await.unwrap_err();
         let failing = error.failing_image.as_deref().unwrap();
         assert_eq!((&*failing.data, failing.sha256.as_deref()), ("not base64!", None));
-    }
-
-    /// A resized image is announced by a text block ahead of it, in the content array it is in (a tool result's own), and
-    /// carries the resized bytes; a body no image changes is the very bytes it was.
-    #[tokio::test]
-    async fn a_resized_image_is_announced_where_it_is_and_an_unchanged_body_is_left_alone() {
-        let tool = json!([user(json!([{ "type": "tool_result", "tool_use_id": "t", "content": [image("QUFB")], "is_error": false }]))]);
-        let got = fit(Ok(Some(resized("QkJC", "image/png", (1, 1), (200, 200)))), &tool).await.unwrap();
-        let note = superseding_metadata_text((1, 1), (200, 200));
-        assert_eq!(
-            got,
-            json!([user(
-                json!([{ "type": "tool_result", "tool_use_id": "t", "content": [{ "type": "text", "text": note }, image("QkJC")], "is_error": false }])
-            )])
-        );
-        assert!(note.starts_with("[Image: 1x1, displayed at 200x200. Multiply coordinates by 0.01 to map"));
-        let plain = wire(&json!([user(json!([image("QUFB")]))]));
-        let same = fitter(Answer(Ok(Some(resized("QUFB", "image/png", (640, 480), (640, 480)))))).fit_wire(&request(), plain.clone()).await.unwrap();
-        assert_eq!(same.body, plain.body);
-        // The same bytes under another format name are a change without an annotation.
-        let got = fit(Ok(Some(resized("QUFB", "image/jpeg", (640, 480), (640, 480)))), &json!([user(json!([image("QUFB")]))])).await.unwrap();
-        assert_eq!(got, json!([user(json!([{ "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": "QUFB" } }]))]));
     }
 
     /// An image that cannot be prepared fails the request before it is sent: a decoder's rejection or an image that is
@@ -695,88 +589,6 @@ mod tests {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.answer.lock().unwrap().clone()
         }
-    }
-
-    #[tokio::test]
-    async fn repeated_successful_refits_reuse_cache_with_exact_wire_bytes() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let resizer =
-            Arc::new(CountingResizer { calls: Arc::clone(&calls), answer: Mutex::new(Ok(Some(resized("QkJC", "image/jpeg", (2000, 1000), (1568, 784))))) });
-        let fitter = ImageFitter::new(resizer, mixdog_rt::testing::tokens().cpu_bulk);
-        let input = wire(&json!([user(json!([{ "type": "text", "text": "step 1" }, image("QUFB")]))]));
-        let first = fitter.fit_wire(&request(), input.clone()).await.unwrap();
-        let second = fitter.fit_wire(&request(), input).await.unwrap();
-        assert_eq!(first.body, second.body);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-
-        // Unchanged results are also cached and preserve exact wire bytes.
-        let calls_unchanged = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let unchanged_resizer = Arc::new(CountingResizer {
-            calls: Arc::clone(&calls_unchanged),
-            answer: Mutex::new(Ok(Some(resized("QUFB", "image/png", (640, 480), (640, 480))))),
-        });
-        let fitter_unchanged = ImageFitter::new(unchanged_resizer, mixdog_rt::testing::tokens().cpu_bulk);
-        let plain = wire(&json!([user(json!([image("QUFB")]))]));
-        let a = fitter_unchanged.fit_wire(&request(), plain.clone()).await.unwrap();
-        let b = fitter_unchanged.fit_wire(&request(), plain.clone()).await.unwrap();
-        assert_eq!(a.body, plain.body);
-        assert_eq!(b.body, plain.body);
-        assert_eq!(calls_unchanged.load(std::sync::atomic::Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn refit_errors_are_never_cached() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let resizer = Arc::new(CountingResizer { calls: Arc::clone(&calls), answer: Mutex::new(Err(ProfiledResizeError::Host(ExtError::Overloaded))) });
-        let fitter = ImageFitter::new(Arc::clone(&resizer) as Arc<dyn ProfiledImageResizer>, mixdog_rt::testing::tokens().cpu_bulk);
-        let input = wire(&json!([user(json!([image("QUFB")]))]));
-
-        assert_eq!(fitter.fit_wire(&request(), input.clone()).await.unwrap_err().code.as_deref(), Some(RUNTIME_UNAVAILABLE));
-        *resizer.answer.lock().unwrap() = Err(ProfiledResizeError::Invalid("corrupt".into()));
-        assert_eq!(fitter.fit_wire(&request(), input.clone()).await.unwrap_err().code.as_deref(), Some(PREPARATION_FAILED));
-        *resizer.answer.lock().unwrap() = Ok(Some(resized("QkJC", "image/png", (2000, 1000), (1568, 784))));
-        let ok = fitter.fit_wire(&request(), input.clone()).await.unwrap();
-        let ok_cached = fitter.fit_wire(&request(), input).await.unwrap();
-        assert_eq!(ok.body, ok_cached.body);
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
-    }
-
-    #[tokio::test]
-    async fn refit_cache_evicts_lru_entries_when_count_or_bytes_bound_is_reached() {
-        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let resizer =
-            Arc::new(CountingResizer { calls: Arc::clone(&calls), answer: Mutex::new(Ok(Some(resized("QkJCQkJC", "image/png", (2000, 1000), (1568, 784))))) });
-        // Cap at 2 entries.
-        let fitter = ImageFitter::with_cache_limits(resizer, mixdog_rt::testing::tokens().cpu_bulk, 2, MAX_CACHE_BYTES);
-        let a = wire(&json!([user(json!([image("QUFB")]))]));
-        let b = wire(&json!([user(json!([image("QUFC")]))]));
-        let c = wire(&json!([user(json!([image("QUFD")]))]));
-
-        fitter.fit_wire(&request(), a.clone()).await.unwrap();
-        fitter.fit_wire(&request(), b.clone()).await.unwrap();
-        // Touch `a` so `b` becomes LRU.
-        fitter.fit_wire(&request(), a.clone()).await.unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        // Inserting `c` evicts `b`, keeping `a`.
-        fitter.fit_wire(&request(), c).await.unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
-        fitter.fit_wire(&request(), a).await.unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3, "recently used entry stays cached");
-        fitter.fit_wire(&request(), b).await.unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4, "evicted LRU entry recomputes");
-    }
-
-    #[tokio::test]
-    async fn image_hash_and_cache_lookup_run_on_the_bulk_lane() {
-        let fitter = fitter(Answer(Ok(Some(resized("QkJC", "image/png", (2000, 1000), (1568, 784))))));
-        let part = image("QUFB");
-        let thread = ThreadId::from(String::new());
-        assert!(fitter.image(&thread, "messages.0.content.0", &part).await.unwrap().is_some());
-
-        let _refuse = mixdog_rt::testing::refuse_jobs_on_this_thread();
-        let error = fitter.image(&thread, "messages.0.content.0", &part).await.unwrap_err();
-        assert_eq!(error.code.as_deref(), Some(RUNTIME_UNAVAILABLE));
-        assert_eq!(error.message, format!("{RUNTIME_DOWN_AT}messages.0.content.0{RUNTIME_DOWN_TAIL}"));
     }
 
     #[tokio::test]

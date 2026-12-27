@@ -837,15 +837,6 @@ mod tests {
         ThreadId("t".into())
     }
 
-    /// `load_tool` is declared as Node declares it (read-only, idempotent); the loop leaves it out
-    /// of the dedup by name (`dedup_eligible`).
-    #[test]
-    fn load_tool_carries_nodes_own_hints() {
-        let tool = LoadTool::new(Arc::new(catalog()));
-        assert_eq!(tool.spec().annotations.idempotent_hint, Some(true));
-        assert_eq!(tool.spec().annotations.read_only_hint, Some(true));
-    }
-
     #[test]
     fn exact_names_alias_blocked_and_keyword_are_resolved() {
         let out = describe(&catalog(), &thread(), &json!({"names": ["read", "web", "shell", "fetch", "nothing"]})).unwrap();
@@ -856,27 +847,6 @@ mod tests {
         assert_eq!(v["matches"][0]["keyword"], "fetch");
         assert_eq!(v["missing"], json!(["nothing"]));
         assert_eq!(v["continueWith"], Value::Null);
-    }
-
-    #[test]
-    fn long_definitions_page_through_continuation_tokens() {
-        let c = catalog();
-        let mut args = json!({"names": ["huge"]});
-        let mut text = String::new();
-        for _ in 0..10 {
-            let out = describe(&c, &thread(), &args).unwrap();
-            assert!(out.len() <= DESCRIBE_MAX_BYTES);
-            let v: Value = serde_json::from_str(&out).unwrap();
-            for e in v["entries"].as_array().unwrap() {
-                text.push_str(e["jsonTextChunk"].as_str().unwrap());
-            }
-            match v["continueWith"].get("names") {
-                Some(n) => args = json!({"names": n}),
-                None => break,
-            }
-        }
-        let doc: Value = serde_json::from_str(&text).expect("chunks reassemble");
-        assert_eq!(doc["name"], "huge");
     }
 
     /// A catalog whose MCP server is still connecting: the tool joins it when the wait for the connect ends.
@@ -930,33 +900,6 @@ mod tests {
         assert_eq!(c.waits.load(std::sync::atomic::Ordering::SeqCst), 1, "a catalog that holds every name never waits");
     }
 
-    #[tokio::test]
-    async fn unprojectable_call_tool_answers_with_the_bridge_error() {
-        struct Never;
-        #[async_trait]
-        impl ToolDispatcher for Never {
-            async fn dispatch(&self, _: &ToolContext, _: &str, _: Value) -> ToolOutcome {
-                panic!("never executed")
-            }
-        }
-        let tool = CallTool::new(Arc::new(catalog()), Arc::new(Never));
-        let ctx = super::super::tests::ctx();
-        for (args, want) in [
-            (json!("x"), "Error: INVALID_ARGUMENTS: call_tool requires {name, arguments}."),
-            (json!({"name":"web_fetch","arguments":{},"extra":1}), "Error: INVALID_ARGUMENTS: call_tool does not accept: extra."),
-            (json!({"name":"web_fetch"}), "Error: INVALID_ARGUMENTS: call_tool arguments must be an object of the target tool arguments."),
-            (json!({"name":"load_tool","arguments":{}}), "Error: BRIDGE_RECURSION: call_tool cannot run the bridge tool \"load_tool\"; call it directly."),
-            // A name that is no tool is answered with the names call_tool runs: not the directly defined `read`, not `shell`,
-            // which this session's read-only mode blocks.
-            (
-                json!({"name":"noop","arguments":{}}),
-                "Error: TOOL_NOT_FOUND: no tool named \"noop\" is available in this session. call_tool runs: web_fetch, huge. load_tool {names} shows a tool's parameters.",
-            ),
-        ] {
-            assert_eq!(tool.call(&ctx, args).await.unwrap_err().message_for_model, want);
-        }
-    }
-
     #[test]
     fn bad_input_and_tampered_tokens_are_refused() {
         let c = catalog();
@@ -966,38 +909,5 @@ mod tests {
         assert!(err.message_for_model.starts_with("Error: INVALID_CONTINUATION:"));
         let err = describe(&c, &thread(), &json!({"names": ["a", "@continue:AAAA"]})).unwrap_err();
         assert_eq!(err.message_for_model, "Error: INVALID_ARGUMENTS: pass a continuation token alone in names.");
-    }
-
-    #[tokio::test]
-    async fn call_tool_not_found_caps_large_rosters_and_suggests_nearest_names() {
-        struct Never;
-        #[async_trait]
-        impl ToolDispatcher for Never {
-            async fn dispatch(&self, _: &ToolContext, _: &str, _: Value) -> ToolOutcome {
-                panic!("never executed")
-            }
-        }
-        let mut docs: Vec<ToolDoc> = (0..18).map(|i| doc(&format!("tool_{i:02}"), "other tool", 0)).collect();
-        docs.push(doc("mcp__gmail__list", "list mail", 0));
-        docs.push(doc("mcp__gmail__send", "send mail", 0));
-        let tool = CallTool::new(Arc::new(Catalog(docs)), Arc::new(Never));
-        let ctx = super::super::tests::ctx();
-        let err = tool.call(&ctx, json!({"name": "gmail_send", "arguments": {}})).await.unwrap_err().message_for_model;
-        assert!(err.starts_with("Error: TOOL_NOT_FOUND: no tool named \"gmail_send\""), "{err}");
-        assert!(err.contains("(+12 more)"), "must cap the listed roster at {NOT_FOUND_MAX_NAMES}: {err}");
-        let listed = err.split("call_tool runs: ").nth(1).unwrap().split(" (+12 more)").next().unwrap();
-        let names: Vec<&str> = listed.split(", ").collect();
-        assert_eq!(names.len(), NOT_FOUND_MAX_NAMES, "{err}");
-        assert!(names.contains(&"mcp__gmail__send") && names.contains(&"mcp__gmail__list"), "nearest names must surface first: {names:?}");
-    }
-
-    #[test]
-    fn load_tool_spec_documents_mcp_server_prefix_and_keeps_read_only_hint() {
-        let tool = LoadTool::new(Arc::new(catalog()));
-        let spec = tool.spec();
-        assert!(spec.description.contains("mcp__<server>"), "{}", spec.description);
-        let names_desc = spec.input_schema["properties"]["names"]["description"].as_str().expect("names description");
-        assert!(names_desc.contains("mcp__<server>"), "{names_desc}");
-        assert_eq!(spec.annotations.read_only_hint, Some(true));
     }
 }

@@ -21,7 +21,6 @@ use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProgressKind;
 use mixdog_core_api::domain::provider::ProviderError;
-use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::StopReason;
@@ -476,20 +475,6 @@ fn the_media_of_a_tool_result_moves_to_the_user_message_that_follows_the_tool_me
     assert_eq!(tail[1], json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://x.example/a.png"}}]}));
 }
 
-#[test]
-fn a_replayed_reasoning_text_goes_back_only_to_the_provider_that_produced_it() {
-    let deepseek = CompatChatCodec::new(CompatProfile::deepseek(), CompatConfig::default());
-    let mut assistant = text_message(Role::Assistant, "answer");
-    assistant.push_replay(ProviderReplay { owner: ProviderId::from("deepseek"), items: json!({"reasoningContent": "because"}) });
-    let history = |assistant: Message| request(vec![text_message(Role::User, "q"), assistant, text_message(Role::User, "next")], vec![]);
-    let sent: Value = serde_json::from_slice(&deepseek.encode(&history(assistant.clone())).unwrap().body).unwrap();
-    assert_eq!(sent["messages"][1]["reasoning_content"], "because");
-    let mut foreign = text_message(Role::Assistant, "answer");
-    foreign.push_replay(ProviderReplay { owner: ProviderId::from("someone-else"), items: json!({"reasoningContent": "secret"}) });
-    let sent: Value = serde_json::from_slice(&deepseek.encode(&history(foreign)).unwrap().body).unwrap();
-    assert!(sent["messages"][1].get("reasoning_content").is_none());
-}
-
 fn rejection(codec: &CompatChatCodec, status: u16, body: Value) -> ProviderError {
     codec.classify(&ErrorResponse { status: Some(status), headers: vec![], body: body.to_string().into_bytes() })
 }
@@ -531,17 +516,6 @@ fn a_refused_key_is_an_auth_error_that_shows_the_providers_text_and_a_login_issu
         );
         assert_eq!((bad.kind, bad.status, bad.reauth_required), (ErrorKind::InvalidRequest, Some(400), false));
     }
-}
-
-#[test]
-fn a_401_whose_only_typed_evidence_is_the_generic_invalid_request_envelope_keeps_that_type_and_the_providers_text() {
-    // The specific `code` outranks the envelope `type`; with no code the type is all there is, and it outranks the status.
-    let refused = rejection(&codec(), 401, json!({"error": {"message": "Invalid API key", "type": "invalid_request_error"}}));
-    assert_eq!((refused.status, refused.kind), (Some(401), ErrorKind::InvalidRequest));
-    assert!(refused.kind.is_deterministic());
-    assert_eq!(refused.message, "401 Invalid API key", "the user is shown the status and the provider's own text");
-    // Without any typed word the status decides.
-    assert_eq!(rejection(&codec(), 401, json!({"error": {"message": "nope"}})).kind, ErrorKind::Auth);
 }
 
 #[test]

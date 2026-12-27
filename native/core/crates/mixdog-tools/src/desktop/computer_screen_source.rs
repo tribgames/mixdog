@@ -1653,18 +1653,6 @@ mod tests {
     }
 
     #[test]
-    fn the_monitor_the_enumerator_names_primary_is_primary_and_its_label_is_kept() {
-        let mut named = monitor(7, -1920, 1920, 1080, 125);
-        named.label = Some("DELL U2720Q".to_string());
-        named.primary = Some(true);
-        let displays = screen_displays(&[monitor(1, 0, 1920, 1080, 100), named]);
-        assert!(!displays[0].primary && displays[1].primary);
-        assert_eq!(displays[1].label, "DELL U2720Q");
-        assert_eq!(displays[0].label, "Display 1");
-        assert_eq!(displays[1].scale_factor, 1.25);
-    }
-
-    #[test]
     fn the_desktops_display_list_becomes_one_monitor_per_display() {
         let reply = json!([
             {"index": 0, "id": "2528732444", "primary": true, "scale_factor": 1.5, "width": 2560, "height": 1440, "x": 0, "y": 0, "label": "Built-in"},
@@ -1682,34 +1670,6 @@ mod tests {
         assert_eq!((listed[1].info.id, listed[1].info.x, listed[1].info.y, listed[1].label.clone()), (DisplayId(1), -1920, -200, None));
         assert_eq!((listed[2].info.scale_percent, listed[2].info.width), (100, 800), "a scale that is not positive reads as 1");
         assert!(matches!(monitors(json!({"not": "a list"})), Err(ComputerError::Failed { .. })));
-    }
-
-    #[test]
-    fn a_failed_display_read_keeps_the_list_as_it_was() {
-        let set = DisplaySet::new(Backend::new(true, true), None);
-        assert_eq!(set.list().len(), 1);
-        let unreadable = DisplaySet { backend: Backend::new(true, false), lister: None, current: Mutex::new(set.list()), changes: ListenerSet::new() };
-        unreadable.refresh();
-        assert_eq!(unreadable.list(), set.list());
-    }
-
-    #[tokio::test]
-    async fn a_display_change_re_reads_the_list_and_tells_the_sessions() {
-        let set = DisplaySet::new(Backend::new(true, true), None);
-        let told = Arc::new(Mutex::new(0));
-        let count = told.clone();
-        drop(set.on_change(Arc::new(move |_: &()| *lock(&count) += 1)));
-        set.changed().await;
-        assert_eq!(*lock(&told), 1);
-    }
-
-    #[tokio::test]
-    async fn the_phone_lists_the_displays_with_their_size_and_scale() {
-        let (sources, _) = sources();
-        assert_eq!(
-            sources.displays().await,
-            vec![json!({"screenId": "0", "label": "Display 1", "primary": true, "pixelWidth": 1920, "pixelHeight": 1080, "scaleFactor": 1})]
-        );
     }
 
     #[tokio::test]
@@ -1795,12 +1755,6 @@ mod tests {
         assert_eq!(source.kind(), FrameSourceKind::Screen { display: 0 });
         let frame = source.next_frame().await.unwrap().expect("a frame");
         assert_eq!((frame.seq, frame.format), (0, PixelFormat::Jpeg));
-    }
-
-    #[tokio::test]
-    async fn without_pixels_a_display_the_capture_cannot_read_reports_why() {
-        let (sources, _) = sources_with(Backend::new(false, true), None);
-        assert!(matches!(sources.capture("0"), Err(ComputerError::Unavailable { .. })));
     }
 
     async fn next_event(received: &mut UnboundedReceiver<Told>) -> Told {

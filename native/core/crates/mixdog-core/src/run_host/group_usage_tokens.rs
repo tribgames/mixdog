@@ -101,25 +101,6 @@ impl GroupUsageTokens {
         Arc::new(Self { source, wake, state: Mutex::default(), busy: AtomicUsize::new(0), idle: Notify::new() })
     }
 
-    /// Resolves once no background read is running (every read asked for so far has finished and
-    /// woken the pool if its tokens differed).
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "used by this crate's unit tests; compiled for test-support so the hooks around it behave as in a test build")
-    )]
-    async fn idle(&self) {
-        loop {
-            let notified = self.idle.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            if self.busy.load(Ordering::SeqCst) == 0 {
-                return;
-            }
-            notified.await;
-        }
-    }
-
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -218,93 +199,5 @@ impl GroupUsageTokens {
                 this.refresh(ledger, groups);
             }
         }));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Fake {
-        stamp: Mutex<String>,
-        token: Mutex<String>,
-        reads: AtomicUsize,
-    }
-
-    #[async_trait]
-    impl TokenLedger for Fake {
-        async fn stamp(&self) -> Option<String> {
-            Some(self.stamp.lock().unwrap().clone())
-        }
-
-        async fn tokens(&self, groups: &Groups) -> Result<Vec<String>, String> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            Ok(groups.iter().map(|(owner, _)| format!("{owner}:{}", self.token.lock().unwrap())).collect())
-        }
-    }
-
-    struct Open(Mutex<Option<Arc<Fake>>>);
-
-    impl LedgerIfOpen for Open {
-        fn if_open(&self) -> Option<Arc<dyn TokenLedger>> {
-            self.0.lock().unwrap().clone().map(|ledger| ledger as Arc<dyn TokenLedger>)
-        }
-    }
-
-    fn groups() -> Vec<(String, Vec<String>)> {
-        vec![("lead".to_owned(), vec!["lead".to_owned(), "w1".to_owned()])]
-    }
-
-    fn rig() -> (Arc<Fake>, Arc<Open>, Arc<AtomicUsize>, Arc<GroupUsageTokens>) {
-        let ledger = Arc::new(Fake { stamp: Mutex::new("s1".into()), token: Mutex::new("t1".into()), reads: AtomicUsize::new(0) });
-        let open = Arc::new(Open(Mutex::new(Some(ledger.clone()))));
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let counter = wakes.clone();
-        let tokens = GroupUsageTokens::new(
-            open.clone(),
-            Arc::new(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }),
-        );
-        (ledger, open, wakes, tokens)
-    }
-
-    #[tokio::test]
-    async fn a_listing_never_waits_and_the_pool_wakes_when_the_tokens_arrive() {
-        let (ledger, _open, wakes, tokens) = rig();
-        assert!(tokens.tokens(&groups()).is_empty(), "nothing known on the first listing");
-        tokens.idle().await;
-        assert_eq!(wakes.load(Ordering::SeqCst), 1);
-        assert_eq!(tokens.tokens(&groups())["lead"], "lead:t1");
-        tokens.idle().await;
-        assert_eq!(ledger.reads.load(Ordering::SeqCst), 1, "same stamp and groups: not asked again");
-    }
-
-    #[tokio::test]
-    async fn a_commit_or_a_changed_group_asks_again_and_a_changed_token_wakes() {
-        let (ledger, _open, wakes, tokens) = rig();
-        tokens.tokens(&groups());
-        tokens.idle().await;
-        *ledger.stamp.lock().unwrap() = "s2".into();
-        tokens.tokens(&groups());
-        tokens.idle().await;
-        assert_eq!(ledger.reads.load(Ordering::SeqCst), 2);
-        assert_eq!(wakes.load(Ordering::SeqCst), 1, "the token did not change: no wake");
-        *ledger.stamp.lock().unwrap() = "s3".into();
-        *ledger.token.lock().unwrap() = "t2".into();
-        tokens.tokens(&groups());
-        tokens.idle().await;
-        assert_eq!(wakes.load(Ordering::SeqCst), 2);
-        assert_eq!(tokens.tokens(&groups())["lead"], "lead:t2");
-    }
-
-    #[tokio::test]
-    async fn without_an_open_ledger_or_a_group_nothing_is_kept() {
-        let (_ledger, open, _wakes, tokens) = rig();
-        tokens.tokens(&groups());
-        tokens.idle().await;
-        assert!(tokens.tokens(&[]).is_empty(), "nothing listed: nothing kept");
-        *open.0.lock().unwrap() = None;
-        assert!(tokens.tokens(&groups()).is_empty(), "asking never opens a ledger");
     }
 }

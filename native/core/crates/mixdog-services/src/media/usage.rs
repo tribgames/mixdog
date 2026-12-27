@@ -1,6 +1,7 @@
 //! What an upstream answer reports as usage (`media-usage.mjs`): a normalized object
-//! `{ inputTokens, outputTokens, cachedTokens, outputImageTokens, outputVideoTokens, costUsd,
-//! images, seconds, resolution }` holding only what the provider reported. Nothing here estimates:
+//! `{ inputTokens, outputTokens, cachedTokens, inputImageTokens, outputImageTokens, outputVideoTokens,
+//! costUsd, images, seconds, resolution, chat }` holding only what the provider reported (`chat`: the
+//! same of the chat model that ran the image tool; `images`: the pieces made, a song among them). Nothing here estimates:
 //! a field the provider did not report stays absent. An explicit output zero is evidence, not a charge.
 
 use mixdog_js::{json_number, to_number_of, value_to_string};
@@ -170,6 +171,7 @@ pub fn has_reported_usage(usage: &Value) -> bool {
     }
     usage.get("costUsd").is_some_and(Value::is_number)
         || ["inputTokens", "outputTokens", "cachedTokens", "seconds"].iter().any(|key| to_number_of(usage.get(*key)) > 0.0)
+        || usage.get("chat").is_some_and(has_reported_usage)
 }
 
 /// `withReportedUsage(error, usage)`: the usage worth attaching to a failure, so the ledger still

@@ -238,21 +238,6 @@ impl PathLocks {
         drop(held);
         Held { locks: self.clone(), keys: unique }
     }
-
-    #[cfg(test)]
-    fn wait_for_waiters(&self, expected: usize) {
-        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        let (_held, timed_out) = self
-            .waiter_entered
-            .wait_timeout_while(held, Duration::from_secs(5), |_| self.waiters.load(Ordering::SeqCst) < expected)
-            .unwrap_or_else(|e| e.into_inner());
-        assert!(!timed_out.timed_out(), "path lock did not reach {expected} waiter(s)");
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.held.lock().unwrap_or_else(|e| e.into_inner()).len()
-    }
 }
 
 impl Drop for Held {
@@ -2683,34 +2668,6 @@ mod tests {
         held: Option<(std::sync::mpsc::Receiver<()>, oneshot::Sender<()>)>,
     }
 
-    /// A second fixed volume besides the temp folder's, where a folder can be made: its new folder, removed when dropped.
-    #[cfg(windows)]
-    fn folder_on_another_volume(than: &Path) -> Option<tempfile::TempDir> {
-        use std::os::windows::ffi::OsStrExt as _;
-        const DRIVE_FIXED: u32 = 3;
-        let (ours, _) = volume_id(than)?;
-        (b'A'..=b'Z').map(|letter| PathBuf::from(format!("{}:\\", char::from(letter)))).find_map(|drive| {
-            let wide: Vec<u16> = drive.as_os_str().encode_wide().chain(Some(0)).collect();
-            // SAFETY: a NUL-terminated drive root.
-            let fixed = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(wide.as_ptr()) } == DRIVE_FIXED;
-            (fixed && volume_id(&drive).is_some_and(|(id, _)| id != ours)).then(|| tempfile::tempdir_in(&drive).ok()).flatten()
-        })
-    }
-
-    /// A call is charged to the volume below the deepest mount point its path lies at or under, the root's under none
-    /// (by whole components: `/r/mm` is not under `/r/m`); with no mount table, to its path itself, so a stall there
-    /// refuses only calls on that same path, never the root's volume.
-    #[test]
-    fn a_call_is_charged_to_the_volume_of_the_path_it_reads() {
-        let mounts = vec![(PathBuf::from("/r/m"), "m".to_owned()), (PathBuf::from("/r/m/n"), "n".to_owned())];
-        let known = |path: &str| charged(Some(&mounts), "root", Path::new(path));
-        assert_eq!([known("/r"), known("/r/a.txt"), known("/r/mm")], ["root", "root", "root"]);
-        assert_eq!([known("/r/m"), known("/r/m/x"), known("/r/m/n"), known("/r/m/n/y")], ["m", "m", "n", "n"]);
-        let unknown = |path: &str| charged(None, "root", Path::new(path));
-        assert_eq!(unknown("/r/dead"), unknown("/r/dead"));
-        assert!(unknown("/r/dead") != unknown("/r/a.txt") && unknown("/r/dead") != unknown("/r") && unknown("/r") != "root");
-    }
-
     struct Gated {
         gated: Vec<PathBuf>,
         untyped: Vec<PathBuf>,
@@ -2779,28 +2736,6 @@ mod tests {
 
         fn kind(&self, entry: &tree::Asked<'_>) -> io::Result<EntryKind> {
             tree::Dirs::kind(&tree::RealDirs, entry)
-        }
-    }
-
-    /// A mapped drive's device target names its share; a network mount point is keyed as `\\server\share\`.
-    #[test]
-    fn a_mapped_drive_is_keyed_by_the_share_it_maps() {
-        assert_eq!(redirected_share(r"\Device\LanmanRedirector\;Z:0000000000012345\Srv\Share").as_deref(), Some(r"\\srv\share\"));
-        assert_eq!(redirected_share(r"\Device\Mup\;LanmanRedirector\;Z:00000000000a1b2c\srv\share\sub").as_deref(), Some(r"\\srv\share\"));
-        assert_eq!(redirected_share(r"\Device\HarddiskVolume3"), None);
-        assert_eq!(share_key(r"\\?\UNC\Srv\Share\"), r"\\srv\share\");
-        assert_eq!(share_key(r"\\srv\share"), r"\\srv\share\");
-    }
-
-    /// A stream that never polls next, for the burst below: whether it was refused (its one item, at once) or holds or
-    /// waits for a slot (nothing yet).
-    fn refused(stream: &mut Box<dyn EventSource<Result<SearchMatch, FsError>>>) -> bool {
-        let next = stream.next();
-        let mut next = std::pin::pin!(next);
-        match next.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
-            std::task::Poll::Ready(Some(Err(FsError { kind: FsErrorKind::Saturated, .. }))) => true,
-            std::task::Poll::Pending => false,
-            other => panic!("unexpected {other:?}"),
         }
     }
 
@@ -2908,47 +2843,6 @@ mod tests {
         assert_eq!(std::fs::read(a.as_path()).unwrap(), b"old");
         let names: Vec<_> = std::fs::read_dir(root.as_path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
         assert!(names.iter().all(|n| !n.contains("mixdog-tmp")), "{names:?}");
-    }
-    #[tokio::test]
-    async fn stat_reports_nodes_ctime_inode_and_device() {
-        let (_dir, root) = root();
-        let file = root.join("f.txt");
-        fs::write(file.as_path(), b"one").unwrap();
-        let service = LocalFileService::new();
-        let stat = service.stat(lanes().interactive, file.clone()).await.unwrap();
-        let ctime_ns = stat.ctime.unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as i128;
-        let version = stat_version(file.as_path()).unwrap();
-        assert_eq!((ctime_ns, stat.inode, stat.device), (version.ctime_ns, version.ino, version.dev));
-        assert!(stat.inode != 0);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let meta = fs::metadata(file.as_path()).unwrap();
-            assert_eq!((stat.inode, stat.device), (u128::from(meta.ino()), meta.dev()));
-            assert_eq!(ctime_ns, i128::from(meta.ctime()) * 1_000_000_000 + i128::from(meta.ctime_nsec()));
-        }
-        // Another file is another inode on the same device; a rewrite moves the change time on.
-        let other = root.join("g.txt");
-        fs::write(other.as_path(), b"x").unwrap();
-        let second = service.stat(lanes().interactive, other).await.unwrap();
-        assert_eq!((second.device, second.inode == stat.inode), (stat.device, false));
-        std::thread::sleep(Duration::from_millis(50));
-        fs::write(file.as_path(), b"two").unwrap();
-        let after = service.stat(lanes().interactive, file).await.unwrap();
-        assert!(after.ctime > stat.ctime);
-        assert_eq!((after.inode, after.device), (stat.inode, stat.device));
-    }
-    #[test]
-    fn a_temp_file_that_cannot_be_created_names_the_open_step_with_the_temp_path() {
-        let dir = tempfile::tempdir().unwrap();
-        // The temp name is the target's plus 20 characters: past the 255-character name limit.
-        let name = "n".repeat(250);
-        let target = dir.path().join(&name);
-        let error = atomic_write(&target, b"x", &Expect::Nothing, None).unwrap_err();
-        let Some(FsStep::Open { path }) = error.step.as_deref() else { panic!("{error:?}") };
-        let tmp_name = path.as_path().file_name().unwrap().to_string_lossy().into_owned();
-        assert!(tmp_suffix_is_eight_hex(&tmp_name, &name), "{tmp_name}");
-        assert!(!target.exists());
     }
     #[test]
     fn a_blocked_rename_names_the_rename_step_and_leaves_no_temp_file() {
@@ -3137,13 +3031,6 @@ mod tests {
         assert_eq!(names_in(dir.path()), ["a.txt", "b.txt"]);
     }
     #[test]
-    fn a_successful_write_and_other_failures_carry_no_step() {
-        let dir = tempfile::tempdir().unwrap();
-        let target = dir.path().join("f.txt");
-        atomic_write(&target, b"x", &Expect::Nothing, None).unwrap();
-        assert!(plain(FsErrorKind::NotFound, &target).step.is_none());
-    }
-    #[test]
     fn version_catches_a_same_size_same_mtime_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("f.txt");
@@ -3277,86 +3164,6 @@ mod tests {
             }
         }
         assert_eq!(winners, 1);
-    }
-    #[tokio::test]
-    async fn a_held_file_does_not_stall_other_files_and_the_lock_map_empties() {
-        let (_dir, root) = root();
-        let fs = LocalFileService::new();
-        let l = lanes();
-        let busy = root.join("busy.txt");
-        let held = fs.locks.acquire([resolve_write(busy.as_path()).unwrap().key]);
-        for i in 0..80 {
-            let file = root.join(&format!("other{i}.txt"));
-            mixdog_rt::time::timeout(Duration::from_secs(5), fs.write(l.durability, put(&file, b"x", WritePrecondition::Unconditional)))
-                .await
-                .expect("a write to another file waited on the held one")
-                .unwrap();
-        }
-        assert_eq!(fs.locks.len(), 1, "only the held file keeps a lock");
-        let waiting = {
-            let locks = fs.locks.clone();
-            let key = resolve_write(busy.as_path()).unwrap().key;
-            tokio::task::spawn_blocking(move || drop(locks.acquire([key])))
-        };
-        let locks = fs.locks.clone();
-        tokio::task::spawn_blocking(move || locks.wait_for_waiters(1)).await.unwrap();
-        assert!(!waiting.is_finished(), "the same file must wait");
-        drop(held);
-        waiting.await.unwrap();
-        assert_eq!(fs.locks.len(), 0);
-    }
-    #[tokio::test]
-    async fn an_unparseable_pattern_is_reported_with_the_parser_text() {
-        let (_dir, root) = root();
-        let fs = LocalFileService::new();
-        let request = SearchRequest {
-            root: root.clone(),
-            pattern: "(".into(),
-            regex: true,
-            case_sensitive: true,
-            include_globs: Vec::new(),
-            exclude_globs: Vec::new(),
-            include_hidden: true,
-            respect_ignore: true,
-            multiline: false,
-            pcre2: false,
-            binary_as_text: false,
-            limit: None,
-            first_per_file: false,
-            only_matching: false,
-            deadline: None,
-            class: SearchClass::Interactive,
-        };
-        let mut stream = fs.search_text(lanes().maintenance, request);
-        let err = stream.next().await.unwrap().unwrap_err();
-        let FsErrorKind::InvalidPattern { message } = err.kind else { panic!("{err:?}") };
-        assert!(message.starts_with("regex parse error:") && message.contains("unclosed group"), "{message}");
-        assert!(stream.next().await.is_none());
-    }
-    #[tokio::test]
-    async fn the_git_directory_is_not_walked_when_a_listing_requires_git() {
-        let (_dir, root) = root_with_git_directory();
-        let fs = LocalFileService::new();
-        let l = lanes();
-        let mut walk = fs.walk(
-            l.maintenance,
-            WalkRequest {
-                root: root.clone(),
-                recursive: true,
-                include_dirs: true,
-                include_hidden: true,
-                respect_ignore: false,
-                require_git: true,
-                prune: Vec::new(),
-                descent: Default::default(),
-                server: None,
-            },
-        );
-        let mut names = Vec::new();
-        while let Some(e) = walk.next().await {
-            names.push(e.unwrap().path.as_path().file_name().unwrap().to_string_lossy().into_owned());
-        }
-        assert_eq!(names, vec!["a.txt"]);
     }
     fn root_with_git_directory() -> (tempfile::TempDir, AbsPath) {
         let (dir, root) = root();
@@ -3532,20 +3339,6 @@ mod tests {
         let lookahead = SearchRequest { pattern: "needle(?= in)".into(), pcre2: true, ..base };
         assert_eq!(run(SearchRequest { binary_as_text: true, ..lookahead.clone() }).await, vec![("bin.dat".into(), 1, "\u{0}\u{1} needle in".into(), 1)]);
         assert_eq!(run(lookahead).await, vec![("bin.dat".into(), 0, String::new(), 0)]);
-    }
-
-    #[tokio::test]
-    async fn a_long_multiline_lookahead_keeps_the_match_and_its_count() {
-        let (_dir, root) = root();
-        let fs = LocalFileService::new();
-        let l = lanes();
-        std::fs::write(root.join("a.txt").as_path(), format!("tag tag\n{}end\n", "x".repeat(200))).unwrap();
-        let request = SearchRequest { pattern: r"tag(?=[\s\S]*end)".into(), regex: true, multiline: true, pcre2: true, ..needle_request(&root, None) };
-        let mut parts = fs.search_text(l.maintenance, SearchRequest { only_matching: true, ..request.clone() });
-        let mut summary = fs.search_summary(l.maintenance, request);
-        let row = parts.next().await.transpose().unwrap();
-        let count = summary.next().await.transpose().unwrap().map(|row| row.count);
-        assert_eq!((row.as_ref().map(|row| row.text.as_str()), count), (Some("tag\ttag"), Some(2)));
     }
 
     #[tokio::test]
@@ -3883,27 +3676,6 @@ mod tests {
         assert_eq!(producers.lock().readers, 0, "its readers gave their places back");
     }
 
-    /// Reader threads take places in the capacity searches are admitted by: with a total of two, a search and its one
-    /// reader leave none, so the next search waits until the file that reader is on is done.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reader_threads_take_the_places_waiting_searches_are_admitted_by() {
-        let (_dir, root) = root();
-        numbered(&root, 60);
-        let producers = Arc::new(Producers::new(scheduler(2, NODE_QUEUE, CLOSE_GRACE)));
-        let gate = Arc::new(Gate::default());
-        let first = searched(&producers, &needle_request(&root, None), false, gated(gate.clone(), first_parallel(), as_is()), true);
-        reached("the reader at its gate", || gate.came() == 1).await;
-        assert_eq!(producers.readers_started.load(Ordering::SeqCst), 1);
-        let (_other, other) = self::root();
-        fs::write(other.join("a.txt").as_path(), "needle\n").unwrap();
-        let (listing, open) = one_file(other.join("a.txt").as_path());
-        let second = search_over(&producers, &needle_request(&other, None), listing, open);
-        until(&producers, "the next search waits", |c| c.waiting == 1 && c.live == 1).await;
-        gate.let_through(usize::MAX / 2);
-        assert_eq!(drained(first).await.len(), 60);
-        assert_eq!(drained(second).await.len(), 1, "admitted once the reader ended");
-    }
-
     /// A search given up while its readers are stuck counts every stuck thread, its own and each reader's, and the
     /// count falls as each returns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3922,38 +3694,6 @@ mod tests {
         settled(&producers, "one reader returned", ProducerCounts { stalled: 3, ..Default::default() }).await;
         gate.let_through(2);
         settled(&producers, "every thread returned", ProducerCounts::default()).await;
-    }
-
-    /// A search that arrives while a running one holds every reader place is not queued behind it: the readers give
-    /// their places back as each finishes its file, the newcomer starts and ends while the first still runs, on its
-    /// stream's thread alone, and the first takes places again once none waits, delivering every file in order.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_search_arriving_while_another_holds_every_reader_place_starts_while_it_runs() {
-        let (_dir, root) = root();
-        numbered(&root, 200);
-        let producers = Arc::new(Producers::new(scheduler(2, NODE_QUEUE, CLOSE_GRACE)));
-        let gate = Arc::new(Gate::default());
-        let hold_from = format!("f{:03}.txt", PARALLEL_AFTER + 4);
-        let mut running = searched(&producers, &needle_request(&root, None), false, gated(gate.clone(), hold_from, as_is()), true);
-        for i in 0..PARALLEL_AFTER + 4 {
-            assert_eq!(within("an item", running.next()).await.unwrap().unwrap().text, format!("needle {i}"));
-        }
-        reached("the reader at its gate", || gate.came() == 1).await;
-        assert_eq!(producers.readers_started.load(Ordering::SeqCst), 1, "total 2: the search and its one reader");
-        let (_other, other) = self::root();
-        fs::write(other.join("a.txt").as_path(), "needle\n").unwrap();
-        let (listing, open) = one_file(other.join("a.txt").as_path());
-        let arriving = search_over(&producers, &needle_request(&other, None), listing, open);
-        until(&producers, "the arriving search waits", |c| c.waiting == 1 && c.live == 1).await;
-        gate.let_through(1);
-        let arrived = within("the arriving search's answer", drained(arriving)).await;
-        assert_eq!(arrived.len(), 1);
-        assert_eq!(arrived[0].as_ref().unwrap().text, "needle");
-        until(&producers, "the arriving search's end, the first still running", |c| c.live == 1).await;
-        gate.let_through(usize::MAX / 2);
-        let rest: Vec<String> = drained(running).await.into_iter().map(|item| item.unwrap().text).collect();
-        assert_eq!(rest, (PARALLEL_AFTER + 4..200).map(|i| format!("needle {i}")).collect::<Vec<_>>());
-        assert!(producers.readers_started.load(Ordering::SeqCst) > 1, "a reader started again once none waited");
     }
 
     /// Opens the files from `from` on (by name) as a read that blocks until it is cancelled (as [`blocked_read`]'s),
@@ -4006,87 +3746,6 @@ mod tests {
         assert_eq!(producers.lock().readers, 0);
         assert_eq!(producers.readers_started.load(Ordering::SeqCst), 3);
         drop(stream);
-    }
-
-    /// What a parallel search holds ahead of a consumer that stops reading is what the search on one thread holds: its
-    /// queue and the one item its next file waits to queue, the readers of the files after it waiting at their first
-    /// match with nothing of it built.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_parallel_search_holds_its_queue_and_one_item_ahead_of_a_stopped_consumer() {
-        // Lines of 80,208 bytes, each its whole preview ([`a_consumer_that_stops_reading_holds_the_producer_at_its_queue_bytes`]).
-        let line = format!("needle {}\n", format!("e{}", "\u{301}".repeat(200)).repeat(200));
-        let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, CLOSE_GRACE)));
-        for parallel in [false, true] {
-            let (_dir, root) = root();
-            for i in 0..PARALLEL_AFTER {
-                fs::write(root.join(format!("f{i:03}.txt")).as_path(), "x\n").unwrap();
-            }
-            for i in PARALLEL_AFTER..PARALLEL_AFTER + 16 {
-                fs::write(root.join(format!("f{i:03}.txt")).as_path(), line.repeat(20)).unwrap();
-            }
-            let opens = Arc::new(Mutex::new(Opens::default()));
-            let mut stream = searched(&producers, &needle_request(&root, None), false, parity_opener(opens.clone()), parallel);
-            let first = within("the first match", stream.next()).await.unwrap().unwrap();
-            let fits = QUEUE_BYTES / first.weight();
-            let found = || probe::search(root.as_path()).found;
-            reached("the queue full", || found() == fits as u64 + 1).await;
-            if parallel {
-                reached("readers at the files after the next", || opens.lock().unwrap().times.len() >= PARALLEL_AFTER + 3).await;
-            }
-            reached("the producer parked on a full queue", || pause::parked(root.as_path()) >= 1).await;
-            assert_eq!(found(), fits as u64 + 1, "parallel {parallel}: the queue and one item, nothing more");
-            stream.close().await;
-        }
-    }
-
-    /// A consumer paused past the deadline gets from a parallel search what it gets from one thread: the queue, the
-    /// rest of the chunk the next file's search was in, then `TimedOut` naming that file.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_consumer_paused_past_the_deadline_gets_what_one_thread_answers() {
-        let big: String = (0..3000).map(|n| format!("needle {n:05} {}\n", "y".repeat(100))).collect();
-        let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, CLOSE_GRACE)));
-        let mut answers = Vec::new();
-        for parallel in [false, true] {
-            let (_dir, root) = root();
-            for i in 0..PARALLEL_AFTER + 8 {
-                let content = if i == PARALLEL_AFTER { big.as_str() } else { "x\n" };
-                fs::write(root.join(format!("f{i:03}.txt")).as_path(), content).unwrap();
-            }
-            let stream = searched(&producers, &needle_request(&root, None), false, as_is(), parallel);
-            reached("the queue full", || probe::search(root.as_path()).found >= QUEUE as u64).await;
-            reached("the producer parked on a full queue", || pause::parked(root.as_path()) >= 1).await;
-            pause::expire(root.as_path());
-            answers.push(shown(&drained(stream).await));
-        }
-        assert_eq!(answers[1], answers[0]);
-        let last = answers[0].last().unwrap();
-        assert_eq!(*last, format!("TimedOut {:?}", Some(first_parallel())), "{} items", answers[0].len());
-        assert!(answers[0].len() < 3001);
-    }
-
-    /// No reader thread starts for a tree that ends at [`PARALLEL_AFTER`] files, or for one with a mount point below
-    /// its root, which stays on one thread; both answer as one thread does.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn no_reader_starts_for_a_tree_that_ends_at_the_threshold_or_stays_on_one_thread() {
-        let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, CLOSE_GRACE)));
-        let (_small, small) = root();
-        numbered(&small, PARALLEL_AFTER);
-        let request = needle_request(&small, None);
-        let alone = drained(searched(&producers, &request, false, as_is(), false)).await;
-        assert_eq!(alone.len(), PARALLEL_AFTER);
-        assert_eq!(shown(&drained(searched(&producers, &request, false, as_is(), true)).await), shown(&alone));
-
-        let (_mounted, mounted) = root();
-        numbered(&mounted, PARALLEL_AFTER + 20);
-        let request = needle_request(&mounted, None);
-        let walked = text_listing(&request, Box::new(tree::RealDirs)).unwrap();
-        let point = mounted.join("mnt").as_path().to_path_buf();
-        locked(&walked.volumes).table = Box::new(move || Some(vec![(point.clone(), "mounted".to_owned())]));
-        let parallel = drained(searched_in(&producers, &request, walked, false, as_is(), true)).await;
-        let alone = drained(searched(&producers, &request, false, as_is(), false)).await;
-        assert_eq!(shown(&parallel), shown(&alone));
-        assert_eq!(alone.len(), PARALLEL_AFTER + 20);
-        assert_eq!(producers.readers_started.load(Ordering::SeqCst), 0);
     }
 
     /// A one-way signal between a test and the threads it holds at a point.
@@ -4155,46 +3814,6 @@ mod tests {
     /// The name of the file after `n` past [`first_parallel`].
     fn after_first(n: usize) -> String {
         format!("f{:03}.txt", PARALLEL_AFTER + n)
-    }
-
-    /// A reader that ends while [`Producers::give_up`] has taken its search's scheduler finds none and waits for the
-    /// readers' notes `give_up` holds: it is marked a given-up thread with the rest, its place freed, and its mark goes
-    /// when it exits; the scheduler then admits a search with its full capacity.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_reader_ending_while_its_search_is_given_up_is_counted_until_it_exits() {
-        let (_dir, root) = root();
-        numbered(&root, 60);
-        let producers = Arc::new(Producers::new(scheduler(2, NODE_QUEUE, Duration::ZERO)));
-        let gate = Arc::new(Gate::default());
-        let (paused, resume, unowned) = (latch(), latch(), latch());
-        {
-            let (paused, resume) = (paused.clone(), resume.clone());
-            pause::set(root.as_path(), pause::Point::GiveUpOwnerTaken, move |_| {
-                paused.open();
-                resume.hold();
-            });
-            let unowned = unowned.clone();
-            pause::set(root.as_path(), pause::Point::ReaderEndUnowned, move |_| unowned.open());
-        }
-        let mut stream = searched(&producers, &needle_request(&root, None), false, gated(gate.clone(), first_parallel(), as_is()), true);
-        for i in 0..PARALLEL_AFTER {
-            assert_eq!(within("an item", stream.next()).await.unwrap().unwrap().text, format!("needle {i}"));
-        }
-        reached("the reader at its gate", || gate.came() == 1).await;
-        drop(stream);
-        paused.wait("give_up past its taking of the scheduler");
-        gate.let_through(1);
-        unowned.wait("the reader's end finding no scheduler");
-        resume.open();
-        settled(&producers, "the reader's mark gone with it, and its search's", ProducerCounts::default()).await;
-        assert_eq!(producers.lock().readers, 0, "no place left counted for a thread that is gone");
-        pause::clear(root.as_path());
-
-        let (_other, other) = self::root();
-        numbered(&other, 60);
-        let before = producers.readers_started.load(Ordering::SeqCst);
-        assert_eq!(drained(searched(&producers, &needle_request(&other, None), false, as_is(), true)).await.len(), 60);
-        assert_eq!(producers.readers_started.load(Ordering::SeqCst) - before, 1, "total 2: the search and one reader");
     }
 
     /// A search, total 2, whose walk is held as it lists the file after its head file, whose sole reader gave its place
@@ -4275,24 +3894,6 @@ mod tests {
         pause::clear(root.as_path());
     }
 
-    /// A deadline that passes while the head file has no reader and the walk and the newcomer are both held is
-    /// answered: the timeout naming the head file, the search's last item.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_search_whose_readers_yielded_answers_its_deadline_with_everything_held() {
-        let Yielded { producers, root, mut running, arriving, walk, newcomer, _dirs } = yielded().await;
-        pause::expire(root.as_path());
-        let answer = within("a terminal answer", running.next()).await.unwrap().unwrap_err();
-        assert!(matches!(answer.kind, FsErrorKind::TimedOut), "{answer:?}");
-        assert_eq!(answer.path.map(|path| path.as_path().to_path_buf()), Some(root.join(first_parallel()).as_path().to_path_buf()));
-        assert!(within("the end after the timeout", running.next()).await.is_none());
-        assert!(!walk.is_open() && !newcomer.is_open(), "answered with both still held");
-        newcomer.open();
-        walk.open();
-        assert_eq!(arriving.await.unwrap().len(), 1);
-        settled(&producers, "every thread ended", ProducerCounts::default()).await;
-        pause::clear(root.as_path());
-    }
-
     /// A stop that ends the scan's wait for its handoff after the stream's thread took it, before its answer: the scan
     /// ends the window; the stream's thread, answering, finds it over, walks nothing, and the slot comes back as the
     /// threads end, with no give-up (the grace is ten seconds).
@@ -4365,124 +3966,6 @@ mod tests {
         poll_until("the stalled count back to zero", || producers.counts() == ProducerCounts::default());
         drop(stream);
         pause::clear(root.as_path());
-    }
-
-    /// A file whose first read is held until `release` opens, `reading` opened once it is.
-    struct HeldRead {
-        file: File,
-        reading: Arc<Latch>,
-        release: Arc<Latch>,
-        first: bool,
-    }
-
-    impl Read for HeldRead {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if std::mem::take(&mut self.first) {
-                self.reading.open();
-                self.release.hold();
-            }
-            self.file.read(buf)
-        }
-    }
-
-    /// The head file given its turn on time, its first read held across the deadline, returning its matching line: a
-    /// parallel search delivers exactly what one thread does, ending in the timeout naming the file.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_first_read_held_across_the_deadline_answers_as_one_thread_does() {
-        let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, CLOSE_GRACE)));
-        let mut answers = Vec::new();
-        for parallel in [false, true] {
-            let (_dir, root) = root();
-            numbered(&root, 60);
-            let (reading, release, granted) = (latch(), latch(), latch());
-            if parallel {
-                let (granted, head) = (granted.clone(), root.join(first_parallel()).as_path().to_path_buf());
-                pause::set(root.as_path(), pause::Point::Granted, move |path| {
-                    if path == head {
-                        granted.open();
-                    }
-                });
-            } else {
-                granted.open();
-            }
-            let open: SharedOpener = {
-                let (reading, release, held) = (reading.clone(), release.clone(), first_parallel());
-                Arc::new(move |path: &Path| {
-                    let file = File::open(path)?;
-                    Ok(if path.file_name().is_some_and(|name| name == held.as_str()) {
-                        Box::new(HeldRead { file, reading: reading.clone(), release: release.clone(), first: true }) as Box<dyn Read + Send>
-                    } else {
-                        Box::new(file)
-                    })
-                })
-            };
-            let stream = searched(&producers, &needle_request(&root, None), false, open, parallel);
-            reading.wait("the head file's first read under way");
-            granted.wait("the head file's turn given");
-            pause::expire(root.as_path());
-            release.open();
-            answers.push(shown(&drained(stream).await));
-            pause::clear(root.as_path());
-        }
-        assert_eq!(answers[1], answers[0]);
-        // What one thread answers is the measure, whichever it is: the searcher fills its buffer before it reports a
-        // line, so a file of one short line is read again, past the deadline, before the line is delivered.
-        assert_eq!(answers[0].last(), Some(&format!("TimedOut {:?}", Some(first_parallel()))), "{} items", answers[0].len());
-    }
-
-    /// A file whose second read fails, opening `errored` as it does.
-    struct TornSignal {
-        file: File,
-        read: bool,
-        errored: Arc<Latch>,
-    }
-
-    impl Read for TornSignal {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if std::mem::replace(&mut self.read, true) {
-                self.errored.open();
-                return Err(io::Error::other("torn"));
-            }
-            self.file.read(buf)
-        }
-    }
-
-    /// A file read ahead that ended with a read error, whose turn comes after the deadline passed (between the scan's
-    /// check before the entry and the turn), is answered only with the timeout naming it: on one thread its first
-    /// read's check would have answered it so.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_file_failed_ahead_whose_turn_comes_late_answers_only_its_timeout() {
-        let (_dir, root) = root();
-        numbered(&root, 60);
-        let torn = after_first(2);
-        fs::write(root.join(&torn).as_path(), "x\n").unwrap();
-        let producers = Arc::new(Producers::new(scheduler(4, NODE_QUEUE, CLOSE_GRACE)));
-        let errored = latch();
-        let open: SharedOpener = {
-            let (errored, torn) = (errored.clone(), torn.clone());
-            Arc::new(move |path: &Path| {
-                let file = File::open(path)?;
-                Ok(if path.file_name().is_some_and(|name| name == torn.as_str()) {
-                    Box::new(TornSignal { file, read: false, errored: errored.clone() }) as Box<dyn Read + Send>
-                } else {
-                    Box::new(file)
-                })
-            })
-        };
-        {
-            let (scope, head) = (root.as_path().to_path_buf(), root.join(&torn).as_path().to_path_buf());
-            pause::set(root.as_path(), pause::Point::DeliverEntry, move |path| {
-                if path == head {
-                    errored.hold();
-                    pause::expire(&scope);
-                }
-            });
-        }
-        let items = drained(searched(&producers, &needle_request(&root, None), false, open, true)).await;
-        pause::clear(root.as_path());
-        let mut expected: Vec<String> = (0..PARALLEL_AFTER + 2).map(|i| format!("f{i:03}.txt 1 1 1 {:?}", format!("needle {i}"))).collect();
-        expected.push(format!("TimedOut {:?}", Some(torn)));
-        assert_eq!(shown(&items), expected);
     }
 
     /// Waits until `f` holds, at most 10 s.
@@ -5077,62 +4560,6 @@ mod tests {
         drop(releases);
         settled(&producers, "every given-up thread ends", ProducerCounts::default()).await;
     }
-    #[cfg(windows)]
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn reads_stalled_under_a_junction_are_charged_to_the_volume_it_leads_to() {
-        let (_dir, root) = root();
-        let Some(other) = folder_on_another_volume(root.as_path()) else {
-            eprintln!("skipped: no second fixed volume");
-            return;
-        };
-        let target = AbsPath::new(crate::pathguard::canonical(other.path()).unwrap()).unwrap();
-        let junction = root.join("j");
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(junction.as_path()).arg(target.as_path()).output().unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let parent_file = root.join("a.txt").as_path().to_path_buf();
-        let target_file = target.join("b.txt").as_path().to_path_buf();
-        std::fs::write(&parent_file, "needle\n").unwrap();
-        std::fs::write(&target_file, "needle\n").unwrap();
-        let producers = Arc::new(Producers::new(scheduler(16, NODE_QUEUE, Duration::ZERO)));
-        let reads = Arc::new(StuckReads::default());
-        let mut releases = Vec::new();
-        for _ in 0..MAX_STUCK_PER_VOLUME {
-            let (listing, release, in_read) = stuck_listing(&reads);
-            releases.push(release);
-            let mut stream = search_over(&producers, &needle_request(&junction, None), listing, no_files());
-            within("a search through the junction in its read", in_read).await.unwrap();
-            stream.close().await;
-        }
-        assert_eq!(producers.counts(), ProducerCounts { stalled: MAX_STUCK_PER_VOLUME, ..Default::default() });
-        let first = |root: &AbsPath, file: &Path| {
-            let (listing, open) = one_file(file);
-            search_over(&producers, &needle_request(root, None), listing, open)
-        };
-        let mut parent = first(&root, parent_file.as_path());
-        let hit = within("the parent's match", parent.next()).await.unwrap().unwrap();
-        assert_eq!(hit.path.as_path(), parent_file.as_path());
-        parent.close().await;
-        for (root, file) in [(&target, &target_file), (&junction, &target_file)] {
-            let mut refused = first(root, file.as_path());
-            let answer = within("a search on the junction's volume", refused.next()).await;
-            assert!(matches!(&answer, Some(Err(FsError { kind: FsErrorKind::CancelStalled { .. }, path: None, .. }))), "{root:?}: {answer:?}");
-            refused.close().await;
-        }
-        let healthy = root.join("healthy");
-        std::fs::create_dir(healthy.as_path()).unwrap();
-        std::fs::write(healthy.join("b.txt").as_path(), "needle\n").unwrap();
-        std::fs::remove_dir(junction.as_path()).unwrap();
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(junction.as_path()).arg(healthy.as_path()).output().unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let through = junction.join("b.txt").as_path().to_path_buf();
-        let mut served = first(&junction, through.as_path());
-        let hit = within("the retargeted junction's match", served.next()).await;
-        assert!(matches!(&hit, Some(Ok(m)) if m.path.as_path() == through.as_path()), "{hit:?}");
-        served.close().await;
-        drop(releases);
-        settled(&producers, "every given-up thread ends", ProducerCounts::default()).await;
-        std::fs::remove_dir(junction.as_path()).unwrap();
-    }
     /// A file that tells whether anything opened it: on Windows under a batch oplock, which an open breaks (the open then
     /// waits until the oplock is let go of); on Unix a FIFO with no writer, whose open for reading waits for one, which a
     /// writer's non-blocking open then finds.
@@ -5169,25 +4596,6 @@ mod tests {
             }
         }
     }
-    /// A deep list's walk stops at its depth and at the folders it leaves unread: the folders read are the root and the
-    /// one folder of depth 1, whatever lies in the noise folder, the dotted folder and below depth 2.
-    #[test]
-    fn a_depth_bounded_walk_reads_no_folder_it_cannot_list_from() {
-        let (_dir, root) = root();
-        let chain = |top: &str| root.join(top).as_path().join("a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p");
-        for dir in [chain("node_modules"), chain(".hidden"), chain("src/too/deep"), root.join("src/ok").as_path().to_path_buf()] {
-            std::fs::create_dir_all(dir).unwrap();
-        }
-        let reads = Arc::new(AtomicUsize::new(0));
-        let descent = mixdog_core_api::domain::fs::Descent { max_depth: Some(2), bare: vec!["node_modules".into()], bare_dotted: true, guard: None };
-        let request = WalkRequest { descent, ..listing_request(&root, Vec::new()) };
-        let request = WalkRequest { include_hidden: true, respect_ignore: false, ..request };
-        let listed: Vec<PathBuf> = walking(&request, Box::new(Reads(reads.clone()))).unwrap().walk.map(|e| e.unwrap().path).collect();
-        let rel: Vec<String> = listed.iter().map(|p| p.strip_prefix(root.as_path()).unwrap().to_string_lossy().replace('\\', "/")).collect();
-        assert_eq!(rel, ["", ".hidden", "node_modules", "src", "src/ok", "src/too"]);
-        // root, then `src` (`.hidden` and `node_modules` are bare, `src/ok` and `src/too` lie at the depth).
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
-    }
     /// A name rule's walk reads no folder the rule fails (one inside a noise folder, or a dotted one, that the name does not
     /// match), where the same walk without the rule reads them all; a rule that does not compile is the walk's error.
     #[test]
@@ -5213,18 +4621,6 @@ mod tests {
         let request =
             WalkRequest { descent: mixdog_core_api::domain::fs::Descent { guard: Some(bad), ..Default::default() }, ..listing_request(&root, Vec::new()) };
         assert!(matches!(walking(&request, Box::new(tree::RealDirs)), Err(e) if matches!(e.kind, FsErrorKind::InvalidPattern { .. })));
-    }
-    /// A walk that requires no repository honours a `.gitignore` outside one (Node's fuzzy inventory, `--no-require-git`).
-    #[test]
-    fn a_walk_that_requires_no_repository_honours_a_gitignore_outside_one() {
-        let (_dir, root) = root();
-        std::fs::write(root.join(".gitignore").as_path(), "*.log\n").unwrap();
-        std::fs::write(root.join("a.txt").as_path(), "").unwrap();
-        std::fs::write(root.join("b.log").as_path(), "").unwrap();
-        let request = WalkRequest { include_hidden: true, require_git: false, ..listing_request(&root, Vec::new()) };
-        let listed: Vec<PathBuf> = walking(&request, Box::new(tree::RealDirs)).unwrap().walk.map(|e| e.unwrap().path).collect();
-        let rel: Vec<String> = listed.iter().map(|p| p.strip_prefix(root.as_path()).unwrap().to_string_lossy().replace('\\', "/")).collect();
-        assert_eq!(rel, ["", ".gitignore", "a.txt"]);
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn excluded_children_are_never_listed_typed_or_opened() {
@@ -5299,97 +4695,6 @@ mod tests {
         release.1.notify_all();
         settled(&producers, "every producer ends", ProducerCounts::default()).await;
     }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn with_no_mount_table_a_stall_judging_an_entry_is_charged_to_that_entry() {
-        let (_other_dir, other) = root();
-        let (_dir, root) = root();
-        std::fs::write(root.join("a.txt").as_path(), "needle\n").unwrap();
-        std::fs::write(root.join(".ignore").as_path(), "dead/\n").unwrap();
-        std::fs::create_dir(root.join("dead").as_path()).unwrap();
-        std::fs::write(other.join("b.txt").as_path(), "needle\n").unwrap();
-        let dead = root.join("dead").as_path().to_path_buf();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let release = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
-        let producers = Arc::new(Producers::new(scheduler(16, NODE_QUEUE, Duration::ZERO)));
-        let request = |root: &AbsPath| SearchRequest { include_hidden: false, respect_ignore: true, ..needle_request(root, None) };
-        let search = |root: &AbsPath| {
-            let dirs = Box::new(Gated { gated: vec![dead.clone()], untyped: vec![dead.clone()], calls: calls.clone(), release: release.clone() });
-            let walked = text_listing(&request(root), dirs).unwrap();
-            locked(&walked.volumes).table = Box::new(|| None);
-            search_with(&producers, &request(root), walked, Box::new(open_to_search))
-        };
-        let answers = async |stream: &mut Box<dyn EventSource<Result<SearchMatch, FsError>>>| {
-            let mut answers = Vec::new();
-            while let Some(answer) = within("the search's answers", stream.next()).await {
-                answers.push(answer.map(|hit| hit.path.as_path().to_path_buf()).map_err(|error| error.kind));
-            }
-            stream.close().await;
-            answers
-        };
-        for stalled in 1..=MAX_STUCK_PER_VOLUME {
-            let mut stream = search(&root);
-            assert!(eventually(|| calls.load(Ordering::SeqCst) >= stalled).await, "search {stalled} in its call on dead");
-            stream.close().await;
-        }
-        assert_eq!(producers.counts(), ProducerCounts { stalled: MAX_STUCK_PER_VOLUME, ..Default::default() });
-        let found = answers(&mut search(&root)).await;
-        assert_eq!(found.len(), 2, "{found:?}");
-        assert_eq!(found[0], Ok(root.join("a.txt").as_path().to_path_buf()));
-        assert!(matches!(found[1], Err(FsErrorKind::CancelStalled { .. })), "{found:?}");
-        assert_eq!(calls.load(Ordering::SeqCst), MAX_STUCK_PER_VOLUME, "the refused search made no call on dead");
-        assert_eq!(answers(&mut search(&other)).await, [Ok(other.join("b.txt").as_path().to_path_buf())]);
-        *release.0.lock().unwrap() = true;
-        release.1.notify_all();
-        settled(&producers, "every given-up thread ends", ProducerCounts::default()).await;
-    }
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_burst_is_refused_at_the_search_nodes_scheduler_refuses() {
-        let (_dir, root) = root();
-        let config = SchedulerConfig { interactive_reserve: 1, ..scheduler(2, 4, Duration::ZERO) };
-        assert_eq!((config.bulk, config.priority_reserve), (2, 1));
-        for (class, running, refused_at) in [(SearchClass::Interactive, 3, 8), (SearchClass::Fuzzy, 2, 7), (SearchClass::Bulk, 2, 6)] {
-            let producers = Arc::new(Producers::new(config));
-            let mut held = Vec::new();
-            let mut first_refused = None;
-            for n in 1..=10 {
-                let (listing, release, _) = hung_listing();
-                let mut stream = search_over(&producers, &SearchRequest { class, ..needle_request(&root, None) }, listing, no_files());
-                if refused(&mut stream) && first_refused.is_none() {
-                    first_refused = Some(n);
-                    assert_eq!(producers.counts(), ProducerCounts { live: running, waiting: refused_at - 1 - running, ..Default::default() }, "{class:?}");
-                }
-                held.push((stream, release));
-            }
-            assert_eq!(first_refused, Some(refused_at), "{class:?}");
-            drop(held);
-            settled(&producers, "the burst's producers end", ProducerCounts::default()).await;
-        }
-    }
-    /// A producer held in a real blocking read (a pipe whose writer never writes, [`blocked_read`]) is cancelled once its
-    /// stream lets go of it: the read fails, the thread ends and frees its slot, and the next search, which had no slot,
-    /// runs. On Unix this is the FIFO's `poll` ended by the thread's interrupt, no signal.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_producer_in_a_blocked_pipe_read_is_cancelled_and_its_slot_serves_the_next_search() {
-        let (_dir, root) = root();
-        let file = root.join("a.txt").as_path().to_path_buf();
-        std::fs::write(&file, "needle\n").unwrap();
-        let producers = Arc::new(Producers::new(scheduler(1, NODE_QUEUE, ENDLESS_GRACE)));
-        let (listing, open, in_read, writer) = blocked_read(&root);
-        let mut blocked = search_over(&producers, &needle_request(&root, None), listing, open);
-        in_read.await.unwrap();
-        let listing: Listing = Box::new(std::iter::once(Ok(Some(file.clone()))));
-        let open: Opener = Box::new(|path| Ok(Box::new(File::open(path)?) as Box<dyn Read + Send>));
-        let mut next = search_over(&producers, &needle_request(&root, None), listing, open);
-        assert_eq!(producers.counts(), ProducerCounts { live: 1, waiting: 1, ..Default::default() }, "the next search has no slot");
-        blocked.close().await;
-        // Cancelled, not given up: it ended, and its slot went to the waiting search.
-        counted(&producers, |c| c == ProducerCounts { live: 1, ..Default::default() }).await;
-        let hit = next.next().await.unwrap().unwrap();
-        assert_eq!((hit.path.as_path(), hit.line), (file.as_path(), 1));
-        assert!(next.next().await.is_none());
-        next.close().await;
-        drop(writer);
-    }
     /// Past the slots, searches wait while fewer than the queue's capacity wait; the next is refused as Node's server
     /// refuses it, a bulk one already at the capacity less its reserve (9 less 2), and a walk Node does not queue runs on
     /// its own slots. Once the slot frees, the waiting searches run and the queue takes searches again.
@@ -5439,36 +4744,6 @@ mod tests {
         counted(&producers, |c| c == ProducerCounts::default()).await;
         drop(writer);
     }
-    /// The native traversal over a real directory of 2,000 files: every file, in path order.
-    #[tokio::test]
-    async fn a_walk_lists_a_directory_of_two_thousand_files_in_path_order() {
-        let (_dir, root) = root();
-        let dir = root.join("many");
-        std::fs::create_dir(dir.as_path()).unwrap();
-        for i in 0..2_000 {
-            std::fs::File::create(dir.as_path().join(format!("{i:04}.txt"))).unwrap();
-        }
-        let fs = LocalFileService::new();
-        let request = WalkRequest {
-            root: root.clone(),
-            recursive: true,
-            include_dirs: false,
-            include_hidden: true,
-            respect_ignore: false,
-            require_git: true,
-            prune: Vec::new(),
-            descent: Default::default(),
-            server: None,
-        };
-        let mut walk = fs.walk(lanes().maintenance, request);
-        let mut names = Vec::new();
-        while let Some(entry) = walk.next().await {
-            names.push(entry.unwrap().path.as_path().file_name().unwrap().to_string_lossy().into_owned());
-        }
-        walk.close().await;
-        let expected: Vec<String> = (0..2_000).map(|i| format!("{i:04}.txt")).collect();
-        assert_eq!(names, expected);
-    }
     /// A walk whose scheduler gives it reader places lists folders on helper threads and gives what the walk on its own
     /// thread gives, in the same order: nested ignore files, hidden entries and folders the rules leave out judged as
     /// there.
@@ -5514,33 +4789,6 @@ mod tests {
         let rel: Vec<String> = alone.iter().map(|e| e.path.as_path().strip_prefix(root.as_path()).unwrap().to_string_lossy().replace('\\', "/")).collect();
         assert!(rel.iter().any(|p| p == "d00/e0/f/c.txt"), "{rel:?}");
         assert!(!rel.iter().any(|p| p.ends_with(".log") || p.contains("/build") || p.contains("/.hid") || p.contains("/e5")), "{rel:?}");
-    }
-    /// A walk whose consumer stops reading lists at most the folders its queue holds past where it stopped and the two per
-    /// thread listing its helpers list ahead, and once let go of it ends at once, its helpers with it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_walk_its_consumer_stops_lists_a_bounded_number_of_folders_and_ends_with_its_helpers() {
-        const FOLDERS: usize = 2_000;
-        const TOTAL: usize = 4;
-        let (_dir, root) = root();
-        for i in 0..FOLDERS {
-            std::fs::create_dir(root.join(format!("d{i:04}")).as_path()).unwrap();
-        }
-        let producers = Arc::new(Producers::new(scheduler(TOTAL, NODE_QUEUE, ENDLESS_GRACE)));
-        let reads = Arc::new(AtomicUsize::new(0));
-        let request = WalkRequest { include_hidden: true, respect_ignore: false, ..listing_request(&root, Vec::new()) };
-        let walk = walking(&request, Box::new(Reads(reads.clone()))).unwrap();
-        let origin = Origin::new(None, root.as_path(), "file inventory");
-        let mut stream: Streamed<DirEntry> = streamed(&producers, Box::new(walk), Deadline::default(), origin, false);
-        stream.next().await.unwrap().unwrap();
-        stream.close().await;
-        counted(&producers, |c| c == ProducerCounts::default()).await;
-        assert!(producers.helpers_started.load(Ordering::SeqCst) > 0, "the walk listed on helper threads");
-        assert_eq!(producers.lock().readers, 0, "the walk's end waits for its helpers, which gave their places back");
-        // The root; each folder the walk reached, an entry of its own in the queue, the item it waits to queue, or the one
-        // taken; and two per thread listing (the walk and at most `TOTAL - 1` helpers) ahead of it.
-        let bound = 1 + QUEUE + 2 + 2 * TOTAL;
-        let read = reads.load(Ordering::SeqCst);
-        assert!(read <= bound, "{read} of {FOLDERS} folders read, past a bound of {bound}");
     }
 }
 

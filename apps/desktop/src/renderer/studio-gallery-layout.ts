@@ -31,6 +31,11 @@ export interface JustifiedTile {
 export const STUDIO_GRID_MAX_WIDTH = 736;
 export const STUDIO_GRID_GAP = 12;
 
+/** The columns a density step stands for: as many on a PC, two fewer across a phone. */
+export function studioGridColumns(step: number, phone: boolean): number {
+  return phone ? Math.max(1, step - 2) : step;
+}
+
 /** Exact target height for a gallery density step. Keeping the fractional
  *  pixel is important: rounding 3-up down by one third made three square
  *  tiles total 735px, so the row solver incorrectly admitted a fourth tile. */
@@ -39,13 +44,16 @@ export function studioTargetRowHeight(columns: number, width = STUDIO_GRID_MAX_W
   return Math.max(1, (Math.max(1, width) - gap * (count - 1)) / count);
 }
 
+/** `nearest`: a row breaks where its height comes closest to the target, before or after the work that fills it. Few
+ *  columns need it: one more work in a row of two would halve every picture in it. */
 export function justifiedRows(
   assets: MediaAsset[],
   ratios: Record<string, number>,
   containerWidth: number,
   targetHeight: number,
   gap = 12,
-  packingWidth = containerWidth
+  packingWidth = containerWidth,
+  nearest = false
 ): JustifiedTile[][] {
   const width = Math.max(1, containerWidth);
   const packWidth = Math.max(1, packingWidth);
@@ -61,7 +69,7 @@ export function justifiedRows(
     const gaps = gap * (current.length - 1);
     let height = (width - gaps) / ratioSum;
     if (isLast) {
-      const cap = solvedHeight || targetHeight;
+      const cap = (nearest ? 0 : solvedHeight) || targetHeight;
       if (height > cap) height = cap;
     } else {
       solvedHeight = height;
@@ -77,14 +85,23 @@ export function justifiedRows(
     ratioSum = 0;
   };
 
+  // A target as high as the line is wide is one column: every work fills it, whatever its shape.
+  const single = nearest && targetHeight >= packWidth;
+  const heightOf = (count: number, ratio: number) => (width - gap * (count - 1)) / ratio;
   for (const asset of assets) {
+    const ratio = ratios[asset.id] || 1;
+    if (nearest && current.length && (ratioSum + ratio) * targetHeight + gap * current.length >= packWidth) {
+      const without = heightOf(current.length, ratioSum) / targetHeight;
+      const withIt = heightOf(current.length + 1, ratioSum + ratio) / targetHeight;
+      if (Math.abs(Math.log(without)) < Math.abs(Math.log(withIt))) flush(false);
+    }
     current.push(asset);
-    ratioSum += ratios[asset.id] || 1;
+    ratioSum += ratio;
     const gaps = gap * (current.length - 1);
     // A dock animation changes the solved width every frame. Packing against
     // a stable width keeps the same assets in each row while their dimensions
     // interpolate, instead of throwing a tile between rows mid-transition.
-    if (ratioSum * targetHeight + gaps >= packWidth) flush(false);
+    if (single || ratioSum * targetHeight + gaps >= packWidth) flush(false);
   }
   flush(true);
   return rows;

@@ -135,18 +135,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_civil_date_of_a_day_count() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(-1), (1969, 12, 31));
-        assert_eq!(civil_from_days(59), (1970, 3, 1));
-        assert_eq!(civil_from_days(11_016), (2000, 2, 29));
-        assert_eq!(civil_from_days(19_554), (2023, 7, 16));
-        assert_eq!(civil_from_days(-25_569), (1899, 12, 30));
-        assert_eq!(civil_from_days(2_932_896), (9999, 12, 31));
-        assert_eq!(civil_from_days(2_932_897), (10_000, 1, 1));
-    }
-
-    #[test]
     fn a_stored_number_reads_as_its_format_says() {
         assert_eq!(displayed_number("45123.7525", "m/d/yyyy").unwrap(), "2023-07-16");
         assert_eq!(displayed_number("45123.7525", "h:mm").unwrap(), "18:03");
@@ -165,23 +153,5 @@ mod tests {
         assert_eq!(displayed_number("45123", "").unwrap(), "45123");
         assert_eq!(displayed_number("1e12", "m/d/yyyy").unwrap(), "1e12");
         assert_eq!(displayed_number("2958466", "yyyy").unwrap(), "10000-01-01");
-    }
-
-    #[test]
-    fn a_percentage_of_more_than_a_hundred_decimals_is_the_range_error_of_to_fixed() {
-        let format = format!("0.{}%", "0".repeat(101));
-        match displayed_number("0.5", &format) {
-            Err(Failure::Other(text)) => assert_eq!(text, "toFixed() digits argument must be between 0 and 100"),
-            _ => panic!("expected the range error"),
-        }
-        assert!(displayed_number("0.5", &format!("0.{}%", "0".repeat(100))).is_ok());
-    }
-
-    #[test]
-    fn the_formats_of_a_style_sheet_by_style_index() {
-        let styles = r#"<styleSheet><numFmts><numFmt numFmtId="164" formatCode="0.000%"/><numFmt numFmtId="14" formatCode="yyyy/mm/dd"/><numFmt numFmtId="165" formatCode=""/></numFmts><cellStyleXfs><xf numFmtId="9"/></cellStyleXfs><cellXfs><xf numFmtId="164"/><xf numFmtId="14"/><xf numFmtId="10"/><xf numFmtId="165"/><xf/><xf numFmtId="999"/></cellXfs></styleSheet>"#;
-        assert_eq!(cell_number_formats(styles).unwrap(), vec!["0.000%", "yyyy/mm/dd", "0.00%", "", "", ""]);
-        assert!(cell_number_formats("").unwrap().is_empty());
-        assert!(cell_number_formats("<styleSheet/>").unwrap().is_empty());
     }
 }

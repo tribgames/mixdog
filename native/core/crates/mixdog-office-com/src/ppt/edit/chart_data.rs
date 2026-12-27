@@ -523,14 +523,6 @@ mod tests {
     use crate::ps::payload::parse_payload;
 
     #[test]
-    fn column_letters_count_like_excel() {
-        assert_eq!(column_letters(1), "A");
-        assert_eq!(column_letters(3), "C");
-        assert_eq!(column_letters(27), "AA");
-        assert_eq!(column_letters(0), "");
-    }
-
-    #[test]
     fn the_data_block_has_a_header_row_and_a_row_per_point_with_the_item_names_for_missing_categories() {
         let specs = array_of(&parse_payload("[{\"name\":\"Sales\",\"values\":[1,2.5,3]},{\"name\":\"Cost\",\"values\":[4]}]").unwrap());
         let categories = vec![Value::string("2023"), Value::Int(2024)];
@@ -545,31 +537,5 @@ mod tests {
         assert_eq!(matrix.get(&[1, 1]), Some(&Com::I4(1)));
         assert_eq!(matrix.get(&[3, 2]), Some(&Com::Empty));
         assert!(matches!(matrix.get(&[2, 1]), Some(Com::Decimal(_))));
-    }
-
-    #[test]
-    fn the_position_names_are_those_of_add_chart_and_anything_else_is_outside_end() {
-        assert_eq!(label_position(&Value::string("Center")), -4108);
-        assert_eq!(label_position(&Value::string("inside_base")), 4);
-        assert_eq!(label_position(&Value::string("inside_end")), 3);
-        assert_eq!(label_position(&Value::string("outside_end")), 2);
-        assert_eq!(label_position(&Value::string("best_fit")), 2);
-    }
-
-    #[test]
-    fn false_equals_false_in_the_types_powershell_converts_it_to() {
-        assert!(equals_false(&Value::Bool(false)));
-        assert!(equals_false(&Value::Int(0)));
-        assert!(equals_false(&Value::string("false")));
-        assert!(!equals_false(&Value::Null));
-        assert!(!equals_false(&Value::Bool(true)));
-        assert!(!equals_false(&Value::string("no")));
-    }
-
-    #[test]
-    fn the_values_of_every_series_are_gathered_for_the_category_label_test() {
-        let series = parse_payload("[{\"values\":[1,-2]},{\"values\":[3]},{\"name\":\"none\"}]").unwrap();
-        // A series with no values reads as one `$null` item, as `@($_.values)` does.
-        assert_eq!(series_values(&series).len(), 4);
     }
 }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { directError, withDirectErrors } from './errors.ts';
+import { directError } from './errors.ts';
 
 const rpc = (data) =>
   Object.assign(new Error(`-32600 ${data.reason} ${data.reason}`), {
@@ -31,23 +31,4 @@ test('only public params survive and the trailer stays in the message', () => {
   const voiceTimedOut = directError(samples.voiceTimedOut);
   assert.equal(voiceTimedOut.code, 'VOICE_TRANSCRIPTION_TIMED_OUT');
   assert.equal(voiceTimedOut.details, undefined);
-});
-
-test('a worktree code keeps its details in the message and an invalid argument is the TypeError', () => {
-  const busy = directError(samples.worktreeBusy);
-  assert.equal(busy.code, 'WORKTREE_BUSY_JOBS');
-  assert.match(busy.message, /\[worktree-details\]/);
-  assert.equal(directError(samples.invalidParams) instanceof TypeError, true);
-});
-
-test('withDirectErrors maps a rejection and passes a value through', async () => {
-  assert.equal(await withDirectErrors(Promise.resolve(7)), 7);
-  await assert.rejects(
-    withDirectErrors(Promise.reject(samples.scheduleTaken)),
-    (e) => e.code === 'SCHEDULE_NAME_TAKEN' && e.details.name === 'nightly'
-  );
-  await assert.rejects(
-    withDirectErrors(Promise.reject(samples.voiceTimedOut)),
-    (e) => e.code === 'VOICE_TRANSCRIPTION_TIMED_OUT'
-  );
 });

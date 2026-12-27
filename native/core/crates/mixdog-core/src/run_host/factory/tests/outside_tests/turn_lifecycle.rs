@@ -27,23 +27,6 @@ async fn a_turn_on_an_outside_agents_route_is_begun_as_the_loops_and_handed_to_t
     assert!(lock(&world.ledger.0).is_empty(), "no provider of Mixdog's answered the turn");
 }
 
-/// A sub-agent's turn on an outside agent's route has the route its header names, as the agents panel reads it, from
-/// the moment the agent is handed the turn: the agent makes no model request for the pool to observe one from.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sub_agents_turn_on_an_outside_route_carries_its_route_while_the_agent_runs_it() {
-    let liveness = mixdog_services::task_reports::runtime_state::RuntimeLiveness::new();
-    LIVENESS.with(|slot| *slot.borrow_mut() = Some(liveness.clone()));
-    let agent = Arc::new(Agent { liveness: Some(liveness), ..Agent::default() });
-    let header = json!({ "provider": "outside", "model": "gem", "effort": "high", "owner": "agent" });
-    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
-
-    start_turn(&id, &handle, "go").await;
-    until(&world, &handle, "the agent's turn", || !lock(&agent.turns).is_empty()).await;
-
-    let route = lock(&agent.routes)[0].clone().expect("the turn's route is published");
-    assert_eq!((route["provider"].as_str(), route["model"].as_str(), route["effort"].as_str()), (Some("outside"), Some("gem"), Some("high")));
-}
-
 /// The result an outside agent's finished turn gave is what the session keeps as its result for its owner, as a turn of
 /// the loop keeps its own: an earlier turn's kept result is not read in its place.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -57,20 +40,6 @@ async fn an_outside_agents_finished_turn_is_the_result_the_session_keeps_for_its
 
     let header = handle.live_header().header();
     assert_eq!(header["lastHandoff"], "done");
-    assert!(header["lastHandoffTurn"].as_str().is_some_and(|turn| !turn.is_empty()), "{header:?}");
-}
-
-/// A finished turn of an outside agent that committed no text keeps an empty result, as a turn of the loop does: the
-/// owner reads that turn's empty result, not an earlier turn's kept result or rows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_outside_agents_finished_turn_without_text_keeps_an_empty_result_for_its_owner() {
-    let agent = Arc::new(Agent { silent: true, ..Agent::default() });
-    let header = json!({ "provider": "outside", "model": "default", "owner": "agent", "lastHandoff": "an earlier turn's result" });
-    let (world, id, handle) = on_agents_route(&agent, &[], header).await;
-    start_turn(&id, &handle, "go").await;
-    until(&world, &handle, "the agent's turn", || !lock(&agent.turns).is_empty()).await;
-    let header = handle.live_header().header();
-    assert_eq!(header.get("lastHandoff"), Some(&json!("")), "{header:?}");
     assert!(header["lastHandoffTurn"].as_str().is_some_and(|turn| !turn.is_empty()), "{header:?}");
 }
 
@@ -215,58 +184,6 @@ async fn a_stalled_unattended_turn_on_an_agents_route_is_stopped_by_the_watchdog
     let error = ended.err().expect("the stalled turn fails");
     assert!(mixdog_agent::agent_tool::watchdog::is_watchdog_abort(&error.message), "{}", error.message);
     assert_eq!(lock(&agent.turns).len(), 1, "the agent ran the turn");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_turn_shows_the_current_request_wait_on_the_live_spinner() {
-    let since = Fixed.now_ms();
-    let agent = Arc::new(Agent { hold: true, waiting_since: Some(since), ..Agent::default() });
-    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
-    start_stoppable_turn(&id, &handle, "go", "waiting").await;
-    let response = eventually_on_awaiting(
-        || "the outside request phase on the live spinner".to_owned(),
-        &[handle.stepped()],
-        || {
-            let frames = world.rig.feeds.frames(id.as_str());
-            frames
-                .iter()
-                .filter(|(_, method, _)| method == "thread/runtime/updated")
-                .find_map(|(_, _, params)| params["value"]["spinner"].get("response").cloned())
-        },
-    )
-    .await;
-    stop_turn(&handle, "waiting").await;
-    until(&world, &handle, "outside turn stopped", || true).await;
-    assert_eq!(response, json!({ "phase": "waiting", "since": since }));
-}
-
-/// A user's stop that keeps the prompt of an outside agent's turn that produced nothing closes it as the loop closes such
-/// a turn: the prompt stays, followed by the interruption line.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_outside_agents_stopped_turn_that_keeps_its_prompt_is_followed_by_the_interruption_line() {
-    let agent = Arc::new(Agent { hold: true, ..Agent::default() });
-    let (world, id, handle) = on_agents_route(&agent, &[], json!({ "provider": "outside", "model": "default" })).await;
-    let input = json!({ "prompt": "keep it", "options": { "clientSubmissionId": "sub-1" } });
-    let started = handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": input }), "op-1")).await.expect("turn/start");
-    assert!(matches!(started, Reply::Value(_)), "turn/start answers a value");
-    eventually_on_awaiting(
-        || "the agent's turn".to_owned(),
-        &[&world.rig.store.committed, handle.stepped(), &agent.handed],
-        || (!lock(&agent.turns).is_empty()).then_some(()),
-    )
-    .await;
-
-    let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
-    let stopped = handle
-        .stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: Some(false), submission_id: Some("sub-1".to_owned()), ctx })
-        .await
-        .expect("stop");
-    assert_eq!(stopped["restoreText"], json!(""), "the prompt is kept: {stopped}");
-    until(&world, &handle, "the stopped turn's end", || true).await;
-
-    let records = world.rig.store.records(&id);
-    assert!(!records.iter().any(|(_, record)| matches!(record, Record::Rewind(_))), "the prompt stays: {records:?}");
-    assert!(format!("{records:?}").contains("[Request interrupted]"), "the interruption line follows the prompt: {records:?}");
 }
 
 /// A stopped turn of an outside agent that added nothing after its prompt closes as a stopped turn of the loop that

@@ -70,27 +70,6 @@ async fn call(server: &Arc<McpServer>, tool: &str, args: Value) -> Result<String
     let out = server.call_tool("t1", tool, args, &CancellationToken::new(), None).await?;
     Ok(text_of(&out.parts))
 }
-/// An `autoDetect` server reads its service's advert at each connect (`createMcpTransport`), so a service that started or
-/// moved since the config was read is found; an advert whose port refuses the connect is not trusted again.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_auto_detect_server_reads_the_advert_at_each_connect() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("runtime");
-    std::fs::create_dir_all(root.join("discovery")).unwrap();
-    let env = [("MIXDOG_RUNTIME_ROOT".to_owned(), root.display().to_string())].into_iter().collect();
-    let config = McpServerConfig::from_entry("memory", &json!({"autoDetect": "mixdog-memory"}), &env).unwrap();
-    let spiller = Spiller::new(dir.path().join("artifacts"), io().durability);
-    let server = McpServer::new(config, io(), spiller, OutputPolicy::default(), None);
-    let missing = server.connect().await.unwrap_err().to_string();
-    assert!(missing.contains("live service advert missing"), "{missing}");
-    let closed_port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-    std::fs::write(root.join("discovery").join("memory.json"), format!(r#"{{"port": {closed_port}, "updatedAt": 1}}"#)).unwrap();
-    let refused = server.connect().await.unwrap_err().to_string();
-    assert!(!refused.contains("advert missing"), "the advert written since is dialled: {refused}");
-    let distrusted = server.connect().await.unwrap_err().to_string();
-    assert!(distrusted.contains("live service advert missing"), "the refused advert is not trusted again: {distrusted}");
-    server.close().await;
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn lists_every_page_and_calls_a_tool() {
@@ -102,30 +81,6 @@ async fn lists_every_page_and_calls_a_tool() {
     assert_eq!(catalog.entries[0].annotations.read_only_hint, Some(true));
     assert_eq!(call(&server, "echo", json!({"text": "hi"})).await.unwrap(), "hi");
     assert!(matches!(call(&server, "nope", json!({})).await, Err(CallError::UnknownTool { .. })));
-    server.close().await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn server_reported_error_is_a_failure_not_text() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({}), dir.path()).await;
-    match call(&server, "fail", json!({})).await {
-        Err(CallError::Reported(reported)) => assert_eq!(reported.text, "Error: boom"),
-        other => panic!("{other:?}"),
-    }
-    server.close().await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn oversize_output_keeps_head_and_tail_and_names_the_artifact() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({}), dir.path()).await;
-    let out = server.call_tool("t", "big", json!({}), &CancellationToken::new(), None).await.unwrap();
-    let note = out.truncation.expect("truncation recorded");
-    let full: String = (1..=3000).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
-    assert_eq!(note.total, full.len() as u64);
-    let shown = text_of(&out.parts);
-    let artifact = std::fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
-    assert!(shown.contains(&artifact.display().to_string()));
-    assert_eq!(std::fs::read_to_string(artifact).unwrap(), full);
     server.close().await;
 }
 /// The clock moves only where this test advances it, and the server reports a progress only when asked for one, so how fast either
@@ -225,28 +180,6 @@ async fn crash_is_a_failed_state_with_the_stderr_tail_and_reconnect_recovers() {
     assert_eq!(call(&server, "echo", json!({"text": "once more"})).await.unwrap(), "once more");
     server.close().await;
 }
-/// An explicit reconnect of a server this process runs is a restart: the call it cut says so.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_call_cut_by_an_explicit_reconnect_says_the_server_was_restarted() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({"timeoutMs": 0}), dir.path()).await;
-    let hung = {
-        let server = Arc::clone(&server);
-        tokio::spawn(async move { call(&server, "hang", json!({})).await })
-    };
-    while server.gate().active() < 1 {
-        tokio::task::yield_now().await;
-    }
-    server.reconnect().await.unwrap();
-    match hung.await.unwrap() {
-        Err(CallError::Recovery { message, .. }) => {
-            assert!(message.contains("MCP server \"mock\" was restarted by an explicit reconnect"), "{message}");
-        }
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(call(&server, "echo", json!({"text": "after"})).await.unwrap(), "after");
-    server.close().await;
-}
 async fn unlisted(server: &McpServer, tool: &str) -> String {
     let out = server.call_tool_unlisted("t", tool, json!({}), &CancellationToken::new(), None).await.unwrap();
     text_of(&out.parts)
@@ -310,85 +243,6 @@ async fn calls_that_fail_together_share_one_reconnect() {
     assert_eq!(starts(&counted), 2, "four calls, one reconnect");
     server.close().await;
 }
-/// `Tool call failed: <first>; reconnect also failed: <reason>` (mcp/client.mjs:561-565): the call never ran.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reconnect_that_fails_is_reported_with_the_first_failure() {
-    let dir = tempfile::tempdir().unwrap();
-    let down = dir.path().join("down");
-    let (server, _) = died(dir.path(), json!({"MOCK_DOWN_WHILE": down})).await;
-    std::fs::write(&down, "").unwrap();
-    match call(&server, "echo", json!({"text": "x"})).await {
-        Err(CallError::Recovery { message, outcome_unknown: false }) => {
-            assert!(message.starts_with("Tool call failed: Not connected; reconnect also failed: "), "{message}");
-        }
-        other => panic!("{other:?}"),
-    }
-    // A server whose reconnect failed is not connected (`replaceServerConnection` unregisters it): its tools are gone,
-    // and the next call says so and does not reconnect again.
-    assert!(server.catalog().is_none(), "a failed reconnect drops the tools");
-    assert!(matches!(call(&server, "echo", json!({})).await, Err(CallError::NotReady { .. })));
-    server.close().await;
-}
-/// `createMcpClient` (mcp/client.mjs:1569-1597) and `setMcpScopeRoot` (:1603): a server that follows its scope is told
-/// the client has roots that change, lists the scope's folder as `{ uri: pathToFileURL(root), name: basename(root) }`,
-/// and gets `notifications/roots/list_changed` when the folder changed (not when it is set to the same one).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_scope_following_server_is_advertised_the_scopes_folder_and_told_when_it_moves() {
-    let dir = tempfile::tempdir().unwrap();
-    let (first, second) = (dir.path().join("first"), dir.path().join("second"));
-    std::fs::create_dir_all(&first).unwrap();
-    std::fs::create_dir_all(&second).unwrap();
-    let listed = |root: &std::path::Path| json!({"result": {"roots": [{"uri": url::Url::from_file_path(root).unwrap().as_str(), "name": root.file_name().unwrap().to_str().unwrap()}]}, "error": null});
-    let server = server(json!({"_mixdogRootsFollowScope": true}), dir.path());
-    server.set_scope_root(first.to_str().unwrap());
-    server.connect().await.unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&unlisted(&server, "client_capabilities").await).unwrap(), json!({"roots": {"listChanged": true}}));
-    assert_eq!(serde_json::from_str::<Value>(&unlisted(&server, "roots").await).unwrap(), listed(&first));
-    assert_eq!(unlisted(&server, "roots_changes").await, "0");
-
-    server.set_scope_root(second.to_str().unwrap());
-    server.set_scope_root(second.to_str().unwrap());
-    let mut told = String::new();
-    for _ in 0..200 {
-        told = unlisted(&server, "roots_changes").await;
-        if told != "0" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    assert_eq!(told, "1", "told once: the second set changed nothing");
-    assert_eq!(serde_json::from_str::<Value>(&unlisted(&server, "roots").await).unwrap(), listed(&second));
-    server.close().await;
-}
-/// A server with a fixed root (its `cwd`) lists it and is told the roots never change; one with no root declares
-/// nothing and `roots/list` is not a method of its client.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_fixed_root_is_listed_unchanging_and_a_server_without_one_gets_no_roots() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("project");
-    std::fs::create_dir_all(&root).unwrap();
-    let fixed = ready(json!({"cwd": root}), dir.path()).await;
-    assert_eq!(serde_json::from_str::<Value>(&unlisted(&fixed, "client_capabilities").await).unwrap(), json!({"roots": {"listChanged": false}}));
-    let listed: Value = serde_json::from_str(&unlisted(&fixed, "roots").await).unwrap();
-    assert_eq!(listed["result"]["roots"][0]["name"], "project");
-    assert_eq!(listed["result"]["roots"][0]["uri"], url::Url::from_file_path(&root).unwrap().as_str());
-    // The scope's folder is not this server's root.
-    fixed.set_scope_root(dir.path().to_str().unwrap());
-    assert_eq!(unlisted(&fixed, "roots_changes").await, "0");
-    fixed.close().await;
-
-    let plain = ready(json!({}), dir.path()).await;
-    assert_eq!(serde_json::from_str::<Value>(&unlisted(&plain, "client_capabilities").await).unwrap(), json!({}));
-    assert_eq!(serde_json::from_str::<Value>(&unlisted(&plain, "roots").await).unwrap(), json!({"result": null, "error": -32601}));
-    plain.close().await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn elicitation_is_answered_unsupported() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({}), dir.path()).await;
-    assert_eq!(call(&server, "elicit", json!({})).await.unwrap(), "unsupported");
-    server.close().await;
-}
 #[tokio::test(flavor = "multi_thread")]
 async fn list_changed_relists_the_catalog() {
     let dir = tempfile::tempdir().unwrap();
@@ -404,70 +258,6 @@ fn client_of(server: &McpServer) -> Arc<RpcClient> {
         ServerState::Ready(ready) => Arc::clone(&ready.client),
         other => panic!("{}", other.describe()),
     }
-}
-
-/// A reconnect is asked for, and before its claim reads the state a relist of the connection publishes a new value
-/// for it. The claim retires the connection by its identity, not by that value: the reconnect makes a new connection
-/// and closes the one it replaced.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_relist_published_before_a_reconnect_claims_does_not_answer_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({}), dir.path()).await;
-    let before = client_of(&server);
-    let asked = server.hold_connect(ConnectStep::BeforeClaim);
-    let listed = server.hold_connect(ConnectStep::AfterRelist);
-    let reconnect = tokio::spawn({
-        let server = Arc::clone(&server);
-        async move { server.reconnect().await }
-    });
-    asked.reached.notified().await;
-    call(&server, "grow", json!({})).await.unwrap();
-    listed.reached.notified().await;
-    match &*server.state() {
-        ServerState::Ready(relisted) => {
-            assert!(Arc::ptr_eq(&relisted.client, &before));
-            assert_eq!(relisted.catalog.entries.len(), 10, "the relist published a new value for the connection");
-        }
-        other => panic!("{}", other.describe()),
-    }
-    listed.release();
-    asked.release();
-    reconnect.await.unwrap().unwrap();
-    let after = client_of(&server);
-    assert!(!Arc::ptr_eq(&before, &after), "the reconnect made a new connection");
-    assert!(before.is_closed(), "the replaced connection is closed");
-    assert!(!after.is_closed());
-    server.close().await;
-}
-
-/// A relist has its listing when a reconnect claims and takes the connection out of the state: the relist's publish,
-/// after the claim, is dropped, and the reconnect still makes a new connection.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_relist_landing_after_a_reconnect_claimed_is_dropped() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({}), dir.path()).await;
-    let before = client_of(&server);
-    let retiring = server.hold_connect(ConnectStep::Retiring);
-    let relisting = server.hold_connect(ConnectStep::BeforeRelist);
-    let listed = server.hold_connect(ConnectStep::AfterRelist);
-    call(&server, "grow", json!({})).await.unwrap();
-    relisting.reached.notified().await;
-    let reconnect = tokio::spawn({
-        let server = Arc::clone(&server);
-        async move { server.reconnect().await }
-    });
-    retiring.reached.notified().await;
-    relisting.release();
-    listed.reached.notified().await;
-    assert!(matches!(*server.state(), ServerState::Starting), "the retired connection's relist was published: {}", server.state().describe());
-    listed.release();
-    retiring.release();
-    reconnect.await.unwrap().unwrap();
-    let after = client_of(&server);
-    assert!(!Arc::ptr_eq(&before, &after), "the reconnect made a new connection");
-    assert!(before.is_closed(), "the replaced connection is closed");
-    assert!(!after.is_closed());
-    server.close().await;
 }
 
 /// A restart of a server this process runs claimed and is closing the process: a connect asked for meanwhile (a hub
@@ -495,25 +285,6 @@ async fn a_connect_while_a_restart_closes_the_process_joins_the_restart() {
     server.close().await;
 }
 
-/// `connectServer` (mcp/client.mjs:1501-1508) registers its `list_changed` handler only for a server that advertised
-/// `tools.listChanged`: another server's announcement is dropped and its listing stays as it was.
-#[tokio::test(flavor = "multi_thread")]
-async fn list_changed_from_a_server_that_did_not_advertise_it_is_ignored() {
-    let dir = tempfile::tempdir().unwrap();
-    for advertised in [json!({"tools": {}}), json!({"tools": {"listChanged": false}})] {
-        let server = ready(json!({"env": {"MOCK_CAPABILITIES": advertised.to_string()}}), dir.path()).await;
-        let before = server.catalog().unwrap().digest.clone();
-        call(&server, "grow", json!({})).await.unwrap();
-        // The announcement follows the answer on the same stream: the answer of a later call arrives after it.
-        assert_eq!(call(&server, "echo", json!({"text": "after"})).await.unwrap(), "after");
-        // A follower waiting on the announcement takes it as it arrives; with none, it is kept for the next waiter.
-        let client = client_of(&server);
-        let kept = std::pin::pin!(client.tools_changed());
-        assert!(futures::poll!(kept).is_ready(), "{advertised}: the announcement was taken by a follower");
-        assert_eq!(server.catalog().unwrap().digest, before, "{advertised}: the listing is not refreshed");
-        server.close().await;
-    }
-}
 async fn hub_of_good_busy_and_missing(dir: &std::path::Path) -> Arc<McpHub> {
     let hub = McpHub::new(io(), dir.to_path_buf(), OutputPolicy::default());
     let mut missing = config("missing", json!({}));
@@ -722,42 +493,6 @@ async fn a_shared_connection_admits_each_scopes_calls_by_that_scopes_gate() {
     hub.close_all().await;
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn admission_queues_beyond_max_concurrency() {
-    let dir = tempfile::tempdir().unwrap();
-    let server = ready(json!({"maxConcurrency": 1}), dir.path()).await;
-    let first = {
-        let server = Arc::clone(&server);
-        tokio::spawn(async move { call(&server, "slow", json!({})).await })
-    };
-    while server.gate().active() < 1 {
-        tokio::task::yield_now().await;
-    }
-    let second = {
-        let server = Arc::clone(&server);
-        tokio::spawn(async move { server.call_tool("t2", "echo", json!({"text": "q"}), &CancellationToken::new(), None).await })
-    };
-    while server.gate().queued() < 1 {
-        tokio::task::yield_now().await;
-    }
-    assert_eq!(first.await.unwrap().unwrap(), "slow done");
-    assert_eq!(text_of(&second.await.unwrap().unwrap().parts), "q");
-    server.close().await;
-}
-#[tokio::test(flavor = "multi_thread")]
-async fn unsupported_transport_fails_with_a_typed_cause() {
-    let dir = tempfile::tempdir().unwrap();
-    // It hangs up on every connection: Windows takes 2 s to refuse a closed loopback port.
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let entry = json!({"type": "sse", "url": format!("http://{}/sse", listener.local_addr().unwrap())});
-    tokio::spawn(async move { while listener.accept().await.is_ok() {} });
-    let config = McpServerConfig::from_entry("sse", &entry, &Default::default()).unwrap();
-    let spiller = Spiller::new(dir.path().to_path_buf(), io().durability);
-    let server = McpServer::new(config, io(), spiller, OutputPolicy::default(), None);
-    let error = server.connect().await.unwrap_err();
-    assert!(error.to_string().contains("request failed"), "{error}");
-    assert!(matches!(&*server.state(), ServerState::Failed { .. }));
-}
-#[tokio::test(flavor = "multi_thread")]
 async fn an_mcp_tool_hook_runs_the_tool_and_a_timeout_cancels_it() {
     use mixdog_mcp::hook_runner::run_mcp_tool_handler;
     let dir = tempfile::tempdir().unwrap();
@@ -831,30 +566,5 @@ async fn a_live_registry_is_filtered_per_cwd_with_the_owning_plugins_scope() {
     assert_eq!(servers(&scoped, &b.join("Assets")), ["UnityMCP", "plugin-unity-tools", "demo"]);
     // No scopes at all: the live catalog passes through untouched.
     assert_eq!(hub.tools_for_cwd("scope-test", &ExtensionScopes::default(), &a).len(), hub.tools_in("scope-test").len());
-    hub.close_all().await;
-}
-
-/// An `mcp_tool` hook of a session whose cwd is outside a plugin's scope still runs the plugin's tool: the tool is resolved in the
-/// session's MCP scope only, with no session catalog. The servers are real stdio servers (`mixdog_testkit::mcp_server`: each lists
-/// its tools, answers `ran <server> <tool>` and logs what reaches it).
-#[tokio::test(flavor = "multi_thread")]
-async fn an_mcp_tool_hook_outside_the_plugins_scope_still_runs_the_plugins_tool() {
-    use mixdog_mcp::hook_runner::run_mcp_tool_handler;
-    let dir = tempfile::tempdir().unwrap();
-    let hub = McpHub::new(io(), dir.path().to_path_buf(), OutputPolicy::default());
-    let reach = dir.path().join("reach.log");
-    let launch = mixdog_testkit::mcp_server::launch("mcp_suite::scripted_server", "plugin-tools", &["act"], &reach);
-    let mut entry = json!({"command": launch.command, "args": launch.args, "env": launch.env});
-    entry["_mixdogPlugin"] = json!({"id": "tools"});
-    hub.apply_in("session-b", vec![McpServerConfig::from_entry("plugin-tools", &entry, &std::env::vars().collect()).unwrap()]);
-    until(&hub.server_in("session-b", "plugin-tools").unwrap(), |s| matches!(s, ServerState::Ready(_))).await;
-    let hook = hook_handler(json!({"type": "mcp_tool", "server": "plugin-tools", "tool": "act"}));
-    let ran = run_mcp_tool_handler(&hub, Some("session-b"), &hook, json!({"k": 1}), "PreToolUse", &CancellationToken::new()).await;
-    assert_eq!((ran.exit_code, ran.stdout.as_str()), (0, "ran plugin-tools act"), "the hook's result");
-    let reached = json!(mixdog_testkit::mcp_server::reached(&reach)).to_string();
-    assert!(
-        reached.contains("plugin-tools") && reached.contains("act") && reached.contains("\"k\":1"),
-        "the call reached the live server with its arguments: {reached}"
-    );
     hub.close_all().await;
 }

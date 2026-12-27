@@ -1,5 +1,4 @@
-// The transcript sizes and the provider-model normaliser the core lanes share: the pieces of desktop-support.ts that
-// name no path, so the lanes (and the phone's web bundle) import them without node:path.
+// The transcript sizes and the provider-model normaliser the core lanes (and the phone's web bundle) share.
 export {
   DESKTOP_TRANSCRIPT_TAIL_ITEMS,
   REMOTE_TRANSCRIPT_TAIL_BYTES,

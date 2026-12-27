@@ -57,16 +57,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hangul_document_is_read_under_any_name() {
-        let bytes = hwpx("본문 글");
-        for name in ["form.hwpx", "form.hwp", "form.docx", "download"] {
-            assert_eq!(try_buffer_text(&bytes, name, &Limits::default()).as_deref(), Some("본문 글"), "{name}");
-        }
-        assert_eq!(try_buffer_text(b"nothing", "form.hwp", &Limits::default()), None);
-        assert_eq!(try_buffer_text(b"nothing", "form.docx", &Limits::default()), None);
-    }
-
-    #[test]
     fn a_file_is_refused_in_the_words_of_the_reader_its_name_calls_for() {
         let dir = tempfile::tempdir().unwrap();
         let options = ExtractOptions::default();

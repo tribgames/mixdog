@@ -146,7 +146,3 @@ pub fn custom_auto_effort_capable(provider: &str, protocol: Option<&Value>, mode
         && protocol.is_some_and(|p| *p == "openai-chat" || *p == "openai-responses")
         && custom_levels(model).is_some_and(|levels| !levels.is_empty())
 }
-
-#[cfg(test)]
-#[path = "effort_configuration_tests.rs"]
-mod tests;

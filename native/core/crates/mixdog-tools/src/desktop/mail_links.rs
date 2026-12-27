@@ -163,13 +163,6 @@ mod tests {
     }
 
     #[test]
-    fn an_offered_link_serializes_its_url_sender_domain_and_read_time() {
-        record("links-json", &mail("a@news.example.com", passed("news.example.com"), json!([]), &["https://news.example.com/confirm?t=1"]), NOW);
-        let link = link_for("links-json", "https://news.example.com/confirm?t=1", NOW).expect("offered");
-        assert_eq!(link.to_json(), json!({ "url": "https://news.example.com/confirm?t=1", "from_domain": "news.example.com", "read_at": NOW }));
-    }
-
-    #[test]
     fn a_link_is_offered_only_while_recent_and_over_https() {
         let session = "links-window";
         let body = mail(

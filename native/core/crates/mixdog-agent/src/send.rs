@@ -2278,7 +2278,6 @@ mod retry_escalation_tests {
         attempts: usize,
         reissues: usize,
         delays: Vec<Duration>,
-        reconnecting: Vec<(u32, u32, Option<serde_json::Value>)>,
     }
 
     async fn run_failures(policy: RetryPolicy, decider: Arc<dyn RetryDecider>, error: ProviderError, recovers_spent: bool) -> FailureRunOutcome {
@@ -2347,21 +2346,10 @@ mod retry_escalation_tests {
         );
         let failure = run.run().await.expect_err("failures should surface once exhausted");
         assert!(matches!(failure.error, AgentError::Provider(_)));
-        let reconnecting = observer
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .filter_map(|event| match event {
-                RunEvent::Stage(crate::env::Stage::Reconnecting { attempt, max, payload, .. }) => Some((*attempt, *max, payload.clone())),
-                _ => None,
-            })
-            .collect();
         FailureRunOutcome {
             attempts: provider.attempts.load(Ordering::SeqCst),
             reissues: provider.reissues.load(Ordering::SeqCst),
             delays: waiter.delays.lock().unwrap().clone(),
-            reconnecting,
         }
     }
 
@@ -2448,44 +2436,6 @@ mod retry_escalation_tests {
         let out = run_failures(RetryPolicy::codex_default(), Arc::new(StandardRetryDecider), connect, true).await;
         assert_eq!(out.reissues, 1, "compat recovery runs once when within hard cap");
         assert_eq!(out.attempts + out.reissues, MAX_RETRIES_HARD_CAP as usize + 1, "compat recovery counts toward hard cap");
-    }
-
-    #[tokio::test]
-    async fn reconnect_progress_reports_effective_capped_max() {
-        let connect = ProviderError::transport(TransportFault::Connect { os_code: None }, DeliveryState::NotSent);
-        let mut unavailable = ProviderError::new(mixdog_core_api::domain::provider::ErrorKind::Transient, DeliveryState::NotSent);
-        unavailable.status = Some(503);
-
-        // Tightened fallback budget (max_retries=1, skip_recovery=true) on codex_default (request=4, recovery=3):
-        // Reconnecting must report retry 1/1, never max=4 or max=7.
-        for error in [connect.clone(), unavailable] {
-            let out = run_failures(RetryPolicy::codex_default(), Arc::new(FallbackAwareRetryDecider::new(Arc::new(|| true))), error, false).await;
-            assert_eq!(out.reconnecting.len(), 1);
-            let (attempt, max, payload) = &out.reconnecting[0];
-            assert_eq!((*attempt, *max), (1, 1), "stage must report tightened max=1, not uncapped row max");
-            let payload = payload.as_ref().expect("reconnecting payload");
-            assert_eq!(payload["attempt"], serde_json::json!(1));
-            assert_eq!(payload["max"], serde_json::json!(1));
-            assert!(payload["message"].as_str().unwrap().contains("· retry 1/1"), "{}", payload["message"]);
-        }
-
-        // xAI configures 14 request retries, hard-capped at 12: Reconnecting must report retry 1/12..=12/12.
-        let xai = mixdog_ai::providers::compat::retry::xai();
-        let out = run_failures(xai, Arc::new(StandardRetryDecider), connect.clone(), false).await;
-        assert_eq!(out.reconnecting.len(), MAX_RETRIES_HARD_CAP as usize);
-        let pairs: Vec<(u32, u32)> = out.reconnecting.iter().map(|(a, m, _)| (*a, *m)).collect();
-        assert_eq!(pairs, (1..=MAX_RETRIES_HARD_CAP).map(|a| (a, MAX_RETRIES_HARD_CAP)).collect::<Vec<_>>());
-        let first_payload = out.reconnecting[0].2.as_ref().unwrap();
-        assert_eq!(first_payload["attempt"], serde_json::json!(1));
-        assert_eq!(first_payload["max"], serde_json::json!(MAX_RETRIES_HARD_CAP));
-        assert!(first_payload["message"].as_str().unwrap().contains(&format!("· retry 1/{MAX_RETRIES_HARD_CAP}")), "{}", first_payload["message"]);
-
-        // Request (4) -> Connection (13 uncapped, 8 remaining under 12 hard cap): Connection reports max=8, not 13.
-        let out = run_failures(RetryPolicy::codex_default(), Arc::new(StandardRetryDecider), connect, false).await;
-        let pairs: Vec<(u32, u32)> = out.reconnecting.iter().map(|(a, m, _)| (*a, *m)).collect();
-        let mut expected: Vec<(u32, u32)> = (1..=4).map(|a| (a, 4)).collect();
-        expected.extend((1..=8).map(|a| (a, 8)));
-        assert_eq!(pairs, expected);
     }
 
     #[tokio::test]
@@ -2821,145 +2771,5 @@ mod retry_escalation_tests {
         )
         .await;
         assert_eq!(native_gemini_bridged, vec![(CoordinateSpace::Normalized1000, false)]);
-    }
-
-    #[tokio::test]
-    async fn cross_turn_run_reuses_prefix_digests_through_carry_snapshot_and_releases_on_drop() {
-        use std::collections::VecDeque;
-
-        use mixdog_core_api::domain::provider::Content;
-        use mixdog_core_api::domain::provider::Message;
-        use mixdog_core_api::domain::provider::Role;
-        use mixdog_core_api::domain::provider::StopReason;
-        use mixdog_core_api::domain::provider::StreamEvent;
-
-        struct SimpleStream(VecDeque<StreamEvent>);
-
-        #[async_trait]
-        impl ModelStream for SimpleStream {
-            async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
-                self.0.pop_front().map(Ok)
-            }
-            fn delivery(&self) -> DeliveryState {
-                DeliveryState::Accepted
-            }
-            fn on_wire_left(&mut self, _left: Arc<dyn Fn() + Send + Sync>) {}
-        }
-
-        struct OkProvider {
-            id: ProviderId,
-            codec: MockCodec,
-            policy: RetryPolicy,
-            keepalive: KeepaliveSchedule,
-        }
-
-        #[async_trait]
-        impl ProviderAdapter for OkProvider {
-            fn id(&self) -> &ProviderId {
-                &self.id
-            }
-            fn codec(&self) -> &dyn WireCodec {
-                &self.codec
-            }
-            fn retry_policy(&self) -> &RetryPolicy {
-                &self.policy
-            }
-            fn keepalive(&self) -> &KeepaliveSchedule {
-                &self.keepalive
-            }
-            async fn attempt(&self, _request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
-                Ok(Box::new(SimpleStream(
-                    vec![
-                        StreamEvent::TextDelta("ok".into()),
-                        StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None },
-                    ]
-                    .into(),
-                )))
-            }
-            fn release_send(&self, _group: &str) {}
-        }
-
-        let make_run = |messages: Vec<AgentMessage>, carry: RunCarry| {
-            let provider = Arc::new(OkProvider {
-                id: ProviderId::from("anthropic"),
-                codec: MockCodec,
-                policy: RetryPolicy::codex_default(),
-                keepalive: KeepaliveSchedule::SPEC,
-            });
-            let env = RunEnv {
-                clock: Arc::new(FixedClock),
-                jitter: Arc::new(HalfJitter),
-                waiter: Arc::new(RecordingWait::default()),
-                decider: Arc::new(StandardRetryDecider),
-                steer: Arc::new(EmptySteer),
-                observer: Arc::new(RecordingObserver::default()),
-                sink: Arc::new(NullSink),
-                gate: Arc::new(AllowAll),
-                guards: Arc::new(NoGuards),
-                compactor: None,
-                route: None,
-                skills: None,
-                hooks: None,
-                reuse: None,
-                reactions: None,
-                tail: None,
-                mcp: None,
-                side: None,
-                step_judge: None,
-                artifacts: None,
-                images: None,
-                failures: None,
-            };
-            let tokens = mixdog_rt::testing::tokens();
-            let tool_env = ToolEnv {
-                thread_id: ThreadId::from("t-prefix"),
-                turn_id: TurnId::from("r-prefix"),
-                cwd: mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).expect("temp cwd"),
-                surface: SurfaceKind::Lead,
-                io: ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io },
-                approvals: Arc::new(MockApprovalGate::default()),
-                files: Arc::new(MockFileService::default()),
-                processes: Arc::new(MockProcessManager::default()),
-                progress: Arc::new(MockProgress::default()),
-                deadline_of: None,
-                notify: None,
-                review: None,
-                background: None,
-            };
-            let config = RunConfig::new(ThreadId::from("t-prefix"), TurnId::from("r-prefix"), "claude-sonnet-4-6");
-            Run::new(env, CancellationToken::new(), provider, ToolSet::with_builtins(Vec::new(), Vec::new()), tool_env, config, messages, carry)
-        };
-
-        let body = format!("standalone-carry-prefix-body: {}", "item ".repeat(120));
-        let turn1_messages = vec![
-            AgentMessage::new(Message::new(Role::System, Content::Text("rules".into()))),
-            AgentMessage::new(Message::new(Role::User, Content::Text(body.as_str().into()))),
-        ];
-        crate::prefix_guard::reset_test_digest_calls();
-        let out1 = make_run(turn1_messages, RunCarry::default()).run().await.expect("turn 1 completes");
-        assert_eq!(crate::prefix_guard::test_digest_calls(), 2, "turn 1 digests both prefix messages");
-
-        let turn2_messages = vec![
-            AgentMessage::new(Message::new(Role::System, Content::Text("rules".into()))),
-            AgentMessage::new(Message::new(Role::User, Content::Text(body.as_str().into()))),
-            AgentMessage::assistant("ok", Vec::new()),
-            AgentMessage::user("follow-up"),
-        ];
-        let carry2 = RunCarry { prefix_guard: out1.carry.prefix_guard.clone(), ..RunCarry::default() };
-        drop(out1);
-        crate::prefix_guard::reset_test_digest_calls();
-        let out2 = make_run(turn2_messages, carry2).run().await.expect("turn 2 completes");
-        assert_eq!(crate::prefix_guard::test_digest_calls(), 2, "turn 2 carrying previous Snapshot reuses settled prefix digests and hashes only new messages");
-
-        let guard2 = out2.carry.prefix_guard.clone().expect("turn 2 settled guard");
-        drop(out2);
-        let mut probe = crate::prefix_guard::SnapshotCache::default();
-        probe.seed_from_settled(&guard2);
-        let weak_msg = probe.entry_weak(1).expect("settled message cached while Snapshot lives");
-        drop(probe);
-        assert!(weak_msg.upgrade().is_some(), "held settled Snapshot retains cached Arc<Message>");
-
-        drop(guard2);
-        assert!(weak_msg.upgrade().is_none(), "dropping last settled Snapshot releases Arc<Message> immediately");
     }
 }

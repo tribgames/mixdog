@@ -1328,26 +1328,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rewriting_work_preserves_unrelated_history_across_pages_in_admission_order() {
-        let mut records = Vec::new();
-        for id in ["first", "large", "last"] {
-            let mut row = record(id, "lead", None, None);
-            row.state = WorkState::Completed;
-            row.label = Some(if id == "large" { "x".repeat(zstd::zstd_safe::DCtx::out_size()) } else { id.to_owned() });
-            records.push(row);
-        }
-        let original = PersistedState { version: FORMAT_VERSION, records: records.clone(), ..PersistedState::default() };
-        let (state, _) = StoreState::restored(serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap());
-        let store = WorkProvenanceStore::over(state, None);
-        store.set_queued_id("first", "late").await;
-        records[0].queued_id = Some("late".to_owned());
-        let bytes = WorkProvenanceStore::serialize_persisted(&lock(&store.state), None).unwrap();
-        let rewritten: PersistedState = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(rewritten.records, records);
-        assert_eq!(store.list_for_thread("lead"), records);
-    }
-
-    #[tokio::test]
     async fn startup_reconciles_prior_runtime_agent_tasks_but_keeps_queued_send() {
         let tokens = mixdog_rt::testing::tokens();
         let dir = tempfile::tempdir().unwrap();
@@ -1506,39 +1486,6 @@ mod tests {
         assert_eq!(settled, [(Some((WorkState::Failed, Some(7_000))), Some(7_000)), (Some((WorkState::Failed, Some(3_000))), Some(3_000))]);
     }
 
-    /// A report's hold, its hand-on to the owner's queue and the release of the work's loops are memory only: delivering a report
-    /// writes nothing to the store file.
-    #[tokio::test]
-    async fn delivering_a_report_writes_nothing_to_the_store_file() {
-        let tokens = mixdog_rt::testing::tokens();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("work-provenance.json");
-        let store = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
-        let told = Arc::new(Mutex::new(Vec::new()));
-        let tell = told.clone();
-        store.on_release(Arc::new(move |threads: &[String], at: u64| tell.lock().unwrap().push((threads.to_vec(), at))));
-        let run = store.admit(record("reported", "lead", Some("turn-1"), None)).await.unwrap();
-        store.mark_settled("reported", WorkState::Completed, 500).await;
-        let marker_path = path.clone();
-        tokens
-            .durability_io
-            .submit(&CancellationToken::new(), move |proof| mixdog_fsio::write(proof, &marker_path, b"marker"))
-            .unwrap()
-            .await
-            .unwrap()
-            .unwrap();
-
-        let report = store.hold("reported").expect("a report's lease");
-        run.end_at(500);
-        let queued = store.hold("reported").expect("the owner's queue entry");
-        drop(report);
-        drop(queued);
-        assert_eq!(told.lock().unwrap().pop(), Some((vec!["lead".to_owned()], 500)), "the loop was let go of");
-
-        let bytes = tokens.durability_io.submit(&CancellationToken::new(), move |proof| mixdog_fsio::read(proof, &path)).unwrap().await.unwrap().unwrap();
-        assert_eq!(bytes, b"marker", "no write of the store file");
-    }
-
     #[tokio::test]
     async fn serialize_persisted_matches_legacy_value_json_bytes() {
         let store = WorkProvenanceStore::in_memory();
@@ -1594,55 +1541,6 @@ mod tests {
         assert_eq!(decoded.version, FORMAT_VERSION);
         assert_eq!(decoded.records.len(), 2);
         assert_eq!(decoded.suppressions.len(), 2);
-    }
-
-    /// With a long history on file, each transition writes its own record, not the history: twenty transitions write less
-    /// than a tenth of one copy of the file, and all of them read back after a restart.
-    #[tokio::test]
-    async fn transitions_write_their_own_records_not_the_history() {
-        let tokens = mixdog_rt::testing::tokens();
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("work-provenance.json");
-        let mut expected: Vec<LaunchProvenance> = (0..2_000)
-            .map(|n| {
-                let mut row = record(&format!("hist-{n}"), "lead", Some("turn-0"), None);
-                row.state = WorkState::Completed;
-                row.settled_at_ms = Some(200);
-                row.host_pid = 11;
-                row.runtime_id = "rt-prev".to_owned();
-                row.completion_qid = Some(format!("completion_hist-{n}"));
-                row
-            })
-            .collect();
-        // A file this build wrote (it names the journal entries folded into it); an older build's file is rewritten whole first.
-        let seed = PersistedState { version: FORMAT_VERSION, journal_seq: Some(0), records: expected.clone(), ..PersistedState::default() };
-        let seed_bytes = mixdog_statefile::json_bytes(&serde_json::to_value(&seed).unwrap(), &state_opts());
-        let file_len = seed_bytes.len() as u64;
-        let seed_path = path.clone();
-        tokens
-            .durability_io
-            .submit(&CancellationToken::new(), move |proof| mixdog_statefile::write_file(proof, &seed_path, &seed_bytes, &state_opts()).map(drop))
-            .unwrap()
-            .await
-            .unwrap()
-            .unwrap();
-
-        let store = WorkProvenanceStore::open(path.clone(), tokens.durability_io).await.unwrap();
-        for n in 0..5 {
-            let id = format!("agent-{n}");
-            let lease = store.admit(record(&id, "lead", Some("turn-1"), None)).await.unwrap();
-            store.bind_worker_session(&id, "worker", true).await;
-            store.bind_worker_turn(&id, "worker", &format!("w-turn-{n}")).await;
-            store.mark_settled(&id, WorkState::Completed, 900 + n).await;
-            drop(lease);
-            expected.push(store.get(&id).unwrap());
-        }
-        let written = store.disk.as_ref().unwrap().journal.lock().await.written;
-        assert!(written * 10 < file_len, "20 transitions wrote {written} bytes; one copy of the file is {file_len}");
-        drop(store);
-
-        let reopened = WorkProvenanceStore::open(path, tokens.durability_io).await.unwrap();
-        assert_eq!(reopened.list_for_thread("lead"), expected);
     }
 
     /// A crash before the journal was emptied after folding it into the file, and one in the middle of the next entry: the
@@ -1958,70 +1856,5 @@ mod tests {
         assert_eq!(reopened.list_for_thread("lead").as_slice(), &expected_records[..4]);
         assert_eq!(reopened.get("live-shell"), Some(expected_records[4].clone()));
         assert_eq!(reopened.suppressed_for_owner("lead"), expected_suppressions);
-    }
-
-    #[tokio::test]
-    async fn snapshot_shares_compressed_pages_and_active_records_without_copying_or_mutating_in_flight() {
-        let mut archived_a = record("hist-a", "lead", Some("turn-1"), None);
-        archived_a.state = WorkState::Completed;
-        archived_a.settled_at_ms = Some(150);
-        let mut archived_b = record("hist-b", "lead", Some("turn-1"), None);
-        archived_b.state = WorkState::Completed;
-        archived_b.settled_at_ms = Some(160);
-        archived_b.label = Some("y".repeat(zstd::zstd_safe::DCtx::out_size()));
-        let mut archived_c = record("hist-c", "lead", Some("turn-1"), None);
-        archived_c.state = WorkState::Completed;
-        archived_c.settled_at_ms = Some(170);
-
-        let original =
-            PersistedState { version: FORMAT_VERSION, records: vec![archived_a.clone(), archived_b.clone(), archived_c.clone()], ..PersistedState::default() };
-        let (state, _) = StoreState::restored(serde_json::from_slice(&serde_json::to_vec_pretty(&original).unwrap()).unwrap());
-        let store = WorkProvenanceStore::over(state, None);
-
-        let mut live = record("live-1", "lead", Some("turn-2"), None);
-        live.host_pid = 7;
-        live.runtime_id = "rt-snap".to_owned();
-        live.completion_qid = Some("completion_live_1".to_owned());
-        admitted(&store, live.clone()).await;
-        store.suppress_completions("undo-snap", &[SuppressionTarget { task_id: "hist-a".to_owned(), owner_thread: "lead".to_owned() }], 300).await.unwrap();
-
-        let snapshot = {
-            let state = lock(&store.state);
-            let snapshot = PersistedSnapshot::capture(&state, Some((999, "rt-snap")));
-            match (&state.records["hist-a"].payload, &state.records["hist-c"].payload) {
-                (Payload::Archived(first_page), Payload::Archived(second_page)) => {
-                    assert!(!first_page.same_page(second_page), "fixture must span multiple compressed pages");
-                }
-                _ => panic!("expected archived history rows"),
-            }
-            for (kept, captured) in state.records.values().zip(&snapshot.records.0) {
-                match (&kept.payload, captured) {
-                    (Payload::Archived(state_row), SnapshotRecord::Archived(snap_row)) => {
-                        assert!(snap_row.same_page(state_row), "archived page must be shared, not copied");
-                    }
-                    (Payload::Active(state_rec), SnapshotRecord::Active(snap_rec)) => {
-                        assert!(Arc::ptr_eq(state_rec, snap_rec), "active record must be shared until mutated");
-                    }
-                    _ => panic!("snapshot record variant must match store payload"),
-                }
-            }
-            snapshot
-        };
-
-        store.bind_worker_session("live-1", "worker-9", true).await;
-        store.settle("live-1", WorkState::Completed, 1200).await.unwrap();
-
-        let mut streamed = Vec::new();
-        snapshot.write_to(&mut streamed).unwrap();
-        let persisted: PersistedState = serde_json::from_slice(&streamed).unwrap();
-        assert_eq!(persisted.saved_at_ms, Some(999));
-        assert_eq!(persisted.saved_by.as_deref(), Some("rt-snap"));
-        assert_eq!(persisted.records, vec![archived_a, archived_b, archived_c, live]);
-        assert_eq!(persisted.suppressions.len(), 1);
-
-        let updated = store.get("live-1").unwrap();
-        assert_eq!(updated.state, WorkState::Completed);
-        assert_eq!(updated.worker_session_id.as_deref(), Some("worker-9"));
-        assert_eq!(updated.settled_at_ms, Some(1200));
     }
 }

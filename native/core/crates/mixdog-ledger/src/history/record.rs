@@ -198,6 +198,7 @@ pub(super) fn import_row(row: &Value, pricer: &dyn Pricer) -> Result<Option<Usag
         kind: kind.to_owned(),
         ts,
         historical: true,
+        stored_rates: None,
     })?;
     let supplied = if raw { None } else { supplied_cost(row.get("costUsd")) };
     let (cost_usd, cost_source, reported) = classify_cost(kind, supplied, priced.cost_usd);
@@ -245,19 +246,21 @@ pub(super) fn import_row(row: &Value, pricer: &dyn Pricer) -> Result<Option<Usag
 const COST_KEYS: [&str; 4] = ["costUsd", "costBilled", "costEstimated", "costKnownTurns"];
 
 /// `repriceRestoredDays`: a day restored from a backup carries costs of the time it was written;
-/// they are cleared and every route is priced again from its sums at today's catalog, as an
+/// they are cleared and every route is priced again from its sums at today's catalog and the day's own dated prices, as an
 /// estimate (nothing is billed). Days that were not restored are kept as they are.
 pub(super) fn reprice_restored_days(original: &Value, pricer: &dyn Pricer) -> Result<Value> {
     let mut days = original.clone();
     match &mut days {
         Value::Object(map) => {
-            for day in map.values_mut() {
-                reprice_day(day, pricer)?;
+            for (key, day) in map.iter_mut() {
+                // The middle of the user's day: a price that changes within it is taken for most of it.
+                let noon = crate::time::parse_day(key).map_or(0, |date| crate::time::local_ms(date.and_hms_opt(12, 0, 0).unwrap_or_default()));
+                reprice_day(day, noon, pricer)?;
             }
         }
         Value::Array(list) => {
             for day in list.iter_mut() {
-                reprice_day(day, pricer)?;
+                reprice_day(day, 0, pricer)?;
             }
         }
         _ => {}
@@ -269,7 +272,7 @@ fn conversation_of(owner: &mut Map<String, Value>) -> Option<&mut Map<String, Va
     owner.get_mut("conversation").filter(|c| truthy(c)).and_then(Value::as_object_mut)
 }
 
-fn reprice_day(day: &mut Value, pricer: &dyn Pricer) -> Result<()> {
+fn reprice_day(day: &mut Value, ts: i64, pricer: &dyn Pricer) -> Result<()> {
     let Some(day) = day.as_object_mut() else {
         return Ok(());
     };
@@ -292,7 +295,7 @@ fn reprice_day(day: &mut Value, pricer: &dyn Pricer) -> Result<()> {
     };
     let mut outcome = Ok(());
     for route in routes {
-        if let Err(error) = reprice_route(route, day, pricer) {
+        if let Err(error) = reprice_route(route, day, ts, pricer) {
             outcome = Err(error);
             break;
         }
@@ -301,7 +304,7 @@ fn reprice_day(day: &mut Value, pricer: &dyn Pricer) -> Result<()> {
     outcome
 }
 
-fn reprice_route(route: &mut Value, day: &mut Map<String, Value>, pricer: &dyn Pricer) -> Result<()> {
+fn reprice_route(route: &mut Value, day: &mut Map<String, Value>, ts: i64, pricer: &dyn Pricer) -> Result<()> {
     let Some(route) = route.as_object_mut() else {
         return Ok(());
     };
@@ -312,9 +315,9 @@ fn reprice_route(route: &mut Value, day: &mut Map<String, Value>, pricer: &dyn P
         route.insert("kind".to_owned(), json!(route_kind(&provider)));
     }
     let kind = named(route.get("kind"));
-    price_bucket(route, day, (provider.as_str(), model.as_str(), kind.as_str()), pricer)?;
+    price_bucket(route, day, (provider.as_str(), model.as_str(), kind.as_str()), ts, pricer)?;
     if let (Some(bucket), Some(target)) = (conversation_of(route), conversation_of(day)) {
-        price_bucket(bucket, target, (provider.as_str(), model.as_str(), kind.as_str()), pricer)?;
+        price_bucket(bucket, target, (provider.as_str(), model.as_str(), kind.as_str()), ts, pricer)?;
     }
     Ok(())
 }
@@ -324,6 +327,7 @@ fn price_bucket(
     bucket: &mut Map<String, Value>,
     target: &mut Map<String, Value>,
     (provider, model, kind): (&str, &str, &str),
+    ts: i64,
     pricer: &dyn Pricer,
 ) -> Result<()> {
     let cost = if kind == "local" {
@@ -344,8 +348,9 @@ fn price_bucket(
                 request_service_tier: None,
                 service_tier: None,
                 kind: kind.to_owned(),
-                ts: 0,
+                ts,
                 historical: true,
+                stored_rates: None,
             })?
             .cost_usd
     };

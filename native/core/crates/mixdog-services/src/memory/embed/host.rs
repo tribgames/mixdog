@@ -193,10 +193,6 @@ impl Embedder {
     pub(crate) fn retire(&self) {
         self.inner.pipes.retire()
     }
-    #[cfg(test)]
-    pub(crate) fn generation(&self) -> u64 {
-        self.inner.pipes.generation()
-    }
     pub fn device(&self) -> &'static str {
         self.inner.device
     }

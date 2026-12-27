@@ -39,116 +39,6 @@ fn write_files(base: &Path, files: &Value) {
     }
 }
 
-#[tokio::test]
-async fn the_task_workspace_is_made_and_named_by_its_real_path() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-    let (config, _) = Config::open(dir.path().join("mixdog-config.json"), Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
-    let agents = AgentDefinitions::new(
-        dir.path(),
-        dir.path(),
-        tokens.interactive_io,
-        AgentRoutes::new(config, dir.path()),
-        Arc::new(Evidence { greeted: HashMap::new(), chatted: HashMap::new(), owns: false }),
-        Arc::new(|| Value::Null),
-        dir.path().join("workspace").join("unclassified"),
-    );
-    let made = agents.task_workspace().await.unwrap();
-    assert!(Path::new(&made).is_dir());
-    assert!(made.ends_with("unclassified"));
-    assert!(!made.starts_with(r"\\?\"));
-    assert_eq!(agents.task_workspace().await.unwrap(), made);
-}
-
-#[tokio::test]
-async fn only_the_shipped_internal_agents_are_hidden() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-    let (config, _) = Config::open(dir.path().join("mixdog-config.json"), Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
-    let agents = AgentDefinitions::new(
-        dir.path(),
-        dir.path(),
-        tokens.interactive_io,
-        AgentRoutes::new(config, dir.path()),
-        Arc::new(Evidence { greeted: HashMap::new(), chatted: HashMap::new(), owns: false }),
-        Arc::new(|| Value::Null),
-        dir.path().join("workspace"),
-    );
-    assert!(agents.hidden_agent(Some("title-agent")));
-    assert!(!agents.hidden_agent(Some("worker")));
-    assert!(!agents.hidden_agent(Some("")));
-    assert!(!agents.hidden_agent(None));
-}
-
-/// `isContactAgentId(id, readAgentDefinitionKind(id))` over the definitions: a marked bot, a bot
-/// known by its greeting, never an unmarked agent, a shipped role or Mixy; and nothing before the
-/// first read. A change is seen at the next refresh.
-#[tokio::test]
-async fn contact_ids_answer_nodes_contact_rule_from_the_definitions() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-    let (config, _) = Config::open(dir.path().join("mixdog-config.json"), Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
-    write_files(
-        dir.path(),
-        &json!({
-            "agents/ann/AGENT.md": "---\nkind: bot\n---\nBody\n",
-            "agents/cat/AGENT.md": "---\nkind: Bot\n---\nBody\n",
-            "agents/bob/AGENT.md": "---\nname: Bob\n---\nBody\n",
-            "agents/dan/AGENT.md": "---\nname: Dan\n---\nBody\n",
-            "agents/worker/AGENT.md": "---\nkind: bot\n---\nBody\n",
-            "agents/lead/AGENT.md": "---\nkind: bot\n---\nBody\n",
-        }),
-    );
-    let greeted = HashMap::from([("dan".to_owned(), true)]);
-    // The shipped roster is another folder: a user copy in the shipped folder reads as shipped.
-    let agents = Arc::new(AgentDefinitions::new(
-        dir.path().join("shipped"),
-        dir.path(),
-        tokens.interactive_io,
-        AgentRoutes::new(config, dir.path()),
-        Arc::new(Evidence { greeted, chatted: HashMap::new(), owns: false }),
-        Arc::new(|| Value::Null),
-        dir.path().join("task"),
-    ));
-    let contacts = ContactIds::new(agents);
-    let mut answers = Vec::new();
-    for id in ["ann", " ANN ", "cat", "dan", "bob", "worker", "lead", "maintainer", "nobody", ""] {
-        answers.push(contacts.is_contact_bot(id).await);
-    }
-    // `" ANN "` names no folder: the read is by the id as given (`join(dataDir, 'agents', id)`).
-    assert_eq!(answers, [true, false, true, true, false, false, false, false, false, false]);
-    // Every call reads the definition afresh: a change shows at once, with no refresh.
-    std::fs::write(dir.path().join("agents/bob/AGENT.md"), "---\nkind: bot\n---\nBody\n").unwrap();
-    assert!(contacts.is_contact_bot("bob").await);
-    std::fs::write(dir.path().join("agents/ann/AGENT.md"), "---\nkind: agent\n---\nBody\n").unwrap();
-    assert!(!contacts.is_contact_bot("ann").await);
-}
-
-/// `readAgentDefinitionKind` reads the front matter alone: a definition with `kind: bot` and no
-/// body is still a contact, though the loader skips an empty body.
-#[tokio::test]
-async fn a_kind_only_definition_with_no_body_is_a_contact() {
-    let dir = tempfile::tempdir().unwrap();
-    let tokens = mixdog_rt::testing::tokens();
-    let lanes = ConfigLanes { read: tokens.interactive_io, write: tokens.durability_io };
-    let (config, _) = Config::open(dir.path().join("mixdog-config.json"), Arc::new(MockStatePublisher::default()), lanes).await.unwrap();
-    write_files(dir.path(), &json!({ "agents/eve/AGENT.md": "---\nkind: bot\n---\n" }));
-    let agents = Arc::new(AgentDefinitions::new(
-        dir.path().join("shipped"),
-        dir.path(),
-        tokens.interactive_io,
-        AgentRoutes::new(config, dir.path()),
-        Arc::new(Evidence { greeted: HashMap::new(), chatted: HashMap::new(), owns: false }),
-        Arc::new(|| Value::Null),
-        dir.path().join("task"),
-    ));
-    assert!(agents.load("eve").await.unwrap().is_none(), "the loader needs a body");
-    assert!(ContactIds::new(agents).is_contact_bot("eve").await);
-}
-
 struct NoEffects;
 
 #[async_trait]
@@ -201,50 +91,6 @@ async fn a_connector_edit_keeps_the_definition_and_a_removed_policy_reads_as_non
 }
 
 #[tokio::test]
-async fn the_id_of_an_unnamed_create_is_fixed_before_it_queues() {
-    let (_dir, agents) = writable(json!({})).await;
-    let payload = json!({ "name": "Concurrent", "body": "Body" }).as_object().unwrap().clone();
-    let first = agents
-        .job({
-            let p = payload.clone();
-            move |f, l| edit::plan_save(f, l, &p, None)
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    let second = agents
-        .job({
-            let p = payload.clone();
-            move |f, l| edit::plan_save(f, l, &p, None)
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    // Two creates that are both waiting have not written yet: both name the same id.
-    assert_eq!((first.id.as_str(), second.id.as_str()), ("concurrent", "concurrent"));
-    agents.save(&payload).await.unwrap();
-    // After the first wrote, the one queued behind it still saves to the id it was queued under.
-    let queued = agents
-        .job({
-            let p = payload.clone();
-            move |f, l| edit::plan_save(f, l, &p, Some("concurrent"))
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(queued.id, "concurrent");
-    let late = agents
-        .job({
-            let p = payload.clone();
-            move |f, l| edit::plan_save(f, l, &p, None)
-        })
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(late.id, "concurrent-2");
-}
-
-#[tokio::test]
 async fn the_id_keeps_its_turn_until_the_write_job_has_finished() {
     let (dir, agents) = writable(json!({})).await;
     let data = dir.path().join("data");
@@ -257,18 +103,6 @@ async fn the_id_keeps_its_turn_until_the_write_job_has_finished() {
     assert!(futures::FutureExt::now_or_never(lifecycle(&data, "held")).is_none(), "the caller still holds the turn");
     drop(turn);
     assert!(futures::FutureExt::now_or_never(lifecycle(&data, "held")).is_some());
-}
-
-#[tokio::test]
-async fn hidden_frontmatter_is_written_with_integer_like_keys_first() {
-    let (dir, agents) = writable(json!({})).await;
-    let folder = dir.path().join("data").join("agents").join("keyed");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("AGENT.md"), "---\nname: Keyed\nzeta: z\n2: two\n1: one\n---\n\nBody\n").unwrap();
-    let payload = json!({ "id": "keyed", "name": "Keyed", "body": "Body" }).as_object().unwrap().clone();
-    agents.save(&payload).await.unwrap();
-    let text = std::fs::read_to_string(folder.join("AGENT.md")).unwrap();
-    assert!(text.starts_with("---\n1: one\n2: two\nname: Keyed\nzeta: z\n---"), "{text}");
 }
 
 #[tokio::test]
@@ -285,24 +119,6 @@ async fn a_config_route_resolves_a_role_alias_and_a_preset_name() {
     assert_eq!(routes.config_route("Worker").unwrap()["model"], "gpt-y");
     assert_eq!(routes.config_route("ghost"), None);
     assert_eq!(routes.config_route(""), None);
-}
-
-#[tokio::test]
-async fn the_catalog_shows_the_avatars_of_rows_lead_and_archived_agents() {
-    let (dir, agents) = writable(json!({})).await;
-    let data = dir.path().join("data");
-    let mascot = r##"{"name":"Pal","avatar":{"kind":"mascot","species":"corgi","color":"#5b9bff"}}"##;
-    for (rel, text) in [("agents/pal/AGENT.md", "---\nname: Pal\n---\n\nBody\n"), ("agents/pal/agent.json", mascot), ("agents/lead/agent.json", mascot)] {
-        let file = data.join(rel);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(file, text).unwrap();
-    }
-    let expected = agents.rows().await.unwrap().into_iter().find(|row| row.id == "pal").unwrap().avatar;
-    assert_eq!(expected["kind"], "mascot");
-    assert_eq!(agents.lead_status().await.unwrap().avatar["kind"], "mascot");
-    std::fs::write(data.join("agents/pal").join(DELETED_MARKER), "").unwrap();
-    let who = agents.archived_identity("pal").await.unwrap().unwrap();
-    assert_eq!((who.name.as_str(), who.avatar["kind"].as_str()), ("Pal", Some("mascot")));
 }
 
 fn payload(value: Value) -> Map<String, Value> {

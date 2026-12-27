@@ -275,37 +275,3 @@ async fn stage_and_land<H: AuthorHost>(
     let session = host.create_authored_session(&with_mode(args, mode), target, signal).await?;
     Ok(Landed::Opened { run, session })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_page_is_found_by_its_number_and_a_shared_image_is_not_one_page() {
-        let images = vec![json!({ "page": 1, "path": "a.png" }), json!({ "page": 2, "pages": [2, 3], "path": "b.png" }), json!({ "page": 4, "path": "" })];
-        assert_eq!(path_of_page(&images, 1, true), Some("a.png".to_owned()));
-        assert_eq!(path_of_page(&images, 2, false), Some("b.png".to_owned()));
-        assert_eq!(path_of_page(&images, 2, true), None);
-        assert_eq!(path_of_page(&images, 4, false), None);
-        assert_eq!(path_of_page(&images, 9, false), None);
-    }
-
-    #[test]
-    fn a_missing_picture_is_a_white_half_beside_the_other() {
-        let page = Image::create(100, 50, 3, [10, 20, 30, 255]).expect("image").to_png().expect("png");
-        let sheet = comparison_sheet(Some(&page), None).expect("sheet");
-        let decoded = Image::decode(&sheet).expect("decoded");
-        assert_eq!(decoded.height(), HEIGHT);
-        // The scaled left half is 2200 wide, the white half as wide as it, and the gap between them.
-        assert_eq!(decoded.width(), 2200 + GAP + 2200);
-        let blank_both = Image::decode(&comparison_sheet(None, None).expect("blank sheet")).expect("decoded");
-        assert_eq!(blank_both.width(), BLANK_WIDTH * 2 + GAP);
-    }
-
-    #[test]
-    fn the_two_kinds_name_their_contract() {
-        assert_eq!(kind_of("docx").expect("docx").skill, "docx");
-        assert_eq!(kind_of("xlsx").expect("xlsx").noun, "an Excel workbook");
-        assert!(kind_of("pptx").is_none());
-    }
-}

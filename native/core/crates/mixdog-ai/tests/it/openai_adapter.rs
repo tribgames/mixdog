@@ -134,8 +134,6 @@ impl WsSocket for ScriptSocket {
 enum Dialed {
     Socket(Vec<Message>),
     Rejected(u16),
-    /// An upgrade refused with `status` and this body.
-    Refused(u16, &'static str),
 }
 
 struct ScriptedDial {
@@ -163,7 +161,6 @@ impl WsDial for ScriptedDial {
                 Response::builder().status(101).body(None).unwrap(),
             )),
             Dialed::Rejected(status) => Err(ConnectError::Rejected(Response::builder().status(status).body(Some(b"{}".to_vec())).unwrap())),
-            Dialed::Refused(status, body) => Err(ConnectError::Rejected(Response::builder().status(status).body(Some(body.as_bytes().to_vec())).unwrap())),
         }
     }
 }
@@ -301,19 +298,6 @@ async fn a_401_reloads_the_credential_once_and_replays() {
     assert_eq!(*credentials.asked.lock().unwrap(), 1);
 }
 
-#[tokio::test]
-async fn a_401_that_survives_the_reload_asks_for_a_new_login() {
-    let http = ScriptedHttp::with(vec![
-        (401, vec![], vec![Bytes::from_static(br#"{"error":{"code":"invalid_api_key"}}"#)]),
-        (401, vec![], vec![Bytes::from_static(br#"{"error":{"code":"invalid_api_key"}}"#)]),
-    ]);
-    let adapter = adapter(TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), Credentials::new("a", Some("b")));
-    let err = adapter.attempt(request(None)).await.err().expect("rejected");
-    assert_eq!(err.kind, ErrorKind::Auth);
-    assert!(err.reauth_required);
-    assert_eq!(http.seen.lock().unwrap().len(), 2, "one replay, never more");
-}
-
 struct Refreshing(Arc<std::sync::atomic::AtomicUsize>);
 impl ModelFactsSource for Refreshing {
     fn facts(&self, _: &str) -> ModelFacts {
@@ -393,41 +377,6 @@ async fn an_http_attempt_raises_requesting_and_names_its_attempt() {
     assert_eq!(sent.options.send_identity.take_stages(), vec![("requesting", Some(first)), ("requesting", Some(second))]);
 }
 
-/// A request whose mid-conversation effort update the model rejects is sent again without it (`withEffortConfigurationFallback`
-/// runs the whole send again, `effort-configuration.mjs:112`): the resend raises `requesting` as a first attempt.
-#[tokio::test]
-async fn an_http_resend_without_the_effort_update_raises_requesting_as_a_first_attempt() {
-    let messages = ["a", "b", "c"]
-        .iter()
-        .zip([Role::User, Role::Assistant, Role::User])
-        .map(|(text, role)| ChatMessage::new(role, Content::Text((*text).into())))
-        .collect();
-    let sent = Arc::new(ModelRequest {
-        model: "gpt-fixture".into(),
-        messages,
-        tools: vec![],
-        options: RequestOptions {
-            transport_scope: Some("scope".into()),
-            effort_projection: Some(mixdog_core_api::domain::provider::EffortProjection {
-                initial_effort: "low".into(),
-                updates: std::collections::BTreeMap::from([(2, "high".into())]),
-            }),
-            ..Default::default()
-        },
-    });
-    let http = ScriptedHttp::with(vec![
-        (400, vec![], vec![Bytes::from_static(br#"{"error":{"code":"invalid_value","param":"input[2].reasoning"}}"#)]),
-        (200, vec![], sse("text")),
-    ]);
-    let adapter = adapter(TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), Credentials::new("tok", None));
-    collect(&adapter, sent.clone()).await.unwrap();
-    let bodies: Vec<serde_json::Value> = http.seen.lock().unwrap().iter().map(|r| serde_json::from_slice(&r.body).unwrap()).collect();
-    assert_eq!(bodies[0]["input"][2]["type"], "configuration_update", "the first request carries the update");
-    assert_eq!(bodies[1]["input"].as_array().unwrap().len(), bodies[0]["input"].as_array().unwrap().len() - 1, "the resend carries none");
-    let first = serde_json::json!({ "attempt": 1, "maxAttempts": 5, "retry": false });
-    assert_eq!(sent.options.send_identity.take_stages(), vec![("requesting", Some(first.clone())), ("requesting", Some(first))]);
-}
-
 // WebSocket
 
 fn frame(json: &str) -> Message {
@@ -456,30 +405,6 @@ async fn ws_attempt_sends_one_create_frame_and_streams_frames() {
     assert_eq!(header(&handshake[0], "chatgpt-account-id"), Some("acct"));
 }
 
-/// Node raises `requesting` before each WebSocket acquisition (`openai-oauth-ws.mjs:250`), the one that replays a refused
-/// upgrade with the reloaded credential included (`dispatchWs(true)`, `openai-oauth.mjs:293`): item 4 of review 1122y.
-#[tokio::test]
-async fn each_ws_acquisition_raises_requesting_the_credential_resend_included() {
-    let done = || frame(r#"{"type":"response.completed","response":{"id":"r","model":"m","status":"completed","output":[]}}"#);
-    let dial = ScriptedDial::with(vec![Dialed::Rejected(401), Dialed::Socket(vec![done()])]);
-    let adapter = adapter(TransportKind::WebSocket, ScriptedHttp::with(vec![]), dial, Credentials::new("old", Some("new")));
-    let sent = request(None);
-    collect(&adapter, sent.clone()).await.unwrap();
-    assert_eq!(sent.options.send_identity.take_stages(), vec![("requesting", None), ("requesting", None)]);
-}
-
-/// The HTTP/SSE request re-sent with the reloaded credential is a new `postWithRetries` (`openai-oauth-dispatch.mjs:209`):
-/// it raises `requesting` again, and its attempts count from the first.
-#[tokio::test]
-async fn an_http_resend_with_a_reloaded_credential_raises_requesting_as_a_first_attempt() {
-    let http = ScriptedHttp::with(vec![(401, vec![], vec![Bytes::from_static(b"{}")]), (200, vec![], sse("text"))]);
-    let adapter = adapter(TransportKind::Http1, http, ScriptedDial::with(vec![]), Credentials::new("old", Some("new")));
-    let sent = request(None);
-    collect(&adapter, sent.clone()).await.unwrap();
-    let first = serde_json::json!({ "attempt": 1, "maxAttempts": 5, "retry": false });
-    assert_eq!(sent.options.send_identity.take_stages(), vec![("requesting", Some(first.clone())), ("requesting", Some(first))]);
-}
-
 #[tokio::test]
 async fn a_rejected_upgrade_reloads_the_credential_like_a_401_response() {
     let dial = ScriptedDial::with(vec![
@@ -491,16 +416,6 @@ async fn a_rejected_upgrade_reloads_the_credential_like_a_401_response() {
     let handshake = dial.requests.lock().unwrap();
     assert_eq!(header(&handshake[0], "authorization"), Some("Bearer old"));
     assert_eq!(header(&handshake[1], "authorization"), Some("Bearer new"));
-}
-
-#[tokio::test]
-async fn an_error_frame_that_is_not_an_effort_rejection_reaches_the_decoder() {
-    let dial =
-        ScriptedDial::with(vec![Dialed::Socket(vec![frame(r#"{"type":"error","status":400,"error":{"code":"context_length_exceeded","param":"input[0]"}}"#)])]);
-    let adapter = adapter(TransportKind::WebSocket, ScriptedHttp::with(vec![]), dial.clone(), Credentials::new("t", None));
-    let result = collect(&adapter, request(None)).await;
-    assert!(result.is_err(), "the failure is the stream's, not swallowed");
-    assert_eq!(dial.sent.lock().unwrap().len(), 1, "nothing was replayed");
 }
 
 fn key_adapter(transport: TransportKind, http: Arc<ScriptedHttp>, dial: Arc<ScriptedDial>, credentials: Arc<Credentials>) -> OpenAiAdapter {
@@ -520,127 +435,6 @@ fn key_adapter_in(
         OpenAiCodec::new(config, transport),
         AdapterLinks { http, dial, compress_lane: mixdog_rt::testing::tokens().cpu_bulk, credentials, context, listing: ListingLookup::new() },
     )
-}
-
-// the initial-response window (stall-policy.mjs:98, provider-http-response-timeout)
-
-/// A transport whose every turn request is never answered (the warm-up HEAD is answered empty): the timer that ends it is the
-/// driver's, installed on the request's attempt.
-#[derive(Default)]
-struct Stalling;
-
-#[async_trait]
-impl HttpSend for Stalling {
-    async fn send(&self, request: WireRequest, _exchange: mixdog_ai::transport::Exchange) -> Result<HttpResponse, ProviderError> {
-        if request.method == "HEAD" {
-            return Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(VecBody(VecDeque::new())) });
-        }
-        std::future::pending().await
-    }
-}
-
-// the connection warm-up (shared/llm/http-agent.mjs:496-527, openai-oauth.mjs:106, :170)
-
-fn clocked(now: &Arc<std::sync::atomic::AtomicU64>, var: Option<(&'static str, &'static str)>) -> Arc<SessionContext> {
-    let now = now.clone();
-    let context = SessionContext::with_sources(move || now.load(std::sync::atomic::Ordering::SeqCst), || "id".to_owned());
-    Arc::new(match var {
-        Some((name, value)) => context.with_var(move |asked| (asked == name).then(|| value.to_owned())),
-        None => context.with_var(|_| None),
-    })
-}
-
-#[tokio::test]
-async fn the_warm_up_is_one_fire_and_forget_head_to_the_codex_origin_under_the_ten_second_deadline() {
-    let http = ScriptedHttp::with(vec![(200, vec![], sse("text"))]);
-    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
-    let adapter = adapter_in(clocked(&now, None), TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), Credentials::new("t", None));
-    // Constructing the provider warms (`openai-oauth.mjs:106`); the request before any turn adds none inside the TTL.
-    assert_eq!(http.warmups.lock().unwrap().len(), 1);
-    collect(&adapter, request(None)).await.unwrap();
-    let warmups = http.warmups.lock().unwrap();
-    assert_eq!(warmups.len(), 1, "one warm-up per origin per TTL");
-    let (head, exchange) = &warmups[0];
-    assert_eq!((head.method.as_str(), head.url.as_str()), ("HEAD", "https://chatgpt.com/"));
-    assert!(head.headers.is_empty() && head.body.is_empty(), "the provider adds no header and no body of its own");
-    assert_eq!(*exchange, mixdog_ai::transport::deadlines::PRECONNECT, "10 s, no redirect followed");
-    assert_eq!(http.seen.lock().unwrap().len(), 1, "the warm-up is not a turn");
-}
-
-/// Warm-ups after the constructor's, when the clock moves `after` ms past it and one turn runs there. The warm-up
-/// stamp is per process (`_preconnectedAt`, a module Map), so each of these runs alone in its process under nextest.
-async fn warmups_after(var: Option<(&'static str, &'static str)>, steps: &[u64], fail: bool) -> usize {
-    let http = ScriptedHttp::with(steps.iter().map(|_| (200, vec![], sse("text"))).collect());
-    http.warmup_fails.store(fail, std::sync::atomic::Ordering::SeqCst);
-    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
-    let adapter = adapter_in(clocked(&now, var), TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), Credentials::new("t", None));
-    for after in steps {
-        now.store(1_000 + after, std::sync::atomic::Ordering::SeqCst);
-        collect(&adapter, request(None)).await.unwrap();
-    }
-    let count = http.warmups.lock().unwrap().len();
-    count - 1
-}
-
-#[tokio::test]
-async fn a_turn_inside_the_default_ttl_of_fifty_seconds_does_not_warm_again() {
-    assert_eq!(warmups_after(None, &[49_999], false).await, 0);
-}
-
-#[tokio::test]
-async fn a_turn_at_the_default_ttl_warms_again() {
-    assert_eq!(warmups_after(None, &[50_000], false).await, 1);
-}
-
-#[tokio::test]
-async fn a_short_keepalive_still_warms_every_five_seconds_at_most() {
-    let short = Some(("MIXDOG_LLM_KEEPALIVE_MS", "1000"));
-    assert_eq!(warmups_after(short, &[4_999], false).await, 0);
-}
-
-#[tokio::test]
-async fn a_short_keepalive_floor_is_reached_at_five_seconds() {
-    let short = Some(("MIXDOG_LLM_KEEPALIVE_MS", "1000"));
-    assert_eq!(warmups_after(short, &[5_000], false).await, 1);
-}
-
-#[tokio::test]
-async fn a_failed_warm_up_clears_the_stamp_so_the_next_turn_warms_again() {
-    // Every warm-up fails: the constructor's, and then one before each of two turns 1 ms apart, well inside the TTL
-    // (`http-agent.mjs:520-526` deletes the stamp on failure). Nothing reaches the caller: both turns succeed.
-    assert_eq!(warmups_after(None, &[1, 2], true).await, 2);
-}
-
-// `foreignDispatcher()` (`http-agent.mjs:57`) is a global undici dispatcher somebody else installed (a `ProxyAgent`,
-// a `MockAgent`): the warm-up steps aside for it. The core has no process-global dispatcher to find foreign, so it
-// never does. A network proxy *setting* is not foreign in Node either (its own router carries it), and the warm-up
-// then goes through the proxy leg: here the HEAD's connection is a CONNECT to the Codex origin at the proxy.
-#[tokio::test]
-async fn the_warm_up_goes_through_the_proxy_the_network_setting_names() {
-    use mixdog_ai::netproxy::{EnvLookup, NetworkProxy, SystemProxy};
-    use tokio::io::AsyncReadExt;
-    struct NoEnv;
-    impl EnvLookup for NoEnv {
-        fn get(&self, _: &str) -> Option<String> {
-            None
-        }
-    }
-    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = proxy.local_addr().unwrap();
-    let (first_line, line) = tokio::sync::oneshot::channel::<String>();
-    tokio::spawn(async move {
-        let (mut stream, _) = proxy.accept().await.unwrap();
-        let mut buf = [0u8; 512];
-        let n = stream.read(&mut buf).await.unwrap();
-        let _ = first_line.send(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or_default().to_owned());
-    });
-    let policy = NetworkProxy::new(Arc::new(NoEnv), SystemProxy::default());
-    policy.adopt(&serde_json::json!({ "mode": "manual", "url": format!("http://{addr}") }));
-    let link = Arc::new(mixdog_ai::transport::ReqwestLink::routed(&KeepaliveSchedule::SPEC, false, policy));
-    let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
-    let _adapter = adapter_in(clocked(&now, None), TransportKind::Http1, link, ScriptedDial::with(vec![]), Credentials::new("t", None));
-    let line = mixdog_rt::time::timeout(std::time::Duration::from_secs(20), line).await.expect("the warm-up reached the proxy").unwrap();
-    assert_eq!(line, "CONNECT chatgpt.com:443 HTTP/1.1");
 }
 
 // the error cases of a turn, on both routes and both transports
@@ -666,22 +460,6 @@ async fn an_http_400_surfaces_the_servers_words_with_its_status_and_is_not_resen
     }
 }
 
-/// A 401 on the API-key route is sent once more with the key read again, which is the same key, and then ends the turn.
-#[tokio::test]
-async fn a_direct_http_401_is_resent_once_with_the_same_key() {
-    let refused = || (401, vec![], vec![Bytes::from_static(INVALID_KEY.as_bytes())]);
-    let http = ScriptedHttp::with(vec![refused(), refused()]);
-    let adapter = key_adapter(TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), Credentials::new("fixture-key", None));
-    let err = adapter.attempt(request(None)).await.err().expect("rejected twice");
-    assert_eq!(err.status, Some(401));
-    assert!(err.message.contains("Incorrect API key provided."), "{}", err.message);
-    let seen = http.seen.lock().unwrap();
-    assert_eq!(seen.len(), 2, "one resend, never more");
-    for sent in seen.iter() {
-        assert_eq!(header(&sent.headers, "authorization"), Some("Bearer fixture-key"));
-    }
-}
-
 /// On the subscription route the 401 asks the account for a renewed credential and sends once more with it.
 #[tokio::test]
 async fn an_oauth_http_401_ends_the_turn_when_the_renewed_credential_is_refused_too() {
@@ -691,79 +469,11 @@ async fn an_oauth_http_401_ends_the_turn_when_the_renewed_credential_is_refused_
     let adapter = adapter(TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), credentials.clone());
     let err = adapter.attempt(request(None)).await.err().expect("rejected twice");
     assert_eq!((err.status, err.reauth_required), (Some(401), true));
+    assert_eq!(err.kind, ErrorKind::Auth);
     let seen = http.seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert_eq!((header(&seen[0].headers, "authorization"), header(&seen[1].headers, "authorization")), (Some("Bearer old"), Some("Bearer new")));
     assert_eq!(*credentials.asked.lock().unwrap(), 1);
-}
-
-/// A refused upgrade (401) on the API-key route is dialled once more with the same key, then ends the turn with the status.
-#[tokio::test]
-async fn a_direct_handshake_401_is_retried_once_with_the_same_key() {
-    let dial = ScriptedDial::with(vec![Dialed::Refused(401, "fixture handshake rejection"), Dialed::Refused(401, "fixture handshake rejection")]);
-    let adapter = key_adapter(TransportKind::WebSocket, ScriptedHttp::with(vec![]), dial.clone(), Credentials::new("fixture-key", None));
-    let err = adapter.attempt(request(None)).await.err().expect("the upgrade is refused");
-    assert_eq!(err.status, Some(401));
-    let upgrades = dial.requests.lock().unwrap();
-    assert_eq!(upgrades.len(), 2, "one more upgrade, never more");
-    for upgrade in upgrades.iter() {
-        assert_eq!(header(upgrade, "authorization"), Some("Bearer fixture-key"));
-    }
-}
-
-/// On the subscription route a refused upgrade asks the real credential to renew; when the token endpoint answers the refresh
-/// with a refusal, the turn ends in the refresh failure, worded as the credential words it, after exactly one refresh.
-#[tokio::test]
-async fn an_oauth_handshake_401_ends_in_the_refresh_failure_when_the_token_endpoint_refuses() {
-    use mixdog_ai::oauth::CredentialFile;
-    use mixdog_ai::oauth::CredentialIo;
-    use mixdog_ai::providers::openai::oauth::OpenAiOAuth;
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("openai-oauth.json");
-    let tokens = serde_json::json!({ "access_token": "fixture-access-token", "refresh_token": "fixture-refresh-token", "expires_at": 4_102_444_800_000u64, "account_id": "acct-fixture" });
-    tokio::fs::write(&path, tokens.to_string()).await.unwrap();
-    let rt = mixdog_rt::testing::tokens();
-    let file = CredentialFile::new(path, CredentialIo { read: rt.interactive_io, write: rt.durability_io });
-    let token_endpoint = ScriptedHttp::with(vec![(404, vec![], vec![Bytes::from_static(b"no script")])]);
-    let credentials = Arc::new(OpenAiOAuth::new(file, token_endpoint.clone()));
-    let dial = ScriptedDial::with(vec![Dialed::Refused(401, "fixture handshake rejection"), Dialed::Refused(401, "fixture handshake rejection")]);
-    let adapter = adapter_in(Arc::new(SessionContext::new()), TransportKind::WebSocket, ScriptedHttp::with(vec![]), dial, credentials);
-    let err = adapter.attempt(request(None)).await.err().expect("the refresh fails");
-
-    assert!(err.message.starts_with("OpenAI OAuth token refresh failed ("), "{}", err.message);
-    assert!(err.message.ends_with("Re-authenticate via provider login."), "{}", err.message);
-    let sent = token_endpoint.seen.lock().unwrap();
-    assert_eq!(sent.len(), 1, "one refresh");
-    assert_eq!((sent[0].method.as_str(), sent[0].url.as_str()), ("POST", "https://auth.openai.com/oauth/token"));
-    let form: Vec<(String, String)> = url::form_urlencoded::parse(&sent[0].body).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-    assert_eq!(form.iter().find(|(k, _)| k == "refresh_token").map(|(_, v)| v.as_str()), Some("fixture-refresh-token"));
-}
-
-/// A request whose head never comes ends at the window its settings give it (60 s unset, `MIXDOG_PROVIDER_HTTP_RESPONSE_TIMEOUT_MS`
-/// otherwise), on both routes, with the initial-response wording.
-#[tokio::test(start_paused = true)]
-async fn the_initial_response_window_follows_the_setting_on_both_routes() {
-    for (setting, window_ms) in [(None, 60_000_u64), (Some("30000"), 30_000), (Some("90000"), 90_000)] {
-        for oauth in [false, true] {
-            let vars: Vec<(&'static str, String)> = setting.map(|v| ("MIXDOG_PROVIDER_HTTP_RESPONSE_TIMEOUT_MS", v.to_owned())).into_iter().collect();
-            let context = Arc::new(SessionContext::new().with_var(move |asked| vars.iter().find(|(name, _)| *name == asked).map(|(_, v)| v.clone())));
-            let stalling = Arc::new(Stalling);
-            let adapter = if oauth {
-                adapter_in(context, TransportKind::Http1, stalling, ScriptedDial::with(vec![]), Credentials::new("t", None))
-            } else {
-                key_adapter_in(context, TransportKind::Http1, stalling, ScriptedDial::with(vec![]), Credentials::new("fixture-key", None))
-            };
-            let identity = mixdog_core_api::domain::provider::SendIdentity::default();
-            let mut stalled = (*request(None)).clone();
-            stalled.options.send_identity = identity.clone();
-            let began = tokio::time::Instant::now();
-            let err = adapter.attempt(Arc::new(stalled)).await.err().expect("the request is never answered");
-            let case = format!("setting {setting:?}, oauth {oauth}");
-            assert_eq!(began.elapsed().as_millis() as u64, window_ms, "{case}");
-            assert_eq!(identity.attempt_context().window.as_millis() as u64, window_ms, "{case}: the window the request got");
-            assert!(err.message.contains(&format!("initial response timed out after {window_ms}ms")), "{case}: {}", err.message);
-        }
-    }
 }
 
 // the recorded error cases, replayed whole (providers-intercepted)

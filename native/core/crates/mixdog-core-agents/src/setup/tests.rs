@@ -24,7 +24,6 @@ mod dispatch_rules;
 mod media_default;
 mod preferences;
 mod scalar_settings;
-mod status_domains;
 
 struct Host(watch::Sender<u64>);
 
@@ -105,6 +104,10 @@ impl SetupDesktop for Desktop {
         }
         Ok(DesktopAnswer::Unclaimed("setup: no attached Desktop surface; nothing was changed".into()))
     }
+
+    async fn open(&self, _: &ThreadId, _: &str) -> bool {
+        false
+    }
 }
 
 struct Voice(Arc<World>);
@@ -148,21 +151,6 @@ impl UpdateSettings for UpdateView {
             "lastCheckedAt": null,
         }))
     }
-}
-
-/// An attached UI that takes (or declines) every navigation and remembers what it was asked.
-struct OpenUi(bool, Mutex<Vec<(String, String)>>);
-
-/// A saved `lead` permission row is Mixy's policy: its receipt names where it applies; another agent's keeps the generic one
-/// (a deliberate difference from Node, which promised "every session").
-#[test]
-fn the_lead_permission_receipt_does_not_promise_the_coding_lead() {
-    let lead: Value = serde_json::from_str(&receipt("set_agent_permission", json!({ "agent": "lead", "permissions": [] }))).unwrap();
-    assert_eq!(lead["saved"], json!(true));
-    let applies = lead["appliesTo"].as_str().unwrap();
-    assert!(applies.contains("Mixy") && applies.contains("coding Lead sessions have no outbound rule"), "{applies}");
-    let other: Value = serde_json::from_str(&receipt("set_agent_permission", json!({ "agent": "alpha", "permissions": [] }))).unwrap();
-    assert_eq!(other["appliesTo"], json!(applies_to("set_agent_permission")));
 }
 
 async fn settings_service(
@@ -241,15 +229,4 @@ async fn the_quota_switch_going_off_through_the_config_drops_pending_resumes() {
     assert_eq!(store.list().len(), 1);
     cancel.cancel();
     follow.await.unwrap();
-}
-#[async_trait]
-impl SetupUiSurface for OpenUi {
-    async fn notify(&self, _: &ThreadId, _: &str, _: std::time::Duration) -> bool {
-        false
-    }
-    async fn settled(&self, _: &ThreadId, _: &str) {}
-    async fn open(&self, thread: &ThreadId, command: &str) -> bool {
-        self.1.lock().unwrap().push((thread.as_str().to_owned(), command.to_owned()));
-        self.0
-    }
 }

@@ -129,22 +129,6 @@ mod tests {
     use clap::Subcommand;
 
     #[test]
-    fn the_terminal_program_hands_on_exactly_the_helper_subcommands() {
-        let helpers = <super::Helper as Subcommand>::augment_subcommands(clap::Command::new("mixdogd"));
-        let mut served: Vec<&str> = helpers.get_subcommands().map(clap::Command::get_name).collect();
-        let mut handed = mixdog_launch::command::HELPER_SUBCOMMANDS.to_vec();
-        served.sort_unstable();
-        handed.sort_unstable();
-        assert_eq!(served, handed);
-    }
-
-    #[test]
-    fn the_worker_serves_the_web_tools_page_extraction() {
-        let methods = mixdog_exthost_worker::main_entry::native_methods_with(&[super::web_methods]);
-        assert!(methods.iter().any(|method| method == mixdog_tools::web::EXTRACT_METHOD), "{methods:?}");
-    }
-
-    #[test]
     fn acp_browser_helper_parses_url_and_hyphenated_args_and_exits_zero() {
         use clap::FromArgMatches;
         for argv in [

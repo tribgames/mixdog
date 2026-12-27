@@ -613,10 +613,6 @@ export function trimVisualizeCardMemory(kept: (sessionId: string) => boolean): v
   for (const sessionId of sessions) if (!kept(sessionId)) releaseVisualizeSessionCards(sessionId);
 }
 
-export function visualizeCardMemoryStats(): { sessions: number; versions: number; titles: number; turns: number } {
-  return { sessions: newestCards.size, versions: cardVersions.size, titles: tabTitles.size, turns: turnCards.size };
-}
-
 /** A deleted session's card records. */
 export function releaseVisualizeSessionCards(sessionId: string): void {
   newestCards.delete(sessionId);

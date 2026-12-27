@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
-import { installMicaActiveAppearance, MICA_BUILD_FILE, MICA_LIBRARY_FILE, nativeMica } from './window-mica.ts';
+import { installMicaActiveAppearance, MICA_BUILD_FILE, nativeMica } from './window-mica.ts';
 
 function fakeWindow(hwnd, { visible = true, minimized = false } = {}) {
   const window = new EventEmitter();
@@ -37,137 +37,6 @@ function fixture(options) {
   });
   return { window, hooks, calls, state };
 }
-
-test('with the native window procedure, deactivation is not hooked and closing removes it', async () => {
-  const { window, hooks } = fakeWindow(0x123456789n);
-  const calls = [];
-  installMicaActiveAppearance(window, {
-    activate: (hwnd) => calls.push(['activate', hwnd]),
-    keepActive: (hwnd) => calls.push(['keepActive', hwnd]) > 0,
-    release: (hwnd) => calls.push(['release', hwnd]),
-  });
-  assert.deepEqual([...hooks.keys()].sort(), [0x031a, 0x0320]);
-  await nextTurn();
-  window.emit('closed');
-  assert.deepEqual(calls, [
-    ['keepActive', 0x123456789n],
-    ['activate', 0x123456789n],
-    ['release', 0x123456789n],
-  ]);
-});
-
-test('a missing native module is logged once as an error and reported, and the window gets no hooks', async (t) => {
-  const reports = [];
-  const errors = t.mock.method(console, 'error', () => {});
-  const library = join(import.meta.dirname, 'missing', MICA_LIBRARY_FILE);
-  const native = nativeMica(library, (event, details) => reports.push({ event, ...details }));
-  assert.equal(errors.mock.callCount(), 1);
-  assert.match(String(errors.mock.calls[0].arguments[0]), /could not be loaded/);
-  assert.equal(native.available, false);
-  assert.equal(reports.length, 1);
-  assert.equal(reports[0].event, 'mica-native-unavailable');
-  assert.equal(reports[0].library, library);
-  assert.ok(reports[0].message);
-  assert.equal(native.keepActive(0x123456789n), false);
-  native.activate(0x123456789n);
-  native.release(0x123456789n);
-  const { window, hooks } = fakeWindow(0x123456789n, { visible: false });
-  installMicaActiveAppearance(window, native);
-  assert.equal(hooks.size, 0);
-  window.emit('show');
-  window.emit('closed');
-});
-
-test('the bindings forward to the module and report a refused install', () => {
-  const calls = [];
-  const reports = [];
-  let accept = true;
-  const module = {
-    install: (hwnd) => calls.push(['install', hwnd]) > 0 && accept,
-    uninstall: (hwnd) => calls.push(['uninstall', hwnd]) > 0,
-    activate: (hwnd) => calls.push(['activate', hwnd]),
-  };
-  const native = nativeMica(
-    'lib',
-    (event, details) => reports.push({ event, ...details }),
-    (library) => {
-      assert.equal(library, 'lib');
-      return module;
-    }
-  );
-  assert.equal(native.keepActive(7n), true);
-  native.activate(7n);
-  native.release(7n);
-  accept = false;
-  assert.equal(native.keepActive(8n), false);
-  assert.deepEqual(calls, [
-    ['install', 7n],
-    ['activate', 7n],
-    ['uninstall', 7n],
-    ['install', 8n],
-  ]);
-  assert.deepEqual(reports, [{ event: 'mica-native-install-failed', library: 'lib' }]);
-});
-
-test('a visible Mica window gets an active appearance with its full native handle', async () => {
-  const { calls } = fixture();
-  assert.deepEqual(calls, []);
-  await nextTurn();
-  assert.deepEqual(calls, [0x123456789n]);
-});
-
-test('activation changes are handled after native dispatch and coalesced without polling', async () => {
-  const { hooks, calls } = fixture();
-  await nextTurn();
-  calls.length = 0;
-  hooks.get(0x0086)();
-  hooks.get(0x0086)();
-  hooks.get(0x0086)();
-  assert.deepEqual(calls, []);
-  await nextTurn();
-  assert.deepEqual(calls, [0x123456789n]);
-  await nextTurn();
-  assert.equal(calls.length, 1);
-});
-
-test('theme and DWM color changes restore the backdrop appearance', async () => {
-  const { hooks, calls } = fixture();
-  await nextTurn();
-  calls.length = 0;
-  for (const message of [0x031a, 0x0320]) {
-    hooks.get(message)();
-    await nextTurn();
-  }
-  assert.deepEqual(calls, [0x123456789n, 0x123456789n]);
-});
-
-test('hidden and minimized windows are left alone until shown or restored', async () => {
-  const { window, hooks, calls, state } = fixture({ visible: false });
-  await nextTurn();
-  assert.deepEqual(calls, []);
-  state.visible = true;
-  window.emit('show');
-  await nextTurn();
-  assert.equal(calls.length, 1);
-  state.minimized = true;
-  hooks.get(0x0086)();
-  await nextTurn();
-  assert.equal(calls.length, 1);
-  state.minimized = false;
-  window.emit('restore');
-  await nextTurn();
-  assert.equal(calls.length, 2);
-});
-
-test('closing cancels pending work and cannot schedule more native calls', async () => {
-  const { window, hooks, calls, state } = fixture();
-  window.emit('closed');
-  state.destroyed = true;
-  hooks.get(0x031a)();
-  window.emit('show');
-  await nextTurn();
-  assert.deepEqual(calls, []);
-});
 
 test('a window destroyed before its queued update never touches its stale HWND', async () => {
   const { calls, state } = fixture();

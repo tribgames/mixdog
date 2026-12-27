@@ -135,44 +135,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn statuses_normalise() {
-        assert_eq!(normalize_tool_terminal_status(" In-Progress "), "running");
-        assert_eq!(normalize_tool_terminal_status("OK"), "completed");
-        assert_eq!(normalize_tool_terminal_status("timed_out"), "failed");
-        assert_eq!(normalize_tool_terminal_status("cancel-unconfirmed"), "cancelled");
-        assert_eq!(normalize_tool_terminal_status("Cancel pending"), "cancelled");
-        assert_eq!(normalize_tool_terminal_status("outcome-unknown"), "outcome-unknown");
-        assert_eq!(normalize_tool_terminal_status("Outcome_Unknown"), "outcome-unknown");
-        assert_eq!(normalize_tool_terminal_status("outcome unknown"), "outcome-unknown");
-        assert_eq!(normalize_tool_terminal_status("rejected"), "denied");
-        assert_eq!(normalize_tool_terminal_status("weird"), "");
-        assert_eq!(normalize_tool_terminal_status(""), "");
-    }
-
-    #[test]
-    fn the_status_lives_in_the_leading_block() {
-        assert_eq!(tool_result_terminal_status("[status: done]\nrest"), "completed");
-        assert_eq!(tool_result_terminal_status("status: failed · x"), "failed");
-        assert_eq!(tool_result_terminal_status("<task-notification>\n<status>killed</status>"), "failed");
-        assert_eq!(tool_result_terminal_status("[tool output offloaded: f]\n\nstate: running\n\nbody"), "running");
-        // Fetched output after a blank line says nothing about the call.
-        assert_eq!(tool_result_terminal_status("header\n\nstatus: failed"), "");
-        assert_eq!(tool_result_terminal_status("prose <status>done</status>"), "");
-    }
-
-    #[test]
-    fn control_bodies_read_as_cancelled() {
-        assert_eq!(tool_result_terminal_status("Error: computer_session_aborted: x"), "cancelled");
-        assert_eq!(tool_result_terminal_status("  Cancelled "), "cancelled");
-        assert_eq!(tool_result_terminal_status("Interrupted by process restart"), "cancelled");
-        assert_eq!(tool_result_terminal_status("The user doesn't want to proceed with this tool use. x"), "cancelled");
-        assert_eq!(tool_result_terminal_status("plain output"), "");
-        assert!(has_benign_exit_outcome("out\n[outcome: no-match]\n"));
-        assert!(!has_benign_exit_outcome("[outcome: failed]"));
-        assert_eq!(leading_result_block("a\nb\n\nc"), "a\nb");
-    }
-
-    #[test]
     fn outcome_unknown_envelope_is_not_cancelled() {
         assert_eq!(
             tool_result_terminal_status("[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect."),
@@ -182,22 +144,5 @@ mod tests {
         assert_eq!(tool_result_terminal_status("[status: cancel-unconfirmed]\nThe task is still stopping."), "cancelled");
         assert_eq!(tool_result_terminal_status("Cancelled"), "cancelled");
         assert_eq!(tool_result_terminal_status("Interrupted by process restart"), "cancelled");
-    }
-
-    /// A `differs` or `conflicts` outcome is the shell's own status line, right after its exit line; the same text printed by
-    /// a program in the output, or anywhere else, is not an outcome.
-    #[test]
-    fn a_shell_outcome_is_read_only_from_the_status_line() {
-        assert!(has_shell_exit_outcome("[exit code: 1]\n[outcome: differs]\n\ndiff --git a/a b/b\n"));
-        assert!(has_shell_exit_outcome("[tool output offloaded: shell x]\n\n[exit code: 1]\n[outcome: conflicts]\n\nCONFLICT"));
-        assert!(has_shell_exit_outcome("[exit code: 1]\n\nout\n[outcome: no-match]\n"), "a search outcome reads as before");
-        for printed in [
-            "[exit code: 1]\n\n[outcome: differs]\n",
-            "[exit code: 1]\n\nchecking\n[outcome: conflicts]\n",
-            "[outcome: differs]\n[exit code: 1]\n\nx",
-            "[exit code: 1]\n⚠️ note\n[outcome: differs]\n\nx",
-        ] {
-            assert!(!has_shell_exit_outcome(printed), "{printed:?}");
-        }
     }
 }

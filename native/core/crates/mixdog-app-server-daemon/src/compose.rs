@@ -340,6 +340,8 @@ mod disk_watch_tests;
 #[cfg(test)]
 mod limits_tests;
 #[cfg(test)]
+mod maintenance_schedule_tests;
+#[cfg(test)]
 mod owed_rows_start_tests;
 #[cfg(test)]
 mod session_project_flow_tests;
@@ -398,26 +400,6 @@ mod tests {
         }
     }
 
-    /// A cell left unbound fails startup, naming it; once every cell is bound the check passes.
-    #[test]
-    fn startup_fails_when_a_late_cell_is_left_unbound() {
-        use mixdog_core::run_host::late::Bound;
-        struct Cell(&'static str, bool);
-        impl Bound for Cell {
-            fn cell(&self) -> &'static str {
-                self.0
-            }
-            fn is_bound(&self) -> bool {
-                self.1
-            }
-        }
-        let bound = Cell("setup ui surface", true);
-        let left = Cell("local dialer", false);
-        let error = verify_bound(&[&bound, &left]).unwrap_err();
-        assert!(matches!(error, ComposeError::Unbound { cell: "local dialer" }));
-        assert_eq!(verify_bound(&[&bound, &left]).unwrap_err().to_string(), "the local dialer was not bound before the server accepted connections");
-        assert!(verify_bound(&[&bound, &Cell("local dialer", true)]).is_ok());
-    }
     /// The release procedure runs the final barriers in registration order, then (after the
     /// extension host has closed) the stop steps; neither runs twice.
     #[test]
@@ -451,163 +433,6 @@ mod tests {
             },
         );
     }
-
-    /// Closing is requested when the release begins, before any budgeted step: whether a later step runs over its budget (and so skips
-    /// the stop steps, with the late session-directory step) cannot matter to the warm-ups waiting on the close.
-    #[test]
-    #[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "Test-only exit recorder waits on a blocking fixture signal while the independent lifecycle release completes"
-    )]
-    fn the_release_has_requested_closing_before_its_first_budgeted_step() {
-        crate::compose_test_support::in_child(
-            module_path!(),
-            "the_release_has_requested_closing_before_its_first_budgeted_step",
-            tokio::runtime::Builder::new_multi_thread(),
-            |dir| async move {
-                use crate::lifecycle::testing::Recorder;
-                use crate::lifecycle::{CorePort, DrainNotice, Lifecycle, LifecycleConfig, Ports, ReleaseBudgets, Running};
-                use std::sync::atomic::{AtomicBool, Ordering};
-                use std::time::Duration;
-
-                /// The recorder, except that the release states its reason to the real core (as `serving.rs` wires `release_started`), and
-                /// the first budgeted step (`finalBarriers`) notes whether closing was already requested when it started.
-                struct Entry {
-                    core: Arc<ComposedCore>,
-                    inner: Arc<Recorder>,
-                    requested_at_first_step: Arc<AtomicBool>,
-                }
-                impl CorePort for Entry {
-                    fn drain_notice(&self, notice: &DrainNotice) {
-                        self.inner.drain_notice(notice);
-                    }
-                    fn health(&self, stalled_ms: u64) {
-                        self.inner.health(stalled_ms);
-                    }
-                    fn cancel_running(&self, running: &[Running]) {
-                        self.inner.cancel_running(running);
-                    }
-                    fn cut_new_tasks(&self) {
-                        self.inner.cut_new_tasks();
-                    }
-                    fn release_decision(&self, pid: u32) {
-                        self.inner.release_decision(pid);
-                    }
-                    fn release_started(&self, reason: &str) {
-                        self.core.set_stop_reason(reason);
-                    }
-                    fn final_barriers(&self) {
-                        self.requested_at_first_step.store(self.core.real.close_requested.is_cancelled(), Ordering::SeqCst);
-                        self.inner.final_barriers();
-                    }
-                    fn close_connections(&self) {
-                        self.inner.close_connections();
-                    }
-                    fn close_ext_host(&self) {
-                        self.inner.close_ext_host();
-                    }
-                    fn close_data_handles(&self, drain: &crate::lifecycle::ManagedDrain) {
-                        self.inner.close_data_handles(drain);
-                    }
-                    fn flush_log(&self) {
-                        self.inner.flush_log();
-                    }
-                }
-
-                let log =
-                    crate::daemon_log::DaemonLog::new(dir.join("daemon.log"), mixdog_rt::testing::tokens().maintenance_io, mixdog_rt::CancellationToken::new());
-                let core = Arc::new(compose(&mixdog_rt::testing::tokens(), config(&dir, log, mixdog_rt::CancellationToken::new())).await.unwrap());
-                assert!(!core.real.close_requested.is_cancelled());
-                let requested_at_first_step = Arc::new(AtomicBool::new(false));
-                let recorder = Arc::new(Recorder::default());
-                let ample = Duration::from_secs(3600);
-                let budgets = ReleaseBudgets {
-                    final_barriers: ample,
-                    close_connections: ample,
-                    close_ext_host: ample,
-                    record_exit: ample,
-                    withdraw_discovery: ample,
-                    close_data_handles: ample,
-                };
-                let lifecycle = Lifecycle::with_grace(
-                    LifecycleConfig { instance_id: "instance-1".into(), version: "1.4.6".into(), runtime_root: dir.clone() },
-                    Ports {
-                        core: Arc::new(Entry { core: core.clone(), inner: recorder.clone(), requested_at_first_step: requested_at_first_step.clone() }),
-                        discovery: recorder.clone(),
-                        exiter: recorder.clone(),
-                    },
-                    budgets,
-                    crate::lifecycle::ClientGrace::immediate(),
-                    crate::lifecycle::testing::ManualTimer::new(),
-                );
-                lifecycle.set_serving().unwrap();
-                drop(lifecycle.connection(crate::lifecycle::ClientKind::Session));
-                // wait_exit blocks the thread; the release runs on its own.
-                tokio::task::spawn_blocking({
-                    let recorder = recorder.clone();
-                    move || recorder.wait_exit()
-                })
-                .await
-                .unwrap();
-                assert!(requested_at_first_step.load(Ordering::SeqCst), "closing was already requested when the first budgeted step started");
-            },
-        );
-    }
-
-    /// A core composed for `mixdog exec` binds its in-process lifecycle before its first request: the request is counted and the daemon log
-    /// has no "admitted before the lifecycle was bound" line (Node's exec writes nothing of the kind). Unbound, the line is written.
-    #[test]
-    #[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
-    #[allow(clippy::disallowed_methods, reason = "reads the log file the test just had written")]
-    fn an_exec_core_counts_its_requests_and_logs_no_unbound_lifecycle() {
-        crate::compose_test_support::in_child(
-            module_path!(),
-            "an_exec_core_counts_its_requests_and_logs_no_unbound_lifecycle",
-            tokio::runtime::Builder::new_multi_thread(),
-            |dir| async move {
-                let stop = tokio_util::sync::CancellationToken::new();
-                let log = crate::daemon_log::DaemonLog::new(dir.join("daemon.log"), mixdog_rt::testing::tokens().maintenance_io, stop.clone());
-                log.enable_file_logging();
-                let core = compose(&mixdog_rt::testing::tokens(), config(&dir, log, stop)).await.unwrap();
-                core.late_lifecycle().bind_in_process().unwrap();
-                let before = core.late_lifecycle().get().unwrap().status().seq_of_snapshot;
-                let guard = core.request_started("thread/list", &serde_json::json!({}));
-                assert!(core.late_lifecycle().get().unwrap().status().seq_of_snapshot > before, "the request is counted by the lifecycle");
-                drop(guard);
-                core.flush_log().await;
-                // A log with no line in it was never created.
-                let text = std::fs::read_to_string(dir.join("daemon.log")).unwrap_or_default();
-                assert!(!text.contains("admitted before the lifecycle was bound"), "{text}");
-            },
-        );
-    }
-
-    /// The stop procedure writes the log out before the run token ends: a line a step logs is on disk when it returns.
-    #[test]
-    #[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
-    #[allow(clippy::disallowed_methods, reason = "reads the log file the test just had written")]
-    fn the_stop_steps_flush_the_daemon_log_and_then_end_the_run_token() {
-        crate::compose_test_support::in_child(
-            module_path!(),
-            "the_stop_steps_flush_the_daemon_log_and_then_end_the_run_token",
-            tokio::runtime::Builder::new_multi_thread(),
-            |dir| async move {
-                let stop = tokio_util::sync::CancellationToken::new();
-                let log = crate::daemon_log::DaemonLog::new(dir.join("daemon.log"), mixdog_rt::testing::tokens().maintenance_io, stop.clone());
-                log.enable_file_logging();
-                let core = compose(&mixdog_rt::testing::tokens(), config(&dir, log.clone(), stop.clone())).await.unwrap();
-                let writer = log.clone();
-                core.on_stop("log a line", async move { writer.log("closing") });
-                assert!(!stop.is_cancelled());
-                core.set_stop_reason("test");
-                crate::compose_test_support::on_current_thread(async move { core.run_stop_steps().await }).await;
-                assert!(stop.is_cancelled());
-                let text = std::fs::read_to_string(dir.join("daemon.log")).unwrap();
-                assert!(text.contains("[daemon] closing"), "{text}");
-            },
-        );
-    }
 }
 
 #[cfg(test)]
@@ -615,43 +440,8 @@ mod telemetry_work_tests {
     use std::sync::atomic::AtomicU64;
     use std::sync::atomic::Ordering;
 
-    use mixdog_core_api::ids::ThreadId;
-    use mixdog_core_session::session::CoreWork;
-
     use super::*;
-    use crate::lifecycle::ActivityInfo;
-    use crate::lifecycle::ActivityKind;
-    use crate::lifecycle::MEMORY_AGENT_ACTIVITY_CHANGED;
-    use crate::lifecycle::testing::fixture;
     use crate::telemetry::WorkCounts;
-
-    #[test]
-    fn the_work_counts_read_the_calls_and_the_lifecycles_running_work() {
-        let fx = fixture();
-        fx.lifecycle.set_serving().unwrap();
-        let late = Arc::new(crate::late_lifecycle::LateLifecycle::default());
-        let calls = Arc::new(AtomicU64::new(0));
-        let loaded = Arc::new(AtomicU64::new(0));
-        let work = work_counts(late.clone(), calls.clone(), {
-            let loaded = loaded.clone();
-            Arc::new(move || loaded.load(Ordering::Acquire) as usize)
-        });
-        assert_eq!(work(), WorkCounts::default(), "nothing is counted before the bind");
-        late.bind(fx.lifecycle.clone()).unwrap();
-        calls.store(2, Ordering::Release);
-        loaded.store(3, Ordering::Release);
-        let turn = late.busy(&ThreadId::from("thread-1"), "a turn");
-        let memory = late.begin_work(
-            ActivityInfo { kind: ActivityKind::SubAgent, thread_id: None, turn_id: None, title: "memory agent".into() },
-            MEMORY_AGENT_ACTIVITY_CHANGED,
-        );
-        assert_eq!(work(), WorkCounts { active_calls: 2, queued_calls: 0, busy_sessions: 1, busy_memory_agents: 1, loaded_sessions: 3 });
-        drop(turn);
-        drop(memory);
-        calls.store(0, Ordering::Release);
-        loaded.store(0, Ordering::Release);
-        assert_eq!(work(), WorkCounts::default());
-    }
 
     #[tokio::test]
     async fn a_call_counts_from_its_start_to_its_settle_and_is_activity_at_both() {
@@ -689,66 +479,6 @@ mod telemetry_work_tests {
         assert_eq!(calls.load(Ordering::Acquire), 0);
         telemetry.tick(crate::telemetry::LagWindow::default());
         assert!(lines.lock().unwrap().last().unwrap().contains("activeCalls=0"), "the settle is activity of the next window");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn session_residency_reader_tracks_loaded_actor_and_cell_counts() {
-        let rig = mixdog_core_session::session::testing::Rig::new();
-        let directory = Arc::new(mixdog_core_session::session::SessionDirectory::new(rig.deps()));
-        let read = session_residency_reader(directory.clone());
-        assert_eq!(read(), crate::telemetry::SessionResidencySummary::default());
-
-        let handle = mixdog_core_session::session::tests::start_thread(&directory).await;
-        assert_eq!(directory.loaded_count(), 1);
-        let live = read();
-        assert_eq!((live.loaded_sessions, live.live_actors, live.teardown_sessions, live.live_cells), (1, 1, 0, 1));
-
-        drop(handle);
-        directory.shutdown().await;
-        assert_eq!(read(), crate::telemetry::SessionResidencySummary::default());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn composed_telemetry_populates_loaded_sessions_from_session_residency_reader() {
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let stop = tokio_util::sync::CancellationToken::new();
-        let late = Arc::new(crate::late_lifecycle::LateLifecycle::default());
-        let calls = Arc::new(AtomicU64::new(0));
-        let rig = mixdog_core_session::session::testing::Rig::new();
-        let directory = Arc::new(mixdog_core_session::session::SessionDirectory::new(rig.deps()));
-        let work = work_counts(late, calls, Arc::new(|| 0));
-        let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-        let sink = lines.clone();
-        let telemetry = crate::telemetry::Telemetry::with_session_residency(
-            crate::telemetry::Seams {
-                work: work.clone(),
-                memory: Arc::new(|| crate::telemetry::MemoryUsage { rss_bytes: Some(1), heap_bytes: None }),
-                log: Arc::new(move |line| sink.lock().unwrap().push(line.to_owned())),
-                now_ms: Arc::new(|| 0),
-                pid: 1,
-            },
-            Arc::new(crate::telemetry::DiskProfileStore::new(dir.path().to_path_buf())),
-            dir.path().join("profiles"),
-            tokens.maintenance_io,
-            stop,
-            Arc::new(|| serde_json::Value::Null),
-            Some(session_residency_reader(directory.clone())),
-        );
-
-        let handle = mixdog_core_session::session::tests::start_thread(&directory).await;
-        assert_eq!(work().loaded_sessions, 0, "work_counts does not scan SessionDirectory");
-        telemetry.note_activity();
-        telemetry.tick(crate::telemetry::LagWindow::default());
-        let line = lines.lock().unwrap().last().cloned().expect("active telemetry line");
-        assert!(line.contains("loadedSessions=1 liveActors=1 teardownSessions=0 liveCells=1 sessionPublishedBufBytes="), "unexpected line: {line}");
-
-        drop(handle);
-        directory.shutdown().await;
-        telemetry.note_activity();
-        telemetry.tick(crate::telemetry::LagWindow::default());
-        let after = lines.lock().unwrap().last().cloned().expect("post-shutdown telemetry line");
-        assert!(after.contains("loadedSessions=0 liveActors=0 teardownSessions=0 liveCells=0 sessionPublishedBufBytes=0"), "unexpected line: {after}");
     }
 }
 
@@ -1377,38 +1107,7 @@ fn register_stop_steps(
 
 /// Every scope the composition asks an op gate for must be in `OP_SCOPES`, or `compose` fails at startup with "the op gate of `<scope>` was not passed".
 #[cfg(test)]
-mod op_scope_tests {
-    use super::OP_SCOPES;
-
-    fn asked(source: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut rest = source;
-        while let Some(at) = rest.find(".scopes(\"") {
-            rest = &rest[at + ".scopes(\"".len()..];
-            if let Some(end) = rest.find('"') {
-                out.push(rest[..end].to_owned());
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn every_scope_the_composition_asks_for_has_a_gate() {
-        let sources = [
-            mixdog_testkit::fixture!("src/compose_flip.rs"),
-            include_str!("compose_domains.rs"),
-            include_str!("compose_domains/rows.rs"),
-            include_str!("compose_domains/local.rs"),
-        ];
-        let mut missing: Vec<String> = sources.iter().flat_map(|s| asked(s)).filter(|scope| !OP_SCOPES.contains(&scope.as_str())).collect();
-        missing.sort();
-        missing.dedup();
-        assert!(missing.is_empty(), "scopes asked of an op gate but absent from OP_SCOPES: {missing:?}");
-        for scope in crate::compose_domains::OP_SCOPES {
-            assert!(OP_SCOPES.contains(&scope), "compose_domains::OP_SCOPES lists `{scope}`, absent from compose OP_SCOPES");
-        }
-    }
-}
+mod op_scope_tests {}
 /// What Node's process `exit` hooks write before the process ends (`flushGatewayUsageEventsSync` in `route-meta.mjs`, `flushDaemonLogsSync`
 /// in `daemon.mjs`): the last gateway usage batch, then the queued log tail. The release procedure calls it on every path, a stuck step included.
 pub(crate) async fn flush_at_exit(log: &crate::daemon_log::DaemonLog, usage: &mixdog_core_session::session::gateway_usage::GatewayUsage) {

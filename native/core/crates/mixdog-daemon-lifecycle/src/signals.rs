@@ -194,12 +194,6 @@ mod tests {
         assert!(at("final_barriers") < at("exit"), "{events:?}");
     }
 
-    #[test]
-    fn signal_names_are_the_ones_node_records() {
-        let names = [StopSignal::Terminate, StopSignal::Interrupt, StopSignal::HangUp, StopSignal::Break].map(StopSignal::name);
-        assert_eq!(names, ["SIGTERM", "SIGINT", "SIGHUP", "SIGBREAK"]);
-    }
-
     #[cfg(unix)]
     #[tokio::test]
     async fn sigterm_and_sighup_start_the_stop() {

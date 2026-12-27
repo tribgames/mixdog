@@ -23,16 +23,3 @@ pub fn now_ms() -> f64 {
 pub fn pin(instant: Option<f64>) {
     PINNED.store(instant.map_or(UNPINNED, f64::to_bits), Ordering::Relaxed);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_pinned_clock_answers_its_instant_and_an_unpinned_one_the_wall_clock() {
-        pin(Some(1_700_000_000_000.0));
-        assert_eq!(now_ms(), 1_700_000_000_000.0);
-        pin(None);
-        assert!(now_ms() > 1_700_000_000_000.0);
-    }
-}

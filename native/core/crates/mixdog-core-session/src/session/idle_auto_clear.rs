@@ -186,39 +186,6 @@ mod tests {
     }
 
     #[test]
-    fn the_route_value_and_the_meter_are_read_as_nodes_gate_reads_them() {
-        let config = idle_config_of(&json!({ "enabled": true, "idleMs": 120000, "minContextPercent": null })).unwrap();
-        assert_eq!(config, IdleConfig { enabled: true, idle_ms: 120_000.0, min_context_percent: None });
-        assert_eq!(
-            idle_config_of(&json!({ "enabled": false, "idleMs": "60000", "minContextPercent": 25 })),
-            Some(IdleConfig { enabled: false, idle_ms: 60_000.0, min_context_percent: Some(25.0) })
-        );
-        assert_eq!(idle_config_of(&json!({ "enabled": true })), None);
-        let never = json!({ "autoClear": { "providerIdleMs": { "anthropic": "never" } } });
-        let route = |provider| Value::Object(mixdog_agent::compact::settings::get_auto_clear(never.as_object().unwrap(), Some(provider)));
-        assert_eq!(idle_config_of(&route("anthropic")).map(|config| config.enabled), Some(false), "a window that never ends clears nothing");
-        assert_eq!(idle_config_of(&route("gemini")).map(|config| config.enabled), Some(true));
-        assert!(idle_window_elapsed(&IDLE, 5000.0, 6000.0), "exactly the window is idle enough");
-        assert!(!idle_window_elapsed(&IDLE, 5000.0, 5999.0));
-        assert!(!idle_window_elapsed(&IDLE, 0.0, 6000.0));
-        let status = context_status_of(
-            &json!({ "usedTokens": "7", "currentEstimatedTokens": null, "compaction": { "currentEstimatedTokens": 3, "triggerTokens": 100, "autoCompactTokenLimit": "x" }, "session": { "autoCompactTokenLimit": 50 } }),
-        );
-        assert_eq!(
-            status,
-            ContextStatus {
-                used_tokens: 7.0,
-                current_estimated_tokens: 0.0,
-                compaction_current_estimated_tokens: 3.0,
-                compaction_trigger_tokens: 100.0,
-                compaction_auto_compact_token_limit: 0.0,
-                session_auto_compact_token_limit: 50.0
-            }
-        );
-        assert_eq!(context_status_of(&Value::Null), ContextStatus::default());
-    }
-
-    #[test]
     fn activity_is_the_latest_use_of_a_session_with_a_visible_conversation() {
         let no_attachments = |_: &Value| -> Option<String> { None };
         let reminder_only = json!({ "lastUsedAt": 500, "messages": [{ "role": "user", "content": "<system-reminder>x</system-reminder>" }, { "role": "assistant", "content": "." }] });

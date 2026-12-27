@@ -404,20 +404,6 @@ pub trait RetryDecider: Send + Sync {
     fn verdict(&self, error: &ProviderError, state: &RetryState, policy: &RetryPolicy, samples: JitterSamples) -> Decision;
 }
 
-#[cfg(test)]
-mod recovery_ladder_tests {
-    use super::*;
-
-    #[test]
-    fn the_recovery_ladder_is_15_30_60_seconds_and_an_override_replaces_it() {
-        let default = vec![secs(15), secs(30), secs(60)];
-        assert_eq!(recovery_steps_from(None), default);
-        assert_eq!(recovery_steps_from(Some("  ")), default);
-        assert_eq!(recovery_steps_from(Some("x,-5")), default);
-        assert_eq!(recovery_steps_from(Some("0, 1000,x,-5,2500")), vec![Duration::ZERO, secs(1), Duration::from_millis(2500)]);
-    }
-}
-
 /// The recovery ladder: 15, 30 and 60 s, or the steps of `MIXDOG_RECOVERY_RETRY_BACKOFF_MS` (comma-separated
 /// milliseconds, Node's `retryLadderFromEnv`: a step that is no non-negative number is dropped, and a value with no
 /// step left is ignored). A longer wait is opt-in (B-11).

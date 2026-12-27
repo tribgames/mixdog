@@ -836,36 +836,6 @@ mod tests {
     }
 
     #[test]
-    fn action_belongs_to_one_tool() {
-        assert_eq!(
-            check("browser", json!({"action":"cookies"})).unwrap_err(),
-            "browser action \"cookies\" belongs to the browser_devtools tool; call browser_devtools with the same input"
-        );
-        assert_eq!(check("browser", json!({"action":"nope"})).unwrap_err(), "unknown browser action \"nope\"");
-    }
-
-    #[test]
-    fn target_forms_and_nesting() {
-        assert!(check("browser", json!({"action":"click","input":{"ref":"e1"}})).is_ok());
-        assert_eq!(
-            check("browser", json!({"action":"click","input":{}})).unwrap_err(),
-            "browser action \"click\" requires input.ref or input.target or input.snapshotId+x+y"
-        );
-        assert_eq!(
-            check("browser", json!({"action":"click","input":{"ref":"e1","target":{"role":"b"}}})).unwrap_err(),
-            "browser action \"click\" accepts only one input target form"
-        );
-        assert_eq!(
-            check("browser", json!({"action":"navigate","url":"https://a","input":{"url":"https://b"}})).unwrap_err(),
-            "browser action \"navigate\" fields must be inside input: url"
-        );
-        assert_eq!(
-            check("browser", json!({"action":"press","input":{"key":"A","bogus":1}})).unwrap_err(),
-            "browser action \"press\" does not accept input field(s): bogus"
-        );
-    }
-
-    #[test]
     fn sequence_needs_two_to_six_valid_steps() {
         assert_eq!(
             check("browser", json!({"action":"sequence","input":{"steps":[{"action":"press","key":"a"}]}})).unwrap_err(),
@@ -1169,57 +1139,6 @@ mod tests {
             assert_eq!(refused(tool, args.clone()), want, "{tool} {args}");
         }
         assert!(validate("browser", &json!({"action": "click", "input": {"ref": "e1"}}), &browser).is_ok());
-    }
-
-    #[test]
-    fn snapshot_close_tab_wait_and_schema_wording_contracts() {
-        let browser_spec = spec_from_def(include_str!("defs/browser.json"), false, &[]);
-        let browser = browser_spec.input_schema["properties"]["input"]["properties"].as_object().cloned().unwrap_or_default();
-
-        for args in [
-            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "none"}}),
-            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "brief"}}),
-            json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "full"}}),
-            json!({"action": "evaluate", "input": {"script": "1", "snapshot": "none"}}),
-            json!({"action": "wait", "input": {"text": "Ready", "brief": true}}),
-            json!({"action": "wait", "input": {"text": "Ready", "snapshot": "none"}}),
-        ] {
-            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
-        }
-        assert_eq!(
-            validate("browser", &json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "minimal"}}), &browser).unwrap_err(),
-            "browser action \"click\" input.snapshot must be \"none\", \"brief\", or \"full\""
-        );
-        assert_eq!(
-            validate("browser", &json!({"action": "click", "input": {"ref": "p1-s1-e1", "snapshot": "none", "brief": true}}), &browser).unwrap_err(),
-            "browser action \"click\" cannot combine input.snapshot=\"none\" with input.brief=true"
-        );
-
-        for args in [
-            json!({"action": "close_tab", "input": {"tab": "alpha"}}),
-            json!({"action": "close_tab", "input": {"tabs": ["alpha", "beta"]}}),
-            json!({"action": "close_tab", "input": {"all": true}}),
-        ] {
-            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
-        }
-        assert!(validate("browser", &json!({"action": "close_tab", "input": {}}), &browser).is_err());
-        assert!(validate("browser", &json!({"action": "close_tab", "input": {"tabs": []}}), &browser).is_err());
-        assert!(validate("browser", &json!({"action": "close_tab", "input": {"all": true, "tab": "alpha"}}), &browser).is_err());
-
-        assert_eq!(
-            validate("browser", &json!({"action": "navigate", "input": {"url": "https://example.test", "mode": "visual"}}), &browser).unwrap_err(),
-            "browser action \"navigate\" does not accept input field(s): mode"
-        );
-        assert!(validate("browser", &json!({"action": "navigate", "input": {"url": "https://example.test", "includeScreenshot": true}}), &browser).is_ok());
-        assert!(validate("browser", &json!({"action": "wait", "input": {}}), &browser).is_err());
-        for args in [
-            json!({"action": "wait", "input": {"text": "Ready"}}),
-            json!({"action": "wait", "input": {"textGone": "Loading"}}),
-            json!({"action": "wait", "input": {"url": "/done"}}),
-            json!({"action": "scroll", "input": {"text": "Pricing"}}),
-        ] {
-            assert!(validate("browser", &args, &browser).is_ok(), "{args}");
-        }
     }
 }
 

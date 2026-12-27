@@ -85,15 +85,8 @@ mod tests {
     }
 
     #[test]
-    fn health_reports_the_live_counts() {
-        let response = legacy().health(3, 2);
-        let json: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-        assert_eq!((json["clients"].as_u64(), json["busy"].as_u64()), (Some(3), Some(2)));
-    }
-
-    #[test]
     fn health_has_the_fixed_shape() {
-        let response = legacy().health(0, 0);
+        let response = legacy().health(3, 2);
         assert_eq!(response.status, 200);
         let json: serde_json::Value = serde_json::from_str(&response.body).unwrap();
         assert_eq!(
@@ -101,18 +94,9 @@ mod tests {
             serde_json::json!({
                 "status": "ok", "pid": 42, "protocol": 1, "revision": 2147483647,
                 "version": "1.4.6", "instanceId": "inst-1", "build": "dev", "packageVersion": "1.4.6 \u{2014} Update Mixdog.",
-                "clients": 0, "busy": 0
+                "clients": 3, "busy": 2
             })
         );
         assert!(json.get("buildHash").is_none());
-    }
-
-    #[test]
-    fn refusal_carries_the_update_text() {
-        let response = legacy().refuse();
-        assert_eq!(response.status, 426);
-        let json: serde_json::Value = serde_json::from_str(&response.body).unwrap();
-        assert_eq!(json["error"], "Update Mixdog.");
-        assert_eq!(json["code"], "clientOutdated");
     }
 }

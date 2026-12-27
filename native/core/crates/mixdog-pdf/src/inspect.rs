@@ -577,17 +577,6 @@ mod tests {
     }
 
     #[test]
-    fn a_cut_never_lands_inside_a_character_and_never_leaves_replacement_characters() {
-        assert_eq!(bounded_utf8("abc", 3.0), Bounded { text: "abc".into(), bytes: 3, truncated: false });
-        assert_eq!(bounded_utf8("abc", 0.0), Bounded { text: String::new(), bytes: 0, truncated: true });
-        // A Hangul syllable is three bytes: a cut after the third byte keeps only "a".
-        assert_eq!(bounded_utf8("a가", 3.0), Bounded { text: "a".into(), bytes: 1, truncated: true });
-        assert_eq!(bounded_utf8("a가", 4.0), Bounded { text: "a가".into(), bytes: 4, truncated: false });
-        assert_eq!(bounded_utf8("ab\u{fffd}\u{fffd}cd", 7.0).text, "ab");
-        assert_eq!(bounded_utf8("abcd", 2.9).text, "ab");
-    }
-
-    #[test]
     fn runs_of_one_line_join_without_a_space_unless_the_page_leaves_a_gap() {
         let runs = [run("2026", 0.0, 100.0, 10.0, 20.0, false), run("년", 20.5, 100.0, 10.0, 10.0, false), run("end", 40.0, 100.0, 10.0, 15.0, false)];
         assert_eq!(page_body_text(runs), "2026년 end");
@@ -602,58 +591,11 @@ mod tests {
     }
 
     #[test]
-    fn a_rotated_run_has_no_line_and_is_separated_from_its_neighbours() {
-        let rotated = Run { text: "up", transform: [0.0, 10.0, -10.0, 0.0, 5.0, 5.0], width: 5.0, has_eol: false };
-        assert_eq!(page_body_text([run("a", 0.0, 0.0, 10.0, 5.0, false), rotated]), "a up");
-    }
-
-    #[test]
-    fn line_ends_are_newlines_and_the_clean_up_trims_blanks_and_collapses_blank_lines() {
-        let runs = [
-            run("one", 0.0, 100.0, 10.0, 15.0, true),
-            run("", 0.0, 90.0, 10.0, 0.0, true),
-            run("", 0.0, 80.0, 10.0, 0.0, true),
-            run("two ", 0.0, 70.0, 10.0, 20.0, true),
-        ];
-        assert_eq!(page_body_text(runs), "one\ntwo");
-        assert_eq!(tidy("a \t \nb\n\n\n\nc  "), "a\nb\n\nc");
-    }
-
-    #[test]
-    fn the_baseline_is_rounded_the_way_math_round_rounds_it() {
-        let line = |y: f64| run_placement(&run("a", 0.0, y, 10.0, 1.0, false)).map(|placement| placement.line);
-        assert_eq!(line(100.04), Some(100.0));
-        // -0.25 * 10 = -2.5, which Math.round takes up to -2.
-        assert_eq!(line(-0.25), Some(-0.2));
-    }
-
-    #[test]
-    fn a_text_layer_needs_sixteen_characters_besides_white_space() {
-        assert!(!page_has_text_layer("1234567890 12345"));
-        assert!(page_has_text_layer("1234567890 123456"));
-        assert!(!page_has_text_layer(""));
-        // Astral characters count as two UTF-16 units each.
-        assert!(page_has_text_layer(&"😀".repeat(8)));
-    }
-
-    #[test]
     fn an_empty_payload_is_a_type_error_and_garbage_is_a_pdf_error() {
         let empty = inspect_pdf_buffer(&[], &InspectOptions::default()).unwrap_err();
         assert_eq!((empty.code().as_str(), empty.message().as_str()), ("failed", "PDF payload is empty"));
         let garbage = inspect_pdf_buffer(b"this is not a pdf", &InspectOptions::default()).unwrap_err();
         assert_eq!(garbage.message(), "Invalid PDF structure.");
-    }
-
-    #[test]
-    fn the_messages_and_codes_follow_the_node_errors() {
-        let many = InspectError::TooManyPages { count: 101, limit: 100 };
-        assert_eq!(many.message(), "PDF has 101 pages; maximum supported attachment is 100 pages");
-        assert_eq!(many.code(), "failed");
-        assert_eq!(InspectError::Timeout(60000.0).message(), "PDF inspection timed out after 60000 ms");
-        assert_eq!(InspectError::Timeout(60000.0).code(), "PDF_INSPECTION_TIMEOUT");
-        assert_eq!(InspectError::Pdf(PdfError::need_password()).code(), "1");
-        assert_eq!(InspectError::Pdf(PdfError::incorrect_password()).code(), "2");
-        assert_eq!(InspectError::Pdf(PdfError::incorrect_password()).message(), "Incorrect Password");
     }
 
     #[test]

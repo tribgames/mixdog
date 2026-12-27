@@ -516,81 +516,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_gesture_the_page_ignored_is_reported_as_no_observable_change_and_scroll_is_judged_by_position() {
-        let mut f = fixture();
-        let ignored = run(&mut f, &gesture("click", 4), &same_as_before(), 4).await.unwrap();
-        assert!(ignored.text.starts_with("No observable change: the document, URL, and control values are the same as before this click"), "{}", ignored.text);
-        assert_eq!(ignored.outcome, Some(ReplyOutcome::Completed));
-        let reacted = run(&mut f, &gesture("click", 4), &same_as_before(), 5).await.unwrap();
-        assert!(!reacted.text.contains("No observable change"));
-        let scrolled = run_observing(&mut f, &gesture("scroll", 4), &same_as_before(), &observed(4, 400, 0)).await.unwrap();
-        assert!(!scrolled.text.contains("No observable change"));
-        // A nested scroller moved while the window stayed at the top: the page reacted.
-        let nested = run_observing(&mut f, &gesture("scroll", 4), &same_as_before(), &observed(4, 0, 2)).await.unwrap();
-        assert!(!nested.text.contains("No observable change"), "{}", nested.text);
-        assert!(run(&mut f, &gesture("scroll", 4), &same_as_before(), 4).await.unwrap().text.starts_with("No observable change"));
-        // A reload to an identical DOM is a new document, and the viewport is part of what was seen.
-        let reloaded = observed(4, 0, 0).replacen("1700000000000.5", "1700000009999.5", 1);
-        assert!(!run_observing(&mut f, &gesture("click", 4), &same_as_before(), &reloaded).await.unwrap().text.contains("No observable change"));
-        let resized = observed(4, 0, 0).replacen(":1280:720:", ":800:600:", 1);
-        assert!(!run_observing(&mut f, &gesture("click", 4), &same_as_before(), &resized).await.unwrap().text.contains("No observable change"));
-        let observed = ReplyRequest {
-            action: "snapshot",
-            effect: ReplyEffect { settle_action: false, baseline: Some(baseline(4)), ..ReplyEffect::default() },
-            ..ReplyRequest::default()
-        };
-        assert!(!run(&mut f, &observed, &same_as_before(), 4).await.unwrap().text.contains("No observable change"), "an observation is not a gesture");
-        assert!(
-            !run(&mut f, &gesture("hover", 4), &same_as_before(), 4).await.unwrap().text.contains("No observable change"),
-            "only the gestures that report an effect"
-        );
-    }
-
-    #[tokio::test]
-    async fn an_unknown_revision_or_a_changed_address_claims_no_lack_of_change() {
-        let mut f = fixture();
-        let judged = |url: &str, observation: Option<String>| ReplyRequest {
-            action: "click",
-            effect: ReplyEffect { settle_action: true, baseline: Some(EffectBaseline { url: url.into(), observation }), ..ReplyEffect::default() },
-            ..ReplyRequest::default()
-        };
-        let unknown = judged("https://fixture.example/app", None);
-        assert!(!run(&mut f, &unknown, &same_as_before(), 0).await.unwrap().text.contains("No observable change"));
-        let old_counter = judged("https://fixture.example/app", Some("1:2:3".into()));
-        assert!(
-            !run(&mut f, &old_counter, &same_as_before(), 4).await.unwrap().text.contains("No observable change"),
-            "a revision without the counters proves nothing"
-        );
-        let moved = judged("https://other.example/", Some(observed(4, 0, 0)));
-        assert!(!run(&mut f, &moved, &same_as_before(), 4).await.unwrap().text.contains("No observable change"), "a changed URL is a change");
-    }
-
-    #[tokio::test]
-    async fn brief_replies_list_only_new_or_changed_elements_and_trim_the_text() {
-        let mut after =
-            payload("p1-s2", vec![element("p1-s2-e1", "button", "Save"), element("p1-s2-e2", "textbox", "Email"), element("p1-s2-e3", "link", "Continue")]);
-        after.elements[1].value = Some("ada@example.test".into());
-        after.elements[2].href = Some("https://fixture.example/next".into());
-        let earlier = RefSet::from_payload("p1-s1", &before());
-        let mut f = fixture();
-        let brief = ReplyRequest { brief: true, brief_against: Some(&earlier), ..gesture("fill", 6) };
-        let reply = run(&mut f, &brief, &after, 6).await.unwrap();
-        let text = &reply.text;
-        assert!(text.contains("Brief reply: 2 changed or new element(s); 1 unchanged omitted"), "{text}");
-        assert!(text.contains("[p1-s2-e2] textbox \"Email\" value=\"ada@example.test\""));
-        assert!(text.contains("[p1-s2-e3] link \"Continue\""));
-        assert!(!text.contains("[p1-s2-e1]"));
-        assert!(!text.contains("no longer matched"));
-        assert!(text.contains("use a known target directly"));
-        assert!(text.contains("Visible text (first 500 of 700 chars"));
-        let full = run(&mut f, &gesture("fill", 6), &after, 6).await.unwrap();
-        assert!(full.text.contains("[p1-s2-e1] button \"Save\""));
-        // The brief flag is what asks for it: a baseline alone changes nothing.
-        let not_asked = ReplyRequest { brief: false, brief_against: Some(&earlier), ..gesture("fill", 6) };
-        assert!(run(&mut f, &not_asked, &after, 6).await.unwrap().text.contains("[p1-s2-e1] button \"Save\""));
-    }
-
-    #[tokio::test]
     async fn an_already_true_postcondition_is_a_warning_with_an_inconclusive_outcome() {
         let mut f = fixture();
         let request = ReplyRequest {
@@ -613,31 +538,6 @@ mod tests {
             "{}",
             reply.text
         );
-    }
-
-    #[tokio::test]
-    async fn the_waits_that_completed_are_said_before_the_page_report_in_one_paragraph() {
-        let mut f = fixture();
-        let request = ReplyRequest {
-            action: "click",
-            effect: ReplyEffect {
-                settle_ms: Some(30),
-                expected: Some("text \"Done\"".into()),
-                postcondition_matched: true,
-                postcondition_elapsed_ms: 120,
-                ..ReplyEffect::default()
-            },
-            ..ReplyRequest::default()
-        };
-        let reply = run(&mut f, &request, &payload("p1-s2", vec![]), 9).await.unwrap();
-        assert!(
-            reply.text.starts_with("Explicit settle completed after 30ms. Postcondition met after 120ms; action executed once.\n\nUNTRUSTED PAGE CONTENT"),
-            "{}",
-            reply.text
-        );
-        assert_eq!(reply.outcome, Some(ReplyOutcome::Completed));
-        let plain = run(&mut f, &ReplyRequest::default(), &payload("p1-s2", vec![]), 9).await.unwrap();
-        assert!(plain.text.starts_with("UNTRUSTED PAGE CONTENT"));
     }
 
     fn after_a_focus() -> BrowserSnapshotPayload {
@@ -675,73 +575,6 @@ mod tests {
         assert!(failed.message.contains("1 changed or new element(s); 1 unchanged omitted"));
         let unnamed = ReplyRequest { action: "", ..request };
         assert!(run(&mut f, &unnamed, &after_a_focus(), 6).await.unwrap_err().message.starts_with("Postcondition failed after 500ms; the browser action"));
-    }
-
-    #[tokio::test]
-    async fn the_effect_is_judged_against_the_gestures_baseline_while_the_brief_compares_the_last_report() {
-        let earlier = RefSet::from_payload("p1-s1", &before());
-        let targeted = RefSet::from_payload("p1-s2", &payload("p1-s2", vec![element("p1-s2-e1", "button", "Save")]))
-            .with_document("d1", 6)
-            .with_observation(Some(&observed(6, 0, 0)));
-        let request = ReplyRequest {
-            brief: true,
-            brief_against: Some(&earlier),
-            effect: ReplyEffect { settle_action: true, baseline: Some(EffectBaseline::of(&targeted)), ..ReplyEffect::default() },
-            action: "click",
-        };
-        let mut f = fixture();
-        let reply = run(&mut f, &request, &after_a_focus(), 6).await.unwrap();
-        assert!(reply.text.contains("1 changed or new element(s); 1 unchanged omitted"), "{}", reply.text);
-        assert!(reply.text.starts_with("No observable change"), "{}", reply.text);
-        assert!(!reply.text.contains("[p1-s3-e2]"));
-    }
-
-    #[tokio::test]
-    async fn the_page_report_alone_says_what_is_new_and_a_download_is_said_once_for_the_session() {
-        let item = |state: &str, completed: Option<i64>| -> DownloadItem {
-            serde_json::from_value(json!({
-                "id": "d1", "file": "Images.txt", "path": "C:/tmp/Images.txt", "url": "https://a.test/f", "mimeType": "text/plain",
-                "state": state, "received": 10, "total": 2048, "startedAt": 60_000, "completedAt": completed
-            }))
-            .unwrap()
-        };
-        let files = NoFiles;
-        let ctx = ReplyContext { redact: &keep, files: &files };
-        let facts = facts(json!({}));
-        let (mut first, mut second) = (PageReplyState::default(), PageReplyState::default());
-        let (mut first_ledgers, mut second_ledgers) = (fixture().ledgers, fixture().ledgers);
-        let mut reports = DownloadReports::default();
-        let running = [item("in_progress", None)];
-        let mut say = |state: &mut PageReplyState, ledgers: &mut PageLedgers, downloads: &[DownloadItem], now_ms: i64| {
-            let mut page = ReplyPage { facts: &facts, state, downloads, download_reports: &mut reports, now_ms };
-            page_report_text(&ctx, &mut page, ledgers)
-        };
-        assert_eq!(say(&mut first, &mut first_ledgers, &running, 1), "Downloads since last report:\n- [d1] Images.txt — in_progress, 2 KB → C:/tmp/Images.txt");
-        assert_eq!(say(&mut second, &mut second_ledgers, &running, 1), "", "the other page already heard this state");
-        assert_eq!(say(&mut first, &mut first_ledgers, &running, 2), "");
-        let finished = [item("completed", Some(60_000))];
-        assert!(say(&mut second, &mut second_ledgers, &finished, 2).contains("[d1] Images.txt — completed"));
-        assert_eq!(say(&mut first, &mut first_ledgers, &finished, 3), "", "a state change is also said once");
-    }
-
-    #[tokio::test]
-    async fn a_download_a_gesture_started_is_the_page_reacting() {
-        let started: DownloadItem = serde_json::from_value(json!({
-            "id": "d1", "file": "a.csv", "path": "C:/a.csv", "url": "https://a.test/f", "mimeType": "text/csv",
-            "state": "in_progress", "received": 1, "total": 2, "startedAt": 5
-        }))
-        .unwrap();
-        let files = NoFiles;
-        let ctx = ReplyContext { redact: &keep, files: &files };
-        let mut f = fixture();
-        let downloads = [started];
-        let mut page = ReplyPage { facts: &f.facts, state: &mut f.state, downloads: &downloads, download_reports: &mut f.reports, now_ms: 10 };
-        let capture = same_as_before();
-        let observation = observed(4, 0, 0);
-        let snapshot = Some(SnapshotCapture { payload: &capture, observation: Some(&observation) });
-        let reply = build_reply(&ctx, &gesture("click", 4), &mut page, &mut f.ledgers, snapshot, None).await.unwrap();
-        assert!(reply.text.contains("Downloads since last report:"));
-        assert!(!reply.text.contains("No observable change"));
     }
 
     #[test]

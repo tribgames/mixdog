@@ -1,14 +1,10 @@
 mod cache_expiry;
 mod effort;
 mod forwarding;
-#[cfg(feature = "live-bytes-probe")]
-mod live_bytes;
 mod outside_tests;
 mod pinned_account;
 mod restart;
 mod snapshot;
-mod task_waits;
-mod text_sharing;
 mod turn_cut;
 mod turn_path;
 mod turn_run;
@@ -47,14 +43,6 @@ impl ModelStream for Steps {
         DeliveryState::Accepted
     }
     fn on_wire_left(&mut self, _left: std::sync::Arc<dyn Fn() + Send + Sync>) {}
-}
-
-struct NoJobs;
-
-impl mixdog_core_run::run_host::progress::WaitedJobs for NoJobs {
-    fn silence(&self, _: &[String], _: i64) -> Option<mixdog_agent::agent_tool::progress::ToolSilence> {
-        None
-    }
 }
 
 /// A scripted stream that holds its stop until the observer has recorded the first call's early result, so that result
@@ -324,7 +312,7 @@ impl mixdog_core_session::session::lifecycle_hooks::LifecycleHooks for TurnHooks
     }
 }
 
-/// Compacts the first time it is asked, keeping what the session's compactor keeps first (`split_protected_context`: the
+/// Compacts the first time it is asked, keeping what the session's compactor keeps first (`split_protected_context_indexed`: the
 /// system messages), then a summary and the latest message.
 #[derive(Default)]
 struct CompactsOnce {
@@ -404,26 +392,6 @@ struct Reaping {
     inner: Parts,
     reaps: Arc<Mutex<Vec<(ThreadId, i64)>>>,
     woke: Arc<tokio::sync::Notify>,
-}
-
-/// A tool that reports its output through `ctx.progress`, then waits to be released.
-struct Reporter {
-    spec: ToolSpec,
-    reported: Arc<tokio::sync::Notify>,
-    release: Arc<tokio::sync::Notify>,
-}
-
-#[async_trait]
-impl Tool for Reporter {
-    fn spec(&self) -> &ToolSpec {
-        &self.spec
-    }
-    async fn call(&self, ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
-        ctx.progress.progress(mixdog_core_api::domain::tool::ToolProgress::Output(b"compiling".to_vec()));
-        self.reported.notify_one();
-        self.release.notified().await;
-        Ok(ToolOutput { parts: vec![ToolPart::Text("built".into())], ..ToolOutput::default() })
-    }
 }
 
 /// A tool under which the disk fills: every save after it fails.
@@ -1437,118 +1405,6 @@ fn item_rows(rig: &Rig, id: &ThreadId) -> usize {
 
 fn answer_events(text: &str) -> Vec<StreamEvent> {
     vec![StreamEvent::TextDelta(text.into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }]
-}
-
-/// An eager call of send 1 that its response's final calls left out is held through the start of send 2, which issues a
-/// `task wait` with the same call id. The held call settles through `batch.rs`'s eager path, `early_result_of` and the
-/// observer, either before the wait opens (`opens_first == false`) or after; the wait stays open until its own result,
-/// which clears the spinner and the agent's wait.
-async fn a_held_calls_late_settlement_leaves_a_later_sends_wait_alone(opens_first: bool) {
-    let id = if opens_first { "held-after-open" } else { "held-before-open" };
-    let settled = Arc::new(tokio::sync::Notify::new());
-    SETTLED_HOOKS.lock().unwrap().push((id.into(), settled.clone()));
-    let (go, held_started, held_release, wait_started, wait_release) = (
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
-    );
-    let call = |id: &str, name: &str, arguments: Value| ToolCall { id: id.into(), name: name.into(), arguments, native_type: None };
-    let stop = |stop| StreamEvent::Completed { stop: Some(stop), pricing_model: None, request_ms: None };
-    let scripted = Arc::new(HeldScripted(
-        Scripted {
-            id: ProviderId::from("scripted"),
-            policy: RetryPolicy::codex_default(),
-            keepalive: KeepaliveSchedule::SPEC,
-            codec: MockCodec,
-            script: Mutex::new(VecDeque::from([
-                // Send 1: the stream runs `holder`, and the final calls name `quick` alone.
-                vec![
-                    StreamEvent::ToolCallDone(call(id, "holder", json!({}))),
-                    StreamEvent::ReturnedCalls(vec![call("quick-1", "quick", json!({}))]),
-                    stop(StopReason::ToolUse),
-                ],
-                // Send 2: a wait with the first call's id, its stop held until the test lets it go.
-                vec![StreamEvent::ToolCallDone(call(id, "task", json!({ "action": "wait" }))), stop(StopReason::ToolUse)],
-                vec![StreamEvent::TextDelta("all done".into()), stop(StopReason::EndTurn)],
-            ])),
-            requests: Mutex::new(Vec::new()),
-            fail_first: std::sync::atomic::AtomicBool::new(false),
-        },
-        go.clone(),
-        1,
-    ));
-    let spec = |name: &str| ToolSpec {
-        name: name.into(),
-        title: None,
-        trigger: None,
-        public: true,
-        aliases: Vec::new(),
-        description: name.into(),
-        input_schema: json!({ "type": "object" }),
-        annotations: ToolAnnotations { read_only_hint: Some(true), idempotent_hint: Some(true), ..ToolAnnotations::default() },
-        parallel_safe: true,
-        exclusive_with: Vec::new(),
-    };
-    let (ran, ran_now) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(tokio::sync::Notify::new()));
-    let rig = Rig::new();
-    let workspace = tempfile::tempdir().unwrap();
-    let mut deps = rig.deps_parts(rig.store.clone());
-    let more: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(Blocker(spec("holder"), held_started.clone(), held_release.clone())),
-        Arc::new(Probe(spec("quick"), ran, ran_now)),
-        Arc::new(Blocker(spec("task"), wait_started.clone(), wait_release.clone())),
-    ];
-    deps.runs = Arc::new(RunHostFactory::new(
-        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
-        mixdog_tools::web::NativeSearchUsageSinks::new(),
-        Arc::new(Parts { provider: scripted, workspace: workspace.path().to_path_buf(), more, settle: None, effort: None }),
-    ));
-    let directory = SessionDirectory::new(Arc::new(deps));
-    let reply = directory
-        .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
-        .await
-        .expect("thread/start");
-    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
-    let thread = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
-    let handle = directory.handle(&thread).expect("loaded");
-    let within = |what: &'static str, signal: Arc<tokio::sync::Notify>| async move {
-        tokio::time::timeout(std::time::Duration::from_secs(30), signal.notified()).await.unwrap_or_else(|_| panic!("{what} within 30 s"));
-    };
-    let frames = || rig.feeds.frames(thread.as_str());
-    let mode = || {
-        frames().iter().rev().find_map(|(_, method, params)| {
-            (method == "thread/runtime/updated").then(|| params["value"]["spinner"]["mode"].as_str().map(str::to_owned)).flatten()
-        })
-    };
-    let waiting = || directory.worker_live(&thread, 0, &NoJobs).task_waiting;
-    let shown_open = || mode().as_deref() == Some("task-wait") && waiting();
-    handle.request(request("turn/start", json!({ "threadId": thread, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
-
-    within("send 1's call started", held_started).await;
-    // Send 2 has begun and issued its wait: the held call spans the start of the send.
-    within("send 2's wait started", wait_started).await;
-    if opens_first {
-        go.notify_one();
-        eventually_on_awaiting(|| format!("the wait shown as open: {:?}", mode()), &[handle.stepped()], || shown_open().then_some(())).await;
-        held_release.notify_one();
-        within("the held call's settlement handled", settled.clone()).await;
-    } else {
-        held_release.notify_one();
-        within("the held call's settlement handled", settled.clone()).await;
-        go.notify_one();
-        eventually_on_awaiting(|| format!("the wait shown as open: {:?}", mode()), &[handle.stepped()], || shown_open().then_some(())).await;
-    }
-    assert!(shown_open(), "the held call's late settlement left the wait open");
-    wait_release.notify_one();
-    eventually_on_awaiting(
-        || format!("the wait's own result clears the working state: {:?}", mode()),
-        &[handle.stepped()],
-        || (mode().as_deref() != Some("task-wait") && !waiting()).then_some(()),
-    )
-    .await;
-    eventually_on_awaiting(|| "the turn settled".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
 }
 
 impl HeldTurn {

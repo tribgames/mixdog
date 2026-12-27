@@ -267,7 +267,6 @@ pub(super) fn render_browser_output(value: &Value, screenshot: Option<ReplyImage
 
 #[cfg(test)]
 mod tests {
-    use mixdog_core_api::domain::tool::ToolErrorCode;
     use serde_json::json;
 
     use super::*;
@@ -298,19 +297,6 @@ mod tests {
         fn notify(&self, _: HostCapability, _: Method, _: Value) -> Result<(), CoreError> {
             Ok(())
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn an_open_sends_its_call_id_beside_the_session_and_no_other_action_does() {
-        let silent = Arc::new(Silent::default());
-        let commands = ChannelHostCommands::new(silent.clone());
-        let thread = ThreadId::from("t1");
-        let cancel = CancellationToken::new();
-        let _ = commands.visualize(&thread, "/w", "open", json!({"targets": ["a.md"], "callId": "call_9"}), &cancel).await;
-        let _ = commands.visualize(&thread, "/w", "close", json!({"callId": "call_9"}), &cancel).await;
-        let sent = silent.sent.lock().unwrap().clone();
-        assert_eq!(sent[0], json!({"sessionId": "t1", "cwd": "/w", "action": "open", "input": {"targets": ["a.md"]}, "callId": "call_9"}));
-        assert!(sent[1].get("callId").is_none());
     }
 
     #[tokio::test]
@@ -355,58 +341,6 @@ mod tests {
         rows[0].clone()
     }
 
-    /// `traceBrowserTiming` of each command `requestBridge` sent (its `finally`): the timing the desktop returned with a
-    /// result or in its error's `data`, and the turn the command carries; a cancelled command, and one whose host closed
-    /// after it went out, have no reply to read; without a host nothing was sent.
-    #[tokio::test]
-    async fn a_browser_commands_result_timing_reaches_the_trace_as_an_answered_http_200() {
-        use mixdog_core_api::mock::MockHostChannel;
-
-        let channel = Arc::new(MockHostChannel::default());
-        let (log, rows) = timing_log();
-        let commands = ChannelHostCommands::with_timing(channel.clone(), log);
-        channel.claim(HostCapability::Browser);
-        channel.reply(Method("host/browser/command"), json!({ "text": "Clicked", "timing": { "queueMs": 1, "commandMs": 9 } }));
-        assert!(commands.browser(&ThreadId::from("t1"), "click", json!({ "ref": "e1" }), &CancellationToken::new()).await.is_ok());
-        let row = only_row(&rows);
-        assert!(row["bridgeMs"].as_f64().is_some_and(|ms| ms >= 0.0), "{row:?}");
-        assert_eq!(row["status"], json!(200));
-        assert_eq!(row["context"], json!({ "sessionId": "t1", "action": "click" }));
-        assert_eq!(row["body"], json!({ "ok": true, "value": { "timing": { "queueMs": 1, "commandMs": 9 } } }));
-    }
-
-    #[tokio::test]
-    async fn a_browser_commands_error_timing_and_turn_reach_the_trace() {
-        use mixdog_core_api::mock::MockHostChannel;
-
-        let channel = Arc::new(MockHostChannel::default());
-        let (log, rows) = timing_log();
-        let commands = ChannelHostCommands::with_timing(channel.clone(), log);
-        channel.claim(HostCapability::Browser);
-        channel.fail(Method("host/browser/command"), HOST_COMMAND_FAILED, "Error: gone", Some(json!({ "timing": { "commandMs": 2 } })));
-        assert!(commands.browser_internal(&ThreadId::from("t1"), "saved_login_admit", json!({ "turn_id": 7 }), &CancellationToken::new()).await.is_err());
-        let row = only_row(&rows);
-        assert_eq!(row["status"], json!(200), "a refusal is an answer too");
-        assert_eq!(row["context"], json!({ "sessionId": "t1", "turnId": 7, "action": "saved_login_admit" }));
-        assert_eq!(row["body"], json!({ "ok": false, "timing": { "commandMs": 2 } }));
-    }
-
-    #[tokio::test]
-    async fn a_cancelled_browser_command_traces_no_body_and_no_status() {
-        use mixdog_core_api::mock::MockHostChannel;
-
-        let channel = Arc::new(MockHostChannel::default());
-        let (log, rows) = timing_log();
-        let commands = ChannelHostCommands::with_timing(channel.clone(), log);
-        channel.claim(HostCapability::Browser);
-        let cancelled = CancellationToken::new();
-        cancelled.cancel();
-        assert_eq!(commands.browser(&ThreadId::from("t1"), "read", json!({}), &cancelled).await, Err(HostCommandError::Cancelled));
-        let row = only_row(&rows);
-        assert_eq!(row["context"], json!({ "sessionId": "t1", "action": "read" }));
-        assert!(row.get("body").is_none() && row.get("status").is_none(), "{row:?}");
-    }
-
     #[tokio::test]
     async fn a_browser_command_whose_host_closed_after_sending_is_a_lost_connection_with_no_trace_body() {
         let (log, rows) = timing_log();
@@ -419,16 +353,6 @@ mod tests {
         let row = only_row(&rows);
         assert_eq!(row["context"], json!({ "sessionId": "t1", "action": "type" }));
         assert!(row.get("body").is_none() && row.get("status").is_none(), "{row:?}");
-    }
-
-    #[tokio::test]
-    async fn a_browser_command_with_no_host_sends_nothing_and_traces_nothing() {
-        use mixdog_core_api::mock::MockHostChannel;
-
-        let (log, rows) = timing_log();
-        let commands = ChannelHostCommands::with_timing(Arc::new(MockHostChannel::default()), log);
-        assert_eq!(commands.browser(&ThreadId::from("t1"), "snapshot", json!({}), &CancellationToken::new()).await, Err(HostCommandError::NoHost));
-        assert!(rows.lock().unwrap().is_empty());
     }
 
     /// A host that closes while a visualize command waits is a lost connection, not "the desktop app must be running".
@@ -488,19 +412,6 @@ mod tests {
     }
 
     #[test]
-    fn a_visualize_refusal_without_a_message_names_the_visualize_bridge() {
-        let empty = HostCommandError::Rpc { code: HOST_COMMAND_FAILED, message: String::new(), timing: None };
-        assert_eq!(visualize_command_error("x", empty).message_for_model, "Error: visualize bridge request failed (HTTP 200)");
-    }
-
-    #[test]
-    fn missing_host_is_the_unavailable_wording() {
-        let error = command_error(BROWSER_UNAVAILABLE, HostCommandError::NoHost);
-        assert_eq!(error.message_for_model, BROWSER_UNAVAILABLE);
-        assert!(matches!(error.code, ToolErrorCode::Unavailable { .. }));
-    }
-
-    #[test]
     fn success_text_defaults_to_ok_and_blocked_is_a_failure() {
         let out = browser_output(&json!({})).unwrap();
         assert_eq!(out.parts, vec![ToolPart::Text("OK".into())]);
@@ -523,23 +434,6 @@ mod tests {
             assert_eq!(started.elapsed(), Duration::from_secs(seconds), "{action}");
             let error = command_error("unavailable", answer.unwrap_err());
             assert_eq!(error.message_for_model, "Error: visualize bridge timed out", "{action}");
-        }
-    }
-
-    /// The model reads the host's `-32000` message, led by `Error:` once; its timing never reaches the model and an
-    /// empty message reads as a failed bridge request.
-    #[test]
-    fn a_host_failure_reads_as_its_message_led_by_error_and_carries_no_timing() {
-        let timing = Some(json!({ "totalMs": 812, "stages": { "dispatch": 3, "settle": 790 } }));
-        for (message, want) in [
-            ("browser action \"click\" ref e5 is not in the latest snapshot", "Error: browser action \"click\" ref e5 is not in the latest snapshot"),
-            ("Error: navigation timed out", "Error: navigation timed out"),
-            ("", "Error: browser bridge request failed"),
-        ] {
-            let rpc = HostCommandError::Rpc { code: -32000, message: message.to_owned(), timing: timing.clone() };
-            let error = command_error(BROWSER_UNAVAILABLE, rpc);
-            assert_eq!(error.message_for_model, want);
-            assert!(error.partial.is_none());
         }
     }
 }

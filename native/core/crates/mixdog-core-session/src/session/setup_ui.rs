@@ -12,7 +12,8 @@
 //! claim window.
 //!
 //! A request any Desktop window may claim (a read of the host's own state) is not the thread's:
-//! each Desktop window's own socket is told it (`setup/hostRequest`), and no paired phone is.
+//! each Desktop window's own socket is told it (`setup/hostRequest`), and no paired phone is. A page to open is told the
+//! same way, to chosen apps that show the thread, a phone included.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,13 @@ pub trait DesktopWindows: Send + Sync {
     fn tell_one(&self, window: ConnectionId, request_id: &str) -> bool;
     /// The windows that hold `thread`: each socket has a subscription to the thread's feed, live or still attaching.
     fn holders(&self, thread: &ThreadId) -> Vec<ConnectionId>;
+    /// The paired phones that show `thread` in the foreground.
+    fn phones(&self, thread: &ThreadId) -> Vec<ConnectionId>;
+    /// The terminal app that shows `thread`.
+    fn terminal(&self, thread: &ThreadId) -> Option<ConnectionId>;
+    /// Asks the app `to` to open the page `target` for `thread`; whether it was told (an app that declared no `openPages` is
+    /// not).
+    fn tell_open(&self, to: ConnectionId, request_id: &str, thread: &ThreadId, target: &str) -> bool;
 }
 
 /// [`SetupUiSurface`] over the session directory and the Desktop windows.
@@ -68,53 +76,16 @@ impl SetupUiSurface for SessionSetupUi {
     fn notify_window(&self, window: ConnectionId, request_id: &str) -> bool {
         self.windows.tell_one(window, request_id)
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use mixdog_core_agents::setup::DesktopAnswer;
-    use mixdog_core_agents::setup::SetupDesktop;
-    use mixdog_core_agents::setup::SetupRequests;
-    use serde_json::json;
-
-    use super::*;
-
-    /// The windows that hold every thread; no window is ever told a status read.
-    #[derive(Default)]
-    struct Windows {
-        holders: Mutex<Vec<ConnectionId>>,
+    fn phones(&self, thread: &ThreadId) -> Vec<ConnectionId> {
+        self.windows.phones(thread)
     }
 
-    impl DesktopWindows for Windows {
-        fn tell(&self, _: &str) -> Vec<ConnectionId> {
-            Vec::new()
-        }
-        fn tell_one(&self, _: ConnectionId, _: &str) -> bool {
-            false
-        }
-        fn holders(&self, _: &ThreadId) -> Vec<ConnectionId> {
-            self.holders.lock().unwrap().clone()
-        }
+    fn tell_open(&self, to: ConnectionId, request_id: &str, thread: &ThreadId, target: &str) -> bool {
+        self.windows.tell_open(to, request_id, thread, target)
     }
 
-    /// Issue #418: a change asked from a conversation driven from the phone waited out the claim window, because the loaded
-    /// thread took the notice though no Desktop window held it to claim it.
-    #[tokio::test]
-    async fn a_change_of_a_loaded_thread_no_desktop_window_holds_answers_without_the_claim_window() {
-        let rig = crate::session::testing::Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-        let handle = crate::session::tests::start_thread(&directory).await;
-        let windows = Arc::new(Windows::default());
-        let ui = Arc::new(SessionSetupUi::new(directory, windows.clone()));
-        let broker = SetupRequests::new(ui.clone());
-        let started = tokio::time::Instant::now();
-        let answer = broker.request(&handle.id, &json!({ "action": "save_project" })).await.unwrap();
-        assert!(matches!(answer, DesktopAnswer::Unclaimed(_)), "shown only on the phone: {answer:?}");
-        assert!(started.elapsed() < Duration::from_secs(15), "no claim window is waited out");
-        windows.holders.lock().unwrap().push(ConnectionId(2));
-        assert_eq!(ui.holders(&handle.id), [ConnectionId(2)]);
-        assert!(ui.notify(&handle.id, "r2", Duration::from_secs(15)).await, "the loaded thread takes the notice");
+    fn terminal(&self, thread: &ThreadId) -> Option<ConnectionId> {
+        self.windows.terminal(thread)
     }
 }

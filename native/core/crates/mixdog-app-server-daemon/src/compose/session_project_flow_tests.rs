@@ -23,13 +23,17 @@ const LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
 
 /// The `session` tool's answer (its text, or its error's message) to `input` from `thread` on `surface`.
 async fn session(core: &ComposedCore, thread: &str, surface: SurfaceKind, cwd: &Path, input: Value) -> Result<String, String> {
-    let tool = core.real.tool_pool.iter().find(|candidate| candidate.spec().name == "session").expect("the composed core has the session tool");
+    call_tool(core, "session", thread, surface, cwd, input).await
+}
+
+async fn call_tool(core: &ComposedCore, name: &'static str, thread: &str, surface: SurfaceKind, cwd: &Path, input: Value) -> Result<String, String> {
+    let tool = core.real.tool_pool.iter().find(|candidate| candidate.spec().name == name).expect("the composed core has the tool");
     let tokens = mixdog_rt::testing::tokens();
     let ctx = ToolContext {
         call_id: mixdog_protocol::ToolCallId::from("call-1"),
         thread_id: ThreadId::from(thread),
         turn_id: mixdog_protocol::TurnId::from("t"),
-        tool: "session".into(),
+        tool: name.into(),
         cwd: mixdog_core_api::domain::common::AbsPath::new(cwd.to_owned()).unwrap(),
         surface,
         cancel: mixdog_rt::CancellationToken::new(),
@@ -146,17 +150,6 @@ fn an_agent_session_may_not_switch_its_project_through_the_session_tool() {
 
 #[test]
 #[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
-fn the_session_tool_flags_a_thread_through_the_thread_settings_service() {
-    crate::compose_test_support::in_child(module_path!(), "the_session_tool_flags_a_thread_through_the_thread_settings_service", runtime(), |dir| async move {
-        let (core, _first, second) = composed_with_two_threads(dir).await;
-        stage("the flag", session(&core, "lead", SurfaceKind::Lead, &second, json!({ "action": "favorite", "value": true }))).await.expect("favorite");
-        assert!(stage("the stored header", header(&core, "lead")).await.contains_key("favoriteAt"), "the flag is stored");
-        stop(&core).await;
-    });
-}
-
-#[test]
-#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
 fn the_session_tool_requests_a_worktree_through_the_workspace_service() {
     crate::compose_test_support::in_child(module_path!(), "the_session_tool_requests_a_worktree_through_the_workspace_service", runtime(), |dir| async move {
         let (core, first, second) = composed_with_two_threads_in(dir, true).await;
@@ -190,4 +183,65 @@ fn the_session_tool_requests_a_worktree_through_the_workspace_service() {
         assert!(left.is_empty(), "the dropped task session is no longer hosted: {left:?}");
         stop(&core).await;
     });
+}
+
+/// The setup tool's `open` reaches the app that shows the conversation: a composition that leaves its UI port out answers that none is
+/// attached.
+#[test]
+#[ignore = "integration: composes the real core, which needs a bundled Postgres runtime (MIXDOG_PG_RUNTIME); no network"]
+fn the_setup_tool_opens_a_page_in_the_app_that_shows_the_conversation() {
+    crate::compose_test_support::in_child(module_path!(), "the_setup_tool_opens_a_page_in_the_app_that_shows_the_conversation", runtime(), |dir| async move {
+        let data = dir.join("data");
+        std::fs::create_dir_all(&data).unwrap();
+        crate::compose_test_support::install(&data);
+        let tokens = mixdog_rt::testing::tokens();
+        let outgoing = mixdog_app_server::Outgoing::new();
+        let log = crate::daemon_log::DaemonLog::new(dir.join("daemon.log"), tokens.maintenance_io, mixdog_rt::CancellationToken::new());
+        let config = ComposeConfig { outgoing: outgoing.clone(), ..tests::config_in(&data, &dir, log, mixdog_rt::CancellationToken::new()) };
+        let core = Arc::new(stage("the composition", compose(&tokens, config)).await.expect("the core composes"));
+        let header = json!({ "cwd": dir.to_string_lossy() }).as_object().cloned().unwrap();
+        core.real.directory.create_with_id(ThreadId::from("lead"), header, json!({})).await.expect("the thread");
+        let open = async || {
+            let answer = call_tool(&core, "setup", "lead", SurfaceKind::Lead, &dir, json!({ "action": "open", "target": "providers" })).await;
+            serde_json::from_str::<Value>(&answer.expect("the setup tool answers")).expect("the answer is JSON")
+        };
+        assert_eq!(stage("open with no app", open()).await["opened"], false);
+
+        let (server, shutdown) = crate::server::serve_in_process(core.clone(), outgoing).expect("the in-process server");
+        let target = mixdog_app_server_client::api::Target { id: "in-process".into() };
+        let mut terminal = server.open(&target).await.expect("a connection");
+        let hello = json!({ "clientInfo": { "name": "tui", "version": mixdog_rt::app_version(), "kind": "tui" }, "capabilities": { "openPages": true } });
+        let shown = json!({ "threadId": "lead", "window": { "lastItems": 10 } });
+        for (id, method, params) in [(1, "initialize", hello), (2, "thread/resume", shown)] {
+            terminal.writer.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()).await.expect("send");
+            let answer = stage(method, frame(&mut terminal, |frame| frame["id"] == id)).await;
+            assert!(answer.get("result").is_some(), "{method}: {answer}");
+        }
+        let opens = async {
+            let told = stage("the page to open", frame(&mut terminal, |frame| frame["method"] == "setup/hostRequest")).await;
+            assert_eq!(told["params"]["open"], json!({ "threadId": "lead", "target": "providers" }));
+            let id = &told["params"]["id"];
+            let claim = json!({ "opId": uuid::Uuid::now_v7().to_string(), "id": id, "owner": "tui" });
+            let receipt = json!({ "opId": uuid::Uuid::now_v7().to_string(), "id": id, "owner": "tui", "receipt": { "result": { "opened": true } } });
+            for (id, method, params) in [(3, "config/claimSetupRequest", claim), (4, "config/completeSetupRequest", receipt)] {
+                terminal.writer.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()).await.expect("send");
+                let answer = stage(method, frame(&mut terminal, |frame| frame["id"] == id)).await;
+                assert!(answer.get("result").is_some_and(|result| !result.is_null()), "{method}: {answer}");
+            }
+        };
+        let (answer, ()) = tokio::join!(stage("open with a terminal app", open()), opens);
+        assert_eq!(answer["opened"], true);
+        shutdown.run().await;
+    });
+}
+
+/// The first frame the server sends that is `wanted`.
+async fn frame(halves: &mut mixdog_app_server_client::api::TransportHalves, wanted: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let mixdog_app_server_client::api::TransportEvent::Frame(text) = halves.reader.recv().await else { panic!("the server closed") };
+        let frame: Value = serde_json::from_str(&text).expect("a frame");
+        if wanted(&frame) {
+            return frame;
+        }
+    }
 }

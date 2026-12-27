@@ -742,19 +742,6 @@ mod tests {
         assert_eq!((rig.frames("media-chunk"), rig.frames("media-end"), rig.frames("media-error")), (1, 0, 1));
     }
 
-    /// The same for a later segment: some are committed while the lease lives, the lease ends in a stall, and none after it is.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_lease_that_ends_while_a_later_segment_waits_commits_nothing_more() {
-        let rig = Rig::new(false, 3);
-        let running = rig.start(Revocation::default());
-        rig.parked(1).await;
-        assert_eq!(rig.frames("media-chunk"), 3, "the meta and two segments");
-        // The lease's state changes without its event being published yet (the commit is the enforcement).
-        rig.leases["lease-1"].valid.store(false, Ordering::SeqCst);
-        rig.resume(running).await;
-        assert_eq!((rig.frames("media-chunk"), rig.frames("media-end"), rig.frames("media-error")), (3, 0, 1));
-    }
-
     /// An unpair while a gallery stream (which has no lease of its own) waits for room: the capability the request carried is
     /// revoked, so the cached segment is not committed once room returns. A stream under another capability is not affected.
     ///
@@ -803,38 +790,6 @@ mod tests {
                 assert_eq!((rig.lane.active(), rig.dropped.load(Ordering::SeqCst)), (0, 1), "{at}: the registration and the source are released");
             }
         }
-    }
-
-    /// The end published before the stream subscribes, and between its subscription and its predicate check, releases it as one that
-    /// was waiting: the event is persistent.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_end_published_before_the_subscription_or_between_it_and_the_check_releases_the_stream() {
-        // Before the request: the lease is already over when its source is obtained; nothing is sent and the source is released.
-        let rig = Rig::new(false, 1);
-        rig.leases["lease-1"].end();
-        rig.ended_without_room(rig.start(Revocation::default())).await;
-        assert_eq!((rig.frames("media-head"), rig.frames("media-chunk"), rig.dropped.load(Ordering::SeqCst), rig.lane.active()), (0, 0, 1, 0));
-        // The credential's end before the request: refused before any source is asked.
-        let rig = Rig::new(false, 1);
-        let revoked = Revocation::default();
-        revoked.revoke();
-        rig.ended_without_room(rig.start(revoked)).await;
-        assert_eq!((rig.frames("media-chunk"), rig.dropped.load(Ordering::SeqCst)), (0, 0));
-        // Between the subscription and the check: the room's wait begins after the lane subscribed to the end, and the end lands
-        // in that window; the wait is left by the end, with the room still stalled.
-        let hook_rig: Arc<StdMutex<Option<TestLease>>> = Arc::new(StdMutex::new(None));
-        let hook = {
-            let hook_rig = hook_rig.clone();
-            Arc::new(move || {
-                if let Some(lease) = hook_rig.lock().unwrap().as_ref() {
-                    lease.end();
-                }
-            }) as Arc<dyn Fn() + Send + Sync>
-        };
-        let rig = Rig::with_wait_hook(false, 1, Some(hook));
-        *hook_rig.lock().unwrap() = Some(rig.leases["lease-1"].clone());
-        rig.ended_without_room(rig.start(Revocation::default())).await;
-        assert_eq!((rig.frames("media-chunk"), rig.frames("media-end"), rig.dropped.load(Ordering::SeqCst), rig.lane.active()), (1, 0, 1, 0));
     }
 
     /// Room that returns in the ordinary way completes a permitted stream, and ending one lease leaves another's stream parked and

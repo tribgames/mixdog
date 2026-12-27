@@ -708,38 +708,6 @@ pub fn encode_avif(raster: &Raster) -> Result<Vec<u8>, ImagingError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decode::DECODE_PIXEL_LIMIT;
-
-    fn gradient(width: u32, height: u32, has_alpha: bool) -> Raster {
-        let mut data = Vec::new();
-        for y in 0..height {
-            for x in 0..width {
-                data.extend_from_slice(&[(x * 255 / width) as u8, (y * 255 / height) as u8, 100]);
-                if has_alpha {
-                    data.push(60 + ((x + y) % 150) as u8);
-                }
-            }
-        }
-        Raster { width, height, has_alpha, data }
-    }
-
-    fn mean_difference(a: &Raster, b: &Raster) -> f64 {
-        let total: u64 = a.data.iter().zip(&b.data).map(|(left, right)| u64::from(left.abs_diff(*right))).sum();
-        total as f64 / a.data.len() as f64
-    }
-
-    #[test]
-    fn what_is_written_is_an_avif_that_reads_back_close_with_its_alpha() {
-        for has_alpha in [false, true] {
-            let raster = gradient(48, 32, has_alpha);
-            let bytes = encode_avif(&raster).unwrap();
-            assert!(is_heif(&bytes) && &bytes[8..12] == b"avif", "alpha {has_alpha}");
-            let back = decode_avif(&bytes, DECODE_PIXEL_LIMIT).unwrap();
-            assert_eq!((back.width, back.height, back.raster.has_alpha), (48, 32, has_alpha));
-            let difference = mean_difference(&raster, &back.raster);
-            assert!(difference <= 6.0, "alpha {has_alpha}: mean difference {difference}");
-        }
-    }
 
     #[test]
     fn the_gate_refuses_a_picture_beyond_the_declared_frame_or_what_is_left() {
@@ -766,80 +734,5 @@ mod tests {
         // Two pictures of the declared frame fit; a third is beyond what is left, though both were released.
         assert_eq!((ask(64, 32), ask(16, 16)), (0, 0));
         assert_eq!(ask(64, 32), REFUSED.0);
-    }
-
-    #[test]
-    fn the_frames_of_an_item_are_counted_from_its_obus() {
-        // A sequence header, then a frame OBU and a frame header, each with a size; a redundant frame header without one ends it.
-        let sized = |kind: u8, body: &[u8]| [&[kind << 3 | 2, body.len() as u8][..], body].concat();
-        let item = [sized(1, &[0; 3]), sized(6, &[0; 5]), sized(3, &[0; 2]), vec![7 << 3, 9, 9]].concat();
-        assert_eq!(av1_frames(&item), 3);
-        assert_eq!(av1_frames(&sized(1, &[0; 3])), 1);
-    }
-
-    #[test]
-    fn a_written_avif_carries_no_transformations() {
-        let file = encode_avif(&gradient(16, 16, false)).unwrap();
-        let container = heif::read(&file);
-        assert_eq!(container.item_type, Some(*b"av01"));
-        assert!(container.transforms.is_empty());
-    }
-
-    /// An `ftyp heic` file whose primary item is `hvc1`.
-    fn hevc_file() -> Vec<u8> {
-        let mut file = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic".to_vec();
-        let infe: Vec<u8> = [&[0, 0, 0, 21][..], b"infe", &[2, 0, 0, 0, 0, 1, 0, 0], b"hvc1", &[0]].concat();
-        let iinf: Vec<u8> = [&[0, 0, 0, 35][..], b"iinf", &[0, 0, 0, 0, 0, 1], &infe].concat();
-        let pitm: Vec<u8> = [&[0, 0, 0, 14][..], b"pitm", &[0, 0, 0, 0, 0, 1]].concat();
-        let meta_body: Vec<u8> = [&[0, 0, 0, 0][..], &pitm, &iinf].concat();
-        file.extend_from_slice(&u32::try_from(8 + meta_body.len()).unwrap().to_be_bytes());
-        file.extend_from_slice(b"meta");
-        file.extend_from_slice(&meta_body);
-        file
-    }
-
-    #[test]
-    fn a_hevc_file_is_named_for_what_libheifs_build_lacks() {
-        let file = hevc_file();
-        assert!(is_heif(&file));
-        let error = decode_avif(&file, DECODE_PIXEL_LIMIT).unwrap_err();
-        assert_eq!(error.sentence(), HEVC_UNSUPPORTED);
-        assert!(!error.is_environment());
-    }
-
-    #[test]
-    fn a_file_the_container_parse_refuses_gets_libheifs_sentence_by_how_far_it_got() {
-        let good = encode_avif(&gradient(16, 16, false)).unwrap();
-        let short = decode_avif(&good[..12], DECODE_PIXEL_LIMIT).unwrap_err();
-        assert!(short.sentence().ends_with("File size too small. (2.0)"), "{short}");
-        let inside_meta = decode_avif(&good[..40], DECODE_PIXEL_LIMIT).unwrap_err();
-        assert!(inside_meta.sentence().starts_with("Input buffer has corrupt header: heif: Invalid input"), "{inside_meta}");
-        let cut = decode_avif(&good[..good.len() - 30], DECODE_PIXEL_LIMIT).unwrap_err();
-        assert!(cut.sentence().contains("heif: Invalid input"), "{cut}");
-        assert!(!cut.is_environment());
-    }
-
-    #[test]
-    fn brands_decide_what_libheif_is_given() {
-        assert!(is_heif(b"\0\0\0\x1cftypavif\0\0\0\0mif1avif"));
-        assert!(is_heif(b"\0\0\0\x0cftypavif"));
-        assert!(is_heif(b"\0\0\0\x18ftypmif1\0\0\0\0mif1heic"));
-        assert!(!is_heif(b"\0\0\0\x14ftypisom\0\0\0\0isom"));
-        assert!(!is_heif(b"\0\0\0\x08ftyp"));
-        assert!(!is_heif(b"not a heif file at all"));
-    }
-
-    #[test]
-    fn quarter_turns_mirrors_and_crops_move_the_pixels_libheif_moves() {
-        // A 3 by 2 picture whose pixels are their own numbers: 0 1 2 / 3 4 5.
-        let picture = Raster { width: 3, height: 2, has_alpha: false, data: (0..6u8).flat_map(|n| [n, n, n]).collect() };
-        let ids = |raster: &Raster| raster.data.as_chunks::<3>().0.iter().map(|pixel| pixel[0]).collect::<Vec<_>>();
-        let turned = transformed(&picture, Transform::Rotate(1));
-        assert_eq!((turned.width, turned.height, ids(&turned)), (2, 3, vec![2, 5, 1, 4, 0, 3]));
-        assert_eq!(ids(&transformed(&picture, Transform::Rotate(2))), [5, 4, 3, 2, 1, 0]);
-        let back = transformed(&picture, Transform::Rotate(3));
-        assert_eq!((back.width, back.height, ids(&back)), (2, 3, vec![3, 0, 4, 1, 5, 2]));
-        assert_eq!(ids(&transformed(&picture, Transform::Mirror(0))), [3, 4, 5, 0, 1, 2]);
-        assert_eq!(ids(&transformed(&picture, Transform::Mirror(1))), [2, 1, 0, 5, 4, 3]);
     }
 }

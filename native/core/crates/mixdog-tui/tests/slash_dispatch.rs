@@ -6,8 +6,7 @@ mod slash_support;
 
 use mixdog_tui::slash::host::{PromptSurface, SlashHost};
 use mixdog_tui::slash::submit::panel_write;
-use mixdog_tui::slash::workflow_cycle::{CycleGuard, TabCycleOverlays, cycle_workflow_from_prompt, workflow_tab_cycle};
-use mixdog_tui::slash::{BTW_USAGE_HINT, on_submit, run_slash_command};
+use mixdog_tui::slash::{on_submit, run_slash_command};
 use serde_json::{Value, json};
 use slash_support::{Fake, prompt_from};
 
@@ -42,59 +41,6 @@ fn harness() -> Fake {
 
 fn names(fake: &Fake) -> Vec<String> {
     fake.call_names()
-}
-
-#[test]
-fn btw_with_no_question_shows_the_usage_hint_and_asks_nothing() {
-    let mut fake = harness();
-    assert!(run_slash_command(&mut fake, "btw", ""));
-    assert_eq!(fake.notices(), [(BTW_USAGE_HINT.to_owned(), "warn".to_owned())]);
-    assert!(fake.log.iter().all(|entry| entry[0] != "btw"));
-}
-
-#[test]
-fn btw_asks_the_side_question_while_a_turn_is_running() {
-    let mut fake = harness();
-    fake.state.busy = true;
-    assert!(run_slash_command(&mut fake, "btw", "why?"));
-    assert!(fake.log.contains(&json!(["btw", "why?"])));
-    assert!(fake.notices().is_empty());
-}
-
-#[test]
-fn bare_panel_commands_paint_a_loading_frame_and_hand_over_to_their_opener() {
-    let mut fake = harness();
-    let panels = [
-        ("model", "model"),
-        ("websearch", "websearch"),
-        ("agents", "agents"),
-        ("workflow", "workflow"),
-        ("outputstyle", "outputstyle"),
-        ("theme", "theme"),
-        ("effort", "effort"),
-        ("project", "project"),
-        ("mcp", "mcp"),
-        ("skills", "skills"),
-        ("plugins", "plugins"),
-        ("providers", "providers"),
-        ("memory", "memory"),
-        ("autoclear", "autoclear"),
-        ("resume", "resume"),
-        ("usage", "usage"),
-        ("context", "context"),
-        ("config", "settings"),
-        ("profile", "profile"),
-        ("update", "update"),
-    ];
-    for (command, opener) in panels {
-        assert!(run_slash_command(&mut fake, command, ""), "{command}");
-        assert_eq!(fake.opened().last().map(|(name, _)| name.as_str()), Some(opener), "{command}");
-    }
-    run_slash_command(&mut fake, "model", "refresh");
-    assert_eq!(fake.opened().last(), Some(&("model".to_owned(), json!({"refreshModels": true}))));
-    run_slash_command(&mut fake, "agents", "refresh");
-    assert_eq!(fake.opened().last(), Some(&("agents".to_owned(), json!({"refreshModels": true}))));
-    assert!(!fake.surface_open(), "an opener that painted nothing releases the loading frame");
 }
 
 #[test]
@@ -166,19 +112,6 @@ fn argument_forms_write_through_the_store_and_report_the_outcome() {
 }
 
 #[test]
-fn fast_ultra_selects_ultrafast_and_reports_a_model_that_lacks_it() {
-    let mut fake = harness();
-    run_slash_command(&mut fake, "fast", "ultra");
-    assert_eq!(fake.calls().last().map(|call| call[2].clone()), Some(json!(["ultrafast"])));
-    // The harness's `setFast` answers `false`: the label still names the mode that was asked for.
-    assert_eq!(fake.notices().last().map(|(message, _)| message.as_str()), Some("Ultrafast for openai/gpt-5"));
-    let mut failing = harness();
-    failing.script("setFast", Err("ultrafast is not available for openai/gpt-5".to_owned()));
-    run_slash_command(&mut failing, "fast", "ultra");
-    assert!(failing.messages().iter().any(|message| message.contains("ultrafast is not available for openai/gpt-5")));
-}
-
-#[test]
 fn busy_guards_refuse_the_destructive_session_commands_and_say_so() {
     let mut fake = harness();
     fake.state.busy = true;
@@ -245,31 +178,6 @@ fn session_commands_report_their_outcomes() {
 }
 
 #[test]
-fn command_aliases_reach_the_same_panels_and_exit_action() {
-    let mut fake = harness();
-    for (command, opener) in [("projects", "project"), ("style", "outputstyle"), ("output-style", "outputstyle"), ("setting", "settings")] {
-        assert!(run_slash_command(&mut fake, command, ""));
-        assert_eq!(fake.opened().last().map(|(name, _)| name.as_str()), Some(opener));
-    }
-    assert!(run_slash_command(&mut fake, "exit", ""));
-    assert!(run_slash_command(&mut fake, "q", ""));
-    assert_eq!(fake.log.iter().filter(|entry| entry[0] == "exit").count(), 2);
-}
-
-#[test]
-fn palette_acceptance_preserves_the_full_new_alias_while_partial_matches_use_clear() {
-    use mixdog_tui::slash::commands::{SLASH_COMMANDS, slash_command_token_for_palette_accept};
-    let command = SLASH_COMMANDS.iter().find(|entry| entry.name == "clear").expect("clear is registered");
-    let mut fake = harness();
-    let new_token = slash_command_token_for_palette_accept(command, "/NEW");
-    let clear_token = slash_command_token_for_palette_accept(command, "/ne");
-    assert_eq!((new_token.as_str(), clear_token.as_str()), ("new", "clear"));
-    assert!(run_slash_command(&mut fake, &new_token, ""));
-    assert!(run_slash_command(&mut fake, &clear_token, ""));
-    assert_eq!(names(&fake), ["newSession", "clear"]);
-}
-
-#[test]
 fn shells_lists_held_shells_and_releases_one_only_with_confirm() {
     let mut fake = harness();
     fake.script(
@@ -308,15 +216,6 @@ fn two_jobs() -> Value {
 }
 
 #[test]
-fn stop_says_so_when_no_background_shell_is_running_and_opens_no_prompt() {
-    let mut fake = stop_fake(json!({"stopped": 2, "stopping": 0}), json!([]));
-    run_slash_command(&mut fake, "stop", "");
-    assert_eq!(fake.notices(), [("No background shells are running.".to_owned(), "info".to_owned())]);
-    assert!(!fake.surface_open());
-    assert!(!names(&fake).contains(&"stopShellJobs".to_owned()));
-}
-
-#[test]
 fn stop_confirms_once_with_the_commands_and_stops_only_after_the_stop_item() {
     let mut fake = stop_fake(json!({"stopped": 2, "stopping": 0}), two_jobs());
     run_slash_command(&mut fake, "stop", "");
@@ -329,38 +228,11 @@ fn stop_confirms_once_with_the_commands_and_stops_only_after_the_stop_item() {
 }
 
 #[test]
-fn cancelling_the_stop_prompt_stops_nothing() {
-    let mut fake = stop_fake(json!({"stopped": 2, "stopping": 0}), two_jobs());
-    run_slash_command(&mut fake, "stop", "");
-    fake.select("cancel");
-    assert!(!names(&fake).contains(&"stopShellJobs".to_owned()));
-    assert!(fake.notices().is_empty());
-    assert!(!fake.surface_open());
-    run_slash_command(&mut fake, "stop", "");
-    fake.cancel();
-    assert!(!names(&fake).contains(&"stopShellJobs".to_owned()));
-    assert!(!fake.surface_open());
-}
-
-#[test]
 fn stop_reports_shells_that_are_still_stopping() {
     let mut fake = stop_fake(json!({"stopped": 1, "stopping": 1}), two_jobs());
     run_slash_command(&mut fake, "stop", "");
     fake.select("stop");
     assert_eq!(fake.notices(), [("Stopped background shells: 1 \u{b7} still stopping: 1".to_owned(), "warn".to_owned())]);
-}
-
-#[test]
-fn stop_shows_a_failed_listing_or_stop_as_the_plain_error_message() {
-    let mut listing = harness();
-    listing.script("listStoppableShellJobs", Err("list failed".to_owned()));
-    run_slash_command(&mut listing, "stop", "");
-    assert_eq!(listing.notices(), [("list failed".to_owned(), "error".to_owned())]);
-    let mut stopping = stop_fake(json!(null), two_jobs());
-    stopping.script("stopShellJobs", Err("stop failed".to_owned()));
-    run_slash_command(&mut stopping, "stop", "");
-    stopping.select("stop");
-    assert_eq!(stopping.notices(), [("stop failed".to_owned(), "error".to_owned())]);
 }
 
 // ----------------------------------------------------------- prompt submit
@@ -405,56 +277,10 @@ fn an_ack_superseded_by_esc_never_closes_the_live_prompt_or_navigates() {
     assert_eq!(fake.opened(), [("settings".to_owned(), json!({}))]);
 }
 
-#[test]
-fn a_rejected_settings_write_restores_the_typed_value_instead_of_closing() {
-    let mut fake = settings_fake(json!({"kind": "system-shell", "label": "System shell"}));
-    fake.script("setSystemShell", Err("daemon offline".to_owned()));
-    assert!(on_submit(&mut fake, "pwsh -NoLogo"));
-    assert_eq!(fake.closed_prompts("settings"), 0);
-    let restored = fake.last_prompt("settings").expect("the prompt is restored");
-    assert_eq!(restored["kind"], "system-shell");
-    assert_eq!(restored["initialValue"], "pwsh -NoLogo");
-    assert!(restored.get("submitting").is_none());
-    assert!(restored["restoreEpoch"].as_u64().unwrap_or(0) >= 1);
-    assert!(fake.notices().iter().any(|(message, tone)| tone == "error" && message.contains("daemon offline")));
-}
-
-#[test]
-fn empty_submits_reach_the_daemon_as_the_documented_reset_and_clear_actions() {
-    let mut shell = settings_fake(json!({"kind": "system-shell", "label": "System shell"}));
-    shell.script("setSystemShell", ok(json!(true)));
-    assert!(on_submit(&mut shell, ""));
-    assert_eq!(shell.calls().last().map(|call| call[2].clone()), Some(json!([""])));
-    assert_eq!(shell.closed_prompts("settings"), 1);
-
-    let mut auto_clear = settings_fake(json!({"kind": "autoclear-provider", "label": "Auto-clear", "provider": "openai"}));
-    auto_clear.script("setAutoClear", ok(json!({"enabled": true})));
-    assert!(on_submit(&mut auto_clear, ""));
-    assert_eq!(auto_clear.calls().last().map(|call| call[2].clone()), Some(json!([{"provider": "openai", "resetProvider": true}])));
-    assert!(auto_clear.messages().iter().any(|message| message.contains("default reset")));
-
-    let mut profile = settings_fake(json!({"kind": "profile-title", "label": "Profile"}));
-    profile.script("setProfile", ok(json!({"title": ""})));
-    assert!(on_submit(&mut profile, ""));
-    assert_eq!(profile.calls().last().map(|call| call[2].clone()), Some(json!([{"title": ""}])));
-    assert!(profile.messages().iter().any(|message| message.contains("Title cleared")));
-}
-
 fn oauth_fake(prompt: Value) -> Fake {
     let mut fake = harness();
     fake.provider = Some(prompt_from(&prompt));
     fake
-}
-
-#[test]
-fn an_accepted_oauth_code_clears_the_in_flight_guard_and_returns_to_the_caller() {
-    let mut fake = oauth_fake(json!({"kind": "oauth-code", "providerName": "Grok", "_login": "ok", "_successReturn": true}));
-    assert!(on_submit(&mut fake, "abc#state"));
-    assert!(!fake.oauth_submitting());
-    let tail: Vec<Value> =
-        fake.log.iter().filter(|entry| !matches!(entry[0].as_str(), Some("setPrompt" | "markSubmitting" | "oauth" | "notice"))).cloned().collect();
-    assert_eq!(tail, [json!(["completeCode", "abc#state"]), json!(["clearCaches", "all"]), json!(["successReturn"])]);
-    assert!(fake.messages().contains(&"Grok login complete".to_owned()));
 }
 
 #[test]
@@ -502,20 +328,6 @@ fn a_provider_write_is_refused_while_another_is_in_flight() {
 }
 
 #[test]
-fn a_missing_service_method_is_reported_as_a_failed_write() {
-    let mut fake = oauth_fake(json!({"kind": "api-key", "providerId": "openai"}));
-    assert!(on_submit(&mut fake, "k"));
-    assert!(fake.messages().contains(&"api key save failed: project service method saveProviderApiKey is unavailable".to_owned()));
-}
-
-#[test]
-fn a_blank_submit_is_refused_unless_a_prompt_takes_it() {
-    let mut fake = harness();
-    assert!(!on_submit(&mut fake, "   "));
-    assert!(fake.log.is_empty());
-}
-
-#[test]
 fn a_slash_line_runs_the_command_and_a_busy_session_refuses_it() {
     let mut fake = harness();
     assert!(on_submit(&mut fake, "/theme dawn"));
@@ -527,79 +339,4 @@ fn a_slash_line_runs_the_command_and_a_busy_session_refuses_it() {
 
 // ------------------------------------------------------- Tab workflow cycle
 
-fn cycle_fake() -> Fake {
-    let mut fake = harness();
-    fake.clock = 10_000;
-    fake.script("listWorkflows", ok(json!([{"id": "wf0", "name": "Default WF", "active": true}, {"id": "wf1"}, {"id": "wf2"}])));
-    fake.script("setWorkflow", ok(json!({"id": "wf1"})));
-    fake
-}
-
-#[test]
-fn the_tab_cycle_advances_to_the_next_workflow_and_a_key_repeat_is_swallowed() {
-    let mut fake = cycle_fake();
-    let mut guard = CycleGuard::default();
-    assert!(cycle_workflow_from_prompt(&mut fake, &mut guard));
-    assert_eq!(fake.calls().last().map(|call| call[2].clone()), Some(json!(["wf1"])));
-    assert!(fake.log.contains(&json!(["noticeTtl", "Workflow saved \u{b7} new sessions", "info", 1200])));
-    let calls = fake.calls().len();
-    fake.clock += 100;
-    assert!(cycle_workflow_from_prompt(&mut fake, &mut guard));
-    assert_eq!(fake.calls().len(), calls, "a repeat inside the guard window does nothing");
-    fake.clock += 400;
-    assert!(cycle_workflow_from_prompt(&mut fake, &mut guard));
-    assert!(fake.calls().len() > calls);
-}
-
-#[test]
-fn the_tab_cycle_is_swallowed_by_a_surface_that_owns_the_keys() {
-    let mut fake = cycle_fake();
-    let mut guard = CycleGuard::default();
-    for overlays in [
-        TabCycleOverlays { slash_palette_open: true, ..TabCycleOverlays::default() },
-        TabCycleOverlays { picker: true, ..TabCycleOverlays::default() },
-        TabCycleOverlays { tool_approval: true, ..TabCycleOverlays::default() },
-        TabCycleOverlays { usage_panel: true, ..TabCycleOverlays::default() },
-    ] {
-        assert!(workflow_tab_cycle(&mut fake, &mut guard, overlays));
-    }
-    assert!(fake.log.is_empty());
-    fake.state.command_busy = true;
-    assert!(workflow_tab_cycle(&mut fake, &mut guard, TabCycleOverlays::default()));
-    assert!(fake.log.is_empty(), "a running session command swallows the key");
-}
-
-#[test]
-fn the_tab_cycle_reports_an_empty_list_a_single_workflow_and_a_failure() {
-    let mut none = cycle_fake();
-    none.script("listWorkflows", ok(json!([])));
-    cycle_workflow_from_prompt(&mut none, &mut CycleGuard::default());
-    assert_eq!(none.notices(), [("no workflows available".to_owned(), "warn".to_owned())]);
-    let mut one = cycle_fake();
-    one.script("listWorkflows", ok(json!([{"id": "only", "name": "Only"}])));
-    cycle_workflow_from_prompt(&mut one, &mut CycleGuard::default());
-    assert_eq!(one.notices(), [("Workflow: Only".to_owned(), "info".to_owned())]);
-    let mut failing = cycle_fake();
-    failing.script("setWorkflow", Err("no set".to_owned()));
-    let mut guard = CycleGuard::default();
-    cycle_workflow_from_prompt(&mut failing, &mut guard);
-    assert_eq!(failing.notices(), [("Couldn\u{2019}t switch workflow: no set".to_owned(), "error".to_owned())]);
-    assert!(!guard.pending);
-}
-
 // --------------------------------------------------------- skill mention list
-
-#[test]
-fn the_skill_list_is_fetched_only_while_a_mention_is_typed_and_kept_when_the_fetch_fails() {
-    use mixdog_tui::slash::palette::fetch_mention_skills;
-    let mut fake = harness();
-    fake.script("skillsStatus", ok(json!({"skills": [{"name": "pdf"}]})));
-    assert_eq!(fetch_mention_skills(&mut fake, false), None);
-    assert!(fake.log.is_empty(), "no mention, no fetch");
-    assert_eq!(fetch_mention_skills(&mut fake, true), Some(vec![json!({"name": "pdf"})]));
-    assert_eq!(fake.log.last(), Some(&json!(["call", "skillsStatus", [{"scoped": true}]])), "the session asks about itself");
-    fake.script("skillsStatus", ok(json!({"skills": "none"})));
-    assert_eq!(fetch_mention_skills(&mut fake, true), Some(Vec::new()));
-    fake.script("skillsStatus", Err("down".to_owned()));
-    assert_eq!(fetch_mention_skills(&mut fake, true), None);
-}

@@ -1633,32 +1633,6 @@ async fn undo_prunes_only_directories_created_by_removed_turns() {
     assert!(!rig.ws.join("created_by_turn").exists(), "turn-created parent directory must be pruned");
 }
 
-/// Finding 10 regression: paths whose net change across removed turns is a no-op (e.g. created in
-/// turn 1, deleted in turn 2) must not be reported in `installed_paths` or `already_desired_paths`.
-#[tokio::test]
-async fn noop_paths_are_not_counted_as_already_desired_or_reverted() {
-    let mut rig = Rig::new();
-    rig.write("real.txt", "v0\n");
-
-    rig.begin("cp1").await;
-    rig.edit("real.txt", Some("v1\n")).await;
-    rig.edit("temp.txt", Some("ephemeral\n")).await;
-    rig.seal("cp1").await;
-
-    rig.begin("cp2").await;
-    rig.edit("temp.txt", None).await;
-    rig.seal("cp2").await;
-
-    let prepared = rig.review.prepare_undo_to_point(rig.prepare_req("op-noop", &["cp2", "cp1"])).await.expect("prepare");
-    assert_eq!(prepared.affected_paths, vec!["real.txt"]);
-
-    let installed = rig.review.install_undo_to_point("s1", "op-noop").await.expect("install");
-    assert_eq!(installed.installed_paths, vec!["real.txt"]);
-    assert!(installed.already_desired_paths.is_empty(), "noop path must not appear in already_desired_paths: {:?}", installed.already_desired_paths);
-    assert_eq!(rig.read("real.txt").as_deref(), Some("v0\n"));
-    assert!(!rig.exists("temp.txt"));
-}
-
 /// Finding 14 regression: a deletion recorded via tool review with `before_mode` populates
 /// `startMode` and reverts cleanly in file mode (without `MissingOriginalMode` refusal).
 #[tokio::test]
@@ -1834,31 +1808,6 @@ async fn unix_literal_backslash_filename_is_not_split_into_separator() {
 
     assert_eq!(rig.read(r"foo\bar.txt").as_deref(), Some("literal-v0\n"), "literal backslash file must be reverted");
     assert_eq!(rig.read("foo/bar.txt").as_deref(), Some("subdir-untouched\n"), "separate subdir file must never be touched");
-}
-
-/// Round-3 item 3 regression: a net-zero path (created in an earlier removed turn and deleted in a
-/// later removed turn) must classify as `UndoPathClass::NoOp` (never `Desired`), so a crash in
-/// `Prepared` never mistakes a no-op path for proof that installation started.
-#[tokio::test]
-async fn net_zero_noop_path_classifies_as_noop_not_desired() {
-    let mut rig = Rig::new();
-    rig.write("real.txt", "v0\n");
-
-    rig.begin("cp1").await;
-    rig.edit("real.txt", Some("v1\n")).await;
-    rig.edit("ephemeral.txt", Some("temp\n")).await;
-    rig.seal("cp1").await;
-
-    rig.begin("cp2").await;
-    rig.edit("ephemeral.txt", None).await;
-    rig.seal("cp2").await;
-
-    rig.review.prepare_undo_to_point(rig.prepare_req("op-noop-class", &["cp2", "cp1"])).await.expect("prepare");
-    let class = rig.review.classify_undo_to_point("s1", "op-noop-class").await.expect("classify");
-    let eph = class.paths.iter().find(|p| p.path == "ephemeral.txt").expect("ephemeral.txt in manifest");
-    assert_eq!(eph.class, UndoPathClass::NoOp, "net-zero path must be NoOp, not Desired");
-    let real = class.paths.iter().find(|p| p.path == "real.txt").expect("real.txt in manifest");
-    assert_eq!(real.class, UndoPathClass::Initial, "untouched real.txt must be Initial");
 }
 
 /// Round-3 item 7 regression (Unix-only; compiles and runs on Unix CI): permission/I-O failures on

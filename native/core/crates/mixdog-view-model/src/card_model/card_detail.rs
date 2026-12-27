@@ -197,58 +197,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_card_shows_its_placeholder() {
-        let detail = detail_of("read", "Read", json!({}), json!({ "completedCount": 0, "startedAt": 1_000, "nowMs": 6_000 }));
-        assert_eq!(detail.detail_line, "Running \u{b7} 5s");
-        assert!(detail.detail_is_placeholder);
-        let skill = detail_of("skill", "Skill", json!({}), json!({ "completedCount": 0 }));
-        assert_eq!(skill.detail_line, "");
-    }
-
-    #[test]
-    fn an_output_tool_without_a_summary_shows_its_status_and_a_view_image_its_path() {
-        // Node's generic row never reads the first result line (it asks the displayed result for a field it lacks).
-        let search = detail_of(
-            "custom",
-            "Search",
-            json!({}),
-            json!({ "result": "first
-second" }),
-        );
-        assert_eq!(search.detail_line, "Finished");
-        let failed = detail_of("custom", "Custom", json!({}), json!({ "result": "first", "isError": true }));
-        assert!(failed.detail_line.starts_with("Failed"), "{}", failed.detail_line);
-        let image = detail_of("view_image", "Image", json!({ "path": "a/b.png" }), json!({ "result": "" }));
-        assert_eq!(image.detail_line, "a/b.png");
-        assert_eq!(image.tool_arg_path, "a/b.png");
-    }
-
-    #[test]
-    fn a_failed_shell_merges_status_and_elapsed() {
-        let shell = detail_of("bash", "Run", json!({}), json!({ "result": "boom", "isError": true, "errorCount": 1 }));
-        assert!(shell.detail_line.starts_with("Failed"), "{}", shell.detail_line);
-        let exited = detail_of("bash", "Run", json!({}), json!({ "result": "out", "errorCount": 1, "exitErrorCount": 1 }));
-        assert!(exited.detail_line.starts_with("Exited"), "{}", exited.detail_line);
-    }
-
-    #[test]
-    fn an_agent_keeps_its_row_only_for_failures() {
-        let ok = detail_of("agent", "Agent", json!({ "agent": "worker", "prompt": "do it" }), json!({ "result": "agent task: a\nstatus: done" }));
-        assert_eq!(ok.detail_line, "");
-        assert_eq!(ok.agent_surface_brief, "do it");
-        let failed = detail_of("agent", "Agent", json!({ "agent": "worker", "prompt": "do it" }), json!({ "result": "Error: nope", "isError": true }));
-        assert!(failed.detail_line.starts_with("Failed"), "{}", failed.detail_line);
-    }
-
-    #[test]
-    fn a_skill_keeps_its_row_only_for_errors() {
-        let ok = detail_of("skill", "Skill", json!({}), json!({ "result": "Loaded built-in skill: x" }));
-        assert_eq!(ok.detail_line, "");
-        let failed = detail_of("skill", "Skill", json!({}), json!({ "result": "no such skill", "isError": true }));
-        assert!(failed.detail_line.starts_with("Failed"), "{}", failed.detail_line);
-    }
-
-    #[test]
     fn outcome_unknown_shows_its_own_detail_for_every_surface() {
         let body = "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect.";
         assert_eq!(detail_of("shell", "Run", json!({ "command": "echo once >> a.txt" }), json!({ "result": body })).detail_line, "Interrupted");

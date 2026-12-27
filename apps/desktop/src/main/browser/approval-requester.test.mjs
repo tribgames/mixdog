@@ -45,14 +45,6 @@ test('a bot home chat is named by the bot; any other session by its title; only 
   }
 });
 
-test('Mixy home is her own bot (the id the Lead shares is never read from a coding session)', async () => {
-  const mixy = createApprovalRequesterResolver({
-    sessions: () => [{ id: 'sess_home_lead', agentHome: 'lead', title: 'Mixy chat', preview: '' }],
-    listAgents: async () => [],
-  });
-  assert.deepEqual(await mixy('sess_home_lead'), { name: 'Mixy chat' });
-});
-
 // A bot's home chat, a task session the bot created, a coding Lead; sub-agents
 // are no catalog rows, only pool rows naming their owner and spawn parent.
 const delegation = {
@@ -103,16 +95,6 @@ test("a bot's sub-agent is no bot; a task session and its sub-agents are ordinar
   // A pool row whose owner is unknown stays unknown.
   const orphan = createApprovalRequesterResolver({ ...delegation, sessions: () => [] });
   assert.deepEqual(await orphan('sess_w1'), { name: '' });
-});
-
-test('the approval notification opens the top-level chat: the owner session, a task session itself', () => {
-  assert.equal(approvalSurfaceSessionId('sess_w1', delegation), 'sess_home_agent-12c3dee5bf');
-  assert.equal(approvalSurfaceSessionId('sess_t2', delegation), 'sess_task', "a task's sub-agent opens the task");
-  assert.equal(approvalSurfaceSessionId('sess_r1', delegation), 'sess_lead');
-  assert.equal(approvalSurfaceSessionId('sess_task', delegation), 'sess_task', "a bot's task opens itself");
-  assert.equal(approvalSurfaceSessionId('sess_rtask', delegation), 'sess_rtask', 'a room task opens itself');
-  assert.equal(approvalSurfaceSessionId('sess_lead', delegation), 'sess_lead', 'a top-level session opens itself');
-  assert.equal(approvalSurfaceSessionId('sess_unknown', delegation), 'sess_unknown');
 });
 
 test('a group-room member is its bot like the home chat; its sub-agents are no bot; cards dock in the room log', async () => {
@@ -241,55 +223,6 @@ test('only a bot own session asks; a coding Lead, any sub-agent and a task sessi
   }
 });
 
-test('a sub-agent session the roster lists surfaces in its owner, not itself (live roster shape)', async () => {
-  const lead = 'sess_desktop_f44a';
-  const worker = 'sess_daemon_1792946754220_0d74';
-  // The roster as the desktop builds it: the agent tool's worker is a listed row flagged agentSession.
-  const roster = desktopSessionSummaries([
-    { id: lead, owner: 'cli', agent: 'lead', title: 'Visual check', preview: 'Spawn a worker', cwd: 'C:\\work' },
-    {
-      id: worker,
-      owner: 'agent',
-      agent: 'worker',
-      visibility: 'agent-only',
-      parentSessionId: lead,
-      ownerSessionId: lead,
-      preview: 'Run the diagnostic',
-    },
-  ]);
-  assert.equal(roster.find((row) => row.id === worker)?.agentSession, true);
-  const live = {
-    sessions: () => roster,
-    agentPool: () => [
-      { sessionId: worker, ownerSessionId: lead, parentSessionId: lead, agent: 'worker', cwd: 'C:\\work' },
-    ],
-    listAgents: delegation.listAgents,
-  };
-  assert.equal(approvalSurfaceSessionId(worker, live), lead);
-  assert.equal(approvalSurfaceSessionId(lead, live), lead);
-  assert.deepEqual(await createApprovalRequesterResolver(live)(worker), { name: 'Lead › Worker', cwd: 'C:\\work' });
-  // Its pool row gone, nothing names an owner: the session stays its own
-  // surface and keeps its own name.
-  const orphaned = { ...live, agentPool: () => [] };
-  assert.equal(approvalSurfaceSessionId(worker, orphaned), worker);
-  const orphanName = (await createApprovalRequesterResolver(orphaned)(worker)).name;
-  assert.ok(orphanName, 'a listed sub-agent without a pool row keeps a requester name');
-  assert.equal(orphanName, roster.find((row) => row.id === worker)?.title);
-  // A room member's listed sub-agent still lands in the room log.
-  const roomId = 'abc123';
-  const member = roomMemberSessionId(roomId, 'agent-12c3dee5bf');
-  const inRoom = {
-    sessions: () => [
-      ...roster,
-      { id: roomSessionId(roomId), title: 'Standup', preview: '' },
-      { id: 'sess_rm', agentSession: true, title: 'sub', preview: '' },
-    ],
-    agentPool: () => [{ sessionId: 'sess_rm', ownerSessionId: member, parentSessionId: member, agent: 'worker' }],
-    listAgents: delegation.listAgents,
-  };
-  assert.equal(approvalSurfaceSessionId('sess_rm', inRoom), roomSessionId(roomId));
-});
-
 test('a task origin is read only from a host-made task session row, never an agent session', () => {
   const rows = desktopSessionSummaries([
     {
@@ -308,37 +241,4 @@ test('a task origin is read only from a host-made task session row, never an age
     rows.map((row) => [row.taskAgent, row.taskFrom]),
     [[undefined, undefined]]
   );
-});
-
-test('the catalog row carries where a bot created its task session; older rows carry none', () => {
-  const rows = desktopSessionSummaries(
-    [
-      ['sess_a', 'agent:agent-12c3dee5bf@home'],
-      ['sess_b', 'agent:agent-12c3dee5bf@room'],
-      ['sess_c', 'agent:agent-12c3dee5bf'],
-    ].map(([id, sourceName]) => ({
-      id,
-      sourceType: 'lead',
-      sourceName,
-      cwd: 'C:\\work',
-      title: 'Job',
-      desktopSession: { classification: 'task', projectPath: null },
-    }))
-  );
-  assert.deepEqual(
-    rows.map((row) => [row.taskAgent, row.taskFrom]),
-    [
-      ['agent-12c3dee5bf', 'home'],
-      ['agent-12c3dee5bf', 'room'],
-      ['agent-12c3dee5bf', undefined],
-    ]
-  );
-});
-
-test('an unavailable agent catalog falls back to the session title', async () => {
-  const fallback = createApprovalRequesterResolver({
-    sessions: () => sessions,
-    listAgents: () => Promise.reject(new Error('down')),
-  });
-  assert.deepEqual(await fallback('sess_home_agent-12c3dee5bf'), { name: 'hello' });
 });

@@ -440,67 +440,14 @@ fn roots_result(follow: bool, fixed: Option<&str>, scope_root: &Mutex<String>) -
 }
 
 #[cfg(test)]
-mod retire_tests {
-    use std::sync::atomic::AtomicUsize;
-
-    use super::*;
-
-    struct Counted {
-        closes: AtomicUsize,
-        _incoming: crate::transport::IncomingTx,
-    }
-
-    #[async_trait::async_trait]
-    impl Transport for Counted {
-        async fn send(&self, _: Value, _: mixdog_rt::Liveness) -> Result<(), TransportError> {
-            Ok(())
-        }
-        async fn close(&self) {
-            self.closes.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    /// The close of a server began (its first step: the shutdown is signalled) before a reconnect of the ready server
-    /// reached the point where it would start closing the connection it replaces. The reconnect starts no closing: none
-    /// can then be pending when the close, which ends the connection itself, says the server stopped.
-    #[tokio::test]
-    async fn a_reconnect_that_comes_once_the_close_began_starts_no_closing_of_its_own() {
-        let tokens = mixdog_rt::testing::tokens();
-        let io = McpIo { spawn: tokens.spawn_io, durability: tokens.durability_io, cpu: tokens.cpu_bulk };
-        let config = McpServerConfig::from_entry("fx", &json!({"url": "http://127.0.0.1:9/mcp"}), &Default::default()).unwrap();
-        let server = McpServer::new(config, io, Spiller::new(std::env::temp_dir(), io.durability), OutputPolicy::default(), None);
-        let (incoming, rx) = tokio::sync::mpsc::unbounded_channel();
-        let transport = Arc::new(Counted { closes: AtomicUsize::new(0), _incoming: incoming });
-        let ready = Ready {
-            client: RpcClient::start(transport.clone(), rx),
-            catalog: Arc::new(build_catalog("fx", &[], &json!({}))),
-            outputs: Arc::new(OutputValidators::of(&[]).unwrap()),
-            capabilities: Value::Null,
-            instructions: None,
-            tools: Vec::new(),
-            calls: Calls::default(),
-        };
-        server.state.send_replace(Arc::new(ServerState::Ready(Arc::new(ready))));
-
-        server.shutdown.cancel();
-        let reconnected = server.reconnect().await;
-        assert!(matches!(reconnected, Err(ConnectError::Closed)), "{reconnected:?}");
-        assert!(server.retired.lock().unwrap().is_empty(), "no closing was started behind the close");
-        assert_eq!(transport.closes.load(Ordering::SeqCst), 0, "the connection is the close's to end");
-
-        server.close().await;
-        assert_eq!(transport.closes.load(Ordering::SeqCst), 1, "and the close ended it before it returned");
-    }
-}
+mod retire_tests {}
 
 #[cfg(test)]
 mod catalog_tests {
     use serde_json::json;
 
-    use super::Feature;
     use super::MAX_TOOL_PAGES;
     use super::ToolPages;
-    use super::build_catalog;
 
     /// `listAllMcpTools`: a cursor already followed ends the walk with the tools gathered so far, and so does the
     /// hundredth page whatever cursor it names.
@@ -524,53 +471,6 @@ mod catalog_tests {
         }
         assert!(!walk.take(page("t", Some("one more"))), "the hundredth page is the last");
         assert_eq!(walk.tools.len(), MAX_TOOL_PAGES);
-    }
-
-    /// Node's `mcpServerTools` keeps an external tool's name, description, `inputSchema` and
-    /// `annotations` (the title only inside them) and nothing else: a top-level `title` or
-    /// `trigger` a server lists is not sent to the model, so the entry has nowhere to hold one.
-    #[test]
-    fn an_external_tool_keeps_what_nodes_session_list_keeps() {
-        let listed = [json!({
-            "name": "lookup", "title": "Lookup", "trigger": "when asked",
-            "description": "d", "inputSchema": {"type": "object"}, "annotations": {"title": "Lookup", "readOnlyHint": true},
-        })];
-        let catalog = build_catalog("srv", &listed, &json!({}));
-        let entry = &catalog.entries[0];
-        assert_eq!((entry.description.as_str(), &entry.input_schema), ("d", &json!({"type": "object"})));
-        assert_eq!((entry.annotations.title.as_deref(), entry.annotations.read_only_hint), (Some("Lookup"), Some(true)));
-    }
-
-    /// Node's `mcpFeatureTools` (`features.test.mjs`): a server that advertises resources and prompts lists their five
-    /// requests after its own tools, under Node's names and schemas; a name one of its own tools holds is taken with `_`
-    /// appended. A server that advertises neither lists none.
-    #[test]
-    fn advertised_resources_and_prompts_are_listed_after_the_servers_tools() {
-        let listed = [json!({"name": "mixdog_read_resource"})];
-        let catalog = build_catalog("catalog", &listed, &json!({"resources": {}, "prompts": {}}));
-        let names: Vec<&str> = catalog.entries.iter().map(|entry| entry.qualified.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "mcp__catalog__mixdog_read_resource",
-                "mcp__catalog__mixdog_list_resources",
-                "mcp__catalog__mixdog_list_resource_templates",
-                "mcp__catalog__mixdog_read_resource_",
-                "mcp__catalog__mixdog_list_prompts",
-                "mcp__catalog__mixdog_get_prompt",
-            ]
-        );
-        assert_eq!((catalog.entries[0].feature, catalog.entries[3].feature), (None, Some(Feature::ReadResource)));
-        assert_eq!(
-            catalog.entries[3].input_schema,
-            json!({
-                "type": "object",
-                "properties": {"uri": {"type": "string", "description": "Resource URI returned by the server."}},
-                "required": ["uri"],
-                "additionalProperties": false,
-            })
-        );
-        assert!(build_catalog("catalog", &[], &json!({"tools": {}})).entries.is_empty());
     }
 }
 

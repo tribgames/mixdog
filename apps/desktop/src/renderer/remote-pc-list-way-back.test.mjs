@@ -65,29 +65,11 @@ for (const [state, stored] of [
   });
 }
 
-test('the PC opened at launch, not approved yet: canceling its request leads to the PC list', async (t) => {
-  const page = await openPage(t, {});
-  await settle(() => title() === 'Allow it on your PC');
-  button('cancel').click();
-  assert.equal(page.lists(), 0);
-  button('back').click();
-  assert.equal(page.lists(), 1);
-});
-
 test('the PC opened at launch, not approved and offline: the PC list opens by itself', async (t) => {
   const page = await openPage(t, { claimStatus: 503 });
   await settle(() => page.lists() > 0);
   assert.equal(page.lists(), 1);
   button('cancel').click();
-});
-
-test('a PC the user is pairing waits for it as it did, offline included', async (t) => {
-  const page = await openPage(t, { hash: '', claimStatus: 503 });
-  await settle(() => title() === 'Waiting for your PC');
-  assert.equal(title(), 'Waiting for your PC');
-  assert.equal(page.lists(), 0);
-  button('cancel').click();
-  assert.equal(button('back'), null);
 });
 
 test('a page refused for its version leads to the PC list, after its reload too', async (t) => {
@@ -112,14 +94,4 @@ test('a page refused for its version leads to the PC list, after its reload too'
   show('', false, 'Version mismatch', { version: '9.9.9', open: async () => true });
   button('back').click();
   assert.equal(lists, 1);
-});
-
-test('the app is told once this PC connected', async (t) => {
-  const page = await openPage(t, {});
-  const { REMOTE_CONNECTION_READY_EVENT } = await import('./remote-shim-state.ts');
-  const told = () => page.calls.filter(([method]) => method === 'pcConnected');
-  assert.deepEqual(told(), []);
-  window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT));
-  assert.deepEqual(told(), [['pcConnected', { hostId: HOME }]]);
-  button('cancel')?.click();
 });

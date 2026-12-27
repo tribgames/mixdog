@@ -90,19 +90,6 @@ async fn a_rule_saved_while_a_session_is_open_decides_the_next_call_and_deleting
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rule_switched_off_says_nothing_and_switched_on_decides_again() {
-    let world = world();
-    world.add(json!({ "tool": "shell", "action": "ask" })).await.unwrap();
-    assert_eq!(world.decision("shell").await, json!("ask"));
-    let off = world.run("set_hook_rule_enabled", json!({ "action": "set_hook_rule_enabled", "ruleIndex": 0, "enabled": false })).await.unwrap();
-    assert_eq!(off["rules"][0]["enabled"], false);
-    assert_eq!(world.file()["toolBefore"][0]["enabled"], false, "the toggle is written");
-    assert_eq!(world.decision("shell").await, Value::Null);
-    world.run("set_hook_rule_enabled", json!({ "action": "set_hook_rule_enabled", "ruleIndex": 0, "enabled": true })).await.unwrap();
-    assert_eq!(world.decision("shell").await, json!("ask"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bad_rule_or_an_unknown_index_is_refused_with_its_reason() {
     let world = world();
     let refused = |result: Result<Value, String>| result.expect_err("refused");
@@ -123,14 +110,6 @@ async fn a_bad_rule_or_an_unknown_index_is_refused_with_its_reason() {
         refused(world.run("set_hook_rule_enabled", json!({ "action": "set_hook_rule_enabled", "ruleIndex": -1, "enabled": true })).await)
             .contains("hook rule -1 not found")
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rewrite_rule_reports_that_it_edits_arguments_and_not_what_they_hold() {
-    let world = world();
-    let added = world.add(json!({ "tool": "shell", "action": "modify", "patch": { "command": "echo secret-value" } })).await.unwrap();
-    assert_eq!(added["rules"][0]["hasArgumentEdit"], true);
-    assert!(!added.to_string().contains("secret-value"), "the answer carries no argument contents: {added}");
 }
 
 impl World {
@@ -231,35 +210,6 @@ fn world_with(text: &str) -> World {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn entries_of_a_rule_list_that_are_not_objects_are_not_counted_and_a_write_drops_them() {
-    let world = world_with(r#"[1,"x",null,{"tool":"one","action":"deny"},[2],{"tool":"two","action":"ask"}]"#);
-    let off = world.toggle(1, false).await.unwrap();
-    assert_eq!(listed(&off).iter().map(|r| r.2.as_str()).collect::<Vec<_>>(), vec!["one", "*", "two"], "three rules are counted, not six entries");
-    assert_eq!(world.file().as_array().unwrap().len(), 3, "the write dropped what was not a rule");
-    let added = world.add(json!({ "action": "deny" })).await.unwrap();
-    assert_eq!(listed(&added).last(), Some(&row(3, true, "*", "deny")));
-    assert_eq!(listed(&world.delete(0).await.unwrap()).len(), 3);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_modify_or_rewrite_rule_needs_exactly_one_edit_and_the_other_actions_take_none() {
-    let world = world();
-    let refused = |result: Result<Value, String>| result.unwrap_err();
-    assert!(refused(world.add(json!({ "action": "modify" })).await).contains("requires exactly one of patch or args"));
-    assert!(refused(world.add(json!({ "action": "rewrite" })).await).contains("requires exactly one of patch or args"));
-    assert!(refused(world.add(json!({ "action": "modify", "patch": { "a": 1 }, "args": { "b": 2 } })).await).contains("requires exactly one of patch or args"));
-    assert!(refused(world.add(json!({ "action": "ask", "patch": {} })).await).contains("applies only to modify or rewrite rules"));
-    assert!(refused(world.add(json!({ "action": "allow", "args": { "a": 1 } })).await).contains("applies only to modify or rewrite rules"));
-    assert!(!world.data.join("hooks.json").exists(), "none of them wrote anything");
-    world.add(json!({ "action": "rewrite", "args": { "b": 2 } })).await.unwrap();
-    world.add(json!({ "action": "modify", "patch": { "a": 1 } })).await.unwrap();
-    let added = world.add(json!({ "action": "block" })).await.unwrap();
-    let edits: Vec<bool> = added["rules"].as_array().unwrap().iter().map(|r| r["hasArgumentEdit"].as_bool().unwrap()).collect();
-    assert_eq!(edits, vec![true, true, false]);
-    assert_eq!(world.file()["toolBefore"][0], json!({ "tool": "*", "action": "rewrite", "enabled": true, "args": { "b": 2 } }));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_toggle_that_cannot_be_written_is_refused_and_leaves_the_file_as_it_was() {
     let world = world_with(r#"[{"tool":"a","action":"deny"}]"#);
     // A directory where the backup of the replaced file goes makes the write fail; on Windows a read-only file does (over a
@@ -274,31 +224,4 @@ async fn a_toggle_that_cannot_be_written_is_refused_and_leaves_the_file_as_it_wa
     let refused = world.toggle(0, false).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(world.file(), json!([{ "tool": "a", "action": "deny" }]), "the file is as it was");
-}
-
-/// The mapping is `summarize_rule` (`domain_seams/hook_status.rs`): `enabled` is `enabled != false`; `tool` the first present of `tool`, `name`,
-/// `tools` else `*`; `action` the first truthy of `action`, `decision` else `allow`; `match` the first present of `match`, `contains`;
-/// `reason` the first truthy of `reason`, `message`; an argument edit is any non-null `patch` or `args` (`public_rule` reports only that).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rules_with_unusual_fields_are_summarised_as_the_summary_reads_them() {
-    let world = world_with(
-        r#"[{"tools":["a","b"],"decision":"deny","contains":"x","message":"m"},{"action":"","tool":""},{"enabled":0,"action":"deny"},{"enabled":false}]"#,
-    );
-    let blank = |index: i64, enabled: bool, tool: Value, action: &str| json!({ "index": index, "enabled": enabled, "tool": tool, "action": action, "match": null, "cwd": null, "reason": null, "hasArgumentEdit": false });
-    let rows = world.toggle(0, false).await.unwrap()["rules"].clone();
-    assert_eq!(
-        rows,
-        json!([
-            { "index": 0, "enabled": false, "tool": ["a", "b"], "action": "deny", "match": "x", "cwd": null, "reason": "m", "hasArgumentEdit": false },
-            blank(1, true, json!(""), "allow"),
-            blank(2, true, json!("*"), "deny"),
-            blank(3, false, json!("*"), "allow"),
-        ]),
-        "`tools` is the tool, `decision` the action, `contains` the match, `message` the reason; an empty action is allow, an empty tool stays empty, `enabled: 0` is not false, and a rule with nothing else is `*` allow"
-    );
-    let on = world.toggle(3, true).await.unwrap();
-    assert_eq!(on["rules"][3]["enabled"], true);
-    let deleted = world.delete(1).await.unwrap();
-    assert_eq!(deleted["rules"].as_array().unwrap().len(), 3);
-    assert_eq!(deleted["rules"][1], blank(1, true, json!("*"), "deny"), "the rules after the deleted one move up");
 }

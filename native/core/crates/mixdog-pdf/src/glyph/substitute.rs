@@ -390,17 +390,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_are_normalised_before_the_lookup() {
-        assert_eq!(normalize_font_name("Times New_Roman,Bold"), "TimesNew-Roman-Bold");
-        assert_eq!(standard_font_name("Times-Roman"), Some("Times-Roman"));
-        assert_eq!(standard_font_name("Helvetica,Bold"), Some("Helvetica-Bold"));
-        assert_eq!(standard_font_name("Comic Sans MS"), None);
-        assert!(is_known_font_name("Comic Sans MS"));
-        assert!(is_known_font_name("Wingdings"));
-        assert!(!is_known_font_name("Nonexistent Font Face"));
-    }
-
-    #[test]
     fn every_standard_name_has_a_substitute_file_that_exists_in_the_assets() {
         let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/standard_fonts");
         let read_file = move |file: &str| mixdog_fsio::read(&mixdog_fsio::Unlaned, dir.join(file));

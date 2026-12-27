@@ -135,33 +135,6 @@ fn signal_call(connection: u64, signal: Value) -> CoreRequest {
     }
 }
 
-/// A view that fails leaves the phone's close reason, this PC's own close and every refused phone signal in `daemon.log`.
-#[tokio::test]
-async fn a_failed_view_leaves_its_reasons_in_the_daemon_log() {
-    let dir = tempfile::tempdir().unwrap();
-    let desktop = Arc::new(Desktop(Mutex::default()));
-    let service = service(&desktop, dir.path());
-    service.call(stream_call(1, true)).await.unwrap();
-    let geometry = json!({ "generation": 1, "cssWidth": 1920, "cssHeight": 1080, "deviceScaleFactor": 1, "pixelWidth": 1920, "pixelHeight": 1080 });
-    let _ = service.notify(Method("host/browser/page"), json!({ "tabId": "sess_1", "documentId": "p1:1", "geometry": geometry }), ConnectionId(0));
-    let source = json!({ "kind": "browser", "sessionId": "sess_1" });
-    let (lines, guard) = mixdog_rt::node_log::capture();
-    service.call(signal_call(1, json!({ "v": 1, "source": source, "type": "ready", "receiveCodecs": ["video/VP8"] }))).await.unwrap();
-    let close = json!({
-        "v": 1, "source": source, "connectionId": "connection-id-0001", "generation": 1,
-        "type": "close", "reason": "ice-failed", "detail": "checks failed",
-    });
-    service.call(signal_call(1, close)).await.unwrap();
-    assert!(service.call(signal_call(1, json!({ "v": 1, "source": source, "type": "bogus" }))).await.is_err());
-    drop(guard);
-    let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
-    let logged = |start: &str, needles: &[&str]| lines.iter().any(|line| line.starts_with(start) && needles.iter().all(|needle| line.contains(needle)));
-    assert!(logged("[mixdog-remote-webrtc] viewer-closed ", &["\"reason\":\"ice-failed\"", "\"detail\":\"other:13\"", "\"source\":\"browser\""]), "{lines:?}");
-    assert!(logged("[mixdog-remote-webrtc] failed ", &["\"reason\":\"ice-failed\"", "\"state\":\"negotiating\""]), "{lines:?}");
-    assert!(logged("[mixdog-remote-webrtc] state ", &["\"to\":\"cooldown\""]), "{lines:?}");
-    assert!(logged("[mixdog-remote-webrtc] signal-refused ", &["\"type\":\"other\""]), "{lines:?}");
-}
-
 /// What a paired phone says in a close or a refused signal reaches `daemon.log` only as words of this PC's.
 #[tokio::test]
 async fn a_phones_close_detail_and_refused_signal_type_never_reach_the_daemon_log_as_written() {

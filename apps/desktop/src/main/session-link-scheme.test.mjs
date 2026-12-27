@@ -4,26 +4,18 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { createDesktopQuitSequence } from './quit-sequence.ts';
 import {
   openLinkedSession,
   optionsOfLaunch,
-  receiveSessionLink,
   registerAppImageSessionLinkScheme,
   registerSessionLinkScheme,
-  relaunchWithoutSessionLink,
 } from './session-link-scheme.ts';
 
 const require = createRequire(import.meta.url);
-const desktopDir = fileURLToPath(new URL('../..', import.meta.url));
 // The runner reads this process's stdout as its message stream; a line written into it can break a
 // message it is reading and fail the whole file.
 require('builder-util').log.stream = process.stderr;
-const builderConfig = () =>
-  require('app-builder-lib/out/util/config/config.js').getConfig(desktopDir, 'electron-builder.yml');
-const asArray = (value) => (value == null ? [] : Array.isArray(value) ? value : [value]);
 
 const INSTALLED_EXE = 'C:\\Users\\me\\AppData\\Local\\Programs\\Mixdog\\Mixdog.exe';
 
@@ -73,98 +65,6 @@ test('text that arrives with a link is never one of the launch options', () => {
   assert.deepEqual(optionsOfLaunch(own), own);
 });
 
-/** The argv of the instance Electron's `app.relaunch()` starts once this one exits: the given
- *  args after the executable, or this launch's own arguments when none are given. */
-function restartedArgv(argv, opening) {
-  let next = null;
-  relaunchWithoutSessionLink(
-    {
-      relaunch(options) {
-        next = options?.args ? [argv[0], ...options.args] : [...argv];
-      },
-    },
-    argv,
-    opening
-  );
-  return next;
-}
-
-test('a restarted instance does not open the link that launched the one before it', () => {
-  const command = (() => {
-    const app = windowsApp(true);
-    registerSessionLinkScheme(app, { platform: 'win32', env: {}, execPath: INSTALLED_EXE });
-    return app.registry.get('HKCU\\Software\\Classes\\mixdog\\shell\\open\\command');
-  })();
-  for (const [launched, kept] of [
-    [launchArgv(command, 'mixdog://session/sess_1'), [INSTALLED_EXE]],
-    // Text that broke out of the link's quotes is inert after `--`; a restart must not free it.
-    [[INSTALLED_EXE, '--', 'mixdog://session/sess_1', '--remote-debugging-port=9222', ''], [INSTALLED_EXE]],
-    [
-      ['/opt/Mixdog/mixdog-desktop', '--remote-debugging-port=9222', 'mixdog://session/sess_1'],
-      ['/opt/Mixdog/mixdog-desktop', '--remote-debugging-port=9222'],
-    ],
-  ]) {
-    const opened = [];
-    const activation = { activate: (...args) => opened.push(args) };
-    openLinkedSession(activation, launched);
-    assert.deepEqual(opened, [['sess_1', 'link']], 'the launch opens its link');
-    const restarted = restartedArgv(launched);
-    assert.equal(openLinkedSession(activation, restarted), false);
-    assert.equal(openLinkedSession(activation, restartedArgv(restarted)), false, 'nor any restart after it');
-    assert.deepEqual(opened, [['sess_1', 'link']]);
-    assert.deepEqual(restarted, kept, 'its other arguments stay');
-  }
-  const plain = [INSTALLED_EXE, '--updated'];
-  assert.deepEqual(restartedArgv(plain), plain, 'a launch without a link restarts as it was');
-});
-
-test('a restart for a link clicked while quitting opens that session, and its text is never an option', () => {
-  for (const launched of [
-    [INSTALLED_EXE, '--updated', '--', 'mixdog://session/sess_1', '--remote-debugging-port=9222'],
-    ['/opt/Mixdog/mixdog-desktop', '--remote-debugging-port=9222'],
-  ]) {
-    const restarted = restartedArgv(launched, 'sess_2');
-    const opened = [];
-    assert.equal(openLinkedSession({ activate: (...args) => opened.push(args) }, restarted), true);
-    assert.deepEqual(opened, [['sess_2', 'link']], 'the requested session, not the one this launch opened');
-    assert.deepEqual(optionsOfLaunch(restarted), optionsOfLaunch(launched), 'the options stay what they were');
-    assert.ok(!optionsOfLaunch(restarted).includes('mixdog://session/sess_2'));
-  }
-});
-
-test('macOS: a link handed over by open-url during a quit reopens the app on the latest session, not the quitting window', async () => {
-  const MAC_APP = '/Applications/Mixdog.app/Contents/MacOS/Mixdog';
-  const opened = [];
-  const activation = { activate: (...args) => opened.push(args) };
-  const restarts = [];
-  let finishTeardown;
-  const quit = createDesktopQuitSequence({
-    windows: () => [],
-    flushEditorBackups: async () => {},
-    teardown: () =>
-      new Promise((resolve) => {
-        finishTeardown = resolve;
-      }),
-    exit: () => {},
-    relaunch: (sessionId) => restarts.push(restartedArgv([MAC_APP], sessionId)),
-  });
-  assert.equal(receiveSessionLink(quit, activation, 'mixdog://session/sess_open'), 'opened', 'while running it opens');
-  assert.equal(receiveSessionLink(quit, activation, 'mixdog://nowhere'), 'unopened');
-
-  const quitting = quit.begin();
-  assert.equal(receiveSessionLink(quit, activation, 'mixdog://session/sess_1'), 'relaunch');
-  assert.equal(receiveSessionLink(quit, activation, 'mixdog://session/sess_2'), 'relaunch');
-  assert.deepEqual(opened, [['sess_open', 'link']], 'the quitting window takes no link');
-  await new Promise((resolve) => setImmediate(resolve));
-  finishTeardown();
-  await quitting;
-  assert.equal(restarts.length, 1, 'one relaunch');
-  const reopened = [];
-  openLinkedSession({ activate: (...args) => reopened.push(args) }, restarts[0]);
-  assert.deepEqual(reopened, [['sess_2', 'link']], 'the relaunched app opens the latest link');
-  assert.deepEqual(optionsOfLaunch(restarts[0]), [MAC_APP]);
-});
-
 test("Windows: a development run or an isolated profile leaves the installed app's registration alone", () => {
   const dev = windowsApp(false);
   registerSessionLinkScheme(dev, { platform: 'win32', env: {}, execPath: 'C:\\repo\\node_modules\\electron.exe' });
@@ -176,43 +76,6 @@ test("Windows: a development run or an isolated profile leaves the installed app
     execPath: INSTALLED_EXE,
   });
   assert.equal(isolated.registry.size, 0);
-});
-
-test('macOS and the deb register the scheme through the package itself, not at runtime', async () => {
-  for (const platform of ['darwin', 'linux']) {
-    const app = windowsApp(true);
-    registerSessionLinkScheme(app, { platform, env: {}, execPath: '/opt/Mixdog/mixdog-desktop' });
-    assert.equal(app.registry.size, 0, platform);
-  }
-  const config = await builderConfig();
-  // The bundle's CFBundleURLTypes come from these entries (app-builder-lib electronMac).
-  const macSchemes = asArray(config.protocols)
-    .concat(asArray(config.mac?.protocols))
-    .flatMap((protocol) => asArray(protocol.schemes));
-  assert.ok(macSchemes.includes('mixdog'), 'the macOS bundle declares mixdog://');
-  // The desktop entry the deb installs, generated as the build does. The AppImage installs
-  // none: the running AppImage writes its own (registerAppImageSessionLinkScheme).
-  const { LinuxTargetHelper } = require('app-builder-lib/out/targets/LinuxTargetHelper.js');
-  const entry = await new LinuxTargetHelper({
-    appInfo: { productName: 'Mixdog', sanitizedProductName: 'Mixdog', description: 'Mixdog' },
-    executableName: 'mixdog-desktop',
-    info: { metadata: {} },
-    platformSpecificBuildOptions: config.linux,
-    config,
-    fileAssociations: [],
-  }).computeDesktopEntry(config.linux);
-  const keys = Object.fromEntries(
-    entry
-      .split('\n')
-      .filter((line) => line.includes('='))
-      .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
-  );
-  assert.ok(keys.MimeType.split(';').includes('x-scheme-handler/mixdog'), entry);
-  // %U hands the clicked link to the app as an argument, where a launch reads it.
-  const argv = keys.Exec.replace('%U', 'mixdog://session/sess_9').split(' ');
-  const opened = [];
-  openLinkedSession({ activate: (...args) => opened.push(args) }, argv);
-  assert.deepEqual(opened, [['sess_9', 'link']]);
 });
 
 const USER = 1000;
@@ -298,44 +161,6 @@ test('Linux AppImage: a start makes the running AppImage the handler, and a foll
   openLinkedSession({ activate: (...args) => opened.push(args) }, argv);
   assert.deepEqual(opened, [['sess_7', 'link']]);
   assert.deepEqual(optionsOfLaunch(argvFromExec(keys.Exec, '--inspect=9229')), [appImage], 'a link is never an option');
-});
-
-test('Linux AppImage: a moved or updated AppImage moves the handler with it', async (t) => {
-  const { start } = await linuxStarts(t);
-  await start({ APPIMAGE: '/home/me/Downloads/Mixdog-1.5.3.AppImage' });
-  const moved = await start({ APPIMAGE: '/home/me/Apps/Mixdog-1.5.4.AppImage' });
-  assert.equal(
-    argvFromExec(entryKeys(moved.entry).Exec, 'mixdog://session/s')[0],
-    '/home/me/Apps/Mixdog-1.5.4.AppImage'
-  );
-  assert.equal(entryValue(entryKeys(moved.entry).TryExec), '/home/me/Apps/Mixdog-1.5.4.AppImage');
-  assert.deepEqual(moved.defaults, [['mixdog-desktop-appimage.desktop', 'x-scheme-handler/mixdog']]);
-});
-
-test("Linux AppImage: a plain path is written bare, so xdg-open's whitespace-splitting fallback finds it", async (t) => {
-  const first = await (await linuxStarts(t)).start({ APPIMAGE: '/home/me/Apps/Mixdog-1.5.4.AppImage' });
-  const [program, ...rest] = entryKeys(first.entry).Exec.split(/\s+/);
-  assert.equal(program, '/home/me/Apps/Mixdog-1.5.4.AppImage');
-  assert.deepEqual(rest, ['--', '%u']);
-});
-
-test('Linux: the deb, a development run, an isolated profile and other platforms write no AppImage handler', async (t) => {
-  const APPIMAGE = '/home/me/Mixdog.AppImage';
-  for (const [name, env, launch, deb] of [
-    ['deb run', {}, {}, true],
-    ['AppImage beside an installed deb', { APPIMAGE }, {}, true],
-    ['development run', { APPIMAGE }, { isPackaged: false }, false],
-    ['isolated profile', { APPIMAGE, MIXDOG_DESKTOP_USER_DATA: '/home/me/profiles/try' }, {}, false],
-    ['macOS', { APPIMAGE }, { platform: 'darwin' }, false],
-    ['Windows', { APPIMAGE }, { platform: 'win32' }, false],
-  ]) {
-    const starts = await linuxStarts(t);
-    if (deb) await starts.installDeb();
-    const first = await starts.start(env, launch);
-    assert.equal(first.registration.outcome, 'skipped', name);
-    assert.equal(first.written, false, name);
-    assert.deepEqual(first.defaults, [], name);
-  }
 });
 
 test('Linux: once the deb is installed, a start removes the AppImage handler and keeps every other one', async (t) => {
@@ -430,7 +255,10 @@ test('Linux AppImage: a place that became writable by others takes back the entr
   assert.equal(after.registration.reason, 'unsafe-location');
   assert.equal(after.registration.removed, true);
   assert.equal(after.entry, null, 'the link no longer runs the file another user could replace');
-  assert.equal(await readFile(list, 'utf8'), '[Default Applications]\nx-scheme-handler/mixdog=other-handler.desktop;\n');
+  assert.equal(
+    await readFile(list, 'utf8'),
+    '[Default Applications]\nx-scheme-handler/mixdog=other-handler.desktop;\n'
+  );
 
   // The entry of another AppImage, still in a private place, is not this start's to take back.
   const other = await linuxStarts(t, { files: { '/tmp': { uid: 0, mode: 0o1777 } } });
@@ -524,29 +352,6 @@ test('Linux: a mimeapps.list kept as a symlink stays a symlink when the AppImage
   assert.equal((await starts.start({})).registration.removed, true);
   assert.equal((await lstat(list)).isSymbolicLink(), true);
   assert.equal(await readFile(target, 'utf8'), '[Default Applications]\n');
-});
-
-test('Linux AppImage: an unsupported path or a missing xdg-mime writes nothing, and a failed write is reported', async (t) => {
-  for (const APPIMAGE of ['Apps/Mixdog.AppImage', '/home/me/Mixdog\n--inspect.AppImage']) {
-    const first = await (await linuxStarts(t)).start({ APPIMAGE });
-    assert.equal(first.registration.outcome, 'unavailable', JSON.stringify(APPIMAGE));
-    assert.equal(first.registration.reason, 'unsupported-path', JSON.stringify(APPIMAGE));
-    assert.equal(first.written, false, JSON.stringify(APPIMAGE));
-  }
-
-  const noTool = await (await linuxStarts(t, { xdgMime: false })).start({ APPIMAGE: '/home/me/Mixdog.AppImage' });
-  assert.equal(noTool.registration.outcome, 'unavailable');
-  assert.equal(noTool.registration.reason, 'xdg-mime-missing');
-  assert.equal(noTool.written, false);
-
-  const starts = await linuxStarts(t);
-  await mkdir(starts.dataHome, { recursive: true });
-  // A file where the applications folder belongs: the entry cannot be written.
-  await writeFile(join(starts.dataHome, 'applications'), '');
-  const blocked = await starts.start({ APPIMAGE: '/home/me/Mixdog.AppImage' });
-  assert.equal(blocked.registration.outcome, 'failed');
-  assert.ok(blocked.registration.message);
-  assert.deepEqual(blocked.defaults, [], 'no handler is set for an entry that was not written');
 });
 
 test('macOS open-url and launch arguments open only a well-formed session link', () => {

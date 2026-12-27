@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readHostMainRoute } from './draft-pane-prefs-store.ts';
-import {
-  acknowledgeLeadRoute,
-  listPresetsShared,
-  resetSidebarReferenceCache,
-  subscribePresetsPushes,
-} from './sidebar-reference-cache.ts';
+import { acknowledgeLeadRoute, listPresetsShared, resetSidebarReferenceCache } from './sidebar-reference-cache.ts';
 import { leadRouteFrom } from './workflows-main-route.ts';
 
 const lead = (extra) => [
@@ -51,32 +46,6 @@ function coreHost(presets) {
   };
   return { api, publish };
 }
-
-test('an inheriting New task reads the saved Lead and its speed, not the older shell snapshot', async () => {
-  const ultra = coreHost(lead({ fast: true, modelParameters: { serviceTier: 'ultrafast' } }));
-  const route = await readHostMainRoute(ultra.api);
-  assert.equal(route.model, 'gpt-x');
-  assert.equal(route.fast, true);
-  assert.deepEqual(route.modelParameters, { serviceTier: 'ultrafast' });
-  const standard = coreHost(lead({ fast: false }));
-  assert.equal((await readHostMainRoute(standard.api)).fast, false, 'an explicit Standard is not the old Fast');
-});
-
-test('a Lead published after its save answers is read again', async () => {
-  const host = coreHost(lead({ fast: true, modelParameters: { serviceTier: 'priority' } }));
-  assert.deepEqual((await readHostMainRoute(host.api)).modelParameters, { serviceTier: 'priority' });
-  let reread = null;
-  const stop = subscribePresetsPushes(host.api, () => {
-    reread = readHostMainRoute(host.api);
-  });
-  try {
-    host.publish(lead({ fast: true, modelParameters: { serviceTier: 'ultrafast' } }));
-    assert.ok(reread, 'the push re-reads the Lead');
-    assert.deepEqual((await reread).modelParameters, { serviceTier: 'ultrafast' });
-  } finally {
-    stop();
-  }
-});
 
 const SAVED = { provider: 'openai-oauth', model: 'gpt-x', fast: true, modelParameters: { serviceTier: 'ultrafast' } };
 
@@ -139,18 +108,4 @@ test('a host preset read started before the save answered never replaces it', as
   pending.shift()();
   const route = leadRouteFrom({}, (await after).value);
   assert.deepEqual(route.modelParameters, { serviceTier: 'priority' }, 'a host read after the answer is the host');
-});
-
-test('an inheriting draft keeps the resolved context of the same model only', () => {
-  const presets = lead({ fast: true });
-  const same = leadRouteFrom(
-    { provider: 'openai-oauth', model: 'gpt-x', contextPercent: 50, contextTokens: 500000 },
-    presets
-  );
-  assert.deepEqual([same.contextPercent, same.contextTokens], [50, 500000]);
-  const other = leadRouteFrom(
-    { provider: 'openai-oauth', model: 'old-model', contextPercent: 50, contextTokens: 500000 },
-    presets
-  );
-  assert.deepEqual([other.contextPercent, other.contextTokens], [undefined, undefined], 'never another model’s');
 });

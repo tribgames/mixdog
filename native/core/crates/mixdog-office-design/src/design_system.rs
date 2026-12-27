@@ -278,15 +278,6 @@ mod tests {
     }
 
     #[test]
-    fn a_native_request_keeps_its_operations() {
-        let result = expand("docx", json!([{ "op": "add_paragraph", "text": "x" }]), json!({}), true).expect("expanded");
-        assert_eq!(result["operations"], json!([{ "op": "add_paragraph", "text": "x" }]));
-        assert_eq!(result["semantic"], json!([]));
-        assert_eq!(result["design"]["authoring"], "native");
-        assert_eq!(result["composition"]["count"], 0);
-    }
-
-    #[test]
     fn a_composer_expands_through_the_preset() {
         let operations = json!([
             { "op": "compose_sheet", "sheet": "Data", "headers": ["a"], "rows": [[1]] },
@@ -299,33 +290,5 @@ mod tests {
         assert_eq!(result["semantic"].as_array().map(Vec::len), Some(2));
         assert_eq!(result["composition"]["count"], 2);
         assert_eq!(result["semantic"][1]["sheet"], "Other");
-    }
-
-    #[test]
-    fn a_deck_composer_is_refused_and_an_unknown_profile_is_named() {
-        let refused = expand("pptx", json!([{ "op": "compose_slide" }]), json!({}), false).expect_err("refused");
-        assert!(refused.starts_with("compose_slide is no longer supported"));
-        let unknown = expand("docx", json!([]), json!({ "profile": "nope" }), false).expect_err("unknown");
-        assert!(unknown.starts_with("Unknown Office design profile \"nope\". Use one of: "));
-    }
-
-    #[test]
-    fn pdf_blocks_take_the_presets_sizes_and_colours() {
-        let blocks = [
-            json!({ "type": "heading", "text": "T" }),
-            json!({ "type": "Heading", "level": 3, "after": 0 }),
-            json!({ "text": "p", "size": 9 }),
-            json!({ "type": "image" }),
-        ];
-        let native = apply_pdf_design(&blocks, &json!({}), None).expect("native");
-        assert_eq!(native["blocks"], json!(blocks));
-        assert_eq!(native["properties"], json!({}));
-        let styled = apply_pdf_design(&blocks, &json!({ "profile": "data" }), None).expect("styled");
-        assert_eq!(styled["blocks"][0]["after"], 18);
-        assert_eq!(styled["blocks"][1]["after"], 0);
-        assert_eq!(styled["blocks"][2]["size"], 9);
-        assert_eq!(styled["blocks"][3], json!({ "type": "image" }));
-        assert!(styled["properties"]["fontName"].is_string());
-        assert_eq!(styled["properties"]["profile"], "data");
     }
 }

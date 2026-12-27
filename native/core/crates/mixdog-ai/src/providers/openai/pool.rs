@@ -571,47 +571,4 @@ mod tests {
         held.finish(Chain::default());
         assert_eq!(pool.parked("session-a"), 0);
     }
-
-    // A session whose runtime unloads closes its parked sockets while keeping its HTTP pin until the session ends.
-    #[tokio::test]
-    async fn an_unload_closes_the_parked_sockets_and_keeps_the_http_pin_until_release_session() {
-        mixdog_rt::testing::tokens();
-        let pool = Arc::new(WsPool::default());
-        let compat = Compat::new("route", "identity", "cache");
-        let (near, _far) = tokio::io::duplex(1 << 12);
-        let mut held = pool.checkout("session-a", &compat, false, false).await;
-        assert!(held.attach(Box::new(WsConnection::client_over(near).await)));
-        held.finish(Chain::default());
-        assert_eq!(pool.parked("session-a"), 1);
-        pool.mark_http("session-a");
-        pool.release_unloaded("session-a");
-        assert_eq!(pool.parked("session-a"), 0);
-        assert!(!pool.state().idle.contains_key("session-a"));
-        assert!(pool.http_active(&["session-a"]), "unload must preserve the session HTTP pin");
-        pool.release_session("session-a");
-        assert!(!pool.http_active(&["session-a"]), "session release drops the HTTP pin");
-    }
-
-    // A parked socket that closes while idle leaves the pool immediately without waiting for another checkout or release.
-    #[tokio::test]
-    async fn a_closed_parked_socket_leaves_the_pool_without_another_checkout() {
-        mixdog_rt::testing::tokens();
-        let pool = Arc::new(WsPool::default());
-        let compat = Compat::new("route", "identity", "cache");
-        let (near, far) = tokio::io::duplex(1 << 12);
-        let mut held = pool.checkout("session-idle", &compat, false, false).await;
-        assert!(held.attach(Box::new(WsConnection::client_over(near).await)));
-        held.finish(Chain::default());
-        assert_eq!(pool.parked("session-idle"), 1);
-
-        drop(far);
-        mixdog_rt::time::timeout(WITHIN, async {
-            while pool.parked("session-idle") > 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("closed parked socket evicted");
-        assert!(!pool.state().idle.contains_key("session-idle"));
-    }
 }

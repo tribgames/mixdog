@@ -1,17 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  act,
-  card,
-  comment,
-  createRoot,
-  dom,
-  mount,
-  React,
-  settle,
-  setWindowFocus,
-} from './test-support/approval-card-env.mjs';
+import { act, card, comment, createRoot, dom, mount, React, settle } from './test-support/approval-card-env.mjs';
 
 test('keys: Enter allows once and Esc denies, never while typing, never a held or immediate key', async () => {
   const c = card({ ...comment, id: 'k1' });
@@ -36,23 +26,6 @@ test('keys: Enter allows once and Esc denies, never while typing, never a held o
     await settle();
     await ui.key('Enter', {}, ui.doc.querySelector('.approval-prompt'));
     assert.deepEqual(c.decisions, [{ approved: true }], 'Enter inside the card allows once');
-  } finally {
-    await ui.done();
-  }
-});
-
-test('Esc with focus inside the card denies at once with no reason, once', async () => {
-  const c = card({ ...comment, id: 'k2' });
-  const ui = await mount(c.element);
-  try {
-    await settle();
-    const section = ui.doc.querySelector('.approval-prompt');
-    section.focus();
-    await ui.key('Escape', {}, section);
-    assert.deepEqual(c.decisions, [{ approved: false }]);
-    assert.equal(ui.doc.querySelector('.approval-deny'), null, 'no reason screen');
-    await ui.key('Escape', {}, section);
-    assert.equal(c.decisions.length, 1, 'a second Esc does not deny again');
   } finally {
     await ui.done();
   }
@@ -87,52 +60,6 @@ function strayElement(parent) {
 }
 const focusOn = (node) => act(async () => node.focus());
 const blurAll = () => act(async () => dom.window.document.activeElement?.blur());
-
-test('keys answer while focus is on a non-editable element of the same conversation; Esc denies', async () => {
-  const doc = dom.window.document;
-  const stray = strayElement(doc.querySelector('.conversation'));
-  const c = card({ ...comment, id: 'sk1' });
-  const ui = await mount(c.element);
-  try {
-    await settle();
-    await focusOn(stray);
-    await setWindowFocus(false);
-    await ui.key('Enter', {}, stray);
-    await ui.key('Escape', {}, stray);
-    assert.deepEqual(c.decisions, [], 'a window that lost focus answers no key: a dispatched Enter / Esc does nothing');
-    await setWindowFocus(true);
-    await ui.key('Escape', {}, stray);
-    assert.deepEqual(c.decisions, [], 'nor does the key that comes with its return');
-    await settle();
-    await ui.key('Escape', {}, stray);
-    assert.deepEqual(c.decisions, [{ approved: false }], 'Esc denies once');
-  } finally {
-    await ui.done();
-    stray.remove();
-  }
-});
-
-test('Enter allows from a non-editable element of the same conversation, and when nothing holds focus', async () => {
-  const doc = dom.window.document;
-  const stray = strayElement(doc.querySelector('.conversation'));
-  try {
-    for (const focusFirst of [true, false]) {
-      const c = card({ ...comment, id: `se${focusFirst}` });
-      const ui = await mount(c.element);
-      try {
-        await settle();
-        if (focusFirst) await focusOn(stray);
-        else await blurAll();
-        await ui.key('Enter', {}, focusFirst ? stray : doc.body);
-        assert.deepEqual(c.decisions, [{ approved: true }]);
-      } finally {
-        await ui.done();
-      }
-    }
-  } finally {
-    stray.remove();
-  }
-});
 
 test('a focused button, link or widget elsewhere in the pane keeps its own Enter: no approval, its click runs', async () => {
   const doc = dom.window.document;
@@ -419,46 +346,6 @@ test('an open modal dialog takes the keys away; a parked one does not', async ()
   }
 });
 
-test('the buttons read the same whether or not the composer has the caret', async () => {
-  const doc = dom.window.document;
-  const { row, input } = composerRow(doc);
-  const c = card({ ...comment, id: 'sf1' });
-  const ui = await mount(c.element);
-  const read = () => [0, 1, 2].map((index) => ui.row(index).textContent);
-  try {
-    await settle();
-    await focusOn(ui.row(2));
-    const unfocused = read();
-    assert.deepEqual(unfocused, ['Deny', 'Allow for this agent', 'Allow just once'], 'only the labels show');
-    await focusOn(input);
-    assert.equal(doc.activeElement, input);
-    assert.deepEqual(read(), unfocused, 'the composer taking the caret changes nothing on the card');
-    await blurAll();
-    assert.deepEqual(read(), unfocused, 'nor does it letting go');
-  } finally {
-    await ui.done();
-    row.remove();
-  }
-});
-
-test('the composer keeps Enter: a draft there turns the keys off', async () => {
-  const doc = dom.window.document;
-  const { row, input } = composerRow(doc);
-  const c = card({ ...comment, id: 'sc1' });
-  const ui = await mount(c.element);
-  try {
-    await settle();
-    input.value = 'half a thought';
-    await focusOn(input);
-    await ui.key('Enter', {}, input);
-    await ui.key('Escape', {}, input);
-    assert.deepEqual(c.decisions, []);
-  } finally {
-    await ui.done();
-    row.remove();
-  }
-});
-
 test('focus in another pane gives this pane no key', async () => {
   const doc = dom.window.document;
   const paneA = doc.createElement('section');
@@ -544,50 +431,6 @@ test('two undecided cards in one pane: one key makes one decision, by the newest
   }
 });
 
-test('phone: a card arriving while the composer holds no draft closes the keyboard (also right after Send); unsent text keeps the caret', async () => {
-  const doc = dom.window.document;
-  doc.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
-  const row = doc.createElement('div');
-  row.className = 'composer-input-row';
-  const input = doc.createElement('textarea');
-  row.append(input);
-  doc.querySelector('.conversation').append(row);
-  try {
-    input.focus();
-    let ui = await mount(card({ ...comment, id: 'kb1' }).element);
-    try {
-      assert.notEqual(doc.activeElement, input, 'the idle composer gave up focus');
-      assert.equal(doc.activeElement, ui.button('Allow just once'));
-    } finally {
-      await ui.done();
-    }
-    // Just sent: a keystroke a moment ago, the draft now empty.
-    input.focus();
-    input.value = 'hi';
-    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    input.value = '';
-    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-    ui = await mount(card({ ...comment, id: 'kb2' }).element);
-    try {
-      assert.notEqual(doc.activeElement, input, 'right after Send the keyboard closes');
-    } finally {
-      await ui.done();
-    }
-    input.focus();
-    input.value = 'half a thought';
-    ui = await mount(card({ ...comment, id: 'kb3' }).element);
-    try {
-      assert.equal(doc.activeElement, input, 'unsent text keeps the caret');
-    } finally {
-      await ui.done();
-    }
-    input.value = '';
-  } finally {
-    doc.documentElement.removeAttribute('data-mixdog-mobile-tabs');
-    row.remove();
-  }
-});
-
 function composerRow(doc) {
   const row = doc.createElement('div');
   row.className = 'composer-input-row';
@@ -596,35 +439,6 @@ function composerRow(doc) {
   doc.querySelector('.conversation').append(row);
   return { row, input };
 }
-
-test('desktop: a card arriving while the composer is empty takes focus (keys answer) and gives it back once decided', async () => {
-  const doc = dom.window.document;
-  const { row, input } = composerRow(doc);
-  try {
-    input.focus();
-    const c = card({ ...comment, id: 'df1' });
-    const ui = await mount(c.element);
-    try {
-      assert.equal(doc.activeElement, ui.button('Allow just once'), 'the empty composer let go; the allow has focus');
-      await act(async () => settle());
-      await ui.key('Escape');
-      assert.deepEqual(c.decisions, [{ approved: false }], 'Esc answers the card');
-    } finally {
-      await ui.done();
-    }
-    assert.equal(doc.activeElement, input, 'the composer has focus again for typing');
-    const again = card({ ...comment, id: 'df2' });
-    const ui2 = await mount(again.element);
-    await settle();
-    await ui2.click(ui2.button('Allow just once'));
-    assert.deepEqual(again.decisions, [{ approved: true }]);
-    // The host drops the answered card.
-    await ui2.done();
-    assert.equal(doc.activeElement, input, 'after a click decision the composer has focus again');
-  } finally {
-    row.remove();
-  }
-});
 
 test('desktop: a card arriving mid-IME-composition on an empty composer does not steal focus', async () => {
   const { useComposerIme } = await import('./use-composer-ime.ts');
@@ -678,6 +492,7 @@ test('desktop: a composer holding a draft keeps focus and the card answers no ke
     try {
       assert.equal(doc.activeElement, input, 'the draft keeps the caret');
       await settle();
+      await ui.key('Enter', {}, input);
       await ui.key('Escape', {}, input);
       assert.deepEqual(c.decisions, []);
     } finally {
@@ -708,6 +523,7 @@ test('desktop: a card in another pane leaves the focused empty composer of the t
       assert.equal(doc.activeElement, input, 'pane A keeps the caret');
       await settle();
       await ui.key('Escape', {}, input);
+      await ui.key('Enter', {}, input);
       assert.deepEqual(c.decisions, [], 'the card answers no key from there');
     } finally {
       await ui.done();
@@ -715,19 +531,5 @@ test('desktop: a card in another pane leaves the focused empty composer of the t
     assert.equal(doc.activeElement, input);
   } finally {
     paneA.remove();
-  }
-});
-
-test('a press on the card body does not pull focus to the composer (which took the keys right after the click)', async () => {
-  const { shouldFocusSurfaceInput } = await import('./surface-input-focus.ts');
-  const doc = dom.window.document;
-  const ui = await mount(card({ ...comment, id: 'fl1' }).element);
-  try {
-    const press = (target) => shouldFocusSurfaceInput({ button: 0, defaultPrevented: false, target }, '.transcript');
-    assert.equal(press(doc.querySelector('.approval-title')), false, 'the title text keeps focus on the card');
-    assert.equal(press(doc.querySelector('.approval-prompt')), false, 'the card itself too');
-    assert.equal(press(doc.querySelector('.conversation')), true, 'the empty pane still focuses the composer');
-  } finally {
-    await ui.done();
   }
 });

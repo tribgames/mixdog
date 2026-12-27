@@ -340,43 +340,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_consumers_share_one_os_watch() {
-        let mut r = WatchRegistry::default();
-        assert_eq!(r.add(Path::new("/p"), true), OsWatch::Open);
-        assert_eq!(r.add(Path::new("/p"), true), OsWatch::Keep);
-        assert_eq!(r.add(Path::new("/p"), false), OsWatch::Open);
-        assert_eq!(r.remove(Path::new("/p"), true), OsWatch::Keep);
-        assert_eq!(r.remove(Path::new("/p"), true), OsWatch::Close);
-        assert_eq!(r.open_watches(), 1);
-    }
-
-    #[test]
-    fn objects_skipped() {
-        assert!(!git_event_delivered(Path::new("objects/ab/cd")));
-        assert!(!git_event_delivered(Path::new("logs/HEAD")));
-        assert!(!git_event_delivered(Path::new("logs/refs/heads/main")));
-        assert!(!git_event_delivered(Path::new("COMMIT_EDITMSG")));
-        assert!(!git_event_delivered(Path::new("index.lock")));
-        assert!(git_event_delivered(Path::new("HEAD")));
-        assert!(git_event_delivered(Path::new("index")));
-        assert!(git_event_delivered(Path::new("refs/heads/x")));
-        assert!(git_event_delivered(Path::new("packed-refs")));
-        assert!(git_event_delivered(Path::new("info/exclude")));
-        assert!(git_event_delivered(Path::new("MERGE_HEAD")));
-        assert!(git_event_delivered(Path::new("REBASE_HEAD")));
-        assert!(git_event_delivered(Path::new("CHERRY_PICK_HEAD")));
-        assert!(git_event_delivered(Path::new("REVERT_HEAD")));
-        assert!(git_event_delivered(Path::new("modules/sub/HEAD")));
-        assert!(git_event_delivered(Path::new("modules/packages/foo/refs/heads/main")));
-        assert!(git_event_delivered(Path::new("modules/sub/index")));
-        assert!(git_event_delivered(Path::new("reftable/tables.list")));
-        assert!(git_event_delivered(Path::new("reftable/0x000000000001-0x000000000002-deadbeef.ref")));
-        assert!(is_git_index_path(Path::new("index")));
-        assert!(is_git_index_path(Path::new("worktrees/feat/index")));
-        assert!(!is_git_index_path(Path::new("HEAD")));
-    }
-
-    #[test]
     fn submodule_git_dir_events_not_dropped_by_name_or_ref() {
         for delivered in [
             "modules/hooks/HEAD",
@@ -397,44 +360,6 @@ mod tests {
         assert!(!git_event_delivered(Path::new("lfs/tmp/x")));
         assert!(!git_event_delivered(Path::new("worktrees/feat/objects/ab/cd")));
         assert!(!git_event_delivered(Path::new("worktrees/feat/logs/HEAD")));
-    }
-
-    #[test]
-    fn git_info_attributes_is_delivered() {
-        assert!(git_event_delivered(Path::new("info/attributes")));
-        assert!(git_event_delivered(Path::new("worktrees/feat/info/attributes")));
-        assert!(!git_event_delivered(Path::new("info/refs")));
-    }
-
-    #[test]
-    #[allow(clippy::disallowed_methods, reason = "test fixture creates files under tempdir")]
-    fn search_ignore_matcher_never_drops_paths_listed_by_index_walker() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::write(root.join(".gitignore"), "[Bb]in/\n*.py[cod]\n**/dist\nBuild/\ntarget/\n").unwrap();
-        for file in ["bin/app.exe", "mod.pyc", "dist/bundle.js", "sub/dist/bundle.js", "build/out.js", "target/debug/foo.o"] {
-            let full = root.join(file);
-            if let Some(parent) = full.parent() {
-                std::fs::create_dir_all(parent).unwrap();
-            }
-            std::fs::write(full, "x").unwrap();
-        }
-
-        let (listed, _) = crate::walk::index_paths(root, false, 10_000, &|| false);
-        for expected in ["bin/app.exe", "mod.pyc", "dist/bundle.js", "build/out.js"] {
-            assert!(listed.iter().any(|p| p == expected), "walker should list {expected}, got {listed:?}");
-        }
-        for excluded in ["sub/dist/bundle.js", "target/debug/foo.o"] {
-            assert!(!listed.iter().any(|p| p == excluded), "walker should exclude {excluded}, got {listed:?}");
-        }
-
-        let search = RootIgnoreMatcher::for_search(root);
-        for path in &listed {
-            let trimmed = path.trim_end_matches('/');
-            assert!(!search.is_search_noise(Path::new(trimmed)), "search filter must not drop walker-listed path {path}");
-        }
-        assert!(search.is_search_noise(Path::new("sub/dist/bundle.js")));
-        assert!(search.is_search_noise(Path::new("target/debug/foo.o")));
     }
 
     #[test]

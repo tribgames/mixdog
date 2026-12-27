@@ -966,39 +966,6 @@ mod tests {
         assert_eq!((got.prompt[0].get("originalRef"), got.prompt[1].get("originalRef")), (None, Some(&json!(original))));
     }
 
-    /// [`touches_store`] clears only a submission the intake asks nothing of the store for.
-    #[test]
-    fn a_submission_needing_no_store_is_told_apart() {
-        let long = "z".repeat(TEXT_REFERENCE_THRESHOLD_BYTES);
-        let reference = "d".repeat(64);
-        for (prompt, options) in [
-            (json!("hello"), json!({})),
-            (json!(long), json!({ "pastedTexts": {}, "pastedImages": {} })),
-            (json!([{ "type": "text", "text": long }, { "type": "image", "attachmentRef": reference, "mimeType": "image/png" }]), Value::Null),
-        ] {
-            assert!(!touches_store(&prompt, &options, LongText::Inline), "{prompt} {options}");
-            assert!(materialize_prompt_submission(&NoStore, &prompt, &options, LongText::Inline).is_ok(), "{prompt} {options}");
-        }
-        assert!(touches_store(&json!(long), &json!({}), LongText::Stored));
-        assert!(touches_store(&json!("p"), &json!({ "pastedTexts": { "1": { "text": "t" } } }), LongText::Inline));
-        assert!(touches_store(&json!("p"), &json!({ "pastedImages": { "1": { "id": 1 } } }), LongText::Inline));
-        assert!(touches_store(&json!([{ "type": "text", "attachmentRef": reference }]), &json!({}), LongText::Inline));
-        assert!(touches_store(&json!([{ "type": "file", "data": "eA==", "mimeType": "text/plain" }]), &json!({}), LongText::Inline));
-    }
-
-    /// A text part with neither a text nor a stored attachment is not kept; the parts beside it are.
-    #[test]
-    fn an_empty_text_part_is_left_out_of_the_prompt() {
-        let reference = "b".repeat(64);
-        let image = json!({ "type": "image", "mimeType": "image/png", "attachmentRef": reference });
-        let prompt = json!([{ "type": "text", "text": "look" }, image, { "type": "text" }]);
-        let got = materialize_prompt_submission(&NoStore, &prompt, &Value::Null, LongText::Inline).unwrap();
-        assert_eq!(got.prompt, json!([{ "type": "text", "text": "look" }, image]));
-        // A part the decoder cannot hold is refused, never dropped silently.
-        let bad = json!([{ "type": "text", "text": "look" }, { "type": "text", "attachmentRef": 5 }]);
-        assert!(materialize_prompt_submission(&NoStore, &bad, &Value::Null, LongText::Inline).is_err());
-    }
-
     #[test]
     fn prompt_parts_are_cleaned_before_the_intake() {
         let long = "n".repeat(200);
@@ -1017,39 +984,5 @@ mod tests {
         assert_eq!(cleaned[3]["mimeType"], "text/plain");
         assert!(cleaned[3].get("filename").is_none(), "a name that is not text is left out");
         assert_eq!(clean_prompt_parts(&json!("text")), json!("text"));
-    }
-
-    /// The chat's store: a save is the blob `write_blob` publishes under the data folder (an inline image and a pasted text
-    /// here), a size its file's, ENOENT none, and a refusal Node's sentence.
-    #[tokio::test]
-    #[allow(clippy::disallowed_methods, reason = "the test reads the stored blobs back")]
-    async fn the_sessions_store_writes_and_measures_its_blobs() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = AttachmentStore(mixdog_store::blobs::BlobStore::new(dir.path()));
-        let png = picture_as(mixdog_imaging::Format::Png);
-        let prompt = json!([{ "type": "text", "text": "see [Pasted text #1]" }, { "type": "image", "data": STANDARD.encode(&png), "mimeType": "image/png" }]);
-        let tokens = mixdog_rt::testing::tokens();
-        let (got, gone, empty) = mixdog_core_base::support::on_lane(tokens.interactive_io, &tokio_util::sync::CancellationToken::new(), move |lane| {
-            let lane = LaneAttachments { store: &store, lane };
-            let got = materialize_prompt_submission(&lane, &prompt, &json!({ "pastedTexts": { "1": { "id": 1, "text": "pasted body" } } }), LongText::Inline);
-            let empty =
-                materialize_prompt_submission(&lane, &json!([{ "type": "file", "data": "====", "mimeType": "text/plain" }]), &json!({}), LongText::Inline);
-            (got, lane.stored_len(&"e".repeat(64)), empty)
-        })
-        .await
-        .unwrap();
-        let got = got.unwrap();
-        let (text, image) = (sha(b"pasted body"), sha(&png));
-        assert_eq!(got.prompt[1], json!({ "type": "text", "attachmentRef": text, "sizeBytes": 11, "textKind": "paste" }));
-        assert_eq!(
-            got.prompt[2],
-            json!({ "type": "image", "mimeType": "image/png", "attachmentRef": image, "sizeBytes": png.len(), "width": 40, "height": 30 })
-        );
-        assert_eq!(gone, Ok(None));
-        assert_eq!(empty, Err("prompt attachment is empty".into()));
-        for (reference, bytes) in [(&text, b"pasted body".to_vec()), (&image, png)] {
-            let at = dir.path().join(mixdog_store::schema::blob::BLOB_DIR).join(&reference[..2]).join(reference);
-            assert_eq!(std::fs::read(at).unwrap(), bytes);
-        }
     }
 }

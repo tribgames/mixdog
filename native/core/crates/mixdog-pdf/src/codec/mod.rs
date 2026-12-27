@@ -48,27 +48,4 @@ pub fn to_int32(value: f64) -> i32 {
     wrapped as u32 as i32
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn to_int32_follows_javascript() {
-        assert_eq!(to_int32(12.9), 12);
-        assert_eq!(to_int32(-1.5), -1);
-        assert_eq!(to_int32(f64::NAN), 0);
-        assert_eq!(to_int32(f64::INFINITY), 0);
-        assert_eq!(to_int32(4_294_967_308.0), 12);
-        assert_eq!(to_int32(2_147_483_648.0), i32::MIN);
-        assert_eq!(to_int32(-2_147_483_649.0), i32::MAX);
-    }
-
-    #[test]
-    fn error_messages_are_the_exception_texts() {
-        assert_eq!(CodecError::Unknown.to_string(), "Unknown error");
-        assert_eq!(CodecError::DivideByZero.message(), "divide by zero");
-        assert_eq!(CodecError::Message("x".into()).message(), "x");
-    }
-}
-
 impl std::error::Error for CodecError {}

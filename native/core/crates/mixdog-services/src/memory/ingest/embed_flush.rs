@@ -269,10 +269,6 @@ impl RawEmbedFlush {
         *self.claim_seam.lock().expect("claim seam") = Some(seam);
     }
 
-    pub(crate) fn hold_before_final_cache_write(&self, seam: ClaimSeam) {
-        *self.final_cache_write_seam.lock().expect("cache write seam") = Some(seam);
-    }
-
     async fn before_final_cache_write(&self) {
         let held = self.final_cache_write_seam.lock().expect("cache write seam").take();
         if let Some(ClaimSeam { entered, release }) = held {

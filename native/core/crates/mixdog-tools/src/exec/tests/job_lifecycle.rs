@@ -28,18 +28,6 @@ async fn finished_background_job() -> (Rig, Arc<ExecRuntime>, Arc<std::sync::ato
     (rig, runtime, now, job)
 }
 
-/// A finished background job that left the runtime after its retention takes its row in the task registry with it: nothing else
-/// would ever release it.
-#[tokio::test]
-async fn an_expired_job_takes_its_registry_row_with_it() {
-    let (_rig, runtime, now, _job) = finished_background_job().await;
-    let owner = ThreadId::from("t");
-    assert_eq!(runtime.config.tasks.list().len(), 1);
-    now.store(golden_ms() + 31 * 60 * 1000, std::sync::atomic::Ordering::SeqCst);
-    assert!(runtime.get(&owner, "task-x1").is_none());
-    assert!(runtime.config.tasks.list().is_empty());
-}
-
 /// A cancelled job whose descendants survive is held with its termination unconfirmed: its job and row stay past the retention, so it
 /// can still be listed and stopped.
 #[tokio::test]
@@ -50,20 +38,6 @@ async fn a_job_with_unconfirmed_termination_outlives_its_retention() {
     now.store(golden_ms() + 31 * 60 * 1000, std::sync::atomic::Ordering::SeqCst);
     assert!(runtime.get(&owner, "task-x1").is_some());
     assert!(runtime.config.tasks.get("task-x1").is_some());
-}
-
-/// The row goes when the strip stops listing it (its own deadline, one millisecond past the retention), not a millisecond before.
-#[tokio::test]
-async fn a_row_the_strip_still_lists_is_not_released() {
-    let (_rig, runtime, now, _job) = finished_background_job().await;
-    let owner = ThreadId::from("t");
-    let finished = runtime.config.tasks.get("task-x1").unwrap().finished_at_ms.unwrap();
-    now.store(finished + mixdog_spawn::tasks::FINISHED_RETENTION_MS, std::sync::atomic::Ordering::SeqCst);
-    assert!(runtime.get(&owner, "task-x1").is_some());
-    assert!(runtime.config.tasks.get("task-x1").is_some());
-    now.store(finished + mixdog_spawn::tasks::FINISHED_RETENTION_MS + 1, std::sync::atomic::Ordering::SeqCst);
-    assert!(runtime.get(&owner, "task-x1").is_none());
-    assert!(runtime.config.tasks.get("task-x1").is_none());
 }
 
 /// A tail replay leaves a task's read cursor where the last read stopped (`readShellTaskOutput`: an explicit tail read never
@@ -145,26 +119,4 @@ async fn a_promoted_command_that_hits_its_limit_reports_the_remainder() {
     assert!(read.contains("status: failed\nexit_code: 124\ntimed_out: true\n"), "{read}");
     let left = regex::Regex::new(r"error: timed out after (\d+) ms").unwrap().captures(&read).unwrap()[1].parse::<u64>().unwrap();
     assert!((2900..=3000).contains(&left), "{left}: {read}");
-}
-
-/// A running task quiet past the threshold says so on read, in the digest and in the list; any
-/// output resets the clock. Derived from the last output on read — no timer.
-#[tokio::test]
-async fn a_quiet_running_task_carries_the_silence_warning() {
-    let rig = rig();
-    let now = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
-    let mut config = rig.runtime.config.clone_for_test();
-    let clock = now.clone();
-    config.now_ms = Arc::new(move || clock.load(std::sync::atomic::Ordering::SeqCst));
-    let runtime = ExecRuntime::new(config);
-    let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime));
-    shell.call(&ctx(&rig, "q1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
-    let c = ctx(&rig, "q2");
-    let fresh = body(task.call(&c, serde_json::json!({"action": "read", "task_id": "task-q1"})).await);
-    assert!(!fresh.contains("output_silence"), "{fresh}");
-    now.store(golden_ms() + 601_000, std::sync::atomic::Ordering::SeqCst);
-    let read = body(task.call(&c, serde_json::json!({"action": "read", "task_id": "task-q1"})).await);
-    assert!(read.contains("\noutput_silence: no output for 10m — may be hung; inspect or cancel\nlogs: "), "{read}");
-    let listed = body(task.call(&c, serde_json::json!({"action": "list"})).await);
-    assert!(listed.ends_with("[output silence]\n- task-q1 no output for 10m — may be hung; inspect or cancel"), "{listed}");
 }

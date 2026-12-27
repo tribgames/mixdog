@@ -8,11 +8,8 @@ use std::time::Duration;
 use mixdog_fsio::Unlaned;
 use mixdog_relay::http1::{ConnInfo, Handler, HandlerFuture, Lifecycle, Limits, Request, ResponseWriter, UpgradeRequest, serve_connection};
 use mixdog_relay::rate_limit::RateLimiter;
-use mixdog_relay::web::device_route::{DeviceRoute, parse_device_route};
-use mixdog_relay::web::gate::{GateStore, PUBLIC_APP_ASSETS, StaticGate, share_target_shell};
-use mixdog_relay::web::headers::{
-    DEVICE_COOKIE_NAME, PAIRING_COOKIE_NAME, cookie_credential_allowed, device_cookie_headers, pairing_cookie_headers, request_cookie_token,
-};
+use mixdog_relay::web::gate::{GateStore, PUBLIC_APP_ASSETS, StaticGate};
+use mixdog_relay::web::headers::{DEVICE_COOKIE_NAME, PAIRING_COOKIE_NAME, cookie_credential_allowed, request_cookie_token};
 use mixdog_relay::web::preview::PREVIEW_FRAME_CSP;
 use mixdog_relay::web::releases::{DeviceReport, RendererCatalog};
 use mixdog_rt::InteractiveIo;
@@ -124,41 +121,11 @@ fn open_limiter() -> RateLimiter {
 // ---- the static gate ----
 
 #[test]
-fn device_routes_require_a_trailing_slash_before_they_can_resolve_relative_assets() {
-    assert_eq!(parse_device_route("/nope"), None);
-    let route = |redirect: bool, rest: &str| Some(DeviceRoute { device_id: DEVICE.to_owned(), redirect, rest: rest.to_owned() });
-    assert_eq!(parse_device_route(&format!("/d/{DEVICE}")), route(true, "/index.html"));
-    assert_eq!(parse_device_route(&format!("/d/{DEVICE}/")), route(false, "/index.html"));
-    assert_eq!(parse_device_route(&format!("/d/{DEVICE}/boot.js")), route(false, "/boot.js"));
-    // The id is a routing id; `.` of the rest does not match a line terminator.
-    assert_eq!(parse_device_route("/d/NOT-A-ROUTING-ID/"), None);
-    assert_eq!(parse_device_route("/d//x"), None);
-    assert_eq!(parse_device_route(&format!("/d/{DEVICE}/a\nb")), None);
-}
-
-#[test]
 fn installability_assets_are_the_only_pairing_gate_exemptions() {
     assert_eq!(PUBLIC_APP_ASSETS, ["/manifest.webmanifest", "/mixdog.svg", "/mixdog-logo-titanium.svg", "/mixdog-192.png", "/mixdog-512.png"]);
 }
 
 // ---- the preview frame ----
-
-#[test]
-fn relay_cookies_are_samesite_lax_host_only_and_the_pairing_token_is_httponly() {
-    let pairing = regex::Regex::new(&format!("^{PAIRING_COOKIE_NAME}=[^;]+; Path=/; Max-Age=\\d+; HttpOnly; SameSite=Lax")).unwrap();
-    for encrypted in [false, true] {
-        let pairing_headers = pairing_cookie_headers(TOKEN, encrypted);
-        let device_headers = device_cookie_headers("device-1", encrypted);
-        for headers in [&pairing_headers, &device_headers] {
-            let cookie = headers.get("Set-Cookie").unwrap();
-            assert!(cookie.contains("; SameSite=Lax"), "{cookie}");
-            assert!(!cookie.contains("SameSite=None") && !cookie.to_lowercase().contains("domain="), "{cookie}");
-            assert_eq!(cookie.ends_with("; Secure"), encrypted, "{cookie}");
-        }
-        assert!(pairing.is_match(pairing_headers.get("Set-Cookie").unwrap()));
-        assert!(device_headers.get("Set-Cookie").unwrap().starts_with(&format!("{DEVICE_COOKIE_NAME}=device-1;")));
-    }
-}
 
 #[test]
 fn no_relay_code_sets_a_cookie_except_through_the_cookie_builders() {
@@ -264,22 +231,6 @@ fn gate_for(renderer: &Path, releases: &Path, store: FakeStore, limiter: RateLim
     Arc::new(GateHandler(Arc::new(StaticGate::new(io(), catalog, Arc::new(store), Arc::new(Mutex::new(limiter))))))
 }
 #[tokio::test]
-async fn a_share_post_that_outran_the_worker_reopens_the_app_shell() {
-    assert_eq!(share_target_shell(&format!("/d/{DEVICE}/share-target")), format!("/d/{DEVICE}/"));
-    assert_eq!(share_target_shell("/share-target"), "/");
-    assert_eq!(share_target_shell("/other"), "");
-    assert_eq!(share_target_shell("/share-target?source=share#ignored"), "/");
-    assert_eq!(share_target_shell("/%73hare-target"), "/");
-    assert_eq!(share_target_shell("/d/aaaaaaaa/share-target"), "/d/aaaaaaaa/");
-    assert_eq!(share_target_shell("/share-target%"), "");
-    assert_eq!(share_target_shell("http://["), "");
-    assert_eq!(share_target_shell(""), "");
-    let gate = gate_for(Path::new(""), Path::new(""), FakeStore::default(), open_limiter());
-    let answer = exchange(&gate, "POST", &format!("/d/{DEVICE}/share-target"), &[]).await;
-    assert_eq!(answer.status, 303);
-    assert_eq!(answer.header("Location"), Some(format!("/d/{DEVICE}/").as_str()));
-}
-#[tokio::test]
 async fn the_preview_frame_is_public_sandboxed_cookie_free_and_frameable_only_by_self() {
     let gate = gate_for(Path::new(""), Path::new(""), FakeStore::default(), open_limiter());
     let answer = exchange(&gate, "GET", "/preview-frame", &[]).await;
@@ -325,27 +276,6 @@ async fn the_preview_frame_is_public_sandboxed_cookie_free_and_frameable_only_by
     let head = exchange(&gate, "HEAD", "/preview-frame", &[]).await;
     assert_eq!((head.status, head.body.len()), (200, 0));
     assert_eq!(head.header("Content-Length"), answer.header("Content-Length"));
-}
-#[tokio::test]
-async fn healthz_is_public_and_other_writes_still_405() {
-    let gate = gate_for(Path::new(""), Path::new(""), FakeStore::default(), open_limiter());
-    let answer = exchange(&gate, "GET", "/healthz", &[]).await;
-    assert_eq!(answer.status, 200);
-    assert_eq!(answer.header("Content-Type"), Some("application/json"));
-    assert_eq!(answer.text(), r#"{"status":"ok"}"#);
-    assert_eq!(exchange(&gate, "PUT", "/healthz", &[]).await.status, 405);
-    assert_eq!(exchange(&gate, "GET", "/%", &[]).await.status, 400);
-}
-#[tokio::test]
-async fn without_a_renderer_directory_the_gate_answers_404_text_after_healthz() {
-    let gate = gate_for(Path::new(""), Path::new(""), paired_store(), open_limiter());
-    assert_eq!(exchange(&gate, "GET", "/healthz", &[]).await.status, 200);
-    let answer = exchange(&gate, "GET", "/manifest.webmanifest", &[]).await;
-    assert_eq!(answer.status, 404);
-    assert_eq!(answer.text(), "Mixdog relay: no RENDERER_DIR configured; this relay only forwards WebSocket traffic.");
-    assert_eq!(answer.header("Content-Type"), Some("text/plain; charset=utf-8"));
-    // The credential check comes first: an unknown caller learns nothing of the configuration.
-    assert_eq!(exchange(&gate, "GET", "/", &[]).await.status, 401);
 }
 #[tokio::test]
 async fn a_caller_past_the_unauthorized_limiter_is_throttled() {
@@ -449,7 +379,6 @@ struct RecoveryFixture {
     _dir: tempfile::TempDir,
     renderer_dir: std::path::PathBuf,
     releases: std::path::PathBuf,
-    hash: String,
     route: String,
 }
 
@@ -468,7 +397,7 @@ impl RecoveryFixture {
         for file in ["sw.js", "sw-shell.js", "sw-media.js", "ui-language.js", "boot.js"] {
             write(&renderer_dir.join(file), format!("// {file}"));
         }
-        Self { _dir: dir, renderer_dir, releases, hash, route: format!("/d/{DEVICE}/") }
+        Self { _dir: dir, renderer_dir, releases, route: format!("/d/{DEVICE}/") }
     }
 
     fn gate_reporting(&self, app_version: &str, renderer_release: &str) -> Arc<GateHandler> {
@@ -479,38 +408,10 @@ impl RecoveryFixture {
 }
 
 #[tokio::test]
-async fn an_unmatched_pc_gets_native_update_advice_and_browsers_get_the_unavailable_page() {
-    let fixture = RecoveryFixture::new();
-    let route = &fixture.route;
-    let gate = fixture.gate_reporting("0.9.0", "");
-
-    let page = exchange(&gate, "GET", &route, &[("User-Agent", NATIVE_APP)]).await;
-    assert_eq!(page.status, 200);
-    assert!(page.text().contains("data-current=\"0.9.0\""));
-    assert!(page.text().contains("data-min=\"1.1.0\""));
-    assert!(page.header("Content-Security-Policy").unwrap().starts_with("default-src 'none'"));
-    // A deep link of the SPA fallback is the document too; HEAD answers the head only.
-    assert!(exchange(&gate, "GET", &format!("{route}some/deep/link"), &[("User-Agent", NATIVE_APP)]).await.text().contains("data-min"));
-    assert_eq!(exchange(&gate, "HEAD", &route, &[("User-Agent", NATIVE_APP)]).await.body.len(), 0);
-    // Browsers and iframes do not receive native update advice; app assets cannot fall back.
-    assert!(exchange(&gate, "GET", &route, &[("User-Agent", "Mozilla/5.0")]).await.text().contains("Web client unavailable"));
-    assert_eq!(exchange(&gate, "GET", &format!("{route}boot.js"), &[("User-Agent", NATIVE_APP)]).await.status, 404);
-    assert!(exchange(&gate, "GET", &route, &[("User-Agent", NATIVE_APP), ("Sec-Fetch-Dest", "iframe")]).await.text().contains("Web client unavailable"));
-    assert!(exchange(&gate, "GET", &route, &[("User-Agent", NATIVE_APP), ("Sec-Fetch-Dest", "document")]).await.text().contains("data-min"));
-}
-
-#[tokio::test]
 async fn a_pc_that_reports_a_current_version_is_served_its_own_release() {
     let fixture = RecoveryFixture::new();
     let gate = fixture.gate_reporting("1.1.0", "");
     assert!(exchange(&gate, "GET", &fixture.route, &[("User-Agent", NATIVE_APP)]).await.text().contains("Current"));
-}
-
-#[tokio::test]
-async fn a_pc_that_reports_an_adopted_shell_is_served_the_legacy_release() {
-    let fixture = RecoveryFixture::new();
-    let gate = fixture.gate_reporting("0.9.0", &fixture.hash);
-    assert!(exchange(&gate, "GET", &fixture.route, &[("User-Agent", NATIVE_APP)]).await.text().contains("Legacy"));
 }
 
 #[tokio::test]

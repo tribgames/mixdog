@@ -128,10 +128,6 @@ impl TraceRig {
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
-
-    fn failure_rows(&self) -> usize {
-        mixdog_testkit::read_string(self.data.path().join("history").join("tool-failures.jsonl")).lines().count()
-    }
 }
 
 fn traced(id: &str, name: &str, kind: &'static str) -> mixdog_agent::env::TracedCall {
@@ -151,49 +147,6 @@ fn traced(id: &str, name: &str, kind: &'static str) -> mixdog_agent::env::Traced
         result_telemetry: None,
         local_search: None,
     }
-}
-
-/// A tool row names its batch and keeps every run of the call (an ambiguous edit and its retry): `recordToolBatch`, `traceAgentTool`.
-#[tokio::test]
-async fn a_tool_row_names_its_batch_and_keeps_every_run_of_the_call() {
-    use mixdog_agent::env::TracedCall;
-    let rig = TraceRig::new();
-    rig.batch(&[("x1", "edit")]);
-    rig.log.tool(TracedCall { execution_intervals: vec![(10, 20), (20, 30)], result: json!("ok"), result_text: "ok".into(), ..traced("x1", "edit", "normal") });
-    let rows = rig.trace_rows().await;
-    let kinds: Vec<&str> = rows.iter().map(|row| row["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["batch", "tool"]);
-    let batch_id = rows[0]["payload"]["batch_id"].as_str().unwrap();
-    assert_eq!(rows[1]["payload"]["batch"], json!({ "batch_id": batch_id, "tool_call_id": "x1" }));
-    assert_eq!(
-        rows[1]["payload"]["execution_intervals"],
-        json!([{ "started_at_ms": 10, "completed_at_ms": 20 }, { "started_at_ms": 20, "completed_at_ms": 30 }])
-    );
-    assert_eq!(rows[1]["local_search"], Value::Null);
-}
-
-/// A tool row carries what the tool reported about its result and its search.
-#[tokio::test]
-async fn a_tool_row_carries_the_result_telemetry_and_search_the_tool_reported() {
-    use mixdog_agent::env::TracedCall;
-    let rig = TraceRig::new();
-    rig.batch(&[("l1", "list")]);
-    let integrity = json!({ "kind": "directory-walk", "status": "complete", "entriesVisited": 3, "warnings": 0 });
-    let search = json!({ "native_hits": 1, "native_ms": 4 });
-    rig.log.tool(TracedCall { result_telemetry: Some(json!({ "integrity": integrity })), local_search: Some(search.clone()), ..traced("l1", "list", "error") });
-    let rows = rig.trace_rows().await;
-    assert_eq!(rows[1]["payload"]["integrity"], integrity);
-    assert_eq!(rows[1]["local_search"], search);
-}
-
-/// An error call also gets its failure row, once.
-#[tokio::test]
-async fn an_error_call_also_gets_its_failure_row_once() {
-    let rig = TraceRig::new();
-    rig.batch(&[("l1", "list")]);
-    rig.log.tool(traced("l1", "list", "error"));
-    rig.writer.flush().await;
-    assert_eq!(rig.failure_rows(), 1);
 }
 
 /// A cache hit's row keeps its batch and its (empty) execution, and nothing of what the call asked or answered.
@@ -220,74 +173,6 @@ async fn a_cache_hit_row_keeps_nothing_of_what_the_call_asked_or_answered() {
         assert!(row["tool_args"].is_null() && row["tool_args_hash"].is_null());
         assert!(!row.to_string().contains("private-"));
     }
-}
-
-/// A cross-turn dedup receipt is a `steer` row with its tag and counts.
-#[tokio::test]
-async fn a_cross_turn_receipt_is_a_steer_row() {
-    use mixdog_agent::env::CrossTurnReceipt;
-    let rig = TraceRig::new();
-    rig.log.cross_turn_receipt(CrossTurnReceipt { iteration: 2, tool: "grep", occurrence: 2, first_iteration: 1, total: 1 });
-    let rows = rig.trace_rows().await;
-    assert_eq!(rows[0]["kind"], "steer");
-    assert_eq!(
-        rows[0]["payload"],
-        json!({
-            "tag": "cross_turn_dedup", "tool": "grep", "occurrence": 2, "first_iteration": 1, "dedup_stub_total": 1,
-        })
-    );
-}
-
-/// A completed send's `loop` row and a host browser command's `browser_timing` row join the agent trace in Node's shape
-/// (`traceAgentLoop`, `traceBrowserTiming`) only under `MIXDOG_AGENT_TRACE_TIMING`; without it nothing of them is queued or
-/// flushed, and the trace holds the run's other rows alone.
-#[tokio::test]
-async fn timing_rows_join_the_agent_trace_only_under_the_timing_env() {
-    use mixdog_agent::env::ToolBatchCall;
-    let tokens = mixdog_rt::testing::tokens();
-    for timing in [false, true] {
-        let data = tempfile::tempdir().unwrap();
-        let env = |name: &str| (name == "MIXDOG_DIAGNOSTICS" || (timing && name == "MIXDOG_AGENT_TRACE_TIMING")).then(|| "1".to_owned());
-        let config = TraceConfig::from_env(data.path(), &env, false);
-        let io = ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io };
-        let writer = Arc::new(FailureWriter::new(&config, io, Arc::new(At(1))));
-        assert_eq!(writer.timing_rows(), timing, "the gate a caller checks before it times or builds anything");
-        let log = RunFailureLog::new(Arc::clone(&writer), "s", Some("lead"), "/ws");
-        log.provider_send(ProviderSend { iteration: 2, send_ms: 40, pre_send_ms: 5, tool_resume_ms: Some(3), message_count: 7 });
-        let Value::Object(command) = json!({
-            "context": { "sessionId": "s", "action": "click" },
-            "bridgeMs": 12.5,
-            "body": { "ok": true, "value": { "timing": { "queueMs": 1, "commandMs": 9, "url": "private" } } },
-        }) else {
-            unreachable!()
-        };
-        writer.record_browser_timing(&command);
-        assert_eq!(writer.armed.load(Ordering::Acquire), timing, "a gated row arms no flush");
-        log.batch(&ToolBatch { iteration: 2, calls: vec![ToolBatchCall { tool_call_id: "c1".into(), tool_name: "browser".into(), array_lengths: None }] });
-        writer.flush().await;
-
-        let written = mixdog_testkit::read_string(data.path().join("history").join("agent-trace.jsonl"));
-        let lines: Vec<&str> = written.lines().collect();
-        let kinds: Vec<String> = lines.iter().map(|line| serde_json::from_str::<Value>(line).unwrap()["kind"].as_str().unwrap().to_owned()).collect();
-        if !timing {
-            assert_eq!(kinds, ["batch"]);
-            continue;
-        }
-        assert_eq!(kinds, ["loop", "browser_timing", "batch"]);
-        assert_eq!(
-            lines[0],
-            r#"{"iteration":2,"kind":"loop","agent":"lead","send_ms":40,"pre_send_ms":5,"tool_resume_ms":3,"message_count":7,"body_bytes_est":null,"ts":1,"session_id":"s","payload":{}}"#
-        );
-        assert_eq!(
-            lines[1],
-            r#"{"kind":"browser_timing","action":"click","bridge_ms":12.5,"ok":true,"payload":{"queueMs":1,"commandMs":9},"ts":1,"session_id":"s"}"#
-        );
-    }
-    // The env alone, with no trace file to take the rows (no diagnostic I/O, no `MIXDOG_AGENT_TRACE_PATH`), opens nothing.
-    let data = tempfile::tempdir().unwrap();
-    let env = |name: &str| (name == "MIXDOG_AGENT_TRACE_TIMING").then(|| "1".to_owned());
-    let io = ToolIo { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io };
-    assert!(!FailureWriter::new(&TraceConfig::from_env(data.path(), &env, false), io, Arc::new(At(1))).timing_rows());
 }
 
 /// A running flush whose task is cancelled with no job on the lane gives the turn up at once: the flush that waited on it

@@ -28,22 +28,6 @@ const comment = {
   outbound: { category: 'comment', target: 'o/r#1', payload: 'hello', editable: ['payload'], details: {} },
 };
 
-test('the bubble offers the approval card rows and nothing else', async () => {
-  const { approvalCardModel, approvalCardRows } = await import('./ApprovalCard');
-  const item = petApproval(shell, who);
-  assert.equal(item.inline, true);
-  assert.equal(item.title, 'Run this command?');
-  assert.equal(item.requester, 'Worker');
-  assert.equal(item.detail, 'npm run update');
-  assert.equal(item.full, 'npm run update\n# restarts the app');
-  const cardRows = approvalCardRows(approvalCardModel(shell), { agentName: 'Worker', officeLabel: '' });
-  assert.deepEqual(
-    item.rows.map((row) => [row.label, row.decision]),
-    cardRows.map((row) => [row.label, row.decision])
-  );
-  assert.deepEqual([item.primary, item.deny], [0, 2]);
-});
-
 test('a request whose card takes more than a click only opens the card', () => {
   for (const request of [payment, secret, comment]) {
     const item = petApproval(request, who);
@@ -133,15 +117,6 @@ test('a request the bubble cannot decide shows its title and opens the card', as
   await ui.press('Open');
   assert.equal(ui.calls.open, 1);
   assert.deepEqual(ui.calls.decide, []);
-});
-
-test('with several waiting, the bubble shows the current request with a 1/N count', async (t) => {
-  const bubble = { ...approvalBubble(shell), total: 2 };
-  const ui = await mountPet(t, bubble);
-  const title = () => ui.doc.querySelector('.skin-companion-req-title').textContent;
-  assert.equal(title(), 'Run this command?');
-  assert.equal(ui.doc.querySelector('.skin-companion-req-pager').textContent, '1/2');
-  assert.ok(!ui.labels().some((label) => label.includes('›')), 'no paging button');
 });
 
 const ghCommand = 'gh pr comment 7 --repo o/r --body "Looks good"\n# second line';

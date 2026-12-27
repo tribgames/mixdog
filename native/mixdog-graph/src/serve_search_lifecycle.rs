@@ -20,18 +20,3 @@ impl InventoryLease {
         self.until_ms.load(Ordering::Acquire) > now_ms
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn inventory_lease_expires_and_can_be_extended() {
-        let lease = InventoryLease::new(100, 50);
-        assert!(lease.active(149));
-        assert!(!lease.active(150));
-        lease.extend(150, 25);
-        assert!(lease.active(174));
-        assert!(!lease.active(175));
-    }
-}

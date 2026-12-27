@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { DateRangePicker, type DayRange } from './DateRangePicker';
 import { t } from './i18n';
@@ -70,12 +70,13 @@ export function UsagePeriodControls({
    *  (the request log's filters). */
   trailing?: ReactNode;
   /** What the period applies to. It leads the row, and the period dropdown
-   *  names the served period between the arrows at its end. */
+   *  shows the served period between the arrows at its end. */
   leading?: ReactNode;
   views: ReadonlyArray<PeriodOption>;
   /** The view the served period belongs to. */
   view: string;
   period: Row;
+  /** The served period in words; empty while none is known. */
   periodText: string;
   /** First recorded day: the custom editor's seed for the all-history view. */
   firstDay: string;
@@ -147,18 +148,28 @@ export function UsagePeriodControls({
     ...(customStartTime ? { startTime: customStartTime } : {}),
     ...(customEndTime ? { endTime: customEndTime } : {}),
   };
-  // Beside a leading control (the subscription tab) the period dropdown names
+  // Beside a leading control (the subscription tab) the period dropdown shows
   // the served period itself and sits between the arrows: one row, one control.
   const merged = Boolean(leading);
+  const viewNameId = useId();
   const viewLabel = views.find((option) => option.key === activeView)?.label || '';
+  // The chosen view is marked in its list and only described here, unless the
+  // text already is its name (all history, or 24 hours, without known bounds).
+  const described = merged && Boolean(periodText) && periodText !== viewLabel;
   const chips = (
     <div className="stats-ranges stats-custom" ref={customHost}>
+      {described && (
+        <span id={viewNameId} className="sr-only">
+          {viewLabel}
+        </span>
+      )}
       <OpenSelect
         className="stats-period-select"
         ariaLabel={t('Period')}
         value={activeView}
         options={views.map((option) => ({ value: option.key, label: option.label }))}
-        displayValue={merged && periodText ? `${viewLabel} · ${periodText}` : undefined}
+        displayValue={(merged && periodText) || undefined}
+        describedBy={described ? viewNameId : undefined}
         disabled={waiting}
         onChange={(next) => {
           if (next === 'custom') {
@@ -205,7 +216,7 @@ export function UsagePeriodControls({
         {trailing ?? (
           <div className="stats-period">
             {paged && arrow(-1)}
-            <span className="stats-period-label">{periodText}</span>
+            <span className="stats-period-label">{periodText || '—'}</span>
             {paged && arrow(1)}
           </div>
         )}

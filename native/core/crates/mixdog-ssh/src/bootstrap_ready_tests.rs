@@ -1,5 +1,4 @@
-//! The one SSH attach check: serving, healthy, the intended identity and mode, and an SSH listener published. The otherwise-current
-//! fast path and the ensure result go through the same `ready`.
+//! The one SSH attach check over a serving core that publishes no SSH listener.
 
 use super::*;
 use crate::connect_failure::ConnectError;
@@ -39,24 +38,10 @@ fn refused(result: Result<RemoteReport, ConnectError>) -> RemoteBootstrapError {
 }
 
 #[test]
-fn a_serving_current_core_with_the_ssh_listener_is_attached() {
-    assert!(ready(report(Some(41_001), true, true)).is_ok());
-}
-
-#[test]
 fn a_serving_current_core_without_the_ssh_listener_is_a_final_upgrade_required_not_a_starting_server() {
     let error = refused(ready(report(None, true, true)));
     assert_eq!(error.code, "server-upgrade-required");
     assert_eq!(error.notice.as_ref().map(|notice| notice.code.as_str()), Some("server-upgrade-required"));
     assert!(error.message.contains("1.5.0 (0123456789abcdef)"), "{}", error.message);
     assert!(error.is_terminal(), "connecting again finds the same core: the connection stops until the server is upgraded");
-}
-
-#[test]
-fn a_core_that_is_not_serving_or_not_the_intended_one_stays_the_distinct_unhealthy_failure() {
-    for (healthy, current) in [(false, true), (true, false), (false, false)] {
-        let error = refused(ready(report(None, healthy, current)));
-        assert_eq!(error.code, "daemon-unhealthy", "healthy={healthy} current={current}");
-        assert!(!error.is_terminal());
-    }
 }

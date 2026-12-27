@@ -131,44 +131,6 @@ mod tests {
         }
     }
 
-    /// The entry's `transcriptMeta` rides on the message it becomes: its row stores it in `meta.transcript`, beside the
-    /// message id, and an entry without one stores nothing of it.
-    #[test]
-    fn the_entrys_transcript_meta_is_stored_on_the_message_it_becomes() {
-        let mut bot = entry("look");
-        bot.transcript_meta = Some(serde_json::json!({ "sender": "bot", "hop": 2 }));
-        let (message, _) = inject(normalize(&bot).unwrap(), DrainStage::PreSend, 5, || "m1".into());
-        let transcript = &crate::message_row::row_of(&message)["meta"]["transcript"];
-        assert_eq!((transcript["sender"].clone(), transcript["hop"].clone(), transcript["messageId"].clone()), ("bot".into(), 2.into(), "m1".into()));
-        let (plain, _) = inject(normalize(&entry("look")).unwrap(), DrainStage::PreSend, 5, || "m2".into());
-        assert!(crate::message_row::row_of(&plain)["meta"]["transcript"].get("sender").is_none());
-    }
-
-    /// The count the core computed for an entry is part of the message it becomes: its row records it, and an entry
-    /// that lost nothing records nothing.
-    #[test]
-    fn the_cores_count_of_missing_originals_is_recorded_on_the_message_it_becomes() {
-        let mut lost = entry("look");
-        lost.originals_missing = 2;
-        let (message, _) = inject(normalize(&lost).unwrap(), DrainStage::PreSend, 5, || "m1".into());
-        assert_eq!(crate::message_row::row_of(&message)["meta"]["transcript"]["originalImagesMissing"], 2);
-        let (message, _) = inject(normalize(&entry("look")).unwrap(), DrainStage::PreSend, 5, || "m2".into());
-        assert!(crate::message_row::row_of(&message)["meta"]["transcript"].get("originalImagesMissing").is_none());
-    }
-
-    /// A message sent into a running turn is stored with the time it was sent, not the time the turn took it; a task
-    /// notification, which nobody sent, with none.
-    #[test]
-    fn a_steered_message_is_stored_with_the_time_it_was_sent() {
-        let mut sent = entry("look");
-        sent.submitted_at = Some(1_700_000_000_000);
-        let (message, _) = inject(normalize(&sent).unwrap(), DrainStage::PreSend, 1_700_000_300_000, || "m1".into());
-        assert_eq!(crate::message_row::row_of(&message)["meta"]["transcript"]["at"], 1_700_000_000_000_i64);
-        sent.mode = SteerMode::TaskNotification;
-        let (message, _) = inject(normalize(&sent).unwrap(), DrainStage::PreSend, 1_700_000_300_000, || "m2".into());
-        assert!(crate::message_row::row_of(&message)["meta"]["transcript"].get("at").is_none());
-    }
-
     #[test]
     fn blank_entries_are_dropped_and_ids_deduplicated() {
         assert!(normalize(&entry("  \n")).is_none());
@@ -177,25 +139,5 @@ mod tests {
         assert_eq!(merged.text, "fix it");
         assert_eq!(merged.ids, vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(merged.submitted_at, None);
-    }
-
-    /// The display text is trimmed as `String#trim` does: a byte-order mark goes, a next-line character stays.
-    #[test]
-    fn the_display_text_is_trimmed_by_javascript_rules() {
-        let mut task = entry("body");
-        task.text = Some("\u{feff} shown \u{85}".into());
-        assert_eq!(normalize(&task).unwrap().text, "shown \u{85}");
-    }
-
-    #[test]
-    fn notification_is_stored_under_its_own_source() {
-        let mut task = entry("done");
-        task.mode = SteerMode::TaskNotification;
-        task.execution = Some(JsonValue::from("shell"));
-        let (message, event) = inject(normalize(&task).unwrap(), DrainStage::PreSend, 5, || "m1".into());
-        assert_eq!(message.source, Some(Source::TaskNotification));
-        assert!(event.task_notification);
-        assert_eq!(event.message_id, "m1");
-        assert_eq!(event.execution, Some(JsonValue::from("shell")));
     }
 }

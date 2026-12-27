@@ -1,4 +1,4 @@
-//! Freeing the room an idle worktree with work in it takes: only its large ignored folders that
+//! Freeing the room an idle worktree takes when a person cleans up: only its large ignored folders that
 //! come back whole go, installed packages (their manifest and lockfile stand beside them, as
 //! committed) and build caches that say what they are. An ignored folder of unknown content is the
 //! user's. The next setup of the checkout installs the packages again.
@@ -43,19 +43,6 @@ struct Reproducible {
     rel: String,
     /// An install brings it back, not the next build.
     installed: bool,
-}
-
-/// What a search for reproducible folders took.
-pub(crate) struct Pruned {
-    pub folders: Vec<String>,
-    /// As long as nothing changes, only an idle time that reaches this far could take more; `i64::MIN` when that is not known.
-    pub until: i64,
-}
-
-impl Pruned {
-    fn nothing(until: i64) -> Self {
-        Self { folders: Vec::new(), until }
-    }
 }
 
 /// The packages of `folders`, as the setup names them: relative to the session's folder.
@@ -111,47 +98,51 @@ impl Worktrees {
         Ok(found)
     }
 
-    /// Deletes the reproducible folders of the worktree `checked` nothing used since the idle time of `options`: none when it is
-    /// in use, was used, or holds something the checks cannot read.
-    pub(crate) async fn prune_reproducible(&self, checked: &WorktreeRecord, options: &AutoOptions, cancel: &CancellationToken) -> Result<Pruned, ScmFailure> {
-        let Some(idle) = &options.idle else { return Ok(Pruned::nothing(i64::MIN)) };
+    /// The large reproducible folders of `checked`: none once anything in the checkout was written after `before`, or it holds a
+    /// repository of its own or something that cannot be read.
+    async fn large_unused(&self, checked: &WorktreeRecord, before: i64, cancel: &CancellationToken) -> Result<Vec<Reproducible>, ScmFailure> {
+        let rests = |found: &Survey| found.newest <= before && found.nested.is_none() && found.unreadable.is_none();
+        let mut large = Vec::new();
+        for folder in self.reproducible_folders(checked, cancel).await? {
+            let found = self.survey_folder(below(Path::new(&checked.path), &folder.rel), before, cancel).await?;
+            if rests(&found) && found.bytes >= MIN_BYTES {
+                large.push(folder);
+            }
+        }
+        if !large.is_empty() && !rests(&self.survey_checkout(checked, before, cancel).await?) {
+            large.clear();
+        }
+        Ok(large)
+    }
+
+    /// Deletes the reproducible folders of the worktree `checked` nothing used since the idle time of `options`, and names them: none
+    /// when it is in use, was used, or holds something the checks cannot read.
+    pub(crate) async fn prune_reproducible(
+        &self,
+        checked: &WorktreeRecord,
+        options: &AutoOptions,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<String>, ScmFailure> {
+        let Some(idle) = &options.idle else { return Ok(Vec::new()) };
         if !Path::new(&checked.path).join(".git").exists() || self.sessions_used_since(checked, idle).await {
-            return Ok(Pruned::nothing(i64::MIN));
+            return Ok(Vec::new());
         }
         // A copy of the data folder still names the checkouts of the first one: what is looked at below must be what goes.
         self.assert_managed_path(checked, cancel).await?;
         match self.assert_recovery_stores_clear(checked, cancel).await {
-            Err(error) if error.code() == Some(errors::WORKTREE_FILE_RECOVERY) => return Ok(Pruned::nothing(i64::MIN)),
+            Err(error) if error.code() == Some(errors::WORKTREE_FILE_RECOVERY) => return Ok(Vec::new()),
             other => other?,
         }
         let lease = self.read_owner_lease(checked, cancel).await?;
-        let until = |found: &Survey| match found {
-            Survey { nested: None, unreadable: None, newest, .. } if *newest > idle.before => *newest,
-            Survey { nested: None, unreadable: None, .. } => i64::MAX,
-            _ => i64::MIN,
-        };
-        #[cfg(test)]
-        self.searches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let (mut large, mut rests) = (Vec::new(), i64::MAX);
-        for folder in self.reproducible_folders(checked, cancel).await? {
-            let found = self.survey_folder(below(Path::new(&checked.path), &folder.rel), idle.before, cancel).await?;
-            rests = rests.min(until(&found));
-            if found.newest <= idle.before && found.nested.is_none() && found.unreadable.is_none() && found.bytes >= MIN_BYTES {
-                large.push(folder);
-            }
-        }
+        let mut large = self.large_unused(checked, idle.before, cancel).await?;
         if large.is_empty() {
-            return Ok(Pruned::nothing(rests));
-        }
-        let whole = self.survey_checkout(checked, idle.before, cancel).await?;
-        if whole.newest > idle.before || whole.nested.is_some() || whole.unreadable.is_some() {
-            return Ok(Pruned::nothing(rests.min(until(&whole))));
+            return Ok(Vec::new());
         }
         let moved = {
             let opened = self.scm().open(&repo_cwd(checked), cancel).await?;
             let _lock = opened.lock_repository().await?;
-            let Ok(mut hold) = self.take_folder(checked, lease.as_ref(), options, cancel).await? else { return Ok(Pruned::nothing(i64::MIN)) };
-            let still = match mixdog_rt::time::timeout(options.final_check_timeout, self.reproducible_folders(checked, cancel)).await {
+            let Ok(mut hold) = self.take_folder(checked, lease.as_ref(), options, cancel).await? else { return Ok(Vec::new()) };
+            let still = match mixdog_rt::time::timeout(options.final_check_timeout, self.large_unused(checked, idle.before, cancel)).await {
                 Ok(Ok(still)) => still,
                 Ok(Err(ScmFailure::Cancelled)) => return Err(ScmFailure::Cancelled),
                 _ => Vec::new(),
@@ -167,7 +158,7 @@ impl Worktrees {
             freed.push(folder.rel);
         }
         self.sizes().forget(Path::new(&checked.path));
-        Ok(Pruned { folders: freed, until: i64::MIN })
+        Ok(freed)
     }
 
     /// Asks for the install first, then moves the folders away, so a stop in between never leaves a checkout without its

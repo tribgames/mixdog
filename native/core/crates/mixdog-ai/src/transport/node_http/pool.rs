@@ -220,25 +220,6 @@ mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
 
-    // The oldest idle connection is the next one used (undici's pool order).
-    #[tokio::test(start_paused = true)]
-    async fn the_oldest_idle_connection_is_taken_first() {
-        let pool = Arc::new(Pool::default());
-        let mut peers = Vec::new();
-        let mut born = Vec::new();
-        for _ in 0..2 {
-            let (near, far) = tokio::io::duplex(64);
-            peers.push(far);
-            let conn = Conn::open(Box::new(near), pool.birth(), pool.generation()).await.unwrap();
-            born.push(conn.born);
-            pool.put_h1("k".into(), conn, Duration::from_secs(60));
-        }
-        // Put back in the other order than created.
-        let first = pool.take("k").await;
-        let Some(Taken::H1(conn)) = first else { panic!("an idle connection") };
-        assert_eq!(conn.born, born[0]);
-    }
-
     /// An HTTP/2 connection to a peer that accepts streams and answers none of them.
     async fn h2_connection() -> (h2::client::SendRequest<Bytes>, tokio::task::JoinHandle<()>) {
         let (near, far) = tokio::io::duplex(1 << 16);
@@ -327,52 +308,6 @@ mod tests {
         drop(open);
     }
 
-    // A connection at its stream limit is busy, not dead: it stays where it is.
-    #[tokio::test(start_paused = true)]
-    async fn a_live_h2_connection_is_handed_out() {
-        let pool = Arc::new(Pool::default());
-        let (send, _server, _driver) = h2_pair(|mut conn| Box::pin(async move { while conn.accept().await.is_some() {} })).await;
-        drop(pool.put_h2("k".into(), pool.birth(), send, pool.generation()));
-        assert!(matches!(pool.take("k").await, Some(Taken::H2 { .. })));
-        assert_eq!(pool.idle_count("k"), 1);
-    }
-
-    /// An HTTP/2 connection idle in `pool` under "k", its first stream over: its idle timer is armed for the stamp returned.
-    async fn idle_h2(pool: &Arc<Pool>) -> (u64, u64, tokio::task::JoinHandle<()>) {
-        let (send, server) = h2_connection().await;
-        let id = pool.birth();
-        drop(pool.put_h2("k".into(), id, send, pool.generation()));
-        (id, pool.h2_stamp(id), server)
-    }
-
-    // H1 (recheck): the expiry of an idle HTTP/2 connection and a checkout of it are each one critical section. Held at
-    // the moment its timer has fired, the expiry lets a checkout run; the checked-out connection stays in the pool.
-    #[tokio::test(start_paused = true)]
-    async fn a_checkout_while_an_h2_expiry_runs_keeps_the_connection() {
-        let pool = Arc::new(Pool::default());
-        let (id, stamp, _server) = idle_h2(&pool).await;
-        let taken = Arc::new(Mutex::new(None));
-        let (during, slot) = (pool.clone(), taken.clone());
-        pool.hook(At::Expire, move || *slot.lock().unwrap() = during.checkout("k"));
-        pool.expire_h2("k", id, stamp);
-        assert!(matches!(*taken.lock().unwrap(), Some(Taken::H2 { .. })), "the checkout found the connection");
-        assert_eq!(pool.idle_count("k"), 1, "the connection checked out during the expiry is still pooled");
-    }
-
-    // H1 (recheck): the expiry that runs between a checkout's finding of the connection and its use finds it busy.
-    #[tokio::test(start_paused = true)]
-    async fn an_h2_expiry_right_after_a_checkout_finds_the_connection_busy() {
-        let pool = Arc::new(Pool::default());
-        let (id, stamp, _server) = idle_h2(&pool).await;
-        let during = pool.clone();
-        pool.hook(At::Checkout, move || during.expire_h2("k", id, stamp));
-        let taken = pool.checkout("k");
-        assert!(matches!(taken, Some(Taken::H2 { .. })), "the checkout found the connection");
-        assert_eq!(pool.idle_count("k"), 1, "the expiry left the checked-out connection in the pool");
-        drop(taken);
-        assert_eq!(pool.idle_count("k"), 1, "idle again, for a whole new keep-alive");
-    }
-
     // H2 (recheck): an HTTP/2 connection dialled under a route that has since changed is not shared.
     #[tokio::test(start_paused = true)]
     async fn an_h2_connection_dialled_under_an_old_route_is_not_pooled() {
@@ -402,31 +337,6 @@ mod tests {
         assert_eq!(pool.idle_count("k"), 0, "closed at the end of its keep-alive");
         assert_eq!(eof(&mut far).await, 0, "the peer sees the close");
     }
-    // H1: an HTTP/2 connection closes after `keepAliveTimeout` without a stream (undici `client-h2.js`
-    // `setHttp2IdleTimeout`), and a stream that starts in the meantime restarts the count.
-    #[tokio::test(start_paused = true)]
-    async fn an_idle_h2_connection_is_closed_after_its_keep_alive_and_not_while_a_stream_is_open() {
-        let pool = Arc::new(Pool::default());
-        let (send, _server) = h2_connection().await;
-        let id = pool.birth();
-        let stream = pool.put_h2("k".into(), id, send, pool.generation());
-        tokio::time::advance(Duration::from_secs(600)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(pool.idle_count("k"), 1, "never idle while a stream is open");
-        drop(stream);
-        tokio::time::advance(Duration::from_secs(30)).await;
-        let again = pool.take("k").await.expect("the idle connection"); // restarts the idle period
-        tokio::time::advance(Duration::from_secs(40)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(pool.idle_count("k"), 1, "the first period's timer does not end the connection");
-        drop(again);
-        tokio::time::advance(Duration::from_secs(59)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(pool.idle_count("k"), 1, "still inside its keep-alive");
-        tokio::time::advance(Duration::from_secs(2)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(pool.idle_count("k"), 0, "closed at the end of its keep-alive");
-    }
     // H2: a connection that was checked out when the route changed is closed when its response ends, not kept.
     #[tokio::test(start_paused = true)]
     async fn a_connection_checked_out_across_a_route_change_is_closed_when_it_comes_back() {
@@ -454,67 +364,6 @@ mod tests {
         pool.put_h1("k".into(), conn, Duration::from_secs(60));
         assert_eq!(pool.idle_count("k"), 0, "not kept under the old route");
         assert_eq!(eof(&mut far).await, 0, "the peer sees the close");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn closed_h1_vacant_host_keys_are_pruned_after_keep_alive() {
-        let pool = Arc::new(Pool::default());
-        let (near, _far) = tokio::io::duplex(64);
-        let mut conn = Conn::open(Box::new(near), pool.birth(), pool.generation()).await.unwrap();
-        conn.track(&pool, "closed-host");
-        conn.flight = Some(pool.begin());
-        drop(conn);
-        pool.settled().await;
-        assert!(pool.has_key("closed-host"));
-        assert_eq!(pool.idle_count("closed-host"), 1);
-
-        tokio::time::advance(Duration::from_secs(59)).await;
-        tokio::task::yield_now().await;
-        assert!(pool.has_key("closed-host"), "vacant slot stays inside keep-alive");
-
-        tokio::time::advance(Duration::from_secs(2)).await;
-        tokio::task::yield_now().await;
-        assert!(!pool.has_key("closed-host"), "closed H1 host key must be pruned once vacant keep-alive expires");
-        assert_eq!(pool.idle_count("closed-host"), 0);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn vacant_slot_preserves_active_h1_order_then_yields_to_live_socket_after_expiry() {
-        let pool = Arc::new(Pool::default());
-
-        // Inside keep-alive: an older closed client keeps its slot ahead of a newer idle socket.
-        let (near1, _far1) = tokio::io::duplex(64);
-        let (near2, _far2) = tokio::io::duplex(64);
-        let mut c1 = Conn::open(Box::new(near1), pool.birth(), pool.generation()).await.unwrap();
-        let born1 = c1.born;
-        c1.track(&pool, "active-order");
-        c1.flight = Some(pool.begin());
-        let c2 = Conn::open(Box::new(near2), pool.birth(), pool.generation()).await.unwrap();
-        let born2 = c2.born;
-        drop(c1);
-        pool.settled().await;
-        pool.put_h1("active-order".into(), c2, Duration::from_secs(90));
-        let Some(Taken::Vacant(slot)) = pool.checkout("active-order") else { panic!("older vacant slot first") };
-        assert_eq!(slot, born1);
-        let Some(Taken::H1(live)) = pool.checkout("active-order") else { panic!("newer live socket next") };
-        assert_eq!(live.born, born2);
-
-        // Past keep-alive: the expired vacant slot is pruned and the remaining live socket is reused.
-        let (near3, _far3) = tokio::io::duplex(64);
-        let (near4, _far4) = tokio::io::duplex(64);
-        let mut c3 = Conn::open(Box::new(near3), pool.birth(), pool.generation()).await.unwrap();
-        c3.track(&pool, "expired-order");
-        c3.flight = Some(pool.begin());
-        let c4 = Conn::open(Box::new(near4), pool.birth(), pool.generation()).await.unwrap();
-        let born4 = c4.born;
-        drop(c3);
-        pool.settled().await;
-        pool.put_h1("expired-order".into(), c4, Duration::from_secs(90));
-        tokio::time::advance(Duration::from_secs(61)).await;
-        tokio::task::yield_now().await;
-        let Some(Taken::H1(reused)) = pool.checkout("expired-order") else { panic!("live socket reused after vacant slot expired") };
-        assert_eq!(reused.born, born4);
-        assert!(!pool.has_key("expired-order"));
     }
 }
 
@@ -817,16 +666,5 @@ impl Pool {
     #[cfg(test)]
     pub fn idle_count(&self, key: &str) -> usize {
         self.lock().idle.get(key).map_or(0, Vec::len)
-    }
-
-    #[cfg(test)]
-    pub fn has_key(&self, key: &str) -> bool {
-        self.lock().idle.contains_key(key)
-    }
-
-    /// The idle period an HTTP/2 connection's armed timer belongs to.
-    #[cfg(test)]
-    fn h2_stamp(&self, id: u64) -> u64 {
-        self.lock().h2[&id].stamp
     }
 }

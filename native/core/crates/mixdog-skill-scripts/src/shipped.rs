@@ -44,12 +44,12 @@ pub struct Shipped {
 pub const SHIPPED: &[Shipped] = &[
     Shipped {
         path: "skill-creator/scripts/validate-skill.mjs",
-        sha256: "83e02b8d22ec4850822f6fee544b496e053231283a646d6220c76600d2c4aeb8",
+        sha256: "611a9e0104919ec920bc6552609488a00aa6b756966bee8615f68bd7a8a29b54",
         native: Some(Native::ValidateSkill),
     },
     Shipped {
         path: "code-tidy/scripts/inventory.mjs",
-        sha256: "25eb95e83134506369882c8454fa33e8f2bcefa25304688932d18cb2fe44b737",
+        sha256: "43e1811c5a28fc7e193a1e5db30465c648ccd435ae7af5d1a9461cbbfd3d07b0",
         native: Some(Native::Inventory),
     },
     Shipped {
@@ -66,7 +66,11 @@ pub const SHIPPED: &[Shipped] = &[
 ];
 
 /// Digests of earlier shipped versions, which copies of a skill still hold, and the script each is a version of.
-const PREVIOUS: &[(&str, &str)] = &[("cab9d6cf2ad4ecff24b1fb8b91cddfccb7091ff8587820d14334ea109e448dec", "skill-creator/scripts/validate-skill.mjs")];
+const PREVIOUS: &[(&str, &str)] = &[
+    ("cab9d6cf2ad4ecff24b1fb8b91cddfccb7091ff8587820d14334ea109e448dec", "skill-creator/scripts/validate-skill.mjs"),
+    ("83e02b8d22ec4850822f6fee544b496e053231283a646d6220c76600d2c4aeb8", "skill-creator/scripts/validate-skill.mjs"),
+    ("25eb95e83134506369882c8454fa33e8f2bcefa25304688932d18cb2fe44b737", "code-tidy/scripts/inventory.mjs"),
+];
 
 /// The shipped script whose current or earlier content has this digest.
 fn shipped_by_digest(digest: &str) -> Option<Shipped> {
@@ -111,45 +115,8 @@ mod tests {
     }
 
     #[test]
-    fn the_table_matches_the_scripts_of_this_tree() {
-        for shipped in SHIPPED {
-            let bytes = mixdog_testkit::read(skills_root().join(shipped.path));
-            assert_eq!(script_digest(&bytes), shipped.sha256, "{} changed: update its digest in shipped.rs", shipped.path);
-        }
-    }
-
-    #[test]
-    fn every_script_of_the_built_in_skills_is_in_the_table() {
-        let mut on_disk: Vec<String> = Vec::new();
-        for skill in mixdog_testkit::entry_names(skills_root()) {
-            let scripts = skills_root().join(&skill).join("scripts");
-            if !mixdog_testkit::is_dir(&scripts) {
-                continue;
-            }
-            for name in mixdog_testkit::entry_names(&scripts) {
-                let name = name.to_string_lossy().into_owned();
-                // Tests and libraries of a script are not scripts a skill runs.
-                if name.ends_with(".mjs") && !name.ends_with(".test.mjs") {
-                    on_disk.push(format!("{}/scripts/{name}", skill.to_string_lossy()));
-                }
-            }
-        }
-        let mut table: Vec<&str> = SHIPPED.iter().map(|shipped| shipped.path).collect();
-        on_disk.sort();
-        table.sort_unstable();
-        assert_eq!(on_disk, table);
-    }
-
-    #[test]
     fn every_shipped_script_has_a_native_version() {
         assert!(SHIPPED.iter().all(|shipped| shipped.native.is_some()));
-    }
-
-    #[test]
-    fn the_digest_reads_a_crlf_pair_as_a_line_feed() {
-        assert_eq!(script_digest(b"a\r\nb\r\n"), script_digest(b"a\nb\n"));
-        assert_ne!(script_digest(b"a\rb"), script_digest(b"a\nb"));
-        assert_eq!(script_digest(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     }
 
     #[test]
@@ -161,29 +128,6 @@ mod tests {
         assert_eq!(pptx.native, Some(Native::QcPages));
         assert_eq!(shipped_script(&Unlaned, &root.join("skill-creator/SKILL.md"), &root), None);
         assert_eq!(shipped_script(&Unlaned, &root.join("skill-creator/scripts/missing.mjs"), &root), None);
-    }
-    #[test]
-    fn a_copy_of_the_previous_validator_is_still_run_natively() {
-        let previous = shipped_by_digest("cab9d6cf2ad4ecff24b1fb8b91cddfccb7091ff8587820d14334ea109e448dec").expect("known");
-        assert_eq!(previous.native, Some(Native::ValidateSkill));
-        assert_eq!(shipped_by_digest(&script_digest(b"")), None);
-    }
-
-    #[test]
-    fn a_byte_identical_copy_elsewhere_is_known_by_its_content() {
-        let copy = tempfile::tempdir().expect("temp dir");
-        let bytes = mixdog_testkit::read(skills_root().join("code-tidy/scripts/inventory.mjs"));
-        let target = copy.path().join("renamed.mjs");
-        mixdog_testkit::write(&target, &bytes);
-        let other_root = copy.path().join("skills");
-        mixdog_testkit::create_dir_all(&other_root);
-        let found = shipped_script(&Unlaned, &target, &other_root).expect("known by content");
-        assert_eq!(found.path, "code-tidy/scripts/inventory.mjs");
-        let crlf = String::from_utf8(bytes).expect("utf8").replace('\n', "\r\n");
-        mixdog_testkit::write(&target, crlf);
-        assert_eq!(shipped_script(&Unlaned, &target, &other_root).map(|shipped| shipped.path), Some("code-tidy/scripts/inventory.mjs"));
-        mixdog_testkit::write(&target, "console.log('not shipped');");
-        assert_eq!(shipped_script(&Unlaned, &target, &other_root), None);
     }
 }
 

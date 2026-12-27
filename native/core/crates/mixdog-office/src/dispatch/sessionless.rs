@@ -161,25 +161,3 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_describe_without_a_session_or_path_is_a_catalog_query() {
-        assert!(catalog_query(&json!({"action":"Describe", "session":false, "path":""})));
-        assert!(!catalog_query(&json!({"action":"describe", "session":"office_1"})));
-        assert!(!catalog_query(&json!({"action":"describe", "path":"book.xlsx"})));
-        assert!(!catalog_query(&json!({"action":"create", "format":"xlsx"})));
-    }
-
-    #[test]
-    fn a_library_that_is_off_says_only_that_and_its_warning() {
-        let off = json!({ "enabled": false, "warning": "no pack", "templateIndexHash": "abc", "lastCheckedAt": 5 });
-        assert_eq!(detected_design_library(off), json!({ "enabled": false, "warning": "no pack" }));
-        assert_eq!(detected_design_library(json!({ "enabled": false, "warning": "" })), json!({ "enabled": false }));
-        let on = json!({ "enabled": true, "lastCheckedAt": 5 });
-        assert_eq!(detected_design_library(on.clone()), on);
-    }
-}

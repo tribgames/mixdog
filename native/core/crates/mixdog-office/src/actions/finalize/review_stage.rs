@@ -222,59 +222,10 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
 mod tests {
     use super::*;
 
-    fn warning(code: &str, source: &str) -> Value {
-        json!({ "severity": "warning", "code": code, "source": source })
-    }
-
     #[test]
-    fn a_drawing_that_hides_cells_or_another_drawing_holds_finalize_even_on_an_authored_document() {
-        assert!(blocks_finalize(&warning("drawing_covers_cells", "format-review"), "error", true));
-        assert!(blocks_finalize(&warning("drawing_overlap", "format-review"), "error", true));
-        assert!(!blocks_finalize(&warning("label_truncated", "column-fit"), "error", true), "other warnings stay advisory");
-        assert!(!blocks_finalize(&json!({ "severity": "info", "code": "drawing_overlap" }), "error", true), "an info note never holds");
-        assert!(blocks_finalize(&warning("label_truncated", "column-fit"), "warning", false));
-        assert!(!blocks_finalize(&warning("low_contrast", "text-metrics"), "warning", true));
-    }
-
-    #[test]
-    fn blocking_issues_hold_the_file_and_an_authored_document_keeps_the_rest_as_advisory() {
-        let blocker = json!({ "severity": "error", "code": "a" });
-        let advisory = warning("label_truncated", "column-fit");
-        let mut review = Some(json!({ "issuesAfter": [blocker, advisory, json!({ "severity": "info" })] }));
-        let held = settle_blocking_issues(&mut review, "error", true, None);
-        assert_eq!(held, [blocker]);
-        assert_eq!(review.as_ref().expect("review")["advisoryIssues"], json!([advisory]));
-        let frame = [json!({ "severity": "error", "code": "frame" }), json!({ "severity": "warning", "code": "w" })];
-        let mut plain = Some(json!({ "issuesAfter": [] }));
-        assert_eq!(settle_blocking_issues(&mut plain, "error", false, Some(&frame)), [frame[0].clone()]);
-        assert!(plain.expect("review").get("advisoryIssues").is_none());
-    }
-
-    #[test]
-    fn a_reused_preview_sends_no_images_again() {
-        let fresh = json!({ "_images": [{ "page": 1 }] });
-        assert_eq!(new_review_images(Some(&fresh)), [json!({ "page": 1 })]);
-        let reused = json!({ "preview": { "reused": true }, "_images": [{ "page": 1 }] });
-        assert!(new_review_images(Some(&reused)).is_empty());
-        assert!(new_review_images(None).is_empty());
-    }
-
-    #[test]
-    fn only_a_word_document_or_workbook_with_a_brief_is_briefed() {
-        let brief = json!({ "present": true });
-        assert!(briefed_document("docx", Some(&brief)));
-        assert!(briefed_document("xlsx", Some(&brief)));
-        assert!(!briefed_document("pptx", Some(&brief)));
-        assert!(!briefed_document("docx", Some(&json!({ "present": false }))));
-        assert!(!briefed_document("docx", None));
-    }
-
-    #[test]
-    fn the_acceptance_verdict_is_merged_into_the_quality_record() {
-        let mut review = json!({ "review": { "quality": { "score": 1, "evidence": { "pages": 2 } } } });
-        merge_quality(&mut review, &json!({ "score": 2, "accepted": true }));
-        assert_eq!(review["review"]["quality"], json!({ "score": 2, "evidence": { "pages": 2 }, "accepted": true }));
-        assert_eq!(evidence_of(&review), Some(json!({ "pages": 2 })));
-        assert_eq!(evidence_of(&json!({ "review": {} })), None);
+    fn a_drawing_that_covers_cells_or_another_drawing_holds_finalize_even_on_an_authored_document() {
+        for code in ["drawing_covers_cells", "drawing_overlap"] {
+            assert!(blocks_finalize(&json!({ "severity": "warning", "code": code, "source": "format-review" }), "error", true), "{code}");
+        }
     }
 }

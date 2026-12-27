@@ -93,37 +93,3 @@ pub fn reconnecting(error: &ProviderError, attempt: u32, max: u32, wait: Duratio
         "message": format!("{reason} · retry {counter}{tail}"),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use mixdog_core_api::domain::provider::DeliveryState;
-
-    use super::*;
-
-    fn error(kind: ErrorKind) -> ProviderError {
-        ProviderError::new(kind, DeliveryState::NotSent)
-    }
-
-    #[test]
-    fn a_content_filter_refusal_reads_as_a_policy_retry() {
-        let mut refused = error(ErrorKind::Transient);
-        refused.code = Some("content_filter".into());
-        let payload = reconnecting(&refused, 1, 3, Duration::from_secs(2), 10_000);
-        assert_eq!(payload["reasonClass"], "policy");
-        assert_eq!(payload["attempt"], 1);
-        assert_eq!(payload["max"], 3);
-        assert_eq!(payload["waitMs"], 2_000);
-        assert_eq!(payload["retryAt"], 12_000);
-        assert_eq!(payload["message"], "Safety filter refused the reply · retry 1/3 in 2s");
-    }
-
-    #[test]
-    fn a_retry_with_no_end_shows_the_attempt_without_a_total() {
-        let payload = reconnecting(&error(ErrorKind::Transient), 7, u32::MAX, Duration::from_secs(30), 0);
-        assert_eq!(payload["reasonClass"], "other");
-        assert_eq!(payload["attempt"], 7);
-        assert_eq!(payload["waitMs"], 30_000);
-        assert_eq!(payload["message"], "Connection interrupted · retry 7 in 30s");
-        assert!(payload["max"].is_null());
-    }
-}

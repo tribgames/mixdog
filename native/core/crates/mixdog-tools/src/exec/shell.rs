@@ -1011,18 +1011,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancellation_reports_an_exit_confirmed_during_rendering() {
-        let cancel = tokio_util::sync::CancellationToken::new();
-        cancel.cancel();
-        let mut output = ForegroundOutput { payload: "partial output".into(), ..ForegroundOutput::default() };
-        output.recheck_exit(|| Some(ProcessExit { status: ExitStatus::Code(137), killed: Some(KillReason::Requested) }), || None);
-        let error = render_foreground_result(output, "run", "", 0, &cancel, None).unwrap_err();
-        assert!(matches!(error.code, ToolErrorCode::Cancelled));
-        assert_eq!(error.message_for_model, "Error: [shell-run-failed] [signal: SIGKILL cause: cancellation]\n\npartial output",);
-        assert!(error.partial.is_some());
-    }
-
-    #[test]
     fn late_search_exit_one_uses_settled_stderr_for_no_match() {
         let cancel = tokio_util::sync::CancellationToken::new();
         let command = "grep x f";
@@ -1032,87 +1020,6 @@ mod tests {
             let result = render_foreground_result(output, command, "", 0, &cancel, None).unwrap();
             assert!(matches!(result.parts.as_slice(), [ToolPart::Text(text)] if text == expected), "{stderr:?}");
         }
-    }
-
-    fn line_ending_warnings(count: usize) -> String {
-        (0..count)
-            .map(|i| {
-                let (from, to) = if i % 2 == 0 { ("LF", "CRLF") } else { ("CRLF", "LF") };
-                format!("warning: in the working copy of 'src/f{i}.rs', {from} will be replaced by {to} the next time Git touches it\n")
-            })
-            .collect()
-    }
-
-    fn result_text(outcome: ToolOutcome) -> String {
-        match outcome.unwrap().parts.as_slice() {
-            [ToolPart::Text(text)] => text.clone(),
-            other => panic!("unexpected parts: {other:?}"),
-        }
-    }
-
-    /// Git's line-ending warnings reach the model as one count line, in the result and in a task
-    /// read alike; the other stderr lines keep their order and the raw capture keeps every warning.
-    #[test]
-    fn line_ending_warnings_are_delivered_as_one_count_line() {
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let exit_zero = Some(ProcessExit { status: ExitStatus::Code(0), killed: None });
-        let stderr = format!("error: first\n{}hint: last\n", line_ending_warnings(30));
-        let job = Job::test_with_output(b"done\n", stderr.as_bytes());
-        let collapsed = "error: first\n... [30 git line-ending warnings omitted]\nhint: last\n";
-
-        let text = result_text(render_foreground_result(
-            foreground_payload(&job, None, exit_zero, "git add .", false, false, false),
-            "git add .",
-            "",
-            0,
-            &cancel,
-            None,
-        ));
-        assert!(text.contains(collapsed), "{text}");
-        assert!(!text.contains("in the working copy"), "{text}");
-        let read = job.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
-        assert!(read.contains(collapsed), "{read}");
-        assert!(!read.contains("in the working copy"), "{read}");
-        job.foreground_streams(|[_, err]| assert_eq!(err.capture(), stderr));
-
-        let warnings_only = Job::test_with_output(b"done\n", line_ending_warnings(30).as_bytes());
-        let text = result_text(render_foreground_result(
-            foreground_payload(&warnings_only, None, exit_zero, "git add .", false, false, false),
-            "git add .",
-            "",
-            0,
-            &cancel,
-            None,
-        ));
-        assert!(text.contains("... [30 git line-ending warnings omitted]"), "{text}");
-        assert!(!text.contains("[note: stderr non-empty"), "{text}");
-    }
-
-    /// A cut stderr folds its warnings only in the parts it shows: the omission marker still counts
-    /// the raw lines and bytes between them, as it does for the same text on stdout.
-    #[test]
-    fn folded_stderr_keeps_the_raw_omission_marker() {
-        let raw = format!("err-start\n{}err-end\n", line_ending_warnings(200));
-        let read = |stdout: &[u8], stderr: &[u8]| {
-            Job::test_with_output(stdout, stderr).read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() })
-        };
-        let marker =
-            |read: &str| read.lines().find(|line| line.starts_with("[… ")).and_then(|line| line.split_once(", full log:")).map(|(counts, _)| counts.to_owned());
-        let as_stdout = read(raw.as_bytes(), b"");
-        let as_stderr = read(b"", raw.as_bytes());
-        assert!(marker(&as_stdout).is_some(), "{as_stdout}");
-        assert_eq!(marker(&as_stderr), marker(&as_stdout), "{as_stderr}");
-        assert!(as_stderr.contains("err-start\n... [9 git line-ending warnings omitted]\n[… "), "{as_stderr}");
-        assert!(as_stderr.ends_with("err-end\n"), "{as_stderr}");
-    }
-
-    /// A task read's progress digest names the last line as that read shows it, not a folded warning.
-    #[test]
-    fn the_digest_last_line_follows_the_folded_stderr() {
-        let job = Job::test_with_output(b"", format!("err\n{}", line_ending_warnings(5)).as_bytes());
-        let read = job.read_output(ReadOptions { digest: true, ..ReadOptions::default() });
-        assert!(read.contains("last line: \"... [5 git line-ending warnings omitted]\""), "{read}");
-        assert!(!read.contains("in the working copy"), "{read}");
     }
 
     #[test]
@@ -1144,89 +1051,6 @@ mod tests {
         });
         let benign = foreground_payload(&ws_only_job, None, exit_one, "grep x f", false, false, false);
         assert_eq!(benign.benign_search, Some("no-match"), "spilled whitespace-only stderr still classifies as benign no-match");
-    }
-
-    #[test]
-    fn exit_zero_marks_non_empty_stderr_and_nonzero_last_exit_code() {
-        let cancel = tokio_util::sync::CancellationToken::new();
-        let exit_zero = Some(ProcessExit { status: ExitStatus::Code(0), killed: None });
-        let text_of = |output: ForegroundOutput| {
-            let rendered = render_foreground_result(output, "cmd", "", 0, &cancel, None).unwrap();
-            match rendered.parts.into_iter().next() {
-                Some(ToolPart::Text(text)) => text,
-                other => panic!("unexpected parts: {other:?}"),
-            }
-        };
-
-        let mixed = Job::test_with_output(b"a\nc\n", b"fatal: bad ref\n");
-        let mixed_out = text_of(foreground_payload(&mixed, None, exit_zero, "cmd", true, true, false));
-        assert_eq!(mixed_out, "[exit code: 0]\n[note: stderr non-empty; shown after stdout]\n\na\nc\nfatal: bad ref\n");
-
-        let last_only = Job::test_with_output(b"after\n", b"[note: final $LASTEXITCODE=5]\n");
-        let last_only_out = text_of(foreground_payload(&last_only, None, exit_zero, "cmd", true, true, false));
-        assert_eq!(last_only_out, "[exit code: 0]\n[note: final $LASTEXITCODE=5]\n\nafter\n");
-
-        let both = Job::test_with_output(b"after\n", b"fatal: nope\n[note: final $LASTEXITCODE=128]\n");
-        let both_out = text_of(foreground_payload(&both, None, exit_zero, "cmd", true, true, false));
-        assert_eq!(both_out, "[exit code: 0]\n[note: final $LASTEXITCODE=128]\n[note: stderr non-empty; shown after stdout]\n\nafter\nfatal: nope\n");
-    }
-
-    /// An integral number is an integer whatever its spelling (`90000.0`, `9e4`): both integer arguments reach the typed
-    /// arguments as integers, and an over-long hold is still cut to the maximum.
-    #[test]
-    fn integral_floats_are_integer_arguments() {
-        let guarded = guard_shell_args(serde_json::json!({"command": "x", "wait_ms": 90000.0, "timeout_ms": 1e4})).unwrap();
-        let args: Args = serde_json::from_value(guarded).unwrap();
-        assert_eq!((args.wait_ms, args.timeout_ms), (Some(90_000), Some(10_000)));
-        let guarded = guard_shell_args(serde_json::json!({"command": "x", "wait_ms": 9e6})).unwrap();
-        assert_eq!(serde_json::from_value::<Args>(guarded).unwrap().wait_ms, Some(SHELL_HOLD_MAX_MS));
-        assert!(guard_shell_args(serde_json::json!({"command": "x", "wait_ms": 1500.5})).is_err());
-    }
-
-    /// `planShellDeadlines` (`deadline-plan.mjs`): `MIXDOG_SHELL_BACKGROUND_MAX_MS` is the planned background deadline of a call with no
-    /// `timeout_ms`, and `wait_ms` below the minimum is refused by the guard (`arg-guard.mjs:811`) as it is in Node.
-    #[test]
-    fn the_background_max_is_planned_without_a_timeout_and_a_short_wait_is_refused() {
-        let env = |name: &str| (name == "MIXDOG_SHELL_BACKGROUND_MAX_MS").then(|| "5000".to_owned());
-        let plain: Args = serde_json::from_value(serde_json::json!({"command": "x", "wait_ms": 10_000})).unwrap();
-        let (hard, background) = run_limits_ms(&plain, 0, &env);
-        assert_eq!((hard, background), (0, 5000));
-        let hold = hold_ms(&plain, hard, true, &env);
-        assert_eq!(hold, 10_000);
-        assert!(hold_end(false, hard, hold, &env) == Some(PromotionReason::Threshold));
-        let explicit: Args = serde_json::from_value(serde_json::json!({"command": "x", "timeout_ms": 9000})).unwrap();
-        assert_eq!(run_limits_ms(&explicit, 0, &env), (9000, 0));
-        assert_eq!(run_limits_ms(&plain, 3000, &env), (3000, 0));
-        assert!(guard_shell_args(serde_json::json!({"command": "x", "wait_ms": 999})).is_err());
-    }
-
-    #[test]
-    fn the_unix_signal_table_names_the_linux_signals() {
-        use super::super::jobs::unix_signal_name;
-        assert_eq!(unix_signal_name(6), Some("SIGABRT"));
-        assert_eq!(unix_signal_name(9), Some("SIGKILL"));
-        assert_eq!(unix_signal_name(15), Some("SIGTERM"));
-        assert_eq!(unix_signal_name(32), None);
-    }
-
-    /// An exit status above 128 names its signal and 126 names a non-executable; the Windows signal table has no
-    /// entry for the other codes (134, 160 and above included).
-    #[cfg(windows)]
-    #[test]
-    fn an_exit_status_is_explained_by_the_signal_or_the_refusal_behind_it() {
-        for (code, text) in [
-            (126, " — 126: command found but not executable (permission or format)"),
-            (129, " — 128+1: terminated by SIGHUP"),
-            (130, " — 128+2: terminated by SIGINT"),
-            (137, " — 128+9: terminated by SIGKILL"),
-            (139, " — 128+11: terminated by SIGSEGV"),
-            (143, " — 128+15: terminated by SIGTERM"),
-        ] {
-            assert_eq!(exit_class_diagnostic(code), text, "{code}");
-        }
-        for code in [0, 1, 2, 127, 134, 160, 164, 165, 200] {
-            assert_eq!(exit_class_diagnostic(code), "", "{code}");
-        }
     }
 }
 

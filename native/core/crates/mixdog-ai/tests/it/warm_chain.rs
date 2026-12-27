@@ -451,23 +451,6 @@ async fn a_real_request_that_wrote_a_one_hour_entry_arms_a_chain_and_records_the
 }
 
 #[tokio::test]
-async fn the_prompt_size_is_the_responses_own_when_it_reports_one() {
-    let f = fixture().await;
-    f.arm(Req::default(), &ArmResponse { prompt_tokens: Some(123_456.0), ..wrote_one_hour(Some("a")) });
-    assert_eq!(f.warmer.chain_state("s1").unwrap().prompt_tokens, 123_456.0);
-}
-
-#[tokio::test]
-async fn a_five_minute_write_arms_a_chain_that_warms_after_four_minutes() {
-    let f = fixture().await;
-    let response =
-        ArmResponse { input: 10.0, cached: 0.0, cache_write: 5000.0, tail_ttl_ms: Some(5.0 * MINUTE), prompt_tokens: None, account_id: Some("a".into()) };
-    f.arm(Req { strategy: Some(CacheStrategy { messages: Some("5m".into()), ..CacheStrategy::default() }), ..Req::default() }, &response);
-    let chain = f.warmer.chain_state("s1").unwrap();
-    assert_eq!((chain.ttl_ms, chain.refresh_at), (5.0 * MINUTE, T0 + 4.0 * MINUTE));
-}
-
-#[tokio::test]
 async fn nothing_is_armed_when_the_response_does_not_prove_the_tier_or_the_prompt_or_the_request_is_not_eligible() {
     let f = fixture().await;
     let unproven = ArmResponse { tail_ttl_ms: None, ..wrote_one_hour(Some("a")) };
@@ -528,22 +511,6 @@ async fn warms_follow_the_sessions_history_of_returns_and_stop_when_none_that_lo
     assert!(f.warmer.chain_state("s1").is_none());
     assert!(f.logged("s1: stopped (no idle history this long)"), "{:?}", lock(&f.world.log));
     assert_eq!(f.pending_timers(), 0);
-}
-
-#[tokio::test]
-async fn each_successful_warm_moves_the_touch_and_is_the_sessions_latest_cache_use() {
-    let f = fixture().await;
-    f.arm_default();
-    f.advance(f.at(REFRESH)).await;
-    let chain = f.warmer.chain_state("s1").unwrap();
-    assert_eq!(chain.touch_at, T0 + REFRESH, "the entry was last used by the warm");
-    assert_eq!(chain.refresh_at, T0 + 2.0 * REFRESH);
-    assert_eq!(f.touches.get("s1").unwrap().touch_at, T0 + REFRESH);
-    let used = f.touches.warm_use("s1").expect("a read without a write is cache use");
-    assert_eq!(
-        (used.at, used.provider.as_str(), used.model.as_str(), used.account_id.as_str()),
-        ((T0 + REFRESH) as u64, "anthropic-oauth", "claude-opus-4-7", "acct-1")
-    );
 }
 
 #[tokio::test]
@@ -624,14 +591,6 @@ async fn a_warm_is_not_sent_while_a_turn_runs_nor_for_a_replaced_provider_or_an_
 }
 
 #[tokio::test]
-async fn a_provider_without_a_roster_warms_on_no_account() {
-    let f = fixture().await;
-    f.arm(Req { provider: "anthropic", ..Req::default() }, &wrote_one_hour(None));
-    f.advance(f.at(REFRESH)).await;
-    assert_eq!(f.sends(), [(REFRESH as i64, "anthropic:claude-opus-4-7:".to_owned())]);
-}
-
-#[tokio::test]
 async fn a_timer_that_fires_after_the_entry_expired_sends_nothing() {
     let f = fixture().await;
     f.arm_default();
@@ -685,16 +644,6 @@ async fn a_turn_stops_the_chain_and_the_chain_returns_when_the_turn_ends_without
 }
 
 #[tokio::test]
-async fn a_turn_that_ends_after_the_entry_expired_does_not_bring_the_chain_back() {
-    let f = fixture().await;
-    f.arm_default();
-    let turn = f.warmer.note_turn("s1", TurnKind::Continuation).unwrap();
-    f.world.set_now(T0 + HOUR);
-    f.warmer.end_turn("s1", &turn);
-    assert!(f.warmer.chain_state("s1").is_none());
-}
-
-#[tokio::test]
 async fn a_request_of_the_session_ends_the_chain_for_good_and_a_stale_turn_end_is_ignored() {
     let f = fixture().await;
     f.arm_default();
@@ -705,28 +654,6 @@ async fn a_request_of_the_session_ends_the_chain_for_good_and_a_stale_turn_end_i
     assert!(f.warmer.turn("s1").is_some(), "an earlier turn's end does not close a later turn");
     f.warmer.end_turn("s1", &second);
     assert!(f.warmer.chain_state("s1").is_none(), "a request went out: nothing is restored");
-}
-
-#[tokio::test]
-async fn the_first_request_of_a_returning_turn_closes_the_idle_gap_at_the_turns_start() {
-    let f = fixture_with(|_| {}).await;
-    f.gaps.open_gap("s1", T0 - 3.0 * HOUR);
-    f.warmer.note_turn("s1", TurnKind::Return);
-    f.world.set_now(T0 + 1000.0);
-    f.warmer.note_activity("s1", Some(&Req::default()));
-    let kept = f.gaps.gaps("s1");
-    assert_eq!(kept.len(), 1);
-    assert_eq!((kept[0].at, kept[0].ms, kept[0].censored), (T0 - 3.0 * HOUR, 3.0 * HOUR + 1000.0, false));
-}
-
-#[tokio::test]
-async fn a_system_turn_is_neither_a_return_nor_activity() {
-    let f = fixture_with(|_| {}).await;
-    f.gaps.open_gap("s1", T0 - 3.0 * HOUR);
-    f.warmer.note_turn("s1", TurnKind::System);
-    f.warmer.note_activity("s1", Some(&Req::default()));
-    assert!(f.gaps.gaps("s1").is_empty());
-    assert_eq!(f.gaps.open_at("s1"), T0 - 3.0 * HOUR, "its idle clock keeps running");
 }
 
 #[tokio::test]

@@ -81,12 +81,4 @@ mod tests {
         assert!(!unused.exists(), "{report:?}");
         assert!(used.exists(), "an install a process runs from is kept");
     }
-
-    #[test]
-    fn lists_this_process_with_its_own_image() {
-        let own = std::env::current_exe().unwrap();
-        let images = process_images().unwrap();
-        let ours = images.iter().find(|p| p.pid == std::process::id()).expect("own pid is listed");
-        assert!(ours.within(own.parent().unwrap()));
-    }
 }

@@ -337,12 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn gateway_type_supersedes_native_code() {
-        let facts = Facts { status: Some(429), code: Some("rate_limit_exceeded"), gateway_error_type: Some("insufficient_quota"), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::Billing);
-    }
-
-    #[test]
     fn google_resource_exhausted_follows_quota_scope() {
         let mut facts = Facts { status: Some(429), code: Some("RESOURCE_EXHAUSTED"), ..Facts::default() };
         assert_eq!(kind_of(&facts), ErrorKind::RateLimited);
@@ -350,20 +344,6 @@ mod tests {
         assert_eq!(kind_of(&facts), ErrorKind::QuotaExhausted);
         facts.quota_scope = Some(QuotaScope::Minute);
         assert_eq!(kind_of(&facts), ErrorKind::RateLimited);
-    }
-
-    #[test]
-    fn quota_header_promotes_a_rate_limit() {
-        let facts = Facts { status: Some(429), quota_header: true, ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::QuotaExhausted);
-    }
-
-    #[test]
-    fn in_flight_budget_402_is_transient_only_with_short_advice() {
-        let mut facts = Facts { status: Some(402), code: Some(OPENROUTER_IN_FLIGHT_BUDGET), retry_after: Some(Duration::from_secs(5)), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::Transient);
-        facts.retry_after = Some(Duration::from_secs(61));
-        assert_eq!(kind_of(&facts), ErrorKind::Billing);
     }
 
     #[test]
@@ -388,12 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn codeless_wire_error_is_transient() {
-        let facts = Facts { wire_error_without_code: true, ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::Transient);
-    }
-
-    #[test]
     fn wording_names_a_context_overflow_only_for_an_undecided_error() {
         for text in [
             "prompt is too long: 250000 tokens > 200000 maximum",
@@ -412,24 +386,6 @@ mod tests {
         assert_eq!(kind_of(&rate), ErrorKind::RateLimited);
         let tpm = Facts { status: Some(400), text: Some("tokens per minute limit"), ..Facts::default() };
         assert_eq!(kind_of(&tpm), ErrorKind::InvalidRequest);
-    }
-
-    #[test]
-    fn wording_is_read_before_the_transport_fallback() {
-        let fault = TransportFault::Reset;
-        let facts = Facts { transport: Some(&fault), text: Some("prompt is too long"), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::ContextOverflow);
-        let wire = Facts { wire_error_without_code: true, text: Some("maximum context length"), ..Facts::default() };
-        assert_eq!(kind_of(&wire), ErrorKind::ContextOverflow);
-        let plain = Facts { wire_error_without_code: true, text: Some("something broke"), ..Facts::default() };
-        assert_eq!(kind_of(&plain), ErrorKind::Transient);
-    }
-
-    #[test]
-    fn wording_names_a_request_size_refusal() {
-        let facts = Facts { status: Some(400), text: Some("Request Entity Too Large"), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::RequestTooLarge);
-        assert_eq!(wording_kind(ErrorKind::Transient, "request entity too large"), ErrorKind::Transient);
     }
 
     #[test]

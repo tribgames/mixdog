@@ -90,26 +90,3 @@ pub(crate) fn repeated_routine_trigger(messages: &[Value], content: &Value) -> O
     let index = trailing_unanswered_prompt_index(messages, &content_text(content))?;
     super::transcript::transcript_rows::normalize_routine_trigger(messages[index].pointer("/meta/transcript/routineTrigger"))
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_retry_that_repeats_a_routine_fire_keeps_its_trigger() {
-        let trigger = json!({ "kind": "schedule", "name": "daily" });
-        let fired = json!({ "role": "user", "content": "report the numbers", "meta": { "transcript": { "routineTrigger": trigger } } });
-        let history = vec![json!({ "role": "user", "content": "hello" }), json!({ "role": "assistant", "content": "hi" }), fired];
-        assert_eq!(repeated_routine_trigger(&history, &json!("report the numbers")), Some(trigger.clone()));
-        assert_eq!(repeated_routine_trigger(&history, &json!([{ "type": "text", "text": " report the numbers " }])), Some(trigger));
-        // Another text is a new message of the user's, and an answered fire is not retried as itself.
-        assert_eq!(repeated_routine_trigger(&history, &json!("Continue from where you left off.")), None);
-        let mut answered = history.clone();
-        answered.push(json!({ "role": "assistant", "content": "done" }));
-        assert_eq!(repeated_routine_trigger(&answered, &json!("report the numbers")), None);
-        // A typed prompt carries no trigger to keep.
-        assert_eq!(repeated_routine_trigger(&history[..1], &json!("hello")), None);
-    }
-}

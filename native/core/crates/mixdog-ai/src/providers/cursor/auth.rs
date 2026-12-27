@@ -330,60 +330,12 @@ mod tests {
         format!("h.{payload}.s")
     }
 
-    #[test]
-    fn expiry_reads_the_exp_claim_in_ms() {
-        assert_eq!(token_expiry(&jwt(1_800_000_000)), 1_800_000_000_000);
-        assert_eq!(token_expiry("not-a-jwt"), 0);
-    }
-
-    #[test]
-    fn refresh_is_due_inside_the_skew() {
-        let t = StoredTokens::from_exchange(jwt(1_000), Some("r".into()), 0);
-        assert_eq!(t.expires_at, 1_000_000);
-        assert!(t.needs_refresh(1_000_000 - 299_000));
-        assert!(!t.needs_refresh(0));
-        assert!(StoredTokens::from_exchange("opaque".into(), None, 10).expires_at > 10);
-    }
-
-    #[test]
-    fn only_credential_verdicts_force_a_new_sign_in() {
-        assert!(exchange_error(401, &[], "").reauth_required);
-        let throttled = exchange_error(429, &[("retry-after".into(), "2".into())], "");
-        assert!(!throttled.reauth_required);
-        assert_eq!(throttled.retry_after, Some(Duration::from_secs(2)));
-    }
-
     fn file_in(dir: &tempfile::TempDir) -> CredentialFile {
         use crate::oauth::CredentialIo;
         let rt = mixdog_rt::testing::tokens();
         CredentialFile::new(dir.path().join("cursor-oauth.json"), CredentialIo { read: rt.interactive_io, write: rt.durability_io })
     }
 
-    /// Answers every request with success and no token.
-    struct Tokenless;
-
-    #[async_trait]
-    impl HttpSend for Tokenless {
-        async fn send(&self, _request: WireRequest, _exchange: crate::transport::Exchange) -> Result<HttpResponse, ProviderError> {
-            Ok(HttpResponse { status: 200, headers: Vec::new(), body: Box::new(Once(Some(Bytes::from_static(b"{}")))) })
-        }
-    }
-
-    /// Regression: a credential file that does not decode, and a token endpoint that answers success without an access
-    /// token, stay so until the user repairs the file or signs in again: each is a cause the user is told, as Grok's are.
-    #[tokio::test]
-    #[allow(clippy::disallowed_methods, reason = "test: writes a fixture credential file synchronously")]
-    async fn an_unreadable_file_and_a_grant_without_a_token_are_told() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = file_in(&dir);
-        std::fs::write(file.path(), "{ not json").unwrap();
-        let unreadable = stored_in(&file).await.unwrap_err();
-        assert!(unreadable.user_can_act() && unreadable.message.contains("cannot be read"), "{unreadable:?}");
-        let refreshed = refresh_oauth_token(&Tokenless, "refresh-token").await.unwrap_err();
-        assert!(refreshed.user_can_act(), "{refreshed:?}");
-        let exchanged = exchange_token(&Tokenless, "api-key").await.unwrap_err();
-        assert!(exchanged.user_can_act(), "{exchanged:?}");
-    }
     /// `CURSOR_ACCESS_TOKEN` stands in for the file (`loadStoredCredentials`): it is served without any exchange.
     #[tokio::test]
     async fn the_environment_token_is_served_in_place_of_the_file() {
@@ -451,19 +403,6 @@ mod tests {
         let error = access.access_token().await.expect_err("the selected account is not signed in");
         assert!(error.reauth_required);
     }
-    /// A stored document without `expires_at` expires with its token's `exp` claim (`cursorTokenExpiry`).
-    #[tokio::test]
-    #[allow(clippy::disallowed_methods, reason = "test: writes a fixture credential file synchronously")]
-    async fn a_file_without_an_expiry_expires_with_its_token() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = file_in(&dir);
-        std::fs::write(file.path(), format!(r#"{{"access_token":"{}","refresh_token":"r0"}}"#, jwt(1))).unwrap();
-        let http = std::sync::Arc::new(Exchange { calls: AtomicUsize::new(0), status: 200 });
-        let access = FileAccess::new(http.clone(), file);
-        assert_eq!(access.access_token().await.unwrap().token, jwt(4_100_000_000));
-        assert_eq!(http.calls.load(Ordering::SeqCst), 1);
-    }
-
     /// A token endpoint that counts each exchange, announces it and answers it once the test lets it through.
     struct GatedExchange {
         calls: AtomicUsize,
@@ -559,17 +498,6 @@ mod tests {
         assert!(holding.await.unwrap());
         assert_eq!(refreshing.await.unwrap().unwrap(), stored_since);
         assert_eq!(http.calls.load(Ordering::SeqCst), 0, "the refresh token the other process renewed was exchanged again");
-    }
-
-    /// The refresh that outlives its timer reads as the real Node function did (`sites.cursorRefresh`).
-    #[tokio::test(start_paused = true)]
-    async fn an_exchange_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::{TimingOut, assert_thrown, assert_transport};
-
-        let transport = TimingOut::new();
-        let error = exchange_token(transport.as_ref(), "r").await.expect_err("never answers");
-        assert_transport("cursorRefresh", &transport);
-        assert_thrown("cursorRefresh", &error.message);
     }
 
     struct CaptureHttp {

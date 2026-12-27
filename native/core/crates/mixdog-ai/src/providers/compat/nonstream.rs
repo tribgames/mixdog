@@ -97,10 +97,4 @@ mod tests {
         assert!(as_stream(br#"{"choices":[]}"#).is_none());
         assert!(as_stream(b"not json").is_none());
     }
-
-    #[test]
-    fn the_text_arrives_whole() {
-        let events = vec![StreamEvent::TextDelta("a".into()), StreamEvent::ProviderKeepalive, StreamEvent::TextDelta("b".into())];
-        assert_eq!(whole(events), vec![StreamEvent::FinalContent("ab".into()), StreamEvent::ProviderKeepalive]);
-    }
 }

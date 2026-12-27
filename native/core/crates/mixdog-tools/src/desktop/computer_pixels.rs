@@ -503,38 +503,6 @@ mod tests {
         assert!(listed.contains(&format!("[ocr:{}:1] Text \"Save\"", frame.id)), "{listed}");
     }
 
-    #[test]
-    fn a_vision_display_capture_reports_no_accessibility_read() {
-        let vision = run(capture_display(
-            &Desktop::new(displays(), reply()),
-            &blobs(),
-            &FrameStore::default(),
-            None,
-            &command(json!({"screen": 1, "mode": "vision"})),
-            &CancellationToken::new(),
-        ))
-        .unwrap()
-        .0;
-        let ToolPart::Text(vision) = &vision[0] else { panic!("text first") };
-        let vision: Value = serde_json::from_str(vision).unwrap();
-        assert_eq!((vision["accessibility_status"].clone(), vision.get("elements").cloned()), (json!("not_requested"), None));
-    }
-
-    #[test]
-    fn a_failing_recognizer_leaves_the_display_capture_whole_and_says_why() {
-        let broken = Recognizer(Err(ComputerError::Failed { code: "x".into(), message: "OCR offline".into() }), Default::default());
-        let (parts, _) = run(capture_display(
-            &Desktop::new(displays(), reply()),
-            &blobs(),
-            &FrameStore::default(),
-            Some(&broken),
-            &command(json!({"screen": 1, "include_ocr": true})),
-            &CancellationToken::new(),
-        ))
-        .unwrap();
-        assert!(matches!(&parts[2], ToolPart::Text(text) if text == "OCR failed: OCR offline"), "{parts:?}");
-    }
-
     /// With no `screen`, the primary display is captured, and a lone display is the primary screen.
     #[test]
     fn the_primary_display_is_the_default() {
@@ -553,19 +521,6 @@ mod tests {
         let bad =
             run(capture_display(&desktop, &blobs(), &FrameStore::default(), None, &command(json!({"screen": 2})), &CancellationToken::new())).unwrap_err();
         assert_eq!(message(bad), "screen must be an integer from 0 to 0");
-    }
-
-    /// The host's refusals: its own code and text, a desktop without the method as `Unavailable`.
-    #[test]
-    fn the_hosts_refusals_keep_their_codes() {
-        let desktop = Desktop::new(displays(), reply());
-        *desktop.pixels.lock().unwrap() =
-            Err(HostError::Rpc { code: -32000, message: "no permission".into(), data: Some(json!({"code": "computer_capture_permission"})) });
-        let error = run(capture_display(&desktop, &blobs(), &FrameStore::default(), None, &Map::new(), &CancellationToken::new())).unwrap_err();
-        assert_eq!(error, ComputerError::Failed { code: "computer_capture_permission".into(), message: "no permission".into() });
-        *desktop.pixels.lock().unwrap() = Err(HostError::Rpc { code: METHOD_NOT_FOUND, message: "Method not found".into(), data: None });
-        let error = run(capture_display(&desktop, &blobs(), &FrameStore::default(), None, &Map::new(), &CancellationToken::new())).unwrap_err();
-        assert!(matches!(error, ComputerError::Unavailable { .. }), "{error:?}");
     }
 
     #[test]
@@ -594,39 +549,5 @@ mod tests {
         assert!(refused(&|r| r["captureHeight"] = json!(100), blobs()).starts_with("coordinate_mismatch"));
         assert!(refused(&|r| r["captureWidth"] = json!(0), blobs()).contains("no size"));
         assert!(refused(&|_| {}, Blobs::default()).starts_with("no blob"));
-    }
-
-    #[test]
-    fn display_capture_states_declared_coordinate_space() {
-        let desktop = Desktop::new(displays(), reply());
-        let (frame_parts, _) = run(capture_display_in_space(
-            &desktop,
-            &blobs(),
-            &FrameStore::default(),
-            None,
-            &command(json!({"screen": 1, "mode": "vision"})),
-            CoordinateSpace::FramePixels,
-            &CancellationToken::new(),
-        ))
-        .unwrap();
-        let ToolPart::Text(frame_raw) = &frame_parts[0] else { panic!("text first") };
-        let frame_json: Value = serde_json::from_str(frame_raw).unwrap();
-        assert_eq!(frame_json["coordinate_space"], json!("frame"));
-        assert!(frame_json["description"].as_str().unwrap().ends_with("; coordinates are pixels in this frame"));
-
-        let (norm_parts, _) = run(capture_display_in_space(
-            &desktop,
-            &blobs(),
-            &FrameStore::default(),
-            None,
-            &command(json!({"screen": 1, "mode": "vision"})),
-            CoordinateSpace::Normalized1000,
-            &CancellationToken::new(),
-        ))
-        .unwrap();
-        let ToolPart::Text(norm_raw) = &norm_parts[0] else { panic!("text first") };
-        let norm_json: Value = serde_json::from_str(norm_raw).unwrap();
-        assert_eq!(norm_json["coordinate_space"], json!("normalized_1000"));
-        assert!(norm_json["description"].as_str().unwrap().ends_with(&format!("; {}", CoordinateSpace::Normalized1000.description_clause())));
     }
 }

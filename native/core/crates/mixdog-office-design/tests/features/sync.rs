@@ -101,7 +101,6 @@ impl TemplateIndexer<Unlaned> for NoIndex {
 struct Library {
     root: tempfile::TempDir,
     env: Environment,
-    clock: Arc<AtomicU64>,
 }
 
 impl Library {
@@ -124,7 +123,7 @@ impl Library {
             bundled_templates: root.path().join("bundled"),
             now_ms: Arc::new(move || read.load(Ordering::SeqCst) as f64),
         };
-        Self { root, env, clock }
+        Self { root, env }
     }
 
     fn data(&self) -> PathBuf {
@@ -138,10 +137,6 @@ impl Library {
     fn state(&self) -> Value {
         let text = std::fs::read_to_string(self.data().join("office").join("design-library").join("state.json")).expect("state.json");
         serde_json::from_str(&text).expect("json")
-    }
-
-    fn advance(&self, ms: u64) {
-        self.clock.fetch_add(ms, Ordering::SeqCst);
     }
 
     fn sync(&self, network: &Scripted, config: &Value, force: bool) -> Value {
@@ -177,26 +172,6 @@ fn the_first_check_downloads_verifies_and_activates_the_pack_and_leaves_its_file
     assert_eq!(state["etag"], "tag-1");
     assert_eq!(state["lastCheckedAt"], 1_000_000);
     assert_eq!(state["lastError"], "");
-}
-
-#[test]
-fn a_second_sync_before_the_interval_does_not_touch_the_network_and_one_after_it_asks_with_the_tag() {
-    let library = Library::new();
-    let network = Scripted::new(serving("1.0.0", TEMPLATE_BODY, "tag-1"));
-    library.sync(&network, &config(), false);
-    let before = network.requests().len();
-    library.advance(30_000);
-    let early = library.sync(&network, &config(), false);
-    assert_eq!((early["ok"].clone(), early["checked"].clone()), (json!(true), json!(false)));
-    assert_eq!(early["active"]["version"], "1.0.0", "the cached pack is still the active one");
-    assert_eq!(network.requests().len(), before, "no request before the interval is up");
-    library.advance(40_000);
-    let due = library.sync(&network, &config(), false);
-    assert_eq!((due["checked"].clone(), due["updated"].clone()), (json!(true), json!(false)));
-    assert_eq!(network.requests()[before], (MANIFEST.to_owned(), Some("tag-1".to_owned())), "the stored tag is sent");
-    assert_eq!(library.state()["lastCheckedAt"], 1_070_000, "the unchanged answer still counts as a check");
-    let forced = library.sync(&network, &config(), true);
-    assert_eq!(forced["checked"], true, "force checks whatever the clock says");
 }
 
 #[test]

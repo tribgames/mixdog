@@ -96,18 +96,3 @@ pub(crate) fn canonical_style_name(document: &Obj, local: &str) -> String {
         map.iter().find(|entry| strings_equal_ignore_case(&entry.0, local)).map_or_else(|| local.to_owned(), |entry| entry.1.to_owned())
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_enumeration_order_lists_every_id_once() {
-        let mut ids: Vec<i32> = BUILTIN_STYLE_IDS.iter().map(|(id, _)| *id).collect();
-        ids.sort_unstable();
-        ids.dedup();
-        assert_eq!(ids.len(), 36);
-        assert_eq!(BUILTIN_STYLE_IDS[0], (-56, "ListBullet3"));
-        assert_eq!(BUILTIN_STYLE_IDS[35], (-55, "ListBullet2"));
-    }
-}

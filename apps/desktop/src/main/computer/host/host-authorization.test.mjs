@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCaptureAuthorizer, listAuthorizationWindows } from './host-authorization.ts';
-import { fillSavedLogin } from './saved-login.ts';
 import { CHROME_SETUP_SESSION_ID } from '../shared/common.ts';
+import { fillSavedLogin } from './saved-login.ts';
 import { secretInputs } from '../../secret-input.ts';
 
 const capture = (extra = {}) => ({ action: 'capture', session_id: 'auth-session', mode: 'state', ...extra });

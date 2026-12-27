@@ -193,7 +193,7 @@ export function cacheHitReadoutItem(percent: string): ReadoutItem {
 
 /** The composer line's parts: the total and the share counted at the widest figure they draw, so one growing mid-turn
  *  never tips the line into another form. */
-export function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
+function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
   const parts = usageReadoutParts(usage, liveSpeed);
   const { total, hit } = parts;
   return {
@@ -235,7 +235,7 @@ const DISPLAY_ORDER = ['total', 'speed', 'hit'];
 
 /** The estimated-cost item for an already formatted amount (`$6,216.60`); its `$` marks it, so it carries no icon. */
 export function costReadoutItem(cost: string): ReadoutItem {
-  const label = t('Island: {{cost}} est. cost', { cost });
+  const label = t('Island: {{cost}} API value', { cost });
   return { icon: null, text: cost, label, word: label };
 }
 
@@ -320,7 +320,7 @@ export function readoutVariants(
 }
 
 /** Index of the fullest variant whose width fits `available`, or -1 when none does. */
-export function fittingVariant(widths: number[], available: number): number {
+function fittingVariant(widths: number[], available: number): number {
   return widths.findIndex((width) => width <= available);
 }
 

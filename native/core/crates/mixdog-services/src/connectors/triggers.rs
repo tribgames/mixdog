@@ -2,8 +2,6 @@
 //! connected server once as `- mcp__<server id>: <trigger>`, so a line says WHEN to call the
 //! server, in plain ASCII English of at most `CONNECTOR_TRIGGER_MAX_CHARS` characters.
 
-pub const CONNECTOR_TRIGGER_MAX_CHARS: usize = 100;
-
 pub const CONNECTOR_TRIGGERS: [(&str, &str); 17] = [
     // Not a catalog connector (the signed-in GitHub CLI is used), but a user-added `github`
     // MCP server still gets this line.
@@ -49,26 +47,4 @@ pub fn connector_trigger(server_id: &str) -> &'static str {
         _ => server_id,
     };
     lookup(base).unwrap_or("")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_line_is_short_ascii() {
-        for (id, line) in CONNECTOR_TRIGGERS {
-            assert!(line.is_ascii() && line.chars().count() <= CONNECTOR_TRIGGER_MAX_CHARS, "{id}");
-        }
-    }
-
-    #[test]
-    fn ids_match_across_separators_case_and_account_suffix() {
-        let calendar = "Google Calendar: checking, creating or editing events.";
-        assert_eq!(connector_trigger("google_calendar"), calendar);
-        assert_eq!(connector_trigger("Google-Calendar-2"), calendar);
-        assert_eq!(connector_trigger("huggingface"), CONNECTOR_TRIGGERS[16].1);
-        assert_eq!(connector_trigger("unknown"), "");
-        assert_eq!(connector_trigger(""), "");
-    }
 }

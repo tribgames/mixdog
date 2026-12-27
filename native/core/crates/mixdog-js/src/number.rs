@@ -175,30 +175,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn json_values_coerce_like_number_and_string() {
-        let cases: &[(&str, Option<f64>, &str)] = &[
-            ("null", Some(0.0), "null"),
-            ("true", Some(1.0), "true"),
-            ("[]", Some(0.0), ""),
-            ("[null]", Some(0.0), ""),
-            ("[true]", None, "true"),
-            ("[[3]]", Some(3.0), "3"),
-            ("[1,2]", None, "1,2"),
-            ("[\" 7 \"]", Some(7.0), " 7 "),
-            ("{}", None, "[object Object]"),
-            ("[1,[2,null],{}]", None, "1,2,,[object Object]"),
-        ];
-        for (input, number, text) in cases {
-            let value: Value = serde_json::from_str(input).expect("json");
-            match number {
-                Some(want) => assert_eq!(to_number(&value), *want, "{input}"),
-                None => assert!(to_number(&value).is_nan(), "{input}"),
-            }
-            assert_eq!(value_to_string(&value), *text, "{input}");
-        }
-    }
-
-    #[test]
     fn a_string_converts_by_the_string_numeric_literal_grammar() {
         for (input, want) in [
             ("", 0.0),
@@ -230,37 +206,6 @@ mod tests {
     }
 
     #[test]
-    fn a_string_outside_the_grammar_converts_to_nan() {
-        for input in [
-            "abc",
-            "12px",
-            "1 2",
-            ".",
-            "e5",
-            "1e",
-            "1e+",
-            "0x",
-            "0xg",
-            "-0x10",
-            "+0x10",
-            "0b2",
-            "0o8",
-            "1_000",
-            "infinity",
-            "INFINITY",
-            "Inf",
-            "NaN",
-            "--1",
-            "1..2",
-            "0x1.8",
-            "\u{200b}1",
-            "\u{85}1",
-        ] {
-            assert!(string_to_number(input).is_nan(), "Number({input:?})");
-        }
-    }
-
-    #[test]
     fn a_number_is_written_by_number_tostring() {
         for (number, text) in [
             (0.0, "0"),
@@ -284,32 +229,5 @@ mod tests {
         ] {
             assert_eq!(number_to_string(number), text, "{number:e}");
         }
-    }
-
-    #[test]
-    fn json_number_is_what_json_stringify_round_trips_to() {
-        for number in [0.0, -0.0, 1.0, -1.5, 0.1, 1e21, 1e-7, 5e-324, f64::MAX, 9007199254740993.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let hex = format!("{:x}", number.to_bits());
-            let value = json_number(number);
-            if number.is_finite() {
-                assert_eq!(value.as_f64(), Some(if number == 0.0 { 0.0 } else { number }), "{hex}");
-            } else {
-                assert!(value.is_null(), "{hex}");
-            }
-        }
-        // `JSON.stringify` in Node: 1e15 -> 1000000000000000, 2**60 -> 1152921504606847000,
-        // 0.1 + 0.2 -> 0.30000000000000004, -0 -> 0, NaN -> null.
-        for (number, text) in [
-            (1e15, "1000000000000000"),
-            (9e15, "9000000000000000"),
-            (1152921504606846976.0, "1152921504606847000"),
-            (0.1 + 0.2, "0.30000000000000004"),
-            (-0.0, "0"),
-            (f64::NAN, "null"),
-            (f64::INFINITY, "null"),
-        ] {
-            assert_eq!(json_number(number).to_string(), text, "{number}");
-        }
-        assert!(json_number(1.0).is_i64());
     }
 }

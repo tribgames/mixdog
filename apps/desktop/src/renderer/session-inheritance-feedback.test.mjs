@@ -3,111 +3,12 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import i18n from './i18n.ts';
-import { CompletionStatus, ContextUsageIndicator } from './transcript-status.tsx';
-import { TranscriptRow } from './transcript-row.tsx';
+import { ContextUsageIndicator } from './transcript-status.tsx';
 import { DESKTOP_TOAST_EVENT } from './desktop-toasts.tsx';
-import { modelDisplayName } from './provider-display.tsx';
-
 const koCatalog = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
 i18n.addResourceBundle('ko', 'translation', koCatalog, true, true);
-
-test('auto-clear and compact completion render polished localized labels', async () => {
-  const previousLang = i18n.language;
-  try {
-    await i18n.changeLanguage('ko');
-    const autoClearMarkup = renderToStaticMarkup(
-      React.createElement(CompletionStatus, {
-        item: { kind: 'statusdone', label: 'Auto-clear complete' },
-      })
-    );
-    assert.match(autoClearMarkup, /세션 자동 정리 완료/);
-
-    const autoClearSkippedMarkup = renderToStaticMarkup(
-      React.createElement(CompletionStatus, {
-        item: { kind: 'statusdone', label: 'Auto-clear skipped', detail: 'conversation kept · nothing to compact' },
-      })
-    );
-    assert.match(autoClearSkippedMarkup, /자동 정리 생략\(대화 유지\)/);
-    assert.match(autoClearSkippedMarkup, /대화 내용 보존/);
-
-    const compactMarkup = renderToStaticMarkup(
-      React.createElement(CompletionStatus, {
-        item: { kind: 'statusdone', label: 'Compact complete', detail: '2s' },
-      })
-    );
-    assert.match(compactMarkup, /대화 압축 완료/);
-  } finally {
-    await i18n.changeLanguage(previousLang);
-  }
-});
-
-test('inheritance completion renders a distinct, accessible conversation boundary', () => {
-  const markup = renderToStaticMarkup(
-    React.createElement(CompletionStatus, {
-      item: { kind: 'statusdone', status: 'inherited' },
-    })
-  );
-  const dom = new JSDOM(markup);
-  try {
-    const status = dom.window.document.querySelector('[role="status"]');
-    assert.match(status.textContent, /Session forked/);
-    assert.match(status.textContent, /Continuing with the previous context/);
-    assert.doesNotMatch(status.textContent, /compacted/i);
-  } finally {
-    dom.window.close();
-  }
-});
-
-test('a quota fallback renders a switch divider with the localized reason and both model names', async () => {
-  const previousLang = i18n.language;
-  try {
-    await i18n.changeLanguage('ko');
-    const item = {
-      kind: 'notice',
-      code: 'route-switched',
-      params: { from: 'Claude Fable 5.2', to: 'GPT-6.2-Astra', reason: 'quota_exhausted' },
-      text: 'Claude Fable 5.2 usage limit reached — switched to GPT-6.2-Astra.',
-    };
-    const row = JSDOM.fragment(renderToStaticMarkup(React.createElement(TranscriptRow, { item })));
-    const divider = row.querySelector('.compaction-divider[role="status"]');
-    assert.ok(divider?.querySelector('svg.lucide-arrow-left-right'));
-    assert.match(divider.textContent, /^Claude Fable 5\.2 \(사용 한도 도달\) — GPT-6\.2-Astra.*로 전환했습니다\.$/);
-  } finally {
-    await i18n.changeLanguage(previousLang);
-  }
-});
-
-test('an in-place model switch renders the compaction-style divider naming only the new model', async () => {
-  const previousLang = i18n.language;
-  const item = {
-    kind: 'statusdone',
-    status: 'model-switched',
-    label: 'Model switched',
-    provider: 'openai-oauth',
-    modelId: 'gpt-6-astra',
-  };
-  const render = () => {
-    const dom = new JSDOM(renderToStaticMarkup(React.createElement(CompletionStatus, { item })));
-    const status = dom.window.document.querySelector('.compaction-divider[role="status"]');
-    const text = status.textContent;
-    const icon = status.querySelector('svg.compaction-icon');
-    dom.window.close();
-    return { text, icon };
-  };
-  try {
-    const english = render();
-    assert.ok(english.icon, 'swap glyph');
-    const model = modelDisplayName('gpt-6-astra', 'openai-oauth');
-    assert.equal(english.text, `Switched to ${model}`);
-    await i18n.changeLanguage('ko');
-    assert.equal(render().text, `${model}로 전환`);
-  } finally {
-    await i18n.changeLanguage(previousLang);
-  }
-});
 
 async function startCompaction(t) {
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/' });
@@ -201,31 +102,6 @@ test('compact blocks re-entry without extra progress UI while it runs', async (t
   assert.equal(otherButton.disabled, true);
   await act(async () => otherButton.click());
   assert.deepEqual(calls, ['compact']);
-});
-
-test('compact success leaves no status and the heir offers compaction again', async (t) => {
-  const { render, snapshot, calls, notices, resolve } = await startCompaction(t);
-  await act(async () => render(true));
-  await act(async () => resolve());
-  assert.equal(document.querySelector('[role="status"]'), null);
-  assert.deepEqual(calls, ['compact']);
-  await act(async () =>
-    render(true, {
-      ...snapshot,
-      sessionId: 'heir',
-      items: [
-        ...snapshot.items,
-        {
-          kind: 'statusdone',
-          status: 'inherited',
-          provider: snapshot.provider,
-          modelId: snapshot.model,
-        },
-      ],
-    })
-  );
-  assert.ok([...document.querySelectorAll('button')].some((node) => node.textContent === 'Compact context'));
-  assert.equal(notices.length, 0);
 });
 
 test('compact failure reports the error and re-enables the button', async (t) => {

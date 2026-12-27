@@ -375,12 +375,6 @@ impl ConnectionHandle {
             }
         }
     }
-
-    /// Whether this connection opted out of server notifications named `method`
-    /// (`initialize` capabilities); false before `initialize`.
-    pub fn opted_out(&self, method: &str) -> bool {
-        self.conn.session().is_some_and(|session| session.opt_out_notification_methods.contains(method))
-    }
 }
 
 impl Drop for ConnectionHandle {
@@ -855,10 +849,10 @@ impl Shared {
         let device = device_of(&client);
         let kind = client.kind;
         let session = Session {
-            opt_out_notification_methods: capabilities.opt_out_notification_methods.unwrap_or_default().into_iter().collect(),
             approvals_inbox: capabilities.approvals_inbox.unwrap_or(false),
             host: capabilities.host,
             model_proxy: capabilities.model_proxy.unwrap_or(false),
+            open_pages: capabilities.open_pages.unwrap_or(false),
             client,
             origin,
             view: window.is_some(),

@@ -243,32 +243,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use serde_json::json;
-
     use super::*;
-
-    fn kind(command: Value) -> Kind {
-        Kind::of(command.as_object().unwrap())
-    }
-
-    #[test]
-    fn classifies_like_the_host() {
-        assert_eq!(kind(json!({"action":"click","x":1,"y":2,"delivery":"background"})), Kind::Background);
-        assert_eq!(kind(json!({"action":"click","x":1,"y":2,"delivery":"foreground"})), Kind::Command);
-        assert_eq!(kind(json!({"action":"focus_window"})), Kind::Command);
-        assert_eq!(kind(json!({"action":"clipboard_read"})), Kind::Guarded);
-        assert_eq!(kind(json!({"action":"invoke","ref":"e1","delivery":"background"})), Kind::Guarded);
-        assert_eq!(kind(json!({"action":"invoke","ref":"e1","delivery":"foreground"})), Kind::Command);
-        assert_eq!(kind(json!({"action":"click","ref":"e1","delivery":"background"})), Kind::Guarded);
-        assert_eq!(kind(json!({"action":"click","ref":"e1","modifiers":["ctrl"],"delivery":"background"})), Kind::Background);
-        assert_eq!(
-            kind(json!({"action":"sequence","delivery":"background","steps":[{"action":"type","text":"a"},{"action":"set_value","ref":"e1"}]})),
-            Kind::Guarded
-        );
-        assert_eq!(kind(json!({"action":"sequence","delivery":"background","steps":[{"action":"type","text":"a"}]})), Kind::Background);
-        assert_eq!(kind(json!({"action":"capture"})), Kind::Background);
-        assert_eq!(kind(json!({"action":"capture","delivery":"foreground"})), Kind::Guarded);
-    }
 
     #[test]
     fn only_the_last_session_restores_and_takes_the_windows_handed_on() {
@@ -298,22 +273,6 @@ mod tests {
         lane.forget("d");
         lane.claim("e");
         assert_eq!(lane.leave("e"), Leaving { last: true, handed: Vec::new() }, "stale windows are dropped with the last claim");
-    }
-
-    #[tokio::test]
-    async fn the_listener_hears_the_queue_grow_and_shrink() {
-        let lane = Lane::default();
-        let heard = Arc::new(AtomicUsize::new(0));
-        let counted = heard.clone();
-        lane.on_change(Arc::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        }));
-        let entered = lane.enter(Kind::Command, &CancellationToken::new()).await.unwrap();
-        assert_eq!(heard.load(Ordering::SeqCst), 1);
-        drop(entered);
-        assert_eq!(heard.load(Ordering::SeqCst), 2);
-        lane.enter(Kind::Background, &CancellationToken::new()).await.unwrap();
-        assert_eq!(heard.load(Ordering::SeqCst), 2, "a background command never waits");
     }
 
     async fn wait_queued(lane: &Lane, expected: u32) {

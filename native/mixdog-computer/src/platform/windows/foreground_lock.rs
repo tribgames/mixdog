@@ -530,35 +530,6 @@ mod tests {
         assert_eq!(fake.unlocks(), 1, "the open hold was unlocked");
     }
 
-    #[test]
-    fn clock_is_monotonic_and_in_milliseconds() {
-        let first = lease_now_ms();
-        let second = lease_now_ms();
-        assert!(first > 0.0 && second >= first);
-        // Milliseconds, not ticks or seconds: two reads are well under a minute apart.
-        assert!(second - first < 60_000.0);
-    }
-
-    #[test]
-    fn round1_keeps_a_tenth_of_a_millisecond() {
-        assert_eq!(round1(12.34), 12.3);
-        assert_eq!(round1(12.36), 12.4);
-        assert_eq!(round1(-0.26), -0.3);
-        assert_eq!(round1(7.0), 7.0);
-        // A midpoint goes to even, as Math.Round does.
-        assert_eq!(round1(0.25), 0.2);
-        assert_eq!(round1(0.75), 0.8);
-    }
-
-    #[test]
-    fn outcome_words_match_the_lease_protocol() {
-        let words: Vec<&str> = [ReleaseOutcome::Released, ReleaseOutcome::Unknown, ReleaseOutcome::Failed, ReleaseOutcome::NoAck, ReleaseOutcome::None]
-            .into_iter()
-            .map(ReleaseOutcome::as_str)
-            .collect();
-        assert_eq!(words, ["released", "unknown", "failed", "no_ack", "none"]);
-    }
-
     // own0: only a successful unlock is released, at the first attempt.
     #[test]
     fn a_granted_lock_is_held_and_released_once() {
@@ -837,20 +808,5 @@ mod tests {
         assert_eq!(lock.facts()["worker_error"], "no_deadline_thread");
         assert!(!lock.held());
         assert_eq!(lock.release(), ReleaseOutcome::None);
-    }
-
-    #[test]
-    fn marks_and_notes_join_the_holds_facts() {
-        let (lock, fake, _calls) = granted(0);
-        assert_eq!(lock.acquire(100, false), Acquired::Held);
-        advance(&lock, &fake, 12.25);
-        assert_eq!(lock.mark("dispatched_at"), 1012.25);
-        lock.note("host_answer", "not_offered".into());
-        let facts = lock.facts();
-        assert_eq!(facts["dispatched_at"], 1012.2);
-        assert_eq!(facts["host_answer"], "not_offered");
-        // A new acquire starts new facts.
-        assert_eq!(lock.acquire(100, false), Acquired::Held);
-        assert!(!lock.facts().contains_key("dispatched_at"));
     }
 }

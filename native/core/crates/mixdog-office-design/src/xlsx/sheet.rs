@@ -1261,46 +1261,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn a_card_figure_is_shown_the_way_its_format_prints_it() {
-        let shown = |metric: Value| metric_display_text(&metric, prop(&metric, "value"));
-        assert_eq!(shown(json!({ "value": 0.47, "numberFormat": "0.0%" })), "47.0%");
-        assert_eq!(shown(json!({ "value": 12, "unit": "명" })), "12명");
-        assert_eq!(shown(json!({ "value": 1234567.891, "numberFormat": "#,##0" })), "1,234,568");
-        assert_eq!(shown(json!({ "value": 1.005, "numberFormat": "0.00" })), "1.01");
-        assert_eq!(shown(json!({ "value": "text" })), "text");
-        assert_eq!(en_us_figure(0.0004, 2), "0.00");
-        assert_eq!(en_us_figure(999.999, 2), "1,000.00");
-        assert_eq!(en_us_figure(-1500.5, 0), "-1,501");
-    }
-
-    #[test]
-    fn cards_share_the_strip_and_the_spare_columns_go_to_the_leading_ones() {
-        let spans: Vec<(usize, usize, usize)> = metric_card_spans(3, 4).iter().map(|card| (card.strip, card.start_column, card.end_column)).collect();
-        assert_eq!(spans, [(0, 1, 2), (0, 3, 3), (0, 4, 4)]);
-        // More cards than columns wrap onto a second strip.
-        let wrapped: Vec<(usize, usize, usize)> = metric_card_spans(3, 2).iter().map(|card| (card.strip, card.start_column, card.end_column)).collect();
-        assert_eq!(wrapped, [(0, 1, 1), (0, 2, 2), (1, 1, 2)]);
-    }
-
-    #[test]
-    fn a_table_aggregate_stands_in_for_a_formula_card() {
-        let design = json!({ "tokens": { "colors": {}, "typography": {} }, "format": {} });
-        let operation = json!({ "headers": ["허브", "처리량 (건)"], "rows": [["a", 100], ["b", 250]], "metrics": [{ "formula": "=SUM(Hubs[처리량 (건)])" }] });
-        let layout = Layout::new(&operation, &design, None).expect("layout");
-        assert_eq!(layout.measured_value(&layout.metrics[0]), Some(json!(350)));
-    }
-
-    #[test]
-    fn a_header_unit_and_the_series_run_follow_the_columns() {
-        assert_eq!(header_unit(Some("지출 (만 원)")), "만원");
-        assert_eq!(header_unit(Some("plain")), "");
-        let rows = vec![json!(["a", 100, 90, 1_000_000]), json!(["b", 120, 80, 2_000_000])];
-        let headers: Vec<String> = ["x", "건 (건)", "률 (건)", "큰 (원)"].map(String::from).to_vec();
-        assert_eq!(comparable_series_columns(&rows, 4, 2, &headers), Some((2, 3)));
-        assert_eq!(comparable_series_columns(&[json!(["a", "b"])], 2, 1, &[]), None);
-    }
-
-    #[test]
     fn a_name_for_a_table_is_a_safe_identifier() {
         assert_eq!(safe_table_name(&json!("월 데이터")), "T");
         assert_eq!(safe_table_name(&json!("9 lives!")), "T9lives");

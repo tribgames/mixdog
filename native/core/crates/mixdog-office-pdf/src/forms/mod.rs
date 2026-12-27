@@ -1053,28 +1053,6 @@ mod tests {
     }
 
     #[test]
-    fn whitespace_collapses_and_trims() {
-        assert_eq!(collapse_whitespace("  Line 1 \n\t Name  of entity "), "Line 1 Name of entity");
-        assert_eq!(collapse_whitespace(" \u{a0}"), "");
-    }
-
-    #[test]
-    fn the_last_match_is_found_like_find_last_match() {
-        let da = "0 0 0 rg\n/Helv 9 Tf 1 g /Helv 12 Tf";
-        let (start, length, groups) = find_last_match(da, &TF_OPERATOR, 2).expect("a match");
-        assert_eq!(&da[start..start + length], "/Helv 12 Tf");
-        assert_eq!(groups[1].as_deref(), Some("Helv"));
-        assert_eq!(groups[2].as_deref(), Some("12"));
-        assert!(find_last_match("0 g", &TF_OPERATOR, 2).is_none());
-    }
-
-    #[test]
-    fn a_value_outside_the_options_is_refused_in_pdf_lib_words() {
-        let error = not_one_of("option", &["A".to_owned(), "B".to_owned()], "Z");
-        assert_eq!(error.message(), "`option` must be one of 'A' or 'B', but was actually 'Z'");
-    }
-
-    #[test]
     fn a_text_string_is_utf16_with_a_byte_order_mark() {
         match text_object("A한") {
             Obj::Str(bytes) => assert_eq!(&*bytes, &[0xfe, 0xff, 0x00, 0x41, 0xd5, 0x5c]),

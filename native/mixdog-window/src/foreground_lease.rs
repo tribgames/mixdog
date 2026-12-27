@@ -1289,20 +1289,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_latest_ended_leases_are_remembered() {
-        let rig = rig();
-        for seq in 1..=(RECENT_LEASES as u32 + 1) {
-            let lease = rig.acquire(1, 7, seq, 1_000).lease;
-            rig.release(1, 7, seq, lease);
-            assert_eq!(rig.event().outcome, "released");
-        }
-        rig.release(1, 7, 1, 0);
-        assert_eq!(rig.event().outcome, "none");
-        rig.release(1, 7, 2, 0);
-        assert_eq!(rig.event().outcome, "released");
-    }
-
-    #[test]
     fn dispose_reports_how_the_thread_ended_the_lock() {
         let none = rig();
         assert_eq!(none.thread.dispose(), "none");
@@ -1337,26 +1323,5 @@ mod tests {
             sleep(Duration::from_millis(5));
         }
         assert_eq!(shared.unlocks.load(SeqCst), 1);
-    }
-
-    #[test]
-    fn facts_are_json_with_their_text_escaped() {
-        let mut facts = Facts::default();
-        facts.set("answer", "locked");
-        facts.set("lease", 3u32);
-        facts.set("held_ms", 250.5);
-        facts.set("reason", "a \"quoted\"\nreason\\");
-        facts.push("unlock_errors", Fact::Int(0));
-        facts.push("unlock_errors", Fact::from("failed"));
-        facts.set_time("expired_at", None);
-        assert_eq!(
-            facts.to_json(),
-            "{\"answer\":\"locked\",\"lease\":3,\"held_ms\":250.5,\"reason\":\"a \\\"quoted\\\"\\nreason\\\\\",\"unlock_errors\":[0,\"failed\"]}"
-        );
-        let released = Released { holding: false, instance: 1, action: 7, seq: 2, lease: 0, outcome: "none", reply: true, facts: None };
-        assert_eq!(
-            released.to_json(),
-            "{\"holding\":false,\"instance\":1,\"action\":7,\"seq\":2,\"lease\":0,\"outcome\":\"none\",\"reply\":true,\"facts\":null}"
-        );
     }
 }

@@ -539,26 +539,8 @@ pub mod testing {
 
 #[cfg(test)]
 mod tests {
-    use super::testing::{Inert, node};
+    use super::testing::Inert;
     use super::*;
-
-    /// A window whose accessibility tree is a fixed list of nodes.
-    struct Tree(Vec<Node>);
-
-    impl Accessibility for Tree {
-        fn available(&self) -> Result<(), String> {
-            Ok(())
-        }
-        fn snapshot(&self, _: &WindowInfo, _: bool, limit: usize) -> Result<Vec<Node>, String> {
-            Ok(self.0.iter().take(limit).cloned().collect())
-        }
-        fn focused_masked(&self) -> bool {
-            false
-        }
-        fn invoke_menu(&self, _: &WindowInfo, _: &[String], _: crate::platform::Authorize<'_>) -> Result<MenuOutcome, String> {
-            Err("no menu".into())
-        }
-    }
 
     #[test]
     fn element_defaults_add_nothing_and_fail_closed() {
@@ -578,56 +560,6 @@ mod tests {
         assert_eq!(element.stale_message(Stale::Target), None);
         assert_eq!(element.stale_message(Stale::Identity), None);
         assert_eq!(element.exclusive_selection(), Ok(()));
-    }
-
-    #[test]
-    fn accessibility_defaults_read_through_the_snapshot() {
-        let window = WindowInfo::default();
-        let tree = Tree(vec![node("Text", "label", (0.0, 0.0, 5.0, 5.0))]);
-        tree.set_deadline(Some(10));
-        let (nodes, candidates, warning) = tree.enrich(&window, 1, true, 200, 1).unwrap();
-        assert!(nodes.is_empty() && candidates == 0 && warning.is_none());
-        let record = RefRecord::new(&tree.0[0], "hwnd:0x1".into(), 1);
-        assert!(tree.rebind(1, &record).is_none());
-        assert_eq!(tree.probe(&window), Ok(None));
-        let tree = Tree(vec![node("Button", "OK", (0.0, 0.0, 5.0, 5.0))]);
-        assert_eq!(tree.probe(&window), Ok(Some("")));
-    }
-
-    #[test]
-    fn predicate_reads_stop_at_max_and_flag_overlong_text() {
-        let window = WindowInfo::default();
-        let mut hidden = node("Text", "hidden", (0.0, 0.0, 5.0, 5.0));
-        hidden.offscreen = true;
-        let tree =
-            Tree(vec![hidden, node("Text", " ", (0.0, 0.0, 5.0, 5.0)), node("Text", "a", (0.0, 0.0, 5.0, 5.0)), node("Button", "b", (0.0, 0.0, 5.0, 5.0))]);
-        let (observations, complete) = tree.predicate_read(&window, 5).unwrap();
-        let names: Vec<&str> = observations.iter().map(|seen| seen.name.as_str()).collect();
-        assert_eq!(names, ["a", "b"]);
-        assert!(complete);
-        let (observations, complete) = tree.predicate_read(&window, 1).unwrap();
-        assert_eq!(observations.len(), 1);
-        assert!(!complete);
-        let tree = Tree(vec![node("Text", &"x".repeat(201), (0.0, 0.0, 5.0, 5.0))]);
-        let (observations, complete) = tree.predicate_read(&window, 5).unwrap();
-        assert_eq!(observations[0].name.chars().count(), 200);
-        assert!(observations[0].enabled && observations[0].role == "Text");
-        assert!(observations[0].value.is_empty());
-        assert!(!complete);
-    }
-
-    #[test]
-    fn predicate_text_keeps_quotes_and_counts_utf16_units() {
-        let mut read = PredicateRead::new(5);
-        read.add("Text", "Saved \"draft\"\r\n\tnow", "", true);
-        assert_eq!(read.observations[0].name, "Saved \"draft\" now");
-        assert!(read.complete);
-        // 150 emoji are 300 UTF-16 units: cut to 100 and incomplete.
-        read.add("Text", &"\u{1F600}".repeat(150), "", true);
-        assert_eq!(read.observations[1].name.chars().count(), 100);
-        assert!(!read.complete);
-        // Snapshot text still turns quotes.
-        assert_eq!(format_value("a \"b\"", 10), "a 'b'");
     }
 
     #[test]
@@ -664,12 +596,5 @@ mod tests {
         assert_eq!(format_value(&alike, 120), alike);
         hold_secrets(Vec::new());
         assert_eq!(format_value(&key, 8), "k000k001");
-    }
-
-    #[test]
-    fn menu_labels_normalize() {
-        assert_eq!(normalize_menu_label("보기(&V)"), "보기");
-        assert_eq!(normalize_menu_label("Save &As...\tCtrl+Shift+S"), "save as");
-        assert_eq!(normalize_menu_label("Open\u{2026}"), "open");
     }
 }

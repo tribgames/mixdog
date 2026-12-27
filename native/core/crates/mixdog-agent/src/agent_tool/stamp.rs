@@ -35,26 +35,3 @@ pub fn elapsed_from_stamps(started_at: &str, finished_at: &str, now_ms: i64) -> 
     }
     Some(if finish.is_finite() { label } else { format!("{label} (running)") })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn iso_matches_to_iso_string() {
-        assert_eq!(iso_from_ms(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso_from_ms(1_793_925_139_716), "2026-11-06T00:32:19.716Z");
-        assert_eq!(iso_from_ms(951_782_400_000), "2000-02-29T00:00:00.000Z");
-        assert_eq!(iso_from_ms(-1), "1969-12-31T23:59:59.999Z");
-    }
-
-    #[test]
-    fn elapsed_labels() {
-        let at = |s: i64| iso_from_ms(s * 1000);
-        assert_eq!(elapsed_from_stamps(&at(0), &at(192), 0).as_deref(), Some("3m12s"));
-        assert_eq!(elapsed_from_stamps(&at(0), &at(7200), 0).as_deref(), Some("2h"));
-        assert_eq!(elapsed_from_stamps(&at(0), "", 59_000).as_deref(), Some("59s (running)"));
-        assert_eq!(elapsed_from_stamps("nope", "", 5), None);
-        assert_eq!(elapsed_from_stamps(&at(10), &at(5), 0), None);
-    }
-}

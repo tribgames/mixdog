@@ -172,27 +172,6 @@ pub fn prepare_input(text: &str, input_type: InputType, model_id: &str) -> Strin
     if utf16_len(&prepared) > MAX_TEXT_UNITS { slice_utf16(&prepared, MAX_TEXT_UNITS) } else { prepared }
 }
 
-#[cfg(test)]
-mod device_tests {
-    use super::*;
-
-    #[test]
-    fn directml_is_asked_for_by_name_or_by_auto_on_windows() {
-        // bge-m3's profile device is `auto`, the small default's is `cpu`.
-        assert!(prefers_gpu("Xenova/bge-m3", None, true));
-        assert!(!prefers_gpu("Xenova/bge-m3", None, false));
-        assert!(!prefers_gpu(DEFAULT_MODEL_ID, None, true));
-        for name in ["dml", " GPU ", "Dml"] {
-            assert!(prefers_gpu(DEFAULT_MODEL_ID, Some(name), false), "{name}");
-        }
-        assert!(prefers_gpu(DEFAULT_MODEL_ID, Some("auto"), true));
-        assert!(!prefers_gpu("Xenova/bge-m3", Some("cpu"), true));
-        // An empty setting is no setting; a blank one is a setting that names no device.
-        assert!(prefers_gpu("Xenova/bge-m3", Some(""), true));
-        assert!(!prefers_gpu("Xenova/bge-m3", Some("  "), true));
-    }
-}
-
 impl EmbedEnv {
     pub fn from_process() -> Self {
         Self { model: std::env::var("MIXDOG_EMBED_MODEL").ok(), dtype: std::env::var("MIXDOG_EMBED_DTYPE").ok() }

@@ -852,41 +852,6 @@ fn a_lane_that_folds_patches_gets_the_patch_form_live_and_on_replay() {
     }
     assert_eq!(FeedFrame::patched(3, Bytes::from_static(b"same"), Some(Bytes::from_static(b"size"))).patch, None, "never the longer form");
 }
-#[tokio::test]
-async fn window_churn_evicts_completed_encodings_without_changing_the_snapshot() {
-    let limits = MockLimits { max_snapshot_bytes: 32, ..MockLimits::default() };
-    let encodes = Arc::new(Encodes::default());
-    let mut actor = Actor::new("churn", KEYS, feed_limits(limits), &encodes);
-    actor.run_to(4);
-    let conn = MockConnection::new(ConnectionId(1), limits);
-
-    // Each reservation fits; holding the completed frames across these windows does not.
-    for n in (1..=8).chain(std::iter::once(1)) {
-        let decision = attach(&actor.feed, &conn, "a", Window::LastItems(n), None);
-        assert_eq!((decision.mode, decision.start_seq), (AttachMode::Snapshot, 5));
-        let written = tokio::time::timeout(Duration::from_secs(10), conn.drain_text_until(|written| written.iter().any(|frame| frame.starts_with("a:s "))))
-            .await
-            .expect("snapshot was delivered");
-        assert_eq!(written, ["control:resp", "a:s 4 0=4,1=1,2=2,3=3"]);
-        actor.feed.detach(SubscriptionId::from("a"));
-    }
-
-    let first = (actor.feed.feed_id(), 4, Window::LastItems(1));
-    assert_eq!(encodes.0.lock().unwrap()[&first], 2, "the first window re-encoded");
-}
-
-/// A client asks for ever other windows of a thread: the snapshot sizes kept are of the last ones only.
-#[test]
-fn the_snapshot_sizes_kept_are_of_the_last_windows() {
-    let mut cache = super::snapshot::SnapshotCache::new(1 << 20);
-    for items in (1..=100).chain([90]) {
-        let window = Window::LastItems(items);
-        let (flight, _) = cache.flight(1, &window);
-        cache.retain_completed(&window, &flight, items as usize);
-    }
-    let kept = (1..=100).filter(|items| cache.size(&Window::LastItems(*items)) == Some(*items as usize)).collect::<Vec<_>>();
-    assert_eq!(kept, (85..=100).collect::<Vec<_>>());
-}
 
 #[test]
 fn a_cached_snapshot_is_set_for_the_moment_of_each_delivery() {

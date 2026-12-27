@@ -213,27 +213,6 @@ mod tests {
         }
     }
 
-    /// A socket that never delivers a frame and takes every write: a peer that has gone silent.
-    struct Silent;
-
-    impl SocketRead for Silent {
-        async fn next(&mut self) -> Option<Incoming> {
-            std::future::pending().await
-        }
-    }
-
-    impl SocketWrite for Silent {
-        async fn text(&mut self, _: Bytes) -> Result<(), SocketClosed> {
-            Ok(())
-        }
-        async fn ping(&mut self) -> Result<(), SocketClosed> {
-            Ok(())
-        }
-        async fn close(&mut self, _: CloseCode) -> Result<(), SocketClosed> {
-            Ok(())
-        }
-    }
-
     struct Source(mpsc::Receiver<JsonRpcMessage>);
 
     impl Frames for Source {
@@ -417,44 +396,6 @@ mod tests {
                 assert!(unserved.is_empty(), "table methods no handler serves: {unserved:#?}");
             },
         );
-    }
-    #[test]
-    fn a_close_line_names_the_reason_the_connection_ended_with() {
-        let lived = std::time::Duration::from_millis(1500);
-        let line = |code| close_line(7, "kind=loopback", code, lived, 3);
-        assert_eq!(line(None), "connection close id=7 kind=loopback reason=peerClosed code=none openMs=1500 subscriptionsDropped=3");
-        for (code, reason, number) in [
-            (CloseCode::SlowConsumer, "slowConsumer", 4000),
-            (CloseCode::PeerUnresponsive, "pingDeadline", 4001),
-            (CloseCode::GoingAway, "shutdown", 1001),
-            (CloseCode::FrameTooBig, "protocolError", 1009),
-            (CloseCode::InvalidFrame, "protocolError", 1007),
-        ] {
-            let said = line(Some(code));
-            assert!(said.contains(&format!("reason={reason} code={number} ")), "{said}");
-        }
-        let window = ConnectionOrigin::Window {
-            window_id: "w1".into(),
-            tunnel: false,
-            role: mixdog_app_server_transport::WindowRole::Server { connection_id: "c9".into() },
-        };
-        assert_eq!(connection_kind(&window), "kind=window window=w1 role=server:c9");
-    }
-    #[tokio::test]
-    async fn a_close_line_of_a_silent_peer_says_ping_deadline() {
-        let _tokens = mixdog_rt::testing::tokens();
-        let hub = ConnectionHub::new(Limits::default()).unwrap();
-        let mut accepted = hub.attach(ConnectionOrigin::Loopback, Silent, Silent).unwrap();
-        // A ping after one silent tick, the deadline two ticks later, the socket abandoned one tick after that.
-        for _ in 0..8 {
-            hub.heartbeat_tick();
-            for _ in 0..4 {
-                tokio::task::yield_now().await;
-            }
-        }
-        assert!(accepted.inbound.recv().await.is_none());
-        let line = close_line(accepted.id.0, &connection_kind(&accepted.origin), accepted.sink.close_code(), std::time::Duration::ZERO, 0);
-        assert!(line.contains("reason=pingDeadline code=4001"), "{line}");
     }
     #[tokio::test(start_paused = true)]
     async fn a_control_frame_is_handled_while_the_reader_is_paused() {

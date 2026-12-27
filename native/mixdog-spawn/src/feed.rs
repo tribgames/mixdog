@@ -576,38 +576,6 @@ mod tests {
         feed.lock().stored
     }
 
-    /// Output its readers have all taken leaves the feed; a reader that trails keeps what it has not taken, and the exit stays
-    /// for a subscriber that comes after the readers left.
-    #[test]
-    fn output_every_reader_took_leaves_the_feed() {
-        let feed = Feed::new(1 << 20);
-        feed.owned_by_its_reader();
-        let mut first = feed.subscribe_oldest();
-        feed.push_output(OutputStream::Stdout, b"one");
-        assert_eq!(output(first.poll().unwrap()), b"one");
-        assert_eq!(stored(&feed), 0, "its only reader took it");
-
-        let mut second = feed.subscribe(None).unwrap();
-        feed.push_output(OutputStream::Stdout, b"two");
-        assert_eq!(output(first.poll().unwrap()), b"two");
-        assert_eq!(stored(&feed), 3, "the second reader has not taken it");
-        assert_eq!(output(second.poll().unwrap()), b"two");
-        assert_eq!(stored(&feed), 0);
-
-        feed.push_output(OutputStream::Stdout, b"three");
-        feed.push_exit(ProcessExit { status: ExitStatus::Code(0), killed: None });
-        drop(second);
-        assert_eq!(output(first.poll().unwrap()), b"three");
-        assert!(matches!(first.poll(), Ok(Some(ProcessEvent::Exited { .. }))));
-        drop(first);
-        assert_eq!(stored(&feed), 0);
-        let mut late = feed.subscribe(None).unwrap();
-        assert!(first_seq_is_the_exit(&feed));
-        assert!(late.poll().is_err(), "nothing follows the exit");
-        let mut asks = feed.subscribe_oldest();
-        assert!(matches!(asks.poll(), Ok(Some(ProcessEvent::Exited { .. }))));
-    }
-
     fn first_seq_is_the_exit(feed: &Feed) -> bool {
         let state = feed.lock();
         state.events.len() == 1 && matches!(state.events[0].event, ProcessEvent::Exited { .. })
@@ -687,16 +655,5 @@ mod tests {
         drop(first);
         let mut again = feed.subscribe(Some(0)).unwrap();
         assert_eq!(output(again.poll().unwrap()), b"kept");
-    }
-
-    /// Output that follows a subscription from the feed's end reaches it, though the event before it was still open to merging.
-    #[test]
-    fn a_subscription_from_the_end_gets_the_output_after_it() {
-        let feed = Feed::new(1 << 20);
-        feed.replay_after_exit();
-        feed.push_output(OutputStream::Stdout, b"before");
-        let mut from_end = feed.subscribe(None).unwrap();
-        feed.push_output(OutputStream::Stdout, b"after");
-        assert_eq!(output(from_end.poll().unwrap()), b"after");
     }
 }

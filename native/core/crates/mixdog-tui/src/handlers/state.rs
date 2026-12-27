@@ -1,7 +1,6 @@
 //! The prompt state the App shares between the prompt input, its handlers, the mouse handler and the layout
-//! (`app/use-prompt-state.mjs`). The layout rows (`promptLayoutValueRef`, `setPromptLayoutRows`,
-//! `setTextEntryLayoutRows`) are [`crate::surface::prompt_rows::PromptLayoutRows`]; the prompt box's drag selection engine is
-//! [`crate::editor::mouse_selection`]; both are reached through [`super::host::PromptHost`].
+//! (`app/use-prompt-state.mjs`). The prompt box's drag selection engine is [`crate::editor::mouse_selection`],
+//! reached through [`super::host::PromptHost`].
 
 use crate::editor::prompt::{BoxRect, DraftOverride, SelectionInfo};
 

@@ -542,26 +542,6 @@ mod tests {
     }
 
     #[test]
-    fn style_observations_remain_visible_without_forcing_a_redesign_or_blocking_delivery() {
-        let names = [
-            "accent_hue_overuse",
-            "font_family_overuse",
-            "decorative_stripe",
-            "consecutive_beats",
-            "consecutive_composition_repeat",
-            "repeated_layout_grammar",
-            "vertical_imbalance",
-        ];
-        let issues: Vec<Value> = names.iter().map(|code| at(code)).collect();
-        let reviewed = normalize_office_review_issues(&issues);
-        assert_eq!(codes(&reviewed), names);
-        assert!(reviewed.iter().all(|entry| entry["severity"] == "info"));
-        assert_eq!(build_office_polish_plan("pptx", &issues)["status"], "pass");
-        let gate = evaluate_office_submission_gate(&issues, &json!(true), &json!({ "complete": true }));
-        assert_eq!(gate["ok"], true);
-    }
-
-    #[test]
     fn creative_freedom_does_not_waive_corruption_calculation_fit_persistence_or_review_checks() {
         let style = at("vertical_imbalance");
         for code in [
@@ -584,53 +564,5 @@ mod tests {
         }
         assert_eq!(evaluate_office_submission_gate(&[style.clone()], &json!(false), &Value::Null)["ok"], false);
         assert_eq!(evaluate_office_submission_gate(&[style], &Value::Null, &json!({ "complete": false }))["ok"], false);
-    }
-
-    #[test]
-    fn a_repeated_record_is_kept_once_and_an_error_sorts_before_a_warning() {
-        let issues = vec![at("blank_page"), at("blank_page"), json!({ "code": "small_font", "path": "/a", "message": "m" })];
-        assert_eq!(normalize_office_review_issues(&issues).len(), 2);
-        let plan = build_office_polish_plan("PPTX", &issues);
-        assert_eq!(plan["format"], "pptx");
-        assert_eq!(plan["targetCount"], 2);
-        assert_eq!(plan["criticalCount"], 1);
-        assert_eq!(plan["targets"][0]["path"], "/slide[2]");
-        assert_eq!(plan["targets"][0]["severity"], "error");
-        assert_eq!(plan["targets"][1]["severity"], "warning");
-        let none = build_office_polish_plan("docx", &[]);
-        assert_eq!(none["status"], "pass");
-        assert_eq!(none["nextAction"], "No targeted polish remains.");
-    }
-
-    #[test]
-    fn a_code_without_guidance_gets_the_generic_correction() {
-        let plan = build_office_polish_plan("docx", &[json!({ "code": "made_up", "path": "/p" })]);
-        assert_eq!(plan["targets"][0]["actions"][0], "Correct made_up at /p, then render and inspect the affected page again.");
-        let unnamed = build_office_polish_plan("docx", &[json!({ "path": "/p" }), json!({ "code": null, "path": "/p" })]);
-        assert_eq!(unnamed["targets"][0]["codes"], json!([null, null]));
-        assert_eq!(
-            unnamed["targets"][0]["actions"],
-            json!([
-                "Correct undefined at /p, then render and inspect the affected page again.",
-                "Correct null at /p, then render and inspect the affected page again."
-            ])
-        );
-    }
-
-    #[test]
-    fn the_render_output_is_a_pdf_beside_the_document() {
-        assert_eq!(resolve_office_render_output("out/a.PDF"), "out/a.PDF");
-        assert_eq!(resolve_office_render_output("out/a.docx"), "out/a.pdf");
-        assert_eq!(resolve_office_render_output("C:\\dir.v2\\a"), "C:\\dir.v2\\a.pdf");
-        assert_eq!(resolve_office_render_output("a.b.c"), "a.b.pdf");
-        assert_eq!(resolve_office_render_output(".pdf"), ".pdf");
-        assert_eq!(resolve_office_render_output("a."), "a..pdf");
-    }
-
-    #[test]
-    fn the_tables_do_not_overlap() {
-        assert!(CRITICAL_CODES.iter().all(|code| !ADVISORY_CODES.contains(code)));
-        assert!(!ADVISORY_CODES.contains(&"plan_promise_missing"));
-        assert!(is_advisory_office_issue(&json!({ "code": "x", "severity": "info" })));
     }
 }

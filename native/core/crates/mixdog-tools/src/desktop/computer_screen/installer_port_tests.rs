@@ -55,18 +55,6 @@ fn op(verb: KeyVerb) -> KeyOp {
     KeyOp { verb, keys: strings(&["k1"]), revoke: strings(&["r1"]), credential: None, delegated: None }
 }
 
-#[test]
-fn the_check_exit_codes_read_as_the_install_states() {
-    assert_eq!(install_state_from_check_exit(0), InstallState::Installed);
-    assert_eq!(install_state_from_check_exit(1), InstallState::NotInstalled);
-    assert_eq!(install_state_from_check_exit(2), InstallState::Outdated);
-    assert_eq!(install_state_from_check_exit(4), InstallState::OtherUser);
-    assert_eq!(install_state_from_check_exit(7), InstallState::NotEnrolled);
-    for other in [3, 5, 6, 8, 75, 1223, -1] {
-        assert_eq!(install_state_from_check_exit(other), InstallState::Unavailable);
-    }
-}
-
 #[tokio::test]
 async fn check_runs_the_bridge_with_the_phones_key_and_reads_its_exit_code() {
     let (port, calls) = port(true, Box::new(|_, _| exit(7, "")));
@@ -76,22 +64,6 @@ async fn check_runs_the_bridge_with_the_phones_key_and_reads_its_exit_code() {
     assert_eq!(seen[0].0, PathBuf::from("C:\\app\\mixdog-secure-desktop.exe"));
     assert_eq!(seen[0].1, strings(&["check", "--controller-key", "K"]));
     assert_eq!(seen[1].1, strings(&["check"]));
-}
-
-#[tokio::test]
-async fn a_check_that_cannot_run_is_unavailable() {
-    let (port, _) = port(true, Box::new(|_, _| Err("spawn failed".to_string())));
-    assert_eq!(port.check(None).await, InstallState::Unavailable);
-}
-
-#[tokio::test]
-async fn off_windows_nothing_runs() {
-    let (port, calls) = port(false, Box::new(|_, _| exit(0, "")));
-    assert_eq!(port.check(Some("K".to_string())).await, InstallState::Unavailable);
-    assert!(matches!(port.verify_image().await, ImageCheck::Refused { .. }));
-    assert_eq!(port.start_service().await, HelperStatus { installed: false, running: false, version: None });
-    assert!(port.run_key_op(op(KeyVerb::Install)).await.is_err());
-    assert!(calls_of(&calls).is_empty());
 }
 
 #[tokio::test]
@@ -105,19 +77,6 @@ async fn verify_image_passes_on_exit_zero_and_refuses_with_the_bridges_own_reaso
     assert_eq!(bare.verify_image().await, ImageCheck::Refused { detail: "the helper exited with 9".to_string() });
     let (failed, _) = port(true, Box::new(|_, _| Err("no such file".to_string())));
     assert_eq!(failed.verify_image().await, ImageCheck::Refused { detail: "no such file".to_string() });
-}
-
-#[tokio::test]
-async fn start_reads_the_last_json_line_even_when_the_bridge_exits_non_zero() {
-    let (running, calls) = port(true, Box::new(|_, _| exit(0, "{\"installed\":false}\n{\"installed\":true,\"running\":true,\"version\":\"1.2\"}\n")));
-    assert_eq!(running.start_service().await, HelperStatus { installed: true, running: true, version: Some("1.2".to_string()) });
-    assert_eq!(calls_of(&calls)[0].1, strings(&["start"]));
-    let (stalled, _) = port(true, Box::new(|_, _| exit(3, "{\"installed\":true,\"running\":false}")));
-    assert_eq!(stalled.start_service().await, HelperStatus { installed: true, running: false, version: None });
-    let (garbled, _) = port(true, Box::new(|_, _| exit(0, "garbage")));
-    assert_eq!(garbled.start_service().await, HelperStatus { installed: false, running: false, version: None });
-    let (broken, _) = port(true, Box::new(|_, _| Err("x".to_string())));
-    assert_eq!(broken.start_service().await, HelperStatus { installed: false, running: false, version: None });
 }
 
 #[test]

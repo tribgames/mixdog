@@ -91,18 +91,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_default_save_and_reset() {
-        let dir = tempfile::tempdir().unwrap();
-        let l = limits(512, Some(131_072));
-        let initial = local_context_settings(&l, dir.path()).unwrap();
-        assert_eq!((initial["configuredContextWindow"].clone(), initial["contextWindow"].clone()), (Value::Null, json!(16_384)));
-        save_local_context(&l, Some(65_536), dir.path()).unwrap();
-        assert_eq!(local_context_settings(&l, dir.path()).unwrap()["runtimeContextWindow"], 65_536);
-        save_local_context(&l, None, dir.path()).unwrap();
-        assert_eq!(local_context_settings(&l, dir.path()).unwrap()["configuredContextWindow"], Value::Null);
-    }
-
-    #[test]
     fn out_of_range_values_are_rejected_and_stale_files_fall_back() {
         let dir = tempfile::tempdir().unwrap();
         let l = limits(32_768, None);

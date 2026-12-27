@@ -164,19 +164,6 @@ export function releaseTranscriptRowLifecycle(sessionId: string): void {
   }
 }
 
-export function _transcriptLifecycleStatsForTest(identity: string): {
-  knownEnds: number;
-  activeEnds: number;
-  shownCheckpoints: number;
-} {
-  const entry = sessionLifecycles.get(identity);
-  return {
-    knownEnds: entry?.knownEnds.size ?? 0,
-    activeEnds: entry?.activeEnds.size ?? 0,
-    shownCheckpoints: entry?.shownCheckpoints.size ?? 0,
-  };
-}
-
 export function withSetItem<T>(set: ReadonlySet<T>, value: T): ReadonlySet<T> {
   if (set.has(value)) return set;
   const next = new Set(set);

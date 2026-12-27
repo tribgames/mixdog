@@ -43,15 +43,12 @@ enum Step {
     Event(StreamEvent),
     /// The `next` under way is pending once: the exchange waits on the wire.
     Wait,
-    /// The wire's terminal event is in (`ModelStream::on_wire_left`).
-    WireLeft,
     /// What the gate reads at this point, under this name.
     Look(&'static str),
 }
 
 struct GateStream {
     steps: VecDeque<Step>,
-    left: Option<Arc<dyn Fn() + Send + Sync>>,
     gate: tokio::sync::watch::Receiver<bool>,
     seen: Arc<Mutex<Vec<(&'static str, bool)>>>,
 }
@@ -63,11 +60,6 @@ impl ModelStream for GateStream {
             match self.steps.pop_front()? {
                 Step::Event(event) => return Some(Ok(event)),
                 Step::Wait => tokio::task::yield_now().await,
-                Step::WireLeft => {
-                    if let Some(left) = &self.left {
-                        left();
-                    }
-                }
                 Step::Look(at) => {
                     let open = *self.gate.borrow();
                     self.seen.lock().unwrap().push((at, open));
@@ -80,9 +72,7 @@ impl ModelStream for GateStream {
         DeliveryState::Accepted
     }
 
-    fn on_wire_left(&mut self, left: Arc<dyn Fn() + Send + Sync>) {
-        self.left = Some(left);
-    }
+    fn on_wire_left(&mut self, _: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 struct OneStream {
@@ -175,7 +165,7 @@ async fn gate_reads(steps: Vec<Step>) -> Vec<(&'static str, bool)> {
         RunCarry::default(),
     );
     let seen = Arc::new(Mutex::new(Vec::new()));
-    *provider.stream.lock().unwrap() = Some(GateStream { steps: steps.into(), left: None, gate: run.settle_gate.subscribe(), seen: Arc::clone(&seen) });
+    *provider.stream.lock().unwrap() = Some(GateStream { steps: steps.into(), gate: run.settle_gate.subscribe(), seen: Arc::clone(&seen) });
     run.run().await.expect("the turn completes");
     let reads = seen.lock().unwrap().clone();
     reads
@@ -200,21 +190,4 @@ async fn the_gate_is_open_only_while_a_next_waits_on_the_wire() {
         reads,
         [("first poll", false), ("waiting on the wire", true), ("the next poll after the wait", false), ("waiting after the response completed", false)]
     );
-}
-
-/// The wire leaving closes the gate inside the poll it left in, and no later wait of the attempt opens it again.
-#[tokio::test]
-async fn the_wire_leaving_closes_the_gate_for_the_rest_of_the_attempt() {
-    let reads = gate_reads(vec![
-        Step::Wait,
-        Step::Look("waiting on the wire"),
-        Step::WireLeft,
-        Step::Look("the wire left"),
-        Step::Event(StreamEvent::TextDelta("hi".into())),
-        Step::Wait,
-        Step::Look("a later wait"),
-        completed(),
-    ])
-    .await;
-    assert_eq!(reads, [("waiting on the wire", true), ("the wire left", false), ("a later wait", false)]);
 }

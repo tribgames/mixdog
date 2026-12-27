@@ -364,11 +364,6 @@ impl LiveRooms {
         }
     }
 
-    #[cfg(test)]
-    fn recent_held(&self, room_id: &str) -> usize {
-        lock(&self.shared.live).get(room_id).map_or(0, |live| lock(&live.recent).len())
-    }
-
     /// `rooms.approve(sessionId, approvalId, decision)` (`agent-rooms.ts:439-451`): a request the
     /// room log `room_session_id` shows, the request being `answer.request`.
     /// - **A handed-off question** of a member: answered through that member's own copy, whether

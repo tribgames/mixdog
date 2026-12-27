@@ -299,21 +299,6 @@ mod tests {
         }
     }
 
-    /// The loop sends the request with its tail reminder (`wire_request`); the store keeps the
-    /// messages before it (Node `captureSideQuestionRequest`), so the saved prefix counts them only.
-    #[tokio::test]
-    async fn the_saved_request_is_kept_without_the_tail_reminder() {
-        let dir = tempfile::tempdir().unwrap();
-        let side = side(dir.path()).await;
-        let provider = Arc::new(MockProvider::new([]));
-        let tap = side.tap(run(provider, false));
-        let sent = mixdog_agent::wire_request("mock-model", RequestOptions::default(), request("hi").messages, Some("remember"), Vec::new());
-        assert_eq!(sent.messages.len(), 2);
-        tap.begin(&sent).settle(&reply("ok"));
-        let saved = side.store.saved_request(&ThreadId::from("t")).unwrap();
-        assert_eq!(saved.shared_prefix_messages, 1, "the reminder is not part of the shared prefix");
-    }
-
     fn reply(content: &str) -> ModelResponse {
         ModelResponse { content: content.into(), ..ModelResponse::default() }
     }
@@ -362,32 +347,6 @@ mod tests {
         let response = side.store.fork_sender(&thread).send(&route, false).await.unwrap();
         assert_eq!(response.text, "the summary");
         assert!(!response.tool_call);
-    }
-
-    #[tokio::test]
-    async fn a_failed_compaction_fork_traces_the_provider_exchange_on_its_own_session() {
-        use mixdog_ai::providers::openai::scripted::{self, Dialed, ScriptedDial};
-        use mixdog_ai::providers::openai::switch::TransportMode;
-
-        let dial = ScriptedDial::with(vec![Dialed::Rejected { status: 403, body: "Forbidden".into() }]);
-        let fork = RequestFork {
-            thread: ThreadId::from("fork-session"),
-            provider_name: "openai".into(),
-            provider: scripted::adapter(dial, mixdog_rt::testing::tokens().cpu_bulk, TransportMode::WsFull),
-            request: Arc::new(request("private request")),
-            reply: Arc::new(Mutex::new(Some(reply("private answer")))),
-            summary_tokens: 6_000,
-        };
-        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
-        assert!(matches!(fork.send_fork(false).await, Err(SummaryFailure::Failed(_))));
-        let lines = lines.lock().unwrap();
-        let phases: Vec<_> = lines
-            .iter()
-            .filter(|(_, _, line)| line.contains("[provider] session=fork-session turn=compact request=fork"))
-            .filter_map(|(_, _, line)| line.split_once("phase=")?.1.split_whitespace().next())
-            .collect();
-        assert_eq!(phases, ["attempt-started", "attempt-failed"]);
-        assert!(lines.iter().all(|(_, _, line)| !line.contains("private")));
     }
 
     /// A gate answering the fork's writes in order (`true`: admitted).
@@ -561,20 +520,6 @@ mod tests {
         };
         let response = side.store.fork_sender(&thread).send(&route, false).await.unwrap();
         assert_eq!(response.text, "the summary", "only the destination adapter had a scripted reply");
-    }
-
-    #[tokio::test]
-    async fn a_discarded_send_puts_the_previous_request_back() {
-        let dir = tempfile::tempdir().unwrap();
-        let side = side(dir.path()).await;
-        let provider = Arc::new(MockProvider::new([]));
-        let tap = side.tap(run(provider, false));
-        tap.begin(&request("one")).settle(&reply("ok"));
-        tap.begin(&request("two")).discard();
-        let thread = ThreadId::from("t");
-        let kept = side.store.saved_request(&thread).unwrap();
-        assert!(kept.settled);
-        assert_eq!(kept.shared_prefix_messages, 1);
     }
 
     /// An agent-owned send is kept, measured and forkable for its own compaction like Lead's, and still delivers

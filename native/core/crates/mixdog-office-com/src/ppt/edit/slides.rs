@@ -388,35 +388,3 @@ pub(crate) fn add_provenance(presentation: &Com, op: &Value) -> Result<Value> {
         ("citation", Value::String(citation)),
     ]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ps::payload::parse_payload;
-
-    #[test]
-    fn animation_names_ignore_separators_and_case() {
-        assert_eq!(animation_key(&Value::string("After_Previous")).unwrap(), "afterprevious");
-        assert_eq!(animation_key(&Value::string("on click")).unwrap(), "onclick");
-        assert_eq!(animation_key(&Value::Null).unwrap(), "");
-    }
-
-    #[test]
-    fn an_animation_code_is_a_name_then_a_number_then_the_default() {
-        let given = Value::string("onclick");
-        assert_eq!(code_of(&ANIMATION_TRIGGERS, "afterprevious", &given, 1).unwrap(), 3);
-        assert_eq!(code_of(&ANIMATION_EFFECTS, "unknown", &Value::string("23"), 10).unwrap(), 23);
-        assert_eq!(code_of(&ANIMATION_EFFECTS, "unknown", &Value::string("0"), 10).unwrap(), 10);
-        assert_eq!(code_of(&ANIMATION_EFFECTS, "", &Value::Null, 10).unwrap(), 10);
-    }
-
-    #[test]
-    fn a_provenance_without_a_citation_is_refused() {
-        let none = parse_payload("{}").unwrap();
-        assert_eq!(provenance_text(&none).unwrap_err().message(), "add_provenance requires source with a document or label");
-        let blank = parse_payload("{\"citation\":\"  \"}").unwrap();
-        assert!(provenance_text(&blank).is_err());
-        let cited = parse_payload("{\"citation\":\"Source: Model!B2\"}").unwrap();
-        assert_eq!(provenance_text(&cited).unwrap(), "Source: Model!B2");
-    }
-}

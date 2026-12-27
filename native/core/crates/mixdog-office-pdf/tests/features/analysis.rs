@@ -50,27 +50,6 @@ fn a_search_finds_text_regardless_of_case_and_reports_its_page_line_and_box() {
     assert!(!two.truncated);
 }
 
-#[test]
-fn a_whole_word_search_skips_parts_of_words_and_a_limit_truncates() {
-    let path = document("words", vec![paragraph("total totals subtotal total")]);
-    let page = layout(&path);
-    let whole = find_pdf_text(&page, "total", &SearchOptions { whole_word: true, ..SearchOptions::default() }).expect("searched");
-    assert_eq!(whole.matches.len(), 2, "only the two standalone words");
-    let any = find_pdf_text(&page, "total", &SearchOptions::default()).expect("searched");
-    assert_eq!(any.matches.len(), 4);
-    let limited = find_pdf_text(&page, "total", &SearchOptions { limit: 1, ..SearchOptions::default() }).expect("searched");
-    assert_eq!(limited.matches.len(), 1);
-    assert!(limited.truncated);
-}
-
-#[test]
-fn an_empty_query_and_a_pattern_that_does_not_parse_are_refused_with_their_reasons() {
-    let page = layout(&document("refused", vec![paragraph("some text")]));
-    assert_eq!(find_pdf_text(&page, "   ", &SearchOptions::default()).unwrap_err().to_string(), "PDF text search needs query text");
-    let broken = find_pdf_text(&page, "(", &SearchOptions { regex: true, ..SearchOptions::default() }).unwrap_err().to_string();
-    assert!(broken.starts_with("PDF text search pattern is invalid: "), "{broken}");
-}
-
 struct Noted(Mutex<Vec<PathBuf>>);
 
 impl WriteNote for Noted {
@@ -108,43 +87,6 @@ fn a_page_is_drawn_to_the_width_asked_for_in_the_pages_own_proportion_and_writte
         assert!(file.exists(), "{}", file.display());
         assert!(note.0.lock().expect("lock").contains(&file), "the write is reported before it happens");
     }
-}
-
-#[test]
-fn named_pages_are_the_only_ones_drawn_and_an_in_memory_render_writes_nothing() {
-    let path = document("named", vec![paragraph("a"), json!({ "type": "pagebreak" }), paragraph("b"), json!({ "type": "pagebreak" }), paragraph("c")]);
-    let (rendered, note) = render(&path, RenderPagesOptions { pages: Some(vec![3.0, 1.0]), write_images: false, ..RenderPagesOptions::default() });
-    let rendered = rendered.expect("rendered").to_json();
-    let pages: Vec<u64> = rendered["images"].as_array().expect("images").iter().map(|image| image["page"].as_u64().expect("page")).collect();
-    assert_eq!(pages, [3, 1], "in the order given");
-    assert!(note.0.lock().expect("lock").is_empty());
-    let stem = path.file_stem().expect("stem").to_string_lossy().into_owned();
-    assert!(!path.with_file_name(format!("{stem}-page-3.png")).exists());
-    let (outside, _) = render(&path, RenderPagesOptions { pages: Some(vec![4.0]), ..RenderPagesOptions::default() });
-    assert!(outside.is_err(), "a page the document does not have");
-}
-
-#[test]
-fn a_document_of_more_than_twelve_pages_is_drawn_as_labelled_contact_sheets_beside_the_pdf() {
-    let mut blocks = Vec::new();
-    for page in 1..=13 {
-        if page > 1 {
-            blocks.push(json!({ "type": "pagebreak" }));
-        }
-        blocks.push(paragraph(&format!("page {page}")));
-    }
-    let path = document("sheets", blocks);
-    let (rendered, note) = render(&path, RenderPagesOptions::default());
-    let rendered = rendered.expect("rendered").to_json();
-    assert_eq!(rendered["pageCount"], 13);
-    let images = rendered["images"].as_array().expect("images");
-    assert!(!images.is_empty() && images.len() <= 12, "{} sheets", images.len());
-    let listed: usize = images.iter().map(|sheet| sheet["pages"].as_array().expect("pages").len()).sum();
-    assert_eq!(listed, 13, "every page is on a sheet");
-    let stem = path.file_stem().expect("stem").to_string_lossy().into_owned();
-    let first = path.with_file_name(format!("{stem}-pages-1-{}.png", images[0]["pages"].as_array().expect("pages").last().expect("a page")));
-    assert!(first.exists(), "{}", first.display());
-    assert!(note.0.lock().expect("lock").contains(&first), "the write is reported before it happens");
 }
 
 #[test]

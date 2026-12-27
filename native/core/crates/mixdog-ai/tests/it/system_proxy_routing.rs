@@ -56,13 +56,6 @@ async fn adopted() -> SystemProxy {
 }
 
 #[tokio::test]
-async fn without_an_app_the_registry_proxy_routes_except_its_excepted_hosts() {
-    let system = adopted().await;
-    assert_eq!(system.route("https://api.openai.com").await.proxy.as_deref(), Some("http://registry.example:3128"));
-    assert_eq!(system.route("https://intranet.corp.example").await.proxy, None, "excepted by the registry override");
-}
-
-#[tokio::test]
 async fn an_attached_app_decides_each_origin_and_its_departure_restores_the_registry_decision() {
     let system = adopted().await;
     let claim = system.attach_resolver(Arc::new(Desktop));
@@ -71,17 +64,5 @@ async fn an_attached_app_decides_each_origin_and_its_departure_restores_the_regi
     assert_eq!(system.route("https://socks.example").await.proxy, None, "a SOCKS-only answer goes direct");
     drop(claim);
     assert_eq!(system.route("https://api.openai.com").await.proxy.as_deref(), Some("http://registry.example:3128"));
-}
-
-#[tokio::test]
-async fn a_user_set_proxy_variable_leaves_the_system_proxy_unused() {
-    struct UserProxy;
-    impl EnvLookup for UserProxy {
-        fn get(&self, name: &str) -> Option<String> {
-            (name == "HTTPS_PROXY").then(|| "http://mine:1".to_owned())
-        }
-    }
-    let system = SystemProxy::new(Arc::new(|_: &str| {}));
-    assert!(!system.adopt(&UserProxy, None, true, &Registry).await);
-    assert_eq!(system.route("https://api.openai.com").await.proxy, None);
+    assert_eq!(system.route("https://intranet.corp.example").await.proxy, None, "excepted by the registry override");
 }

@@ -269,15 +269,6 @@ pub fn encrypted_ooxml_entries(package_bytes: usize) -> Vec<Entry> {
     vec![Entry::stream("EncryptionInfo", info), Entry::stream("EncryptedPackage", package), data_spaces()]
 }
 
-/// A binary Word document's "WordDocument" stream whose FibBase ([MS-DOC] 2.5.1) has fEncrypted set or clear.
-pub fn word_document_stream(encrypted: bool) -> Entry {
-    let mut data = vec![3u8; 6000];
-    put_u16(&mut data, 0, 0xa5ec);
-    put_u16(&mut data, 2, 0x00c1);
-    put_u16(&mut data, 10, if encrypted { 0x0100 | 0x0200 } else { 0x0200 });
-    Entry::stream("WordDocument", data)
-}
-
 /// A "Current User" stream holding a CurrentUserAtom ([MS-PPT] 2.3.2) with this headerToken.
 pub fn current_user_stream(header_token: u32) -> Entry {
     let name = b"Mixdog";

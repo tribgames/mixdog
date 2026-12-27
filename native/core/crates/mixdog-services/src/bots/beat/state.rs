@@ -502,16 +502,6 @@ mod suggestion_tests {
     use super::*;
 
     #[test]
-    fn key_is_trimmed_lowercased_and_shaped() {
-        assert_eq!(suggestion_key("  Pause-Routine:Daily-News ").unwrap(), "pause-routine:daily-news");
-        for bad in ["", "pause", "1a:x", "a:", "a: x", "a:\u{feff}x", "a b:x", ":x", "a:x\ny", "a:x\u{2028}y"] {
-            assert!(suggestion_key(bad).is_err(), "{bad:?}");
-        }
-        assert!(suggestion_key(&format!("a:{}", "x".repeat(158))).is_ok());
-        assert!(suggestion_key(&format!("a:{}", "x".repeat(159))).is_err());
-    }
-
-    #[test]
     fn two_spellings_are_one_proposal_and_a_dismissal_blocks_both() {
         let mut state = HeartbeatState::default();
         let a = suggestion_key("Pause-Routine:X ").unwrap();

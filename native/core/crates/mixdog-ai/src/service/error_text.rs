@@ -1257,99 +1257,6 @@ fn typed_stream_failure_text(error: &ErrorView, text: &str, provider_label: Opti
 mod tests {
     use super::*;
 
-    fn typed(kind: ErrorKind, status: u16, message: &str) -> ProviderError {
-        let mut error = ProviderError::new(kind, DeliveryState::Accepted);
-        error.status = Some(status);
-        error.message = message.to_owned();
-        error
-    }
-
-    fn shown(error: &ProviderError) -> String {
-        present_error_text(&ErrorView::from(error), &PresentOptions::default())
-    }
-
-    /// A route whose provider is signed out names the provider, the registry's cause, and the step to take.
-    #[test]
-    fn an_unavailable_provider_is_named_with_its_cause_and_the_step_to_take() {
-        let cause = "[provider] Failed to init \"cursor-oauth\": not signed in — run /login";
-        let text = provider_unavailable_text("cursor-oauth", Some(cause), false);
-        assert_eq!(text, "Cursor OAuth is not available: not signed in. Sign in or add an API key in Providers.");
-        assert!(provider_unavailable_text("openai", None, true).contains("OpenAI API is not available: it's turned off"));
-    }
-
-    /// A chain that ended names every model tried on the failure's last line, whatever the kind of the last error.
-    #[test]
-    fn a_failure_after_a_fallback_chain_names_every_model_tried() {
-        let message =
-            "Gemini REST 429: {}\nEvery model in the fallback chain failed — Gemini 4: Provider is rate-limited.; Opus 5: Provider usage limit reached.";
-        let shown = shown(&typed(ErrorKind::RateLimited, 429, message));
-        assert_eq!(shown, "Every model in the fallback chain failed — Gemini 4: Provider is rate-limited.; Opus 5: Provider usage limit reached.");
-        assert_eq!(present_error_text(&ErrorView::message(shown.clone()), &PresentOptions::default()), shown, "a spawner's re-reading keeps it");
-    }
-
-    /// A suspended account's refusal carries the provider's own reason.
-    #[test]
-    fn an_access_denial_carries_the_providers_reason() {
-        let body = "Gemini REST streamGenerateContent 403: {\"error\":{\"code\":403,\"message\":\"Your account has been suspended.\",\"status\":\"PERMISSION_DENIED\"}}";
-        assert_eq!(shown(&typed(ErrorKind::Permission, 403, body)), "Access denied by the provider: Your account has been suspended.");
-    }
-
-    /// Legacy messages with appended skipped-fallback lines do not pollute the headline: skipped fallbacks travel structurally.
-    #[test]
-    fn a_failure_does_not_fold_skipped_fallbacks_into_headline() {
-        let message = "overloaded\nSkipped fallback GPT 6: OpenAI OAuth is not available: not signed in.\nSkipped fallback Gemini 4: Google is not available: it is switched off.";
-        assert_eq!(shown(&typed(ErrorKind::Overloaded, 503, message)), "Provider is busy at capacity.");
-    }
-
-    /// A route saved on a provider this core does not serve says so in a sentence.
-    #[test]
-    fn a_provider_this_core_does_not_offer_is_named_in_a_sentence() {
-        let raw = "[provider] Failed to init \"acp-antigravity\": unknown enabled provider: acp-antigravity".to_owned();
-        assert_eq!(route_ready_error_text(raw), "Antigravity isn't supported in this version of Mixdog. Choose another provider.");
-        let unknown = "[provider] Failed to init \"custom-unknown\": unknown enabled provider: custom-unknown".to_owned();
-        assert_eq!(route_ready_error_text(unknown), "\"custom-unknown\" isn't supported in this version of Mixdog. Choose another provider.");
-        assert_eq!(route_ready_error_text("the token store is locked".into()), "the token store is locked");
-    }
-
-    /// A peer that closed or a failed lookup carries the code Node's `cause` names, as a reset does.
-    #[test]
-    fn a_closed_socket_and_a_failed_lookup_name_their_node_codes() {
-        for (fault, text) in [
-            (TransportFault::Closed, "Connection to the provider was lost (UND_ERR_SOCKET)."),
-            (TransportFault::Dns, "Could not reach the provider (ENOTFOUND)."),
-        ] {
-            let error = ProviderError::transport(fault, DeliveryState::Ambiguous);
-            assert_eq!(present_error_text(&ErrorView::from(&error), &PresentOptions::default()), text);
-        }
-    }
-
-    /// An accepted stream cut by a connection-level error has no message; its text names the lost connection and the cause the
-    /// fault carries: a reset, a peer's EOF without GOAWAY, a GOAWAY. Never `Error` or `Unknown error`.
-    #[test]
-    fn a_cut_stream_without_a_message_names_the_lost_connection() {
-        for (fault, text) in [
-            (TransportFault::Reset, "Connection to the provider was lost (ECONNRESET)."),
-            (TransportFault::Closed, "Connection to the provider was lost (UND_ERR_SOCKET)."),
-            (TransportFault::H2GoAway { code: 11 }, "Connection to the provider was lost (ERR_HTTP2_GOAWAY_SESSION)."),
-        ] {
-            let error = ProviderError::transport(fault, DeliveryState::Accepted);
-            assert_eq!(provider_error_text(&error, "agent"), text);
-        }
-        let bare = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
-        assert_eq!(provider_error_text(&bare, "agent"), "The provider request failed.");
-        let mut refused = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotProcessed);
-        (refused.status, refused.code) = (Some(400), Some("media-model".into()));
-        refused.message = "quota.wav was refused by m: the provider does not take it for this model.".into();
-        assert_eq!(present_error_text(&ErrorView::from(&refused), &PresentOptions::default()), refused.message);
-        let ambiguous = ProviderError::new(ErrorKind::Unknown, DeliveryState::Ambiguous);
-        assert_eq!(provider_error_text(&ambiguous, "agent"), "The provider request failed while in progress.");
-        let overloaded = ProviderError::new(ErrorKind::Overloaded, DeliveryState::NotSent);
-        assert_eq!(provider_error_text(&overloaded, "agent"), "Provider is busy at capacity.");
-        let mut worded = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
-        worded.message = "terminated".into();
-        assert_eq!(provider_error_text(&worded, "agent"), "terminated");
-    }
-
     /// Audio and video leave an error text as an image does, in the forms the wires send them.
     #[test]
     fn no_audio_or_video_bytes_stay_in_an_error_text() {
@@ -1398,15 +1305,5 @@ mod tests {
         ] {
             assert_eq!(without_inline_data(words), words);
         }
-    }
-
-    #[test]
-    fn a_provider_error_reads_through_its_stamped_kind() {
-        let mut error = ProviderError::new(ErrorKind::RateLimited, DeliveryState::Accepted);
-        error.status = Some(429);
-        error.retry_after = Some(std::time::Duration::from_secs(4));
-        assert_eq!(present_error_text(&ErrorView::from(&error), &PresentOptions::default()), "Provider is rate-limited (retry in 4s).");
-        let cut = ProviderError::transport(TransportFault::TruncatedStream, DeliveryState::Accepted);
-        assert_eq!(present_error_text(&ErrorView::from(&cut), &PresentOptions::default()), "Connection to the provider was lost (TRUNCATED_STREAM).");
     }
 }

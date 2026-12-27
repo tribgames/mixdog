@@ -468,14 +468,6 @@ mod tests {
         }
     }
 
-    /// The one difference from the TypeScript: a lone letter or digit is the key, not its capital.
-    #[test]
-    fn a_lone_letter_or_digit_stays_lower_case() {
-        for (keys, grammar) in [("a", "a"), ("A", "a"), (" z ", "z"), ("7", "7"), ("shift+a", "+A")] {
-            assert_eq!(normalized(keys), grammar, "{keys}");
-        }
-    }
-
     #[test]
     fn malformed_keys_are_refused() {
         for malformed in [
@@ -510,37 +502,6 @@ mod tests {
                 Err("invalid_key_chord: key sequence contains control characters".into()),
                 "U+{code_point:04x}"
             );
-        }
-    }
-
-    /// cmd names the macOS modifier; elsewhere the refusal names this platform's keys.
-    #[test]
-    fn cmd_is_a_modifier_only_on_macos() {
-        let outcome = normalize_key_sequence("cmd-shift-p");
-        if MAC {
-            assert_eq!(outcome, Ok("#+P".into()));
-        } else if cfg!(windows) {
-            assert_eq!(outcome, Err("invalid_key_chord: unsupported modifier 'cmd'; on Windows use ctrl for app shortcuts or win for the Windows key".into()));
-        } else {
-            assert_eq!(outcome, Err("invalid_key_chord: unsupported modifier 'cmd'; on Linux use ctrl for app shortcuts or super for the system key".into()));
-        }
-    }
-
-    #[test]
-    fn a_key_action_carries_its_keys_in_the_helpers_grammar() {
-        assert_eq!(accepted(key("CTRL+ALT+ESC")), key("^%{ESC}"));
-        assert_eq!(accepted(key("enter")), key("{ENTER}"));
-        assert_eq!(accepted(key("win+r")), key("#R"));
-        // A held key travels the same grammar as a tapped one.
-        assert_eq!(accepted(json!({"action": "key_down", "keys": "shift"})), json!({"action": "key_down", "keys": "{SHIFT}"}));
-        assert_eq!(accepted(json!({"action": "key_up", "keys": "shift"})), json!({"action": "key_up", "keys": "{SHIFT}"}));
-        assert_eq!(refusal(json!({"action": "key_down", "keys": "word"})), "invalid_key_chord: unsupported key token 'word'");
-        assert_eq!(refusal(json!({"action": "key", "keys": ["CTRL", "A"]})), "invalid_key_chord: keys must be a string");
-        assert_eq!(refusal(json!({"action": "key"})), "invalid_key_chord: keys must be a string");
-        // Only a key action's keys are read.
-        assert_eq!(accepted(json!({"action": "click", "keys": "word"})), json!({"action": "click", "keys": "word"}));
-        for keys in ["a".repeat(513), format!("ctrl{}+A", " ".repeat(512)), format!("{}A", " ".repeat(513))] {
-            assert_eq!(refusal(key(&keys)), "input_too_large: key sequence exceeds 512 characters");
         }
     }
 

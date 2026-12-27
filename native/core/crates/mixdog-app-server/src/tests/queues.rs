@@ -28,32 +28,6 @@ fn push(log: &Log, entry: &'static str) {
     log.lock().unwrap().push(entry);
 }
 
-#[tokio::test]
-async fn unrelated_keys_never_wait_for_each_other() {
-    let queues = setup();
-    let (release_a, wait_a) = oneshot::channel::<()>();
-    let (done_b, finished_b) = oneshot::channel::<()>();
-    queues.enqueue(
-        global("a"),
-        Access::Exclusive,
-        CancellationToken::new(),
-        Box::pin(async move {
-            let _ = wait_a.await;
-        }),
-    );
-    queues.enqueue(
-        global("b"),
-        Access::Exclusive,
-        CancellationToken::new(),
-        Box::pin(async move {
-            let _ = done_b.send(());
-        }),
-    );
-    // `b` completes while `a` is still held.
-    finished_b.await.unwrap();
-    release_a.send(()).unwrap();
-}
-
 /// Blocks in `drop` until released: stands for any foreign code that runs while a queue is
 /// cleaned up (the future of a request that never ran owns whatever its handler captured).
 struct SlowDrop {

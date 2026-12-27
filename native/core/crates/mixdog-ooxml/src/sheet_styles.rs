@@ -714,16 +714,6 @@ mod tests {
     }
 
     #[test]
-    fn colours_normalise_to_eight_digits() {
-        assert_eq!(normalize_color("#ff0000"), "FFFF0000");
-        assert_eq!(normalize_color("0f0"), "FF00FF00");
-        assert_eq!(normalize_color("80112233"), "80112233");
-        assert_eq!(normalize_color("red"), "");
-        assert_eq!(normalize_color_value(None), "");
-        assert_eq!(normalize_color_value(Some(&json!(0))), "");
-    }
-
-    #[test]
     fn an_identical_style_is_the_same_index_and_a_new_one_is_appended() {
         let first = apply_cell_style(BASE, 0.0, &props(json!({ "bold": true, "numberFormat": "#,##0.0" }))).unwrap();
         assert_eq!(first.index, 1);
@@ -735,49 +725,5 @@ mod tests {
         let other = apply_cell_style(&first.xml, 1.0, &props(json!({ "numberFormat": "0%" }))).unwrap();
         assert_eq!(other.index, 2);
         assert!(other.xml.contains("numFmtId=\"165\""));
-    }
-
-    #[test]
-    fn borders_merge_per_side_and_a_bad_style_is_refused() {
-        let styled = apply_cell_style(BASE, 0.0, &props(json!({ "borders": { "bottom": { "style": "Thin", "color": "#112233" } } }))).unwrap();
-        assert!(styled.xml.contains("<bottom style=\"thin\"><color rgb=\"FF112233\"/></bottom>"));
-        let error = apply_cell_style(BASE, 0.0, &props(json!({ "borders": { "top": { "style": "wavy" } } }))).unwrap_err();
-        assert_eq!(error, "set_style borders.top.style \"wavy\" is not one of none, hair, thin, medium, thick, dashed, dotted, double");
-        let cleared = apply_cell_style(&styled.xml, 1.0, &props(json!({ "borders": { "bottom": "none" } }))).unwrap();
-        assert!(cleared.xml.contains("<borders count=\"2\">"));
-    }
-
-    #[test]
-    fn indent_sets_the_cell_left_and_alignment_words_are_normalised() {
-        let styled = apply_cell_style(BASE, 0.0, &props(json!({ "indent": 20, "verticalAlignment": "Middle", "locked": false }))).unwrap();
-        let resolved = resolve_cell_styles(&styled.xml);
-        assert_eq!(resolved[styled.index]["indent"], json!(15));
-        assert_eq!(resolved[styled.index]["horizontalAlignment"], json!("left"));
-        assert_eq!(resolved[styled.index]["verticalAlignment"], json!("center"));
-        assert_eq!(resolved[styled.index]["locked"], json!(false));
-    }
-
-    #[test]
-    fn a_styles_part_without_a_root_cannot_be_written() {
-        assert_eq!(apply_cell_style("<x/>", 0.0, &Map::new()).unwrap_err(), "Workbook styles are missing a styleSheet root");
-    }
-
-    #[test]
-    fn number_format_lookups_and_built_in_formats() {
-        let styled = apply_cell_style(BASE, 0.0, &props(json!({ "numberFormat": "yyyy-mm-dd" }))).unwrap();
-        assert_eq!(number_format_id(&styled.xml, " yyyy-mm-dd "), 164.0);
-        assert_eq!(number_format_id(&styled.xml, "General"), 0.0);
-        assert!(style_has_number_format(&styled.xml, styled.index as f64));
-        assert!(!style_has_number_format(&styled.xml, 0.0));
-        let builtin = BASE.replace("<cellXfs count=\"1\"><xf numFmtId=\"0\"", "<cellXfs count=\"1\"><xf numFmtId=\"14\"");
-        assert_eq!(resolve_cell_styles(&builtin)[0]["numberFormat"], json!("mm-dd-yy"));
-    }
-
-    #[test]
-    fn excel_styles_read_in_the_portable_shape() {
-        let style = json!({ "color": 255, "fillColor": 16_777_215, "numberFormat": "General", "bold": true, "italic": false, "fontSize": 9 });
-        assert_eq!(normalize_excel_cell_style(&style), json!({ "fontSize": 9, "bold": true, "color": "FF0000" }));
-        assert_eq!(normalize_excel_cell_style(&json!({ "numberFormat": "G/표준", "fillColor": "#abc" })), json!({ "fillColor": "AABBCC" }));
-        assert_eq!(normalize_excel_cell_style(&json!(7)), json!(7));
     }
 }

@@ -704,37 +704,6 @@ fn spawn_flush(inner: Arc<Inner>, now_ms: i64, delayed: bool) {
     });
 }
 
-#[cfg(test)]
-/// The statements Node's bootstrap sends, in its order, for the first-boot
-/// path (`isBootstrapComplete` false, no legacy table).
-pub fn first_boot_statements() -> Vec<String> {
-    let mut out =
-        vec![sql::SET_SEARCH_PATH.to_string(), sql::TRY_LOCK.to_string(), sql::IS_BOOTSTRAP_COMPLETE.to_string(), sql::LEGACY_TABLE_LOOKUP.to_string()];
-    out.extend(sql::INIT_TABLES.iter().map(|s| (*s).to_string()));
-    out.extend(sql::DRIFT.iter().map(|s| (*s).to_string()));
-    out.extend(sql::INIT_INDEXES.iter().map(|s| (*s).to_string()));
-    out.push(sql::ENSURE_PARTITIONS.to_string());
-    out.extend(sql::DRIFT.iter().map(|s| (*s).to_string()));
-    out.extend(sql::AGENT_TABLES.iter().map(|s| (*s).to_string()));
-    out.extend(sql::DRIFT.iter().map(|s| (*s).to_string()));
-    out.push(sql::UNLOCK.to_string());
-    out
-}
-
-#[cfg(test)]
-/// The retention statements in Node's order for `days` at `now_ms`.
-pub fn retention_statements(days: i64, now_ms: i64) -> Vec<(String, Vec<i64>)> {
-    let cutoff = now_ms - days * 86_400_000;
-    let mut out = vec![
-        (sql::SET_SEARCH_PATH.to_string(), vec![]),
-        (sql::ENSURE_PARTITIONS.to_string(), vec![]),
-        (drop_aged_partitions_sql(days), vec![]),
-        (sql::PRUNE_TRACE_EVENTS.to_string(), vec![cutoff, DELETE_BATCH]),
-    ];
-    out.extend(BRIDGE_AND_AGENT_TABLES.iter().map(|t| (prune_table_sql(t), vec![cutoff, DELETE_BATCH])));
-    out
-}
-
 /// Marker path helper for callers that check the file: `<data_dir>/.trace-enabled`.
 pub fn trace_marker_path(data_dir: &Path) -> std::path::PathBuf {
     data_dir.join(TRACE_ENABLE_MARKER)

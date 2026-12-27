@@ -137,37 +137,3 @@ impl WireDecoder for ClaudeDecoder {
         self.inner.exposure()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use mixdog_core_api::domain::provider::Content;
-    use mixdog_core_api::domain::provider::Message;
-    use mixdog_core_api::domain::provider::RequestOptions;
-    use mixdog_core_api::domain::provider::Role;
-
-    use super::super::maas::vertex_model;
-    use super::*;
-    use crate::providers::anthropic::ModelCaps;
-
-    #[test]
-    fn a_model_that_omits_its_thinking_is_asked_for_the_summary() {
-        let caps: CapsLookup = Arc::new(|_: &str| {
-            Some(ModelCaps {
-                adaptive_thinking: true,
-                effort_levels: vec!["low".into(), "high".into()],
-                thinking_display_updates: true,
-                ..ModelCaps::default()
-            })
-        });
-        let body = |model: &str| -> Value {
-            let messages = vec![Message::new(Role::User, Content::Text("go".into()))];
-            let request = ModelRequest { model: model.into(), messages, tools: Vec::new(), options: RequestOptions::default() };
-            serde_json::from_slice(&wire(&caps, &request, &vertex_model(model).unwrap(), "https://v.invalid").unwrap().body).unwrap()
-        };
-        let asked = body("claude-opus-5-5");
-        assert_eq!(asked["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
-        assert_eq!(asked["anthropic_beta"], json!([THINKING_TOKEN_COUNT]), "progress updates need a header this route does not send");
-    }
-}

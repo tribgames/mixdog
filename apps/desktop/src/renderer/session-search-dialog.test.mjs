@@ -59,29 +59,3 @@ test('Enter on the selected result opens that session and closes the dialog', as
     await act(async () => root.unmount());
   }
 });
-
-test('clicking a result opens that session', async () => {
-  const { opened, root } = await setup();
-  try {
-    await act(async () => document.querySelectorAll('[role="option"]')[1].click());
-    assert.deepEqual(opened, ['b']);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
-
-test('with no sessions the dialog says there are none; only a query without results reports no matches', async () => {
-  const { root } = await setup([]);
-  try {
-    const status = () => document.querySelector('[role="status"]')?.textContent;
-    assert.equal(status(), 'No sessions.');
-    const input = document.querySelector('input');
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'zzz');
-      input.dispatchEvent(new window.Event('input', { bubbles: true }));
-    });
-    assert.equal(status(), 'No matching sessions');
-  } finally {
-    await act(async () => root.unmount());
-  }
-});

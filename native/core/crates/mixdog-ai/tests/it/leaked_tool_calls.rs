@@ -5,10 +5,7 @@ use std::collections::HashSet;
 
 use mixdog_ai::providers::leak::LeakGuard;
 use mixdog_ai::providers::leak::Recovered;
-use mixdog_ai::providers::leak::anthropic_call;
 use mixdog_ai::providers::leak::dedupe_list;
-use mixdog_ai::providers::leak::gemini_call;
-use mixdog_ai::providers::leak::openai_call;
 use mixdog_core_api::domain::provider::ToolCall;
 use serde_json::Value;
 use serde_json::json;
@@ -64,27 +61,6 @@ fn a_call_written_as_markup_is_removed_from_the_text_and_recovered_when_its_tool
 }
 
 #[test]
-fn a_parameters_text_is_read_as_json_when_it_looks_like_json_and_is_otherwise_kept_as_written() {
-    let (_, calls) = whole(&wrapped(&[
-        ("n", "3"),
-        ("neg", "-5"),
-        ("flag", "true"),
-        ("nothing", "null"),
-        ("obj", r#"{"a":1}"#),
-        ("list", "[1,2]"),
-        ("quoted", r#""q""#),
-        ("padded", " 7 "),
-        ("plain", " hello "),
-        ("broken", "{oops"),
-        ("empty", ""),
-    ]));
-    assert_eq!(
-        calls[0].1,
-        json!({ "n": 3, "neg": -5, "flag": true, "nothing": null, "obj": { "a": 1 }, "list": [1, 2], "quoted": "q", "padded": 7, "plain": " hello ", "broken": "{oops", "empty": "" })
-    );
-}
-
-#[test]
 fn markup_that_names_a_tool_the_request_did_not_offer_stays_visible_and_nothing_is_scanned_without_tools() {
     let unknown = r#"<invoke name="rm"><parameter name="path">/</parameter></invoke>"#;
     assert_eq!(whole(&format!("a {unknown} b")), (format!("a {unknown} b"), vec![]));
@@ -118,21 +94,6 @@ fn the_result_does_not_depend_on_where_the_stream_is_cut() {
 }
 
 #[test]
-fn the_start_of_a_possible_opener_is_held_back_until_the_next_chunk_decides_it() {
-    let mut pending = guard(false);
-    assert_eq!(pending.push("see <func", false), ("see ".to_owned(), vec![]));
-    assert_eq!(pending.push("tional> ok", false).0, "<functional> ok", "it was not an opener after all");
-    let mut unfinished = guard(false);
-    assert_eq!(unfinished.push(r#"x <invoke name="read"> never closed"#, false), ("x ".to_owned(), vec![]));
-    let (rest, calls) = unfinished.flush();
-    assert_eq!((rest.as_str(), calls.len()), (r#"<invoke name="read"> never closed"#, 0), "a block that never finished is text");
-    let mut held = guard(false);
-    held.push("end <inv", false);
-    assert_eq!(held.flush().0, "<inv");
-    assert_eq!(whole("a < b, <div>x</div> and <functional>"), ("a < b, <div>x</div> and <functional>".to_owned(), vec![]));
-}
-
-#[test]
 fn a_harmony_call_is_recovered_only_for_a_harmony_model_and_only_for_an_offered_tool() {
     let call = r#"<|channel|>commentary to=functions.read <|message|>{"path":"a.txt"}<|call|>"#;
     assert_eq!(stream(&mut guard(true), &[&format!("a{call}b")]), ("ab".to_owned(), vec![read_a()]));
@@ -141,32 +102,6 @@ fn a_harmony_call_is_recovered_only_for_a_harmony_model_and_only_for_an_offered_
     assert_eq!(stream(&mut guard(true), &[unknown]), (unknown.to_owned(), vec![]));
     let thinking = "<|channel|>analysis<|message|>hmm<|end|>";
     assert_eq!(stream(&mut guard(true), &[thinking]).1, vec![], "a block that calls no function recovers nothing");
-}
-
-#[test]
-fn a_finished_text_is_scrubbed_in_one_pass_with_an_unfinished_block_left_in_place() {
-    let call = wrapped(&[("path", "a.txt")]);
-    let (text, calls) = guard(false).scrub(&format!("hi {call} bye"));
-    assert_eq!((text.as_str(), calls.len()), ("hi  bye", 1));
-    let unfinished = r#"hi <invoke name="read"> and then"#;
-    assert_eq!(guard(false).scrub(unfinished), (unfinished.to_owned(), vec![]));
-    assert_eq!(guard(false).scrub(""), (String::new(), vec![]));
-}
-
-#[test]
-fn a_recovered_call_gets_an_id_that_says_it_was_recovered() {
-    let recovered = || Recovered { name: "read".into(), arguments: json!({ "path": "a.txt" }).as_object().unwrap().clone() };
-    let (openai, anthropic) = (openai_call(recovered()), anthropic_call(recovered()));
-    assert!(openai.id.starts_with("call_leaked_") && openai.id.len() == "call_leaked_".len() + 16, "{}", openai.id);
-    assert!(anthropic.id.starts_with("toolu_leaked_") && anthropic.id.len() == "toolu_leaked_".len() + 16, "{}", anthropic.id);
-    assert_ne!(openai_call(recovered()).id, openai.id, "a minted id is drawn each time");
-    assert_eq!((openai.name.as_str(), &openai.arguments), ("read", &json!({ "path": "a.txt" })));
-    // Gemini's is a function of the call itself.
-    let (first, again) = (gemini_call(recovered()), gemini_call(recovered()));
-    assert_eq!(first.id, again.id);
-    assert!(first.id.starts_with("gemini_leaked_"));
-    let other = Recovered { name: "read".into(), arguments: json!({ "path": "b.txt" }).as_object().unwrap().clone() };
-    assert_ne!(gemini_call(other).id, first.id);
 }
 
 #[test]

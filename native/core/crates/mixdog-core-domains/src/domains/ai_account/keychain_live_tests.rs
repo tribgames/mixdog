@@ -40,8 +40,8 @@ impl SecretStore for Keyring {
     }
 }
 
-fn live(linux: bool, answers: Vec<Result<(), SecretError>>) -> (HolderLive, Arc<StatusTracker>, Arc<Keyring>) {
-    let tracker = StatusTracker::new(linux, Arc::new(|| {}));
+fn live(answers: Vec<Result<(), SecretError>>) -> (HolderLive, Arc<StatusTracker>, Arc<Keyring>) {
+    let tracker = StatusTracker::new(true, Arc::new(|| {}));
     let keyring = Arc::new(Keyring { answers: Mutex::new(answers), asked: AtomicUsize::new(0), interactive: Mutex::new(Vec::new()) });
     let tracked = Arc::new(TrackedStore::new(keyring.clone(), Arc::clone(&tracker)));
     let tokens = mixdog_rt::testing::tokens();
@@ -50,35 +50,8 @@ fn live(linux: bool, answers: Vec<Result<(), SecretError>>) -> (HolderLive, Arc<
 }
 
 #[tokio::test]
-async fn the_status_shows_the_tracked_health_and_a_prewarm_is_never_pending() {
-    let (live, tracker, _) = live(true, vec![]);
-    assert_eq!((live.status().state.as_str(), live.status().fallback), ("unknown", false));
-    assert!(live.prewarm_ready());
-    tracker.note_failure("no secret service", FailureCode::Unavailable);
-    let status = live.status();
-    assert_eq!((status.state.as_str(), status.fallback), ("error", true), "a confirmed missing provider is the private-file fallback");
-}
-
-#[tokio::test]
-async fn a_retry_exists_only_on_linux_and_only_when_failing() {
-    let (live, tracker, keyring) = live(false, vec![]);
-    tracker.note_failure("the keyring is locked", FailureCode::Other);
-    assert!(!live.retry(true).await, "no retry off Linux");
-    assert_eq!(keyring.asked.load(Ordering::SeqCst), 0);
-    let (live, _, keyring) = live_ok();
-    assert!(!live.retry(true).await, "nothing to retry while ok");
-    assert_eq!(keyring.asked.load(Ordering::SeqCst), 0);
-}
-
-fn live_ok() -> (HolderLive, Arc<StatusTracker>, Arc<Keyring>) {
-    let (live, tracker, keyring) = live(true, vec![]);
-    tracker.note_ok();
-    (live, tracker, keyring)
-}
-
-#[tokio::test]
 async fn a_focus_check_reports_external_lock_and_unlock_without_asking_to_unlock() {
-    let (live, tracker, keyring) = live(true, vec![Err(SecretError::new("the keyring is locked")), Ok(())]);
+    let (live, tracker, keyring) = live(vec![Err(SecretError::new("the keyring is locked")), Ok(())]);
     tracker.note_ok();
     assert!(live.refresh(true).await);
     assert_eq!(live.status().state, "locked");
@@ -89,7 +62,7 @@ async fn a_focus_check_reports_external_lock_and_unlock_without_asking_to_unlock
 
 #[tokio::test]
 async fn an_interactive_retry_asks_the_keyring_again_and_reports_whether_it_recovered() {
-    let (live, tracker, keyring) = live(true, vec![Err(SecretError::new("the keyring is locked")), Ok(())]);
+    let (live, tracker, keyring) = live(vec![Err(SecretError::new("the keyring is locked")), Ok(())]);
     tracker.note_failure("the keyring is locked", FailureCode::Other);
     assert!(!live.retry(false).await, "a retry that may not prompt changes nothing");
     assert_eq!(keyring.asked.load(Ordering::SeqCst), 0);

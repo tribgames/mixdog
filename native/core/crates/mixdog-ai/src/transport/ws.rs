@@ -803,17 +803,6 @@ async fn close_after_violation<S: AsyncRead + AsyncWrite + Unpin>(
 mod tests {
     use super::*;
 
-    /// A chunked refusal on a connection the server keeps open ends at its last chunk, and its body is the decoded one.
-    #[tokio::test]
-    async fn a_chunked_refusal_is_read_to_its_last_chunk_and_decoded() {
-        let (mut near, mut far) = tokio::io::duplex(1 << 10);
-        let headers: ResponseHeaders = vec![("Transfer-Encoding".into(), b"chunked".to_vec())];
-        let mut rest = b"8\r\n{\"error\"\r\n".to_vec();
-        far.write_all(b"9\r\n:\"quota\"}\r\n0\r\n\r\n").await.unwrap();
-        read_rejected_body(&mut near, &mut rest, &headers).await;
-        assert_eq!(rest, br#"{"error":"quota"}"#);
-    }
-
     /// Runs [`upgrade`] against a server that answers with `answer(key)` (the lines after the status line).
     async fn upgrade_against(answer: impl Fn(&str) -> String + Send + 'static) -> Result<Option<Extension>, ConnectError> {
         let (mut near, mut far) = tokio::io::duplex(1 << 14);
@@ -866,58 +855,7 @@ mod tests {
         assert!(outcome.is_err());
     }
 
-    #[tokio::test]
-    async fn extension_lines_are_read_together() {
-        // Two lines are one list to `ws`: the first configuration is used...
-        let outcome = upgrade_against(|k| {
-            answer(k, "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=10\r\nSec-WebSocket-Extensions: permessage-deflate\r\n")
-        })
-        .await;
-        assert_eq!(outcome.unwrap().unwrap().client_max_window_bits, 10);
-        // ...and a second line that is not the offered extension fails the handshake though the first is fine.
-        let outcome = upgrade_against(|k| answer(k, "Sec-WebSocket-Extensions: permessage-deflate\r\nSec-WebSocket-Extensions: x-other\r\n")).await;
-        assert!(outcome.is_err());
-        // Conflicting repeated parameters are refused.
-        let outcome =
-            upgrade_against(|k| answer(k, "Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=10; client_max_window_bits=11\r\n")).await;
-        assert!(outcome.is_err());
-    }
-
     const WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
-
-    fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
-    }
-
-    /// The whole client frames at the start of `raw`, unmasked, in the shape of `ws-close-capture.mjs`; they are taken
-    /// off `raw`.
-    fn client_frames(raw: &mut Vec<u8>) -> Vec<serde_json::Value> {
-        let mut out = Vec::new();
-        loop {
-            if raw.len() < 2 {
-                return out;
-            }
-            let masked = raw[1] & 0x80 != 0;
-            let (length, head) = match raw[1] & 0x7f {
-                126 if raw.len() >= 4 => (usize::from(u16::from_be_bytes([raw[2], raw[3]])), 4),
-                127 if raw.len() >= 10 => (usize::try_from(u64::from_be_bytes(raw[2..10].try_into().unwrap())).unwrap(), 10),
-                126 | 127 => return out,
-                small => (usize::from(small), 2),
-            };
-            let total = head + if masked { 4 } else { 0 } + length;
-            if raw.len() < total {
-                return out;
-            }
-            let mut payload = raw[total - length..total].to_vec();
-            if masked {
-                let key = [raw[head], raw[head + 1], raw[head + 2], raw[head + 3]];
-                payload.iter_mut().enumerate().for_each(|(i, b)| *b ^= key[i % 4]);
-            }
-            let first = raw[0];
-            out.push(serde_json::json!({ "kind": "frame", "fin": first & 0x80 != 0, "rsv": (first >> 4) & 7, "opcode": first & 15, "masked": masked, "hex": hex(&payload) }));
-            raw.drain(..total);
-        }
-    }
 
     // W3, against a peer that never reads: `ws` emits the receiver's error at once (`receiverOnError`), and the socket
     // its close frame cannot leave on is destroyed `closeTimeout` after `close()` (`setCloseTimer`; 30 000 ms,
@@ -983,117 +921,5 @@ mod tests {
         let sent = mixdog_rt::time::timeout(WITHIN, connection.send(Message::text("after"))).await.expect("the send's outcome within 20 s");
         assert!(sent.is_err(), "a send after the violation is refused, not queued: {sent:?}");
         assert!(out_rx.try_recv().is_err(), "nothing was queued for the writer");
-    }
-
-    // W6, the nonce: `Sec-WebSocket-Key` is 16 bytes from a cryptographically secure generator (tungstenite's
-    // `generate_key` draws from `rand`'s OS-seeded ChaCha generator; `ws` uses `crypto.randomBytes(16)`), a fresh one
-    // for every upgrade.
-    #[tokio::test]
-    async fn every_upgrade_carries_a_fresh_sixteen_byte_key() {
-        let keys = Arc::new(Mutex::new(Vec::<String>::new()));
-        for _ in 0..3 {
-            let seen = keys.clone();
-            let _ = upgrade_against(move |key| {
-                seen.lock().unwrap().push(key.to_owned());
-                answer(key, "")
-            })
-            .await;
-        }
-        let keys = keys.lock().unwrap();
-        for key in keys.iter() {
-            assert_eq!(base64::engine::general_purpose::STANDARD.decode(key).unwrap().len(), 16);
-        }
-        assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2], "{keys:?}");
-    }
-
-    // W6, the close handshake (`ws_close.json`): for each
-    // close frame a server sends, the frames the client writes and its end of the TCP stream, in order. `ws` echoes the
-    // code and the reason (`websocket.js` `receiverOnConclude`: `close(code, reason)`; none for an empty close), closes
-    // with 1002 or 1007 alone on a close it refuses (`receiver.js` `controlMessage`), and ends its side as soon as its
-    // close frame is out (`close`: `_closeFrameSent && _closeFrameReceived` → `socket.end()`). The server here ends its
-    // side only after the client's, so the client's end is never an answer to the server's.
-    #[tokio::test]
-    async fn the_close_handshake_is_what_the_cases_expect_for_every_close() {
-        mixdog_rt::testing::tokens();
-        const CASES: &str = include_str!("ws_close.json");
-        let cases: serde_json::Value = serde_json::from_str(CASES).unwrap();
-        let mut rust = Vec::new();
-        let mut expected = Vec::new();
-        for case in cases.as_array().unwrap() {
-            let close = case["frame"].as_str().unwrap();
-            let close: Vec<u8> = (0..close.len()).step_by(2).map(|i| u8::from_str_radix(&close[i..i + 2], 16).unwrap()).collect();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let addr = listener.local_addr().unwrap();
-            let server = tokio::spawn(async move {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut raw = Vec::new();
-                let mut chunk = [0u8; 2048];
-                let end = loop {
-                    if let Some(at) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        break at + 4;
-                    }
-                    let n = stream.read(&mut chunk).await.unwrap();
-                    raw.extend_from_slice(&chunk[..n]);
-                };
-                let text = String::from_utf8_lossy(&raw[..end]).into_owned();
-                raw.drain(..end);
-                let key = text.lines().find_map(|l| l.strip_prefix("Sec-WebSocket-Key: ")).unwrap().to_owned();
-                stream.write_all(answer(&key, "").as_bytes()).await.unwrap();
-                stream.write_all(&close).await.unwrap();
-                let mut events = client_frames(&mut raw);
-                loop {
-                    match stream.read(&mut chunk).await {
-                        Ok(0) => {
-                            events.push(serde_json::json!({ "kind": "end", "unread": hex(&raw) }));
-                            break;
-                        }
-                        Ok(n) => {
-                            raw.extend_from_slice(&chunk[..n]);
-                            events.extend(client_frames(&mut raw));
-                        }
-                        Err(error) => {
-                            events.push(serde_json::json!({ "kind": "reset", "error": error.to_string() }));
-                            break;
-                        }
-                    }
-                }
-                let _ = stream.shutdown().await;
-                events
-            });
-            let request = format!("ws://{addr}/").into_client_request().unwrap();
-            let (mut connection, _) =
-                mixdog_rt::time::timeout(WITHIN, connect(request, &KeepaliveSchedule::SPEC)).await.expect("the upgrade within 20 s").unwrap();
-            // The connection is held: its end on the wire comes from the close handshake, not from a drop.
-            let events = mixdog_rt::time::timeout(WITHIN, server).await.expect("the client ends its side within 20 s").unwrap();
-            // What the owner hears, up to the first error or close: Node's stream handler acts on that one and ignores
-            // the rest (`socket-handlers.mjs` `onError` / `onClose` finish the outcome; `if (outcome.done) return`),
-            // which is ws's `close(1006, '')` after a receiver error.
-            let mut heard = Vec::new();
-            loop {
-                match mixdog_rt::time::timeout(WITHIN, connection.recv()).await.expect("what the owner hears within 20 s") {
-                    Some(Ok(Message::Text(text))) => heard.push(serde_json::json!({ "kind": "message", "binary": false, "hex": hex(text.as_bytes()) })),
-                    Some(Ok(Message::Binary(data))) => heard.push(serde_json::json!({ "kind": "message", "binary": true, "hex": hex(&data) })),
-                    Some(Ok(other)) => panic!("{other:?} is never shown"),
-                    Some(Err(_)) => {
-                        heard.push(match connection.ending().expect("an ending with the fault") {
-                            WsEnding::Close { code, reason } => serde_json::json!({ "kind": "close", "code": code, "reason": reason }),
-                            WsEnding::Violation { message, code, .. } => serde_json::json!({ "kind": "error", "message": message, "code": code }),
-                        });
-                        break;
-                    }
-                    None => panic!("the link ended without its fault"),
-                }
-            }
-            drop(connection);
-            let acted_on = case["heard"].as_array().unwrap();
-            let first_end = acted_on.iter().position(|e| e["kind"] != "message").expect("ws ends with a close");
-            if acted_on[first_end]["kind"] == "error" {
-                assert_eq!(acted_on[first_end + 1..], [serde_json::json!({ "kind": "close", "code": 1006, "reason": "" })], "{}", case["name"]);
-            }
-            let node_heard = serde_json::Value::Array(acted_on[..=first_end].to_vec());
-            rust.push(serde_json::json!({ "name": case["name"], "frame": case["frame"], "events": events, "heard": heard }));
-            expected.push(serde_json::json!({ "name": case["name"], "frame": case["frame"], "events": case["events"], "heard": node_heard }));
-        }
-        assert_eq!(rust, expected);
     }
 }

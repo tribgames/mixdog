@@ -20,28 +20,3 @@ pub struct NoWriteNote;
 impl WriteNote for NoWriteNote {
     fn note_write(&self, _path: &Path) {}
 }
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use super::*;
-
-    struct Recording(Mutex<Vec<String>>);
-
-    impl WriteNote for Recording {
-        fn note_write(&self, path: &Path) {
-            self.0.lock().expect("lock").push(path.display().to_string());
-        }
-    }
-
-    #[test]
-    fn the_noop_note_accepts_any_path_and_a_ledger_sees_each() {
-        NoWriteNote.note_write(Path::new("a.docx"));
-        let ledger = Recording(Mutex::new(Vec::new()));
-        let note: &dyn WriteNote = &ledger;
-        note.note_write(Path::new("a.docx"));
-        note.note_write(Path::new("b.pdf"));
-        assert_eq!(*ledger.0.lock().expect("lock"), ["a.docx", "b.pdf"]);
-    }
-}

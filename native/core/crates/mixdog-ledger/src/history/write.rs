@@ -17,6 +17,13 @@ pub(crate) struct HistoryState {
     pub imported_through: f64,
 }
 
+impl HistoryState {
+    /// The import reached the first live record: nothing earlier is added any more.
+    pub(crate) fn complete(&self) -> bool {
+        self.live_since > 0.0 && self.imported_through >= self.live_since
+    }
+}
+
 pub(crate) fn read_state(conn: &Connection) -> Result<HistoryState> {
     let read = |key: &str| -> Result<f64> {
         let value: Option<String> = conn.query_row("SELECT value FROM metadata WHERE key=?1", [key], |r| r.get(0)).optional()?;

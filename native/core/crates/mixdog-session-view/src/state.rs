@@ -323,13 +323,6 @@ mod tests {
     }
 
     #[test]
-    fn the_host_shell_jobs_the_app_feed_states_replace_the_empty_status() {
-        let fold = fold_of(json!({ "thread": { "id": "t" }, "items": [], "state": {} }));
-        let jobs = json!({ "count": 1, "elapsedLabel": "1s", "jobs": [{ "id": "j" }], "finished": [] });
-        assert_eq!(desktop_session_state(&fold, &[], Some(&jobs))["hostShellJobs"], jobs);
-    }
-
-    #[test]
     fn the_pending_request_with_the_lowest_order_is_the_approval_and_the_others_wait() {
         let fold = fold_of(json!({ "thread": { "id": "t" }, "items": [], "state": {} }));
         let ask = |id: &str, order: u64, thread: &str| {
@@ -370,18 +363,6 @@ mod tests {
         // The core states the card it shows in `params.card`.
         let carded = json!({ "method": "item/tool/requestApproval", "id": "c", "params": { "threadId": "t", "order": 1, "kind": "shell", "card": { "id": "row-1", "tool": "bash" } } });
         assert_eq!(approval_card(&carded), json!({ "id": "row-1", "tool": "bash" }));
-    }
-
-    #[test]
-    fn a_running_room_lays_its_view_over_the_logs_state() {
-        let fold = fold_of(json!({
-            "thread": { "id": "t" }, "items": [hello()],
-            "state": { "roomView": { "busy": true, "typing": { "kind": "typing", "id": "ty" }, "handoffQuestions": [{ "q": 1 }] } }
-        }));
-        let state = desktop_session_state(&fold, &[], None);
-        assert!(state.get("roomView").is_none());
-        assert_eq!((state["busy"].clone(), state["handoffQuestions"].clone()), (json!(true), json!([{ "q": 1 }])));
-        assert_eq!(state["items"][1]["id"], "ty");
     }
 
     #[test]

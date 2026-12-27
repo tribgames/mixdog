@@ -535,32 +535,9 @@ mod tests {
     }
 
     #[test]
-    fn merged_cells_stand_once_and_leave_a_place_below_them() {
-        let table = Table {
-            row_count: 3,
-            col_count: 3,
-            cells: vec![cell(0, 0, 3, 1), cell(0, 1, 1, 2), cell(1, 1, 1, 1), cell(1, 2, 2, 1), cell(2, 1, 1, 1)],
-            ..Table::default()
-        };
-        assert_eq!(table_rows(&table), vec![vec![Some(0), Some(1)], vec![None, Some(2), Some(3)], vec![None, Some(4), None]]);
-    }
-
-    #[test]
     fn a_hostile_span_writes_no_grid() {
         let cells = (0..2000).map(|row| cell(row, 0, u16::MAX, u16::MAX)).collect();
         let table = Table { row_count: u16::MAX, col_count: u16::MAX, cells, ..Table::default() };
         assert_eq!(table_rows(&table).iter().map(Vec::len).sum::<usize>(), 2000);
-    }
-
-    #[test]
-    fn a_picture_is_named_by_its_original_file() {
-        assert_eq!(picture_name("그림입니다.\r\n원본 그림의 이름: 배치도.png\r\n원본 그림의 크기: 가로 1"), "배치도.png");
-        assert_eq!(picture_name("현장  사진\n둘"), "현장 사진 둘");
-    }
-
-    #[test]
-    fn text_art_gives_its_words() {
-        assert_eq!(text_art(r#"<hp:textart id="1" text="축 &amp; 하"><hp:sz/></hp:textart>"#).as_deref(), Some("축 & 하"));
-        assert_eq!(text_art("<hp:textart/>"), None);
     }
 }

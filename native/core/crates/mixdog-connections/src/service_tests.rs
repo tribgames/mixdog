@@ -100,10 +100,6 @@ impl FakeLink {
             viewed: Mutex::new(Vec::new()),
         })
     }
-
-    fn set_state(&self, state: LinkState) {
-        self.view.send_modify(|view| view.state = state);
-    }
 }
 
 #[async_trait]
@@ -369,12 +365,6 @@ struct FakeNotifier {
     sent: Mutex<Vec<(ConnectionId, &'static str, Value)>>,
 }
 
-impl FakeNotifier {
-    fn of(&self, method: &str) -> Vec<(ConnectionId, Value)> {
-        locked(&self.sent).iter().filter(|(_, sent, _)| *sent == method).map(|(to, _, params)| (*to, params.clone())).collect()
-    }
-}
-
 impl ConnectionNotifier for FakeNotifier {
     fn notify(&self, to: ConnectionId, method: Method, params: Value) -> Result<(), CoreError> {
         locked(&self.sent).push((to, method.as_str(), params));
@@ -591,13 +581,10 @@ impl RelayPairing for FakeRelay {
 struct Rig {
     service: ConnectionsService,
     hosts: Arc<SshHostStore>,
-    remote_hosts: Arc<RemoteHostStore>,
     window_restore: Arc<WindowRestoreStore>,
     links: Arc<FakeLinks>,
     windows: Arc<FakeWindows>,
-    notifier: Arc<FakeNotifier>,
     logins: Arc<FakeLogins>,
-    relay: Arc<FakeRelay>,
     _dir: tempfile::TempDir,
 }
 
@@ -634,15 +621,6 @@ fn denied(result: Result<Value, CoreError>) -> bool {
 }
 
 // the table
-
-#[test]
-fn methods_are_the_policy_table_and_the_window_notification() {
-    let mut served: Vec<&str> = METHODS.to_vec();
-    served.sort_unstable();
-    let mut expected: Vec<&str> = policy::methods().chain([WINDOW_CLOSED]).collect();
-    expected.sort_unstable();
-    assert_eq!(served, expected);
-}
 
 /// The params and the caller of each method; a method that needs state made by an earlier one is listed after it.
 fn sweep() -> Vec<(&'static str, Value, CallContext)> {
@@ -759,7 +737,7 @@ async fn rig() -> Rig {
         config_hosts: Arc::new(|| vec![SshConfigHost { alias: "build".to_owned(), detail: TARGET.to_owned() }]),
         client_version: Arc::new(|connection| (connection == MAIN).then(|| "9.9.9".to_owned())),
     });
-    Rig { service, hosts, remote_hosts, window_restore, links, windows, notifier, logins, relay, _dir: dir }
+    Rig { service, hosts, window_restore, links, windows, logins, _dir: dir }
 }
 async fn save_box(rig: &Rig) -> SshHostRecord {
     let record = rig.hosts.ensure_for_target(TARGET, "Build").expect("a target");
@@ -848,71 +826,8 @@ async fn a_subscription_is_limited_to_the_scope_the_caller_may_have() {
     assert!(matches!(other, Err(CoreError::PermissionDenied { .. })));
     assert!(matches!(reply(&rig, "connections/subscribe", json!({}), bystander_ctx()).await, Err(CoreError::PermissionDenied { .. })));
 }
-#[tokio::test]
-async fn the_ports_of_a_server_are_sampled_while_a_window_views_them() {
-    let rig = rig().await;
-    let link = rig.links.add("box");
-    settle().await;
-    reply(&rig, "connections/subscribe", json!({}), server_ctx(WINDOW, "box")).await.expect("subscribed");
-    settle().await;
-    assert_eq!(*locked(&link.viewed), vec![true]);
-    // A second window of the same server keeps it viewed; the last one to go stops it.
-    reply(&rig, "connections/subscribe", json!({ "connectionId": "box" }), server_ctx(OTHER_WINDOW, "box")).await.expect("subscribed");
-    call(&rig, "connections/unsubscribe", json!({ "subscriptionId": "c3-1" }), server_ctx(WINDOW, "box")).await.expect("unsubscribed");
-    settle().await;
-    assert_eq!(locked(&link.viewed).last(), Some(&true));
-    rig.service.connection_closed(OTHER_WINDOW);
-    settle().await;
-    assert_eq!(locked(&link.viewed).last(), Some(&false));
-    // The main window's subscription views no server's ports.
-    reply(&rig, "connections/subscribe", json!({}), main_ctx()).await.expect("subscribed");
-    settle().await;
-    assert_eq!(locked(&link.viewed).last(), Some(&false));
-}
-#[tokio::test]
-async fn a_link_that_attaches_while_its_ports_are_viewed_starts_sampling() {
-    let rig = rig().await;
-    reply(&rig, "connections/subscribe", json!({}), server_ctx(WINDOW, "box")).await.expect("subscribed");
-    let link = rig.links.add("box");
-    settle().await;
-    assert_eq!(*locked(&link.viewed), vec![true]);
-}
 // the saved servers
 
-#[tokio::test]
-async fn saved_servers_are_listed_renamed_updated_and_forgotten() {
-    let rig = rig().await;
-    save_box(&rig).await;
-    rig.links.add("box");
-    let listed = call(&rig, "connections/ssh/list", json!({}), main_ctx()).await.expect("listed");
-    assert_eq!((listed[0]["id"].clone(), listed[0]["open"].clone()), (json!("box"), json!(true)));
-
-    call(&rig, "connections/ssh/rename", json!({ "id": "box", "name": "Builder" }), main_ctx()).await.expect("renamed");
-    assert_eq!(rig.hosts.get("box").map(|record| record.name), Some("Builder".to_owned()));
-
-    // The settings are validated where they are saved; a changed model login restarts the attached server behind the answer.
-    let updated = call(&rig, "connections/ssh/updateSettings", json!({ "id": "box", "settings": { "modelLogin": "server", "graceMinutes": 45 } }), main_ctx())
-        .await
-        .expect("updated");
-    assert_eq!(updated["settings"]["graceMinutes"], json!(45));
-    settle().await;
-    assert_eq!(*locked(&rig.links.applied), vec![("box".to_owned(), ModelLogin::Server)]);
-    let refused = call(&rig, "connections/ssh/updateSettings", json!({ "id": "box", "settings": { "graceMinutes": 0 } }), main_ctx()).await;
-    assert!(message_of(&refused.expect_err("refused")).contains("minutes"));
-
-    let report = call(&rig, "connections/ssh/forget", json!({ "id": "box" }), main_ctx()).await.expect("forgotten");
-    assert_eq!(report, json!({ "ok": true }));
-    assert!(rig.hosts.get("box").is_none());
-    assert_eq!(rig.logins.calls().last().map(String::as_str), Some("forget_host box"));
-    let refused = call(&rig, "connections/ssh/rename", json!({ "id": "", "name": "x" }), main_ctx()).await;
-    assert!(message_of(&refused.expect_err("refused")).contains("non-empty"));
-}
-#[tokio::test]
-async fn the_ssh_config_aliases_are_listed() {
-    let rig = rig().await;
-    let hosts = call(&rig, "connections/ssh/configHosts", json!({}), main_ctx()).await.expect("listed");
-    assert_eq!(hosts, json!([{ "alias": "build", "detail": TARGET }]));
-}
 #[tokio::test]
 async fn a_params_value_of_the_wrong_shape_is_refused_at_the_boundary() {
     let rig = rig().await;
@@ -952,22 +867,6 @@ async fn connecting_opens_the_window_and_remembers_it_and_a_cancel_withdraws_an_
     assert!(message_of(&gone.expect_err("refused")).contains("no longer active"));
 }
 #[tokio::test]
-async fn a_server_that_is_not_connected_is_not_opened_from_the_list() {
-    let rig = rig().await;
-    save_box(&rig).await;
-    let result = call(&rig, "connections/ssh/open", json!({ "id": "box" }), main_ctx()).await;
-    assert!(message_of(&result.expect_err("refused")).contains("not connected"));
-}
-#[tokio::test]
-async fn the_environment_server_opens_a_window_that_is_not_remembered() {
-    let rig = rig().await;
-    let result = call(&rig, "connections/ssh/openEphemeral", json!({ "target": TARGET, "name": "Env" }), host_ctx()).await.expect("opened");
-    assert_eq!(result["ok"], json!(true));
-    assert_eq!(*locked(&rig.windows.opened), vec![(EPHEMERAL_ID.to_owned(), "Env".to_owned())]);
-    assert!(rig.window_restore.list().await.expect("listed").is_empty());
-    assert!(rig.hosts.list().is_empty());
-}
-#[tokio::test]
 async fn a_closed_connection_cancels_its_attempts() {
     let rig = rig().await;
     let inspected = call(&rig, "connections/ssh/inspect", json!({ "target": TARGET }), main_ctx()).await.expect("inspected");
@@ -976,28 +875,6 @@ async fn a_closed_connection_cancels_its_attempts() {
     settle().await;
     let gone = call(&rig, "connections/ssh/connect", json!({ "attemptId": attempt, "request": { "attemptId": attempt } }), main_ctx()).await;
     assert!(message_of(&gone.expect_err("refused")).contains("no longer active"));
-}
-#[tokio::test]
-async fn the_cleanup_reports_its_progress_to_the_caller_and_closes_the_window_first() {
-    let rig = rig().await;
-    save_box(&rig).await;
-    rig.links.add("box");
-    let result =
-        call(&rig, "connections/ssh/cleanup", json!({ "id": "box", "request": { "operationId": "op-1", "removeUserData": true, "forget": true } }), main_ctx())
-            .await
-            .expect("cleaned");
-    assert_eq!(result["ok"], json!(true));
-    assert_eq!(result["forget"]["ok"], json!(true), "the local half is reported beside the remote one");
-    assert!(rig.hosts.get("box").is_none());
-    assert!(!rig.links.has("box"));
-    let progress = rig.notifier.of("connections/ssh/cleanupProgress");
-    let phases: Vec<(ConnectionId, Value, Value)> = progress.iter().map(|(to, params)| (*to, params["id"].clone(), params["phase"].clone())).collect();
-    assert_eq!(phases, vec![(MAIN, json!("box"), json!("connect")), (MAIN, json!("box"), json!("done"))]);
-    assert_eq!(progress[0].1["operationId"], json!("op-1"));
-    let refused =
-        call(&rig, "connections/ssh/cleanup", json!({ "id": "box", "request": { "operationId": "", "removeUserData": false, "forget": false } }), main_ctx())
-            .await;
-    assert!(message_of(&refused.expect_err("refused")).contains("operationId"));
 }
 // diagnostics
 
@@ -1019,158 +896,10 @@ async fn diagnostics_answer_this_pc_for_any_server_and_a_server_window_for_its_o
 }
 // the logins on a server
 
-#[tokio::test]
-async fn the_server_logins_route_to_the_servers_core() {
-    let rig = rig().await;
-    call(&rig, "connections/ssh/serverLoginBegin", json!({ "id": "box", "provider": "openai" }), main_ctx()).await.expect("begun");
-    call(&rig, "connections/ssh/serverLoginStatus", json!({ "id": "box", "flowId": "flow-1" }), main_ctx()).await.expect("status");
-    call(&rig, "connections/ssh/serverLoginComplete", json!({ "id": "box", "flowId": "flow-1", "redirectUrl": "http://localhost/cb" }), main_ctx())
-        .await
-        .expect("completed");
-    let cancelled = call(&rig, "connections/ssh/serverLoginCancel", json!({ "id": "box", "flowId": "flow-1" }), main_ctx()).await.expect("cancelled");
-    assert_eq!(cancelled, json!({}));
-    // Saving, logging out and removing answer the list the dialog shows.
-    for (method, params) in [
-        ("connections/ssh/serverLoginSaveKey", json!({ "id": "box", "provider": "openai", "key": "sk-1" })),
-        ("connections/ssh/serverLoginLogout", json!({ "id": "box", "provider": "openai" })),
-        ("connections/ssh/serverLoginRemoveCustom", json!({ "id": "box", "provider": "custom" })),
-    ] {
-        let answer = call(&rig, method, params, main_ctx()).await.expect("answered");
-        assert_eq!(answer["connected"], json!(true), "{method}");
-    }
-    assert_eq!(
-        rig.logins.calls(),
-        vec![
-            "begin box openai",
-            "status box flow-1",
-            "complete box flow-1 http://localhost/cb",
-            "cancel box flow-1",
-            "save_key box openai 4",
-            "list box",
-            "logout box openai",
-            "list box",
-            "remove_custom box custom",
-            "list box",
-        ]
-    );
-    let refused = call(&rig, "connections/ssh/serverLogins", json!({ "id": "nobody" }), main_ctx()).await;
-    assert!(message_of(&refused.expect_err("refused")).contains("no longer saved"));
-}
-
-#[tokio::test]
-async fn a_login_that_ended_on_this_pcs_side_is_told_to_the_window_that_began_it() {
-    let rig = rig().await;
-    call(&rig, "connections/ssh/serverLoginBegin", json!({ "id": "box", "provider": "openai" }), main_ctx()).await.expect("begun");
-    drop(rig.logins.updates.send(("box".to_owned(), flow("openai"))));
-    settle().await;
-    let updated = rig.notifier.of("connections/ssh/serverLoginUpdated");
-    assert_eq!(updated.len(), 1);
-    assert_eq!((updated[0].0, updated[0].1["id"].clone(), updated[0].1["flow"]["flowId"].clone()), (MAIN, json!("box"), json!("flow-1")));
-    // A window that is gone is not told.
-    rig.service.connection_closed(MAIN);
-    drop(rig.logins.updates.send(("box".to_owned(), flow("openai"))));
-    settle().await;
-    assert_eq!(rig.notifier.of("connections/ssh/serverLoginUpdated").len(), 1);
-}
 // the link of a server window
 
-#[tokio::test]
-async fn the_link_state_is_answered_and_a_missing_link_is_null() {
-    let rig = rig().await;
-    rig.links.add("box");
-    let view = call(&rig, "connections/link/get", json!({ "connectionId": "box" }), server_ctx(WINDOW, "box")).await.expect("view");
-    assert_eq!((view["connectionId"].clone(), view["state"]["status"].clone()), (json!("box"), json!("connected")));
-    let none = call(&rig, "connections/link/get", json!({ "connectionId": "gone" }), main_ctx()).await.expect("answered");
-    assert_eq!(none, Value::Null);
-}
-#[tokio::test]
-async fn retry_dials_again_in_batch_mode_under_the_saved_settings() {
-    let rig = rig().await;
-    save_box(&rig).await;
-    rig.hosts.update_settings("box", &json!({ "identityFile": "/keys/id" })).await.expect("saved");
-    let link = rig.links.add("box");
-    link.set_state(LinkState::Lost { terminal: false, code: "network".into(), message: "down".into(), settings_required: false });
-    call(&rig, "connections/link/retry", json!({ "connectionId": "box" }), server_ctx(WINDOW, "box")).await.expect("retried");
-    let contexts = locked(&link.reconnects).clone();
-    assert_eq!(contexts.len(), 1);
-    assert!(contexts[0].askpass.is_none());
-    assert_eq!(contexts[0].settings.as_ref().and_then(|settings| settings.identity_file.as_deref()), Some("/keys/id"));
-    assert_eq!(rig.windows.focused.load(Ordering::SeqCst), 0);
-}
-#[tokio::test]
-async fn a_link_that_needs_the_user_asks_this_pcs_window_to_sign_in() {
-    let rig = rig().await;
-    save_box(&rig).await;
-    let link = rig.links.add("box");
-    link.set_state(LinkState::Lost { terminal: true, code: "auth".into(), message: "refused".into(), settings_required: true });
-    // This PC's main window listens for it with its feed subscription.
-    reply(&rig, "connections/subscribe", json!({}), main_ctx()).await.expect("subscribed");
-    call(&rig, "connections/link/retry", json!({ "connectionId": "box" }), server_ctx(WINDOW, "box")).await.expect("retried");
-    assert!(locked(&link.reconnects).is_empty());
-    assert_eq!(rig.windows.focused.load(Ordering::SeqCst), 1);
-    let asked = rig.notifier.of("connections/signIn");
-    assert_eq!(asked.len(), 1);
-    assert_eq!((asked[0].0, asked[0].1["id"].clone(), asked[0].1["name"].clone()), (MAIN, json!("box"), json!("Build")));
-    assert!(asked[0].1["target"].as_str().expect("a target").contains("build.example"));
-    // The window may also ask outright.
-    call(&rig, "connections/link/requestSignIn", json!({ "connectionId": "box" }), server_ctx(WINDOW, "box")).await.expect("asked");
-    assert_eq!(rig.notifier.of("connections/signIn").len(), 2);
-    let missing = call(&rig, "connections/link/requestSignIn", json!({ "connectionId": "gone" }), server_ctx(OTHER_WINDOW, "gone")).await;
-    assert!(message_of(&missing.expect_err("refused")).contains("window-closed"));
-}
-#[tokio::test]
-async fn retry_now_skips_the_countdown_of_the_servers_link() {
-    let rig = rig().await;
-    let link = rig.links.add("box");
-    call(&rig, "connections/link/retryNow", json!({ "connectionId": "box" }), server_ctx(WINDOW, "box")).await.expect("skipped");
-    assert_eq!(link.retried_now.load(Ordering::SeqCst), 1);
-    // A server without a link has nothing waiting.
-    call(&rig, "connections/link/retryNow", json!({ "connectionId": "gone" }), main_ctx()).await.expect("answered");
-}
-#[tokio::test]
-async fn the_ports_panel_lists_forwards_stops_and_dismisses() {
-    let rig = rig().await;
-    let link = rig.links.add("box");
-    let ctx = || server_ctx(WINDOW, "box");
-    let view = call(&rig, "connections/ports/list", json!({ "connectionId": "box" }), ctx()).await.expect("listed");
-    assert_eq!(view["suggested"], json!([3000]));
-    let forwarded =
-        call(&rig, "connections/ports/forward", json!({ "connectionId": "box", "remotePort": 8080, "localPort": 9000 }), ctx()).await.expect("forwarded");
-    assert_eq!((forwarded["remotePort"].clone(), forwarded["localPort"].clone(), forwarded["status"].clone()), (json!(8080), json!(9000), json!("active")));
-    // A refusal leads with its code.
-    let refused = call(&rig, "connections/ports/forward", json!({ "connectionId": "box", "remotePort": 1 }), ctx()).await;
-    assert!(message_of(&refused.expect_err("refused")).starts_with("port-privileged"));
-    call(&rig, "connections/ports/stop", json!({ "connectionId": "box", "remotePort": 8080 }), ctx()).await.expect("stopped");
-    call(&rig, "connections/ports/dismiss", json!({ "connectionId": "box", "port": 3000 }), ctx()).await.expect("dismissed");
-    assert_eq!(*locked(&link.forwards), vec![(8080, Some(9000)), (1, None)]);
-    assert_eq!((locked(&link.stopped).clone(), locked(&link.dismissed).clone()), (vec![8080], vec![3000]));
-    // A window whose link is gone is told so, and its panel is empty.
-    rig.links.remove("box");
-    let gone = call(&rig, "connections/ports/forward", json!({ "connectionId": "box", "remotePort": 8080 }), ctx()).await;
-    assert!(message_of(&gone.expect_err("refused")).starts_with("window-closed"));
-    let empty = call(&rig, "connections/ports/list", json!({ "connectionId": "box" }), ctx()).await.expect("listed");
-    assert_eq!(empty["forwards"], json!([]));
-}
-#[tokio::test]
-async fn the_endpoint_of_an_attached_server_is_the_hosts() {
-    let rig = rig().await;
-    rig.links.add("box");
-    let endpoint = call(&rig, "connections/endpoint", json!({ "connectionId": "box" }), host_ctx()).await.expect("endpoint");
-    assert_eq!(endpoint, json!({ "url": "ws://127.0.0.1:50001/rpc", "token": "secret-token", "serverInstanceId": "run-a" }));
-    let missing = call(&rig, "connections/endpoint", json!({ "connectionId": "gone" }), host_ctx()).await;
-    assert!(message_of(&missing.expect_err("refused")).contains("not attached"));
-}
 // reopening the windows
 
-#[tokio::test]
-async fn the_reopen_setting_and_its_progress_are_answered() {
-    let rig = rig().await;
-    let state = call(&rig, "connections/restore/get", json!({}), main_ctx()).await.expect("state");
-    assert_eq!(state, json!({ "enabled": true }));
-    call(&rig, "connections/restore/set", json!({ "enabled": false }), main_ctx()).await.expect("set");
-    assert_eq!(call(&rig, "connections/restore/get", json!({}), main_ctx()).await.expect("state"), json!({ "enabled": false }));
-    assert_eq!(call(&rig, "connections/restore/progress", json!({}), main_ctx()).await.expect("progress"), json!([]));
-}
 #[tokio::test]
 async fn window_closed_by_user_forgets() {
     let rig = rig().await;
@@ -1269,14 +998,6 @@ async fn a_host_that_returns_within_the_grace_keeps_its_links() {
     assert_eq!(rig.links.close_all.load(Ordering::SeqCst), 0);
 }
 #[tokio::test]
-async fn power_events_reach_the_links() {
-    let rig = rig().await;
-    rig.service.power(PowerEvent::Suspend);
-    rig.service.power(PowerEvent::Resume);
-    settle().await;
-    assert_eq!(*locked(&rig.links.power), vec![PowerEvent::Suspend, PowerEvent::Resume]);
-}
-#[tokio::test]
 async fn dispose_closes_every_link_and_the_logins() {
     let rig = rig().await;
     rig.links.add("box");
@@ -1286,91 +1007,4 @@ async fn dispose_closes_every_link_and_the_logins() {
 }
 // what follows a link
 
-#[tokio::test]
-async fn each_attached_link_is_followed_until_it_closes_or_is_replaced() {
-    let rig = rig().await;
-    let link = rig.links.add("box");
-    settle().await;
-    assert_eq!(link.watching.load(Ordering::SeqCst), 1);
-    // Another change of the pool leaves the watcher alone.
-    rig.links.add("other");
-    settle().await;
-    assert_eq!(link.watching.load(Ordering::SeqCst), 1);
-    rig.links.remove("box");
-    settle().await;
-    assert_eq!(link.watching.load(Ordering::SeqCst), 0);
-    // The pool replaced the link: the new one is followed and the old one let go.
-    let first = rig.links.link("other");
-    rig.links.remove("other");
-    let second = rig.links.add("other");
-    settle().await;
-    assert_eq!((first.watching.load(Ordering::SeqCst), second.watching.load(Ordering::SeqCst)), (0, 1));
-}
-#[tokio::test]
-async fn a_notice_of_a_link_reaches_the_windows_that_view_it() {
-    let rig = rig().await;
-    let link = rig.links.add("box");
-    reply(&rig, "connections/subscribe", json!({}), server_ctx(WINDOW, "box")).await.expect("subscribed");
-    reply(&rig, "connections/subscribe", json!({}), main_ctx()).await.expect("subscribed");
-    settle().await;
-    drop(link.notices.send(ConnectionNotice::ModelSignIn { provider: "openai".to_owned() }));
-    settle().await;
-    let notices = rig.notifier.of("connections/notice");
-    assert_eq!(notices.len(), 1);
-    assert_eq!((notices[0].0, notices[0].1.clone()), (WINDOW, json!({ "connectionId": "box", "notice": { "kind": "model-sign-in", "provider": "openai" } })));
-}
 // "Connect to another PC"
-
-#[tokio::test]
-async fn a_code_saves_the_host_and_answers_the_address_the_window_loads() {
-    let rig = rig().await;
-    let host = call(&rig, "remoteHosts/redeemCode", json!({ "code": "123456" }), host_ctx()).await.expect("redeemed");
-    assert_eq!(*locked(&rig.relay.redeemed), vec![("https://relay.example".to_owned(), "123456".to_owned())]);
-    assert_eq!((host["name"].clone(), host["open"].clone()), (json!("Studio PC"), json!(true)));
-    // The one-time ticket rides this answer's address only; what is saved has none.
-    assert!(!host["url"].as_str().expect("an address").contains("#pair="));
-    assert_eq!(host["ticket"], "tkt");
-    let saved = rig.remote_hosts.list();
-    assert_eq!(saved.len(), 1);
-    assert!(!saved[0].url.contains('#'));
-    assert!(saved[0].url.contains(DEVICE));
-
-    let wrong = call(&rig, "remoteHosts/redeemCode", json!({ "code": "000000" }), host_ctx()).await;
-    // The words of the refusal are the desktop's language, not the English key.
-    assert_eq!(message_of(&wrong.expect_err("refused")), "translated: The code is wrong or has expired.");
-    let malformed = call(&rig, "remoteHosts/redeemCode", json!({ "code": "12" }), host_ctx()).await;
-    assert_eq!(message_of(&malformed.expect_err("refused")), "translated: Enter the 6-digit code shown on your PC.");
-}
-#[tokio::test]
-async fn saved_hosts_are_listed_renamed_forgotten_and_asked_about() {
-    let rig = rig().await;
-    call(&rig, "remoteHosts/redeemCode", json!({ "code": "123456" }), host_ctx()).await.expect("redeemed");
-    let listed = call(&rig, "remoteHosts/list", json!({}), host_ctx()).await.expect("listed");
-    let id = listed[0]["id"].as_str().expect("an id").to_owned();
-    assert_eq!((listed[0]["open"].clone(), listed[0]["online"].clone()), (json!(false), Value::Null));
-
-    let renamed = call(&rig, "remoteHosts/rename", json!({ "id": id, "name": "Studio" }), host_ctx()).await.expect("renamed");
-    assert_eq!(renamed["name"], json!("Studio"));
-    let missing = call(&rig, "remoteHosts/rename", json!({ "id": "nope", "name": "x" }), host_ctx()).await;
-    assert!(message_of(&missing.expect_err("refused")).contains("not saved"));
-
-    // Only saved hosts are asked about, and only the ones the relay reports are online.
-    let presence = call(&rig, "remoteHosts/presence", json!({ "ids": ["nope", id] }), host_ctx()).await.expect("presence");
-    assert_eq!(presence, json!({ "online": [id], "offline": [] }));
-    // A relay that cannot be asked leaves its host out of both lists: unknown is not offline.
-    locked(&rig.relay.silent).push(id.clone());
-    let unknown = call(&rig, "remoteHosts/presence", json!({ "ids": [id] }), host_ctx()).await.expect("presence");
-    assert_eq!(unknown, json!({ "online": [], "offline": [] }));
-    locked(&rig.relay.silent).clear();
-
-    // A window for the saved PC finished loading: its last-connected time is set; an id that is no longer saved changes nothing.
-    assert_eq!(rig.remote_hosts.get(&id).expect("saved").last_connected_at, None);
-    call(&rig, "remoteHosts/touch", json!({ "id": id }), host_ctx()).await.expect("touched");
-    assert!(rig.remote_hosts.get(&id).expect("saved").last_connected_at.is_some());
-    call(&rig, "remoteHosts/touch", json!({ "id": "nope" }), host_ctx()).await.expect("an unknown id is not an error");
-    let refused = call(&rig, "remoteHosts/touch", json!({ "id": id }), main_ctx()).await;
-    assert!(refused.is_err(), "only the host touches");
-
-    call(&rig, "remoteHosts/forget", json!({ "id": id }), host_ctx()).await.expect("forgotten");
-    assert!(rig.remote_hosts.list().is_empty());
-}

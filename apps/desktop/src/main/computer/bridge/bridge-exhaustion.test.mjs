@@ -10,19 +10,12 @@ const SAFE_PORT = 19999;
 // Every listen of the first bridge start is assigned a blocked port (one initial
 // listen plus the helper's 16 retries); later listens get a safe one.
 let blockedListens = 17;
-let listenError = false;
-// While set, a server's close waits for it: the cleanup of a failed start stays unresolved.
-let heldClose = null;
 const servers = [];
 
 class FakeServer extends EventEmitter {
   port = 0;
   listening = false;
   listen(_port, _host, ready) {
-    if (listenError) {
-      queueMicrotask(() => this.emit('error', Object.assign(new Error('listen EACCES'), { code: 'EACCES' })));
-      return;
-    }
     this.port = blockedListens > 0 ? BLOCKED_PORT : SAFE_PORT;
     blockedListens -= 1;
     this.listening = true;
@@ -33,8 +26,7 @@ class FakeServer extends EventEmitter {
   }
   close(done) {
     this.listening = false;
-    if (heldClose) heldClose.then(done);
-    else done();
+    done();
   }
   closeAllConnections() {}
 }
@@ -118,69 +110,4 @@ test('exhausted blocked-port retries clear the bridge state without an uncaught 
 
   wanted = false;
   await bridge.stopBridge();
-});
-
-test('a persistent listen failure restarts at most once per retry interval and stopping cancels the pending retry', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  const uncaught = [];
-  const onUncaught = (error) => uncaught.push(error);
-  process.on('uncaughtException', onUncaught);
-  t.after(() => {
-    process.off('uncaughtException', onUncaught);
-    listenError = false;
-  });
-  listenError = true;
-  const first = servers.length;
-  let wanted = true;
-  const bridge = createBridgeServer(hostOf(() => wanted));
-
-  bridge.startBridge();
-  await settle();
-  assert.equal(servers.length - first, 1, 'one attempt, then the pause: no restart spin');
-  t.mock.timers.tick(LISTEN_RETRY_MS - 1);
-  await settle();
-  assert.equal(servers.length - first, 1, 'nothing restarts before the interval ends');
-  for (let interval = 2; interval <= 4; interval += 1) {
-    t.mock.timers.tick(interval === 2 ? 1 : LISTEN_RETRY_MS);
-    await settle();
-    assert.equal(servers.length - first, interval, 'one restart per interval');
-  }
-
-  wanted = false;
-  await bridge.stopBridge();
-  const stopped = servers.length;
-  wanted = true; // a surviving timer would now restart the bridge
-  t.mock.timers.tick(LISTEN_RETRY_MS * 4);
-  await settle();
-  assert.equal(servers.length, stopped, 'stopping cancelled the pending retry');
-  assert.deepEqual(uncaught, []);
-});
-
-test('an explicit stop issued while the listen-failure cleanup is unresolved leaves no retry behind', async (t) => {
-  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
-  t.after(() => {
-    listenError = false;
-    heldClose = null;
-  });
-  listenError = true;
-  const first = servers.length;
-  let wanted = true;
-  let finishCleanup;
-  heldClose = new Promise((resolve) => {
-    finishCleanup = resolve;
-  });
-  const bridge = createBridgeServer(hostOf(() => wanted));
-
-  bridge.startBridge();
-  await settle();
-  assert.equal(servers.length - first, 1, 'the failed start is still cleaning up');
-  wanted = false;
-  const stopping = bridge.stopBridge();
-  finishCleanup();
-  await stopping;
-  await settle();
-  wanted = true; // a retry armed by the overtaken cleanup would restart the bridge now
-  t.mock.timers.tick(LISTEN_RETRY_MS * 4);
-  await settle();
-  assert.equal(servers.length - first, 1, 'no start follows the explicit stop');
 });

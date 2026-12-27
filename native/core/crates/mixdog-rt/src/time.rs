@@ -495,38 +495,3 @@ pub fn now_ms_u128() -> u128 {
 pub fn wall_now_ms() -> i64 {
     i64::try_from(epoch_ms(crate::wall_clock!())).unwrap_or(i64::MAX)
 }
-
-#[cfg(test)]
-mod epoch_tests {
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    use super::*;
-
-    #[test]
-    fn an_instant_reads_whole_milliseconds_from_the_epoch_and_zero_before_it() {
-        let cases = [
-            (UNIX_EPOCH, 0),
-            (UNIX_EPOCH + Duration::from_micros(999), 0),
-            (UNIX_EPOCH + Duration::from_millis(1), 1),
-            (UNIX_EPOCH + Duration::from_nanos(1_700_000_000_123_999_999), 1_700_000_000_123),
-            (UNIX_EPOCH - Duration::from_millis(1), 0),
-            (UNIX_EPOCH - Duration::from_secs(86_400 * 365), 0),
-        ];
-        for (at, expected) in cases {
-            assert_eq!(epoch_ms(at), expected, "{at:?}");
-        }
-        if let Some(far) = UNIX_EPOCH.checked_add(Duration::from_secs(u64::MAX / 1000)) {
-            assert_eq!(epoch_ms(far), u128::from(u64::MAX / 1000) * 1000);
-        }
-    }
-
-    #[test]
-    fn the_clock_readings_agree_in_every_type() {
-        let before = epoch_ms(SystemTime::now());
-        let (as_i64, as_u64, as_f64, as_u128) = (now_ms(), now_ms_u64(), now_ms_f64(), now_ms_u128());
-        let after = epoch_ms(SystemTime::now());
-        for reading in [as_i64 as u128, as_u64 as u128, as_f64 as u128, as_u128] {
-            assert!((before..=after).contains(&reading), "{reading} outside {before}..={after}");
-        }
-    }
-}

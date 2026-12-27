@@ -1,5 +1,4 @@
-//! The boot coordinator: a desktop client's handshake starts nothing, its app subscribe or a non-desktop client's handshake starts
-//! recovery, and later triggers do not start it again.
+//! A client's handshake starts goal recovery and the quota resumption, and later clients do not start them again.
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -87,69 +86,7 @@ async fn quiesce(coordinator: &BootCoordinator) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn the_servers_handshake_and_app_subscribe_start_the_lane_once() {
-    use mixdog_core_api::ids::ConnectionId;
-    use mixdog_core_api::mock::MockConnection;
-    use mixdog_core_api::mock::MockCore;
-    use mixdog_core_api::mock::MockLimits;
-
-    mixdog_rt::testing::tokens();
-    let app_methods: &'static [&'static str] = Box::leak(
-        mixdog_app_protocol::CLIENT_METHODS.iter().map(|spec| spec.method).filter(|method| method.starts_with("app/")).collect::<Vec<_>>().into_boxed_slice(),
-    );
-    let core = Arc::new(MockCore::new(app_methods, MockLimits::default()));
-    let outgoing = mixdog_app_server::Outgoing::new();
-    let trace: Trace = Arc::default();
-    let coordinator = BootCoordinator::new(Arc::new(Counting(trace.clone())), Arc::new(|_: &str| {}));
-    assert!(outgoing.set_client_hook(Arc::new(BootHook(coordinator.clone()))).is_ok());
-    let server = mixdog_app_server::AppServer::new(
-        core,
-        outgoing,
-        Arc::new(|_| Some(mixdog_protocol::Origin::Local)),
-        crate::server::server_config(mixdog_app_protocol::limits::Limits::default(), Default::default()),
-    )
-    .expect("the default limits are valid");
-    let connect = |id: u64| {
-        let wire = Arc::new(MockConnection::new(ConnectionId(id), MockLimits::default()));
-        Wire { handle: server.open(ConnectionId(id), wire.clone()), wire }
-    };
-    let events = || trace.lock().unwrap().clone();
-
-    // A desktop's handshake opens nothing.
-    let desktop = connect(1);
-    desktop.initialize("desktop");
-    desktop.response(0).await;
-    quiesce(&coordinator).await;
-    assert!(events().is_empty(), "a desktop's registration alone: {:?}", events());
-
-    // Its `app/subscribe` is `desktop.ready`: the lane runs, recovery before the quota clock.
-    desktop.request(1, "app/subscribe", serde_json::json!({}));
-    desktop.response(1).await;
-    for _ in 0..5_000 {
-        if events().len() == 2 {
-            break;
-        }
-        pause().await;
-    }
-    quiesce(&coordinator).await;
-    assert_eq!(events(), ["recover", "quota-start"]);
-
-    // A non-desktop client's handshake and a second desktop's ready join the lane that began.
-    let cli = connect(2);
-    cli.initialize("cli");
-    cli.response(0).await;
-    let other = connect(3);
-    other.initialize("desktop");
-    other.response(0).await;
-    other.request(1, "app/subscribe", serde_json::json!({}));
-    other.response(1).await;
-    quiesce(&coordinator).await;
-    assert_eq!(events(), ["recover", "quota-start"], "once, however many clients arrive");
-}
-
-/// A non-desktop client's handshake alone opens the lane (Node's `onClientRegistered`).
-#[tokio::test(start_paused = true)]
-async fn a_non_desktop_clients_handshake_starts_the_lane() {
+async fn a_handshake_starts_goal_recovery_and_quota_resumption_exactly_once() {
     use mixdog_core_api::ids::ConnectionId;
     use mixdog_core_api::mock::MockConnection;
     use mixdog_core_api::mock::MockCore;
@@ -167,10 +104,14 @@ async fn a_non_desktop_clients_handshake_starts_the_lane() {
         crate::server::server_config(mixdog_app_protocol::limits::Limits::default(), Default::default()),
     )
     .expect("the default limits are valid");
-    let wire = Arc::new(MockConnection::new(ConnectionId(1), MockLimits::default()));
-    let cli = Wire { handle: server.open(ConnectionId(1), wire.clone()), wire };
-    cli.initialize("cli");
-    cli.response(0).await;
+    let connect = async |id: u64| {
+        let wire = Arc::new(MockConnection::new(ConnectionId(id), MockLimits::default()));
+        let client = Wire { handle: server.open(ConnectionId(id), wire.clone()), wire };
+        client.initialize("cli");
+        client.response(0).await;
+        client
+    };
+    let _first = connect(1).await;
     for _ in 0..5_000 {
         if trace.lock().unwrap().len() == 2 {
             break;
@@ -179,4 +120,8 @@ async fn a_non_desktop_clients_handshake_starts_the_lane() {
     }
     quiesce(&coordinator).await;
     assert_eq!(*trace.lock().unwrap(), ["recover", "quota-start"]);
+
+    let _second = connect(2).await;
+    quiesce(&coordinator).await;
+    assert_eq!(*trace.lock().unwrap(), ["recover", "quota-start"], "once, however many clients arrive");
 }

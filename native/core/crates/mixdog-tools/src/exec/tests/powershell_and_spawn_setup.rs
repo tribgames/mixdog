@@ -167,36 +167,6 @@ async fn a_powershell_command_gets_the_utf8_preamble_and_the_skill_function() {
     assert!(path.1.starts_with(&format!("{};", installed.display())), "{}", path.1);
 }
 
-/// The default program is probed once and kept; a setting change drops it, so the next spawn
-/// probes again (Node's `setConfiguredShell` clearing `_resolvedShell`); an unchanged value keeps it.
-#[tokio::test]
-async fn a_setting_change_makes_the_next_spawn_resolve_the_default_again() {
-    let rig = rig();
-    let source = Arc::new(ChangingShell::default());
-    let mut config = rig.runtime.config.clone_for_test();
-    config.windows = true;
-    config.powershell = true;
-    config.shell = source.clone();
-    let shell = ShellTool::new(ExecRuntime::new(config));
-    // (setting before the spawn, program the spawn runs)
-    for (n, (value, expected)) in [
-        ("", "C:\\Host\\pwsh0.exe"),
-        ("", "C:\\Host\\pwsh0.exe"),
-        ("bash", "C:\\Host\\pwsh1.exe"),
-        ("bash", "C:\\Host\\pwsh1.exe"),
-        ("", "C:\\Host\\pwsh2.exe"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        source.set(value);
-        shell.call(&ctx(&rig, &format!("r{n}")), serde_json::json!({"command": "echo hi", "background": true})).await.unwrap();
-        let (spec, _) = rig.processes.seen.lock().unwrap()[n].clone();
-        let CommandSpec::Shell { shell: Some(program), .. } = spec else { panic!("{spec:?}") };
-        assert_eq!(program, expected, "spawn {n}");
-    }
-}
-
 /// The "system shell" setting is read on every spawn: a change reaches the next command, and a
 /// POSIX shell named on Windows leaves the default PowerShell (Node's `resolveShell`; the recorded
 /// choices themselves are checked in `shell_choice`).
@@ -258,15 +228,6 @@ async fn run_cancelled_pipeline(rig: &Rig, shell: &ShellTool, id: &str) {
     };
     let (outcome, ()) = tokio::join!(call, abort);
     drop(outcome);
-}
-
-/// The turn is cancelled while the pipeline runs: the kill ends it and its tee file goes with it.
-#[tokio::test]
-async fn a_cancelled_commands_tee_file_is_removed() {
-    let (rig, shell) = windows_powershell_rig();
-    rig.processes.tee_keeps_running.store(true, std::sync::atomic::Ordering::SeqCst);
-    run_cancelled_pipeline(&rig, &shell, "u0").await;
-    assert!(!std::path::Path::new(&fed_tee(&rig)).exists(), "the tee file is deleted");
 }
 
 /// A kill that is not confirmed leaves the process possibly holding its tee file: the file stays

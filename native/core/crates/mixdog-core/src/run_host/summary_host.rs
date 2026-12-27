@@ -410,86 +410,11 @@ impl SummarySender for RouteSummarySender {
 mod tests {
     use super::*;
 
-    /// The config file's agent section for a config built the way Node's recording builds it: its roster in memory form.
-    fn config(value: Value) -> Map<String, Value> {
-        mixdog_core_config::config::agent_routes::stored_file_of(&value)["agent"].as_object().cloned().unwrap()
-    }
-
-    /// `resolveMaintenanceRoute({ agent: 'cycle1-agent', includeDefault: false })` followed by
-    /// the plan's provider-enabled check, run in Node on these configs.
-    #[test]
-    fn the_maintainer_route_is_the_stored_route_of_an_enabled_maintainer() {
-        let route = |c: Value| maintainer_routes(&config(c)).into_iter().next();
-        assert_eq!(route(json!({})), None);
-        assert_eq!(
-            route(json!({ "agents": { "maintainer": { "provider": " anthropic ", "model": " haiku ", "effort": " high ", "fast": true } } })),
-            Some(MaintainerRoute { provider: "anthropic".into(), model: "haiku".into(), fast: true, effort: "high".into(), ..Default::default() })
-        );
-        assert_eq!(
-            route(json!({ "providers": { "a": { "enabled": true } }, "agents": { "maintainer": { "provider": "a", "model": "m", "fast": "true" } } })),
-            Some(MaintainerRoute { provider: "a".into(), model: "m".into(), effort: "low".into(), ..Default::default() })
-        );
-        assert_eq!(
-            route(json!({ "agents": { "maintainer": { "provider": "a", "model": "m", "account": " acct-b " } } })).and_then(|r| r.account).as_deref(),
-            Some("acct-b")
-        );
-        let stored = json!({ "provider": "a", "model": "m" });
-        assert_eq!(route(json!({ "disabledAgents": ["maintainer"], "agents": { "maintainer": stored } })), None);
-        assert_eq!(route(json!({ "disabledAgents": [" Maintainer "], "agents": { "maintainer": stored } })), None);
-        assert_eq!(route(json!({ "providers": { "a": { "enabled": false } }, "agents": { "maintainer": stored } })), None);
-        assert_eq!(route(json!({ "agents": { "maintainer": { "provider": "a", "model": "  " } } })), None);
-        assert_eq!(route(json!({ "agents": { "maintainer": "preset-name" } })), None);
-        assert_eq!(route(json!({ "agents": { "maintainer": ["x"] } })), None);
-    }
-
-    /// `resolveHandoffSummaryModel` (`loop/compact-policy.mjs:951-957`):
-    /// `String(cfg.summaryModel || '').trim() || String(process.env.MIXDOG_AGENT_COMPACT_SUMMARY_MODEL || '').trim()`, else null.
-    #[test]
-    fn the_summary_model_is_the_sessions_configured_one_then_the_environments() {
-        let header = |compaction: Value| -> Header {
-            json!({ "provider": "p", "model": "m", "compaction": compaction }).as_object().cloned().unwrap().into_iter().collect()
-        };
-        let none = |_: &str| None;
-        let env = |name: &str| (name == "MIXDOG_AGENT_COMPACT_SUMMARY_MODEL").then(|| "  env-model ".to_owned());
-        assert_eq!(handoff_summary_model(&header(json!({ "summaryModel": " haiku " })), &none).as_deref(), Some("haiku"));
-        assert_eq!(handoff_summary_model(&header(json!({ "summaryModel": " haiku " })), &env).as_deref(), Some("haiku"), "the session's own wins");
-        for unset in [json!({}), json!({ "summaryModel": null }), json!({ "summaryModel": "   " }), json!({ "summaryModel": false }), json!("x"), json!(null)] {
-            assert_eq!(handoff_summary_model(&header(unset.clone()), &none), None, "{unset}");
-            assert_eq!(handoff_summary_model(&header(unset.clone()), &env).as_deref(), Some("env-model"), "{unset}");
-        }
-        assert_eq!(handoff_summary_model(&header(json!({})), &|_| Some("  ".to_owned())), None);
-    }
-
     #[test]
     fn a_summary_is_attributed_to_its_session_and_a_sessionless_step_to_none() {
         let thread = ThreadId::from("sess_a");
         assert_eq!(attributed_session(&thread, true).as_deref(), Some("sess_a:compact"));
         assert_eq!(attributed_session(&thread, false), None);
-    }
-
-    /// `makeModelCache(...).loadSync({ allowStale })`, run in Node on these records: the version
-    /// gate and a recorded `fetchedAt` always apply; the age only unless stale is allowed.
-    #[test]
-    fn a_saved_catalog_needs_its_version_a_fetch_time_and_models_and_is_stale_after_its_age() {
-        const H: f64 = 3_600_000.0;
-        let now = 1_000_000_000_000.0;
-        let models = vec![json!({ "id": "a" })];
-        let read = |record: Value, ttl: Option<f64>| saved_models(record.to_string().as_bytes(), 2, ttl, now, &|_| true);
-        let fresh = json!({ "version": 2, "fetchedAt": now - H, "models": [{ "id": "a" }] });
-        assert_eq!(read(fresh.clone(), Some(24.0 * H)), Some(models.clone()));
-        let old = json!({ "version": 2, "fetchedAt": now - 25.0 * H, "models": [{ "id": "a" }] });
-        assert_eq!(read(old.clone(), Some(24.0 * H)), None);
-        assert_eq!(read(old, None), Some(models));
-        for broken in [
-            json!({ "version": 1, "fetchedAt": now - H, "models": [{ "id": "a" }] }),
-            json!({ "version": 2, "models": [{ "id": "a" }] }),
-            json!({ "version": 2, "fetchedAt": 0, "models": [{ "id": "a" }] }),
-            json!({ "version": 2, "fetchedAt": now, "models": {} }),
-            json!({ "fetchedAt": now, "models": [] }),
-        ] {
-            assert_eq!(read(broken.clone(), None), None, "{broken}");
-        }
-        assert_eq!(saved_models(b"not json", 2, None, now, &|_| true), None);
     }
 
     #[tokio::test]

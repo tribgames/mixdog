@@ -16,12 +16,13 @@ test('the cost is the priced requests’, its tooltip telling a lower bound, and
   assert.deepEqual(sessionCostOf(answer(2207.4)), { usd: 2207.4, floor: false });
   assert.deepEqual(sessionCostOf(answer(2, { costUnpricedTurns: 1 })), { usd: 2, floor: true });
   assert.deepEqual(sessionCostOf(answer(2, { unmeasuredTurns: 1 })), { usd: 2, floor: true });
-  for (const nothing of [null, answer(0), answer(0, { costUnpricedTurns: 4 })]) assert.equal(sessionCostOf(nothing), null);
+  for (const nothing of [null, answer(0), answer(0, { costUnpricedTurns: 4 })])
+    assert.equal(sessionCostOf(nothing), null);
 
   assert.equal(sessionCostItem(null), null);
   const exact = sessionCostItem({ usd: 2207.4, floor: false });
-  assert.deepEqual([exact.text, exact.label], ['$2,207.40', '$2,207.40 est. cost']);
-  assert.match(sessionCostItem({ usd: 2, floor: true }).label, /^\$2\.00 est\. cost\n.*lower bound/);
+  assert.deepEqual([exact.text, exact.label], ['$2,207.40', '$2,207.40 API value']);
+  assert.match(sessionCostItem({ usd: 2, floor: true }).label, /^\$2\.00 API value\n.*lower bound/);
 });
 
 test('readers of one session share a read, asked again when a request of it moved its totals', async (t) => {
@@ -38,7 +39,8 @@ test('readers of one session share a read, asked again when a request of it move
   };
   const shown = {};
   function Reader({ name, output, live, work }) {
-    shown[name] = useSessionCost('s1', { stats: { usageReadout: { output }, costUsd: 99 }, ...work }, live)?.usd ?? null;
+    shown[name] =
+      useSessionCost('s1', { stats: { usageReadout: { output }, costUsd: 99 }, ...work }, live)?.usd ?? null;
     return null;
   }
   const root = createRoot(document.createElement('div'));

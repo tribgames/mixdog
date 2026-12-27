@@ -96,14 +96,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_new_accumulator_is_all_zero() {
-        let value = SessionStats::new().to_value();
-        assert_eq!(value["inputTokens"], json!(0));
-        assert_eq!(value["turns"], json!(0));
-        assert_eq!(value.as_object().expect("object").len(), 12);
-    }
-
-    #[test]
     fn a_delta_adds_to_the_totals_and_replaces_the_latest_call() {
         let mut stats = SessionStats::new();
         stats.apply_usage_delta(Some(

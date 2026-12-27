@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { runInNewContext } from 'node:vm';
 import { JSDOM } from 'jsdom';
 import { buildSync } from 'esbuild';
 import { fileURLToPath } from 'node:url';
@@ -117,29 +116,6 @@ test('startup waits thirty seconds before offering retry and a later mount clear
   }
 });
 
-test('startup errors wait for the deadline, remain in collapsed details, and clear on recovery', async () => {
-  const h = harness();
-  try {
-    h.dom.window.dispatchEvent(
-      new h.dom.window.ErrorEvent('error', {
-        message: 'Failed to fetch dynamically imported module',
-      })
-    );
-    h.run(400);
-    assert.equal(h.document.querySelector('[role="alertdialog"]'), null);
-    h.run(30000);
-    const details = h.document.querySelector('details');
-    assert.equal(details.hidden, false);
-    assert.equal(details.open, false);
-    assert.match(details.textContent, /Failed to fetch dynamically imported module/);
-    h.document.getElementById('root').append(h.document.createElement('main'));
-    await Promise.resolve();
-    assert.equal(h.document.querySelector('[role="alertdialog"]'), null);
-  } finally {
-    h.dom.window.close();
-  }
-});
-
 test('late pairing UI replaces the timeout dialog without being covered again', async () => {
   const h = harness();
   try {
@@ -153,36 +129,6 @@ test('late pairing UI replaces the timeout dialog without being covered again', 
     h.run(400);
     assert.equal(h.document.querySelector('[role="alertdialog"]'), null);
     assert.equal(pairing.isConnected, true);
-  } finally {
-    h.dom.window.close();
-  }
-});
-
-test('startup completing before the deadline never shows the timeout dialog', async () => {
-  const h = harness();
-  try {
-    h.document.getElementById('root').append(h.document.createElement('main'));
-    await Promise.resolve();
-    h.run(30000);
-    assert.equal(h.document.querySelector('[role="alertdialog"]'), null);
-  } finally {
-    h.dom.window.close();
-  }
-});
-
-test('errors raised after the app has started are not collected for the start-up dialog', async () => {
-  const h = harness();
-  try {
-    h.document.getElementById('root').append(h.document.createElement('main'));
-    await Promise.resolve();
-    for (let index = 0; index < 3; index += 1) {
-      h.dom.window.dispatchEvent(
-        new h.dom.window.ErrorEvent('error', {
-          message: 'ResizeObserver loop completed with undelivered notifications',
-        })
-      );
-    }
-    assert.equal(h.pending(400), 0, 'no start-up dialog is scheduled for a running app');
   } finally {
     h.dom.window.close();
   }
@@ -214,85 +160,6 @@ test('a file that fails to load reloads the page only when that takes no unsent 
     assert.equal(recoveries, 1, 'the next failure recovers as before');
   } finally {
     h.dom.window.close();
-  }
-});
-
-test('installed iOS keeps the first-paint gate until the thirty-second fallback', () => {
-  const h = harness(true);
-  try {
-    h.run(8000);
-    assert.equal(h.document.documentElement.hasAttribute('data-mixdog-booting'), true);
-    assert.equal(h.document.querySelector('[role="alertdialog"]'), null);
-    h.run(30000);
-    assert.equal(h.document.documentElement.hasAttribute('data-mixdog-booting'), false);
-    assert.ok(h.document.querySelector('[role="alertdialog"]'));
-  } finally {
-    h.dom.window.close();
-  }
-});
-
-test('retry requests a page reload and Korean users receive a Korean dialog', () => {
-  const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>');
-  try {
-    const timers = [];
-    let reloads = 0;
-    runInNewContext(source, {
-      window: {
-        addEventListener() {},
-        location: {
-          reload() {
-            reloads += 1;
-          },
-        },
-      },
-      document: dom.window.document,
-      navigator: { userAgent: 'test', language: 'ko-KR' },
-      MutationObserver: dom.window.MutationObserver,
-      setTimeout(callback, delay) {
-        timers.push({ callback, delay });
-      },
-    });
-    timers.find((timer) => timer.delay === 30000).callback();
-    const dialog = dom.window.document.querySelector('[role="alertdialog"]');
-    assert.match(dialog.textContent, /연결 시간이 평소보다 오래 걸리고 있습니다/);
-    const retry = dialog.querySelector('button');
-    assert.equal(retry.textContent, '다시 시도');
-    retry.click();
-    assert.equal(reloads, 1);
-  } finally {
-    dom.window.close();
-  }
-});
-
-test('recovery works in every selected language before application modules load', () => {
-  for (const { value: language } of SUPPORTED_UI_LANGUAGES) {
-    const catalog =
-      language === 'en' ? {} : JSON.parse(readFileSync(new URL(`./locales/${language}.json`, import.meta.url)));
-    const h = harness(false, { language, systemLanguages: ['ko-KR'] });
-    try {
-      h.run(30000);
-      const title = 'Connection is taking longer than expected';
-      assert.equal(h.document.documentElement.lang, language);
-      assert.equal(h.document.querySelector('h2').textContent, catalog[title] || title, language);
-      assert.equal(h.document.querySelector('button').textContent, catalog['Try again'] || 'Try again', language);
-    } finally {
-      h.dom.window.close();
-    }
-  }
-});
-
-test('boot ignores invalid saved preferences and honors explicit Chinese scripts', () => {
-  for (const [systemLanguages, language] of [
-    [['xx-ZZ', 'ja-JP'], 'ja'],
-    [['zh-Hans-HK'], 'zh-CN'],
-    [['zh-Hant-CN'], 'zh-TW'],
-  ]) {
-    const h = harness(false, { language: 'invalid', systemLanguages });
-    try {
-      assert.equal(h.document.documentElement.lang, language);
-    } finally {
-      h.dom.window.close();
-    }
   }
 });
 

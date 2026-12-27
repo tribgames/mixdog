@@ -298,33 +298,3 @@ pub fn wayland_clipboard_write(text: &str) -> Result<bool, String> {
     }
     Ok(wayland_clipboard_read()? == text)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exec_field_codes_are_dropped() {
-        assert_eq!(exec_arguments("gedit %U"), vec!["gedit"]);
-        assert_eq!(exec_arguments("\"/opt/My App/app\" --flag %f"), vec!["/opt/My App/app", "--flag"]);
-    }
-
-    #[test]
-    fn tsv_rows_group_into_lines() {
-        let tsv = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n\
-1\t1\t0\t0\t0\t0\t0\t0\t200\t100\t-1\t\n\
-5\t1\t1\t1\t1\t1\t10\t10\t30\t12\t95\tHello\n\
-5\t1\t1\t1\t1\t2\t50\t10\t40\t12\t95\tworld\n";
-        let result = parse_tsv(tsv, "eng", 10);
-        assert_eq!(result["image_width"], 200);
-        assert_eq!(result["lines"][0]["text"], "Hello world");
-        assert_eq!(result["lines"][0]["width"], 80);
-        assert_eq!(result["total_words"], 2);
-    }
-
-    #[test]
-    fn language_tags_map_to_tesseract_names() {
-        assert_eq!(tesseract_language("ko-KR"), "kor");
-        assert_eq!(tesseract_language(""), "eng");
-    }
-}

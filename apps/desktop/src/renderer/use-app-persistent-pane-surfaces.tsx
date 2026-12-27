@@ -118,13 +118,7 @@ export function resolveOutgoingUtilityHandoffKey(
 /** Keeps a child mounted for one committed pass with `active=false` before
  *  unmounting so active-dependent effect cleanups (such as phone PTY
  *  size-owner release in TerminalPane) run while the view map still holds it. */
-export function DeferredDeactivationGate({
-  active,
-  children,
-}: {
-  active: boolean;
-  children: (active: boolean) => ReactNode;
-}) {
+function DeferredDeactivationGate({ active, children }: { active: boolean; children: (active: boolean) => ReactNode }) {
   const [rendered, setRendered] = useState(active);
   if (active && !rendered) setRendered(true);
   useEffect(() => {
@@ -143,8 +137,6 @@ export function useAppPersistentPaneSurfaces({
   openFileTab,
   openPreviewToSide,
   latestEditorLocation,
-  sidebarOpen,
-  toggleSidebar,
 }: {
   /** Absent where there is no side dock to host the preview. */
   openPreviewToSide?(leafId: string, project: string, rel: string, accessToken?: string): void;
@@ -159,8 +151,6 @@ export function useAppPersistentPaneSurfaces({
   ): void;
   openFileTab(project: string, rel: string, line?: number, accessToken?: string): void;
   latestEditorLocation: MutableRefObject<EditorNavigationLocation | null>;
-  sidebarOpen: boolean;
-  toggleSidebar(): void;
 }) {
   const pruneActivationLatch = (latched: Set<string>, owns: (selection: WorkspaceSelection) => boolean): void => {
     const openKeys = new Set<string>();
@@ -361,8 +351,6 @@ export function useAppPersistentPaneSurfaces({
           tabKey={key}
           paneLeafId={leafId}
           focused={descriptor.focused}
-          sidebarOpen={sidebarOpen}
-          onToggleSidebar={toggleSidebar}
           onOpenFile={openFileTab}
         />
       );

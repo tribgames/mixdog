@@ -259,111 +259,6 @@ async fn an_external_agents_session_stays_out_of_a_fork_a_rewind_and_a_clear() {
     assert_eq!(agent_session(&handle), None);
 }
 
-/// A fork at a message reads the cache its source's requests wrote, so it carries when they were sent; the source's own send record stays
-/// out of it. A rewind can take back the turn that told the model its tool list is out of date: it is marked to be told again.
-#[tokio::test(start_paused = true)]
-async fn a_fork_knows_its_prefixs_last_send_and_a_rewind_has_the_tool_list_told_again() {
-    use crate::session::thread_switches::{PREFIX_SENT_AT, TOOL_LIST_OWED};
-    let rig = Rig::new();
-    let owed = json!({ "changed": { "grep": "h" }, "off": ["shell"] });
-    let saved = owed.clone();
-    rig.set_script(Arc::new(move |run| {
-        let saved = saved.clone();
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let set = [(TOOL_LIST_OWED.to_owned(), saved), ("lastProviderSendAt".to_owned(), json!(7))].into_iter().collect();
-            run.port.save_header(mixdog_store::schema::record::HeaderChange { set, unset: Vec::new(), patch: Default::default() }).await.expect("saved");
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "one", "op-1").await;
-    let held = |handle: &SessionHandle, key: &str| handle.live_header().header().get(key).cloned();
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && held(&handle, TOOL_LIST_OWED).is_some()).then_some(())).await;
-
-    let last = handle.history_context().read().await.expect("context").last().expect("a row").0.as_str().to_owned();
-    let through = super::super::reads::record_position(&last);
-    let fork = async |op: &'static str| {
-        let params = json!({ "threadId": handle.id, "opId": op, "throughPosition": through });
-        let Reply::Value(fork) = handle.request(request("thread/fork", params, op)).await.expect("fork") else { panic!("fork reply") };
-        let heir = ThreadId::from(fork["thread"]["id"].as_str().expect("heir id"));
-        directory.open_handle(&heir, &CallContext::internal("test")).await.expect("the fork")
-    };
-    let heir = fork("op-fork").await;
-    assert_eq!((held(&heir, PREFIX_SENT_AT), held(&heir, "lastProviderSendAt")), (Some(json!(7)), None));
-    assert_eq!(held(&heir, TOOL_LIST_OWED), Some(owed), "its rows hold what told it");
-
-    turn(&handle, "two", "op-2").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let untold = json!({ "changed": { "grep": "h" }, "off": ["shell"], "untold": true });
-    let early = fork("op-early").await;
-    assert_eq!(held(&early, TOOL_LIST_OWED), Some(untold), "a turn left out may be what told it");
-
-    let first = handle.view_items()[0].id().clone();
-    handle.request(request("thread/rewind", json!({ "threadId": handle.id, "opId": "op-rewind", "itemId": first }), "op-rewind")).await.expect("rewind");
-    assert_eq!(held(&handle, TOOL_LIST_OWED), Some(json!({ "changed": { "grep": "h" }, "off": ["shell"], "untold": true })));
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_tool_result_completes_its_call_in_place() {
-    let rig = Rig::new();
-    rig.set_script(Arc::new(|run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let call = json!({ "id": "c1", "name": "shell", "arguments": { "command": "ls" } });
-            run.port
-                .commit_item(ItemCommit {
-                    iid: ItemId::from(format!("a-{}", run.turn)),
-                    role: Some("assistant".into()),
-                    model: true,
-                    visible: true,
-                    body: json!({ "text": "listing", "toolCalls": [call] }),
-                    prompt: None,
-                })
-                .await
-                .expect("call");
-            run.port
-                .commit_item(ItemCommit {
-                    iid: ItemId::from(format!("t-{}", run.turn)),
-                    role: Some("tool".into()),
-                    model: true,
-                    visible: true,
-                    body: json!({ "toolCallId": "c1", "text": "a.txt" }),
-                    prompt: None,
-                })
-                .await
-                .expect("result");
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "ls", "op-1").await;
-    // A turn that opened a tool card is not a no-op, so it ends with its live turn end (`turnDoneItem`,
-    // `isNoOpTurn`): the user row, the reply, the call, then the end.
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
-    assert!(matches!(handle.cell.view.load_full().items.last().map(|item| item.as_ref()), Some(ThreadItem::TurnEnd { .. })), "the turn ends with its live end");
-
-    let call = handle.cell.view.load_full().items.iter().find(|item| item.id().as_str() == "call:c1").cloned().expect("call item");
-    let ThreadItem::ToolCall { name, input, run, .. } = call.as_ref() else {
-        panic!("tool call");
-    };
-    assert_eq!(name, "shell");
-    assert_eq!(input["command"], "ls");
-    assert_eq!(run.result, Some(mixdog_protocol::MaybeBlob::Inline("a.txt".into())));
-    // Both the call and its merged result were published as `item/completed`.
-    let completed: Vec<Value> = rig
-        .feeds
-        .frames(handle.id.as_str())
-        .into_iter()
-        .filter(|(_, method, params)| method == "item/completed" && params["item"]["id"] == "call:c1")
-        .map(|(_, _, params)| params["item"]["run"]["result"].clone())
-        .collect();
-    assert_eq!(completed.len(), 2);
-    assert_eq!(completed[1], "a.txt");
-}
-
 /// A live card starts when its call is recorded and completes when its result lands (Node stamps `completedAt: Date.now()` as the
 /// result is applied, `tool-card-results/aggregate-result.mjs:30-46`): the result's time, not the call's again.
 #[tokio::test(start_paused = true)]
@@ -406,21 +301,30 @@ async fn a_live_tool_card_completes_at_its_result() {
     let directory = SessionDirectory::new(rig.deps());
     let handle = start_thread(&directory).await;
     turn(&handle, "ls", "op-1").await;
+    // A turn that opened a tool card is not a no-op, so it ends with its live turn end (`turnDoneItem`,
+    // `isNoOpTurn`): the user row, the reply, the call, then the end.
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
     let view = handle.cell.view.load_full();
+    assert!(matches!(view.items.last().map(|item| item.as_ref()), Some(ThreadItem::TurnEnd { .. })), "the turn ends with its live end");
     let call = view.items.iter().find(|item| item.id().as_str() == "call:c1").expect("call item");
-    let ThreadItem::ToolCall { run, .. } = call.as_ref() else {
+    let ThreadItem::ToolCall { name, input, run, .. } = call.as_ref() else {
         panic!("tool call");
     };
+    assert_eq!(name, "shell");
+    assert_eq!(input["command"], "ls");
+    assert_eq!(run.result, Some(mixdog_protocol::MaybeBlob::Inline("a.txt".into())));
     assert_eq!(run.completed_at, Some(2_015), "completed at the result");
+    // Both the call and its merged result were published as `item/completed`.
     let completed: Vec<Value> = rig
         .feeds
         .frames(handle.id.as_str())
         .into_iter()
         .filter(|(_, method, params)| method == "item/completed" && params["item"]["id"] == "call:c1")
-        .map(|(_, _, params)| params["item"]["run"]["completedAt"].clone())
+        .map(|(_, _, params)| params["item"]["run"].clone())
         .collect();
-    assert_eq!(completed, vec![Value::Null, json!(2_015)], "the call's frame is open, the result's carries the card's completion");
+    let completed_at: Vec<&Value> = completed.iter().map(|run| &run["completedAt"]).collect();
+    assert_eq!(completed_at, [&Value::Null, &json!(2_015)], "the call's frame is open, the result's carries the card's completion");
+    assert_eq!(completed[1]["result"], "a.txt");
 }
 
 #[tokio::test(start_paused = true)]
@@ -442,17 +346,6 @@ async fn runs_get_the_sessions_tool_surface() {
     // A user thread denies the Lead-only goal tools (`createSession`'s `disallowedTools`,
     // `LEAD_DISALLOWED_TOOLS`, `tool-defs.mjs:228`).
     assert_eq!(lock(&seen)[0], ["get_goal", "create_goal", "set_goal_tasks", "update_goal"]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_live_header_follows_acked_header_changes() {
-    let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    let live = handle.live_header();
-    assert_ne!(live.header().get("title"), Some(&json!("renamed")));
-    handle.request(request("thread/name/set", json!({ "threadId": handle.id, "opId": "op-1", "title": "renamed" }), "op-1")).await.expect("name/set");
-    assert_eq!(live.header().get("title"), Some(&json!("renamed")));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -496,13 +389,6 @@ async fn a_rewind_hands_back_the_prompts_attachments_and_counts_the_one_that_is_
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_persons_clear_of_a_conversation_nobody_spoke_in_keeps_no_copy() {
-    let (rig, _directory, handle) = echo_thread().await;
-    handle.request(request("thread/clear", json!({ "threadId": handle.id, "opId": "op-c0" }), "op-c0")).await.expect("clear");
-    assert_eq!(log_ids(&rig).len(), 1, "an empty conversation keeps no copy");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persons_clear_keeps_the_conversation_as_a_session_of_its_own_and_records_when() {
     let (rig, directory, handle) = echo_thread().await;
     turn(&handle, "one", "op-1").await;
@@ -532,20 +418,4 @@ async fn a_persons_clear_keeps_the_conversation_as_a_session_of_its_own_and_reco
     assert_eq!(compaction["lastClearAt"], json!(now), "{compaction}");
     assert_eq!(compaction["lastCheckedAt"], json!(now), "{compaction}");
     assert_eq!(compaction["lastClearCompactError"], Value::Null);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_internal_reset_makes_no_copy_of_its_own() {
-    let (rig, _directory, handle) = echo_thread().await;
-    turn(&handle, "two", "op-2").await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 2).then_some(())).await;
-    let before = log_ids(&rig);
-    let own = CoreRequest {
-        method: Method("thread/clear"),
-        params: json!({ "threadId": handle.id, "opId": "op-c2" }),
-        op: Some(OpId::from("op-c2")),
-        ctx: CallContext::internal("test"),
-    };
-    handle.request(own).await.expect("clear");
-    assert_eq!(log_ids(&rig), before, "an internal reset makes no copy of its own");
 }

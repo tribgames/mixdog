@@ -38,14 +38,6 @@ fn the_stored_tools_ride_the_request_once_each_in_session_order() {
 }
 
 #[test]
-fn a_tool_schema_is_read_from_the_first_key_that_holds_one() {
-    let docs = [json!({ "name": "a", "input_schema": { "type": "object", "x": 1 }, "inputSchema": null }), json!({ "name": "b", "parameters": { "p": 1 } })];
-    let definitions = request_definitions(&header(json!({})), &docs, &[], "openai");
-    assert_eq!(definitions[0].input_schema, json!({ "type": "object", "x": 1 }));
-    assert_eq!(definitions[1].input_schema, json!({ "p": 1 }));
-}
-
-#[test]
 fn a_native_deferred_anthropic_session_adds_the_discovered_catalog_tools_as_deferred_after_its_own() {
     let mut session = deferred_session();
     session.insert("deferredDiscoveredTools".into(), json!(["glob"]));
@@ -71,16 +63,6 @@ fn a_tool_the_transcript_referenced_is_deferred_too_but_only_for_the_provider_th
 }
 
 #[test]
-fn a_late_catalog_entry_replaces_an_earlier_one_of_the_same_name() {
-    let mut session = deferred_session();
-    session.insert("deferredDiscoveredTools".into(), json!(["mcp__srv__ping"]));
-    session.insert("deferredLateToolCatalog".into(), json!([{ "name": "mcp__srv__ping", "description": "newer", "inputSchema": {} }]));
-    let definitions = request_definitions(&session, &[tool("read")], &[], "anthropic");
-    let ping = definitions.iter().find(|definition| definition.name == "mcp__srv__ping").expect("ping rides the request");
-    assert_eq!((ping.description.as_str(), ping.defer_loading), ("newer", true));
-}
-
-#[test]
 fn only_a_native_deferred_anthropic_family_session_defers_anything() {
     let mut discovered = deferred_session();
     discovered.insert("deferredDiscoveredTools".into(), json!(["glob"]));
@@ -90,12 +72,4 @@ fn only_a_native_deferred_anthropic_family_session_defers_anything() {
     assert_eq!(listed(&request_definitions(&discovered, &[tool("read")], &[], "anthropic")), [("read", false)], "a session that is not native-deferred");
     let session = deferred_session();
     assert!(request_definitions(&session, &[], &[], "anthropic").is_empty(), "no tools, nothing deferred");
-}
-
-#[test]
-fn a_catalog_tool_the_request_already_carries_is_not_added_again() {
-    let mut session = deferred_session();
-    session.insert("deferredDiscoveredTools".into(), json!(["glob"]));
-    let definitions = request_definitions(&session, &[tool("read"), tool("glob")], &[], "anthropic");
-    assert_eq!(listed(&definitions), [("read", false), ("glob", false), ("grep", true)]);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 
 import { t } from './i18n';
@@ -13,7 +13,7 @@ import { startSettingsReadRecovery } from './settings/read-recovery';
 /** Keeps the waiting requests of its window (remote-claim-store) and shows the notice. Each window that can answer one mounts it. */
 export function RemoteClaimPrompt() {
   const queue = useClaimQueue();
-  const [dialogOpen, setDialogOpen] = useState(isRemoteClaimPromptActive);
+  const dialogOpen = useSyncExternalStore(subscribeRemoteClaimPromptActive, isRemoteClaimPromptActive);
   const api = window.mixdogDesktop;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: api is window.mixdogDesktop; keeping it as a dependency re-subscribes if the bridge object is replaced.
@@ -26,8 +26,6 @@ export function RemoteClaimPrompt() {
       if (normalized) updateClaimQueue((current) => enqueueRemoteClientClaim(current, normalized));
     });
   }, [api]);
-
-  useEffect(() => subscribeRemoteClaimPromptActive(setDialogOpen), []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: api is window.mixdogDesktop; keeping it as a dependency reloads the claims if the bridge object is replaced.
   useEffect(() => {

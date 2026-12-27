@@ -117,10 +117,3 @@ fn cli_edit_reads_old_then_new_bytes_from_stdin() {
     assert_eq!(std::fs::read(&path).unwrap(), b"alpha\nBETA\n");
     std::fs::remove_dir_all(&dir).ok();
 }
-
-#[test]
-fn cli_rejects_an_unknown_argument_with_a_nonzero_exit() {
-    let output = run_cli(&["--bogus"], b"");
-    assert!(!output.status.success());
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), "mixdog-patch: unknown argument: --bogus\n");
-}

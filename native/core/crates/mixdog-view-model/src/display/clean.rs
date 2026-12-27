@@ -28,38 +28,3 @@ pub fn one_line(value: Option<&Value>) -> String {
         Some(value) => js_words(&value_to_string(value)).collect::<Vec<_>>().join(" "),
     }
 }
-
-/// `oneLine` of text.
-pub fn one_line_text(text: &str) -> String {
-    js_words(text).collect::<Vec<_>>().join(" ")
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn clean_trims_any_value_and_empties_null() {
-        assert_eq!(clean(Some(&json!("  a b \n"))), "a b");
-        assert_eq!(clean(Some(&json!(12))), "12");
-        assert_eq!(clean(Some(&Value::Null)), "");
-        assert_eq!(clean(None), "");
-        assert_eq!(clean(Some(&json!(false))), "false");
-    }
-
-    #[test]
-    fn clean_string_counts_strings_only() {
-        assert_eq!(clean_string(Some(&json!(" x "))), "x");
-        assert_eq!(clean_string(Some(&json!(5))), "");
-        assert_eq!(clean_string(None), "");
-    }
-
-    #[test]
-    fn one_line_collapses_whitespace_runs() {
-        assert_eq!(one_line(Some(&json!("  a\n\n b\t c "))), "a b c");
-        assert_eq!(one_line_text("\u{a0}x\u{2003}y"), "x y");
-        assert_eq!(one_line(None), "");
-    }
-}

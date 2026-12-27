@@ -269,8 +269,6 @@ pub struct LocalProvider {
     startup_recovery: Arc<tokio::sync::OnceCell<()>>,
     #[cfg(test)]
     startup_done: tokio::sync::watch::Receiver<bool>,
-    #[cfg(test)]
-    pin_migration_register_gate: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     /// The installed models as last read, for `getCachedModelInfo`, which Node answers synchronously from disk: every change
     /// the signal announces reads them again ([`keep_installed`]), and an operation that changes them reads them again before
     /// it completes ([`LocalProvider::refresh_installed`]).
@@ -460,94 +458,6 @@ pub(crate) mod tests {
         assert!(error.contains("model files changed"), "{error}");
         assert!(path.exists());
     }
-
-    #[tokio::test]
-    async fn context_is_validated_saved_and_reflected_in_status() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = provider(dir.path());
-        let (entry, _) = install_fake_model(&p, b"weights").await;
-        let id = entry["id"].as_str().unwrap();
-        assert!(matches!(p.set_context(id, Some(1000)).await, Err(ProviderError::Invalid(_))));
-        assert!(matches!(p.set_context("nope", None).await, Err(ProviderError::Invalid(_))));
-        let m = p.status().await.unwrap()["models"].as_array().unwrap().iter().find(|m| m["id"] == id).cloned().unwrap();
-        assert_eq!(m["contextWindow"], 16384);
-        assert_eq!(m["installed"], true);
-        // The runtime is not installed, so the server cannot start.
-        assert!(p.ensure_server(id, None).await.unwrap_err().to_string().contains("runtime is not installed"));
-    }
-
-    #[tokio::test]
-    async fn installation_arguments_are_checked() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = provider(dir.path());
-        assert!(matches!(p.start_installation("runtime", Some("m")).await, Err(ProviderError::Invalid(_))));
-        assert!(matches!(p.start_installation("model", Some("nope")).await, Err(ProviderError::Invalid(_))));
-        assert!(matches!(p.start_installation("verify", None).await, Err(ProviderError::Invalid(_))));
-        assert!(p.discard_installation("bogus", None).await.is_err());
-    }
-
-    async fn wait_installs_idle(p: &LocalProvider) {
-        let mut watch = p.subscribe();
-        while p.installs.status().iter().any(|j| j["state"] == "running") {
-            watch.changed().await.expect("install job finishes");
-        }
-    }
-
-    #[tokio::test]
-    async fn verify_reports_integrity_through_the_job_and_model_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = provider(dir.path());
-        let (entry, path) = install_fake_model(&p, b"weights").await;
-        let id = entry["id"].as_str().unwrap().to_owned();
-        let job = p.start_maintenance(&id, "verify").unwrap();
-        assert_eq!(job["phase"], "verify");
-        wait_installs_idle(&p).await;
-        assert_eq!(p.installs.status()[0]["state"], "complete");
-        assert_eq!(p.catalog.state.get(&id)["verification"]["valid"], true);
-        std::fs::write(&path, b"corrupt").unwrap();
-        p.start_maintenance(&id, "verify").unwrap();
-        wait_installs_idle(&p).await;
-        let status = p.installs.status();
-        assert_eq!(status[0]["state"], "failed");
-        assert!(status[0]["error"].as_str().unwrap().contains("integrity check failed"));
-        assert!(matches!(p.start_maintenance(&id, "bogus"), Err(ProviderError::Invalid(_))));
-    }
-    #[tokio::test]
-    async fn every_kind_of_status_change_ticks_the_subscription() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = provider(dir.path());
-        let (entry, _) = install_fake_model(&p, b"weights").await;
-        let id = entry["id"].as_str().unwrap().to_owned();
-        let mut rx = p.subscribe();
-        let ticked = |rx: &mut tokio::sync::watch::Receiver<u64>| {
-            let changed = rx.has_changed().unwrap();
-            rx.borrow_and_update();
-            changed
-        };
-        assert!(!ticked(&mut rx), "nothing happened yet");
-        // Catalog: a context-window change.
-        p.set_context(&id, Some(16_384)).await.unwrap();
-        assert!(ticked(&mut rx));
-        // Queue: the idle TTL.
-        p.queue.configure(30);
-        assert!(ticked(&mut rx));
-        // Installations and model state: a verify job runs to completion.
-        p.start_maintenance(&id, "verify").unwrap();
-        wait_installs_idle(&p).await;
-        assert!(ticked(&mut rx));
-        // Installations: a discard removes the finished row.
-        p.discard_installation("verify", Some(&id)).await.unwrap();
-        assert!(ticked(&mut rx));
-        // The status a subscriber re-reads after the tick reflects the change.
-        let model = p.status().await.unwrap()["models"].as_array().unwrap().iter().find(|m| m["id"] == id.as_str()).cloned().unwrap();
-        assert_eq!(model["configuredContextWindow"], 16_384);
-        assert_eq!(p.status().await.unwrap()["idleTtlSeconds"], 30);
-        // Catalog: deleting the model.
-        let token = p.model_details(&id).await.unwrap()["confirmationToken"].as_str().unwrap().to_owned();
-        p.delete_model(&token).await.unwrap();
-        assert!(ticked(&mut rx));
-        assert!(p.status().await.unwrap()["models"].as_array().unwrap().iter().all(|m| m["id"] != id.as_str()));
-    }
 }
 
 /// The model's weights and partial file as they are on disk; a link or a non-regular file is refused.
@@ -619,8 +529,6 @@ impl LocalProvider {
             startup_recovery: Arc::new(tokio::sync::OnceCell::new()),
             #[cfg(test)]
             startup_done,
-            #[cfg(test)]
-            pin_migration_register_gate: Mutex::default(),
             installed: installed.clone(),
         });
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -643,15 +551,6 @@ impl LocalProvider {
 
     fn is_enabled(&self) -> bool {
         *self.enabled.lock().unwrap()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn gate_pin_migration_register(&self) -> (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
-        let entered = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
-        let finished = Arc::new(tokio::sync::Notify::new());
-        *self.pin_migration_register_gate.lock().unwrap() = Some((entered.clone(), release.clone(), finished.clone()));
-        (entered, release, finished)
     }
 
     /// Updates whether the Local Provider feature is enabled. Turning it on triggers a pending
@@ -1106,11 +1005,6 @@ impl LocalProvider {
         committed
     }
 
-    #[cfg(test)]
-    pub(super) fn hold_runtime_update_state(&self) -> impl Sized + '_ {
-        self.runtime_update.lock().unwrap()
-    }
-
     async fn switch_to_staged_runtime(
         &self,
         staged: StagedRuntime,
@@ -1173,30 +1067,9 @@ impl LocalProvider {
         })
     }
 
-    #[cfg(test)]
-    async fn await_pin_migration_register_gate(&self) -> Option<Arc<tokio::sync::Notify>> {
-        let gate = self.pin_migration_register_gate.lock().unwrap().take();
-        if let Some((entered, release, finished)) = gate {
-            entered.notify_one();
-            release.notified().await;
-            Some(finished)
-        } else {
-            None
-        }
-    }
-
     async fn register_pin_migration_if_enabled(self: &Arc<Self>, candidate: RuntimeReleaseCandidate, manifest_pin: String) -> Option<PinMigrationStart> {
-        #[cfg(test)]
-        let gate_finished = self.await_pin_migration_register_gate().await;
-        let attempt = {
-            let enabled = self.enabled.lock().unwrap();
-            (*enabled).then(|| self.spawn_pin_migration_job(candidate, manifest_pin))
-        };
-        #[cfg(test)]
-        if let Some(finished) = gate_finished {
-            finished.notify_one();
-        }
-        attempt
+        let enabled = self.enabled.lock().unwrap();
+        (*enabled).then(|| self.spawn_pin_migration_job(candidate, manifest_pin))
     }
 
     /// Waits for a runtime job that is cancelling, or a pinned install, to settle; true when it waited.

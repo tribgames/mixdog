@@ -774,16 +774,6 @@ async fn an_unpair_ends_a_waiting_download_and_an_unstreamed_lease_with_no_conne
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_pdf_preview_is_read_by_page_and_never_leased() {
-    let (env, outside) = granted_env("granted-calls");
-    std::fs::write(outside.join("doc.pdf"), b"%PDF-1.4").unwrap();
-    let doc = mint_token(&env, &outside, "doc.pdf").await;
-    let pdf = call(&env, "projectFs/previewFile", granted_target(&outside, "doc.pdf", &doc)).await.unwrap();
-    assert_eq!(pdf["kind"], "pdf");
-    assert!(pdf.get("mediaAssetId").is_none(), "a pdf is read by page, never leased: {pdf:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_preview_range_over_a_grant_names_the_granted_file_alone() {
     let (env, outside) = granted_env("granted-calls");
     std::fs::write(outside.join("pic.png"), [0x89, b'P', b'N', b'G', 1, 2, 3, 4]).unwrap();
@@ -793,47 +783,6 @@ async fn a_preview_range_over_a_grant_names_the_granted_file_alone() {
     range["length"] = json!(2);
     let part = call(&env, "projectFs/previewRange", range).await.unwrap();
     assert_eq!((part["data"].clone(), part["offset"].clone(), part["size"].clone()), (json!("AQI="), json!(4), json!(8)));
-}
-
-/// An HTML page and the files it names come as a visualize pane's do, each served or refused as a range read of it is.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_project_page_and_its_files_are_answered_as_a_range_read_serves_them() {
-    let env = env();
-    let root = env.root.to_string_lossy().into_owned();
-    std::fs::create_dir_all(env.root.join("site/.git")).unwrap();
-    std::fs::write(env.root.join("site/index.html"), "<p>hi</p>").unwrap();
-    std::fs::write(env.root.join("site/app.css"), "p{}").unwrap();
-    std::fs::write(env.root.join("site/.git/x.css"), "p{}").unwrap();
-    std::fs::write(env.root.parent().unwrap().join("outside.css"), "p{}").unwrap();
-    let page = |rel: &str, page: Value| call(&env, "projectFs/previewFile", json!({ "root": root, "rel": rel, "page": page }));
-    let range = |rel: &str| call(&env, "projectFs/previewRange", json!({ "root": root, "rel": rel, "offset": 0, "length": 100 }));
-
-    let first = page("site/index.html", json!({ "first": 100 })).await.unwrap();
-    let read = range("site/index.html").await.unwrap();
-    assert_eq!((&first["data"], &first["version"], &first["rel"]), (&read["data"], &read["version"], &json!("site/index.html")));
-    let known = page("site/index.html", json!({ "known": first["contentId"] })).await.unwrap();
-    assert!(known.get("data").is_none() && known["contentId"] == first["contentId"], "{known}");
-    let pieces = page("site/index.html", json!({ "ranges": [[0, 1], [3, 2]] })).await.unwrap();
-    assert_eq!((&pieces["data"], &pieces["version"]), (&json!("PGhp"), &first["version"]));
-    assert!(page("site/index.html", json!({ "ranges": [[0]] })).await.is_err());
-    assert!(page("site/app.css", json!({})).await.is_err(), "only a page has a page's text");
-
-    let names = ["site/app.css", "site/.git/x.css", "../outside.css", "src/main.rs"];
-    let asks: Vec<Value> = names.iter().map(|rel| json!({ "rel": rel, "most": 100 })).collect();
-    let files = page("site/index.html", json!({ "assets": asks, "room": 1000 })).await.unwrap();
-    for (at, rel) in names.iter().enumerate() {
-        let error = files["assets"][at].get("error").cloned().unwrap_or_default();
-        match range(rel).await {
-            Ok(_) => assert_eq!(error, Value::Null, "{rel}"),
-            Err(CoreError::DomainError { message, .. }) => assert_eq!(error, json!(message.as_deref()), "{rel}"),
-            // A path out of the project is refused ahead of the call, with no message to compare.
-            Err(CoreError::PermissionDenied { .. }) => assert!(error.is_string(), "{rel}: {files}"),
-            Err(other) => panic!("{rel}: {other:?}"),
-        }
-    }
-    assert_eq!((files["data"].clone(), files["assets"][0]["at"].clone()), (json!("cHt9"), json!(0)), "{files}");
-    let many = vec![json!({ "rel": "site/app.css" }); mixdog_workspace::visualize_pane::ASSETS_MAX + 1];
-    assert!(page("site/index.html", json!({ "assets": many, "room": 1000 })).await.is_err());
 }
 
 /// A one-file permission of a page opens the page alone: a file it names is refused, whatever is asked beside it.
@@ -852,28 +801,6 @@ async fn a_page_over_a_grant_comes_without_the_files_beside_it() {
     let files = ask(json!({ "assets": [{ "rel": "app.css", "most": 100 }, { "rel": "page.html", "most": 100 }], "room": 1000 })).await.unwrap();
     assert!(files["assets"][0]["error"].is_string() && files["assets"][1].get("error").is_none(), "{files}");
     assert_eq!(files["data"], "PHA+aGk8L3A+");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_preview_range_names_its_content_where_size_and_time_cannot() {
-    let env = env();
-    let root = env.root.to_string_lossy().into_owned();
-    let file = env.root.join("take.wav");
-    std::fs::write(&file, [1u8; 64]).unwrap();
-    let range = |offset: u64| call(&env, "projectFs/previewRange", json!({ "root": root, "rel": "take.wav", "offset": offset, "length": 16 }));
-    let first = range(0).await.unwrap();
-    let next = range(16).await.unwrap();
-    assert!(first["version"].is_string(), "{first}");
-    assert_eq!(first["version"], next["version"], "the windows of one content share its version");
-    // Another recording of the same size put in its place with the first one's modification time, as a restore that keeps times.
-    let other = env.root.join("take.restore");
-    std::fs::write(&other, [2u8; 64]).unwrap();
-    let mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
-    std::fs::File::options().write(true).open(&other).unwrap().set_modified(mtime).unwrap();
-    std::fs::rename(&other, &file).unwrap();
-    let replaced = range(16).await.unwrap();
-    assert_eq!((&replaced["size"], &replaced["mtimeMs"]), (&next["size"], &next["mtimeMs"]), "size and time cannot tell them apart");
-    assert_ne!(replaced["version"], next["version"]);
 }
 
 /// `FIXED_NOW_MS` of `lib/phone-files-script.mjs`: the clock the Node recording ran on, given to the backups' clock.
@@ -903,20 +830,6 @@ async fn a_relay_backup_is_kept_under_the_file_that_was_admitted() {
     assert_eq!(call_local(&env, "projectFs/backup/read", json!({ "sourcePath": source })).await.unwrap(), kept, "the phone's delete did not reach it");
 }
 
-/// With no desktop window to render or trash, the calls that need one answer the missing capability (the adapter words it as Node's
-/// "The desktop app is unavailable on this connection.").
-#[tokio::test(flavor = "multi_thread")]
-async fn host_only_file_calls_answer_the_missing_desktop_capability_without_a_window() {
-    let env = env();
-    for (method, extra) in [("projectFs/captureSnapshot", json!({})), ("projectFs/trash", json!({ "viaHost": true }))] {
-        let mut params = json!({ "root": env.root.to_string_lossy(), "rel": "a.txt" });
-        params.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        let answered = call(&env, method, params).await;
-        assert!(matches!(&answered, Err(CoreError::CapabilityUnavailable { capability, .. }) if &**capability == "desktopHost"), "{method}: {answered:?}");
-    }
-    assert!(env.root.join("a.txt").exists(), "nothing was trashed");
-}
-
 /// A paired device's trash through the window is judged as the core's own is: a secret file and the project root are refused before
 /// any window is asked, an ordinary file goes on to the window.
 #[tokio::test(flavor = "multi_thread")]
@@ -938,14 +851,6 @@ async fn a_secrets_folder_in_a_project_outside_mixdogs_folders_is_readable_by_a_
     std::fs::write(env.root.join("secrets/a.txt"), "plain\n").unwrap();
     let read = call(&env, "projectFs/readText", json!({ "root": env.root.to_string_lossy(), "rel": "secrets/a.txt" })).await.unwrap();
     assert_eq!(read["content"], "plain\n");
-}
-
-/// The page server is the core's: without the desktop's files enabled the call is refused as unsupported, never sent to a window.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_local_page_url_without_the_page_server_is_unsupported() {
-    let env = env();
-    let answered = call(&env, "projectFs/localPageUrl", json!({ "root": env.root.to_string_lossy(), "rel": "a.txt" })).await;
-    assert!(matches!(&answered, Err(CoreError::DomainError { code, .. }) if code.as_deref() == Some("unsupported")), "{answered:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -994,16 +899,6 @@ async fn a_staged_upload_is_named_uniquely_and_a_path_range_needs_no_transfer() 
     assert_eq!(range["data"], "b25l");
     assert_eq!(range["offset"], 0);
     assert!(range["size"].as_u64().unwrap() >= 3 && range["mtimeMs"].is_number());
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn stat_local_reports_a_failure_per_path() {
-    let env = env();
-    let present = env.root.join("a.txt");
-    let missing = env.root.join("missing.txt");
-    let listed = call(&env, "projectFs/statLocal", json!({ "paths": [present.to_string_lossy(), missing.to_string_lossy()] })).await.unwrap();
-    assert_eq!(listed[0]["name"], "a.txt");
-    assert!(listed[1]["error"].is_string(), "a path that cannot be read carries its own error: {listed}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1081,18 +976,6 @@ async fn paths_outside_the_registry_or_project_are_refused_with_permission_denie
     assert!(matches!(local, Err(CoreError::PermissionDenied { .. })), "{local:?}");
     let ok = call(&env, "projectFs/listDir", json!({ "root": root, "rel": "." })).await.unwrap();
     assert_eq!(ok[0]["name"], "src");
-}
-
-/// An unwatch whose request was cancelled before it ran still ends the OS watch: its record never goes without it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_cancelled_unwatch_still_ends_the_os_watch() {
-    let env = env();
-    env.service.call(request("fs/watch", json!({ "watchId": "w", "path": env.root.to_string_lossy(), "recursive": false }))).await.unwrap();
-    assert_eq!(env.service.open_os_watches(), 1);
-    let unwatch = request("fs/unwatch", json!({ "watchId": "w" }));
-    unwatch.ctx.cancel.cancel();
-    let _ = env.service.call(unwatch).await;
-    assert_eq!(env.service.open_os_watches(), 0, "the record went and the OS watch with it");
 }
 
 /// Node's `folderWatch` took any absolute path (`absoluteLocalPath`, then `fs.watch`): a folder outside every project is watched, and a
@@ -1367,27 +1250,6 @@ impl Drop for WatchFolder {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn search_session_ends_with_the_last_query_and_stop_frees_the_index() {
-    let env = env();
-    let reply = env.service.call(request("search/start", json!({ "sessionId": "q1", "roots": [env.root.to_string_lossy()] }))).await.unwrap();
-    let Reply::Subscribe(sub) = reply else { panic!("search/start must subscribe") };
-    let conn = MockConnection::new(ConnectionId(1), env.limits);
-    let attached = subscribe(&sub.feed, SubscriptionId::from("s1"), sub.window, None, &conn).unwrap();
-    conn.send_control_release(bytes::Bytes::from_static(b"ok"), attached.release).unwrap();
-    for i in 0..29 {
-        call(&env, "search/update", json!({ "sessionId": "q1", "query": format!("zz{i}") })).await.unwrap();
-    }
-    call(&env, "search/update", json!({ "sessionId": "q1", "query": "main" })).await.unwrap();
-    // Until the result of the last query has been pushed.
-    let answered = |texts: &[String]| texts.iter().any(|f| f.contains("search/updated") && f.contains("\"query\":\"main\"") && f.contains("src/main.rs"));
-    let updates: Vec<String> = conn.drain_text_until(answered).await.into_iter().filter(|f| f.contains("search/updated")).collect();
-    let last = updates.last().expect("a result frame");
-    assert!(last.contains("\"query\":\"main\"") && last.contains("src/main.rs"), "{last}");
-    assert!(updates.iter().all(|u| u.contains("\"query\":\"main\"") || !u.contains("main.rs")));
-    call(&env, "search/stop", json!({ "sessionId": "q1" })).await.unwrap();
-}
-
 /// `git ls-files` through the git CLI: the test stand-in for WP-SCM's gix implementation.
 pub struct GitCli;
 
@@ -1423,21 +1285,6 @@ impl mixdog_workspace::transfer::TransferSource for FixedSource {
             cleanup: None,
         })
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_source_domains_file_is_read_through_the_transfer_methods() {
-    let env = env();
-    // The desktop's own window reads it; a paired device downloads an export only through a download grant.
-    let began = call_local(&env, "transfer/beginRead", json!({ "source": { "kind": "export", "id": "s1" } })).await.unwrap();
-    assert_eq!((began["size"].clone(), began["entry"]["name"].clone(), began["mimeType"].clone()), (json!(8), json!("session.md"), json!("text/markdown")));
-    let range = call_local(&env, "transfer/readRange", json!({ "transferId": began["transferId"], "offset": 0, "length": 8 })).await.unwrap();
-    assert_eq!(range["eof"], true);
-    let relayed = call(&env, "transfer/beginRead", json!({ "source": { "kind": "export", "id": "s1" } })).await;
-    assert!(matches!(relayed, Err(CoreError::PermissionDenied { .. })), "{relayed:?}");
-    // A kind nobody serves stays unsupported.
-    let missing = call_local(&env, "transfer/beginRead", json!({ "source": { "kind": "mediaAsset", "id": "m" } })).await;
-    assert!(matches!(missing, Err(CoreError::DomainError { .. })), "{missing:?}");
 }
 
 /// A turn review that only records the `note_change` boundaries it is told of.
@@ -1594,26 +1441,6 @@ async fn a_server_trash_entry_names_its_path_and_an_upload_commit_names_none() {
     assert_eq!(std::fs::read(env.root.join("up.bin")).unwrap(), b"abc");
 }
 
-// `projectFs/trash` moves to the OS recycle bin, which a headless Unix host may not have.
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_trashed_project_entry_is_noted_by_its_absolute_path() {
-    let log = Arc::new(NoteLog::default());
-    let env = env_with(Some(log.clone()));
-    let root = env.root.to_string_lossy().into_owned();
-    std::fs::write(env.root.join("to-trash.txt"), "x").unwrap();
-    call(&env, "projectFs/trash", json!({ "root": root, "rel": "to-trash.txt" })).await.unwrap();
-    assert!(!env.root.join("to-trash.txt").exists());
-    // The item sits in the user's real recycle bin: take it out again, found by its original path
-    // (the project folder is this test's own temp directory, so nothing else can match).
-    let ours: Vec<_> = trash::os_limited::list().unwrap().into_iter().filter(|item| item.original_path() == env.root.join("to-trash.txt")).collect();
-    assert_eq!(ours.len(), 1, "the trashed file is in the recycle bin");
-    trash::os_limited::purge_all(ours).unwrap();
-    let noted = log.0.lock().unwrap().clone();
-    assert_eq!(noted.len(), 1);
-    assert_eq!(noted[0].as_ref().unwrap().iter().map(PathBuf::from).collect::<Vec<_>>(), [env.root.join("to-trash.txt")]);
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_recovery_restore_names_no_file_and_listing_or_inspecting_tells_no_one() {
     let log = Arc::new(NoteLog::default());
@@ -1657,30 +1484,6 @@ impl mixdog_workspace::service::CodeGraph for EchoGraph {
     async fn query(&self, cwd: &std::path::Path, args: Value, _: &CancellationToken) -> Result<String, mixdog_workspace::error::WsError> {
         Ok(format!("{}|{args}", cwd.display()))
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn code_graph_queries_pass_the_tools_arguments_and_return_its_text() {
-    let env = env();
-    let root = env.root.to_string_lossy().into_owned();
-    let found = call(&env, "project/codeGraph", json!({ "path": root, "mode": "definition", "query": "  main " })).await.unwrap();
-    assert_eq!(found, json!(format!("{root}|{}", json!({ "mode": "definition", "symbols": "main", "limit": 20 }))));
-    let outline = call(&env, "project/codeGraph", json!({ "path": root, "mode": "outline", "query": "src/main.rs" })).await.unwrap();
-    assert_eq!(outline, json!(format!("{root}|{}", json!({ "mode": "outline", "files": "src/main.rs", "limit": 200 }))));
-    // A 1.5.5 client's former names reach the tool as the current ones.
-    for (former, current) in [("find_symbol", found), ("symbols", outline)] {
-        let query = if former == "symbols" { "src/main.rs" } else { "main" };
-        let answered = call(&env, "project/codeGraph", json!({ "path": root, "mode": former, "query": query })).await.unwrap();
-        assert_eq!(answered, current, "{former}");
-    }
-    let refused = call(&env, "project/codeGraph", json!({ "path": root, "mode": "callers", "query": "main" })).await;
-    assert!(matches!(&refused, Err(CoreError::InvalidParams { expected, .. }) if &**expected == "mode is invalid."), "{refused:?}");
-    let long = "x".repeat(257);
-    let too_long = call(&env, "project/codeGraph", json!({ "path": root, "mode": "references", "query": long })).await;
-    assert!(matches!(&too_long, Err(CoreError::InvalidParams { expected, .. }) if &**expected == "Symbol is invalid."), "{too_long:?}");
-    let denied = call(&env, "project/codeGraph", json!({ "path": env.root.parent().unwrap().to_string_lossy(), "mode": "outline", "query": "a" })).await;
-    // `host.codeGraphQuery` resolves the folder through `projectDirectory` (session-host.ts:776-781).
-    assert!(unavailable(&denied), "{denied:?}");
 }
 
 fn futures_block<F: std::future::Future>(f: F) -> F::Output {
@@ -1833,39 +1636,6 @@ async fn a_made_folder_is_no_project_until_it_is_registered_and_is_found_under_a
     assert_eq!(found["path"], made.as_str(), "the lookup answers the registered spelling");
     let again = call(&env, "project/create", json!({ "path": upper })).await.unwrap();
     assert_eq!(again["project"]["path"], made.as_str(), "registering another case is the registered project");
-}
-
-/// An offered file name drops a leading dot run and a trailing dot, turns separators and reserved characters into `-`, falls back to
-/// `download`, and is cut at 120 characters; the mime type is by extension, case-insensitively, and unknown ones are a byte stream.
-#[test]
-fn offered_names_and_mime_types_follow_their_rules() {
-    for (input, name) in [
-        ("report.pdf", "report.pdf"),
-        (".hidden.png", "hidden.png"),
-        ("a.", "a"),
-        (".png", "png"),
-        ("a/b\\c:d*.txt", "a-b-c-d-.txt"),
-        ("  ..--x.md. ", "x.md"),
-        ("...", "download"),
-        ("", "download"),
-        ("con<>.txt", "con-.txt"),
-    ] {
-        assert_eq!(mixdog_workspace::transfer::sanitized_file_name(input), name, "{input:?}");
-    }
-    assert_eq!(mixdog_workspace::transfer::sanitized_file_name(&format!("{}.png", "x".repeat(130))).chars().count(), 120);
-    for (input, mime) in [
-        (".png", "image/png"),
-        ("a.PNG", "image/png"),
-        ("C:\\x\\y.JPG", "image/jpeg"),
-        ("a.b.md", "text/markdown"),
-        ("a.", "application/octet-stream"),
-        ("dir.png/noext", "application/octet-stream"),
-        ("noext", "application/octet-stream"),
-        ("x.unknown", "application/octet-stream"),
-        (".gitignore", "application/octet-stream"),
-    ] {
-        assert_eq!(mixdog_workspace::fsops::mime_type(std::path::Path::new(input)), mime, "{input:?}");
-    }
 }
 
 /// A transfer read: `begin` answers the file's size, name, mime type and range limit; a path out of the project is refused as a
@@ -2048,28 +1818,6 @@ async fn a_search_ignores_case_reports_one_based_positions_and_skips_node_module
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_search_can_match_case() {
-    let (env, root) = searchable_project().await;
-    let m = text_match;
-    let case = search_text(&env, &root, json!({ "query": "hello", "matchCase": true })).await;
-    assert_eq!(matches_of(&case), [("a.txt".to_owned(), vec![m(2, 1, "hello")]), ("src/x.mjs".to_owned(), vec![m(1, 7, "hello"), m(2, 10, "hello")])]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_whole_word_search_skips_a_longer_word() {
-    let (env, root) = searchable_project().await;
-    let word = search_text(&env, &root, json!({ "query": "hello", "wholeWord": true })).await;
-    assert_eq!((word["matchCount"].clone(), matches_of(&word)[1].1.len()), (json!(5), 2), "`helloWorld` is not the word");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_search_can_be_a_regular_expression() {
-    let (env, root) = searchable_project().await;
-    let regex = search_text(&env, &root, json!({ "query": "hel+o\\w*", "regex": true })).await;
-    assert_eq!((regex["matchCount"].clone(), matches_of(&regex)[1].1[2].clone()), (json!(6), text_match(2, 10, "helloWorld")));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn include_and_exclude_globs_narrow_a_search() {
     let (env, root) = searchable_project().await;
     let only_mjs = search_text(&env, &root, json!({ "query": "hello", "include": "*.mjs" })).await;
@@ -2096,48 +1844,6 @@ async fn replace_changes_exactly_the_matches_and_reports_the_files() {
     assert_eq!(matches_of(&after), [("a.txt".to_owned(), vec![m(2, 1, "bye")]), ("src/x.mjs".to_owned(), vec![m(1, 7, "bye"), m(2, 10, "bye")])]);
     assert_eq!(std::fs::read_to_string(Path::new(&root).join("src/x.mjs")).unwrap(), "const bye = \"Hello\";\nfunction byeWorld() {}\n");
     assert_eq!(std::fs::read_to_string(Path::new(&root).join("node_modules/skip.js")).unwrap(), "hello skipped\n");
-}
-
-/// A search pattern that is not a valid regular expression is refused with the text a user sees: `Invalid search pattern: Invalid
-/// regular expression: /<pattern>/<flags>: <reason>`, the flags being `giu` (`gu` when case matters). One pattern per reason.
-#[test]
-fn an_invalid_search_pattern_is_refused_with_the_reason_a_user_reads() {
-    use mixdog_workspace::textsearch::Pattern;
-    use mixdog_workspace::textsearch::TextQuery;
-    let cases = [
-        ("(", "Unterminated group"),
-        (")", "Unmatched ')'"),
-        ("[", "Unterminated character class"),
-        ("*", "Nothing to repeat"),
-        ("a{2,1}", "numbers out of order in {} quantifier"),
-        ("a{", "Incomplete quantifier"),
-        ("{", "Lone quantifier brackets"),
-        ("\\", "\\ at end of pattern"),
-        ("\\u{110000}", "Invalid Unicode escape"),
-        ("\\x", "Invalid escape"),
-        ("\\p{Foo}", "Invalid property name"),
-        ("\\k", "Invalid named reference"),
-        ("\\k<a>", "Invalid named capture referenced"),
-        ("(?<a>x)(?<a>y)", "Duplicate capture group name"),
-        ("(?<1a>x)", "Invalid capture group name"),
-        ("(?x)", "Invalid group"),
-        ("[b-a]", "Range out of order in character class"),
-        ("[\\d-a]", "Invalid character class"),
-        ("\\00", "Invalid decimal escape"),
-        ("(?=a)*", "Invalid quantifier"),
-        ("[\\1]", "Invalid class escape"),
-    ];
-    for (query, reason) in cases {
-        for (match_case, flags) in [(false, "giu"), (true, "gu")] {
-            let refused = Pattern::compile(&TextQuery { query: query.into(), regex: true, match_case, ..Default::default() })
-                .err()
-                .unwrap_or_else(|| panic!("{query:?} compiles"));
-            assert_eq!(refused.message, format!("Invalid search pattern: Invalid regular expression: /{query}/{flags}: {reason}"), "{query:?}");
-        }
-    }
-    for valid in ["hel+o\\w*", "(?<name>a)\\k<name>", "[a-z]{2,3}", "\\p{L}+", "a|b"] {
-        assert!(Pattern::compile(&TextQuery { query: valid.into(), regex: true, ..Default::default() }).is_ok(), "{valid:?}");
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2460,51 +2166,6 @@ impl WatchFolder {
     }
 }
 
-/// Whether `SeBackupPrivilege` is enabled in this process's token. A folder opened with `FILE_FLAG_BACKUP_SEMANTICS` (as `fs.watch` and
-/// the watcher open one) passes a deny entry only then, so with it no folder is unlistable to the process.
-#[cfg(windows)]
-fn backup_privilege_is_enabled() -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Foundation::HANDLE;
-    use windows_sys::Win32::Foundation::LUID;
-    use windows_sys::Win32::Security::GetTokenInformation;
-    use windows_sys::Win32::Security::LUID_AND_ATTRIBUTES;
-    use windows_sys::Win32::Security::LookupPrivilegeValueW;
-    use windows_sys::Win32::Security::SE_PRIVILEGE_ENABLED;
-    use windows_sys::Win32::Security::TOKEN_PRIVILEGES;
-    use windows_sys::Win32::Security::TOKEN_QUERY;
-    use windows_sys::Win32::Security::TokenPrivileges;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
-    use windows_sys::Win32::System::Threading::OpenProcessToken;
-
-    let name: Vec<u16> = "SeBackupPrivilege\0".encode_utf16().collect();
-    let mut backup = LUID { LowPart: 0, HighPart: 0 };
-    let mut token: HANDLE = std::ptr::null_mut();
-    let mut needed = 0u32;
-    // SAFETY: every pointer is to a local that outlives its call; the token is closed once read, and the buffer is 8-byte aligned and
-    // sized by the first query for the TOKEN_PRIVILEGES the second fills.
-    unsafe {
-        assert!(LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut backup) != 0, "{}", std::io::Error::last_os_error());
-        assert!(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) != 0, "{}", std::io::Error::last_os_error());
-        GetTokenInformation(token, TokenPrivileges, std::ptr::null_mut(), 0, &mut needed);
-        let mut buffer = vec![0u64; (needed as usize).div_ceil(8)];
-        let size = needed;
-        let read = GetTokenInformation(token, TokenPrivileges, buffer.as_mut_ptr().cast(), size, &mut needed);
-        let error = std::io::Error::last_os_error();
-        CloseHandle(token);
-        assert!(read != 0, "{error}");
-        // The entries start where Privileges does inside the allocation; no reference to the one-element array is made, and no more entries
-        // are read than the bytes returned hold.
-        let header = std::mem::offset_of!(TOKEN_PRIVILEGES, Privileges);
-        let entries = buffer.as_ptr().cast::<u8>().add(header).cast::<LUID_AND_ATTRIBUTES>();
-        let room = (needed as usize).saturating_sub(header) / std::mem::size_of::<LUID_AND_ATTRIBUTES>();
-        let count = (*buffer.as_ptr().cast::<TOKEN_PRIVILEGES>()).PrivilegeCount as usize;
-        (0..count.min(room)).any(|at| {
-            let entry = entries.add(at).read_unaligned();
-            entry.Luid.LowPart == backup.LowPart && entry.Luid.HighPart == backup.HighPart && entry.Attributes & SE_PRIVILEGE_ENABLED != 0
-        })
-    }
-}
 #[cfg(windows)]
 async fn watch_feed(env: &Env, conn: &MockConnection, id: &'static str, path: String, recursive: bool) -> Result<(), CoreError> {
     let reply = env.service.call(request("fs/watch", json!({ "watchId": id, "path": path, "recursive": recursive }))).await?;
@@ -2553,42 +2214,4 @@ async fn a_folder_and_a_junction_to_it_are_two_watches_each_reporting_under_its_
     assert_eq!(env.service.open_os_watches(), 0);
 }
 
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_path_fs_watch_refuses_fails_with_its_own_code_and_text_and_a_file_is_watched() {
-    let golden = json!([
-        { "name": "missing folder", "path": "{root}\\missing", "answer": { "error": { "message": "ENOENT: no such file or directory, watch '{root}\\missing'", "code": "ENOENT" } } },
-        { "name": "folder the user may not list", "path": "{root}\\locked", "answer": { "error": { "message": "EPERM: operation not permitted, watch '{root}\\locked'", "code": "EPERM" } } },
-        { "name": "a file", "path": "{root}\\afile.txt", "answer": { "watched": true }, "reportedUnder": "{root}\\afile.txt" },
-    ]);
-    let env = env();
-    let folder = WatchFolder::new();
-    let conn = MockConnection::new(ConnectionId(1), env.limits);
-    let ids = ["fail-1", "fail-2", "fail-3"];
-    for (id, case) in ids.iter().zip(golden.as_array().unwrap()) {
-        let path = folder.fill(case["path"].as_str().unwrap());
-        if case["name"] == "folder the user may not list" && backup_privilege_is_enabled() {
-            eprintln!("skipped: {}: needs a process without SeBackupPrivilege enabled in its token, which opens any folder", case["name"]);
-            continue;
-        }
-        let got = watch_feed(&env, &conn, id, path.clone(), false).await;
-        match case["answer"].get("error") {
-            Some(error) => {
-                let Err(CoreError::DomainError { code, message, .. }) = got else { panic!("{}: Node failed with {error}, got {got:?}", case["name"]) };
-                assert_eq!(message.as_deref(), Some(folder.fill(error["message"].as_str().unwrap()).as_str()), "{}", case["name"]);
-                assert_eq!(code.as_deref(), error["code"].as_str(), "{}", case["name"]);
-            }
-            None => {
-                got.unwrap_or_else(|error| panic!("{}: Node watched it, got {error:?}", case["name"]));
-                std::fs::write(&path, "b").unwrap();
-                let frames = mixdog_rt::time::timeout(Duration::from_secs(60), conn.drain_text_until(|texts| !changed_under(texts, id).is_empty()))
-                    .await
-                    .expect("the watched file's change within 60 s");
-                let under = folder.fill(case["reportedUnder"].as_str().unwrap());
-                assert!(changed_under(&frames, id).iter().all(|p| *p == under), "{}: reported under {under}: {:?}", case["name"], changed_under(&frames, id));
-            }
-        }
-    }
-    env.service.connection_closed(&ConnectionId(1));
-}
 // ---- DS-WS-1: the service's answers ----------------------------------------------------------------

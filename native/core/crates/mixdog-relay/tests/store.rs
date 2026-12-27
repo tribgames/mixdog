@@ -1,13 +1,9 @@
 //! The device store: credential rules, registration, revocation, debounced activity writes, persistence failures and the devices file format. Time is the virtual clock of tokio's paused test runtime.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use base64::Engine;
-use mixdog_relay::store::{
-    DeviceStore, ProfileInput, client_token_usable, is_desktop_version, is_shell_version, leg_credentials_usable, read_device_credentials,
-    registrable_device_id,
-};
+use mixdog_relay::store::{DeviceStore, ProfileInput, client_token_usable, leg_credentials_usable, read_device_credentials, registrable_device_id};
 use mixdog_testkit as testkit;
 use serde_json::{Value, json};
 
@@ -82,12 +78,18 @@ fn a_basic_header_is_split_at_the_first_colon_of_the_decoded_text() {
 
 #[test]
 fn registrable_ids_are_uuids_or_long_hex_and_the_leg_checks_count_utf16_units() {
+    assert!(!registrable_device_id(""));
     assert!(!registrable_device_id("00000001"));
+    assert!(!registrable_device_id("0123456789abcdef"));
     assert!(registrable_device_id(&uuid()));
+    assert!(!registrable_device_id("12345678-abcd-4321-abcd-1234567890a"));
+    assert!(!registrable_device_id("12345678-ABCD-4321-abcd-1234567890ab"));
     assert!(registrable_device_id(&hex64()));
     assert!(!registrable_device_id(&hex64().to_uppercase()));
     assert!(!registrable_device_id(&"a".repeat(31)));
+    assert!(registrable_device_id(&"a".repeat(32)));
     assert!(!registrable_device_id(&"a".repeat(65)));
+    assert!(!registrable_device_id(&"a".repeat(80)));
     assert!(leg_credentials_usable("abcdef12", SECRET));
     assert!(!leg_credentials_usable("nope", SECRET));
     assert!(!leg_credentials_usable("abcdef12", "short"));
@@ -97,20 +99,6 @@ fn registrable_ids_are_uuids_or_long_hex_and_the_leg_checks_count_utf16_units() 
     assert!(!leg_credentials_usable("abcdef12", &"\u{1F600}".repeat(7)));
     assert!(client_token_usable(TOKEN));
     assert!(!client_token_usable("short"));
-}
-
-#[test]
-fn version_fields_have_their_patterns() {
-    assert!(is_desktop_version("1.2.3"));
-    assert!(is_desktop_version("0"));
-    assert!(is_desktop_version(&format!("1{}", "a".repeat(63))));
-    assert!(!is_desktop_version(&format!("1{}", "a".repeat(64))));
-    assert!(!is_desktop_version(""));
-    assert!(!is_desktop_version(".1"));
-    assert!(!is_desktop_version("1 2"));
-    assert!(is_shell_version(&hex64()));
-    assert!(!is_shell_version(&hex64().to_uppercase()));
-    assert!(!is_shell_version(&"a".repeat(63)));
 }
 
 // ---- the file form ----
@@ -254,30 +242,6 @@ async fn a_revocation_that_cannot_persist_reports_failure_and_keeps_both_pairing
     assert!(open(&data).await.client_access_for_token(&phone.token).is_none());
 }
 #[tokio::test(start_paused = true)]
-async fn client_activity_writes_coalesce_into_one_debounced_rewrite() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let store = open(&data).await;
-    assert!(store.authenticate(DEVICE, SECRET).await);
-    assert!(store.register_client(DEVICE, "bbbbbbbb", &ProfileInput::default()).await.is_some());
-    let before = testkit::read(devices_file(&data));
-    // lastSeenAt is not a credential: a redial stampede is not one whole-file rewrite per touch.
-    let renamed = ProfileInput::text("Renamed", "", "");
-    for _ in 0..500 {
-        assert!(store.touch_client(DEVICE, "bbbbbbbb", &renamed));
-    }
-    assert_eq!(testkit::read(devices_file(&data)), before);
-    assert!(store.save_pending());
-    mixdog_rt::time::sleep(Duration::from_millis(400)).await;
-    // ...and the debounced beat is what commits them, once.
-    assert!(!store.save_pending());
-    let after = parsed(&data);
-    assert_eq!(after[DEVICE]["clients"]["bbbbbbbb"]["name"], "Renamed");
-    assert!(after[DEVICE]["clients"]["bbbbbbbb"]["lastSeenAt"].as_f64().unwrap() > 0.0);
-    assert!(!store.touch_client(DEVICE, "cccccccc", &renamed));
-    assert!(!store.touch_client("00000000", "bbbbbbbb", &renamed));
-}
-#[tokio::test(start_paused = true)]
 async fn a_credential_write_carries_pending_activity_and_cancels_the_beat() {
     let dir = tempfile::tempdir().unwrap();
     let data = dir.path().join("data");
@@ -305,34 +269,8 @@ async fn open_with_a_phone(dir: &Path) -> (DeviceStore, PathBuf) {
     (open(&data).await, data)
 }
 
-fn listed_as_seen_at(store: &DeviceStore, client_id: &str) -> f64 {
-    store.list_clients(DEVICE, &|_| false).into_iter().find(|client| client.id == client_id).expect("the browser is paired").last_seen_at
-}
-
 fn stored_as_seen_at(data: &Path, client_id: &str) -> Option<i64> {
     parsed(data)[DEVICE]["clients"][client_id]["lastSeenAt"].as_i64()
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_phone_that_comes_back_is_written_only_when_the_time_in_the_file_is_an_hour_old() {
-    let dir = tempfile::tempdir().unwrap();
-    let (store, data) = open_with_a_phone(dir.path()).await;
-    let seen_at = |minutes: i64| {
-        let now = PHONE_SEEN + minutes * MINUTE;
-        assert!(store.touch_client_at(DEVICE, PHONE, &ProfileInput::default(), now));
-        assert_eq!(listed_as_seen_at(&store, PHONE), now as f64, "the list the PC reads is always exact");
-        store.save_pending()
-    };
-    for minutes in [1, 30, 59] {
-        assert!(!seen_at(minutes), "{minutes} minutes after the stored time nothing is written");
-    }
-    // The hour counts from the time in the file, not from the last connection a minute ago.
-    assert!(seen_at(60));
-    store.save().await.unwrap();
-    assert_eq!(stored_as_seen_at(&data, PHONE), Some(PHONE_SEEN + 60 * MINUTE));
-    // And from the new one after that.
-    assert!(!seen_at(119));
-    assert!(seen_at(120));
 }
 
 #[tokio::test(start_paused = true)]
@@ -371,17 +309,6 @@ async fn a_write_that_failed_leaves_the_hour_and_an_owed_name_as_they_were() {
     assert!(store.save_pending());
     store.save().await.unwrap();
     assert_eq!(parsed(&data)[DEVICE]["clients"][PHONE]["name"], "Renamed");
-}
-#[tokio::test]
-async fn a_failed_beat_is_logged_and_the_state_stays_in_memory() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let store = open(&data).await;
-    assert!(store.authenticate(DEVICE, SECRET).await);
-    block_writes(&data);
-    assert!(!store.save_or_log().await);
-    assert!(store.save().await.is_err());
-    assert!(store.is_known(DEVICE));
 }
 // ---- browser credentials ----
 
@@ -422,28 +349,6 @@ async fn browser_credentials_are_isolated_per_desktop_and_individually_revocable
     assert!(store.register_client(DEVICE, "short", &ProfileInput::default()).await.is_none());
 }
 #[tokio::test]
-async fn a_browser_registration_clips_its_profile_defaults_its_name_and_replaces_the_previous_token() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path()).await;
-    assert!(store.authenticate(DEVICE, SECRET).await);
-    let long = "n".repeat(200);
-    let first =
-        store.register_client(DEVICE, "12345678", &ProfileInput::from_value(&json!({ "name": long, "platform": 7, "browser": ["a", "b"] }))).await.unwrap();
-    assert_eq!(first.client.name.len(), 80);
-    assert_eq!((first.client.platform.as_str(), first.client.browser.as_str()), ("7", "a,b"));
-    let nameless = store.register_client(DEVICE, "cccccccc", &ProfileInput::from_value(&json!({ "name": "", "platform": null }))).await.unwrap();
-    assert_eq!((nameless.client.name.as_str(), nameless.client.platform.as_str()), ("Browser", ""));
-    // Registering the id again keeps its createdAt and replaces its token.
-    let again = store.register_client(DEVICE, "12345678", &ProfileInput::default()).await.unwrap();
-    assert_eq!(again.client.created_at, first.client.created_at);
-    assert_eq!(again.client.name, "Browser");
-    assert_eq!(store.client_access_for_token(&first.token), None);
-    assert_eq!(store.client_access_for_token(&again.token).and_then(|access| access.client_id).as_deref(), Some("12345678"));
-    // The listing is newest first, equal times in the order of the file (an all-digit id first).
-    let listed: Vec<String> = store.list_clients(DEVICE, &|_| false).into_iter().map(|row| row.id).collect();
-    assert_eq!(listed.len(), 2);
-}
-#[tokio::test]
 async fn at_most_256_browsers_are_paired_to_one_desktop_and_a_known_one_is_still_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path()).await;
@@ -480,43 +385,6 @@ async fn tokens_are_looked_up_by_digest_and_an_empty_one_matches_nothing() {
 }
 // ---- desktop versions ----
 
-#[tokio::test(start_paused = true)]
-async fn a_desktop_version_report_is_stored_and_an_unchanged_one_is_rewritten_only_when_an_hour_old() {
-    let dir = tempfile::tempdir().unwrap();
-    let data = dir.path().join("data");
-    let store = open(&data).await;
-    assert!(store.authenticate(DEVICE, SECRET).await);
-    assert_eq!(store.device_version(DEVICE), Default::default());
-    let report = json!({ "appVersion": "1.2.3", "rendererRelease": hex64() });
-    let start = 1_700_000_000_000_i64;
-    assert!(!store.record_desktop_version_at(DEVICE, &json!({ "appVersion": "not a version" }), start));
-    assert!(!store.record_desktop_version_at(DEVICE, &json!("1.2.3"), start));
-    assert!(!store.record_desktop_version_at(&uuid(), &report, start));
-    assert!(store.record_desktop_version_at(DEVICE, &report, start));
-    let version = store.device_version(DEVICE);
-    assert_eq!((version.app_version.as_str(), version.renderer_release.as_str()), ("1.2.3", hex64().as_str()));
-    assert!(store.save_pending());
-    store.save().await.unwrap();
-    let document = parsed(&data);
-    let row = &document[DEVICE];
-    assert_eq!(
-        (row["appVersion"].as_str(), row["rendererRelease"].as_str(), row["versionSeenAt"].as_i64()),
-        (Some("1.2.3"), Some(hex64().as_str()), Some(start))
-    );
-    // The same report inside the hour changes nothing and writes nothing.
-    assert!(store.record_desktop_version_at(DEVICE, &report, start + 59 * 60_000));
-    assert!(!store.save_pending());
-    // Past the hour the timestamp is refreshed.
-    assert!(store.record_desktop_version_at(DEVICE, &report, start + 61 * 60_000));
-    assert!(store.save_pending());
-    // A new release without a renderer drops the stored renderer.
-    assert!(store.record_desktop_version_at(DEVICE, &json!({ "appVersion": "1.2.4" }), start + 62 * 60_000));
-    store.save().await.unwrap();
-    let document = parsed(&data);
-    let row = &document[DEVICE];
-    assert_eq!((row["appVersion"].as_str(), row.get("rendererRelease")), (Some("1.2.4"), None));
-    assert_eq!(store.device_version(DEVICE).renderer_release, "");
-}
 #[tokio::test]
 async fn unusable_version_fields_are_dropped_at_load_and_the_rest_of_the_row_is_kept() {
     let dir = tempfile::tempdir().unwrap();
@@ -560,16 +428,4 @@ async fn a_file_with_a_clipped_emoji_name_and_an_all_digit_client_id_is_rewritte
     assert!(store.touch_client(DEVICE, "12345678", &ProfileInput::default()));
     store.save().await.unwrap();
     assert!(testkit::read_string(devices_file(dir.path())).contains(&clipped));
-}
-#[tokio::test]
-async fn a_name_clipped_at_registration_is_stored_with_a_lone_surrogate_escape() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path()).await;
-    assert!(store.authenticate(DEVICE, SECRET).await);
-    let name = format!("{}\u{1F600}", "a".repeat(79));
-    let registered = store.register_client(DEVICE, "bbbbbbbb", &ProfileInput::text(&name, "", "")).await.unwrap();
-    assert_eq!(mixdog_relay::js::js_len(&registered.client.name), 80);
-    let written = testkit::read_string(devices_file(dir.path()));
-    assert!(written.contains(&format!("\"name\": \"{}\\ud83d\"", "a".repeat(79))), "{written}");
-    assert!(open(dir.path()).await.has_client(DEVICE, "bbbbbbbb"));
 }

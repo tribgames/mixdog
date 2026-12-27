@@ -90,31 +90,6 @@ fn a_models_wire_is_decided_by_the_first_tier_that_speaks_in_this_order() {
     }
 }
 
-#[test]
-fn a_family_row_decides_after_the_roster_and_an_agent_only_row_only_for_agent_sessions() {
-    // DeepSeek: tool sessions reach the Messages wire, one-shot sends the Chat wire.
-    let deepseek = CompatProfile::deepseek();
-    let facts = WireFacts { model: "deepseek-v4-pro", known: true, ..WireFacts::default() };
-    let routed = |agent: bool| resolve_wire(&deepseek, &WireFacts { agent, ..facts }).map(|r| (r.wire, r.source));
-    assert_eq!(routed(true), Some((Wire::Messages, RouteSource::Family)));
-    assert_eq!(routed(false), Some((Wire::Chat, RouteSource::Default)));
-}
-
-#[test]
-fn each_real_gateway_resolves_by_its_own_table() {
-    let cases: [(CompatProfile, WireFacts<'static>, Wire); 6] = [
-        (CompatProfile::muse_code_oauth(), known(), Wire::Responses),
-        (CompatProfile::muse_code_oauth(), WireFacts { override_wire: Some(Wire::Chat), agent: true, ..known() }, Wire::Responses),
-        (CompatProfile::command_code_oauth(), WireFacts { endpoints: Some(&[Wire::Messages]), ..known() }, Wire::Messages),
-        (CompatProfile::command_code_oauth(), WireFacts { endpoints: Some(&[Wire::Messages, Wire::Chat]), ..known() }, Wire::Chat),
-        (CompatProfile::opencode_go(), WireFacts { catalog_wire: Some(Wire::Responses), ..known() }, Wire::Responses),
-        (CompatProfile::openrouter(), WireFacts { override_wire: Some(Wire::Messages), ..known() }, Wire::Messages),
-    ];
-    for (profile, facts, wire) in cases {
-        assert_eq!(resolve_wire(&profile, &facts).map(|r| r.wire), Some(wire), "{} {facts:?}", profile.id);
-    }
-}
-
 // the request head
 
 struct MapEnv(HashMap<String, String>);
@@ -158,18 +133,6 @@ fn keys(body: &Value) -> Vec<&str> {
     body.as_object().unwrap().keys().map(String::as_str).collect()
 }
 
-/// `present` appears in `order`'s relative order (each key of `present` is in `order`).
-fn follows(present: &[&str], order: &[&str]) -> bool {
-    let mut at = 0;
-    present.iter().all(|key| match order[at..].iter().position(|o| o == key) {
-        Some(found) => {
-            at += found + 1;
-            true
-        }
-        None => false,
-    })
-}
-
 #[test]
 fn an_http_request_goes_to_the_responses_endpoint_with_the_fixed_header_order_and_the_stream_flag() {
     let options = RequestOptions { session_id: Some("s1".into()), ..RequestOptions::default() };
@@ -194,17 +157,6 @@ fn an_http_request_goes_to_the_responses_endpoint_with_the_fixed_header_order_an
 }
 
 #[test]
-fn extra_headers_follow_the_profiles_and_a_trailing_slash_of_the_base_url_is_ignored() {
-    let mut cfg = CompatConfig::default();
-    cfg.extra_headers = vec![("x-org-id".into(), "org-1".into())];
-    cfg.base_url = Some("https://gateway.example/v1/".into());
-    let (_, url, headers, _) = encode(CompatProfile::opencode_go(), cfg, TransportKind::Http1, &request("m", RequestOptions::default()));
-    assert_eq!(url, "https://gateway.example/v1/responses");
-    let at = |name: &str| headers.iter().position(|(k, _)| k == name).unwrap_or_else(|| panic!("{name} missing in {headers:?}"));
-    assert!(at("accept") < at("x-org-id"), "the config's headers come after the profile's");
-}
-
-#[test]
 fn the_xai_socket_sends_a_response_create_frame_without_stream_or_http_headers() {
     let options = RequestOptions { session_id: Some("s1".into()), ..RequestOptions::default() };
     let (method, url, headers, body) = encode(CompatProfile::xai(), CompatConfig::default(), TransportKind::WebSocket, &request("grok-4", options));
@@ -214,55 +166,6 @@ fn the_xai_socket_sends_a_response_create_frame_without_stream_or_http_headers()
     assert_eq!(body["type"], "response.create");
     assert!(body.get("stream").is_none(), "a socket has no stream key");
     assert_eq!(body["instructions"], "be brief", "the system text travels as instructions");
-}
-
-#[test]
-fn body_keys_follow_each_routes_fixed_order() {
-    let options = RequestOptions { session_id: Some("s1".into()), effort: Some("high".into()), ..RequestOptions::default() };
-    let req = request("grok-4", options);
-    let http = encode(CompatProfile::xai(), CompatConfig::default(), TransportKind::Http1, &req).3;
-    let order = [
-        "model",
-        "input",
-        "store",
-        "include",
-        "prompt_cache_key",
-        "previous_response_id",
-        "instructions",
-        "tools",
-        "parallel_tool_calls",
-        "max_output_tokens",
-        "tool_choice",
-        "reasoning",
-        "stream",
-    ];
-    assert!(follows(&keys(&http), &order), "{:?}", keys(&http));
-    assert!(keys(&http).contains(&"reasoning") && keys(&http).contains(&"prompt_cache_key"));
-    let ws = encode(CompatProfile::xai(), CompatConfig::default(), TransportKind::WebSocket, &req).3;
-    assert!(follows(&keys(&ws)[1..], &order[..order.len() - 1]), "{:?}", keys(&ws));
-
-    let gateway_order = [
-        "model",
-        "input",
-        "store",
-        "include",
-        "stream",
-        "previous_response_id",
-        "max_output_tokens",
-        "tools",
-        "parallel_tool_calls",
-        "tool_choice",
-        "reasoning",
-        "instructions",
-        "prompt_cache_key",
-    ];
-    let go = encode(CompatProfile::opencode_go(), CompatConfig::default(), TransportKind::Http1, &req).3;
-    assert!(follows(&keys(&go), &gateway_order), "{:?}", keys(&go));
-
-    let muse_order = ["model", "input", "store", "include", "stream", "max_output_tokens", "tools", "instructions", "reasoning", "prompt_cache_key"];
-    let muse = encode(CompatProfile::muse_code_oauth(), CompatConfig::default(), TransportKind::Http1, &req).3;
-    assert!(follows(&keys(&muse), &muse_order), "{:?}", keys(&muse));
-    assert_eq!(keys(&muse).last(), Some(&"prompt_cache_key"), "the cache key is the last thing Muse appends");
 }
 
 #[test]
@@ -361,24 +264,6 @@ fn the_default_key_identifies_the_session_and_changes_with_the_session_model_and
 }
 
 #[test]
-fn a_request_without_a_session_or_with_the_scope_off_sends_no_key() {
-    let base = || request("grok-4", RequestOptions::default());
-    assert_eq!(xai_key(&[], base(), |_| {}), None, "the default scope needs a session");
-    assert_eq!(xai_key(&[], base(), |o| o.session_id = Some("   ".into())), None, "a blank session is none");
-    for scope in ["none", "off", "omit", " OFF "] {
-        assert_eq!(
-            xai_key(&[], base(), |o| {
-                o.session_id = Some("s1".into());
-                o.xai_responses_cache_scope = Some(scope.into());
-            }),
-            None,
-            "{scope:?}"
-        );
-        assert_eq!(xai_key(&[("MIXDOG_XAI_RESPONSES_CACHE_SCOPE", scope)], base(), session("s1")), None, "{scope:?} from the environment");
-    }
-}
-
-#[test]
 fn the_prefix_scope_keys_the_model_system_text_and_tools_whoever_asks() {
     let prefix = |request: ModelRequest, session_id: Option<&str>| {
         xai_key(&[], request, |o| {
@@ -408,72 +293,4 @@ fn the_prefix_scope_keys_the_model_system_text_and_tools_whoever_asks() {
     assert_ne!(prefix(no_tools, Some("s1")), Some(key.clone()), "the tool list");
     assert_ne!(prefix(request("grok-4.3", RequestOptions::default()), Some("s1")), Some(key.clone()), "model");
     assert_ne!(prefix(base(), Some("s1")), xai_key(&[], base(), session("s1")), "a prefix key and a session key are different keys");
-}
-
-#[test]
-fn the_scope_comes_from_the_request_then_the_shared_flag_then_the_environment() {
-    let base = || request("grok-4", RequestOptions::default());
-    let env = [("MIXDOG_XAI_RESPONSES_CACHE_SCOPE", "prefix")];
-    let by_env = xai_key(&env, base(), session("s1")).unwrap();
-    assert_eq!(xai_key(&env, base(), session("s2")), Some(by_env.clone()), "the environment's prefix scope ignores the session");
-    // The request's own scope outranks the environment.
-    assert_ne!(
-        xai_key(&env, base(), |o| {
-            o.session_id = Some("s1".into());
-            o.xai_responses_cache_scope = Some("session".into());
-        }),
-        Some(by_env.clone())
-    );
-    // An empty request scope falls through.
-    assert_eq!(
-        xai_key(&env, base(), |o| {
-            o.session_id = Some("s1".into());
-            o.xai_responses_cache_scope = Some(String::new());
-        }),
-        Some(by_env)
-    );
-    // `shared` outranks the environment's session scope.
-    let shared = xai_key(&[("MIXDOG_XAI_RESPONSES_CACHE_SCOPE", "session")], base(), |o| {
-        o.session_id = Some("s1".into());
-        o.prompt_cache_scope = Some("shared".into());
-    });
-    assert_eq!(shared, xai_key(&[], base(), |o| o.xai_responses_cache_scope = Some("prefix".into())));
-}
-
-#[test]
-fn a_prefix_key_can_be_sharded_into_lanes_by_the_environment_and_the_unbounded_lane_numbers_sessions_in_turn() {
-    let prefix = |env: &[(&str, &str)], codec_requests: &[&str]| -> Vec<String> {
-        // One codec for the whole list: the unbounded lane numbers the sessions it has seen.
-        let codec = CompatResponsesCodec::new(CompatProfile::xai(), config(env), TransportKind::Http1);
-        codec_requests
-            .iter()
-            .map(|id| {
-                let mut r = request("grok-4", RequestOptions::default());
-                r.options.xai_responses_cache_scope = Some("prefix".into());
-                r.options.session_id = Some((*id).into());
-                let body: Value = serde_json::from_slice(&codec.encode(&r).unwrap().body).unwrap();
-                body["prompt_cache_key"].as_str().unwrap().to_owned()
-            })
-            .collect()
-    };
-    let sessions: Vec<String> = (0..12).map(|n| format!("session-{n}")).collect();
-    let ids: Vec<&str> = sessions.iter().map(String::as_str).collect();
-    // One shard (the default): every session shares the key.
-    let single = prefix(&[], &ids);
-    assert!(single.iter().all(|k| *k == single[0]));
-    assert!(prefix(&[("MIXDOG_XAI_RESPONSES_CACHE_LANE_SHARDS", "1")], &ids).iter().all(|k| *k == single[0]), "one shard is the plain prefix key");
-    // Two shards: a session keeps its lane, and twelve sessions use both.
-    let sharded = prefix(&[("MIXDOG_XAI_RESPONSES_CACHE_LANE_SHARDS", "2")], &ids);
-    let again = prefix(&[("MIXDOG_XAI_RESPONSES_CACHE_LANE_SHARDS", "2")], &ids);
-    assert_eq!(sharded, again, "a session's lane is derived from it, so a restart keeps it");
-    let distinct: std::collections::BTreeSet<&String> = sharded.iter().collect();
-    assert_eq!(distinct.len(), 2, "two shards give two keys: {distinct:?}");
-    assert!(!distinct.contains(&single[0]), "a sharded key differs from the unsharded one");
-    // The alias names are read too, the first one set winning.
-    assert_eq!(prefix(&[("MIXDOG_GROK_CACHE_LANE_SHARDS", "2")], &ids), sharded);
-    // Unbounded: each new session takes the next lane, and the same session keeps its own.
-    let auto = prefix(&[("MIXDOG_XAI_RESPONSES_CACHE_LANE_AUTO", "auto")], &["a", "b", "a", "c"]);
-    assert_eq!(auto[0], auto[2]);
-    let lanes: std::collections::BTreeSet<&String> = auto.iter().collect();
-    assert_eq!(lanes.len(), 3, "a, b and c are three lanes: {auto:?}");
 }

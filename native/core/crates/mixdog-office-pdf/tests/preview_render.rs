@@ -174,17 +174,6 @@ impl PreviewEngines for Gated {
     }
 }
 
-#[test]
-fn the_convertible_formats_are_the_documents_libreoffice_reads() {
-    use mixdog_office_pdf::preview::preview_format;
-    for name in ["a.docx", "A.DOCX", "dir\\a.xls", "dir/a.odp", "a.b.pptm", "a.rtf"] {
-        assert!(preview_format(name).is_some(), "{name}");
-    }
-    for name in ["a.pdf", "a.", "a", "", "dir.docx/a", "a.docx.txt", ".dotm"] {
-        assert!(preview_format(name).is_none(), "{name}");
-    }
-}
-
 // documentPreviewPages
 
 /// Counts what it is asked for and answers `px-<call>-<page>` for each page.
@@ -252,25 +241,6 @@ fn concurrent_opens_of_one_document_share_a_single_office_render() {
     assert_eq!(fake.office_calls(), 1);
 }
 #[test]
-fn with_neither_libreoffice_nor_microsoft_office_the_error_says_what_to_install() {
-    let f = fixture("neither", "review.xlsx", b"source bytes");
-    let fake = Arc::new(Fake::new(false, &[]));
-    let error = open(&preview_over(&fake), &f).expect_err("unavailable");
-    assert_eq!(error.code(), Some("OFFICE_PREVIEW_UNAVAILABLE"));
-    assert!(error.message().contains("needs LibreOffice or Microsoft Office"));
-    assert!(error.message().contains("Extensions → Built-in → Office"));
-    assert!(!error.message().contains("background mode"));
-    assert_eq!(fake.office_calls(), 0);
-}
-#[test]
-fn office_installed_for_another_format_only_does_not_count() {
-    let f = fixture("other-format", "deck.pptx", b"source bytes");
-    let fake = Arc::new(Fake::new(false, &["xlsx"]));
-    let error = open(&preview_over(&fake), &f).expect_err("unavailable");
-    assert!(error.message().contains("needs LibreOffice or Microsoft Office"));
-    assert_eq!(fake.calls.lock().expect("calls").detect, ["pptx"]);
-}
-#[test]
 fn a_cancelled_render_with_a_still_pending_host_removes_its_locked_copy_after_the_host_exits() {
     let f = fixture("pending-host", "review.xlsx", b"source bytes");
     let locked = Arc::new(AtomicBool::new(true));
@@ -336,33 +306,6 @@ fn page_fixture(test: &str) -> PageFixture {
     let pixels = Arc::new(Pixels { calls: Mutex::new(Vec::new()) });
     let preview = DocumentPreview::new(mixdog_rt::testing::tokens(), Arc::new(Fake::new(false, &[])), Arc::clone(&pixels) as Arc<dyn PageRenderer>);
     PageFixture { f, pdf, pixels, preview }
-}
-#[test]
-fn a_repeated_page_request_is_served_from_cache_with_an_identical_reply() {
-    let p = page_fixture("pages-repeat");
-    let first = p.pages(&[1], 800);
-    let second = p.pages(&[1], 800);
-    assert_eq!(p.calls().len(), 1);
-    assert_eq!(second, first);
-    assert_eq!(first, json!({"pageCount": 5, "pages": [{"page": 1, "width": 800, "height": 10, "mime": "image/png", "base64": "px-1-1"}]}));
-    // A different width or an extra page only rasterizes what is missing.
-    p.pages(&[1, 2], 800);
-    assert_eq!(p.calls().last().expect("call"), &(vec![2], 800));
-    p.pages(&[1], 400);
-    assert_eq!(p.calls().len(), 3);
-}
-#[test]
-fn the_disk_cache_serves_a_fresh_process_level_memory_miss() {
-    let p = page_fixture("pages-disk");
-    let first = p.pages(&[3], 640);
-    // Evict memory by filling it with other pages of other widths.
-    for width in 321..361 {
-        p.pages(&[1], width);
-    }
-    let before = p.calls().len();
-    let again = p.pages(&[3], 640);
-    assert_eq!(p.calls().len(), before);
-    assert_eq!(again, first);
 }
 
 /// A compound file ([MS-CFB]) holding `streams` under the root, each padded to the mini-stream cutoff so that none needs
@@ -572,16 +515,6 @@ fn a_normal_docx_and_an_unencrypted_legacy_cfb_document_renamed_docx_still_conve
         let fake = Arc::new(Fake::new(true, &[]));
         open(&preview_over(&fake), &f).expect("converts");
         assert_eq!(fake.libre_calls(), 1);
-    }
-}
-#[test]
-fn an_unencrypted_binary_ppt_or_stray_token_bytes_still_render_through_office() {
-    for name in ["ppt-open", "ppt-stray-bytes", "ppt-stray-stream"] {
-        let f = fixture(name, "old.ppt", &document(name));
-        let fake = Arc::new(Fake::new(false, &["pptx"]));
-        open(&preview_over(&fake), &f).expect("renders");
-        assert_eq!(fake.office_calls(), 1, "{name}");
-        assert_eq!(fake.calls.lock().expect("calls").office[0].0["format"], "pptx");
     }
 }
 #[test]

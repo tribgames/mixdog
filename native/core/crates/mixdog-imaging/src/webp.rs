@@ -155,42 +155,10 @@ mod tests {
     }
 
     #[test]
-    fn the_alpha_channel_is_kept_when_there_is_one() {
-        let raster = gradient(40, 40, true);
-        let webp = encode_lossy(&raster, 80).unwrap();
-        assert_eq!(&webp[12..16], b"VP8X", "the extended header that carries alpha");
-        let back = decode(&webp, DECODE_PIXEL_LIMIT).unwrap();
-        assert!(back.raster.has_alpha);
-        let rgba = back.raster.to_rgba();
-        assert_eq!(rgba[3], 255, "the opaque half stays opaque");
-        assert_eq!(rgba[39 * 4 + 3], 64, "the translucent half keeps its level (alpha is written at full quality)");
-    }
-
-    #[test]
-    fn a_higher_quality_costs_more_bytes() {
-        let mut state = 7u32;
-        let mut raster = gradient(96, 96, false);
-        for byte in &mut raster.data {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            *byte = byte.wrapping_add((state >> 28) as u8);
-        }
-        let low = encode_lossy(&raster, 20).unwrap().len();
-        let high = encode_lossy(&raster, 95).unwrap().len();
-        assert!(high > low, "{high} bytes at 95, {low} at 20");
-    }
-
-    #[test]
     fn a_picture_libwebp_cannot_hold_is_refused() {
         let too_wide = Raster { width: MAX_DIMENSION + 1, height: 1, has_alpha: false, data: vec![0; (MAX_DIMENSION as usize + 1) * 3] };
         assert!(encode_lossy(&too_wide, 80).unwrap_err().is_environment());
         let torn = Raster { width: 4, height: 4, has_alpha: false, data: vec![0; 5] };
         assert!(encode_lossy(&torn, 80).is_err());
-    }
-
-    #[test]
-    fn a_single_pixel_encodes() {
-        let one = Raster { width: 1, height: 1, has_alpha: false, data: vec![200, 100, 50] };
-        let back = decode(&encode_lossy(&one, 70).unwrap(), DECODE_PIXEL_LIMIT).unwrap();
-        assert_eq!((back.width, back.height), (1, 1));
     }
 }

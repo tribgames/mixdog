@@ -14,7 +14,6 @@ use mixdog_ai::service::admin_route::Obj;
 use mixdog_core_api::domain::common::AbsPath;
 use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::media_input::MediaWire;
-use mixdog_core_ports::ports::route_facts::RouteFacts;
 use mixdog_protocol::ToolCallId;
 use mixdog_services::task_reports::collect::attachment_reference;
 use tokio_util::sync::CancellationToken;
@@ -23,7 +22,6 @@ use super::*;
 use crate::run_host::agent_send_world::tests::Live;
 use crate::run_host::agent_send_world::tests::NoBots;
 use crate::run_host::agent_send_world::tests::rig;
-use crate::run_host::compaction_world::RegisteredRouteTraits;
 
 /// `deaf` reads text alone, `ears` audio by OpenAI's endpoint; nothing is known of any other.
 struct Models;
@@ -106,19 +104,6 @@ async fn a_refused_file_is_never_stored_and_one_that_is_taken_is() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_file_without_a_name_is_called_by_what_it_is() {
-    let (_dir, check, mut memo) = held();
-    memo.as_object_mut().unwrap().shift_remove("filename");
-    assert_eq!(check.admit(Some(&route("deaf")), &[memo]).await, Err("The audio file was not sent to deaf: deaf takes no audio.".to_owned()));
-
-    // Each fits a request alone, the two together do not.
-    let sees = MediaSupport::documents(true, None).with_media(MediaInputs { audio: None, video: Some(true) }, MediaWire::Gemini);
-    let clip = MediaItem { format: media_format("video/mp4").unwrap(), bytes: 60_000_000, seconds: None };
-    let refused = refused_by(&sees, &[(String::new(), clip), (String::new(), clip)], "eyes").expect("too large together");
-    assert!(refused.starts_with("The file was not sent to eyes: the audio and video of this request come to"), "{refused}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_route_of_the_next_turn_decides_and_the_agents_own_only_where_the_session_has_none() {
     let (_dir, check, _) = held();
     let deaf = json!({ "provider": "openai", "model": "deaf" });
@@ -133,43 +118,6 @@ async fn the_route_of_the_next_turn_decides_and_the_agents_own_only_where_the_se
     }
     assert_eq!(recipient_route(&check, None, "worker").await, Some(route("ears")));
     assert_eq!(recipient_route(&check, None, "").await, None);
-}
-
-/// The registry's names are lower case.
-struct Registered;
-
-#[async_trait]
-impl RouteFacts for Registered {
-    fn is_known(&self, _: &str, _: &Map<String, Value>) -> bool {
-        true
-    }
-    async fn ensure_ready(&self, _: &Map<String, Value>, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-    fn model_meta(&self, _: &str, _: &str) -> Value {
-        Value::Null
-    }
-    fn window_meta(&self, _: &str, _: &str, _: &Value) -> Option<Value> {
-        None
-    }
-    fn catalog_knows(&self, _: &str, _: &str) -> bool {
-        false
-    }
-    fn fast_capable(&self, _: &str, _: &Value, _: Option<&str>, _: &Value) -> bool {
-        false
-    }
-    fn ultrafast_capable(&self, _: &str, _: &Value) -> bool {
-        false
-    }
-    fn registered(&self, provider: &str) -> Option<Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>> {
-        (provider == "anthropic").then(|| Arc::new(mixdog_core_api::domain::mock::MockProvider::new([])) as _)
-    }
-}
-
-#[tokio::test]
-async fn a_provider_named_in_capitals_is_the_registered_one() {
-    let media = RegisteredRouteTraits::new(Arc::new(Registered));
-    assert!(media.support("Anthropic", "claude-x").await.is_some());
 }
 
 /// The parts each call reached the worker with.

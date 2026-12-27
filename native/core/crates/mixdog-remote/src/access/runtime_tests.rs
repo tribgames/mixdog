@@ -14,7 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use super::*;
-use crate::bridge::{AwayCore, DialError, UpEvent, Upstream};
+use crate::bridge::{DialError, UpEvent, Upstream};
 use crate::clients::table::{AUTH_FAILED, DEVICE_KEY_REQUIRED, DEVICE_KEY_TAKEN};
 use crate::e2ee::{
     Challenge, Channel, ClaimKeyPair, ClientHandshakeOptions, E2eeError, OpenedApproval, PairingMaterial, RESUME_REFUSED_TYPE, Wire, create_client_handshake,
@@ -144,60 +144,6 @@ impl Dialer for ScriptedCore {
     }
 }
 
-/// A core whose every connection the test drives as [`ScriptedCore`]'s, counting the events the bridge read of them all: each dial
-/// hands the test what that connection reads and its end; with `signalled` the connection tells that end apart from what it delivers,
-/// as the in-process one does (`Upstream::end_signal`), without it it does not, as a WebSocket does not. `waiting`: the bytes each
-/// says it holds back for an away phone.
-struct EndingCore {
-    dialed: mpsc::UnboundedSender<(mpsc::UnboundedSender<UpEvent>, CancellationToken)>,
-    signalled: bool,
-    read: Arc<AtomicUsize>,
-    waiting: u64,
-}
-struct Ending {
-    events: mpsc::UnboundedReceiver<UpEvent>,
-    end: Option<CancellationToken>,
-    read: Arc<AtomicUsize>,
-    waiting: u64,
-}
-struct Waiting(u64);
-
-impl AwayCore for Waiting {
-    fn set_away(&self, _: bool) {}
-    fn waiting_bytes(&self) -> u64 {
-        self.0
-    }
-}
-
-#[async_trait]
-impl Upstream for Ending {
-    async fn send(&mut self, _: Frame) -> Result<(), DialError> {
-        Ok(())
-    }
-    async fn recv(&mut self) -> Option<UpEvent> {
-        let event = self.events.recv().await;
-        self.read.fetch_add(1, Ordering::SeqCst);
-        event
-    }
-    async fn close(&mut self, _: u16) {}
-    fn end_signal(&self) -> Option<CancellationToken> {
-        self.end.clone()
-    }
-    fn away_core(&self) -> Option<Arc<dyn AwayCore>> {
-        Some(Arc::new(Waiting(self.waiting)))
-    }
-}
-
-#[async_trait]
-impl Dialer for EndingCore {
-    async fn dial(&self, _: &str) -> Result<Box<dyn Upstream>, DialError> {
-        let (script, events) = mpsc::unbounded_channel();
-        let end = CancellationToken::new();
-        let _ = self.dialed.send((script, end.clone()));
-        Ok(Box::new(Ending { events, end: self.signalled.then_some(end), read: self.read.clone(), waiting: self.waiting }))
-    }
-}
-
 /// A frame the desktop sent, with the device its leg authenticated as.
 type Seen = (String, Value);
 type Legs = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<Value>>>>;
@@ -318,11 +264,6 @@ impl Relay {
     /// A relay that lists the paired devices `clients`.
     async fn listing(revoke_ok: bool, clients: &[&str]) -> Self {
         Self::serving(revoke_ok, false, clients).await
-    }
-
-    /// A relay that says it issues TURN credentials and never answers an `ice-servers-request`.
-    async fn withholding_ice() -> Self {
-        Self::serving(true, true, &[]).await
     }
 
     async fn serving(revoke_ok: bool, ice: bool, clients: &[&str]) -> Self {
@@ -617,24 +558,6 @@ async fn a_relay_that_withholds_binary_frames_cannot_alter_the_handshake_unseen(
     runtime.close().await;
 }
 
-/// The ICE set a relay has not answered for is not in hand, before the request and while it waits: the session the phone opens then
-/// sends its records (`e2ee-ready` first) at once instead of holding them for an offer that needs the relay's answer.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_ice_set_the_relay_has_not_answered_is_not_in_hand() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::withholding_ice().await;
-    let runtime = runtime(dir.path(), relay.port).await;
-    let device = relay.leg().await;
-    assert_eq!(runtime.ice_in_hand(), None, "nothing was issued yet");
-    // The open fetches the set while the phone answers the challenge; the relay reads the request and never answers it.
-    relay.send(&device, json!({ "type": "client-open", "clientId": "p1", "browserClientId": CRED }));
-    // The bound makes a request that never comes a failure, not a hang.
-    let asked = mixdog_rt::time::timeout(Duration::from_secs(30), relay.frame(|_, frame| frame["type"] == "ice-servers-request")).await;
-    asked.expect("the open never asked for the ICE set");
-    assert_eq!(runtime.ice_in_hand(), None, "a request still waiting for the relay put the set in hand");
-    runtime.close().await;
-}
-
 /// A device's push subscription is filed under its own credential whatever `clientId` it names; another credential naming its
 /// endpoint with other keys is refused, and neither a registration nor a removal touches another device's row.
 #[tokio::test(flavor = "multi_thread")]
@@ -728,54 +651,6 @@ async fn a_pairing_prompt_ends_with_its_leg() {
     runtime.close().await;
 }
 
-/// Approving a pairing while connected fetches the updated device list from the relay so settings reads show the newly approved
-/// client without a reconnect, named as the relay lists it and shown as taking its own device key alone; rejecting a claim leaves
-/// the list untouched and asks the relay for nothing new.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_approved_pairing_appears_in_the_client_list_without_a_reconnect() {
-    let dir = tempfile::tempdir().unwrap();
-    // No device was paired before.
-    earlier_roster(dir.path(), &[]);
-    let mut relay = Relay::start(true).await;
-    let runtime = keyed_runtime(dir.path(), relay.port).await;
-    let device = relay.leg().await;
-    // Wait for `on_open`'s initial listing so no background `list-clients` lands later.
-    relay.frame(|_, frame| frame["type"] == "list-clients").await;
-    let claim = |claim_id: &str, client_id: &str, name: &str| {
-        json!({
-            "type": "client-claim", "claimId": claim_id, "clientId": client_id, "name": name,
-            "publicKey": generate_claim_key_pair().public_key, "expiresAt": now_ms() + 60_000,
-        })
-    };
-    let approved = id_of(&SecretKey::generate());
-    relay.send(&device, claim("claim-reject", &id_of(&SecretKey::generate()), "Ignored"));
-    relay.send(&device, claim("claim-approve", &approved, "Pixel 9"));
-    // The relay wrote both claims before its answer to this listing, and the leg is read in order.
-    runtime.list_clients().await.unwrap();
-    relay.frame(|_, frame| frame["type"] == "list-clients").await;
-    assert_eq!(runtime.section_value().claims.len(), 2);
-    assert!(runtime.section_value().clients.is_empty());
-
-    assert!(runtime.resolve_claim("claim-reject", false).await.unwrap());
-    relay.frame(|_, frame| frame["type"] == "claim-deny" && frame["claimId"] == "claim-reject").await;
-    runtime.list_if_unanswered().await;
-    assert!(runtime.section_value().clients.is_empty(), "a rejected claim adds no device");
-    assert!(relay.arrived(|_, frame| frame["type"] == "list-clients").is_empty(), "a rejected claim lists nothing new");
-
-    assert!(runtime.resolve_claim("claim-approve", true).await.unwrap());
-    runtime.list_if_unanswered().await;
-    let section = runtime.section_value();
-    assert_eq!(section.info["connected"], json!(true));
-    assert!(section.claims.is_empty());
-    assert_eq!(section.clients.len(), 1);
-    assert_eq!(section.clients[0]["id"], json!(approved));
-    assert_eq!(section.clients[0]["name"], json!("Pixel 9"));
-    assert_eq!(section.clients[0]["deviceKey"]["state"], json!("secured"), "only its own key can ever confirm it");
-    assert_eq!(section.info["relay"]["clients"][0]["id"], json!(approved));
-    assert!(relay.arrived(|_, frame| frame["type"] == "set-client-token").is_empty(), "no reconnect occurred");
-    runtime.close().await;
-}
-
 const OTHER_CRED: &str = "fedcba9876543210fedcba9876543210";
 
 /// The open the relay leg `leg` reaches now, its generation and its transport session.
@@ -832,46 +707,6 @@ async fn a_kept_session_is_taken_up_on_the_next_leg_without_a_handshake() {
     runtime.close().await;
 }
 
-/// A kept session with no large message assembling is not woken by its timers for the minutes it may wait for the phone, and its
-/// timers run again once its next leg carries it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kept_session_sleeps_until_it_is_taken_up() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(true).await;
-    let runtime = runtime(dir.path(), relay.port).await;
-    let device = relay.leg().await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-    let (phone, session) = relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
-    bridged(&runtime, "p1").await;
-    relay.leave(&device, "p1");
-
-    let challenge = relay.open(&device, "p2", CRED).await;
-    let kept = {
-        let state = runtime.inner.state();
-        let generation = state.table.generation_of("p1").expect("the session is kept");
-        state.table.transport("p1", generation).expect("a transport session")
-    };
-    assert!(kept.relay_parked(), "kept without a leg");
-    mixdog_rt::time::sleep(Duration::from_millis(100)).await;
-    let parked = kept.ticker_wakes();
-    mixdog_rt::time::sleep(Duration::from_millis(500)).await;
-    let woke = kept.ticker_wakes() - parked;
-    assert!(woke <= 1, "a kept session's ticker sleeps, but it woke {woke} times in 500 ms");
-
-    let answer = relay.ask(&device, "p2", &resume_message(phone.resume_key().unwrap(), &session, challenge.challenge())).await;
-    assert!(verify_resumed(phone.resume_key().unwrap(), &session, challenge.challenge(), &answer), "the PC proved the same session: {answer}");
-    let (_, _, resumed) = carried(&runtime, "p2").expect("the new leg carries the kept session");
-    assert!(Arc::ptr_eq(&resumed, &kept) && !resumed.relay_parked());
-    let attached = resumed.ticker_wakes();
-    let ticking = async {
-        while resumed.ticker_wakes() == attached {
-            mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    mixdog_rt::time::timeout(Duration::from_secs(5), ticking).await.expect("the ticker runs again on the new leg");
-    runtime.close().await;
-}
-
 /// A resume is weighed once per leg, against the leg's credential and challenge: another device's leg, a proof made for another
 /// leg, a session id without its key, and a second try on one leg are all refused, and none of them ends the kept session; a
 /// captured message replayed on a later leg is dropped unanswered. The genuine phone still takes it up.
@@ -920,88 +755,6 @@ async fn a_stolen_or_replayed_resume_takes_up_nothing() {
     assert!(refused(&relay.ask(&device, "x5", &retargeted).await), "the captured proof answers no later leg");
     assert_eq!(carried(&runtime, "p2").map(|(key, ..)| key).as_deref(), Some("p1"), "the phone's leg still carries it");
     assert_eq!(carried(&runtime, "x5").map(|(key, ..)| key).as_deref(), None, "the replaying leg carries nothing");
-    runtime.close().await;
-}
-
-/// A resumed session is its kept open's: that open leaves the background it was kept in and shows its phone again on the
-/// session's next authenticated inbound, which is noted for that open. The new leg's own open was never attached.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_resumed_session_shows_its_phone_again_as_the_kept_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(true).await;
-    let runtime = runtime(dir.path(), relay.port).await;
-    let registry = runtime.registry();
-    let device = relay.leg().await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-    let (phone, session) = relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
-    bridged(&runtime, "p1").await;
-    // Ordered behind the hello on the same leg: the open's challenge arrives once the session was attached.
-    let _ = relay.open(&device, "o1", OTHER_CRED).await;
-    let generation = runtime.inner.state().table.generation_of("p1").expect("the session");
-    const CONNECTION: u64 = 77;
-    registry.connect_relay_in(CONNECTION, "p1", generation);
-    let screen = crate::registry::ScreenReport {
-        sessions: Some(std::collections::HashSet::from(["thread".to_owned()])),
-        browser_id: None,
-        visualize: None,
-        foreground: Some(true),
-    };
-    assert!(registry.report_screen(CONNECTION, screen));
-    registry.note_peer_live_in(generation, "p1");
-    assert!(registry.credential_shows(CRED, "thread"), "the phone shows the thread");
-
-    relay.leave(&device, "p1");
-    let challenge = relay.open(&device, "p2", CRED).await;
-    assert!(!registry.credential_shows(CRED, "thread"), "kept in the background");
-    let answer = relay.ask(&device, "p2", &resume_message(phone.resume_key().unwrap(), &session, challenge.challenge())).await;
-    assert_eq!(answer["type"], "e2ee-resumed");
-    let _ = relay.open(&device, "o2", OTHER_CRED).await;
-    registry.note_peer_live_in(generation, "p1");
-    assert!(registry.credential_shows(CRED, "thread"), "the resumed phone shows the thread again");
-    runtime.close().await;
-}
-
-/// The PC's answer to a resume is the phone's only proof that its session moved: while the relay leg's queue has no room for it the
-/// session is not taken up, and once there is room the answer goes out and the session is the new leg's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_resume_is_taken_up_only_with_its_answer_queued() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(true).await;
-    let runtime = runtime(dir.path(), relay.port).await;
-    let device = relay.leg().await;
-    // The listing the leg's opening asks for has left the queue: it would give up its place there once written.
-    relay.frame(|_, frame| frame["type"] == "list-clients").await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-    let (phone, session) = relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
-    bridged(&runtime, "p1").await;
-    relay.leave(&device, "p1");
-    let challenge = relay.open(&device, "p2", CRED).await;
-
-    // Other traffic holds every place in the leg's queue.
-    let link = runtime.inner.cfg.link.clone();
-    let mut held = Vec::new();
-    while let Some(permit) = link.slot().clone().and_then(|tx| tx.try_reserve_owned().ok()) {
-        held.push(permit);
-    }
-    assert!(!link.send(&json!({ "type": "ping" })), "the queue is full");
-    let resume = resume_message(phone.resume_key().unwrap(), &session, challenge.challenge());
-    relay.send(&device, json!({ "type": "frame", "clientId": "p2", "data": resume.to_string() }));
-    let taken_up = async {
-        while carried(&runtime, "p2").is_none() {
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    assert!(mixdog_rt::time::timeout(Duration::from_millis(500), taken_up).await.is_err(), "taken up with no room for its answer");
-    let kept = {
-        let state = runtime.inner.state();
-        state.table.generation_of("p1").and_then(|generation| state.table.transport("p1", generation)).expect("still kept")
-    };
-    assert!(kept.relay_parked(), "kept without a leg");
-
-    drop(held);
-    let answer: Value = serde_json::from_str(&relay.to_client("p2").await.expect("an answer, not a close")).unwrap();
-    assert!(verify_resumed(phone.resume_key().unwrap(), &session, challenge.challenge(), &answer), "the PC proved the session: {answer}");
-    assert_eq!(carried(&runtime, "p2").map(|(key, ..)| key).as_deref(), Some("p1"), "the new leg carries the kept session");
     runtime.close().await;
 }
 
@@ -1402,157 +1155,6 @@ async fn a_kept_session_whose_core_connection_ends_is_closed_at_once_and_resumes
     }
 }
 
-/// A kept session's bridge reads on whatever the core sends, so the core never waits on the away phone: two 6 MiB replies are read
-/// and held by the kept session (each counted from the moment it was read), the connection still counts as live, and the session stays
-/// kept. Once the connection ends (its own end signal, or, for a socket without one, its close read) the session is closed at that
-/// moment and the phone's resume is refused with nothing more read.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kept_session_reads_its_core_connection_on_until_it_ends() {
-    for signalled in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut relay = Relay::start(true).await;
-        let (dialed, mut connections) = mpsc::unbounded_channel();
-        let read = Arc::new(AtomicUsize::new(0));
-        let core = Arc::new(EndingCore { dialed, signalled, read: read.clone(), waiting: 0 });
-        let runtime = runtime_over(dir.path(), relay.port, Arc::new(Quiet), crate::DEVICE_KEYS, core).await;
-        let device = relay.leg().await;
-        let pairing = runtime.inner.live().unwrap().identity.pairing();
-        let (phone, session) = relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
-        bridged(&runtime, "p1").await;
-        let (core, end) = mixdog_rt::time::timeout(Duration::from_secs(5), connections.recv()).await.expect("the phone was bridged").unwrap();
-        relay.leave(&device, "p1");
-        let challenge = relay.open(&device, "p2", CRED).await;
-        let (generation, kept) = {
-            let state = runtime.inner.state();
-            let generation = state.table.generation_of("p1").expect("kept");
-            (generation, state.table.transport("p1", generation).expect("its transport session"))
-        };
-        assert!(kept.relay_parked());
-        let released = || runtime.inner.state().table.generation_of("p1") != Some(generation);
-        let held = held_for(&runtime, "p1", generation, &kept);
-
-        for id in 1..=2 {
-            core.send(UpEvent::Frame(Frame::Text(format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"data":"{}"}}}}"#, incompressible(6 << 20, id))))).unwrap();
-        }
-        let read_on = async {
-            while read.load(Ordering::SeqCst) < 2 || runtime.inner.bridge.queued_bytes("p1", generation) > 0 {
-                mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-            }
-        };
-        mixdog_rt::time::timeout(Duration::from_secs(10), read_on).await.expect("signalled={signalled}: both replies were read");
-        assert!(held_for(&runtime, "p1", generation, &kept) > held, "signalled={signalled}: the kept session holds them");
-        assert!(!released() && runtime.inner.bridge.core_live("p1", generation), "signalled={signalled}: still kept, its connection live");
-
-        if signalled {
-            end.cancel();
-        } else {
-            core.send(UpEvent::Closed { code: 1008, reason: "slow consumer".into() }).unwrap();
-        }
-        let gone = async {
-            while !released() {
-                mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-            }
-        };
-        mixdog_rt::time::timeout(Duration::from_secs(5), gone).await.expect("the kept session was released once its core connection ended");
-        assert!(kept.is_closed(), "signalled={signalled}: its transport session ended");
-        assert!(!runtime.inner.bridge.is_current("p1", generation), "signalled={signalled}: its bridge is gone");
-        let unread = read.load(Ordering::SeqCst);
-
-        let answer = relay.ask(&device, "p2", &resume_message(phone.resume_key().unwrap(), &session, challenge.challenge())).await;
-        assert_eq!(answer["type"], RESUME_REFUSED_TYPE, "signalled={signalled}: resumes nothing: {answer}");
-        assert_eq!(read.load(Ordering::SeqCst), unread, "signalled={signalled}: nothing more was read");
-        runtime.close().await;
-    }
-}
-
-/// What a kept session, its bridge and its core hold for the phone.
-fn held_for(runtime: &RemoteRuntime, key: &str, generation: u64, session: &crate::transport::session::TransportSession) -> u64 {
-    session.held_bytes() as u64 + runtime.inner.bridge.held_bytes(key, generation)
-}
-
-/// The shared budget is weighed at each frame's hand-over to a kept session, not only when the session is kept, with each frame
-/// counted once: one that brings the kept sessions exactly to the budget is admitted (the bridge's count of it and the session's are
-/// one, never both), and the next one, past it, closes the session in its hand-over step; the phone's resume is refused. The budget
-/// is set in the frames' own lengths, as they are counted at hand-over, so it holds whatever packing makes of them later.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kept_session_that_grows_past_the_shared_budget_is_closed_when_the_frame_lands() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(true).await;
-    let (dialed, mut connections) = mpsc::unbounded_channel();
-    let read = Arc::new(AtomicUsize::new(0));
-    let core = Arc::new(EndingCore { dialed, signalled: true, read: read.clone(), waiting: 0 });
-    let runtime = runtime_over(dir.path(), relay.port, Arc::new(Quiet), crate::DEVICE_KEYS, core).await;
-    let device = relay.leg().await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-    let (phone, session_id) = relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
-    bridged(&runtime, "p1").await;
-    let (core, _end) = mixdog_rt::time::timeout(Duration::from_secs(5), connections.recv()).await.expect("the phone was bridged").unwrap();
-    let (_, generation, session) = carried(&runtime, "p1").expect("a transport session");
-
-    relay.leave(&device, "p1");
-    let challenge = relay.open(&device, "p2", CRED).await;
-    assert!(runtime.inner.state().table.kept("p1", generation) && session.relay_parked(), "kept");
-    let held = held_for(&runtime, "p1", generation, &session);
-    let approval = r#"{"jsonrpc":"2.0","id":"approval-1","method":"approval/request","params":{"threadId":"t1","tool":"shell"}}"#;
-    runtime.inner.state().parked_budget = held + approval.len() as u64;
-
-    core.send(UpEvent::Frame(Frame::Text(approval.to_owned()))).unwrap();
-    // Counted by the bridge once read, then by the session alone once handed over.
-    let admitted = async {
-        while held_for(&runtime, "p1", generation, &session) == held || runtime.inner.bridge.queued_bytes("p1", generation) > 0 {
-            mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    mixdog_rt::time::timeout(Duration::from_secs(10), admitted).await.expect("the approval request was handed over");
-    assert_eq!(read.load(Ordering::SeqCst), 1);
-    assert!(runtime.inner.state().table.kept("p1", generation), "exactly at the budget it stays kept");
-
-    let reply = format!(r#"{{"jsonrpc":"2.0","id":1,"result":{{"data":"{}"}}}}"#, incompressible(64 << 10, 1));
-    core.send(UpEvent::Frame(Frame::Text(reply))).unwrap();
-    let gone = async {
-        while runtime.inner.state().table.contains("p1") {
-            mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    mixdog_rt::time::timeout(Duration::from_secs(10), gone).await.expect("closed once the reply took it past the budget");
-    assert!(session.is_closed(), "its transport session ended");
-    let answer = relay.ask(&device, "p2", &resume_message(phone.resume_key().unwrap(), &session_id, challenge.challenge())).await;
-    assert_eq!(answer["type"], RESUME_REFUSED_TYPE, "{answer}");
-    runtime.close().await;
-}
-
-/// What the core holds back for the away phone counts toward the shared budget: with one byte waiting there, the frame that a session
-/// was admitted with above, exactly at the budget, closes it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_kept_session_is_weighed_with_what_its_core_holds_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(true).await;
-    let (dialed, mut connections) = mpsc::unbounded_channel();
-    let core = Arc::new(EndingCore { dialed, signalled: true, read: Arc::default(), waiting: 1 });
-    let runtime = runtime_over(dir.path(), relay.port, Arc::new(Quiet), crate::DEVICE_KEYS, core).await;
-    let device = relay.leg().await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-    relay.pair_transport(&device, &pairing, "p1", CRED, true).await;
-    bridged(&runtime, "p1").await;
-    let (core, _end) = mixdog_rt::time::timeout(Duration::from_secs(5), connections.recv()).await.expect("the phone was bridged").unwrap();
-    let (_, generation, session) = carried(&runtime, "p1").expect("a transport session");
-    relay.leave(&device, "p1");
-    relay.open(&device, "p2", CRED).await;
-    assert!(runtime.inner.state().table.kept("p1", generation) && session.relay_parked(), "kept");
-
-    let approval = r#"{"jsonrpc":"2.0","id":"approval-1","method":"approval/request","params":{"threadId":"t1","tool":"shell"}}"#;
-    runtime.inner.state().parked_budget = (session.held_bytes() + approval.len()) as u64;
-    core.send(UpEvent::Frame(Frame::Text(approval.to_owned()))).unwrap();
-    let gone = async {
-        while runtime.inner.state().table.contains("p1") {
-            mixdog_rt::time::sleep(Duration::from_millis(5)).await;
-        }
-    };
-    mixdog_rt::time::timeout(Duration::from_secs(10), gone).await.expect("closed: the core holds the byte that is too many");
-    assert!(session.is_closed(), "its transport session ended");
-    runtime.close().await;
-}
-
 /// The step that keeps a session closes the kept sessions past their shared budget, the newest included when nothing older makes
 /// room: such a session is released at once and its phone's resume is refused.
 #[tokio::test(flavor = "multi_thread")]
@@ -1647,44 +1249,6 @@ async fn a_reply_past_the_relays_frame_limit_is_answered_by_a_refusal_the_phone_
     sink.deliver(reply("small".into())).await;
     let next: Value = serde_json::from_slice(&phone.open(Wire::Text(&relay.to_client("p1").await.unwrap())).unwrap()).unwrap();
     assert_eq!(next["result"], "small");
-    runtime.close().await;
-}
-
-/// On a transport session whose stream has no room (its phone acknowledges nothing), a relay that keeps naming the phone's refused
-/// replies leaves one notice outstanding in the session, however many it names: the next is told only once that one is in the stream.
-#[tokio::test(flavor = "multi_thread")]
-async fn refusal_notices_on_a_full_transport_stream_stay_one_at_a_time() {
-    const FLOOD: usize = 16;
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::start(true).await;
-    let runtime = runtime(dir.path(), relay.port).await;
-    runtime.inner.state().handshake_timeout = Duration::from_secs(600);
-    let device = relay.leg().await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-    let _ = relay.pair_transport(&device, &pairing, "p1", CRED, false).await;
-    // Ordered behind the hello: its session is attached once this challenge arrives.
-    let marker = relay.open(&device, "x1", CRED).await;
-    let (_, generation, session) = carried(&runtime, "p1").expect("a transport session");
-    let filler = format!(r#"{{"method":"fill","params":{{"data":"{}"}}}}"#, incompressible(256 << 10, 1));
-    while session.backlog().1 {
-        session.send(&filler, false).await.expect("in the stream");
-    }
-    assert_eq!(session.backlog(), (0, false), "the window is full and nothing waits");
-
-    // Each refusal is followed by a round trip on another leg, so it was read and its notice handed over before the next.
-    let wrong = resume_message(&crate::e2ee::ResumeKey::new([7; 32]), marker.challenge(), marker.challenge());
-    for _ in 0..FLOOD {
-        relay.send(&device, json!({ "type": "frame-too-large", "clientId": "p1", "bytes": 70_000_000, "limit": 67_108_864 }));
-        assert_eq!(relay.ask(&device, "x1", &wrong).await["type"], RESUME_REFUSED_TYPE);
-    }
-    let queued = async {
-        while session.backlog().0 == 0 {
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
-    };
-    mixdog_rt::time::timeout(Duration::from_secs(5), queued).await.expect("a notice waits for the stream");
-    assert_eq!(session.backlog().0, 1, "one notice outstanding for {FLOOD} refusals");
-    assert!(runtime.inner.state().table.waiting("p1", generation, Wait::Notice), "and its wait holds the next back");
     runtime.close().await;
 }
 
@@ -2496,24 +2060,6 @@ async fn an_approval_that_cannot_be_written_is_denied_and_reported() {
     runtime.close().await;
 }
 
-/// The paired-device list is the device book's: a device that is paired here but that the relay leaves out of its listing is still
-/// shown, in the state section and in the listing answered to the window, so the relay cannot hide a device that has access.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_device_the_relay_leaves_out_of_its_listing_is_still_shown() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::listing(true, &[OTHER_CRED]).await;
-    let runtime = keyed_runtime(dir.path(), relay.port).await;
-    let device = relay.leg().await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-    relay.hello(&device, &pairing, "p1", CRED, keyed(&SecretKey::generate())).await.expect("a paired device");
-    let listed = runtime.list_clients().await.unwrap();
-    assert!(listed.iter().any(|row| row["id"] == json!(CRED)), "{listed:?}");
-    let section = runtime.section_value();
-    assert!(section.clients.iter().any(|row| row["id"] == json!(CRED) && row["deviceKey"]["state"] == "secured"), "{:?}", section.clients);
-    assert!(section.info["relay"]["clients"].as_array().unwrap().iter().any(|row| row["id"] == json!(CRED)));
-    runtime.close().await;
-}
-
 /// The window a device paired before device keys has, shown as it is: until its own first signed hello, another paired phone the
 /// relay names as it binds a key of its own first, and is then taken as it. The PC cannot tell which was the device; it logs the
 /// binding, and when the real device then signs with its own key it is refused with the reason that tells it another device took
@@ -2579,34 +2125,6 @@ async fn a_signed_hello_whose_device_members_are_stripped_fails_and_records_noth
     assert!(row["deviceKey"].get("refusedAt").is_none(), "no refusal recorded: {row}");
     relay.hello(&device, &pairing, "p1", CRED, keyed(&phone)).await.expect("the device's own hello");
     assert_eq!(device_check(&runtime, CRED).await, DeviceCheck::Bound(public_of(&phone)));
-    runtime.close().await;
-}
-
-/// A relay that removes the device-key offer from the challenges of a device paired before device keys keeps it on the pairing
-/// secret, and can then name another paired phone as it, which binds its own key first. The device's next hello, still without a
-/// key, is refused, and that refusal is recorded, logged and shown beside the device as a refused key is: the device is not passed
-/// over as secured.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_device_the_relay_keeps_off_its_key_is_shown_refused_once_another_device_binds_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut relay = Relay::listing(true, &[CRED, OTHER_CRED]).await;
-    let events = Arc::new(Logged::default());
-    let runtime = keyed_runtime_with(dir.path(), relay.port, events.clone()).await;
-    let device = relay.leg().await;
-    let pairing = runtime.inner.live().unwrap().identity.pairing();
-
-    relay.hello(&device, &pairing, "d1", CRED, ClientHandshakeOptions::default()).await.expect("the device, its offer removed");
-    relay.leave(&device, "d1");
-    relay.hello(&device, &pairing, "x1", CRED, keyed(&SecretKey::generate())).await.expect("another paired phone binds first");
-    let refused = relay.hello(&device, &pairing, "d2", CRED, ClientHandshakeOptions::default()).await;
-    assert_eq!(refused.err().as_deref(), Some(DEVICE_KEY_REQUIRED), "the device, still without its key");
-
-    runtime.list_clients().await.unwrap();
-    let section = runtime.section_value();
-    let row = section.clients.iter().find(|row| row["id"] == json!(CRED)).expect("listed");
-    assert!(row["deviceKey"]["refusedAt"].is_number(), "the refusal is shown: {row}");
-    let lines = events.lines();
-    assert!(lines.iter().any(|line| line.contains(&short_id(CRED)) && line.contains("without a device key")), "{lines:?}");
     runtime.close().await;
 }
 

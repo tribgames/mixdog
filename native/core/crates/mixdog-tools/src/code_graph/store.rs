@@ -1056,28 +1056,6 @@ pub(super) fn stream_snapshot(
     Some(StreamedSnapshot { base_words, toc_rels, records, total_files, receipts, foreign, persisted_inputs })
 }
 
-/// Test helper: clears `has_digest` for every entry in `<hash>.cgidx` TOC to simulate records
-/// written without digests.
-#[cfg(test)]
-pub(super) fn strip_digests_in_idx(idx_path: &Path) {
-    let mut bytes = std::fs::read(idx_path).unwrap();
-    let len = bytes.len() as u64;
-    let footer_start = (len - FOOTER_BYTES) as usize;
-    let toc_offset = u64::from_le_bytes(bytes[footer_start + 32..footer_start + 40].try_into().unwrap()) as usize;
-    let mut cur = toc_offset;
-    let count = usize::try_from(read_varint(&bytes, &mut cur).unwrap()).unwrap();
-    for _ in 0..count {
-        let rel_len = usize::try_from(read_varint(&bytes, &mut cur).unwrap()).unwrap();
-        cur += rel_len;
-        cur += 16; // size + mtime_ns
-        bytes[cur] = 0; // has_digest = false
-        cur += 1;
-        bytes[cur..cur + 32].fill(0);
-        cur += 32 + 8 + 8 + 4; // digest + read_at_ms + record_offset + record_len
-    }
-    std::fs::write(idx_path, bytes).unwrap();
-}
-
 /// Test helper: replaces one exact symbol name in `<hash>.cgidx` records (same UTF-8 byte length)
 /// so a test can verify an unchanged file is served from the disk cache rather than re-parsed.
 #[cfg(test)]

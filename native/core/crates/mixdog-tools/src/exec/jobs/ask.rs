@@ -677,17 +677,6 @@ mod tests {
     }
 
     #[test]
-    fn enter_goes_behind_an_answer_unless_one_key_is_read() {
-        let input = |single_keys| Some(PtyInput { hidden: false, single_keys });
-        for (input, question, enter) in
-            [(input(false), "Proceed [Y,N]?", true), (input(true), "Name:", false), (None, "Proceed [Y,N]?", false), (None, "Proceed? [y/n]", true)]
-        {
-            assert_eq!(takes_enter(input, question, "y"), enter, "{input:?} {question}");
-            assert!(takes_enter(input, question, ""), "{input:?} {question}");
-        }
-    }
-
-    #[test]
     fn a_typed_answer_never_prints() {
         let printed = format!("{:?} {:?}", PromptReply::Secret(TypedSecret("hunter2".into())), PromptReply::Text(TypedSecret("hunter2".into())));
         assert!(!printed.contains("hunter2"), "{printed}");

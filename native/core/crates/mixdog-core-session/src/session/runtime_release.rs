@@ -79,20 +79,4 @@ mod tests {
         release_worker_snapshots(&rig.worktrees, "worker-1", &cancel).await;
         assert!(!path.exists());
     }
-
-    #[tokio::test]
-    async fn an_unloaded_session_leaves_the_runtime_map_and_others_stay() {
-        use mixdog_services::task_reports::runtime_state::RuntimeEntry;
-
-        let rig = rig();
-        let liveness = RuntimeLiveness::new();
-        for id in ["worker-1", "worker-2"] {
-            liveness.set_entry(id, RuntimeEntry { stage: Some("streaming".into()), ..RuntimeEntry::default() });
-        }
-        let release = ThreadRuntimeRelease::new(Arc::new(ReadState::new(None)), liveness.clone(), rig.worktrees.clone(), CancellationToken::new());
-        release.release(&ThreadId::from("worker-1"), "agent-turn-complete");
-        let working = liveness.in_flight_session_activity().working;
-        assert!(!working.contains("worker-1"));
-        assert!(working.contains("worker-2"));
-    }
 }

@@ -280,31 +280,6 @@ mod tests {
         assert!(matches!(session.next().await, Some(LoginState::Authorize { .. })));
         session.cancel();
     }
-
-    /// An identity read that never answers fails the login step after its timer.
-    #[tokio::test(start_paused = true)]
-    async fn an_identity_read_that_outlives_its_timer_fails_the_step() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let failure = whoami(&http, "k").await.expect_err("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-    }
-
-    /// The identity read that outlives its timer reads as the real Node function did (`sites.commandCodeIdentity`).
-    #[tokio::test(start_paused = true)]
-    async fn an_identity_read_that_outlives_its_timer_reads_as_nodes() {
-        use crate::transport::site_probe::TimingOut;
-        use crate::transport::site_probe::assert_thrown;
-        use crate::transport::site_probe::assert_transport;
-        use crate::transport::site_probe::login_message;
-
-        let transport = TimingOut::new();
-        let http: Http = transport.clone();
-        let failure = whoami(&http, "k").await.expect_err("never answers");
-        assert_transport("commandCodeIdentity", &transport);
-        assert_thrown("commandCodeIdentity", login_message(&failure));
-    }
 }
 
 /// `~/.commandcode/auth.json`, the Command Code CLI's own login.

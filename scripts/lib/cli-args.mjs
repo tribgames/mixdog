@@ -12,26 +12,6 @@ export function hasFlag(name, argv = process.argv) {
   return argv.includes(name);
 }
 
-// The non-flag entries of `argv` (user arguments only, e.g.
-// process.argv.slice(2)). A bare `--name` consumes the next entry as its
-// value unless it is in `booleanFlags`; `--name=value` consumes nothing.
-export function positionalArgs(argv, booleanFlags) {
-  return argv.filter((arg, index) => {
-    if (arg.startsWith('--')) return false;
-    const prev = index > 0 ? argv[index - 1] : '';
-    return !(prev.startsWith('--') && !prev.includes('=') && !booleanFlags.has(prev));
-  });
-}
-
-// A numeric option that keeps a deliberate 0 (or negative): only a missing,
-// blank or non-numeric value takes the fallback.
-export function numArg(name, fallback, argv = process.argv) {
-  const raw = argValue(name, null, argv);
-  if (raw == null || raw.trim() === '') return fallback;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : fallback;
-}
-
 // A positive-integer option: a missing, non-numeric or non-positive value
 // keeps the fallback, so a typo degrades to the documented default instead of
 // silently running with NaN.

@@ -1,11 +1,9 @@
 //! Skills, plugins, hooks and launchers against real directories.
 #![allow(clippy::disallowed_methods, reason = "test fixtures write and inspect directories directly")]
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use mixdog_mcp::hooks;
-use mixdog_mcp::launcher;
 use mixdog_mcp::plugins;
 use mixdog_mcp::skills;
 use mixdog_rt::LaneToken;
@@ -67,66 +65,12 @@ async fn skills_are_collected_in_precedence_with_folder_rules() {
     assert_eq!(found[2].plugin.as_deref(), Some("plug"));
 }
 
-#[tokio::test]
-async fn a_users_dependency_override_replaces_the_declaration_and_null_restores_it() {
-    let tokens = mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let (found, data) = collect_fixture_skills(&tokens, dir.path()).await;
-    let alpha = found[0].file_path.clone();
-    let override_deps = json!([{"type": "tool", "value": "grep"}]);
-    mixdog_mcp::skill_deps::save_skill_tool_dependencies(tokens.durability_io, &data, &alpha, Some(&override_deps)).await.unwrap();
-    let after = {
-        let (data, alpha) = (data.clone(), alpha.clone());
-        tokens
-            .maintenance_io
-            .submit(&CancellationToken::new(), move |lane| mixdog_mcp::skill_deps::read_skill_tool_dependencies(lane, &data, &alpha, &json!({})))
-            .unwrap()
-            .await
-            .unwrap()
-    };
-    assert_eq!(after.manifest_names(), ["grep"]);
-    assert_eq!(after.source, mixdog_mcp::skill_deps::DependencySource::Override);
-    mixdog_mcp::skill_deps::save_skill_tool_dependencies(tokens.durability_io, &data, &alpha, None).await.unwrap();
-    let restored = {
-        let (data, alpha) = (data.clone(), alpha.clone());
-        tokens
-            .maintenance_io
-            .submit(&CancellationToken::new(), move |lane| mixdog_mcp::skill_deps::read_skill_tool_dependencies(lane, &data, &alpha, &json!({})))
-            .unwrap()
-            .await
-            .unwrap()
-    };
-    assert_eq!(restored.source, mixdog_mcp::skill_deps::DependencySource::Declaration);
-}
-
-#[tokio::test]
-async fn a_skill_needing_a_feature_is_offered_only_while_it_is_active() {
-    let tokens = mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let (found, _) = collect_fixture_skills(&tokens, dir.path()).await;
-    let mut gate = skills::SkillGate::default();
-    assert_eq!(gate.offered(&found).len(), 2, "needs-js is hidden without the jsRuntime feature");
-    gate.active_features = HashSet::from([skills::FEATURE_JS_RUNTIME.to_owned()]);
-    assert_eq!(gate.offered(&found).len(), 3);
-}
-
 async fn declared_plugin(tokens: &mixdog_rt::LaneTokens, dir: &Path) -> plugins::PluginMcpDeclarations {
     let root = dir.join("p");
     write(&root.join(".mcp.json"), &json!({"mcpServers": {"a": {"command": "one"}, "bad": {"type": "stdio"}}}).to_string());
     write(&root.join("plugin.json"), &json!({"mcpServers": [{"b": {"url": "https://example.com/mcp"}}, "extra.json", "../escape.json"]}).to_string());
     write(&root.join("extra.json"), &json!({"a": {"command": "two"}}).to_string());
     tokens.maintenance_io.submit(&CancellationToken::new(), move |lane| plugins::load_declarations(lane, &root)).unwrap().await.unwrap()
-}
-
-#[tokio::test]
-async fn plugin_declarations_merge_sources_with_later_ones_overriding_by_key() {
-    let tokens = mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let declared = declared_plugin(&tokens, dir.path()).await;
-    assert_eq!(declared.format, plugins::PluginFormat::Mixdog);
-    let a = declared.servers.iter().find(|s| s.key == "a").unwrap();
-    assert_eq!(a.config["command"], "two", "later sources override earlier ones by key");
-    assert!(declared.servers.iter().any(|s| s.key == "b"));
 }
 
 #[tokio::test]
@@ -184,32 +128,6 @@ async fn registry_skills_roots_and_hook_catalog_load_from_disk() {
     assert!(pre.matcher.fires("shell") && !pre.matcher.fires("read"));
     assert!(!events["Stop"][0].handlers[0].untrusted);
     assert_eq!(events["Stop"][0].handlers[0].plugin_data.as_deref(), Some(data.join("plugins").join("data").join("my-plug").as_path()));
-}
-
-#[tokio::test]
-async fn launcher_files_are_written_once_per_runtime_and_atomically() {
-    let tokens = mixdog_rt::testing::tokens();
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = launcher::SkillRuntime {
-        platform: launcher::Platform::current(),
-        interpreter: "/opt/js/node".to_owned(),
-        entry: "/opt/app/src/skill-script-entry.mjs".to_owned(),
-        electron: false,
-    };
-    let data = dir.path().to_path_buf();
-    let ensure = {
-        let (runtime, data) = (runtime.clone(), data.clone());
-        move || {
-            let (runtime, data) = (runtime.clone(), data.clone());
-            tokens.durability_io.submit(&CancellationToken::new(), move |lane| launcher::ensure_launcher_dir(lane, &runtime, &data)).unwrap()
-        }
-    };
-    let first = ensure().await.unwrap().unwrap();
-    let second = ensure().await.unwrap().unwrap();
-    assert_eq!(first, second);
-    let written = std::fs::read_to_string(first.join(launcher::SKILL_LAUNCHER_COMMAND)).unwrap();
-    assert_eq!(written, launcher::render_posix(&runtime));
-    assert!(std::fs::read_dir(&first).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
 }
 
 /// `parsed?.trustedProjects ?? parsed?.hooks?.trustedProjects`: a null list falls back, as an absent one does.

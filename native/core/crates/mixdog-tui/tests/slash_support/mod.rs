@@ -12,8 +12,7 @@ use mixdog_term::paste::{PastedImage, PromptContent, PromptPart};
 use mixdog_tui::app::AppCtx;
 use mixdog_tui::pickers::PickerKind;
 use mixdog_tui::slash::host::{CommittedClear, Opener, PromptSurface, SlashHost, SlashState, SubmitOptions, TextPrompt, Tone};
-use mixdog_tui::slash::workflow_cycle::{CycleGuard, TabCycleOverlays, workflow_tab_cycle};
-use mixdog_tui::slash::{run_slash_command, stop_prompt_cancel, stop_prompt_select};
+use mixdog_tui::slash::{stop_prompt_cancel, stop_prompt_select};
 use mixdog_tui::surface::{SurfaceClaim, SurfaceKind};
 use serde_json::{Map, Value, json};
 
@@ -378,9 +377,9 @@ impl SlashHost for Fake {
         self.log.push(json!(["btw", question]));
     }
 
-    fn run_doctor(&mut self) -> Result<(), String> {
+    fn run_doctor(&mut self) -> Result<bool, String> {
         self.log.push(json!(["doctor"]));
-        self.doctor_fails.clone().map_or(Ok(()), Err)
+        self.doctor_fails.clone().map_or(Ok(true), Err)
     }
 
     fn request_exit(&mut self) {
@@ -504,102 +503,4 @@ impl SlashHost for Fake {
             None => Ok(self.submit_result.clone().unwrap_or(json!(true))),
         }
     }
-}
-
-/// Builds the fake of a recorded scenario from its spec.
-pub fn fake_from_spec(spec: &Value) -> Fake {
-    let mut fake = Fake::new();
-    if let Some(state) = spec.get("state").and_then(Value::as_object) {
-        fake.state.busy = state.get("busy").and_then(Value::as_bool).unwrap_or(false);
-        fake.state.command_busy = state.get("commandBusy").and_then(Value::as_bool).unwrap_or(false);
-        if let Some(workflow) = state.get("workflow") {
-            fake.state.workflow = workflow.clone();
-        }
-    }
-    for (name, reply) in spec.get("store").and_then(Value::as_object).into_iter().flatten() {
-        let scripted = match reply.get("err") {
-            Some(error) => Err(error.as_str().unwrap_or_default().to_owned()),
-            None => Ok(reply.get("ok").cloned().unwrap_or(Value::Null)),
-        };
-        fake.script(name, scripted);
-    }
-    fake.clock = spec.get("clock").and_then(Value::as_u64).unwrap_or(0);
-    fake.provider = spec.get("providerPrompt").filter(|prompt| !prompt.is_null()).map(prompt_from);
-    fake.settings = spec.get("settingsPrompt").filter(|prompt| !prompt.is_null()).map(prompt_from);
-    for (id, image) in spec.get("pastedImages").and_then(Value::as_object).into_iter().flatten() {
-        let id: u64 = id.parse().unwrap_or(0);
-        if image.get("type").and_then(Value::as_str) != Some("image") {
-            fake.untyped_images.insert(image.get("id").and_then(Value::as_u64).unwrap_or(id));
-        }
-        fake.images.insert(
-            id,
-            PastedImage {
-                id: image.get("id").and_then(Value::as_u64).unwrap_or(id),
-                content: image.get("content").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                media_type: image.get("mediaType").and_then(Value::as_str).map(str::to_owned),
-                metadata_text: image.get("metadataText").and_then(Value::as_str).map(str::to_owned),
-            },
-        );
-    }
-    for (id, text) in spec.get("pastedTexts").and_then(Value::as_object).into_iter().flatten() {
-        fake.texts.insert(id.parse().unwrap_or(0), text.as_str().unwrap_or_default().to_owned());
-    }
-    fake.open_fails =
-        spec.get("openFails").and_then(Value::as_array).map(|names| names.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-    fake.doctor_fails = spec.get("doctorFails").and_then(Value::as_str).map(str::to_owned);
-    fake.submit_result = spec.get("submitResult").cloned();
-    fake.submit_sync = spec.get("submitSync").and_then(Value::as_bool).unwrap_or(false);
-    fake.submit_error = spec.get("submitError").and_then(Value::as_str).map(str::to_owned);
-    fake
-}
-
-/// The outcome of one scenario.
-pub struct Outcome {
-    pub log: Vec<Value>,
-    pub paste: Vec<Value>,
-    pub returns: Vec<Value>,
-}
-
-/// Plays the steps of a recorded scenario on the Rust code.
-pub fn play(spec: &Value) -> Outcome {
-    let mut fake = fake_from_spec(spec);
-    let mut guard = CycleGuard::default();
-    let mut gate = mixdog_tui::slash::ui_open::UiOpenGate::default();
-    let mut returns = Vec::new();
-    for step in spec["steps"].as_array().into_iter().flatten() {
-        let kind = step[0].as_str().unwrap_or_default();
-        let (a, b) = (&step[1], &step[2]);
-        let mut timed = false;
-        match kind {
-            "run" => returns.push(json!(run_slash_command(&mut fake, a.as_str().unwrap_or_default(), b.as_str().unwrap_or_default()))),
-            "submit" => returns.push(json!(mixdog_tui::slash::on_submit(&mut fake, a.as_str().unwrap_or_default()))),
-            "select" => fake.select(a.as_str().unwrap_or_default()),
-            "cancel" => fake.cancel(),
-            "commit" => fake.commit(),
-            "tick" => fake.clock += a.as_u64().unwrap_or(0),
-            "cycle" => {
-                timed = true;
-                returns.push(json!(mixdog_tui::slash::workflow_cycle::cycle_workflow_from_prompt(&mut fake, &mut guard)));
-            }
-            "tab" => {
-                timed = true;
-                let on = |key: &str| a.get(key).and_then(Value::as_bool).unwrap_or(false);
-                let overlays = TabCycleOverlays {
-                    slash_palette_open: on("slashPaletteOpen"),
-                    tool_approval: on("toolApproval"),
-                    picker: on("picker"),
-                    settings_prompt: on("settingsPrompt"),
-                    provider_prompt: on("providerPrompt"),
-                    context_panel: on("contextPanel"),
-                    usage_panel: on("usagePanel"),
-                };
-                returns.push(json!(workflow_tab_cycle(&mut fake, &mut guard, overlays)));
-            }
-            "uiopen" => gate.run(&mut fake, a),
-            other => panic!("unknown step {other}"),
-        }
-        let shown = if timed { json!([guard.pending, guard.last_at]) } else { Value::Null };
-        fake.log.push(json!(["state", {"guard": shown}]));
-    }
-    Outcome { log: fake.log, paste: fake.paste, returns }
 }

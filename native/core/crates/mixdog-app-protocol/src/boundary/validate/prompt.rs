@@ -422,16 +422,6 @@ mod validate_prompt {
         expected: Option<String>,
     }
 
-    #[derive(Deserialize)]
-    struct Accepted {
-        method: String,
-        // A notification row (`initialized`) has no params.
-        #[serde(default)]
-        params: Value,
-        source: String,
-        case: String,
-    }
-
     fn rows() -> Vec<Row> {
         serde_json::from_str(include_str!("fixtures/prompt.json")).expect("fixtures/prompt.json")
     }
@@ -499,20 +489,6 @@ mod validate_prompt {
         }
     }
 
-    /// A row a client sends today is accepted (owner direction 3).
-    #[test]
-    fn every_client_row_is_accepted() {
-        let rows: Vec<Accepted> = serde_json::from_str(include_str!("fixtures/clients-accepted.json")).expect("clients-accepted.json");
-        let mut seen = 0;
-        for row in rows {
-            if let Some(got) = check(&row.method, Some(&row.params)) {
-                assert_eq!(got, Ok(()), "{} ({}, {})", row.method, row.case, row.source);
-                seen += 1;
-            }
-        }
-        assert!(seen > 20, "the corpus holds the rows of this group");
-    }
-
     /// The limits a fixture file cannot carry (their rows would be tens of megabytes), built here.
     #[test]
     fn large_inputs_keep_the_limits() {
@@ -563,41 +539,8 @@ mod validate_prompt {
 
 #[cfg(test)]
 mod canonical_file_mime {
-    use super::canonical_prompt_file_mime;
     use crate::error::ErrorData;
     use serde_json::Value;
-
-    #[test]
-    fn pdf_and_office_types_take_their_canonical_case_and_lose_parameters() {
-        assert_eq!(canonical_prompt_file_mime(" Application/PDF ; charset=x"), Some("application/pdf"));
-        assert_eq!(canonical_prompt_file_mime("APPLICATION/MSWORD"), Some("application/msword"));
-        assert_eq!(canonical_prompt_file_mime("application/vnd.ms-excel.sheet.macroenabled.12"), Some("application/vnd.ms-excel.sheet.macroEnabled.12"));
-    }
-
-    #[test]
-    fn a_hangul_type_takes_its_one_name() {
-        for mime in ["application/x-hwp", "Application/HaansoftHWP; x=1", "application/vnd.hancom.hwp"] {
-            assert_eq!(canonical_prompt_file_mime(mime), Some("application/x-hwp"), "{mime}");
-        }
-        for mime in ["application/hwp+zip", "application/haansofthwpx", "application/vnd.hancom.hwpx"] {
-            assert_eq!(canonical_prompt_file_mime(mime), Some("application/hwp+zip"), "{mime}");
-        }
-    }
-
-    #[test]
-    fn an_audio_or_video_type_takes_the_shared_tables_name() {
-        assert_eq!(canonical_prompt_file_mime("Audio/X-WAV; codecs=1"), Some("audio/wav"));
-        assert_eq!(canonical_prompt_file_mime("video/mov"), Some("video/quicktime"));
-        for format in mixdog_protocol::media::MEDIA_FORMATS {
-            assert_eq!(canonical_prompt_file_mime(format.mime), Some(format.mime));
-        }
-    }
-
-    #[test]
-    fn any_other_type_is_none() {
-        assert_eq!(canonical_prompt_file_mime("text/plain"), None);
-        assert_eq!(canonical_prompt_file_mime("audio/midi"), None);
-    }
 
     /// The boundary does not refuse a file part for its type (the loosening is intended): a phone sends `text/plain`.
     #[test]

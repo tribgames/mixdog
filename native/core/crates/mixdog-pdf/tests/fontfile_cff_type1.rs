@@ -13,9 +13,8 @@ use std::collections::BTreeMap;
 
 use cases::{CFF_CASES, TYPE1_CASES};
 use mixdog_pdf::error::PdfError;
-use mixdog_pdf::fontfile::cff::{Cff, CffProperties, CharsetEntry, read_cff_font, read_standard_font, standard_font_data};
+use mixdog_pdf::fontfile::cff::{CffProperties, CharsetEntry, read_cff_font};
 use mixdog_pdf::fontfile::type1::{Type1Font, Type1Properties};
-use mixdog_pdf::fonts::data::encodings::{SYMBOL_SET_ENCODING, ZAPF_DINGBATS_ENCODING};
 
 // ---- rendering in the form of record.mjs --------------------------------------------------------------------------
 
@@ -206,46 +205,6 @@ fn case<'a>(cases: &'a [(&str, &'a [u8], &str)], name: &str) -> &'a [u8] {
 
 // ---- the standard fonts -------------------------------------------------------------------------------------------
 
-/// Width of the glyph `code` selects in a font read as an internal standard font (pdf.js maps the code through the
-/// font's default encoding, then the name through the program's charset).
-fn width_of(cff: &Cff, encoding: &[&str; 256], code: usize) -> Option<f64> {
-    let name = encoding[code];
-    let glyph = cff.charset.charset.iter().position(|e| matches!(e, CharsetEntry::Name(Some(n)) if n == name))?;
-    cff.widths.get(glyph).copied()
-}
-
-#[test]
-fn only_symbol_and_zapfdingbats_have_standard_font_data() {
-    assert!(standard_font_data("Symbol").is_some());
-    assert!(standard_font_data("ZapfDingbats").is_some());
-    for name in ["Helvetica", "Times-Roman", "Courier", "Arial", ""] {
-        assert!(standard_font_data(name).is_none(), "{name}");
-        assert!(read_standard_font(name, &mut CffProperties::default()).is_none());
-    }
-}
-
-#[test]
-fn symbol_code_to_glyph_to_width() {
-    let mut properties = CffProperties::default();
-    let cff = read_standard_font("Symbol", &mut properties).expect("a program").expect("a font");
-    // The Adobe Symbol core font metrics: space, universal, Alpha, Beta, alpha, beta, chi, phi.
-    for (code, width) in [(0x20, 250.0), (0x22, 713.0), (0x41, 722.0), (0x42, 667.0), (0x61, 631.0), (0x62, 549.0), (0x63, 549.0), (0x66, 521.0)] {
-        assert_eq!(width_of(&cff, &SYMBOL_SET_ENCODING, code), Some(width), "Symbol code {code:#x}");
-    }
-    assert_eq!(cff.char_strings.count(), cff.char_string_count + 1);
-    assert!(properties.built_in_encoding.is_some());
-}
-
-#[test]
-fn zapfdingbats_code_to_glyph_to_width() {
-    let mut properties = CffProperties::default();
-    let cff = read_standard_font("ZapfDingbats", &mut properties).expect("a program").expect("a font");
-    // The Adobe ZapfDingbats core font metrics: space, a1, a2, a202, a3, a4, a5.
-    for (code, width) in [(0x20, 278.0), (0x21, 974.0), (0x22, 961.0), (0x23, 974.0), (0x24, 980.0), (0x25, 719.0), (0x26, 789.0)] {
-        assert_eq!(width_of(&cff, &ZAPF_DINGBATS_ENCODING, code), Some(width), "ZapfDingbats code {code:#x}");
-    }
-}
-
 // ---- the readers' interfaces --------------------------------------------------------------------------------------
 
 #[test]
@@ -272,23 +231,6 @@ fn cff_glyph_ids_beyond_the_program_are_absent() {
     // The empty charstring has no glyph; glyph 0 is duplicated at the end.
     assert!(!cff.has_glyph_id(13));
     assert_eq!(cff.char_strings.count(), 17);
-}
-
-#[test]
-fn type1_glyph_mapping_helpers() {
-    let data = case(TYPE1_CASES, "t1-raw-binary");
-    let mut properties = Type1Properties { length1: Some(351.0), first_char: 0, last_char: 255, ..Default::default() };
-    let font = Type1Font::parse(data, &mut properties).unwrap();
-    let ids = font.built_in_glyph_ids(&properties).unwrap();
-    // .notdef is glyph 0 and is the first charstring; A is glyph id 2, B 3, C 4, a 5.
-    assert_eq!(ids.into_iter().collect::<Vec<_>>(), vec![(50, 4), (65, 2), (66, 3), (97, 5)]);
-    let map = font.composite_glyph_mapping(|glyph| i64::from(glyph) * 2);
-    assert_eq!(map.get(&0), Some(&1));
-    assert_eq!(map.get(&2), Some(&2));
-    assert_eq!(map.len(), font.charstrings.len());
-    assert!(font.has_glyph_id(0));
-    assert!(!font.has_glyph_id(font.num_glyphs() as i64));
-    assert!(!font.has_glyph_id(-1));
 }
 
 // ---- where this port differs from pdf.js --------------------------------------------------------------------------

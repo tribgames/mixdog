@@ -2,6 +2,12 @@
 
 Skip steps already covered by the evidence you have.
 
+<!-- tools: read, grep, glob, list, code_graph -->
+- Look at files with those of `read`, `grep`, `glob`, `list` and `code_graph`
+  you have, never with shell commands such as `cat`, `sed -n`, `rg`, `ls` or
+  `Get-Content`.
+<!-- tools: shell -->
+- The shell is for builds, tests, git, programs, and computation no tool offers.
 - Narrow remaining candidates with `list` (directory entries), `find` (path
   fragments), or `glob` (path patterns).
 - Gather context with `grep` (text, regex, or unindexed code) or `code_graph`

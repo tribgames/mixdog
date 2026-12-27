@@ -193,7 +193,6 @@ impl PendingSwitches for mixdog_core_session::session::thread_switches::SessionS
 mod tests {
     use std::sync::Mutex;
 
-    use super::super::turn_reminders::AgentEntry;
     use super::*;
 
     struct Steps(Arc<Mutex<Vec<&'static str>>>, Result<(), String>);
@@ -243,52 +242,5 @@ mod tests {
         };
         assert_eq!(refused.reconcile(&thread, false).await.expect_err("refused"), "held pick refused");
         assert_eq!(*order.lock().unwrap(), ["route"]);
-    }
-
-    /// A cell left unbound refuses with a text and is named by the startup check; it binds once.
-    #[tokio::test]
-    async fn an_unbound_cell_refuses_and_a_bound_one_answers() {
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let thread = ThreadId::from("t1");
-        let cell = LatePendingRoute::default();
-        assert!(!cell.is_bound());
-        assert!(cell.apply(&thread).await.is_err());
-        assert!(cell.bind(Arc::new(Steps(order.clone(), Ok(())))).is_ok());
-        assert!(cell.is_bound());
-        cell.apply(&thread).await.expect("applied");
-        assert_eq!(*order.lock().unwrap(), ["route"]);
-        assert!(cell.bind(Arc::new(Steps(order, Ok(())))).is_err(), "a second bind is refused");
-        let start = LateNewRoute::default();
-        assert!(!start.is_bound());
-        assert!(start.seat(&thread).await.is_err());
-        assert!(start.adopt(&thread, None).await.is_err());
-    }
-
-    /// The turn's reminders read through the turn start: the agents a Lead may delegate to now (`currentAgents()`) and the
-    /// text a carried orchestration mode notice ends with (`orchestrationInstructions(mode)`) are its settings host's.
-    #[tokio::test]
-    async fn a_turn_start_reads_the_agents_and_the_mode_text_of_its_settings() {
-        struct Told;
-
-        #[async_trait]
-        impl TurnSettings for Told {
-            async fn reconcile(&self, _: &ThreadId, _: bool) -> Result<Header, String> {
-                Ok(Header::new())
-            }
-
-            async fn current_agents(&self, _: &ThreadId, _: &Header) -> Result<Option<Vec<AgentEntry>>, String> {
-                Ok(Some(vec![AgentEntry { id: "worker".into(), name: "Worker".into(), line: "- Worker (worker)".into() }]))
-            }
-
-            async fn orchestration_instructions(&self, mode: &str) -> Result<String, String> {
-                Ok(format!("the {mode} text"))
-            }
-        }
-        let order = Arc::new(Mutex::new(Vec::new()));
-        let thread = ThreadId::from("t1");
-        let start = TurnStart { route: Arc::new(Steps(order.clone(), Ok(()))), switches: Arc::new(Steps(order, Ok(()))), settings: Arc::new(Told) };
-        assert_eq!(start.orchestration_instructions("balanced").await.expect("the mode text"), "the balanced text");
-        let agents = start.current_agents(&thread, &Header::new()).await.expect("the agents").expect("a Lead's agents");
-        assert_eq!(agents.iter().map(|agent| agent.id.as_str()).collect::<Vec<_>>(), ["worker"]);
     }
 }

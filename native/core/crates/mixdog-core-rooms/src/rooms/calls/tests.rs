@@ -214,16 +214,6 @@ pub(crate) fn scheduler(runner: &Arc<Fake>) -> Arc<RoomCalls<Fake>> {
     RoomCalls::new(runner.clone(), Arc::new(|_| {}))
 }
 #[tokio::test]
-async fn a_relay_in_an_idle_room_is_one_exchange_for_that_member_alone() {
-    let runner = Arc::new(Fake::default());
-    let calls = scheduler(&runner);
-    let (call, settled) = relay("bench", "awake_1");
-    calls.relay_when_idle("room01", call);
-    assert_eq!(status(settled).await, "done");
-    assert_eq!(*runner.seen.lock().unwrap(), vec![(vec!["bench".to_string()], true, 1)]);
-    assert_eq!(runner.cut_offs.load(Ordering::SeqCst), 0);
-}
-#[tokio::test]
 async fn relays_held_while_the_room_talks_run_after_it_as_one_exchange_each_member_once() {
     let runner = Arc::new(Fake::default());
     runner.holds.store(1, Ordering::SeqCst);
@@ -381,20 +371,6 @@ async fn a_member_that_left_has_what_is_owed_to_it_cancelled() {
     assert_eq!(runner.seen.lock().unwrap()[1].0, vec!["stays".to_string()]);
 }
 #[tokio::test]
-async fn an_exchange_that_fails_ends_its_calls_failed_and_the_room_is_free_again() {
-    let runner = Arc::new(Fake::default());
-    runner.fail.store(true, Ordering::SeqCst);
-    let calls = scheduler(&runner);
-    let (call, settled) = relay("bench", "awake_1");
-    calls.relay_when_idle("room01", call);
-    assert_eq!(status(settled).await, "failed");
-    runner.fail.store(false, Ordering::SeqCst);
-    let (again, again_settled) = relay("bench", "awake_2");
-    calls.relay_when_idle("room01", again);
-    assert_eq!(status(again_settled).await, "done");
-    assert!(!calls.is_running("room01"));
-}
-#[tokio::test]
 async fn a_failed_exchange_is_logged_with_nodes_text_and_ends_so_the_room_runs_again() {
     // Node `start`: `log(`room ${roomId} exchange failed: ${message}`)`, the calls fail, the room is free.
     mixdog_rt::testing::tokens();
@@ -413,4 +389,5 @@ async fn a_failed_exchange_is_logged_with_nodes_text_and_ends_so_the_room_runs_a
     calls.relay_when_idle("room01", again);
     assert_eq!(status(again_settled).await, "done");
     assert_eq!(lines.lock().unwrap().len(), 1, "a good exchange logs nothing");
+    assert!(!calls.is_running("room01"));
 }

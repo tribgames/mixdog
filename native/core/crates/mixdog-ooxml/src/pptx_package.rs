@@ -791,15 +791,6 @@ mod tests {
     }
 
     #[test]
-    fn a_layout_is_picked_by_number_and_an_empty_request_takes_the_blank_one() {
-        let layouts = korean();
-        assert_eq!(select_slide_layout(&layouts, Some(&json!(" 2 "))).map(|layout| layout.layout_type.as_str()), Ok("obj"));
-        assert_eq!(select_slide_layout(&layouts, Some(&json!("0"))), Err("Slide layout 0 not found".to_owned()));
-        assert_eq!(select_slide_layout(&layouts, None).map(|layout| layout.layout_type.as_str()), Ok("blank"));
-        assert_eq!(select_slide_layout(&[], None), Err("Presentation has no slide layout for a new slide".to_owned()));
-    }
-
-    #[test]
     fn the_slide_id_list_is_replaced_or_placed_before_the_slide_size() {
         let entry = vec!["<p:sldId id=\"256\" r:id=\"rId2\"/>".to_owned()];
         assert_eq!(

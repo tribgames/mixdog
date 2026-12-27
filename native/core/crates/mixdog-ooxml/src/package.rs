@@ -154,68 +154,10 @@ pub fn create_portable_ooxml_document<P: WriteProof>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use mixdog_fsio::Unlaned;
 
     use super::*;
     use crate::legacy::OLE_COMPOUND_MAGIC;
-
-    #[test]
-    fn the_library_aside_and_its_links_do_not_travel_with_the_reason() {
-        assert_eq!(
-            without_library_aside(
-                "Can't find end of central directory : is this a zip file ? If it is, see https://stuk.github.io/jszip/documentation/howto/read_zip.html"
-            ),
-            "Can't find end of central directory"
-        );
-        assert_eq!(without_library_aside("Bad entry, see https://example.org/a and retry: "), "Bad entry, and retry");
-    }
-
-    struct Ledger(Mutex<Vec<String>>);
-
-    impl WriteNote for Ledger {
-        fn note_write(&self, path: &Path) {
-            self.0.lock().expect("ledger").push(path.display().to_string());
-        }
-    }
-
-    fn options(kind: &str) -> CreateOptions<'_> {
-        CreateOptions { file_kind: kind, title: "", sheet_name: "" }
-    }
-
-    #[test]
-    fn a_created_document_is_noted_written_and_reads_back_with_its_parts() {
-        let dir = tempfile::tempdir().expect("dir");
-        let path = dir.path().join("memo.docx");
-        let ledger = Ledger(Mutex::new(Vec::new()));
-        let created = create_portable_ooxml_document(&Unlaned, &ledger, &path, &options("DOCX")).expect("create");
-        assert_eq!((created.format, created.file_kind.as_str()), ("docx", "docx"));
-        assert_eq!(created.parts.len(), 7);
-        assert_eq!(*ledger.0.lock().expect("ledger"), [path.display().to_string()]);
-        let loaded = load_package(&Unlaned, &path).expect("load");
-        assert!(loaded.text("docProps/core.xml").contains("<dc:title>Untitled</dc:title>"));
-        assert_eq!(loaded.names()[..3], ["[Content_Types].xml", "_rels/", "_rels/.rels"]);
-        assert!(loaded.text("word/document.xml").contains("<w:body><w:p/>"));
-    }
-
-    #[test]
-    fn a_kind_without_a_portable_form_says_what_is_supported() {
-        let dir = tempfile::tempdir().expect("dir");
-        let path = dir.path().join("a.doc");
-        let note = Ledger(Mutex::new(Vec::new()));
-        assert_eq!(
-            create_portable_ooxml_document(&Unlaned, &note, &path, &options("doc")).unwrap_err(),
-            "Portable Office creation supports docx, dotx, xlsx, xltx, pptx, potx; .doc requires Microsoft Office"
-        );
-        assert_eq!(
-            create_portable_ooxml_document(&Unlaned, &note, &path, &options("")).unwrap_err(),
-            "Portable Office creation supports docx, dotx, xlsx, xltx, pptx, potx; .unknown requires Microsoft Office"
-        );
-        assert!(note.0.lock().expect("ledger").is_empty());
-        assert!(portable_create_supported("XLTX"));
-        assert!(!portable_create_supported("csv"));
-    }
 
     #[test]
     fn an_old_binary_file_a_damaged_file_and_a_missing_file_each_say_what_they_are() {

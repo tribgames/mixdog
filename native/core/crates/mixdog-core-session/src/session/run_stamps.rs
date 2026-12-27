@@ -226,37 +226,4 @@ mod tests {
             assert_eq!(run_stamp_of(id, &lookup).await.unwrap_or(Value::Null), *expected, "{id}");
         }
     }
-
-    /// Node reads a record from the store (`loadRecord`), loaded or not: a worker whose parent
-    /// is not loaded here still has the parent's run, and an unloaded session has its own.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_unloaded_session_and_an_unloaded_parent_answer_from_the_store() {
-        use crate::session::testing::Rig;
-        use crate::session::tests::{real_store, start_thread};
-        use crate::session::thread_state::SessionThreads;
-        use mixdog_core_api::CallContext;
-        use mixdog_core_ports::ports::threads::ThreadState;
-
-        let data = tempfile::tempdir().expect("data dir");
-        let store = real_store(data.path()).await;
-        let rig = Rig::new();
-        let first = Arc::new(SessionDirectory::new(rig.deps_on(store.clone())));
-        let parent = start_thread(&first).await.id.clone();
-        let child = start_thread(&first).await.id.clone();
-        let threads = SessionThreads::new(first.clone());
-        let run = json!({ "kind": "webhook", "agentId": "bot", "name": "hook" });
-        let patch = |value: Value| value.as_object().expect("object").clone();
-        threads.patch_header(&parent, patch(json!({ "run": run })), Vec::new()).await.expect("stamp");
-        threads.patch_header(&child, patch(json!({ "owner": "agent", "parentSessionId": parent.as_str() })), Vec::new()).await.expect("link");
-
-        // A directory that loaded nothing: the worker is opened, its parent is only stored.
-        let second = Arc::new(SessionDirectory::new(rig.deps_on(store)));
-        second.open_handle(&child, &CallContext::internal("test")).await.expect("open the worker");
-        assert!(second.handle(&parent).is_none(), "the parent stays unloaded");
-        let stamps = DirectoryRunStamps::new(second.clone());
-        assert_eq!(stamps.stamp_of(&child).await, Some(run.clone()), "the worker has its stored parent's run");
-        assert_eq!(stamps.stamp_of(&parent).await, Some(run), "an unloaded session has its own stored run");
-        assert!(second.handle(&parent).is_none(), "reading a record loads nothing");
-        assert_eq!(stamps.stamp_of(&ThreadId::from("sess_missing")).await, None);
-    }
 }

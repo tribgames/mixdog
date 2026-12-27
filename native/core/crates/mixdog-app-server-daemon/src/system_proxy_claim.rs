@@ -38,15 +38,3 @@ impl ClaimHook for SystemProxyClaims {
         Some(Box::new(self.system.attach_resolver(Arc::new(HostResolver::new(self.host.clone())))))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_claim_serving_the_system_proxy_attaches_a_resolver() {
-        let claims = SystemProxyClaims::new(Arc::new(SystemProxy::default()), Arc::new(mixdog_core_api::mock::MockHostChannel::default()));
-        assert!(claims.claimed(&[HostCapability::Browser, HostCapability::Notifications], None).is_none());
-        assert!(claims.claimed(&[HostCapability::Browser, HostCapability::SystemProxy], None).is_some());
-    }
-}

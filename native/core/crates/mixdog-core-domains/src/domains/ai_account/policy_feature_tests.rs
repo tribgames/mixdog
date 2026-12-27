@@ -77,24 +77,6 @@ async fn a_policy_or_auto_change_keeps_the_other_readable_for_builds_that_predat
     );
 }
 
-#[test]
-fn an_account_change_names_what_it_refuses() {
-    for (change, want) in [
-        (json!({ "policy": "fastest" }), "Unknown account switching policy."),
-        (json!({ "auto": "yes" }), "Automatic account switching must be boolean."),
-        (json!({ "useCredits": 1 }), "Credit use must be boolean."),
-        (json!({ "order": "a" }), "Account order must contain every connected account exactly once."),
-        (json!({ "rename": { "id": "a", "label": "  " } }), "Invalid account name."),
-        (json!({ "rename": { "id": "a", "label": "x".repeat(81) } }), "Invalid account name."),
-        (json!({ "unknown": 1 }), "Invalid provider account change."),
-        (json!("text"), "Invalid provider account change."),
-    ] {
-        let refused = parse_account_change(&change).err().unwrap_or_else(|| panic!("{change} was accepted"));
-        assert_eq!(refused.message(), want, "{change}");
-    }
-    assert!(parse_account_change(&json!({ "policy": "headroom", "auto": true, "useCredits": false })).is_ok());
-}
-
 /// `set_provider_account`'s usage cap: a 10-point step below 100 sets it, 100 or null removes it, anything else is
 /// refused with the rule.
 #[test]

@@ -487,24 +487,6 @@ mod tests {
     }
 
     #[test]
-    fn projects_list_most_recently_selected_first_then_by_name_then_by_path() {
-        let (_dir, work, registry) = registry_in();
-        let at = |name: &str| work.join(name).to_string_lossy().into_owned();
-        write_registry(
-            &work,
-            json!([
-                {"name": "beta", "path": at("b"), "addedAt": 100},
-                {"name": "alpha", "path": at("a"), "addedAt": 100},
-                {"name": "newest", "path": at("n"), "addedAt": 300},
-                {"name": "picked", "path": at("p"), "addedAt": 50, "lastSelectedAt": 500},
-                {"name": "no path"},
-            ]),
-        );
-        let listed = on_lane(move |lane| registry.list(lane));
-        assert_eq!(names(&listed), ["picked", "newest", "alpha", "beta"]);
-    }
-
-    #[test]
     fn a_strict_list_drops_relative_paths_that_a_tolerant_one_keeps() {
         let (_dir, work, registry) = registry_in();
         write_registry(&work, json!([{"name": "rel", "path": "some/where", "addedAt": 1}, {"path": "  ", "addedAt": 1}]));

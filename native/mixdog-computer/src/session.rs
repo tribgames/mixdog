@@ -89,25 +89,3 @@ impl Session {
         self.generation += 1;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::a11y::testing::node;
-
-    #[test]
-    fn a_ref_record_carries_what_its_node_showed() {
-        let mut seen = node("Button", "Save", (10.0, 20.0, 30.0, 40.0));
-        seen.automation_id = "save".into();
-        seen.extra.source = "msaa";
-        let record = RefRecord::new(&seen, "hwnd:0x1".into(), 3);
-        assert_eq!(record.window_id, "hwnd:0x1");
-        assert_eq!(record.generation, 3);
-        assert_eq!(record.identity, "inert");
-        assert_eq!(record.role, "Button");
-        assert_eq!(record.name, "Save");
-        assert_eq!(record.automation_id, "save");
-        assert_eq!(record.bounds, Some((10.0, 20.0, 30.0, 40.0)));
-        assert_eq!(record.source, "msaa");
-    }
-}

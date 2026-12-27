@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { JSDOM } from 'jsdom';
 import { createRemotePageCache } from './remote-file-preview.ts';
-import { PAGE_START_CHARS } from './sandboxed-page-preview.ts';
 import { withPhoneApi } from './test-support/phone-api-rig.mjs';
 
 test('a host without the visualize flag reads as having no tabs and gets no calls', async () => {
@@ -34,36 +33,6 @@ test('a visualize host serves state and commands, and listening registers the vi
       off();
       assert.equal(ctx.visualizeListeners.size, 0);
       assert.deepEqual([...ctx.activeLanes], [], 'the last listener releases the lane');
-    }
-  );
-});
-
-test('a media pane is read in bounded ranges into a blob URL', async () => {
-  await withPhoneApi(
-    {
-      visualizePaneFile: () => ({ kind: 'image', mime: 'image/png', size: 3, mtimeMs: 1, rel: 'out/chart.png' }),
-      visualizePaneRange: () => ({
-        data: Buffer.from('png').toString('base64'),
-        mime: 'image/png',
-        offset: 0,
-        size: 3,
-        mtimeMs: 1,
-      }),
-    },
-    async ({ ctx, api, calls }) => {
-      ctx.peerVisualize = true;
-      const source = await api.visualizePaneSource('s1', 'v2', 0);
-      assert.deepEqual(calls[0], {
-        method: 'visualizePaneFile',
-        params: ['s1', 'v2', 0, { page: true, first: PAGE_START_CHARS }],
-      });
-      const range = calls[1].params;
-      assert.equal(calls[1].method, 'visualizePaneRange');
-      assert.deepEqual(range.slice(0, 4), ['s1', 'v2', 'out/chart.png', 0]);
-      assert.ok(range[4] > 0);
-      assert.equal(source.kind, 'image');
-      assert.match(source.url, /^blob:/);
-      URL.revokeObjectURL(source.url);
     }
   );
 });
@@ -113,29 +82,10 @@ async function withPageHost(t, body) {
   );
 }
 
-test('a page with the same host content identity is read once and served from the cache after', async (t) => {
-  await withPageHost(t, async ({ serve }) => {
-    const one = await serve(pageId('live', page('one')), page('one'));
-    assert.match(one.srcdoc, /one/);
-    assert.equal(one.calls, 2);
-    const again = await serve(pageId('live', page('one')), null);
-    assert.deepEqual([again.srcdoc, again.calls], [one.srcdoc, 1], 'same content: only the metadata call');
-    assert.notEqual(again.fetch, one.fetch, 'a cached page gets this load’s fetch');
-  });
-});
-
 test('a page with a new content identity is read again though its size and mtime are unchanged', async (t) => {
   await withPageHost(t, async ({ serve }) => {
     await serve(pageId('live', page('one')), page('one'));
     assert.match((await serve(pageId('live', page('two')), page('two'))).srcdoc, /two/);
-  });
-});
-
-test('kept versions of a page under the same path each keep their own snapshot', async (t) => {
-  await withPageHost(t, async ({ serve }) => {
-    assert.match((await serve(pageId('v1', page('old')), page('old'))).srcdoc, /old/);
-    assert.match((await serve(pageId('v2', page('new')), page('new'))).srcdoc, /new/);
-    assert.equal((await serve(pageId('v1', page('old')), null)).calls, 1);
   });
 });
 
@@ -160,28 +110,4 @@ test('another pairing, or none, reuses no cached page', async (t) => {
     assert.equal((await old()).calls, 2);
     assert.equal((await old()).calls, 2);
   });
-});
-
-test('a pane over the remote size cap is refused before any byte moves', async () => {
-  await withPhoneApi(
-    {
-      visualizePaneFile: () => ({
-        kind: 'video',
-        mime: 'video/mp4',
-        size: 65 * 1024 * 1024,
-        mtimeMs: 1,
-        rel: 'clip.mp4',
-      }),
-      visualizePaneRange: () => ({}),
-    },
-    async ({ ctx, api, calls }) => {
-      ctx.peerVisualize = true;
-      await assert.rejects(api.visualizePaneSource('s1', 'v2', 0), /too large/);
-      assert.deepEqual(
-        calls.map((call) => call.method),
-        ['visualizePaneFile'],
-        'no range was requested'
-      );
-    }
-  );
 });

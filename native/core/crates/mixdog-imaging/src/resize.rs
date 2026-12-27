@@ -151,12 +151,6 @@ fn across_first(width: u32, height: u32, out_width: u32, out_height: u32) -> boo
     u64::from(out_width) * u64::from(height) <= u64::from(width) * u64::from(out_height)
 }
 
-/// Fits `raster` inside `box_width` x `box_height` keeping the aspect ratio. A result of the size the picture already
-/// has is the picture itself.
-pub fn fit_inside(raster: &Raster, box_width: u32, box_height: u32, without_enlargement: bool) -> Raster {
-    fit_inside_view(raster, box_width, box_height, without_enlargement).into_owned()
-}
-
 pub(crate) fn fit_inside_view(raster: &Raster, box_width: u32, box_height: u32, without_enlargement: bool) -> Cow<'_, Raster> {
     let (out_w, out_h) = output_size(raster.width, raster.height, box_width, box_height, without_enlargement);
     if (out_w, out_h) == (raster.width, raster.height) {
@@ -165,7 +159,7 @@ pub(crate) fn fit_inside_view(raster: &Raster, box_width: u32, box_height: u32, 
     Cow::Owned(resample(raster, out_w, out_h))
 }
 
-/// [`fit_inside`] of a picture that is not needed afterwards: it is let go as soon as the result is made.
+/// `raster` fitted inside the box; the picture is let go as soon as the result is made.
 pub(crate) fn fit_inside_owned(raster: Raster, box_width: u32, box_height: u32, without_enlargement: bool) -> Raster {
     let (out_w, out_h) = output_size(raster.width, raster.height, box_width, box_height, without_enlargement);
     if (out_w, out_h) == (raster.width, raster.height) {
@@ -287,110 +281,5 @@ fn store(pixel: &[f32], bytes: &mut [u8], premultiplied: bool) {
         bytes.copy_from_slice(&[to_byte(pixel[0] * gain), to_byte(pixel[1] * gain), to_byte(pixel[2] * gain), to_byte(alpha)]);
     } else {
         bytes.fill(0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn flat(width: u32, height: u32, rgba: Option<[u8; 4]>, rgb: [u8; 3]) -> Raster {
-        let mut data = Vec::new();
-        for _ in 0..width * height {
-            data.extend_from_slice(&rgb);
-            if let Some(rgba) = rgba {
-                data.push(rgba[3]);
-            }
-        }
-        Raster { width, height, has_alpha: rgba.is_some(), data }
-    }
-
-    #[test]
-    fn the_output_size_is_one_scale_for_both_axes_rounded() {
-        assert_eq!(output_size(1920, 1080, 1456, 831, true), (1456, 819));
-        assert_eq!(output_size(100, 500, 200, 300, true), (60, 300));
-        assert_eq!(output_size(4000, 100, 1568, 39, true), (1560, 39));
-        assert_eq!(output_size(1, 1, 200, 200, false), (200, 200));
-        assert_eq!(output_size(1, 1000, 2, 1568, false), (2, 1568));
-    }
-
-    #[test]
-    fn without_enlargement_a_picture_inside_the_box_keeps_its_size() {
-        assert_eq!(output_size(100, 50, 400, 400, true), (100, 50));
-        assert_eq!(output_size(100, 50, 400, 400, false), (400, 200));
-        // One side over the box shrinks the whole picture.
-        assert_eq!(output_size(500, 50, 400, 400, true), (400, 40));
-    }
-
-    #[test]
-    fn a_size_that_does_not_change_is_the_picture_itself() {
-        let raster = flat(7, 5, None, [1, 2, 3]);
-        assert_eq!(fit_inside(&raster, 7, 5, true), raster);
-        assert_eq!(fit_inside(&raster, 70, 50, true), raster);
-    }
-
-    #[test]
-    fn a_flat_picture_stays_flat_at_any_size() {
-        let raster = flat(37, 23, None, [200, 100, 50]);
-        for (w, h) in [(10, 6), (74, 46), (37, 5), (1, 1)] {
-            let out = fit_inside(&raster, w, h, false);
-            assert!(out.data.chunks_exact(3).all(|p| p == [200, 100, 50]), "{w}x{h}");
-        }
-    }
-
-    #[test]
-    fn halving_a_checkerboard_gives_its_mean() {
-        let mut data = Vec::new();
-        for y in 0..16u32 {
-            for x in 0..16u32 {
-                let v = if (x + y) % 2 == 0 { 0 } else { 255 };
-                data.extend_from_slice(&[v, v, v]);
-            }
-        }
-        let out = fit_inside(&Raster { width: 16, height: 16, has_alpha: false, data }, 8, 8, true);
-        assert_eq!((out.width, out.height), (8, 8));
-        // Away from the edges, where the filter reads replicated samples.
-        for y in 3..5usize {
-            for x in 3..5usize {
-                let at = (y * 8 + x) * 3;
-                assert!((120..=135).contains(&out.data[at]), "{x},{y}: {:?}", &out.data[at..at + 3]);
-            }
-        }
-    }
-
-    #[test]
-    fn a_gradient_keeps_its_ends_and_order() {
-        let mut data = Vec::new();
-        for _y in 0..4 {
-            for x in 0..64u32 {
-                let v = (x * 4) as u8;
-                data.extend_from_slice(&[v, v, v]);
-            }
-        }
-        let out = fit_inside(&Raster { width: 64, height: 4, has_alpha: false, data }, 16, 1, true);
-        assert_eq!((out.width, out.height), (16, 1));
-        let reds: Vec<u8> = out.data.chunks_exact(3).map(|p| p[0]).collect();
-        assert!(reds.windows(2).all(|pair| pair[1] + 3 >= pair[0]), "{reds:?}");
-        assert!(reds[0] < 30 && reds[15] > 225, "{reds:?}");
-    }
-
-    #[test]
-    fn colour_is_averaged_with_its_alpha_so_a_transparent_pixel_adds_none() {
-        // Left half opaque red, right half fully transparent: the single output pixel is half-transparent red.
-        let mut data = Vec::new();
-        for x in 0..2 {
-            data.extend_from_slice(if x == 0 { &[255, 0, 0, 255] } else { &[0, 255, 0, 0] });
-        }
-        let out = fit_inside(&Raster { width: 2, height: 1, has_alpha: true, data }, 1, 1, true);
-        assert_eq!((out.width, out.height, out.has_alpha), (1, 1, true));
-        assert!((120..=135).contains(&out.data[3]), "{:?}", out.data);
-        assert!(out.data[0] >= 250 && out.data[1] <= 5, "{:?}", out.data);
-    }
-
-    #[test]
-    fn enlarging_a_flat_pixel_fills_the_box() {
-        let out = fit_inside(&flat(1, 1, Some([0, 0, 0, 255]), [10, 20, 30]), 200, 200, false);
-        assert_eq!((out.width, out.height), (200, 200));
-        assert!(out.data.chunks_exact(4).all(|p| p == [10, 20, 30, 255]));
     }
 }

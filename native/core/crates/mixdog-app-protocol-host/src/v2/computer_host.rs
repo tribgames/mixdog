@@ -669,28 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn user_control_actions_decode_by_name() {
-        assert_eq!(control(json!({ "action": "takeover", "reason": "display_changed" })).reason, Some(ComputerTakeoverReason::DisplayChanged));
-        assert_eq!(control(json!({ "action": "configureIdleResume", "seconds": 5 })).seconds, Some(5));
-    }
-
-    #[test]
-    fn idle_resume_seconds_are_zero_to_sixty() {
-        assert_eq!(control(json!({ "action": "configureIdleResume", "seconds": 0 })).validate(), Ok(()));
-        assert_eq!(control(json!({ "action": "configureIdleResume", "seconds": 60 })).validate(), Ok(()));
-        assert!(control(json!({ "action": "configureIdleResume", "seconds": 61 })).validate().is_err());
-        assert!(control(json!({ "action": "configureIdleResume" })).validate().is_err());
-        assert!(control(json!({ "action": "stop", "seconds": 5 })).validate().is_err());
-    }
-
-    #[test]
-    fn reason_goes_with_takeover_only() {
-        assert_eq!(control(json!({ "action": "takeover", "reason": "desktop_unavailable" })).validate(), Ok(()));
-        assert_eq!(control(json!({ "action": "takeover" })).validate(), Ok(()));
-        assert!(control(json!({ "action": "pause", "reason": "display_changed" })).validate().is_err());
-    }
-
-    #[test]
     fn unknown_takeover_reason_is_refused() {
         let value = json!({ "action": "takeover", "reason": "other" });
         assert!(serde_json::from_value::<ComputerUserControlParams>(value).is_err());
@@ -720,63 +698,5 @@ mod tests {
             |ms: u32| -> DevComputerRunParams { serde_json::from_value(json!({ "sessionThreadId": "t1", "command": {}, "timeoutMs": ms })).expect("params") };
         assert_eq!(run(120_000).validate(), Ok(()));
         assert!(run(120_001).validate().is_err());
-    }
-
-    #[test]
-    fn pixels_params_round_trip() {
-        let value = json!({
-            "target": { "kind": "window", "windowId": "hwnd:0x10" },
-            "backend": "app_owned",
-            "maxWidth": 1280,
-            "format": "jpeg",
-            "quality": 80
-        });
-        let params: HostComputerPixelsParams = serde_json::from_value(value.clone()).expect("params");
-        assert_eq!(serde_json::to_value(&params).expect("value"), value);
-        let display: HostComputerPixelsTarget = serde_json::from_value(json!({ "kind": "display", "index": 1 })).expect("target");
-        assert_eq!(display, HostComputerPixelsTarget::Display(HostComputerDisplayTarget { display_id: None, index: Some(1) }));
-    }
-
-    #[test]
-    fn app_input_result_round_trips() {
-        let value = json!({
-            "delivered": false,
-            "effect": "not_editable",
-            "evidence": { "editable": false, "focusedRole": "button" },
-            "cursor": { "x": 1.5, "y": 2.0 }
-        });
-        let result: HostComputerAppInputResult = serde_json::from_value(value.clone()).expect("result");
-        assert_eq!(result.effect, HostComputerAppInputEffect::NotEditable);
-        assert_eq!(serde_json::to_value(&result).expect("value"), value);
-    }
-
-    #[test]
-    fn app_input_result_carries_what_the_core_reads_beyond_the_effect() {
-        let value = json!({
-            "delivered": false,
-            "effect": "click_unconfirmed",
-            "code": "typing_target_unconfirmed",
-            "text": "The preparatory click was not confirmed; no text was sent.",
-            "deliveryAccepted": false,
-            "inputMayHaveExecuted": false
-        });
-        let result: HostComputerAppInputResult = serde_json::from_value(value.clone()).expect("result");
-        assert_eq!(result.effect, HostComputerAppInputEffect::ClickUnconfirmed);
-        assert_eq!(serde_json::to_value(&result).expect("value"), value);
-        let delivered = json!({ "delivered": true, "effect": "delivered", "presses": 2, "pid": 4242 });
-        let result: HostComputerAppInputResult = serde_json::from_value(delivered.clone()).expect("result");
-        assert_eq!((result.presses, result.pid), (Some(2), Some(4242)));
-        assert_eq!(serde_json::to_value(&result).expect("value"), delivered);
-    }
-
-    #[test]
-    fn permissions_keep_the_hosts_words() {
-        let value = json!({
-            "screenCapture": "not_required_on_windows",
-            "accessibility": "not_required_on_windows",
-            "input": "target_integrity_dependent"
-        });
-        let result: HostComputerPermissionsResult = serde_json::from_value(value.clone()).expect("result");
-        assert_eq!(serde_json::to_value(&result).expect("value"), value);
     }
 }

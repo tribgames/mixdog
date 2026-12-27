@@ -113,19 +113,13 @@ fn only_a_transient_compacting_stage_is_normalized() {
 }
 
 /// The child half: a no-op in a normal run. `seed` leaves a thread whose process died with a tool call unanswered; `recover`
-/// opens it with the commit hook that holds at the point `POINT` names; `linger` reports a result and stays.
+/// opens it with the commit hook that holds at the point `POINT` names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::disallowed_methods, reason = "the child reads the variables the parent set")]
 async fn recovery_kill_child() {
     let Ok(stage) = std::env::var(STAGE) else {
         return;
     };
-    if stage == "linger" {
-        say("DONE");
-        loop {
-            std::thread::park();
-        }
-    }
     let dir = PathBuf::from(std::env::var(DIR).expect("the data dir"));
     let rig = Rig::new();
     let committed = Arc::new(tokio::sync::Notify::new());
@@ -383,13 +377,6 @@ fn a_kill_at_any_write_of_a_recovery_leaves_it_to_finish_at_the_next_open() {
         }
     }
     panic!("the recovery never ended within 64 points");
-}
-/// A child that reported its result and then never leaves (`linger`: its test thread stays, as a runtime whose drop waits for a
-/// thread that does not end) does not hold the parent: the parent ends it.
-#[test]
-fn a_child_that_does_not_leave_after_its_result_is_ended_by_the_parent() {
-    let dir = tempfile::tempdir().expect("data dir");
-    assert!(matches!(run_child(dir.path(), "linger", None, None), Ended::Done));
 }
 /// A recovery killed at point `first`, then the recovery of that killed again at each of its own points, each pair on a fresh
 /// copy of the post-first-kill data directory: the open after the second kill finishes the recovery with each row once. How many

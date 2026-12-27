@@ -62,11 +62,6 @@ function remember(key: string, choice: ZoomChoice) {
   if (memory.size > MEMORY_LIMIT) memory.delete(memory.keys().next().value as string);
 }
 
-/** Forget every remembered choice (a surface that closes its files). */
-export function forgetZoomMemory(prefix = '') {
-  for (const key of [...memory.keys()]) if (key.startsWith(prefix)) memory.delete(key);
-}
-
 interface PendingAnchor {
   /** Pointer offset inside the viewport. */
   px: number;

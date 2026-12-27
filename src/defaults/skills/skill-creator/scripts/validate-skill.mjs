@@ -19,6 +19,7 @@ const ALLOWED_FIELDS = new Set([
   'metadata',
   'allowed-tools',
   'dependencies',
+  'disable-model-invocation',
 ]);
 
 // UI descriptions and model selection triggers have separate budgets.

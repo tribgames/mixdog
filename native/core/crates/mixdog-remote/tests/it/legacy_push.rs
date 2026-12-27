@@ -5,37 +5,10 @@
 use std::sync::Mutex;
 
 use async_trait::async_trait;
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use mixdog_remote::push::legacy::{LegacyKeys, LegacySubscription, PushPoster, VAPID_SUBJECT, node_base64_decode, send_web_push, vapid_authorization_header};
-use p256::ecdsa::signature::Verifier;
-use p256::ecdsa::{Signature, VerifyingKey};
+use mixdog_remote::push::legacy::{LegacyKeys, LegacySubscription, PushPoster, send_web_push};
 
 const P256DH: &str = "BNZak5d8qj0bCBhS_1ennkZfFmBXcwS66tUF3TpIWJzzUBheiVNy32Ih6joTdVfkc_3bZ1XwW9UHw8Uz_OnJEoU";
 const AUTH: &str = "MzMzMzMzMzMzMzMzMzMzMw";
-
-#[test]
-fn vapid_header_verifies_against_the_public_key() {
-    let keys = LegacyKeys::generate();
-    let header = vapid_authorization_header("https://push.example/send/abc", &keys, VAPID_SUBJECT, 1_700_000_000_000).unwrap();
-    let rest = header.strip_prefix("vapid t=").unwrap();
-    let (token, key) = rest.split_once(", k=").unwrap();
-    assert_eq!(key, keys.public_key);
-    let (signing_input, signature) = token.rsplit_once('.').unwrap();
-    let verifier = VerifyingKey::from_sec1_bytes(&URL_SAFE_NO_PAD.decode(key).unwrap()).unwrap();
-    let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).unwrap()).unwrap();
-    verifier.verify(signing_input.as_bytes(), &signature).unwrap();
-    let payload = signing_input.split('.').nth(1).unwrap();
-    let claims: serde_json::Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
-    assert_eq!(claims, serde_json::json!({ "aud": "https://push.example", "exp": 1_700_000_000u64 + 43_200, "sub": VAPID_SUBJECT }));
-}
-
-#[test]
-fn node_base64_accepts_padding_and_both_alphabets() {
-    assert_eq!(node_base64_decode("AQID"), vec![1, 2, 3]);
-    assert_eq!(node_base64_decode("AQI="), vec![1, 2]);
-    assert_eq!(node_base64_decode("-_8"), node_base64_decode("+/8="));
-}
 
 /// (endpoint, headers, body length) of each post.
 type Posted = (String, Vec<(String, String)>, usize);

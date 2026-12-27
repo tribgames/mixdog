@@ -98,22 +98,14 @@ impl TerminalRunFeed for AudienceTerminalRun {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicBool;
-    use std::sync::atomic::Ordering;
-
     use mixdog_core_api::ids::ConnectionId;
-    use mixdog_core_api::ids::FeedEpoch;
-    use mixdog_core_api::ids::FeedId;
     use mixdog_core_api::ids::Method;
-    use mixdog_core_base::state::empty_view;
     use mixdog_spawn::terminal::SessionTab;
     use mixdog_spawn::terminal::TerminalBridgeHost;
     use mixdog_store::schema::record::Header;
     use mixdog_tools::desktop::reveal::NotifyingTerminalHost;
     use serde_json::json;
 
-    use super::super::FeedFactory;
-    use super::super::testing::RecFeeds;
     use super::*;
 
     struct Stored(Option<Header>);
@@ -129,55 +121,8 @@ mod tests {
         value.as_object().cloned().unwrap()
     }
 
-    async fn cwd_of(stored: Option<Header>) -> Option<String> {
-        DirectoryCwds::new(Arc::new(Stored(stored))).session_cwd("s1").await
-    }
-
-    #[tokio::test]
-    async fn the_cwd_is_the_threads_folder_or_nothing() {
-        assert_eq!(cwd_of(Some(header(json!({ "cwd": "/work/app" })))).await.as_deref(), Some("/work/app"));
-        // `|| null`: an empty folder, a missing one and a non-text one are all none.
-        assert_eq!(cwd_of(Some(header(json!({ "cwd": "" })))).await, None);
-        assert_eq!(cwd_of(Some(header(json!({ "title": "x" })))).await, None);
-        assert_eq!(cwd_of(Some(header(json!({ "cwd": 7 })))).await, None);
-        assert_eq!(cwd_of(None).await, None, "an unknown session");
-    }
-
-    struct Ui(AtomicBool);
-
-    impl DesktopPresence for Ui {
-        fn desktop_attached(&self) -> bool {
-            self.0.load(Ordering::SeqCst)
-        }
-    }
-
-    fn app_feed(feeds: &RecFeeds) -> Arc<SectionFeedState> {
-        let id = FeedId::from("app");
-        let epoch = FeedEpoch::from("e1".to_owned());
-        let feed = feeds.thread_feed(id.clone(), epoch.clone(), empty_view(&id, &epoch));
-        Arc::new(SectionFeedState::new(feed))
-    }
-
     fn tab() -> SessionTab {
         SessionTab { id: "session-terminal:s1".into(), tab: 1, shell: "pwsh".into(), running: true, cwd: Some("/w".into()) }
-    }
-
-    #[tokio::test]
-    async fn an_open_is_published_on_the_app_feed_only_while_a_ui_is_attached() {
-        let feeds = RecFeeds::default();
-        let ui = Arc::new(Ui(AtomicBool::new(false)));
-        let open = AppFeedOpen::new(app_feed(&feeds), ui.clone());
-        let params = json!({ "kind": "browser", "sessionId": "s1" });
-
-        // No desktop window: the phones still get it (Node relays first), and the caller is told no one took it.
-        assert!(!open.publish_open(params.clone()));
-        assert_eq!(feeds.frames("app").len(), 1, "paired clients are told with no desktop attached");
-
-        ui.0.store(true, Ordering::SeqCst);
-        assert!(open.publish_open(params.clone()));
-        let frames = feeds.frames("app");
-        assert_eq!(frames.len(), 2);
-        assert_eq!((frames[1].1.as_str(), &frames[1].2), ("ui/openRequested", &params));
     }
 
     struct Table(Vec<Audience>);

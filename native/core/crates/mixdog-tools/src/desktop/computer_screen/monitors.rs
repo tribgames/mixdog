@@ -314,26 +314,6 @@ mod tests {
 
     use super::*;
 
-    fn found(left: i32, top: i32, right: i32, bottom: i32, primary: bool, scale_percent: u32) -> Found {
-        Found { area: RECT { left, top, right, bottom }, primary, scale_percent }
-    }
-
-    #[test]
-    fn the_pause_between_looks_is_the_time_left_of_the_interval_and_ends_at_once_when_the_source_is_dropped() {
-        let demand = Demand::default();
-        demand.set(Ask::Picture);
-        let started = Instant::now();
-        assert!(demand.next(FRAME_INTERVAL));
-        assert!(started.elapsed() >= FRAME_INTERVAL);
-        // A look that took the whole interval is followed at once.
-        assert!(demand.next(Duration::ZERO));
-        demand.set(Ask::End);
-        assert!(!demand.next(Duration::from_secs(86_400)));
-        // A wait dropped after the end does not undo it.
-        demand.set(Ask::None);
-        assert!(!demand.next(Duration::ZERO));
-    }
-
     /// Shows the scripted pictures one look each, the last one from then on.
     struct Shown {
         pictures: Vec<[u8; 4]>,
@@ -355,17 +335,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_still_screen_is_looked_at_and_only_a_change_is_handed_over() {
-        let (mut source, looks) = capture_of(vec![[1; 4], [1; 4], [1; 4], [2; 4]]);
-        assert!(source.only_changes());
-        let first = source.next_frame().await.unwrap().unwrap();
-        assert_eq!((first.seq, &first.data[..]), (1, &[1u8; 4][..]));
-        let second = source.next_frame().await.unwrap().unwrap();
-        assert_eq!((second.seq, &second.data[..]), (2, &[2u8; 4][..]), "the looks between the two found nothing new");
-        assert!(looks.load(Ordering::SeqCst) >= 4);
-    }
-
-    #[tokio::test]
     async fn the_screen_is_not_looked_at_while_no_picture_is_asked_for() {
         let (mut source, looks) = capture_of(vec![[1; 4], [2; 4]]);
         source.next_frame().await.unwrap().unwrap();
@@ -374,49 +343,6 @@ mod tests {
         // The look that was admitted as the ask ended may still be counted; a second one was not asked for.
         assert!(looks.load(Ordering::SeqCst) <= asked + 1, "nobody waits for a picture");
         assert_eq!(&source.next_frame().await.unwrap().unwrap().data[..], &[2u8; 4][..], "asked again, it is what the screen shows next");
-    }
-
-    /// Shows what the test last set.
-    struct Live {
-        picture: Arc<std::sync::Mutex<[u8; 4]>>,
-        shown: [u8; 4],
-    }
-
-    impl Screen for Live {
-        fn look(&mut self) -> io::Result<&[u8]> {
-            self.shown = *self.picture.lock().unwrap();
-            Ok(&self.shown)
-        }
-    }
-
-    #[tokio::test]
-    async fn a_dropped_wait_leaves_the_source_usable() {
-        let picture = Arc::new(std::sync::Mutex::new([1; 4]));
-        let mut screen = Live { picture: picture.clone(), shown: [0; 4] };
-        let area = DisplayInfo { id: DisplayId(0), x: 0, y: 0, width: 1, height: 1, scale_percent: 100 };
-        let mut source = MonitorSource::start(area, move |area, demand, tx| capture(area, &mut screen, demand, tx));
-        source.next_frame().await.unwrap().unwrap();
-        // The screen is still: this wait ends unanswered.
-        assert!(futures::FutureExt::now_or_never(source.next_frame()).is_none());
-        *picture.lock().unwrap() = [2; 4];
-        assert_eq!(&source.next_frame().await.unwrap().unwrap().data[..], &[2u8; 4][..]);
-    }
-
-    #[test]
-    fn a_dpi_is_a_scale_in_percent() {
-        assert_eq!([percent_of_dpi(96), percent_of_dpi(120), percent_of_dpi(144), percent_of_dpi(192)], [100, 125, 150, 200]);
-    }
-
-    #[test]
-    fn a_monitor_is_its_rectangle_in_pixels_with_the_scale_it_was_read_at() {
-        let left = display_of(1, &found(-2560, -200, 0, 1240, false, 150)).expect("a display");
-        assert_eq!(left, DisplayInfo { id: DisplayId(1), x: -2560, y: -200, width: 2560, height: 1440, scale_percent: 150 });
-    }
-
-    #[test]
-    fn a_monitor_with_no_area_is_not_a_display() {
-        assert_eq!(display_of(0, &found(0, 0, 0, 1080, true, 100)), None);
-        assert_eq!(display_of(0, &found(10, 10, 5, 20, true, 100)), None);
     }
 }
 

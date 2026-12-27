@@ -1842,16 +1842,11 @@ mod give_back_tests {
         state.lagged.clear();
         state.give_back();
         assert!(state.lagged.capacity() <= RETAINED);
-    }
-
-    #[test]
-    fn the_subscription_map_gives_back_capacity_after_its_lanes_go() {
-        let mut state = State::default();
         for serial in 0..1000u64 {
             state.by_sub.insert(SubscriptionId::from(format!("sub-{serial}")), serial);
         }
         state.by_sub.clear();
         state.give_back();
-        assert!(state.by_sub.capacity() <= RETAINED);
+        assert!(state.by_sub.capacity() <= RETAINED, "the subscription map gives back its lanes' capacity");
     }
 }

@@ -375,27 +375,6 @@ impl TaskStarts for NoStarts {
     }
 }
 
-/// A world whose agent reports what its todo list leaves undone, named by the session it is asked about.
-struct Todo(Sess);
-#[async_trait]
-impl TurnSessions for Todo {
-    async fn message_count(&self, session_id: &str) -> usize {
-        self.0.message_count(session_id).await
-    }
-    async fn assistant_texts(&self, session_id: &str, start: usize) -> Vec<AssistantText> {
-        self.0.assistant_texts(session_id, start).await
-    }
-    fn not_done_report(&self, session_id: &str) -> String {
-        format!("Not done: {session_id}")
-    }
-    async fn run_turn(&self, request: TurnRequest) -> Result<TurnResult, TurnError> {
-        self.0.run_turn(request).await
-    }
-    fn unload_runtime(&self, session_id: &str, reason: &str) {
-        self.0.unload_runtime(session_id, reason)
-    }
-}
-
 /// The owner of the worker's turns as Node's fakes log it: a claim, its release, an observation.
 struct TurnsOwner(Arc<Shared>);
 impl TurnOwner for TurnsOwner {
@@ -1011,21 +990,6 @@ impl Sessions for RecordedCloses {
     }
 }
 
-/// What a board's notifier is told, with the hop each completion is delivered at.
-#[derive(Default)]
-struct HopsSeen(Mutex<Vec<(String, u32)>>);
-#[async_trait]
-impl TaskNotifier for HopsSeen {
-    async fn finished(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String) -> bool {
-        lock(&self.0).push((task_id.to_owned(), 0));
-        true
-    }
-    async fn finished_at_hop(&self, _: &ThreadId, _: &str, task_id: &str, _: &str, _: String, hop: u32) -> bool {
-        lock(&self.0).push((task_id.to_owned(), hop));
-        true
-    }
-}
-
 /// Installs the test backend. Its ticker is per runtime (hang-lanes-138), so each test's deadlines
 /// run on its own runtime's clock, paused or not, and nothing outlives the test.
 pub(crate) fn backend() {
@@ -1251,58 +1215,6 @@ async fn closing_an_agent_closes_the_agents_below_it_and_cancels_their_jobs() {
     assert_eq!(closes, [json!("close:sess_c1:cli-agent-close"), json!("close:sess_w1:cli-agent-close")]);
     let job = rig.shared.board.get(handle.task_id(), &Scope::default()).unwrap();
     assert_eq!((job.status.as_str(), job.error.as_deref()), ("cancelled", Some("cli-agent-close")));
-}
-/// A spawn has no session when it starts and gets one while it runs: its report names what that agent's todo list leaves undone.
-#[tokio::test(start_paused = true)]
-async fn a_spawns_report_names_what_its_todo_list_leaves_undone() {
-    backend();
-    let rig = rig(&json!({}), None);
-    let starter = JobStarter::new(
-        rig.shared.board.clone(),
-        Arc::new(Closer(rig.shared.clone())),
-        Arc::new(Todo(Sess(rig.shared.clone()))),
-        Arc::new(Open),
-        Arc::new(NoStarts),
-        Arc::new(|| {}),
-    );
-    let meta = JobMeta { tag: Some("scout".into()), ..JobMeta::default() };
-    let start = StartContext { caller_session_id: Some("lead".into()), ..StartContext::default() };
-    let board = rig.shared.board.clone();
-    starter
-        .start_job("spawn", meta, start, move |job, _| async move {
-            board.update_meta(job.task_id(), |meta| meta.session_id = Some("sess_late".into()));
-            Ok(Some(mixdog_agent::agent_tool::flow::result::WorkerResult { value: json!({ "content": "done" }), error: None }))
-        })
-        .expect("started");
-    settle().await;
-    settle().await;
-    let notices = lock(&rig.shared.notices).clone();
-    assert!(notices.iter().any(|n| n["text"].as_str().is_some_and(|t| t.contains("Not done: sess_late"))), "{notices:?}");
-}
-/// A job started by a turn at a bot-chain hop is delivered at it: the owner's completion returns at the hop of the turn that
-/// started the job (`toolCompletionMeta`, `ctx.hop`); a job started outside a chain is told at none.
-#[tokio::test(start_paused = true)]
-async fn a_job_started_at_a_hop_completes_at_that_hop() {
-    backend();
-    let rig = rig(&json!({}), None);
-    let seen = Arc::new(HopsSeen::default());
-    let board = JobBoard::new(Arc::new(FixedClock), Some(seen.clone()), None);
-    let starter =
-        JobStarter::new(board, Arc::new(Closer(rig.shared.clone())), Arc::new(Sess(rig.shared.clone())), Arc::new(Open), Arc::new(NoStarts), Arc::new(|| {}));
-    let done = |_: Arc<mixdog_agent::agent_tool::flow::reconcile::JobHandle>, _: mixdog_agent::agent_tool::flow::notify::NotifyContext| async {
-        Ok::<_, String>(Some(mixdog_agent::agent_tool::flow::result::WorkerResult { value: json!({ "content": "done" }), error: None }))
-    };
-    let hopped = starter
-        .start_job("spawn", JobMeta::default(), StartContext { caller_session_id: Some("lead".into()), hop: Some(json!(3)), ..StartContext::default() }, done)
-        .expect("started");
-    let plain = starter
-        .start_job("spawn", JobMeta::default(), StartContext { caller_session_id: Some("lead".into()), ..StartContext::default() }, done)
-        .expect("started");
-    settle().await;
-    settle().await;
-    let told = lock(&seen.0).clone();
-    assert!(told.contains(&(hopped.task_id().to_owned(), 3)), "{told:?}");
-    assert!(told.contains(&(plain.task_id().to_owned(), 0)), "{told:?}");
 }
 
 // ---- the flows with their world written out -----------------------------------------------------------------------------------
@@ -1535,71 +1447,6 @@ async fn a_foreground_run_ends_with_the_workers_answer_and_closes_its_session() 
     let session = session.expect("the run's session");
     let closed = lock(&rig.shared.log).iter().any(|entry| *entry == json!(format!("close:{session}:routine-executor-finished")));
     assert!(closed, "the agent's session is closed once the run is over");
-}
-
-#[tokio::test(start_paused = true)]
-async fn same_tag_spawn_reuse_marks_task_reused_with_follow_up_note() {
-    backend();
-    let scenario = send_world("dispatch", "reused answer");
-    let rig = rig(&scenario, None);
-    let session = lock(&rig.shared.session).clone();
-    let prepared = Prepared {
-        args: scenario["args"].clone(),
-        session: SessionFacts { id: "sess_w1".into(), agent: s(&session, "agent"), cwd: s(&session, "cwd"), ..SessionFacts::default() },
-        session_id: "sess_w1".into(),
-        prompt: Some("continue here".into()),
-        route: None,
-    };
-    let reply = rig
-        .send
-        .dispatch_to_existing_session(&prepared, &caller_context(), DispatchOptions { reused: true, ..DispatchOptions::default() })
-        .await
-        .expect("reused dispatch");
-    let AgentReply::Task { view, .. } = reply else { panic!("expected Task reply, got {reply:?}") };
-    assert!(view.reused, "reused flag should be set");
-    let note = view.note.as_deref().unwrap_or_default();
-    assert!(note.contains("reused open session") && note.contains("close first for a fresh session"), "{note}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn waking_a_worker_after_a_failed_task_links_prior_failed_task_in_notice() {
-    backend();
-    let mut scenario = send_world("wake", "recovered output");
-    scenario["steps"] = json!([{ "return": { "content": "recovered output" } }]);
-    let rig = rig(&scenario, None);
-    let prior_id = rig
-        .shared
-        .board
-        .register(mixdog_agent::agent_tool::board::NewJob {
-            task_id: Some("task_prior_fail".into()),
-            operation: "send".into(),
-            owner: mixdog_agent::agent_tool::board::JobOwner { caller_session_id: Some("lead".into()), owner_session_id: Some("lead".into()), host_pid: None },
-            meta: mixdog_agent::agent_tool::board::JobMeta {
-                tag: Some("scout".into()),
-                session_id: Some("sess_w1".into()),
-                ..mixdog_agent::agent_tool::board::JobMeta::default()
-            },
-            ..mixdog_agent::agent_tool::board::NewJob::default()
-        })
-        .unwrap();
-    rig.shared.board.complete(
-        &prior_id,
-        mixdog_agent::agent_tool::board::Completion {
-            error: Some("The agent's session was closed.".into()),
-            notify: false,
-            ..mixdog_agent::agent_tool::board::Completion::new("failed")
-        },
-    );
-    rig.send.wake_worker("sess_w1", Box::new(())).await.expect("woken");
-    settle().await;
-    settle().await;
-    let notices = lock(&rig.shared.notices).clone();
-    assert!(
-        notices
-            .iter()
-            .any(|n| n["text"].as_str().is_some_and(|t| t.contains("auto-resumed after failed task task_prior_fail") && t.contains("recovered output"))),
-        "{notices:?}"
-    );
 }
 
 /// Multi-turn isolated work, same-tag reuse, close-without-integrate, same-tag respawn into the

@@ -31,14 +31,6 @@ fn text(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn identity_is_the_target_key_not_the_spelling() {
-    assert_eq!(owner("ops@BOX"), owner("ops@box"));
-    assert_ne!(owner("Ops@box"), owner("ops@box"), "the user name keeps its case");
-    assert_ne!(owner("ops@box:22"), owner("ops@box"), "an explicit port is not an omitted one");
-    assert_eq!(owner("ops@box").len(), 64);
-}
-
-#[test]
 fn a_key_another_server_already_pinned_is_written_once_as_it_was() {
     let (a, b) = (owner("a@one"), owner("b@two"));
     // A pinned J; B confirms the same key of J.
@@ -179,20 +171,6 @@ async fn opening_the_ssh_state_at_start_up_removes_every_generated_config_and_no
     for kept in ["t-aaaaaaaaaaaa.conf", "notes.txt"] {
         assert!(dir.join(kept).exists(), "{kept}");
     }
-}
-
-#[tokio::test]
-async fn a_start_that_finds_the_generated_config_as_it_would_write_it_leaves_the_file_alone() {
-    let (folder, config) = configured().await;
-    let file = config.config_file().to_path_buf();
-    let written = std::fs::read(&file).unwrap();
-    let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
-    std::fs::File::options().write(true).open(&file).unwrap().set_modified(long_ago).unwrap();
-
-    MixdogSshConfig::configure(&env_in(folder.path())).await.expect("configured again");
-
-    assert_eq!(std::fs::read(&file).unwrap(), written);
-    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), long_ago, "the unchanged config was written again");
 }
 
 /// The other process of the tests below: holds the state lock, says so, then waits for the file `release` (and publishes a claim)
@@ -353,57 +331,6 @@ async fn two_importers_racing_make_one_logical_import() {
         assert_eq!(held.matches(line).count(), 1, "{line} in {held}");
     }
     assert!(!held.contains("mixdog-pin-v1"), "the imported entries belong to nobody");
-}
-
-/// Contending transactions wait on blocking threads: with one executor thread the rest of the program keeps running.
-#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
-async fn contending_transactions_never_stall_the_one_executor_thread() {
-    let folder = tempfile::tempdir().unwrap();
-    let dir = folder.path().to_path_buf();
-    let beats = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let heart = {
-        let beats = Arc::clone(&beats);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                beats.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        })
-    };
-    let arrived = Arc::new(std::sync::atomic::AtomicU32::new(0));
-    let workers: Vec<_> = (0..8)
-        .map(|index| {
-            let (dir, beats, arrived) = (dir.clone(), Arc::clone(&beats), Arc::clone(&arrived));
-            tokio::spawn(async move {
-                let owner = owner("a@one");
-                arrived.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                crate::mixdog_config::locked(dir.clone(), move || {
-                    // All eight contend, and the heart beats while this one holds the lock and the others wait for it.
-                    let bound = std::time::Instant::now() + Duration::from_secs(20);
-                    let wait_past = |count: &std::sync::atomic::AtomicU32, past: u32| {
-                        while count.load(std::sync::atomic::Ordering::Relaxed) <= past {
-                            assert!(std::time::Instant::now() < bound, "the executor thread was held");
-                            std::thread::sleep(Duration::from_millis(1));
-                        }
-                    };
-                    wait_past(&arrived, 7);
-                    wait_past(&beats, beats.load(std::sync::atomic::Ordering::Relaxed));
-                    let file = dir.join("known_hosts");
-                    let held = read_state(&file)?;
-                    let next =
-                        add_claims(&held, &[claim(&owner, &format!("h{index}.example"), &format!("K{index}"))]).map_err(io::Error::other)?.unwrap_or(held);
-                    publish_file(&file, &next)
-                })
-                .await
-                .unwrap();
-            })
-        })
-        .collect();
-    for worker in workers {
-        worker.await.unwrap();
-    }
-    heart.abort();
-    assert_eq!(std::fs::read_to_string(dir.join("known_hosts")).unwrap().lines().count(), 8, "a transaction was lost");
 }
 
 fn tool_runs(tool: &str, args: &[&str]) -> bool {

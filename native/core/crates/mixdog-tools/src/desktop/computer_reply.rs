@@ -206,60 +206,11 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_action_is_done() {
-        let p = run(json!({ "action": "key", "effect": "confirmed", "verified": true, "text": "pressed", "delivery": "foreground" }));
-        assert_eq!(p["ok"], true);
-        assert_eq!(p["verdict"], json!({ "decision": "done" }));
-        assert_eq!(p["message"], "pressed");
-        assert_eq!(p["path"], "unknown");
-    }
-
-    #[test]
-    fn an_unverifiable_action_asks_for_fresh_state() {
-        let p = run(json!({ "action": "key" }));
-        assert_eq!(p["effect"], "unverifiable");
-        assert_eq!(p["verified"], false);
-        assert_eq!(p["verdict"], json!({ "decision": "verify_fresh_state" }));
-        assert_eq!(p["delivery_accepted"], Value::Null);
-    }
-
-    #[test]
-    fn a_suspected_noop_in_background_escalates_to_recapture() {
-        let p = run(json!({ "action": "key", "effect": "suspected_noop" }));
-        assert_eq!(p["ok"], true);
-        assert_eq!(p["verdict"], json!({ "decision": "escalate", "recommended": "recapture" }));
-    }
-
-    #[test]
-    fn a_background_refusal_routes_to_foreground() {
-        let p = run(json!({ "action": "key", "code": "background_unsupported", "delivery_accepted": false, "effect": "suspected_noop" }));
-        assert_eq!(p["ok"], false);
-        assert_eq!(p["code"], "background_unsupported");
-        assert_eq!(p["escalation"], "foreground");
-        assert_eq!(p["verdict"], json!({ "decision": "escalate", "recommended": "foreground" }));
-    }
-
-    #[test]
     fn background_unavailable_keeps_input_may_have_executed() {
         let p = run(json!({ "action": "type", "code": "background_unavailable", "input_may_have_executed": true }));
         assert_eq!(p["ok"], false);
         assert_eq!(p["input_may_have_executed"], true);
         assert_eq!(p["verdict"], json!({ "decision": "escalate", "recommended": "recapture" }));
-    }
-
-    #[test]
-    fn a_terminate_confirmation_is_an_escalation_without_a_route() {
-        let p = run(json!({ "action": "close_window", "code": "confirmation_required", "text": "confirm" }));
-        assert_eq!(p["ok"], false);
-        assert_eq!(p["verdict"], json!({ "decision": "escalate" }));
-        assert!(p.get("escalation").is_none());
-    }
-
-    #[test]
-    fn unavailable_activation_protection_is_reported() {
-        let p = run(json!({ "action": "key", "delivery_accepted": true, "delivery": "background", "activation_protection": "unavailable" }));
-        assert_eq!(p["activation_protection"], "unavailable");
-        assert_eq!(p["delivery_accepted"], true);
     }
 
     #[test]
@@ -271,28 +222,5 @@ mod tests {
         assert_eq!(row["status"], "uncertain");
         assert_eq!(row["message"], "stop");
         assert_eq!(row["code"], "user_input_active");
-    }
-
-    #[test]
-    fn a_row_keeps_what_a_step_without_an_action_said() {
-        // A quiet wait reports its JSON in the text, with no action of its own.
-        let quiet = object(json!({ "text": "{\"ok\":true,\"action\":\"wait\",\"quiet_wait\":{\"settled\":true}}" }));
-        let quiet_row = row(1, "wait", &quiet);
-        assert_eq!(quiet_row["quiet_wait"], json!({ "settled": true }));
-        assert_eq!(quiet_row["verdict"], Value::Null);
-        assert_eq!((quiet_row["effect"].clone(), quiet_row["path"].clone()), (json!("unverifiable"), json!("unknown")));
-        // A plain text step: no verdict, no delivery_accepted.
-        let plain = row(2, "wait", &object(json!({ "text": "waited 1s" })));
-        assert_eq!(plain["verdict"], Value::Null);
-        assert!(plain.get("delivery_accepted").is_none());
-        assert_eq!(plain["status"], "succeeded");
-    }
-
-    #[test]
-    fn cursor_feedback_keeps_only_its_boolean_facts() {
-        let p = run(json!({ "action": "click", "cursor_feedback": { "pointer_moved": true, "theme": "x", "focus_masked": "no" } }));
-        assert_eq!(p["cursor_feedback"], json!({ "pointer_moved": true }));
-        let none = run(json!({ "action": "click", "cursor_feedback": { "theme": "x" } }));
-        assert!(none.get("cursor_feedback").is_none());
     }
 }

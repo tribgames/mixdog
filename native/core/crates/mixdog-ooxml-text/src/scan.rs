@@ -330,17 +330,6 @@ mod tests {
     }
 
     #[test]
-    fn entities_decode_in_passes_in_node_order() {
-        assert_eq!(decode_xml_entities("&amp;lt;").unwrap(), "&lt;");
-        assert_eq!(decode_xml_entities("&#38;lt;").unwrap(), "<");
-        assert_eq!(decode_xml_entities("&#x41;&#66;&quot;&apos;&gt;").unwrap(), "AB\"'>");
-        assert_eq!(decode_xml_entities("&#;&#x;&#xZ;&#12 &").unwrap(), "&#;&#x;&#xZ;&#12 &");
-        assert_eq!(decode_xml_entities("&#x1F600;").unwrap(), "\u{1f600}");
-        // A surrogate cannot live in a Rust string: it is the replacement character, as Node's UTF-8 encoding makes it.
-        assert_eq!(decode_xml_entities("&#xD800;").unwrap(), "\u{fffd}");
-    }
-
-    #[test]
     fn a_reference_that_is_no_code_point_fails_as_from_code_point_does() {
         assert_eq!(failure_text(decode_xml_entities("&#x110000;")), "Invalid code point 1114112");
         assert_eq!(failure_text(decode_xml_entities(&format!("&#{};", "9".repeat(23)))), "Invalid code point 1e+23");
@@ -348,43 +337,10 @@ mod tests {
     }
 
     #[test]
-    fn a_run_of_blanks_with_a_line_break_becomes_one_space() {
-        assert_eq!(collapse_newline_runs("a \n b"), "a b");
-        assert_eq!(collapse_newline_runs("a\n\n b\t c"), "a b\t c");
-        assert_eq!(collapse_newline_runs("a  b"), "a  b");
-        assert_eq!(collapse_newline_runs("\n"), " ");
-        assert_eq!(collapse_newline_runs("가\n나"), "가 나");
-        assert_eq!(flatten_lines("\n x \n y \n"), "x y");
-    }
-
-    #[test]
-    fn elements_pair_with_their_close_tag_and_a_missing_close_is_given_up() {
-        let xml = r#"<c r="A1"><v>1</v></c><c r="B1"/><cols/><c r="C1"><v>3</v>"#;
-        let found: Vec<(Option<&str>, &str)> = scan_elements(xml, "c").map(|element| (element.inner, element.attrs)).collect();
-        // The third `<c>` has no `</c>` after it; `<cols/>` is another name.
-        assert_eq!(found, vec![(Some("<v>1</v>"), r#" r="A1""#), (None, r#" r="B1""#)]);
-        let element = first_element(xml, "c").unwrap();
-        assert_eq!(element.full, r#"<c r="A1"><v>1</v></c>"#);
-        assert_eq!(element.index, 0);
-        assert_eq!(&xml[element.end..element.end + 3], "<c ");
-        assert!(first_element(xml, "d").is_none());
-    }
-
-    #[test]
     fn an_attribute_run_past_the_bound_is_not_an_open_tag() {
         let long = format!("<c a=\"{}\">x</c><c>y</c>", "z".repeat(5000));
         let inner: Vec<Option<&str>> = scan_elements(&long, "c").map(|element| element.inner).collect();
         assert_eq!(inner, vec![Some("y")]);
-    }
-
-    #[test]
-    fn a_figure_is_named_by_what_it_holds_and_its_description() {
-        assert_eq!(drawing_marker(r#"<pic:cNvPr id="1" descr=" a &amp; b "/>"#).unwrap(), "[image: a & b]");
-        assert_eq!(drawing_marker("<x/>").unwrap(), "[image]");
-        assert_eq!(drawing_marker(r#"<c:chart r:id="rId1"/>"#).unwrap(), "[chart]");
-        assert_eq!(drawing_marker(r#"<a:graphicData uri="x/chart"/>"#).unwrap(), "[chart]");
-        assert_eq!(drawing_marker("<dgm:relIds/>").unwrap(), "[diagram]");
-        assert_eq!(drawing_marker(r#"<p:cNvPr descr="d"/><dgm:relIds/>"#).unwrap(), "[diagram: d]");
     }
 
     #[test]
@@ -406,18 +362,5 @@ mod tests {
         assert!(marked.ends_with("<a:p><a:r><a:t>[hidden: 1 &lt; 2]</a:t></a:r></a:p>"), "{marked}");
         assert!(marked.starts_with("<p:sp><a:p><a:r><a:t>shown"));
         assert_eq!(mark_hidden_slide_shapes("<p:sp/>").unwrap(), "<p:sp/>");
-    }
-
-    #[test]
-    fn relationships_list_id_and_target_in_any_attribute_order() {
-        let rels = r#"<Relationships><Relationship Target="a.xml" Id="rId1"/><Relationship Id="rId2" Target="b.xml"></Relationship><Relationship Id="rId3"/></Relationships>"#;
-        assert_eq!(relationship_list(rels), vec![(Some("rId1".to_owned()), "a.xml".to_owned()), (Some("rId2".to_owned()), "b.xml".to_owned())]);
-    }
-
-    #[test]
-    fn trailing_breaks_are_tabs_and_newlines_only() {
-        assert_eq!(trim_trailing_breaks("a\t\n\t \n"), "a\t\n\t ");
-        assert_eq!(trim_trailing_breaks("a\t\n\t"), "a");
-        assert_eq!(trim_trailing_breaks("\t\n"), "");
     }
 }

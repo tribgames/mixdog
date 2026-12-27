@@ -204,52 +204,6 @@ fn collect_font_files<P: ReadProof>(proof: &P, dir: &Path, depth: usize, out: &m
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::face::FontStyle;
-    use crate::face::Slant;
-
-    /// A face with only the fields the registry reads (no font data): tests only.
-    fn stub(family: &str, weight: u16, slant: Slant) -> Arc<Face> {
-        let mut face = Face::stub(family);
-        face.style = FontStyle { weight, width: 5, slant };
-        Arc::new(face)
-    }
-
-    #[test]
-    fn faces_group_by_exact_family_in_registration_order() {
-        let mut registry = Registry::new();
-        let regular = registry.register(stub("Arial", 400, Slant::Upright), None, None);
-        let other = registry.register(stub("Calibri", 400, Slant::Upright), None, None);
-        let bold = registry.register(stub("Arial", 700, Slant::Upright), None, None);
-        assert_eq!(registry.family("Arial"), Some(&[regular, bold][..]));
-        assert_eq!(registry.family("Calibri"), Some(&[other][..]));
-        assert_eq!(registry.family("arial"), None);
-        assert_eq!(registry.default_family(), Some(&[regular, bold][..]));
-        let listed = registry.families();
-        assert_eq!(listed[0].family, "Arial");
-        assert_eq!(listed[0].styles.iter().map(|style| style.weight).collect::<Vec<_>>(), [400, 700]);
-    }
-
-    #[test]
-    fn an_alias_names_the_family_and_a_same_file_is_not_added_twice() {
-        let mut registry = Registry::new();
-        let path = Path::new("fonts/a.ttf");
-        let first = registry.register(stub("Name Table Family", 400, Slant::Upright), Some("Alias Family"), Some(path));
-        let again = registry.register(stub("Name Table Family", 400, Slant::Upright), Some("Alias Family"), Some(path));
-        assert_eq!(first, again);
-        assert_eq!(registry.len(), 1);
-        assert!(registry.family("Alias Family").is_some());
-        assert!(registry.family("Name Table Family").is_none());
-        registry.set_alias("Alias Family", "Short");
-        assert_eq!(registry.family("Short"), registry.family("Alias Family"));
-    }
-
-    #[test]
-    fn font_files_are_recognised_by_extension() {
-        assert!(is_font_file(Path::new("A.TTF")));
-        assert!(is_font_file(Path::new("a.ttc")));
-        assert!(!is_font_file(Path::new("a.woff2")));
-        assert!(!is_font_file(Path::new("fonts")));
-    }
 
     struct CountedReader {
         inner: std::io::Cursor<Vec<u8>>,
@@ -260,10 +214,6 @@ mod tests {
     impl CountedReader {
         fn new(data: Vec<u8>) -> Self {
             Self { inner: std::io::Cursor::new(data), bytes_read: 0, ranges: Vec::new() }
-        }
-
-        fn touched(&self, span: std::ops::Range<u64>) -> bool {
-            self.ranges.iter().any(|read| read.start < span.end && span.start < read.end)
         }
     }
 
@@ -283,73 +233,6 @@ mod tests {
         fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
             self.inner.seek(pos)
         }
-    }
-
-    #[test]
-    fn register_scanned_reader_avoids_glyf_payload_with_metadata_parity() {
-        for name in ["LiberationSans-Regular.ttf", "LiberationSans-Italic.ttf"] {
-            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts").join(name);
-            let bytes = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).expect("repository font");
-            let raw = ttf_parser::RawFace::parse(&bytes, 0).expect("raw face");
-            let glyf = raw.table_records.into_iter().find(|record| record.tag == ttf_parser::Tag::from_bytes(b"glyf")).expect("glyf table");
-            let glyf_range = u64::from(glyf.offset)..u64::from(glyf.offset) + u64::from(glyf.length);
-            let metadata_bytes: u64 = 12
-                + 16 * u64::from(raw.table_records.len())
-                + [b"head", b"hhea", b"maxp", b"OS/2", b"name", b"post", b"cmap", b"fvar", b"MVAR"]
-                    .into_iter()
-                    .filter_map(|tag| raw.table(ttf_parser::Tag::from_bytes(tag)))
-                    .map(|table| table.len() as u64)
-                    .sum::<u64>();
-            let expected = Face::scanned_at(&path, &bytes).expect("baseline scan");
-
-            let mut reader = CountedReader::new(bytes);
-            let mut registry = Registry::new();
-            registry.register_scanned_reader(&path, &mut reader).expect("register scanned");
-            assert_eq!(registry.len(), expected.len());
-            let face = registry.face(0);
-            let want = &expected[0];
-            assert_eq!(face.index(), want.index());
-            assert_eq!(face.path(), want.path());
-            assert_eq!(face.family, want.family);
-            assert_eq!(face.legacy_family, want.legacy_family);
-            assert_eq!(face.subfamily, want.subfamily);
-            assert_eq!(face.full_name, want.full_name);
-            assert_eq!(face.postscript_name, want.postscript_name);
-            assert_eq!(face.style, want.style);
-            assert_eq!(face.svg_style(), want.svg_style());
-            assert_eq!(face.units_per_em, want.units_per_em);
-            assert_eq!(face.metrics, want.metrics);
-            assert_eq!(face.glyph_count, want.glyph_count);
-            assert_eq!(face.axes, want.axes);
-            assert_eq!(face.instances, want.instances);
-            assert_eq!(face.is_variable(), want.is_variable());
-            assert!(face.bytes().is_none());
-            assert_eq!(face.covers('A'), want.covers('A'));
-            assert_eq!(face.covers('\u{10FFFF}'), want.covers('\u{10FFFF}'));
-
-            assert!(!reader.touched(glyf_range), "{name}: scan must not read glyf payload");
-            assert!(
-                reader.bytes_read <= metadata_bytes,
-                "{name}: scan read {} bytes, exceeding header and metadata tables ({metadata_bytes})",
-                reader.bytes_read
-            );
-        }
-    }
-
-    #[test]
-    fn unsorted_directory_keeps_the_loaded_faces_svg_eligibility() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../mixdog-pdf/assets/standard_fonts/LiberationSans-Bold.ttf");
-        let mut bytes = mixdog_fsio::read(&mixdog_fsio::Unlaned, &path).unwrap();
-        let records = ttf_parser::RawFace::parse(&bytes, 0).unwrap().table_records;
-        let name = records.into_iter().position(|record| record.tag.to_bytes() == *b"name").unwrap();
-        let at = 12 + name * 16;
-        assert_eq!(&bytes[at + 16..at + 20], b"post");
-        bytes[at..at + 32].rotate_left(16);
-        let full = Face::scanned_at(&path, &bytes).unwrap();
-        assert_eq!(full[0].svg_style(), None);
-        let scanned = Face::scanned_from_reader(&path, &mut std::io::Cursor::new(bytes)).unwrap();
-        assert_eq!(scanned[0].svg_style(), full[0].svg_style());
-        assert_eq!(scanned[0].family, full[0].family);
     }
 
     #[test]

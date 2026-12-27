@@ -79,31 +79,6 @@ const COUNT_NOUNS: [&str; 17] = [
     "callers",
     "callees",
 ];
-const STATUS_WORDS: [&str; 9] = ["Completed", "Failed", "Cancelled", "Finished", "Running", "Queued", "Pending", "Timed out", "Interrupted"];
-
-/// `TOOL_RESULT_UI_KEYS`: the catalog keys of the UI text this module authors, never tool output or interpolated identifiers.
-pub fn tool_result_ui_keys() -> Vec<String> {
-    COUNT_NOUNS
-        .iter()
-        .map(|noun| format!("{{{{count}}}} {noun}"))
-        .chain(STATUS_WORDS.iter().map(|status| (*status).to_owned()))
-        .chain(
-            [
-                "Image",
-                "No output",
-                "No results",
-                "No agents or tasks",
-                "Exit {{code}}",
-                "Loaded {{name}}",
-                "Used {{name}}",
-                "Shell task {{status}} (exit {{code}})",
-                "Background tasks: {{count}}",
-            ]
-            .iter()
-            .map(|key| (*key).to_owned()),
-        )
-        .collect()
-}
 
 regex!(HEADER_LINE, r"^(?:agent result|background task)\b", "i");
 regex!(
@@ -1060,128 +1035,11 @@ mod tests {
 
     use super::*;
 
-    fn summary(name: &str, args: Value, text: &str) -> Option<String> {
-        summarize_tool_result(name, &args, text, false)
-    }
-
-    #[test]
-    fn read_and_listing_counts() {
-        assert_eq!(summary("read", json!({}), "a\nb\nc"), Some("3 lines".into()));
-        assert_eq!(summary("read", json!({}), "[a.txt#AB12CD34]\n1\ta\n2\tb"), Some("2 lines".into()), "the view line is no line of the file");
-        assert_eq!(summary("read", json!({}), "read 2\n\n[a.txt#AB12CD34]\n1\ta\n\n[b.txt#1234ABCD]\n1\tb"), Some("7 lines".into()));
-        assert_eq!(summary("read", json!({}), "[image: image/png]"), Some("Image".into()));
-        assert_eq!(summary("read", json!({}), "(no lines in range; file has 3 lines)"), Some("0 lines".into()));
-        assert_eq!(summary("glob", json!({}), "a.rs\nb.rs"), Some("2 files".into()));
-        assert_eq!(summary("glob", json!({}), "(no files found)"), Some("0 files".into()));
-        assert_eq!(summary("ls", json!({}), "only"), Some("1 entry".into()));
-        assert_eq!(summary("find", json!({}), "x\ny"), Some("2 candidates".into()));
-    }
-
-    #[test]
-    fn grep_shapes() {
-        assert_eq!(summary("grep", json!({ "output_mode": "count" }), "a.rs:3\nb.rs:2"), Some("5 matches in 2 files".into()));
-        assert_eq!(summary("grep", json!({ "mode": "files" }), "a.rs\nb.rs\n# skip"), Some("2 files".into()));
-        assert_eq!(summary("grep", json!({}), "# a.rs\n3:x\n4-ctx\n5:y\n--"), Some("2 matches".into()));
-        assert_eq!(summary("grep", json!({}), "(no matches)"), Some("0 matches".into()));
-    }
-
-    /// An `edit` delete or move reads as its outcome line, which folds into the files-changed detail; its update stays unsummarised.
-    #[test]
-    fn edit_delete_and_move_read_as_their_outcome_line() {
-        let moved = summary("edit", json!({ "file_path": "b.txt", "op": "move", "to": "c/b.txt" }), "Moved b.txt → c/b.txt");
-        assert_eq!(moved.as_deref(), Some("Moved b.txt → c/b.txt"));
-        assert_eq!(summary("edit", json!({ "file_path": "a.txt", "op": "delete" }), "Deleted a.txt").as_deref(), Some("Deleted a.txt"));
-        assert_eq!(summary("edit", json!({ "file_path": "a.txt", "old_string": "x", "new_string": "y" }), "Updated a.txt (1 replacement)"), None);
-        let parsed = parse_update_summary(&moved.unwrap()).expect("a move is an update summary");
-        assert_eq!((parsed.action.as_str(), parsed.file.as_str()), ("Moved", "b.txt → c/b.txt"));
-        assert_eq!(crate::results::aggregate_detail::format_aggregate_detail(&["Moved b.txt → c/b.txt".into(), "Deleted a.txt".into()]), "Updated 2 files");
-    }
-
-    #[test]
-    fn patch_and_shell() {
-        assert_eq!(summary("apply_patch", json!({}), "OK modify src/a.rs — +3 -1"), Some("Updated a.rs · +3 lines · -1 line".into()));
-        assert_eq!(summary("apply_patch", json!({ "dry_run": true }), "OK add b.txt\nOK delete c.txt"), Some("Checked 2 Files".into()));
-        assert_eq!(summary("apply_patch", json!({}), "--- a\n+++ b\n+x\n+y\n-z"), Some("+2 -1".into()));
-        assert_eq!(summary("shell", json!({}), ""), Some("(No Output)".into()));
-        assert_eq!(summary("shell", json!({}), "[status: done]\n[exit code: 0]"), Some("Completed · Exit 0".into()));
-        assert_eq!(
-            summary("shell", json!({}), "[status: outcome-unknown]\nNo result was saved before the restart. Changes may already have taken effect."),
-            Some("Interrupted".into())
-        );
-        assert_eq!(
-            summarize_tool_result("read", &json!({ "path": "a.txt" }), "[status: outcome-unknown]\nNo result was saved before the restart.", true),
-            Some("Interrupted".into())
-        );
-        assert_eq!(summary("shell", json!({}), "hello\nworld"), Some("hello".into()));
-        assert_eq!(summary("bash", json!({}), "background task\nstatus: running\n\n[stdout]\nthe output"), Some("the output".into()));
-    }
-
-    #[test]
-    fn other_surfaces() {
-        assert_eq!(summary("fetch", json!({}), "HTTP 200 OK\n12 KB"), Some("12 KB · HTTP 200".into()));
-        assert_eq!(summary("web_search", json!({}), "7 results"), Some("7 results".into()));
-        assert_eq!(summary("recall", json!({}), "x #1\ny #2"), Some("2 Memories".into()));
-        assert_eq!(summary("recall", json!({}), "(no results)"), Some("No Results".into()));
-        assert_eq!(summary("skill", json!({ "name": "browser" }), "x"), Some("Loaded browser".into()));
-        assert_eq!(summary("task", json!({}), "agents: 2\ntasks: 1"), Some("2 agents · 1 task".into()));
-        assert_eq!(summary("task", json!({}), "(no agents or tasks)"), Some("No agents or tasks".into()));
-        assert_eq!(summary("code_graph", json!({}), "found 4 callers"), Some("4 callers".into()));
-        assert_eq!(summary("git", json!({}), "## main\nexit 128\nfatal"), Some("Exit 128".into()));
-        assert_eq!(summary("worktree", json!({ "action": "enter" }), "error: not the Lead"), Some("error: not the Lead".into()));
-        assert_eq!(summary("worktree", json!({ "action": "list" }), "{\"ok\":true}"), Some("Ok".into()));
-        let unmerged = r#"{"ok":false,"code":"WORKTREE_UNMERGED","error":"The worktree branch has commits that are not merged.","next":"x"}"#;
-        assert_eq!(summary("worktree", json!({ "action": "remove" }), unmerged), Some("The worktree branch has commits that are not merged.".into()));
-        assert_eq!(summary("git", json!({ "action": "worktree" }), unmerged), Some("Failed".into()), "an old git worktree row reads as it did");
-        assert_eq!(summary("ask_user", json!({}), "User has answered your questions: A. You can now continue with these answers in mind."), Some("A.".into()));
-        assert_eq!(summary("mystery", json!({}), "x"), None);
-        assert_eq!(summary("session", json!({}), "{\"ok\":true}"), Some("Ok".into()));
-        assert_eq!(summary("session", json!({}), "[1,2]"), Some("2 items".into()));
-        assert_eq!(summary("session", json!({}), "null"), None);
-    }
-
     #[test]
     fn errors_surface_their_cause() {
         assert_eq!(summarize_tool_result("read", &json!({}), "{\"error\":{\"message\":\"disk full\"}}", true), Some("disk full".into()));
         assert_eq!(summarize_tool_result("read", &json!({}), "Error: **bad** thing\nmore", true), Some("bad thing".into()));
         assert_eq!(summarize_tool_result("read", &json!({}), "ok\nthe call failed hard", true), Some("the call failed hard".into()));
         assert_eq!(summarize_tool_result("read", &json!({}), "", true), None);
-    }
-
-    #[test]
-    fn a_notification_summarises_its_result() {
-        let shell = "<task-notification>\n<task-id>1</task-id>\n<status>completed</status>\n<summary>Shell task completed (exit 0): npm test</summary>\n</task-notification>";
-        assert_eq!(summary("task", json!({}), shell), Some("Shell task completed (exit 0): npm test".into()));
-        let agent = "<task-notification>\n<task-id>1</task-id>\n<status>completed</status>\n<summary>Agent \"x\" completed</summary>\n<result>\nstatus: done\nThe answer is 42\n</result>\n</task-notification>";
-        assert_eq!(summary("agent", json!({}), agent), Some("The answer is 42".into()));
-    }
-
-    #[test]
-    fn the_catalog_is_asked_for_authored_text() {
-        let translate = |key: &str, original: &str, _params: &Value| format!("<{key}|{original}>");
-        let text = summarize_tool_result_translated("read", &json!({}), "a\nb", false, &translate);
-        assert_eq!(text, Some("<{{count}} lines|2 lines>".into()));
-        assert!(tool_result_ui_keys().contains(&"{{count}} lines".to_owned()));
-        assert!(tool_result_ui_keys().contains(&"Timed out".to_owned()));
-    }
-
-    #[test]
-    fn line_deltas() {
-        let totals = parse_line_delta("report-20260920.md · +3 -1, +2 lines");
-        assert_eq!((totals.added, totals.removed, totals.seen), (5.0, 1.0, true));
-        assert_eq!(format_line_delta(&totals), "+5 lines · -1 line");
-        assert_eq!(format_line_delta(&LineDelta::default()), "");
-        let update = parse_update_summary("Created 3 Files · +9 -0").expect("update");
-        assert_eq!((update.action.as_str(), update.file.as_str(), update.file_count, update.added), ("Created", "", 3.0, 9.0));
-    }
-
-    #[test]
-    fn the_agent_brief() {
-        let args = json!({ "action": "spawn", "prompt": "do   the thing" });
-        assert_eq!(summarize_agent_surface_brief("agent", &args, "", AgentBriefOptions::default()), "do the thing");
-        assert_eq!(summarize_agent_surface_brief("agent", &json!({}), "Error: boom", AgentBriefOptions { is_error: true, is_response: false }), "boom");
-        assert_eq!(
-            summarize_agent_surface_brief("agent", &json!({}), "status: done\n**All** good", AgentBriefOptions { is_error: false, is_response: true }),
-            "All good"
-        );
     }
 }

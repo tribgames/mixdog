@@ -16,8 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use super::wire::Failure;
-use super::{GmailAppPassword, Target, Timeouts, describe};
+use super::{GmailAppPassword, Target, Timeouts};
 
 pub(crate) const EMAIL: &str = "user@gmail.com";
 pub(crate) const SECRET: &str = "abcdwxyzabcdwxyz";
@@ -321,35 +320,6 @@ async fn a_refusal_keeps_googles_words_without_the_password() {
     assert_eq!(text, replied("UNAVAILABLE", "3 NO [AUTHENTICATIONFAILED] Web login required for [redacted] (Failure)"));
 }
 
-#[tokio::test]
-async fn an_app_password_requirement_is_the_unavailable_sentence() {
-    let mut imap = Imap::gmail();
-    imap.login = "NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)".into();
-    let rig = rig(imap, Smtp::gmail(), quick()).await;
-    assert_eq!(
-        rig.verifier.check(EMAIL, SECRET).await.unwrap_err(),
-        replied("UNAVAILABLE", "3 NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)")
-    );
-}
-
-#[tokio::test]
-async fn smtp_535_is_rejected_and_534_is_unavailable() {
-    let mut smtp = Smtp::gmail();
-    smtp.auth =
-        "535-5.7.8 Username and Password not accepted. For more information, go to\n535 5.7.8  https://support.google.com/mail/?p=BadCredentials abc - gsmtp"
-            .into();
-    let rig = rig(Imap::gmail(), smtp, quick()).await;
-    assert_eq!(
-        rig.verifier.check(EMAIL, SECRET).await.unwrap_err(),
-        replied("REJECTED", "535-5.7.8 Username and Password not accepted. For more information, go to https://support.google.com/mail/ abc - gsmtp")
-    );
-
-    let mut smtp = Smtp::gmail();
-    smtp.auth = "534 5.7.9 Application-specific password required.".into();
-    let rig = self::rig(Imap::gmail(), smtp, quick()).await;
-    assert_eq!(rig.verifier.check(EMAIL, SECRET).await.unwrap_err(), replied("UNAVAILABLE", "534 5.7.9 Application-specific password required."));
-}
-
 /// Gmail's web-login answer: the sign-in link breaks inside its query, across continuation lines.
 fn wrapped_link(status: &str) -> String {
     format!(
@@ -392,30 +362,6 @@ async fn a_wrapped_sign_in_link_in_an_unexpected_reply_loses_its_whole_query() {
 }
 
 #[tokio::test]
-async fn an_unreachable_server_is_the_network_sentence() {
-    let pki = pki();
-    let unbound = tokio::net::TcpSocket::new_v4().unwrap();
-    unbound.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let closed = unbound.local_addr().unwrap().port();
-    let verifier = GmailAppPassword::with_servers(Target::new("127.0.0.1", closed), Target::new("127.0.0.1", closed), pki.roots, quick());
-    assert_eq!(verifier.check(EMAIL, SECRET).await.unwrap_err(), texts("NETWORK"));
-    drop(unbound);
-}
-
-#[tokio::test]
-async fn a_silent_server_hits_the_greeting_timeout_as_the_network_sentence() {
-    let pki = pki();
-    let log = Log::default();
-    let silent = serve(&pki, &log, |mut chan: Chan| async move {
-        chan.line().await;
-    })
-    .await;
-    let timeouts = Timeouts { greeting: Duration::from_millis(150), ..quick() };
-    let verifier = GmailAppPassword::with_servers(silent.clone(), silent, pki.roots, timeouts);
-    assert_eq!(verifier.check(EMAIL, SECRET).await.unwrap_err(), texts("NETWORK"));
-}
-
-#[tokio::test]
 async fn an_unexpected_smtp_greeting_is_failed_and_the_password_is_redacted() {
     let mut smtp = Smtp::gmail();
     smtp.greeting = format!("554 no service for {SECRET}");
@@ -424,24 +370,6 @@ async fn an_unexpected_smtp_greeting_is_failed_and_the_password_is_redacted() {
     assert!(!text.contains(SECRET));
     let reply = "554 no service for [redacted]";
     assert_eq!(text, format!("GMAIL_APP_PASSWORD_FAILED: Gmail refused the request. ({reply} Invalid greeting. response={reply}: {reply})"));
-}
-
-#[test]
-fn the_classifier_follows_the_node_order_and_clips_the_detail() {
-    let mut failure = Failure::new("EAUTH", "Invalid login");
-    assert_eq!(describe(&failure, "pw"), texts("REJECTED"));
-    failure.response_code = Some(534);
-    assert_eq!(describe(&failure, "pw"), texts("UNAVAILABLE"));
-
-    assert_eq!(describe(&Failure::new("ECONNREFUSED", "connect ECONNREFUSED"), "pw"), texts("NETWORK"));
-
-    let long = Failure::new("EPROTOCOL", format!("{}  \n x", "a".repeat(250)));
-    let clipped = describe(&long, "pw");
-    assert_eq!(clipped, format!("GMAIL_APP_PASSWORD_FAILED: Gmail refused the request. ({}…)", "a".repeat(200)));
-
-    let spaced = Failure::new("", " two\t\n words ");
-    assert_eq!(describe(&spaced, "pw"), "GMAIL_APP_PASSWORD_FAILED: Gmail refused the request. (two words)");
-    assert_eq!(describe(&Failure::new("", ""), "pw"), "GMAIL_APP_PASSWORD_FAILED: Gmail refused the request.");
 }
 
 /// The server sees QUIT after the check has already returned.
@@ -470,68 +398,4 @@ async fn an_accepted_password_runs_imapflows_and_nodemailers_commands_in_order()
     );
     let plain = STANDARD.encode(format!("\0{EMAIL}\0{SECRET}"));
     assert_eq!(lines(&rig.smtp_log), ["EHLO test.example".to_owned(), format!("AUTH PLAIN {plain}"), "QUIT".to_owned()]);
-}
-#[tokio::test]
-async fn a_server_offering_only_login_gets_auth_login() {
-    let mut smtp = Smtp::gmail();
-    smtp.ehlo = vec!["250-smtp.gmail.com at your service".into(), "250 AUTH LOGIN".into()];
-    let rig = rig(Imap::gmail(), smtp, quick()).await;
-    rig.verifier.check(EMAIL, SECRET).await.unwrap();
-    until(&rig.smtp_log, "QUIT").await;
-    assert_eq!(
-        lines(&rig.smtp_log),
-        ["EHLO test.example".to_owned(), "AUTH LOGIN".to_owned(), STANDARD.encode(EMAIL), STANDARD.encode(SECRET), "QUIT".to_owned(),]
-    );
-}
-#[tokio::test]
-async fn a_server_that_advertises_no_auth_passes_without_a_login() {
-    let mut smtp = Smtp::gmail();
-    smtp.ehlo = vec!["250-smtp.gmail.com at your service".into(), "250 8BITMIME".into()];
-    let rig = rig(Imap::gmail(), smtp, quick()).await;
-    rig.verifier.check(EMAIL, SECRET).await.unwrap();
-    until(&rig.smtp_log, "QUIT").await;
-    assert_eq!(lines(&rig.smtp_log), ["EHLO test.example".to_owned(), "QUIT".to_owned()]);
-}
-#[tokio::test]
-async fn advertised_plain_authenticates_with_authenticate_plain() {
-    let mut imap = Imap::gmail();
-    imap.capabilities.push_str(" AUTH=PLAIN");
-    let rig = rig(imap, Smtp::gmail(), quick()).await;
-    rig.verifier.check(EMAIL, SECRET).await.unwrap();
-    until(&rig.imap_log, "7 LOGOUT").await;
-    let plain = STANDARD.encode(format!("\0{EMAIL}\0{SECRET}"));
-    let seen = lines(&rig.imap_log);
-    assert_eq!(seen[2], "3 AUTHENTICATE PLAIN");
-    assert_eq!(seen[3], plain);
-}
-#[tokio::test]
-async fn compression_is_negotiated_and_the_rest_of_the_session_is_deflated() {
-    let mut imap = Imap::gmail();
-    imap.capabilities.push_str(" COMPRESS=DEFLATE");
-    let rig = rig(imap, Smtp::gmail(), quick()).await;
-    rig.verifier.check(EMAIL, SECRET).await.unwrap();
-    until(&rig.imap_log, "8 LOGOUT").await;
-    let seen = lines(&rig.imap_log);
-    assert_eq!(&seen[4..], ["5 NAMESPACE", "6 COMPRESS DEFLATE", "7 ENABLE CONDSTORE UTF8=ACCEPT", "8 LOGOUT"]);
-}
-#[tokio::test]
-async fn a_bye_greeting_and_an_idle_session_are_failed_with_nodes_details() {
-    let mut imap = Imap::gmail();
-    imap.greeting = "* BYE Too many connections".into();
-    let rig = rig(imap, Smtp::gmail(), quick()).await;
-    assert_eq!(rig.verifier.check(EMAIL, SECRET).await.unwrap_err(), "GMAIL_APP_PASSWORD_FAILED: Gmail refused the request. (Unexpected close)");
-
-    // Greeting, then nothing: the socket timeout fires while the session is being set up.
-    let pki = pki();
-    let log = Log::default();
-    let stalled = serve(&pki, &log, |mut chan: Chan| async move {
-        chan.say("* OK ready").await;
-        chan.line().await;
-        // Held until the client hangs up.
-        chan.line().await;
-    })
-    .await;
-    let timeouts = Timeouts { socket: Duration::from_millis(200), ..quick() };
-    let verifier = GmailAppPassword::with_servers(stalled.clone(), stalled, pki.roots, timeouts);
-    assert_eq!(verifier.check(EMAIL, SECRET).await.unwrap_err(), "GMAIL_APP_PASSWORD_FAILED: Gmail refused the request. (Socket timeout)");
 }

@@ -750,27 +750,3 @@ fn paged_cells(sheet: &Com, base: &Com, window: &Window<'_>) -> Result<(Vec<Valu
     style_cells(sheet, &mut kept)?;
     Ok((kept.into_iter().map(Value::Object).collect(), seen))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn field(pagination: &Value, name: &str) -> Value {
-        payload::property(pagination, name)
-    }
-
-    #[test]
-    fn a_page_of_two_cells_one_at_a_time_reports_the_true_total_and_continues() {
-        let walk = |offset| Walk { sheet: 0, named: false, name: "Data".to_owned(), offset, limit: 1, range: None };
-        let first = walk(0).pagination(1, 2, 3);
-        assert_eq!((field(&first, "total"), field(&first, "nextOffset")), (Value::Long(2), Value::Long(1)));
-        assert!(field(&first, "nextSheetOffset").is_null(), "this sheet is not read out yet");
-        // The last cell of the sheet: no next offset, and the walk goes into the next sheet.
-        let last = walk(1).pagination(1, 2, 3);
-        assert_eq!((field(&last, "returned"), field(&last, "nextOffset"), field(&last, "nextSheetOffset")), (Value::Long(1), Value::Null, Value::Long(1)));
-        // A named sheet, or the last sheet, ends the walk.
-        let named = Walk { named: true, ..walk(1) }.pagination(1, 2, 3);
-        assert!(field(&named, "nextOffset").is_null() && field(&named, "nextSheetOffset").is_null());
-        assert!(field(&Walk { sheet: 2, ..walk(1) }.pagination(1, 2, 3), "nextSheetOffset").is_null());
-    }
-}

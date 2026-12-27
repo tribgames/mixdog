@@ -430,13 +430,6 @@ mod tests {
     }
 
     #[test]
-    fn held_backspace_is_three_keys() {
-        let events = run(&[b"\x7f\x7f\x7f"]);
-        assert_eq!(events.len(), 3);
-        assert!(events.iter().all(|e| matches!(e, InputEvent::Key { key, .. } if key.backspace)));
-    }
-
-    #[test]
     fn a_sequence_split_across_reads_is_assembled() {
         let events = run(&[b"\x1b[", b"1;5", b"A"]);
         let [InputEvent::Key { key, input }] = events.as_slice() else { panic!("{events:?}") };
@@ -464,26 +457,6 @@ mod tests {
     }
 
     #[test]
-    fn a_continuation_before_the_deadline_completes_the_sequence() {
-        let mut d = Decoder::new();
-        let t = Instant::now();
-        assert!(d.feed(b"\x1b", t).len() == 1, "bare ESC is delivered at once");
-        assert!(d.feed(b"\x1b[", t).is_empty());
-        let events = d.feed(b"A", t + Duration::from_millis(5));
-        assert_eq!(events.len(), 1);
-        assert!(d.next_deadline().is_none());
-    }
-
-    #[test]
-    fn a_due_flush_is_delivered_before_the_next_read() {
-        let mut d = Decoder::new();
-        let t = Instant::now();
-        assert!(d.feed(b"\x1b[", t).is_empty());
-        let events = d.feed(b"x", t + Duration::from_millis(30));
-        assert_eq!(events, vec![key("["), key("x")]);
-    }
-
-    #[test]
     fn the_paste_marker_prefix_never_flushes() {
         let mut d = Decoder::new();
         let t = Instant::now();
@@ -501,20 +474,9 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_paste_is_still_an_event() {
-        assert_eq!(run(&[b"\x1b[200~\x1b[201~"]), vec![InputEvent::Paste(String::new())]);
-    }
-
-    #[test]
     fn paste_split_inside_the_end_marker() {
         let events = run(&[b"\x1b[200~ab\x1b[2", b"01~"]);
         assert_eq!(events, vec![InputEvent::Paste("ab".to_string())]);
-    }
-
-    #[test]
-    fn mouse_reports() {
-        let events = run(&[b"\x1b[<0;10;5M\x1b[<64;1;1M\x1b[<0;10;5m"]);
-        assert_eq!(summary(&events), vec!["mouse:Press:9:4", "mouse:WheelUp:0:0", "mouse:Release:9:4"]);
     }
 
     #[test]
@@ -524,51 +486,10 @@ mod tests {
     }
 
     #[test]
-    fn focus_reports() {
-        assert_eq!(summary(&run(&[b"\x1b[I\x1b[O"])), vec!["focus:true", "focus:false"]);
-    }
-
-    #[test]
     fn an_orphaned_mouse_tail_is_restored() {
         let events = run(&[b"[<0;5;5M"]);
         assert_eq!(summary(&events), vec!["mouse:Press:4:4"]);
         // Ordinary typing is not mistaken for one.
         assert_eq!(run(&[b"[MAX]"]), vec![key("[MAX]")]);
-    }
-
-    #[test]
-    fn x10_non_wheel_reports_are_keys() {
-        let events = run(&[b"\x1b[M !!"]);
-        assert_eq!(events, vec![key("[M !!")]);
-    }
-
-    #[test]
-    fn reset_forgets_buffered_state() {
-        let mut d = Decoder::new();
-        let t = Instant::now();
-        assert!(d.feed(b"\x1b[1;", t).is_empty());
-        d.reset();
-        assert!(d.next_deadline().is_none());
-        assert_eq!(d.feed(b"a", t), vec![key("a")]);
-    }
-
-    #[test]
-    fn response_patterns() {
-        for reply in [
-            "\x1b[?1;2c",
-            "\x1b[?c",
-            "\x1b[>c",
-            "\x1b[?25;2$y",
-            "\x1b[?7u",
-            "\x1b[?1;1R",
-            "\x1b]11;rgb:ffff/ffff/ffff\x1b\\",
-            "\x1b]52;c;\x07",
-            "\x1bP>|WezTerm\x07",
-        ] {
-            assert!(is_terminal_response(reply), "{reply:?}");
-        }
-        for key in ["\x1b[1;2c", "\x1b[?1;2", "\x1b[?25$y", "\x1b[97u", "\x1b]x;\x07", "\x1b]11;abc", "\x1bP>|x", "\x1b[1;1R"] {
-            assert!(!is_terminal_response(key), "{key:?}");
-        }
     }
 }

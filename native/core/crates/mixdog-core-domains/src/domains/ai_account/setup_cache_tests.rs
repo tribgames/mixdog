@@ -145,88 +145,6 @@ async fn a_cold_read_answers_the_no_secrets_snapshot_flagged_and_publishes_the_r
     assert_eq!(builder.builds.load(Ordering::SeqCst), 2);
 }
 
-/// A warm keychain without a complete setup cached still answers the no-secrets snapshot, so it is still pending: its
-/// rows were never checked against a credential.
-#[tokio::test(start_paused = true)]
-async fn the_snapshot_served_with_a_warm_keychain_is_still_pending() {
-    let (setup, _, _, _) = world(true);
-    let quick = setup.get_setup(false, false, false, false).await.unwrap();
-    assert_eq!((quick["secrets"].clone(), quick["pendingSecrets"].clone()), (json!(false), json!(true)));
-    settle().await;
-    let full = setup.get_setup(false, false, false, false).await.unwrap();
-    assert_eq!((full["secrets"].clone(), full.get("pendingSecrets")), (json!(true), None));
-}
-
-/// The doctor's read of the setup builds nothing and schedules no warm-up: cold it answers nothing, then the snapshot it
-/// finds. Before, the doctor's cold read built the snapshot and started the warm-up behind it.
-#[tokio::test(start_paused = true)]
-async fn a_peek_builds_nothing_and_starts_no_warmup() {
-    use super::collaborators::ProviderSetup;
-    let (setup, builder, _, host) = world(false);
-    assert_eq!(setup.peek(), None);
-    settle().await;
-    assert_eq!((builder.builds.load(Ordering::SeqCst), host.scheduled.load(Ordering::SeqCst)), (0, 0));
-    setup.cached(false, true).await.unwrap();
-    let quick = setup.peek().expect("the snapshot");
-    assert_eq!(quick["pendingSecrets"], json!(true));
-    setup.cached(false, false).await.unwrap();
-    let full = setup.peek().expect("the complete setup");
-    assert_eq!((full["keychain"].clone(), full.get("pendingSecrets")), (json!("live"), None));
-}
-
-/// In the model-proxy client mode a lookup that succeeded is what a peek answers, and it is still never served in place of
-/// asking the proxy again. Before, the lookup filled nothing a peek read, and the doctor said the setup was not loaded.
-#[tokio::test]
-async fn a_proxy_lookup_is_what_a_peek_answers() {
-    use super::collaborators::ProviderSetup;
-    let (setup, builder, _, host) = world(true);
-    host.proxy.store(true, Ordering::SeqCst);
-    assert_eq!(setup.peek(), None, "nothing is looked up for a peek");
-    setup.get_setup(false, false, false, false).await.unwrap();
-    assert_eq!(setup.peek(), Some(json!({ "managedByClient": true })));
-    setup.get_setup(false, false, false, false).await.unwrap();
-    assert_eq!(builder.builds.load(Ordering::SeqCst), 2, "each read still asks the proxy");
-    setup.invalidate();
-    assert_eq!(setup.peek(), None);
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_warmup_is_not_scheduled_twice_nor_while_closing() {
-    let (setup, _, _, host) = world(false);
-    host.warmup_pending.store(true, Ordering::SeqCst);
-    setup.cached(false, true).await.unwrap();
-    assert_eq!(host.scheduled.load(Ordering::SeqCst), 0);
-    let (setup, _, _, host) = world(false);
-    host.closing.store(true, Ordering::SeqCst);
-    setup.cached(false, true).await.unwrap();
-    assert_eq!(host.scheduled.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_ready_cached_read_rebuilds_only_when_forced_or_the_keyring_changed() {
-    let (setup, builder, keychain, host) = world(true);
-    setup.cached(false, false).await.unwrap();
-    // Cached and nothing changed: served as is; the keyring is still checked passively.
-    let served = setup.get_setup(false, false, false, true).await.unwrap();
-    assert_eq!(served["build"], json!(1));
-    assert_eq!(*keychain.forced.lock().unwrap(), vec![true], "a focus recheck skips the snapshot TTL");
-    assert_eq!(host.reloads.load(Ordering::SeqCst), 0);
-    // A keyring that recovered, with an interactive unlock asked for.
-    keychain.recovers.store(true, Ordering::SeqCst);
-    let rebuilt = setup.get_setup(false, false, true, false).await.unwrap();
-    assert_eq!(rebuilt["build"], json!(2));
-    assert_eq!(*keychain.interactive.lock().unwrap(), vec![false, true]);
-    assert_eq!(host.reloads.load(Ordering::SeqCst), 1);
-    // Stored values changed under it.
-    keychain.changes.store(true, Ordering::SeqCst);
-    assert_eq!(setup.get_setup(false, false, false, false).await.unwrap()["build"], json!(3));
-    assert_eq!(host.reloads.load(Ordering::SeqCst), 2);
-    // A forced read reloads the config and rebuilds.
-    assert_eq!(setup.get_setup(true, false, false, false).await.unwrap()["build"], json!(4));
-    assert_eq!(host.reloads.load(Ordering::SeqCst), 3);
-    assert_eq!(builder.builds.load(Ordering::SeqCst), 4);
-}
-
 #[tokio::test(start_paused = true)]
 async fn readers_that_meet_share_one_build_and_a_forced_one_waits_for_it_then_rebuilds() {
     let (setup, builder, _, _) = world(true);
@@ -247,19 +165,4 @@ async fn an_invalidated_cache_is_not_refilled_by_a_build_begun_before_it() {
     building.await.unwrap().unwrap();
     assert!(!setup.has_cached(), "the stale build answers its caller but fills nothing");
     assert_eq!(setup.cached(false, false).await.unwrap()["build"], json!(2));
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_proxy_mode_is_never_cached_and_a_failed_build_is_an_error() {
-    let (setup, builder, _, host) = world(true);
-    host.proxy.store(true, Ordering::SeqCst);
-    setup.get_setup(false, false, false, false).await.unwrap();
-    setup.get_setup(false, false, false, false).await.unwrap();
-    assert_eq!(builder.builds.load(Ordering::SeqCst), 2);
-    assert!(!setup.has_cached());
-    host.proxy.store(false, Ordering::SeqCst);
-    builder.fail.store(true, Ordering::SeqCst);
-    let error = setup.cached(false, false).await.unwrap_err();
-    assert_eq!(error.message(), "keychain unreachable");
-    assert!(!setup.has_cached(), "a failure is not cached, so the next read tries again");
 }

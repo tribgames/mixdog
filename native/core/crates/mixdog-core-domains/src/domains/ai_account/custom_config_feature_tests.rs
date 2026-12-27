@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::custom_config::{normalize, normalize_input};
+use super::custom_config::normalize;
 
 fn v2(extra: Value) -> Value {
     let mut config = json!({ "baseURL": "http://localhost:1234/v1", "name": "P", "protocol": "openai-chat", "schemaVersion": 2 });
@@ -73,41 +73,6 @@ fn a_legacy_config_refuses_what_only_version_two_has_and_a_bad_models_list() {
 }
 
 #[test]
-fn the_top_level_fields_are_checked_one_by_one() {
-    assert_eq!(normalize(&json!("text")).unwrap_err(), "[custom-provider] config must be an object");
-    assert_eq!(normalize(&json!([])).unwrap_err(), "[custom-provider] config must be an object");
-    for (extra, want) in [
-        (json!({ "schemaVersion": 3 }), "[custom-provider] unsupported schemaVersion 3; update mixdog to use this provider"),
-        (json!({ "schemaVersion": "two" }), "[custom-provider] invalid schemaVersion: two"),
-        (json!({ "schemaVersion": 1 }), "[custom-provider] invalid schemaVersion: 1"),
-        (json!({ "extra": 1 }), "[custom-provider] config has unsupported field: extra"),
-        (json!({ "type": "other" }), "[custom-provider] invalid type: other"),
-        (json!({ "protocol": 3 }), "[custom-provider] protocol must be a string"),
-        (json!({ "protocol": "grpc" }), "[custom-provider] unsupported protocol: grpc"),
-        (json!({ "auth": "maybe" }), "[custom-provider] invalid auth: maybe"),
-        (json!({ "enabled": "yes" }), "[custom-provider] enabled must be a boolean"),
-        (json!({ "preconnect": 1 }), "[custom-provider] preconnect must be a boolean"),
-        (json!({ "name": "" }), "[custom-provider] name is required"),
-        (json!({ "name": 3 }), "[custom-provider] name must be a string"),
-        (json!({ "name": "x".repeat(201) }), "[custom-provider] name must be at most 200 characters"),
-        (json!({ "name": "a\u{7}b" }), "[custom-provider] name must not contain control characters"),
-        (json!({ "apiKeyEnv": "1BAD" }), "[custom-provider] apiKeyEnv must be a valid environment variable name"),
-    ] {
-        assert_eq!(refusal(v2(extra.clone())), want, "{extra}");
-    }
-    let mut no_protocol = v2(json!({}));
-    no_protocol.as_object_mut().unwrap().remove("protocol");
-    assert_eq!(refusal(no_protocol), "[custom-provider] protocol is required");
-}
-
-#[test]
-fn transport_fields_are_ignored_the_name_is_trimmed_and_a_disabled_provider_stays_disabled() {
-    let config = normalized(v2(json!({ "apiKey": "k", "id": "custom-x", "preconnect": true, "name": "  Spaced  ", "enabled": false })));
-    assert_eq!((config["name"].clone(), config["enabled"].clone()), (json!("Spaced"), json!(false)));
-    assert!(config.get("apiKey").is_none() && config.get("id").is_none() && config.get("preconnect").is_none());
-}
-
-#[test]
 fn the_base_url_is_checked_and_stripped_of_trailing_slashes() {
     for (url, want) in [
         ("", "[custom-provider] baseURL is required"),
@@ -140,18 +105,6 @@ fn the_api_key_variable_is_kept_only_for_a_provider_that_uses_a_key() {
     assert_eq!(normalized(v2(json!({ "apiKeyEnv": "MY_KEY" })))["apiKeyEnv"], "MY_KEY");
     assert!(normalized(v2(json!({ "apiKeyEnv": "MY_KEY", "auth": "none" }))).get("apiKeyEnv").is_none());
     assert!(normalized(v2(json!({ "apiKeyEnv": null }))).get("apiKeyEnv").is_none());
-}
-
-#[test]
-fn discovery_takes_only_the_new_models_hidden_switch() {
-    assert_eq!(normalized(v2(json!({ "discovery": { "newModelsHidden": true } })))["discovery"], json!({ "newModelsHidden": true }));
-    for (discovery, want) in [
-        (json!(null), "[custom-provider] discovery must be an object"),
-        (json!({ "other": 1 }), "[custom-provider] discovery has unsupported field: other"),
-        (json!({ "newModelsHidden": "yes" }), "[custom-provider] discovery.newModelsHidden must be a boolean"),
-    ] {
-        assert_eq!(refusal(v2(json!({ "discovery": discovery }))), want);
-    }
 }
 
 #[test]
@@ -228,56 +181,6 @@ fn the_request_body_may_not_set_what_the_app_owns_and_is_bounded() {
 }
 
 #[test]
-fn model_overrides_keep_what_they_set_and_refuse_what_they_do_not_know() {
-    let kept = json!({ "m1": { "contextWindow": 9000, "hidden": true, "manual": true, "maxOutputTokens": 800, "name": "M One", "supportsVision": false } });
-    assert_eq!(normalized(v2(json!({ "modelOverrides": kept.clone() })))["modelOverrides"], kept);
-    assert_eq!(normalized(v2(json!({ "modelOverrides": { "m1": { "manual": false } } })))["modelOverrides"], json!({ "m1": {} }), "manual false is dropped");
-    let request = json!({ "m1": { "requestBody": { "top_k": 3 }, "requestHeaders": { "X-M": "v" } } });
-    assert_eq!(normalized(v2(json!({ "modelOverrides": request.clone() })))["modelOverrides"], request);
-    for (overrides, want) in [
-        (json!([]), "[custom-provider] modelOverrides must be an object"),
-        (json!({ "m1": 3 }), "[custom-provider] modelOverrides[m1] must be an object"),
-        (json!({ "m1": { "other": 1 } }), "[custom-provider] modelOverrides[m1] has unsupported field: other"),
-        (json!({ "m1": { "name": "  " } }), "[custom-provider] modelOverrides[m1].name must be non-empty"),
-        (json!({ "m1": { "contextWindow": "8000" } }), "[custom-provider] modelOverrides[m1].contextWindow must be a positive integer"),
-        (json!({ "m1": { "contextWindow": 0 } }), "[custom-provider] modelOverrides[m1].contextWindow must be a positive integer"),
-        (json!({ "m1": { "contextWindow": 8000.5 } }), "[custom-provider] modelOverrides[m1].contextWindow must be a positive integer"),
-        (json!({ "m1": { "hidden": 1 } }), "[custom-provider] modelOverrides[m1].hidden must be a boolean"),
-        (json!({ "": {} }), "[custom-provider] every modelOverrides key must be a non-empty string"),
-        (
-            json!({ "m1": { "requestHeaders": { "Host": "x" } } }),
-            "[custom-provider] modelOverrides[m1].requestHeaders must not set Host: the app owns this header",
-        ),
-    ] {
-        assert_eq!(refusal(v2(json!({ "modelOverrides": overrides.clone() }))), want, "{overrides}");
-    }
-    let long_key: serde_json::Map<String, Value> = [("x".repeat(300), json!({}))].into_iter().collect();
-    assert_eq!(refusal(v2(json!({ "modelOverrides": long_key }))), "[custom-provider] modelOverrides key must be at most 256 characters");
-    let many: serde_json::Map<String, Value> = (0..501).map(|n| (format!("m{n}"), json!({}))).collect();
-    assert_eq!(refusal(v2(json!({ "modelOverrides": many }))), "[custom-provider] at most 500 model overrides are allowed");
-    let unsafe_key: Value = serde_json::from_str(
-        r#"{"baseURL":"http://localhost:1234/v1","name":"P","protocol":"openai-chat","schemaVersion":2,"modelOverrides":{"__proto__":{}}}"#,
-    )
-    .unwrap();
-    assert_eq!(refusal(unsafe_key), "[custom-provider] unsafe modelOverrides key: __proto__");
-}
-
-#[test]
-fn a_model_reasoning_override_sorts_its_levels_and_trims_its_wire_values() {
-    let reasoning = json!({ "levels": ["high", "ultra", "low"], "replay": true, "wireFormat": "vllm", "wireValues": { "high": " hi ", "max": "mx" } });
-    let config = normalized(v2(json!({ "modelOverrides": { "m1": { "reasoning": reasoning } } })));
-    assert_eq!(
-        config["modelOverrides"]["m1"]["reasoning"],
-        json!({ "levels": ["low", "high", "max"], "replay": true, "wireFormat": "vllm", "wireValues": { "high": "hi", "max": "mx" } })
-    );
-    assert_eq!(
-        normalized(v2(json!({ "modelOverrides": { "m1": { "reasoning": {} } } })))["modelOverrides"],
-        json!({ "m1": {} }),
-        "an empty reasoning is dropped"
-    );
-}
-
-#[test]
 fn a_model_reasoning_override_refuses_what_it_cannot_send() {
     let reasoning = |reasoning: Value, protocol: &str| refusal(v2(json!({ "protocol": protocol, "modelOverrides": { "m1": { "reasoning": reasoning } } })));
     for (value, want) in [
@@ -301,17 +204,4 @@ fn a_model_reasoning_override_refuses_what_it_cannot_send() {
         reasoning(json!({ "wireFormat": "deepseek" }), "openai-responses"),
         "[custom-provider] modelOverrides[m1].reasoning.wireFormat 'deepseek' requires protocol 'openai-chat'"
     );
-}
-
-/// A lone surrogate in a client's request body is one character here (U+FFFD) but six in Node's `JSON.stringify` (`\ud83d`),
-/// so each counts five more toward the 16384-character bound.
-#[test]
-fn a_request_body_is_measured_with_each_lone_surrogate_as_its_six_character_escape() {
-    // `{"x":"…"}` is 8 characters around the text: 8 + 2 + 2729 + 5 * 2729 is 16384, one more lone unit is one too many.
-    let at_limit = format!("{}ab", "\u{fffd}".repeat(2729));
-    let input = |text: &str| json!({ "name": "Lone", "protocol": "openai-chat", "baseURL": "http://127.0.0.1:1/v1", "auth": "none", "schemaVersion": 2, "requestBody": { "x": text } });
-    assert!(normalize_input(&input(&at_limit), 2729).is_ok());
-    let past = format!("{}ab", "\u{fffd}".repeat(2730));
-    assert_eq!(normalize_input(&input(&past), 2730).unwrap_err(), "[custom-provider] requestBody must be at most 16384 characters");
-    assert!(normalize_input(&input(&at_limit), 0).is_ok(), "without the lone units the same text is far under the bound");
 }

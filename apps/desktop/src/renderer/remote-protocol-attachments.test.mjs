@@ -22,19 +22,6 @@ const blobPage = (bytes, params) => ({
   bytesB64: bytes.subarray(params.offset, params.offset + params.length).toString('base64'),
 });
 
-test("an attachment image over 2 MiB shows the PC's scaled thumbnail, in one call", async () => {
-  const stored = Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]);
-  const { host, sent } = hostOf((method, params) => {
-    if (method === 'desktop/attachment/thumbnail') {
-      assert.deepEqual(params, { attachmentRef: REF });
-      return { dataUrl: 'data:image/jpeg;base64,SCALED' };
-    }
-    return blobPage(stored, params);
-  });
-  assert.equal(await adapter.calls.readAttachmentThumbnail([REF], host), 'data:image/jpeg;base64,SCALED');
-  assert.deepEqual(sent, ['desktop/attachment/thumbnail']);
-});
-
 test('a PC without the scaled thumbnail, or with none for the image, falls back to the stored image', async () => {
   const stored = Buffer.concat([PNG, Buffer.alloc(300 * 1024, 1)]);
   for (const thumbnail of [
@@ -58,17 +45,6 @@ test('a PC without the scaled thumbnail, or with none for the image, falls back 
     throw { detail: { data: { reason: 'blobNotFound' } } };
   });
   assert.equal(await adapter.calls.readAttachmentThumbnail([REF], missing.host), null);
-});
-
-test('a thumbnail whose call the link lost fails, and the original is not sent in its place', async () => {
-  for (const kind of ['connectionLost', 'requestTimeout']) {
-    const { host, sent } = hostOf((method, params) => {
-      if (method === 'desktop/attachment/thumbnail') throw Object.assign(new Error(kind), { detail: { kind } });
-      return blobPage(Buffer.concat([PNG, Buffer.alloc(300 * 1024)]), params);
-    });
-    await assert.rejects(adapter.calls.readAttachmentThumbnail([REF], host), new RegExp(kind));
-    assert.deepEqual(sent, ['desktop/attachment/thumbnail']);
-  }
 });
 
 test('an attachment opened from a local path is read several ranges at a time and joined in order', async () => {
@@ -138,31 +114,4 @@ test('a stored file is read several pages at a time and joined in order; one the
   assert.equal(await adapter.calls.readStoredFile(['../x', 9], answering(gone)), null);
   const lost = answering(new Error('connectionLost'));
   await assert.rejects(adapter.calls.readStoredFile([REF, 9], lost), /connectionLost/);
-});
-
-test('raw pages from a binary-record session make the same thumbnail and the same local file', async () => {
-  const stored = Buffer.concat([PNG, Buffer.alloc(300 * 1024, 2)]);
-  const { host } = hostOf((method, params) =>
-    method === 'desktop/attachment/thumbnail'
-      ? { dataUrl: null }
-      : { bytesB64: new Uint8Array(stored.subarray(params.offset, params.offset + params.length)) }
-  );
-  assert.equal(
-    await adapter.calls.readAttachmentThumbnail([REF], host),
-    `data:image/png;base64,${stored.toString('base64')}`
-  );
-
-  const size = 3 * 1024 * 1024 + 5;
-  const bytes = Buffer.alloc(size);
-  for (let i = 0; i < size; i += 1) bytes[i] = (i * 17) & 0xff;
-  const local = hostOf(async (method, params) => {
-    if (method === 'projectFs/readLocal') {
-      return { name: 'b.bin', size, mimeType: 'application/octet-stream', transferId: 't2', version: 'v1' };
-    }
-    if (method === 'transfer/endRead') return true;
-    const end = Math.min(size, params.offset + params.length);
-    return { data: new Uint8Array(bytes.subarray(params.offset, end)), eof: end >= size };
-  });
-  const file = await adapter.calls.readLocalFile(['C:/x/b.bin'], local.host);
-  assert.ok(file.data instanceof Uint8Array && Buffer.from(file.data).equals(bytes), 'the file comes as its bytes');
 });

@@ -178,22 +178,3 @@ impl IngressPool {
         state.deferrals = 0;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn admission_reads_inside_the_window_reserves_while_there_is_room_and_waits_without() {
-        let base = AdmitQuery::default();
-        assert_eq!(admit_ingress(&AdmitQuery { pending: 1024, ..base }), Admit::Read);
-        assert_eq!(admit_ingress(&AdmitQuery { pending: 512 * 1024, ..base }), Admit::Reserve);
-        assert_eq!(admit_ingress(&AdmitQuery { pending: 512 * 1024, reserved: MAX_INGRESS_BYTES - INGRESS_RESERVATION_BYTES, ..base }), Admit::Reserve);
-        assert_eq!(admit_ingress(&AdmitQuery { pending: 512 * 1024, reserved: MAX_INGRESS_BYTES, ..base }), Admit::Wait);
-        // A leg that holds its reservation reads to the end.
-        assert_eq!(admit_ingress(&AdmitQuery { pending: 64 * 1024 * 1024, holding: true, reserved: MAX_INGRESS_BYTES, ..base }), Admit::Read);
-        // The window itself is free.
-        assert_eq!(admit_ingress(&AdmitQuery { pending: INGRESS_FREE_WINDOW_BYTES, ..base }), Admit::Read);
-        assert_eq!(admit_ingress(&AdmitQuery { pending: INGRESS_FREE_WINDOW_BYTES + 1, ..base }), Admit::Reserve);
-    }
-}

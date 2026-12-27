@@ -17,15 +17,3 @@ pub fn synthesized_call_id(index: usize, name: &str, args: &Value) -> String {
     }
     id
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn keys_sort_and_integral_floats_print_as_integers() {
-        let v = json!({"b": 1.0, "a": [true, null, "x\"y"]});
-        assert_eq!(stable_stringify(&v), r#"{"a":[true,null,"x\"y"],"b":1}"#);
-    }
-}

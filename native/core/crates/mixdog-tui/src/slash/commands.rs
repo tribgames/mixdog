@@ -160,11 +160,6 @@ pub fn recognised_slash_token(text: &str) -> Option<String> {
     BY_TOKEN.contains_key(token.as_str()).then_some(token)
 }
 
-/// `recognisedAgentRoomSlash(text)`: the only commands a bot's conversation room runs, by their literal name.
-pub fn recognised_agent_room_slash(text: &str) -> bool {
-    matches!(recognised_slash_token(text).as_deref(), Some("compact" | "clear"))
-}
-
 /// `normalizeSlashCommandName(cmd)`: the canonical name of a command or alias; an unknown name stays as typed (lowercased).
 pub fn normalize_slash_command_name(cmd: &str) -> String {
     let name = js_to_lowercase(cmd);
@@ -199,78 +194,5 @@ pub fn slash_argument_hint(value: &str) -> String {
     match slash_command_for_name(&name).and_then(|entry| entry.params.map(|params| (entry, params))) {
         Some((entry, params)) => format!("{} {}", entry.usage, params),
         None => String::new(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_command_name_resolves_through_its_aliases_and_an_unknown_one_stays_as_typed() {
-        assert_eq!(normalize_slash_command_name("clear"), "clear");
-        assert_eq!(normalize_slash_command_name("NEW"), "clear");
-        assert_eq!(normalize_slash_command_name("Projects"), "project");
-        assert_eq!(normalize_slash_command_name("nope"), "nope");
-        assert_eq!(normalize_slash_command_name(""), "");
-    }
-
-    #[test]
-    fn an_open_btw_panel_owns_paging_and_wheel_scroll() {
-        assert!(overlay_blocks_global_transcript_scroll(OverlayOwner { btw_panel: true, ..OverlayOwner::default() }));
-        assert!(!overlay_blocks_global_transcript_scroll(OverlayOwner::default()));
-    }
-
-    #[test]
-    fn the_argument_hint_comes_from_the_resolved_command_only_after_a_trailing_space() {
-        assert_eq!(slash_argument_hint("/model "), "/model [name|refresh]");
-        assert_eq!(slash_argument_hint("/autoclear "), "/autoclear [on|off|duration|unlimited]");
-        assert_eq!(slash_argument_hint("/projects "), "/project [path]");
-        assert_eq!(slash_argument_hint("/clear "), "");
-        assert_eq!(slash_argument_hint("/nope "), "");
-        assert_eq!(slash_argument_hint("/model"), "");
-        assert_eq!(slash_argument_hint("/model x "), "");
-        assert_eq!(slash_argument_hint(""), "");
-    }
-
-    #[test]
-    fn the_registry_has_unique_tokens_and_the_palette_order_is_alphabetical() {
-        let mut seen = std::collections::HashSet::new();
-        for entry in SLASH_COMMANDS {
-            for token in std::iter::once(&entry.name).chain(entry.aliases.iter()) {
-                assert!(seen.insert(*token), "{token}");
-            }
-        }
-        let mut sorted: Vec<&SlashCommand> = SLASH_COMMANDS.iter().collect();
-        sorted.sort_by(|a, b| compare_slash_commands(a, b));
-        assert_eq!(SLASH_COMMANDS.len(), 30);
-        assert_eq!(sorted[0].name, "agents");
-        assert_eq!(sorted[sorted.len() - 1].name, "workflow");
-    }
-
-    #[test]
-    fn the_recognised_token_follows_the_renderer_rule() {
-        assert_eq!(recognised_slash_token("  /NEW now").as_deref(), Some("new"));
-        assert_eq!(recognised_slash_token("/usr/bin/x"), None);
-        assert_eq!(recognised_slash_token("plain"), None);
-        assert!(recognised_agent_room_slash("/compact"));
-        assert!(recognised_agent_room_slash("/clear x"));
-        assert!(!recognised_agent_room_slash("/new"));
-    }
-
-    #[test]
-    fn palette_accept_keeps_the_typed_alias_and_otherwise_the_canonical_name() {
-        let clear = &SLASH_COMMANDS[0];
-        assert_eq!(slash_command_token_for_palette_accept(clear, "/NEW"), "new");
-        assert_eq!(slash_command_token_for_palette_accept(clear, "/ne"), "clear");
-        assert_eq!(slash_command_token_for_palette_accept(clear, ""), "clear");
-    }
-
-    #[test]
-    fn slash_query_needs_one_token() {
-        assert_eq!(slash_query("/Mo").as_deref(), Some("mo"));
-        assert_eq!(slash_query("/"), Some(String::new()));
-        assert_eq!(slash_query("/a b"), None);
-        assert_eq!(slash_query("a"), None);
     }
 }

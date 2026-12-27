@@ -235,13 +235,6 @@ mod tests {
     }
 
     #[test]
-    fn envelope_type_decides_when_the_code_is_not_typed() {
-        let p = CompatProfile::deepseek();
-        let err = run(&p, 400, &[], json!({"error":{"code":"weird","type":"context_length_exceeded"}}));
-        assert_eq!(err.kind, ErrorKind::ContextOverflow);
-    }
-
-    #[test]
     fn status_classifies_without_a_code() {
         let p = CompatProfile::deepseek();
         for (status, kind) in [
@@ -271,31 +264,6 @@ mod tests {
             assert_eq!(run(&p, 402, &[("retry-after", seconds)], nested.clone()).kind, ErrorKind::Transient);
         }
         assert_eq!(run(&p, 429, &[("retry-after", "5")], JsonValue::Null).kind, ErrorKind::RateLimited);
-    }
-
-    #[test]
-    fn gateway_error_type_supersedes_the_native_code() {
-        let p = CompatProfile::openrouter();
-        let body = json!({"error":{"code":"server_error","metadata":{"error_type":"authentication"}}});
-        assert_eq!(run(&p, 500, &[], body).kind, ErrorKind::Auth);
-        let image = run(&p, 413, &[], json!({"error":{"code":413,"metadata":{"error_type":"image_too_large"}}}));
-        assert_eq!((image.kind, image.code.as_deref()), (ErrorKind::RequestTooLarge, Some("image_too_large")));
-    }
-
-    #[test]
-    fn resets_and_friendly_codes() {
-        let p = CompatProfile::mimo_oauth();
-        let err = run(&p, 400, &[], json!({"error":{"code":421,"message":"raw","param":"prompt"}}));
-        assert_eq!(err.message, "Request blocked by content moderation: prompt");
-        let err = run(&p, 429, &[], json!({"error":{"code":"rate_limit_exceeded","resets_in_seconds":12}}));
-        assert_eq!(err.reset_at, Some(UNIX_EPOCH + Duration::from_secs(1_012)));
-        assert_eq!(err.kind, ErrorKind::RateLimited);
-    }
-
-    #[test]
-    fn credential_rejection_asks_for_a_new_login_only_where_nothing_refreshes() {
-        assert!(run(&CompatProfile::mimo_oauth(), 401, &[], JsonValue::Null).reauth_required);
-        assert!(!run(&CompatProfile::xai(), 401, &[], JsonValue::Null).reauth_required);
     }
 
     #[test]

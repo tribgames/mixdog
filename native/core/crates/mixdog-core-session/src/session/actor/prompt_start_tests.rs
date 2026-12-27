@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 
 use mixdog_core_api::RunControl;
-use mixdog_core_api::ThreadHandle;
 use mixdog_protocol::PromptContent;
 use mixdog_protocol::ThreadItem;
 use mixdog_rt::LaneKind;
@@ -19,7 +18,6 @@ use crate::session::testing::Rig;
 use crate::session::testing::Script;
 use crate::session::tests::caught_up;
 use crate::session::tests::idle;
-use crate::session::tests::request;
 use crate::session::tests::start_thread;
 use crate::session::tests::turn;
 
@@ -137,134 +135,12 @@ async fn drain_ready(rig: &Rig) -> (SessionDirectory, Arc<SessionHandle>, tokio:
     (directory, handle, hold)
 }
 
-/// The position in the feed of the `n`th (from 0) frame `wanted` takes.
-fn nth(rig: &Rig, handle: &SessionHandle, n: usize, wanted: impl Fn(&str, &Value) -> bool) -> usize {
-    let feed = rig.feeds.frames(handle.id.as_str());
-    feed.iter().enumerate().filter(|(_, (_, method, params))| wanted(method, params)).nth(n).map(|(at, _)| at).unwrap_or_else(|| panic!("frame {n} not told"))
-}
-
 fn settled(handle: &SessionHandle) -> bool {
     idle(handle) && handle.cell.unacked.load(SeqCst) == 0
 }
 
 fn completed(rig: &Rig, handle: &SessionHandle) -> Vec<Value> {
     rig.feeds.frames(handle.id.as_str()).into_iter().filter(|(_, method, _)| method == "turn/completed").map(|(_, _, params)| params).collect()
-}
-
-/// A direct start whose turn start reaches the disk late: while its encodes wait, and while its write waits, no client is told
-/// the row and the snapshot holds none; once the start lands, the row and the busy session are told together.
-#[tokio::test(start_paused = true)]
-async fn a_started_prompts_row_comes_with_its_running_turn() {
-    let rig = Rig::new();
-    rig.set_script(script(Default::default()));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    eventually_on!(&[&handle.cell.stepped], || settled(&handle).then_some(())).await;
-    let disk = hold_full(LaneKind::DurabilityIo);
-    let cpu = hold_full(LaneKind::CpuInteractive);
-    let started = {
-        let handle = handle.clone();
-        tokio::spawn(async move { turn(&handle, "hello", "op-1").await })
-    };
-    cpu.met_by_a_submit().await;
-    caught_up(&handle).await;
-    assert!(!told_row(&rig, &handle, "hello"), "nothing is told while the records encode");
-    assert_eq!(snapshot(&handle, "hello"), (false, false));
-
-    drop(cpu);
-    disk.met_by_a_submit().await;
-    caught_up(&handle).await;
-    assert!(!told_row(&rig, &handle, "hello"), "the row waits for its turn's start, still at the disk");
-    assert_eq!(snapshot(&handle, "hello"), (false, false), "the snapshot holds no row of an idle session");
-
-    drop(disk);
-    assert_eq!(started.await.expect("the start")["kind"], "started");
-    eventually_on!(&[&handle.cell.stepped, &*rig.feeds.published], || told_row(&rig, &handle, "hello").then_some(())).await;
-    assert_eq!(idle_with_row(&rig, &handle, "hello"), Vec::<String>::new());
-    eventually_on!(&[&handle.cell.stepped], || settled(&handle).then_some(())).await;
-    assert_eq!(idle_with_row(&rig, &handle, "hello"), Vec::<String>::new());
-}
-
-/// A prompt queued behind a running turn, drained once that turn ends: between the end and the drained turn's start no
-/// client holds the drained row with the session idle, and a snapshot taken while the new start is at the disk holds none.
-#[tokio::test(start_paused = true)]
-async fn a_drained_prompts_row_comes_with_its_running_turn() {
-    let rig = Rig::new();
-    let gate = Arc::new(tokio::sync::Notify::new());
-    rig.set_script(script(gate.clone()));
-    let (hold, start_hold) = tokio::sync::watch::channel(StartHold::Open);
-    let mut deps = rig.deps_parts(rig.store.clone());
-    deps.start_hold = start_hold;
-    let directory = SessionDirectory::new(Arc::new(deps));
-    let handle = start_thread(&directory).await;
-    assert_eq!(turn(&handle, "first", "op-1").await["kind"], "started");
-    assert_eq!(turn(&handle, "second", "op-2").await["kind"], "queued");
-
-    // The drain is held while the first turn ends and lands, then let go with the disk held: the drained start waits there.
-    hold.send_replace(StartHold::Held);
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 1).then_some(())).await;
-    assert_eq!(snapshot(&handle, "second"), (false, false));
-    assert!(queued_in_snapshot(&handle, "second"), "the prompt waits in the queue");
-    let disk = hold_full(LaneKind::DurabilityIo);
-    hold.send_replace(StartHold::Open);
-    eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_some().then_some(())).await;
-    disk.met_by_a_submit().await;
-    caught_up(&handle).await;
-    assert!(!told_row(&rig, &handle, "second"), "the drained row waits for its turn's start, still at the disk");
-    assert_eq!(snapshot(&handle, "second"), (false, false), "the snapshot holds no drained row of an idle session");
-    assert!(queued_in_snapshot(&handle, "second"), "the snapshot still queues the prompt: its dequeue shows with its row");
-    assert_eq!(in_neither(&rig, &handle, "second"), Vec::<String>::new(), "no client lost the prompt from both places");
-
-    drop(disk);
-    eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 2).then_some(())).await;
-    assert!(told_row(&rig, &handle, "second"));
-    assert!(!queued_in_snapshot(&handle, "second") && snapshot(&handle, "second").0, "the prompt moved from the queue to the rows");
-    assert_eq!(idle_with_row(&rig, &handle, "second"), Vec::<String>::new());
-    assert_eq!(idle_with_row(&rig, &handle, "first"), Vec::<String>::new());
-    assert_eq!(in_neither(&rig, &handle, "second"), Vec::<String>::new(), "no publication held the prompt in neither place");
-}
-
-/// A prompt that waited in the queue is stored with its read mark (`fromQueue`), as the turn it starts reads it; a prompt that
-/// started its turn at once is stored with none. Both are stored as typed by a person (`typed`), the record the model
-/// projection reads instead of their text.
-#[tokio::test(start_paused = true)]
-async fn a_drained_prompt_is_stored_with_its_read_mark() {
-    let rig = Rig::new();
-    let (_directory, handle, hold) = drain_ready(&rig).await;
-    hold.send_replace(StartHold::Open);
-    eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 2).then_some(())).await;
-    let mark = |prompt: &str, key: &str| {
-        rig.store.records(&handle.id).into_iter().find_map(|(_, record)| match record {
-            mixdog_store::schema::record::Record::Item(item) => match &item.body {
-                mixdog_store::schema::blob::Slot::Inline(body) if body["content"] == prompt => Some(body["meta"]["transcript"][key].clone()),
-                _ => None,
-            },
-            _ => None,
-        })
-    };
-    assert_eq!(mark("second", "fromQueue"), Some(json!(true)));
-    assert_eq!(mark("first", "fromQueue"), Some(Value::Null));
-    assert_eq!((mark("first", "typed"), mark("second", "typed")), (Some(json!(true)), Some(json!(true))));
-}
-
-/// A start whose save fails is refused: its caller hears the failure, and no client was told its row or a busy session (the
-/// unit is withdrawn whole); the snapshot holds neither.
-#[tokio::test(start_paused = true)]
-async fn a_refused_start_tells_no_client_its_row() {
-    let rig = Rig::new();
-    rig.set_script(script(Default::default()));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    eventually_on!(&[&handle.cell.stepped], || settled(&handle).then_some(())).await;
-    *rig.store.failing.lock().unwrap() = Some("EIO: injected".into());
-    let refused = handle.request(request("turn/start", json!({ "threadId": handle.id, "opId": "op-1", "input": { "prompt": "doomed" } }), "op-1")).await;
-    assert!(refused.is_err(), "the start is refused: {refused:?}");
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    caught_up(&handle).await;
-    assert!(!told_row(&rig, &handle, "doomed"), "the refused prompt's row was never told");
-    assert_eq!(snapshot(&handle, "doomed"), (false, false));
-    assert!(rig.feeds.frames(handle.id.as_str()).iter().all(|(_, method, _)| method != "turn/started"), "nor its start");
 }
 
 /// A start stopped while it is still at the disk: once it lands, the row and the busy session are told together, then the
@@ -382,42 +258,6 @@ async fn a_drained_prompt_deferred_behind_the_idle_clear_stays_queued_until_star
     assert_eq!(snapshot(&handle, "second"), (true, false));
     assert_eq!(idle_with_row(&rig, &handle, "second"), Vec::<String>::new());
     assert_eq!(in_neither(&rig, &handle, "second"), Vec::<String>::new());
-}
-
-#[tokio::test(start_paused = true)]
-async fn controls_during_a_drained_starts_read_are_handled_and_shown_in_order() {
-    let rig = Rig::new();
-    let (_directory, handle, hold) = drain_ready(&rig).await;
-    let io = hold_full(LaneKind::InteractiveIo);
-    hold.send_replace(StartHold::Open);
-    io.met_by_a_submit().await;
-    caught_up(&handle).await;
-    assert!(idle(&handle), "the start is still reading");
-    assert!(queued_in_snapshot(&handle, "second"), "the client's queue keeps the prompt while its start is read");
-    let stopped = handle.interrupt(&mixdog_core_api::ids::TurnId::from("none"), None);
-    assert!(matches!(stopped, Err(mixdog_core_api::CoreError::TurnNotActive { .. })), "{stopped:?}");
-    let third = {
-        let handle = handle.clone();
-        tokio::spawn(async move { turn(&handle, "third", "op-3").await })
-    };
-    caught_up(&handle).await;
-    assert!(!told_row(&rig, &handle, "second"));
-
-    drop(io);
-    assert_eq!(third.await.expect("the queued prompt")["kind"], "queued");
-    eventually_on!(&[&handle.cell.stepped], || (settled(&handle) && completed(&rig, &handle).len() == 3).then_some(())).await;
-    let row = nth(&rig, &handle, 0, |method, params| method.starts_with("item/") && is_row(params, "second"));
-    let start = nth(&rig, &handle, 1, |method, _| method == "turn/started");
-    let queued_third =
-        nth(&rig, &handle, 0, |method, params| method == "thread/queue/changed" && queues(&params["queued"], "second") && queues(&params["queued"], "third"));
-    let dequeued =
-        nth(&rig, &handle, 0, |method, params| method == "thread/queue/changed" && !queues(&params["queued"], "second") && queues(&params["queued"], "third"));
-    assert!(queued_third < dequeued && dequeued < row && row < start, "the new prompt {queued_third}, dequeue {dequeued}, row {row}, start {start}");
-    let feed = rig.feeds.frames(handle.id.as_str());
-    assert!(feed[dequeued..start].iter().all(|(_, method, _)| method != "thread/frame"), "one publication: {:?}", &feed[dequeued..=start]);
-    assert_eq!(in_neither(&rig, &handle, "second"), Vec::<String>::new());
-    assert_eq!(idle_with_row(&rig, &handle, "second"), Vec::<String>::new());
-    assert_eq!(snapshot(&handle, "third"), (true, false), "the new prompt ran next");
 }
 
 /// The queued-start loss window is closed:

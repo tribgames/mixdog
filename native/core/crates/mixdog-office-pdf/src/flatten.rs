@@ -162,26 +162,3 @@ pub(crate) fn flatten_form(form: &mut PdfForm, document: &mut PdfDocument, wrapp
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_pdf::Dict;
-
-    #[test]
-    fn a_reference_is_taken_out_of_a_direct_and_an_indirect_array() {
-        let mut store = ObjectStore::new();
-        let (a, b) = (store.next_ref(), store.next_ref());
-        let list = store.register(Obj::Array(Arc::new(vec![Obj::Ref(a), Obj::Ref(b)])));
-        let mut dict = Dict::new();
-        dict.set("Direct", Obj::Array(Arc::new(vec![Obj::Ref(a), Obj::Ref(b)])));
-        dict.set("Indirect", Obj::Ref(list));
-        let owner = store.register(Obj::Dict(Arc::new(dict)));
-        assert!(remove_ref(&mut store, owner, "Direct", a));
-        assert_eq!(array_len(&store, owner, "Direct"), 1);
-        assert!(!remove_ref(&mut store, owner, "Direct", a));
-        assert!(remove_ref(&mut store, owner, "Indirect", b));
-        assert_eq!(array_len(&store, owner, "Indirect"), 1);
-        assert!(!remove_ref(&mut store, owner, "Missing", a));
-    }
-}

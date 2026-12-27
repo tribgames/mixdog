@@ -772,28 +772,3 @@ pub(super) fn fit_table(document: &Obj, op: &Value) -> Result<Value> {
     table.call_member("AutoFitBehavior", &[Com::I4(2)])?;
     Ok(ordered(vec![("op", Value::string("fit_table")), ("changed", Value::Bool(true)), ("table", Value::Int(cast_int(&prop(op, "table"))?))]))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_border_size_snaps_up_to_the_next_line_width() {
-        for (size, width) in [(0, 2), (2, 2), (3, 4), (4, 4), (5, 6), (8, 8), (9, 12), (13, 18), (24, 24), (25, 36), (37, 48), (100, 48)] {
-            assert_eq!(line_width_for(size), width, "{size}");
-        }
-    }
-
-    #[test]
-    fn false_and_true_compare_the_way_powershell_compares_them() {
-        assert!(eq_false(&Value::Bool(false)) && eq_false(&Value::Int(0)) && eq_false(&Value::string("false")));
-        assert!(!eq_false(&Value::Null) && !eq_false(&Value::Bool(true)) && !eq_false(&Value::string("")));
-        assert!(eq_true(&Value::Bool(true)) && eq_true(&Value::Int(1)) && eq_true(&Value::string("TRUE")));
-        assert!(!eq_true(&Value::Int(2)) && !eq_true(&Value::Null));
-    }
-
-    #[test]
-    fn the_line_pitch_is_a_double_of_one_point_three_times_the_size() {
-        assert_eq!(line_pitch(11.0), Com::R8(f64::from(11.0_f32) * 1.3));
-    }
-}

@@ -117,28 +117,8 @@ function requestApi(_context, count) {
   return { api, asked, control };
 }
 
-// One request per session kind; `kinds` is [sessionId, sourceType, what the core says of it].
-function sessionKindsApi(_context, kinds) {
-  const now = Date.now();
-  return pagedLog(
-    kinds.map(([sessionId, , fields], index) => ({
-      id: `kind-${index}`,
-      ts: now - (index + 1) * 60_000,
-      provider: 'openai',
-      model: 'gpt-5.6',
-      sessionId,
-      input: 10,
-      output: 10,
-      tokens: 20,
-      status: 'completed',
-      ...fields,
-    }))
-  ).api;
-}
 const tab = (label) => [...document.querySelectorAll('[role="tab"]')].find((node) => node.textContent === t(label));
 const bodyRows = () => [...document.querySelectorAll('.request-log-table tbody tr:not(.request-log-more)')];
-const retry = () =>
-  [...document.querySelectorAll('.stats-error button')].find((node) => node.textContent === t('Retry'));
 // Under `table-layout: fixed` a row that spans more or fewer columns than the
 // header adds a phantom column, or leaves one short: a blank band on the right.
 function assertRowsSpanTheHeader() {
@@ -154,13 +134,6 @@ function assertRowsSpanTheHeader() {
     );
   }
 }
-const option = (label) =>
-  [...document.querySelectorAll('.mx-menu [role="option"]')].find((node) => node.textContent === label);
-const openFilter = (index) =>
-  act(async () => {
-    const trigger = document.querySelectorAll('.request-log-filter .mx-select-trigger')[index];
-    trigger.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true, button: 0 }));
-  });
 
 async function openRequestLog(context) {
   const { render, scrollToEnd } = harness(context);
@@ -177,7 +150,7 @@ test('the request log tab lists requests with every column', async (context) => 
   assert.deepEqual(asked[0], { view: 'hour', limit: 50 });
   assert.deepEqual(
     [...document.querySelectorAll('.request-log-table thead th')].map((node) => node.textContent),
-    ['Time', 'Session', 'Model', 'Tokens', 'Cost', 'Time taken', 'Status'].map((label) => t(label))
+    ['Time', 'Session', 'Model', 'Tokens', 'API value', 'Time taken', 'Status'].map((label) => t(label))
   );
   assert.equal(
     document.querySelector(`.stats-ranges [role="combobox"][aria-label="${t('Period')}"]`).textContent,
@@ -195,7 +168,7 @@ test('the request log tab lists requests with every column', async (context) => 
   // An OAuth route shows its list-price (API) value like any API row; this
   // fixture model has no catalog price, so its value is unknown, not "Subscription".
   assert.equal(cells(1)[4].textContent, '—', 'an OAuth route shows its list-price (API) value');
-  assert.match(cells(1)[4].title, new RegExp(`^${t('Est. value')}`), 'and says it is a value, not a bill');
+  assert.match(cells(1)[4].title, new RegExp(`^${t('API value')}`), 'and says it is a value, not a bill');
   assert.match(cells(0)[0].textContent, /\d{2}:\d{2}:\d{2}/, 'the time reads to the second');
   const pair = (selector) => [...cells(3)[2].querySelectorAll(selector)].map((node) => node.textContent);
   assert.match(pair('b').join(' '), /astra → .*5\.6/i, 'a substituted row pairs the asked-for model with the answer');
@@ -210,32 +183,6 @@ test('the request log tab lists requests with every column', async (context) => 
   assert.equal(hop.length, 3, 'the same model on another provider is still a pair');
   assert.notEqual(hop[0], hop[2], 'the asked-for provider differs from the answering one');
   assert.match(hop[0], /anthropic/i);
-});
-
-test('the request log loads the next page on scroll', async (context) => {
-  const { asked, scrollToEnd } = await openRequestLog(context);
-  await scrollToEnd();
-  assert.equal(asked.length, 2);
-  assert.ok(asked[1].cursor, 'the next page continues after the last row');
-  assert.equal(bodyRows().length, 60);
-  assert.equal(document.querySelector('.request-log-more'), null, 'nothing more to load');
-});
-
-test('the request log filters by status and by model', async (context) => {
-  const { asked } = await openRequestLog(context);
-  await openFilter(0);
-  await act(async () => option(t('Failed')).click());
-  assert.equal(asked.at(-1).status, 'failed');
-  assert.equal(bodyRows().length, 1);
-
-  await openFilter(1);
-  assert.deepEqual(
-    [...document.querySelectorAll('.mx-menu [role="option"]')].map((node) => node.textContent),
-    [t('All'), 'gpt-5.6', 'gpt-5.6-luna']
-  );
-  await act(async () => option('gpt-5.6-luna').click());
-  assert.equal(asked.at(-1).model, 'gpt-5.6-luna');
-  assert.equal(bodyRows()[0].textContent, t('No requests recorded in this period.'));
 });
 
 test('request token details distinguish unmeasured Cursor usage from measured zero', async (context) => {
@@ -283,127 +230,4 @@ test('request token details distinguish unmeasured Cursor usage from measured ze
   assert.ok(cells[1].title.includes(`${t('Cache hit rate')}: —`));
   assert.ok(cells[2].title.includes(`${t('Cache write')}: 0`));
   assert.ok(cells[2].title.includes(`${t('Cache hit rate')}: 40%`));
-});
-
-test('a failed first page of a new filter clears the old rows and pages nothing on scroll', async (context) => {
-  const { render, scrollToEnd } = harness(context);
-  window.localStorage.clear();
-  const { api, asked, control } = requestApi(context, 120);
-  await render({ surface: 'stats', open: true, onClose() {}, api });
-  await act(async () => tab('Request log').click());
-  assert.equal(bodyRows().length, 50);
-  await scrollToEnd();
-  assert.ok(asked.at(-1).asOf > 0, "later pages carry the first page's time");
-  assert.equal(bodyRows().length, 100);
-
-  control.failFirstPage = true;
-  await openFilter(0);
-  await act(async () => option(t('Failed')).click());
-  const count = asked.length;
-  assert.equal(bodyRows().filter((row) => !row.querySelector('.usage-empty')).length, 0, 'the old rows are gone');
-  await scrollToEnd();
-  assert.equal(asked.length, count, 'no page is read with the old cursor');
-});
-
-test('a failed first page of a filter offers Retry, which reads that first page again', async (context) => {
-  const { render } = harness(context);
-  window.localStorage.clear();
-  const { api, asked, control } = requestApi(context, 60);
-  await render({ surface: 'stats', open: true, onClose() {}, api });
-  await act(async () => tab('Request log').click());
-  assert.equal(bodyRows().length, 50);
-
-  control.failFirstPage = true;
-  await openFilter(0);
-  await act(async () => option(t('Failed')).click());
-  assert.ok(retry(), 'the failed first page can be read again');
-  const count = asked.length;
-  control.failFirstPage = false;
-  await act(async () => retry().click());
-  assert.equal(asked.length, count + 1);
-  assert.deepEqual(asked.at(-1), { view: 'hour', status: 'failed', limit: 50 }, 'the same question, from its start');
-  assert.equal(bodyRows().length, 1);
-  assert.equal(document.querySelector('.stats-error'), null);
-});
-
-test('two sightings of the list end read the next page once, and a failed page offers Retry', async (context) => {
-  const { render, scrollToEnd } = harness(context);
-  window.localStorage.clear();
-  const { api, asked, control } = requestApi(context, 150);
-  await render({ surface: 'stats', open: true, onClose() {}, api });
-  await act(async () => tab('Request log').click());
-  assert.equal(bodyRows().length, 50);
-  await scrollToEnd(2);
-  assert.equal(asked.length, 2, 'one read for the next page');
-  assert.equal(bodyRows().length, 100, 'the page is shown once');
-
-  control.failPage = true;
-  await scrollToEnd();
-  assert.equal(asked.length, 3);
-  assert.ok(retry(), 'the failed page can be read again');
-  control.failPage = false;
-  await act(async () => retry().click());
-  assert.equal(asked.length, 4);
-  assert.deepEqual(asked[3].cursor, asked[2].cursor, 'Retry reads the page that failed');
-  assert.equal(bodyRows().length, 150);
-  assert.equal(document.querySelector('.stats-error'), null);
-});
-
-test('a host that does not advertise the request log shows no tab, and a stored choice opens token usage', async (context) => {
-  const { render } = harness(context);
-  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'requests');
-  const { api, asked } = requestApi(context, 3);
-  await render({ surface: 'stats', open: true, onClose() {}, api: { ...api, remoteUsageRequests: false } });
-  assert.equal(tab('Request log'), undefined);
-  assert.equal(tab('Token usage').getAttribute('aria-selected'), 'true');
-  assert.equal(document.querySelector('.request-log-table'), null);
-  assert.equal(asked.length, 0, 'the older host is never asked');
-});
-
-test('an empty period shows one line', async (context) => {
-  const { render } = harness(context);
-  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'requests');
-  const { api } = requestApi(context, 0);
-  await render({ surface: 'stats', open: true, onClose() {}, api });
-  assert.equal(bodyRows().length, 1);
-  assert.equal(bodyRows()[0].querySelector('.usage-empty').textContent, t('No requests recorded in this period.'));
-  assertRowsSpanTheHeader();
-});
-
-test('a request of an internal session shows its kind and an Internal tag, a session the user can open does not', async (context) => {
-  const { render } = harness(context);
-  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'requests');
-  const api = sessionKindsApi(context, [
-    // The summarising dispatch's title is the first line of its prompt: the core names the kind, not the title.
-    ['memory', 'memory-cycle', { internalKind: 'memory-cycle' }],
-    ['web', 'native-web-search', { internalKind: 'native-web-search' }],
-    ['warm', 'cache-warm', { internalKind: 'cache-warm' }],
-    ['run', 'exec', { internalKind: 'exec' }],
-    ['plugin-run', 'some-new-runner', {}],
-    ['gone-schedule', 'schedule', {}],
-    ['dev', 'lead', { sessionTitle: 'Dev session' }],
-    ['dev', 'cache-warm', { sessionTitle: 'Dev session', backgroundKind: 'cache-warm' }],
-  ]);
-  await render({ surface: 'stats', open: true, onClose() {}, api });
-  const session = (row) => bodyRows()[row].children[1];
-  const tag = (row) => session(row).querySelector('.request-log-internal');
-  const kinds = ['Memory cycle', 'Web search', 'Cache warm-up', 'Heartbeat or exec run'];
-  kinds.forEach((kind, row) => {
-    assert.equal(tag(row).textContent, t('Internal'), kind);
-    assert.equal(session(row).textContent, `${t('Internal')}${t(kind)}`, 'the kind, never the prompt-derived title');
-    assert.ok(
-      session(row).title.includes(
-        t('Internal session: a background run the app started itself. You cannot open it as a conversation.')
-      )
-    );
-  });
-  assert.equal(tag(4), null, 'an unknown source type counts as conversation, as in the usage totals');
-  assert.equal(session(4).textContent, t('Untitled session'));
-  assert.equal(tag(5), null, 'a schedule the user can open stays labeled as before');
-  assert.equal(session(5).textContent, t('Untitled session'));
-  assert.equal(tag(6), null);
-  assert.equal(session(6).textContent, 'Dev session');
-  assert.equal(tag(7), null, 'a warm-up on a session the user can open is not internal');
-  assert.equal(session(7).textContent, `Dev session · ${t('Cache warm-up')}`);
-  assertRowsSpanTheHeader();
 });

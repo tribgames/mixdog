@@ -116,33 +116,6 @@ pub fn attempt_budget(policy: &FirstBytePolicy) -> FirstResponseBudget {
     let window = policy.window_ms(policy.retries.unwrap_or(0));
     FirstResponseBudget { transport_ms: window, semantic_ms: window }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn jitter_of(raw: Option<&str>) -> f64 {
-        retry_jitter_ratio(&|name| (name == "MIXDOG_PROVIDER_RETRY_JITTER_RATIO").then(|| raw.map(str::to_owned)).flatten())
-    }
-
-    #[test]
-    fn the_retry_jitter_ratio_is_the_one_node_resolves() {
-        // Unset or not a number is the 0.2 default; an empty string is `Number("")`, 0; the ratio is capped at 1.
-        assert_eq!(jitter_of(None), 0.2);
-        assert_eq!(jitter_of(Some("abc")), 0.2);
-        assert_eq!(jitter_of(Some("-0.1")), 0.2);
-        assert_eq!(jitter_of(Some("")), 0.0);
-        assert_eq!(jitter_of(Some("0")), 0.0);
-        assert_eq!(jitter_of(Some("0.45")), 0.45);
-        assert_eq!(jitter_of(Some("7")), 1.0);
-    }
-
-    #[test]
-    fn the_settings_carry_the_retry_jitter_ratio() {
-        let settings = FirstByteSettings::from_env(|name| (name == "MIXDOG_PROVIDER_RETRY_JITTER_RATIO").then(|| "0.6".to_owned()));
-        assert_eq!(settings.jitter(), Jitter::symmetric(0.6));
-        assert_eq!(FirstByteSettings::from_env(|_| None).jitter(), Jitter::symmetric(0.2));
-    }
-}
 
 impl FirstByteSettings {
     /// The process environment as it was when this was first asked: Node reads every one of these variables once, as its

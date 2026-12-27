@@ -16,6 +16,7 @@ import {
   type PaneSideDockFolder,
 } from './pane-side-dock';
 import { PaneDockToggles } from './pane-dock-toggles';
+import { StudioStripTools } from './studio-strip-tools';
 import { agentChatStripGroups, codingStripGroups, paneRightGroupsFor } from './routines-tile';
 import type { PaneDockFilesSurface as PaneDockFilesSurfaceComponent } from './pane-dock-files';
 import { useDeferredModule } from './deferred-module';
@@ -512,17 +513,20 @@ export function renderPaneDockStripTrailing(
     const panelHere = leaf.id === focusedLeafId && !panelViews.every(isConversationView);
     if (active.kind !== 'studio' && !panelHere) return null;
     return (
-      <PaneDockToggles
-        groups={[]}
-        descriptors={sideViewDescriptors}
-        activeRoot={null}
-        sessionBound={false}
-        sessionPanel
-        dockOpen={dockOpen}
-        leafId={leaf.id}
-        onSelect={() => {}}
-        onClose={() => closePaneRightRegion(leaf.id)}
-      />
+      <>
+        {active.kind === 'studio' && <StudioStripTools leafId={leaf.id} />}
+        <PaneDockToggles
+          groups={[]}
+          descriptors={sideViewDescriptors}
+          activeRoot={null}
+          sessionBound={false}
+          sessionPanel
+          dockOpen={dockOpen}
+          leafId={leaf.id}
+          onSelect={() => {}}
+          onClose={() => closePaneRightRegion(leaf.id)}
+        />
+      </>
     );
   }
   const agentChat = isAgentChatSession(sessionId);

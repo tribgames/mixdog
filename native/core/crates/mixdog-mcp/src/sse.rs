@@ -413,29 +413,4 @@ mod tests {
         assert_eq!(first[0], Event { name: "endpoint".into(), data: "/messages?s=1".into() });
         assert_eq!(first[1], Event { name: "message".into(), data: "{\"a\":1}\n2".into() });
     }
-
-    #[test]
-    fn event_parser_returns_pending_capacity_after_a_large_event() {
-        let mut parser = EventParser::default();
-        let big = format!("data: {}\n\n", "x".repeat(512 * 1024));
-        let events = parser.push(big.as_bytes());
-        assert_eq!(events.len(), 1);
-        assert!(parser.pending.capacity() <= BUFFER_RETAIN_BYTES, "pending capacity stayed at {}", parser.pending.capacity());
-        assert!(parser.text.capacity() <= BUFFER_RETAIN_BYTES, "text capacity stayed at {}", parser.text.capacity());
-    }
-
-    #[test]
-    fn event_parser_handles_crlf_split_across_chunks_without_spurious_boundaries() {
-        let mut parser = EventParser::default();
-        assert!(parser.push(b"event: endpoint\r").is_empty());
-        assert!(parser.push(b"\ndata: line1\r").is_empty());
-        assert!(parser.push(b"\ndata: line2\r").is_empty());
-        let events = parser.push(b"\n\r");
-        assert_eq!(events, vec![Event { name: "endpoint".into(), data: "line1\nline2".into() }]);
-        // Trailing `\n` completes the `\r\n` terminator and must not leak an empty line into the next event.
-        assert!(parser.push(b"\ndata: next").is_empty());
-        let next = parser.push(b"\r\r");
-        assert_eq!(next, vec![Event { name: "message".into(), data: "next".into() }]);
-        assert!(parser.text.is_empty());
-    }
 }

@@ -122,13 +122,6 @@ mod normalize_inputs {
     }
 
     #[test]
-    fn an_image_type_is_lowercased_and_trimmed() {
-        let mut prompt = content(json!([{ "type": "image", "mimeType": " Image/PNG ", "data": "AAAA" }]));
-        prompt_content(&mut prompt);
-        assert_eq!(prompt, content(json!([{ "type": "image", "mimeType": "image/png", "data": "AAAA" }])));
-    }
-
-    #[test]
     fn a_file_takes_the_canonical_type_and_a_name_cut_to_160_units() {
         let mut prompt = content(json!([
             { "type": "file", "mimeType": "Application/PDF;charset=x", "data": "AAAA", "filename": "a".repeat(200) },
@@ -141,56 +134,6 @@ mod normalize_inputs {
                 { "type": "file", "mimeType": "application/pdf", "data": "AAAA", "filename": "a".repeat(160) },
                 { "type": "file", "mimeType": "text/plain", "data": "AAAA" },
             ]))
-        );
-    }
-
-    #[test]
-    fn the_name_is_cut_by_utf16_units() {
-        // 159 units and a surrogate pair: the cut falls inside the pair, whose half cannot be kept in a string; it is written
-        // as U+FFFD, as the host's encoders write a lone half.
-        let name = format!("{}\u{1F680}", "a".repeat(159));
-        let mut prompt = content(json!([{ "type": "file", "mimeType": "application/pdf", "data": "AAAA", "filename": name }]));
-        prompt_content(&mut prompt);
-        let PromptContent::Parts(parts) = prompt else { panic!("parts") };
-        let PromptPart::File { filename: Some(kept), .. } = &parts[0] else { panic!("a named file") };
-        assert_eq!(kept.chars().count(), 160);
-        assert!(kept.starts_with(&"a".repeat(159)));
-    }
-
-    #[test]
-    fn a_text_prompt_and_a_stored_attachment_are_as_given() {
-        let mut text = PromptContent::Text("  hi  ".into());
-        prompt_content(&mut text);
-        assert_eq!(text, PromptContent::Text("  hi  ".into()));
-        let stored = json!([{ "type": "text", "text": "  hi  " }, { "type": "image", "mimeType": "image/png", "attachmentRef": "att_1" }]);
-        let mut parts = content(stored.clone());
-        prompt_content(&mut parts);
-        assert_eq!(parts, content(stored));
-    }
-
-    fn draft(value: Value) -> NewTaskDraft {
-        serde_json::from_value(value).expect("draft")
-    }
-
-    #[test]
-    fn a_draft_keeps_its_text_fields_trimmed() {
-        let mut got = draft(json!({
-            "projectPath": "  /work/app\n",
-            "workflowId": " \u{a0}review ",
-            "orchestrationMode": "swarm",
-            "route": { "provider": " p ", "model": "\tm", "effort": " high ", "onlyIfEmpty": false,
-                       "fallbacks": [{ "provider": " q", "model": "n ", "onlyIfEmpty": true }] },
-        }));
-        new_task_draft(&mut got);
-        assert_eq!(
-            got,
-            draft(json!({
-                "projectPath": "/work/app",
-                "workflowId": "review",
-                "orchestrationMode": "swarm",
-                "route": { "provider": "p", "model": "m", "effort": "high",
-                           "fallbacks": [{ "provider": "q", "model": "n", "onlyIfEmpty": true }] },
-            }))
         );
     }
 

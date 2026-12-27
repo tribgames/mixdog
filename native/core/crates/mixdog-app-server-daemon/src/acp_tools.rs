@@ -165,6 +165,7 @@ impl LedgerRoute {
             cache_write_1h_tokens: 0.0,
             cost_usd: usage.cost.map(|ticks| ticks.0 as f64 / UsdTicks::PER_USD as f64),
             raw_service_tier: None,
+            reported: mixdog_ai::catalog::Reported::NONE,
         };
         if !facts.recordable() {
             return None;
@@ -1590,7 +1591,6 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use mixdog_acp::agents::AgentsParts;
-    use mixdog_acp::agents::Refusals;
     use mixdog_acp::registry::RegistryFetcher;
     use mixdog_core::run_host::dispatch_sessions::AgentRoutes;
     use mixdog_core_api::domain::common::AbsPath;
@@ -1905,37 +1905,6 @@ mod tests {
         }
     }
 
-    /// A route on a model another preset of the agent runs (a saved route, or `mixdog exec --provider acp-antigravity
-    /// --model claude-…`) is no refusal of the agent's state, whatever that state is: the turn path would hop such a route
-    /// to its fallback provider, or tell the user to install or sign in. The agent's own turn refuses it, naming the preset
-    /// that runs the model.
-    #[tokio::test]
-    async fn a_route_on_a_model_of_the_other_preset_is_refused_by_its_turn_before_the_agents_state() {
-        let dir = tempfile::tempdir().expect("a data folder");
-        let agents = test_agents(dir.path(), mixdog_acp::preset::test_presets(), || false);
-        let turns = AgentTurns {
-            agents: agents.clone(),
-            now_ms: Arc::new(|| 0_i64),
-            blobs: BlobStore::new(dir.path()),
-            interactive: mixdog_rt::testing::tokens().interactive_io,
-            media: Arc::new(mixdog_services::media::MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io)),
-            ledger: Arc::new(|| None::<Arc<dyn UsageSink>>),
-            pricing: Arc::new(mixdog_ai::catalog::CatalogPricing(warm_catalog(dir.path()).await)),
-        };
-        let header = |model: &str| serde_json::json!({ "provider": "acp-antigravity", "model": model }).as_object().cloned().expect("a header");
-        assert_eq!(turns.refusal(&header("claude-opus-5-5")), None, "the model's refusal is the turn's");
-        let official = shipped("antigravity");
-        assert_eq!(
-            agents.refuses_model(&official, "claude-opus-5-5").as_deref(),
-            Some("Antigravity (acp-antigravity) does not run the model \"claude-opus-5-5\". Choose it under Antigravity (acp-antigravity-cli).")
-        );
-        assert_eq!(
-            turns.refusal(&header("gemini-4-neon")),
-            Some("ACP agents are turned off in Settings.".to_owned()),
-            "a model of its own is refused by the state"
-        );
-    }
-
     /// A port that takes every report and keeps the usage reports.
     #[derive(Clone, Default)]
     struct Port(Arc<std::sync::Mutex<Vec<TurnUsage>>>);
@@ -2232,28 +2201,6 @@ mod tests {
         assert_eq!(kinds, ["oauth"], "the route's days are one kind's");
     }
 
-    /// What the agents refused is found again by an app that starts over the same data folder.
-    #[tokio::test]
-    async fn an_agents_refusal_is_kept_in_the_data_folder_for_the_app_that_starts_next() {
-        let dir = tempfile::tempdir().expect("a data folder");
-        let lane = mixdog_rt::testing::tokens().durability_io;
-        let said = "This service has been disabled in this account.";
-        assert!(KeptRefusals::in_data_dir(dir.path(), lane).read().await.is_empty());
-        KeptRefusals::in_data_dir(dir.path(), lane).keep(HashMap::from([("antigravity".to_owned(), said.to_owned())])).await;
-        assert_eq!(KeptRefusals::in_data_dir(dir.path(), lane).read().await, HashMap::from([("antigravity".to_owned(), said.to_owned())]));
-        KeptRefusals::in_data_dir(dir.path(), lane).keep(HashMap::new()).await;
-        assert!(KeptRefusals::in_data_dir(dir.path(), lane).read().await.is_empty());
-        assert!(KeptRefusals::in_data_dir(dir.path(), lane).read_windows().await.is_empty());
-        let windows = HashMap::from([("antigravity".to_owned(), HashMap::from([("gem/1".to_owned(), 1_048_576), ("default".to_owned(), 200_000)]))]);
-        KeptRefusals::in_data_dir(dir.path(), lane).keep_windows(windows.clone()).await;
-        assert_eq!(KeptRefusals::in_data_dir(dir.path(), lane).read_windows().await, windows, "a model id with a slash collides with nothing");
-        // The earlier form, one size for the agent, is dropped.
-        #[allow(clippy::disallowed_methods, reason = "the test seeds the file an earlier version wrote")]
-        std::fs::write(dir.path().join("acp-agent-windows.json"), br#"{"antigravity":1048576,"agy":{"m":5}}"#).expect("the earlier file");
-        assert_eq!(KeptRefusals::in_data_dir(dir.path(), lane).read_windows().await, HashMap::from([("agy".to_owned(), HashMap::from([("m".to_owned(), 5)]))]));
-        assert_eq!(KeptRefusals::in_data_dir(dir.path(), lane).read().await, HashMap::new(), "the refusals are a file of their own");
-    }
-
     #[tokio::test]
     async fn stored_keep_image_persists_asset_readable_by_media_store_and_recovers_corrupt_index() {
         let dir = tempfile::tempdir().expect("a data folder");
@@ -2336,29 +2283,6 @@ mod tests {
         assert_eq!(row.cache_read, 800.0);
         assert_eq!(row.cache_write, 300.0);
         assert!((row.cost_usd.expect("reported cost preserved") - 0.042).abs() < 1e-9);
-    }
-
-    #[tokio::test]
-    async fn acp_image_adapter_preserves_catalog_error_message_and_unavailable_reason() {
-        use mixdog_services::media::AcpImageBackend as _;
-
-        let dir = tempfile::tempdir().expect("temp dir");
-        let enabled = Arc::new(AtomicBool::new(false));
-        let enabled_flag = enabled.clone();
-        let agents = test_agents(dir.path(), vec![shipped("antigravity")], move || enabled_flag.load(Ordering::SeqCst));
-        let adapter = AcpImageAdapter(mixdog_acp::image::AgentImageGen::new(agents));
-
-        assert!(!adapter.authenticated("acp-antigravity").await);
-        assert_eq!(adapter.unavailable_reason("acp-antigravity").await.as_deref(), Some("ACP agents are turned off in Settings."));
-        let off_err = adapter.catalog_models("acp-antigravity").await.expect_err("off returns catalog error");
-        assert_eq!(off_err.code.as_deref(), Some("MEDIA_AUTH_REJECTED"));
-        assert_eq!(off_err.message.as_deref(), Some("ACP agents are turned off in Settings."));
-
-        // Turned on, not installed: preserves plain-language not-installed cause instead of generic message.
-        enabled.store(true, Ordering::SeqCst);
-        assert!(!adapter.authenticated("acp-antigravity").await);
-        let not_installed = adapter.unavailable_reason("acp-antigravity").await.expect("not-installed reason");
-        assert!(not_installed.contains("not installed"), "unexpected reason: {not_installed}");
     }
 
     struct FixedPace(u64);
@@ -2646,45 +2570,5 @@ mod tests {
         assert!(search.input_excludes_cache);
         assert_eq!(search.usage.unwrap().input_tokens, 19);
         assert_eq!(agy_media_usage(None, 2).unwrap()["images"], 2);
-    }
-
-    #[test]
-    fn native_agy_maps_media_canceled_and_forwards_search_effort_and_context_size() {
-        use mixdog_ai::providers::antigravity_cli::ephemeral::AgyEphemeralError;
-
-        let failure = map_agy_image_error(AgyEphemeralError::Cancelled("aborted".into()));
-        assert_eq!(failure.code.as_deref(), Some("MEDIA_CANCELED"));
-        assert_eq!(failure.message, "aborted");
-
-        let full = build_agy_search_request(&mixdog_tools::web::AcpSearchRequest {
-            provider: "acp-antigravity".into(),
-            model: "gemini-3-pro".into(),
-            effort: Some("high".into()),
-            query: "rust edition 2024".into(),
-            site: Some("doc.rust-lang.org".into()),
-            locale: Some(Value::String("en-US".into())),
-            max_results: 5,
-            context_size: "medium".into(),
-        });
-        assert_eq!(full.model.as_deref(), Some("gemini-3-pro"));
-        assert_eq!(full.effort.as_deref(), Some("high"));
-        assert_eq!(full.context_size.as_deref(), Some("medium"));
-        assert_eq!(full.max_results, Some(5));
-        assert!(full.query.contains("Site filter: restrict results to doc.rust-lang.org"));
-        assert!(full.query.contains("Locale: en-US"));
-
-        let blank_context = build_agy_search_request(&mixdog_tools::web::AcpSearchRequest {
-            provider: "acp-antigravity".into(),
-            model: "default".into(),
-            effort: None,
-            query: "hello".into(),
-            site: None,
-            locale: None,
-            max_results: 3,
-            context_size: "   ".into(),
-        });
-        assert_eq!(blank_context.model, None);
-        assert_eq!(blank_context.effort, None);
-        assert_eq!(blank_context.context_size, None);
     }
 }

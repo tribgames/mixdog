@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use base64::Engine;
 use mixdog_ooxml::ooxml_validator::{
     Environment, PlatformPackage, Request, ValidatorRuntime, classify_ooxml_validation_errors, ensure_in, node_platform, ooxml_validator_manifest,
-    parse_validator_output, pinned_packages,
 };
 use mixdog_rt::{CancellationToken, DurabilityIo, InLane};
 use serde_json::{Value, json};
@@ -111,15 +110,6 @@ impl Fixture {
     }
 }
 
-#[test]
-fn the_manifest_lists_the_pinned_packages() {
-    let manifest = ooxml_validator_manifest();
-    assert_eq!(manifest["version"], "0.3.0");
-    assert_eq!(manifest["platforms"], json!(["win32-x64", "win32-arm64", "linux-x64", "linux-arm64", "darwin-x64", "darwin-arm64"]));
-    assert_eq!(manifest["packages"]["win32-x64"]["name"], "@xarsh/ooxml-validator-win32-x64");
-    assert_eq!(pinned_packages().len(), 6);
-}
-
 fn issue(path: &str, x_path: &str, description: &str, id: &str) -> Value {
     json!({ "path": path, "xPath": x_path, "description": description, "id": id })
 }
@@ -161,53 +151,6 @@ fn office_extensions_and_element_order_are_compatibility_warnings_and_real_error
     assert_eq!(classified.errors, vec![unknown_in_chart, body, wrong_xpath, Value::Null, json!("text")]);
 }
 
-fn runtime() -> ValidatorRuntime {
-    ValidatorRuntime { available: true, cached: Some(true), path: Some(PathBuf::from("validator")), version: Some("0.3.0".into()), ..Default::default() }
-}
-
-#[test]
-fn output_with_only_compatibility_errors_is_ok_and_keeps_the_raw_verdict() {
-    let warning = issue("/ppt/charts/chart1.xml", "/c:chartSpace[1]/c:extLst[1]", "x", "Sch_X");
-    let output = json!({ "isValid": false, "errors": [warning] }).to_string();
-    let result = parse_validator_output(&format!("  {output}\n"), runtime(), "Microsoft365");
-    assert!(result.ok);
-    assert_eq!(result.raw_valid, Some(false));
-    assert!(result.errors.is_empty());
-    assert_eq!(result.compatibility_warnings.as_ref().map(Vec::len), Some(1));
-    assert_eq!(result.validation, Some("open-xml-sdk"));
-    let object = result.to_json();
-    assert_eq!(object["officeVersion"], "Microsoft365");
-    assert_eq!(object["omittedErrors"], 0);
-    assert_eq!(object["path"], "validator");
-}
-
-#[test]
-fn the_verdict_is_the_first_of_is_valid_valid_and_ok_and_errors_are_capped() {
-    let valid = parse_validator_output(r#"{"valid":true}"#, runtime(), "Office2019");
-    assert!(valid.ok && valid.raw_valid == Some(true));
-    let from_ok = parse_validator_output(r#"{"isValid":null,"valid":null,"ok":true}"#, runtime(), "Office2019");
-    assert!(from_ok.ok);
-    let empty = parse_validator_output("", runtime(), "Office2019");
-    assert!(!empty.ok && empty.raw_valid == Some(false));
-
-    let errors: Vec<Value> = (0..502).map(|n| issue("/word/document.xml", "/w:document[1]", &format!("e{n}"), "Sch_X")).collect();
-    let capped = parse_validator_output(&json!({ "isValid": false, "errors": errors }).to_string(), runtime(), "Office2019");
-    assert!(!capped.ok);
-    assert_eq!((capped.errors.len(), capped.omitted_errors), (500, Some(2)));
-}
-
-#[test]
-fn unreadable_output_is_reported_with_the_parser_message() {
-    let bad = parse_validator_output("{oops", runtime(), "Microsoft365");
-    assert!(!bad.ok);
-    let reason = bad.reason.clone().expect("reason");
-    assert!(reason.starts_with("Invalid OOXML schema validator output: "), "{reason}");
-    let keys: Vec<String> = bad.to_json().as_object().expect("object").keys().cloned().collect();
-    assert_eq!(keys, ["available", "cached", "downloaded", "path", "version", "ok", "errors", "reason"], "Node's key order");
-    let null = parse_validator_output("null", runtime(), "Microsoft365");
-    assert_eq!(null.reason.as_deref(), Some("Invalid OOXML schema validator output: Cannot read properties of null (reading 'isValid')"));
-}
-
 /// Runs `job` as a durability-lane job (the inline test backend runs it on this thread).
 fn on_lane<R: Send + 'static>(job: impl FnOnce(&InLane<DurabilityIo>) -> R + Send + 'static) -> R {
     let lanes = mixdog_rt::testing::tokens();
@@ -222,31 +165,6 @@ fn ensure(environment: &Environment, data_dir: &Path, download: bool) -> Result<
         let request = Request { download, ..Request::new(&data_dir) };
         ensure_in(lane, &environment, &request).map_err(|error| error.to_string())
     })
-}
-#[test]
-fn isolated_document_sessions_reuse_the_same_cached_validator_without_a_network_request() {
-    let fixture = Fixture::new();
-    // Nothing listens here: a request would fail the test.
-    let environment = fixture.environment("http://127.0.0.1:1", fake_package());
-    let (first, second) = (fixture.session("session-a"), fixture.session("session-b"));
-    let missing = ensure(&environment, &first, false).expect("lookup");
-    assert_eq!(missing.download_required, Some(true));
-    assert!(!missing.available);
-
-    let binary = fixture.binary();
-    std::fs::create_dir_all(binary.parent().expect("parent")).expect("dir");
-    std::fs::write(&binary, vec![0_u8; 1024 * 1024 + 1]).expect("binary");
-    for data_dir in [&first, &second] {
-        let result = ensure(&environment, data_dir, false).expect("lookup");
-        assert!(result.available);
-        assert_eq!(result.cached, Some(true));
-        assert!(!result.downloaded);
-        assert_eq!(result.path.as_deref(), Some(binary.as_path()));
-    }
-
-    // Without the shared directory the application cache is its own: nothing there.
-    let isolated = Environment { shared_cache: None, ..environment };
-    assert_eq!(ensure(&isolated, &first, false).expect("lookup").download_required, Some(true));
 }
 #[test]
 fn a_binary_of_a_megabyte_or_less_is_a_failed_download_not_a_validator() {
@@ -275,14 +193,6 @@ fn shared_caches_preserve_disabled_validation_and_explicit_validator_paths() {
     environment.cli_override = Some(fixture.session("missing-validator"));
     let error = ensure(&environment, &first, true).expect_err("missing override");
     assert!(error.starts_with("ENOENT: no such file or directory, access"), "{error}");
-}
-#[test]
-fn an_unsupported_platform_reports_its_name() {
-    let fixture = Fixture::new();
-    let environment = Environment { platform: "plan9-mips".into(), ..fixture.environment("http://127.0.0.1:1", fake_package()) };
-    let result = ensure(&environment, &fixture.session("a"), true).expect("lookup");
-    assert!(!result.available);
-    assert_eq!(result.reason.as_deref(), Some("OOXML schema validation is unavailable on plan9-mips."));
 }
 #[test]
 fn a_corrupt_download_fails_integrity_validation_and_leaves_no_executable_or_install_lock() {

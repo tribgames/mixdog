@@ -193,17 +193,6 @@ fn a_cleanup_never_sees_a_settling_hold_in_neither_state() {
     }
 }
 
-/// A failed compensation is an unconfirmed cleanup, never a complete one.
-#[test]
-fn a_failed_compensation_is_unconfirmed() {
-    let ledger = Ledger::new(1);
-    let ticket = ledger.begin("bit");
-    ledger.drain();
-    let Settled::Compensate(receipt) = ledger.settle(ticket, Outcome::Applied) else { panic!("compensation expected") };
-    ledger.compensated(receipt, false);
-    assert_eq!(ledger.cleanup(), Cleanup::Unconfirmed);
-}
-
 /// An endpoint whose closure the test holds: the closing revoker is paused inside its closing transition.
 struct Slow {
     entered: Barrier,

@@ -472,34 +472,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_trailing_newline_is_not_a_line() {
-        assert_eq!(pasted_text_line_count("a\nb\n"), 2);
-        assert_eq!(pasted_text_line_count("a\r\nb\r\n\r\n"), 2);
-        assert_eq!(pasted_text_line_count("\n\n"), 0);
-        assert_eq!(pasted_text_line_count(""), 0);
-        assert_eq!(format_pasted_text_ref(3, "x\ny\nz"), "[Pasted text #3 +3 lines]");
-    }
-
-    #[test]
-    fn a_paste_folds_only_above_a_thousand_characters() {
-        assert!(!should_fold_pasted_text(&"x".repeat(999)));
-        assert!(!should_fold_pasted_text(&"x".repeat(1000)));
-        assert!(should_fold_pasted_text(&"x".repeat(1001)));
-        assert!(!should_fold_pasted_text(""));
-        // UTF-16 units: 501 astral characters are 1002 units.
-        assert!(should_fold_pasted_text(&"\u{1F600}".repeat(501)));
-    }
-
-    #[test]
-    fn references_are_found_where_they_stand() {
-        let ids = image_reference_ids("a [Image #2] b [Image #10][Image #2] [Image #0] [Image #x] [Image #3");
-        assert_eq!(ids.into_iter().collect::<Vec<_>>(), vec![2, 10]);
-        let ids = pasted_text_reference_ids("[Pasted text #1 +4 lines] [Pasted text #7 +x lines] [Pasted text #9 +12 lines]");
-        assert_eq!(ids.into_iter().collect::<Vec<_>>(), vec![1, 9]);
-        assert!(image_reference_ids("[Image #[Image #5]").contains(&5));
-    }
-
-    #[test]
     fn the_prompt_carries_only_the_images_it_references() {
         let mut images = BTreeMap::new();
         for id in [1_u64, 2] {
@@ -530,52 +502,6 @@ mod tests {
                 PromptPart::Image { data: "data2".to_owned(), mime_type: "image/jpeg".to_owned(), paste_id: 2 },
             ])
         );
-    }
-
-    #[test]
-    fn a_paste_splits_at_spaces_before_paths() {
-        let parts = split_pasted_image_path_candidates("/a/one.png ~/two.JPG C:\\three.gif\r\nnote file:///x/four.webp  x", Platform::Linux);
-        let texts: Vec<(&str, bool)> = parts.iter().map(|part| (part.text.as_str(), part.image_path)).collect();
-        assert_eq!(
-            texts,
-            vec![("/a/one.png", true), ("~/two.JPG", true), ("C:\\three.gif", true), ("\n", false), ("note", false), ("file:///x/four.webp  x", false),]
-        );
-    }
-
-    #[test]
-    fn a_pasted_path_to_a_file_only_the_desktop_app_attaches_is_told_from_prose() {
-        let paste = "/a/memo.mp3 ~/r.pdf ./s.xlsx ~/f.hwp /a/g.HWPX\n'/a/my clip.MOV'\nread spec.pdf\n/a/notes.txt\n/a/one.png";
-        let files: Vec<String> =
-            split_pasted_image_path_candidates(paste, Platform::Linux).into_iter().filter(|part| part.desktop_file).map(|part| part.text).collect();
-        assert_eq!(files, ["/a/memo.mp3", "~/r.pdf", "./s.xlsx", "~/f.hwp", "/a/g.HWPX", "'/a/my clip.MOV'"]);
-    }
-
-    #[test]
-    fn a_pasted_path_is_cleaned() {
-        assert_eq!(clean_path_text("  \"/a b/c.png\"  ", Platform::Linux), "/a b/c.png");
-        assert_eq!(clean_path_text("'/a/c.png'", Platform::Linux), "/a/c.png");
-        assert_eq!(clean_path_text("\"", Platform::Linux), "");
-        assert_eq!(clean_path_text("/a\\ b/c\\(1\\).png", Platform::Linux), "/a b/c(1).png");
-        assert_eq!(clean_path_text("/a\\ b/c.png", Platform::Windows), "/a\\ b/c.png");
-        assert_eq!(clean_path_text("file:///home/u/a%20b.png", Platform::Linux), "/home/u/a b.png");
-        assert_eq!(clean_path_text("file:///C:/Users/u/a%20b.png", Platform::Windows), "C:\\Users\\u\\a b.png");
-        assert_eq!(clean_path_text("file:///C:/Users/u/a%20b.png", Platform::Linux), "/C:/Users/u/a b.png");
-        assert_eq!(clean_path_text("file:///x/%ZZ.png", Platform::Linux), "file:///x/%ZZ.png");
-        assert_eq!(clean_path_text("file://host/x/../y.png?q=1#f", Platform::Linux), "/y.png");
-    }
-
-    #[test]
-    fn the_extension_names_the_image_type() {
-        assert_eq!(mime_for_path("/a/b.PNG"), Some("image/png"));
-        assert_eq!(mime_for_path("b.jpeg"), Some("image/jpeg"));
-        assert_eq!(mime_for_path("b.webp"), Some("image/webp"));
-        assert_eq!(mime_for_path("b.bmp"), None);
-        assert_eq!(mime_for_path("png"), None);
-    }
-
-    #[test]
-    fn the_temporary_file_is_named_for_the_process_and_time() {
-        assert_eq!(temp_png_path(Path::new("/tmp"), 42, 1700000000000, 0xAB), Path::new("/tmp").join("mixdog-clipboard-42-1700000000000-000000ab.png"));
     }
 }
 

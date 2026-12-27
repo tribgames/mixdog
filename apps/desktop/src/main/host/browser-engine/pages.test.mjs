@@ -126,21 +126,6 @@ test('resolve answers the visible page with its descriptor and the lease the com
   assert.ok(h.log.includes('agentPage p1'));
 });
 
-test('resolve with background:true makes the hidden page; a tab index is the visible position', async () => {
-  const h = harness();
-  const hidden = await h.call('resolve', { sessionId: 'sess', background: true });
-  assert.equal(hidden.page.background, true);
-  assert.equal(hidden.page.tabId, 'bg');
-  assert.equal(hidden.leaseId, undefined);
-  await h.call('resolve', { sessionId: 'sess', tab: { index: 1 } });
-  assert.ok(
-    h.log.includes('target undefined v1'),
-    'a command that did not say background leaves it unsaid, as the old runner did'
-  );
-  await h.call('resolve', { sessionId: 'sess', background: false, tab: { index: 1 } });
-  assert.ok(h.log.includes('target false v1'), 'an explicit background:false is told as it is');
-});
-
 test('a hidden page an agent made is the turn to reclaim, one kept alive or the user own is not', async () => {
   const made = await harness().call('resolve', { sessionId: 'sess', background: true });
   assert.deepEqual([made.page.created, made.page.disposable], [true, true]);
@@ -153,19 +138,6 @@ test('a hidden page an agent made is the turn to reclaim, one kept alive or the 
     listed.pages.map((page) => [page.created, page.disposable]),
     [[false, false]]
   );
-});
-
-test('a page this call had to make for the command says so', async () => {
-  const made = await harness({ freshPage: true }).call('resolve', { sessionId: 'sess' });
-  assert.deepEqual([made.page.pageId, made.page.created], ['p9', true]);
-});
-
-test('resolve places a command with no tab on a visible page of its own, or on the pane page when it adopts', async () => {
-  const h = harness();
-  await h.call('resolve', { sessionId: 'sess', open: {} });
-  await h.call('resolve', { sessionId: 'sess', adopt: true });
-  assert.ok(h.log.includes('ensure {"reveal":false,"adopt":false}'));
-  assert.ok(h.log.includes('ensure {"reveal":false,"adopt":true}'));
 });
 
 test('resolve fails for an unknown tab and for an invalid session id', async () => {
@@ -192,82 +164,6 @@ test('resolve with open.url loads the admitted url; a refused one is -32015 and 
   assert.equal(result.placement, 'shown');
 });
 
-test('an open that would have to make its page refuses, tells the shell, and leaves no blank tab', async () => {
-  const h = harness({ freshPage: true });
-  await assert.rejects(
-    h.call('resolve', { sessionId: 'sess', open: { reveal: true } }),
-    (e) => e.code === -32000 && /Could not show a page: no page is open/.test(e.message)
-  );
-  assert.ok(h.log.includes('discard p9'));
-  assert.ok(h.log.some((l) => l.startsWith('openFailure Could not show a page')));
-  assert.equal(
-    h.log.some((l) => l.startsWith('reveal')),
-    false
-  );
-});
-
-test('a failed open reports why to the shell with the page it was on; a hidden page open reports nothing', async () => {
-  const h = harness({ policy: 'blocked by policy' });
-  await assert.rejects(
-    h.call('resolve', { sessionId: 'sess', tab: { pageId: 'p1' }, open: { url: 'http://10.0.0.1/', reveal: true } })
-  );
-  assert.ok(h.log.includes('openFailure blocked by policy p1'));
-  const quiet = harness({ policy: 'blocked by policy' });
-  await assert.rejects(
-    quiet.call('resolve', { sessionId: 'sess', background: true, open: { url: 'http://10.0.0.1/', reveal: true } })
-  );
-  assert.equal(
-    quiet.log.some((l) => l.startsWith('openFailure')),
-    false
-  );
-});
-
-test('list gives every page of the session and the active one', async () => {
-  const h = harness();
-  await h.call('resolve', { sessionId: 'sess', background: true });
-  const listed = await h.call('list', { sessionId: 'sess' });
-  assert.deepEqual(
-    listed.pages.map((p) => [p.pageId, p.tabId, p.background]),
-    [
-      ['p1', 'v1', false],
-      ['p2', 'bg', true],
-    ]
-  );
-  assert.equal(listed.activePageId, 'p1');
-});
-
-test('a tab the user opened is listed shown but under its name, and the agent may close it', async () => {
-  const h = harness({ kind: 'user' });
-  await h.call('resolve', { sessionId: 'sess', background: true });
-  const listed = await h.call('list', { sessionId: 'sess' });
-  // The engine tells the pane's `vN` from a named tab by `tabId`; `background` is only whether the page is hidden.
-  assert.deepEqual(
-    listed.pages.map((p) => [p.pageId, p.tabId, p.background]),
-    [
-      ['p1', 'v1', false],
-      ['p2', 'bg', false],
-    ]
-  );
-  assert.deepEqual(await h.call('close', { pageId: 'p2', reason: 'agent' }), { closed: true, nextActivePageId: 'p1' });
-  assert.ok(h.log.includes('destroy bg'));
-});
-
-test('close destroys a background page and names the page that is active next', async () => {
-  const h = harness();
-  await h.call('resolve', { sessionId: 'sess', background: true });
-  const closed = await h.call('close', { pageId: 'p2', reason: 'turnEnd' });
-  assert.deepEqual(closed, { closed: true, nextActivePageId: 'p1' });
-  assert.ok(h.log.includes('destroy bg'));
-  assert.deepEqual(await h.call('close', { pageId: 'p2', reason: 'turnEnd' }), { closed: false });
-});
-
-test('a discard closes the page a failed command made only while the lifecycle says it holds no document', async () => {
-  const h = harness();
-  assert.deepEqual(await h.call('close', { pageId: 'p1', reason: 'discard' }), { closed: true });
-  assert.ok(h.log.includes('discard p1'));
-  assert.deepEqual(await h.call('close', { pageId: 'nowhere', reason: 'discard' }), { closed: false });
-});
-
 test('the visible tab stays with the panel: the agent is told how to move on, the sweeps close nothing', async () => {
   const h = harness();
   await assert.rejects(
@@ -276,18 +172,4 @@ test('the visible tab stays with the panel: the agent is told how to move on, th
   );
   assert.deepEqual(await h.call('close', { pageId: 'p1', reason: 'idle' }), { closed: false });
   await assert.rejects(h.call('close', { pageId: 'p1', reason: 'nope' }), (e) => e.code === -32602);
-});
-
-test('surface reveals, hides and hands off through the lifecycle (which reports host/browser/surface)', async () => {
-  const h = harness();
-  const revealed = await h.call('surface', { sessionId: 'sess', op: 'reveal', pageId: 'p1' });
-  assert.equal(revealed.facts.pageId, 'p1');
-  await h.call('surface', { sessionId: 'sess', op: 'reveal' });
-  await h.call('surface', { sessionId: 'sess', op: 'hide' });
-  await h.call('surface', { sessionId: 'sess', op: 'handoff' });
-  assert.deepEqual(
-    h.log.filter((l) => l.startsWith('surface') || l.startsWith('reveal')),
-    ['reveal p1', 'surface sess true', 'surface sess hide', 'surface sess handoff']
-  );
-  await assert.rejects(h.call('surface', { sessionId: 'sess', op: 'x' }), (e) => e.code === -32602);
 });

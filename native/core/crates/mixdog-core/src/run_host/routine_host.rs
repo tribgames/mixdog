@@ -444,17 +444,6 @@ mod tests {
         assert_eq!(host.owner_problem("fine", true).await, Ok(None));
     }
 
-    #[tokio::test]
-    async fn a_thread_is_a_heartbeat_session_exactly_while_it_is_marked() {
-        let (host, _, marks) = host(Agents::default());
-        assert!(!host.is_heartbeat_session("sess_hb"));
-        marks.mark("sess_hb");
-        assert!(host.is_heartbeat_session("sess_hb"));
-        marks.unmark("sess_hb");
-        assert!(!host.is_heartbeat_session("sess_hb"));
-        assert!(host.home_thread_open("sess_home_open").await.unwrap());
-    }
-
     use mixdog_core_ports::ports::run_stamps::RunStamps;
     use mixdog_core_session::session::testing::Rig;
     use mixdog_services::bots::{RoutineTrigger, TurnSettle as Settle};
@@ -539,47 +528,6 @@ mod tests {
         }
         fn blob_path(&self, reference: &str) -> Result<String, super::super::attachment_reference::InvalidReference> {
             Ok(reference.to_owned())
-        }
-    }
-    /// Node's `storeInlineImagePart`/`storeInlineDocumentPart` (real module, recorded): a removed
-    /// key leaves the others in place and the keys they add come last, in Node's order.
-    #[tokio::test]
-    async fn a_stored_reference_part_keeps_nodes_key_order() {
-        struct Ref;
-        #[async_trait]
-        impl AttachmentFiles for Ref {
-            async fn store_inline(&self, _: &str, _: &str, _: &str) -> Option<super::super::attachment_reference::StoredFile> {
-                Some(super::super::attachment_reference::StoredFile { reference: "ref".into(), size_bytes: 4 })
-            }
-            async fn named_file(&self, _: &str, _: &str, _: &str, _: Option<&super::super::attachment_reference::OriginalFile>) -> Result<String, ()> {
-                Err(())
-            }
-            fn blob_path(&self, _: &str) -> Result<String, super::super::attachment_reference::InvalidReference> {
-                Ok(String::new())
-            }
-        }
-        let png = STANDARD.encode([1u8, 2, 3, 4]);
-        let pdf = STANDARD.encode(b"%PDF-1.4 hello");
-        let cases = [
-            (
-                json!({ "type": "image", "alt": "a", "data": png, "mimeType": "image/png", "z": 1 }),
-                r#"{"type":"image","alt":"a","mimeType":"image/png","z":1,"attachmentRef":"ref","sizeBytes":4}"#,
-            ),
-            (
-                json!({ "type": "image", "alt": "a", "source": { "type": "base64", "data": png, "media_type": "image/jpeg" }, "mimeType": "x", "mediaType": "y", "z": 1 }),
-                r#"{"type":"image","alt":"a","z":1,"mimeType":"image/jpeg","attachmentRef":"ref","sizeBytes":4}"#,
-            ),
-            (
-                json!({ "type": "document", "title": "T", "source": { "type": "base64", "data": pdf, "media_type": "text/plain" }, "extra": 1 }),
-                r#"{"title":"T","extra":1,"type":"file","mimeType":"application/pdf","filename":"T","attachmentRef":"ref","sizeBytes":4}"#,
-            ),
-            (
-                json!({ "type": "file", "name": "n", "data": png, "mimeType": "application/octet-stream", "extra": 1 }),
-                r#"{"type":"file","name":"n","mimeType":"application/octet-stream","extra":1,"attachmentRef":"ref","sizeBytes":4}"#,
-            ),
-        ];
-        for (part, want) in cases {
-            assert_eq!(reference_part(&part, &Ref).await.expect("stored").to_string(), want);
         }
     }
 

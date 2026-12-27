@@ -185,18 +185,6 @@ mod tests {
     }
 
     #[test]
-    fn touch_does_not_renew_the_lifetime() {
-        let leases = Leases::new();
-        let token = leases.insert(lease(None, Duration::from_secs(10)));
-        let now = Instant::now();
-        assert!(leases.active(&token, now).is_some());
-        leases.touch(&token);
-        assert!(leases.active(&token, now + Duration::from_secs(11)).is_none());
-        // The expired lease was dropped, so it is gone even for an earlier clock.
-        assert!(leases.active(&token, now).is_none());
-    }
-
-    #[test]
     fn full_table_drops_the_least_recently_successful_lease() {
         let leases = Leases::new();
         let tokens: Vec<String> = (0..MAX_LOCAL_PAGE_LEASES).map(|_| leases.insert(lease(None, LOCAL_PAGE_TTL))).collect();

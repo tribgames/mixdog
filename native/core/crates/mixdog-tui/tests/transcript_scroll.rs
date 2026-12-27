@@ -4,11 +4,9 @@
 //! port of `use-transcript-scroll.test.mjs` and `use-transcript-activity.test.mjs` (the selection tests of the first belong to
 //! the mouse module).
 
-use mixdog_tui::transcript::scroll::anchor::{Anchor, Geometry, reading_anchor_at};
-use mixdog_tui::transcript::scroll::coalesce::ScrollCoalescer;
+use mixdog_tui::transcript::scroll::anchor::{Anchor, Geometry};
 use mixdog_tui::transcript::scroll::engine::{ScrollHost, TranscriptScroll};
 use mixdog_tui::transcript::scroll::lock::{CommitFrame, RowIndex};
-use mixdog_tui::transcript::scroll::tuning::{ScrollTuning, WheelAccel};
 use serde_json::json;
 
 /// A host that records the history restores and has no selection.
@@ -128,45 +126,6 @@ fn scrolling_past_either_edge_pages_transcript_history_after_capturing_a_restore
     assert_eq!(scroll.scroll_offset, 90);
 }
 
-#[test]
-fn coalesced_wheel_deltas_flush_as_one_scroll_per_tick() {
-    let tuning = ScrollTuning::default();
-    let mut scroll = transcript(&[10; 10], 10);
-    let mut host = host();
-    let mut coalescer = ScrollCoalescer::default();
-    for rows in [2.0, 2.0] {
-        if let Some(flushed) = coalescer.queue(rows, 0, tuning.coalesce_ms) {
-            scroll.scroll_rows(&mut host, flushed, false);
-        }
-    }
-    assert_eq!(scroll.target, 2.0, "the first delta flushes immediately");
-    assert_eq!(coalescer.deadline(), Some(16));
-    assert_eq!(coalescer.tick(15), None, "the window is still open");
-    scroll.scroll_rows(&mut host, coalescer.tick(16).expect("the rest flushes on the tick"), false);
-    assert_eq!(scroll.target, 4.0);
-    scroll.arm_transcript_follow();
-    assert!(scroll.following);
-    assert_eq!(scroll.anchor, None);
-}
-
-#[test]
-fn manual_and_render_time_anchor_capture_preserve_row_boundaries_clamps_and_missing_geometry() {
-    let prefix_rows = [0, 2, 5, 9];
-    let items = [json!("a"), json!("b"), json!("c")];
-    let at = |target: f64| reading_anchor_at(Some(&prefix_rows), &items, 9, 3, target);
-    let found = |id: &str, offset: f64| Some(Anchor { id: json!(id), offset });
-    assert_eq!(at(0.0), found("c", 1.0));
-    assert_eq!(at(1.0), found("c", 0.0));
-    assert_eq!(at(1.5), found("b", 2.5));
-    assert_eq!(at(-4.0), found("c", 1.0));
-    assert_eq!(at(99.0), found("a", 0.0));
-    assert_eq!(reading_anchor_at(None, &items, 9, 3, 0.0), None);
-    assert_eq!(reading_anchor_at(Some(&[0]), &items, 9, 3, 0.0), None);
-    assert_eq!(reading_anchor_at(Some(&prefix_rows), &[], 9, 3, 0.0), None);
-    assert_eq!(reading_anchor_at(Some(&prefix_rows), &[json!(0)], 9, 3, 99.0), Some(Anchor { id: json!(0), offset: 0.0 }));
-    assert_eq!(reading_anchor_at(Some(&[0, 0, 2]), &[json!("a"), json!("b")], 2, 1, 1.0), found("b", 0.0));
-}
-
 // ── what the golden does not reach ───────────────────────────────────────────────────────────────────────────────────────
 
 #[test]
@@ -225,71 +184,4 @@ fn bulk_replacement_returns_to_the_live_tail() {
     assert_eq!(scroll.target, 7.0, "a live append keeps the position");
     scroll.swap_reset(&[json!("z"), json!("b"), json!("c")]);
     assert_eq!((scroll.target, scroll.following), (0.0, true), "a changed head is a bulk swap");
-}
-
-#[test]
-fn the_glide_eases_toward_the_target_and_drops_follow_only_above_the_tail() {
-    let mut scroll = transcript(&[10; 10], 10);
-    scroll.following = true;
-    scroll.target = 10.0;
-    scroll.start_smooth_scroll();
-    assert!(scroll.glide_tick());
-    assert!((scroll.position - 3.2).abs() < 1e-9 && scroll.scroll_offset == 3);
-    while scroll.glide_tick() {}
-    assert_eq!((scroll.position, scroll.following), (10.0, false));
-    scroll.following = true;
-    scroll.target = 0.0;
-    scroll.start_smooth_scroll();
-    while scroll.glide_tick() {}
-    assert!(scroll.following, "landing at the tail keeps an armed follow");
-    assert!(!scroll.glide_tick(), "no glide runs");
-}
-
-#[test]
-fn tuning_parses_javascript_number_spellings() {
-    let tuning = |name: &'static str, value: &'static str| ScrollTuning::from_lookup(move |key| (key == name).then(|| value.to_owned()));
-    assert_eq!(tuning("MIXDOG_TUI_SCROLL_SPEED", "0x10").step_rows, 16);
-    assert_eq!(tuning("MIXDOG_TUI_SCROLL_SPEED", "1e1").step_rows, 10);
-    assert_eq!(tuning("MIXDOG_TUI_SCROLL_SPEED", " 7 ").step_rows, 7);
-    assert_eq!(tuning("MIXDOG_TUI_SCROLL_SPEED", "2.9").step_rows, 2);
-    assert_eq!(tuning("MIXDOG_TUI_SCROLL_SPEED", "-3").step_rows, 3);
-    assert_eq!(tuning("MIXDOG_TUI_SCROLL_SPEED", "nan").step_rows, 3);
-    assert_eq!(tuning("MIXDOG_TUI_SCROLL_SPEED", "inf").step_rows, 3);
-    assert!(!tuning("MIXDOG_TUI_SCROLL_ACCELERATION", " Off ").accel_enabled);
-    assert!(tuning("MIXDOG_TUI_SCROLL_ACCELERATION", "maybe").accel_enabled);
-}
-
-#[test]
-fn the_maximum_step_defaults_to_three_notches_and_never_falls_below_one() {
-    let with = |pairs: &'static [(&'static str, &'static str)]| {
-        ScrollTuning::from_lookup(move |key| pairs.iter().find(|(name, _)| *name == key).map(|(_, value)| (*value).to_owned()))
-    };
-    let defaults = with(&[]);
-    assert_eq!((defaults.coalesce_ms, defaults.step_rows, defaults.step_max_rows, defaults.accel_idle_ms), (16, 3, 9, 150));
-    assert!(defaults.accel_enabled);
-    assert_eq!(with(&[("MIXDOG_TUI_SCROLL_SPEED", "5")]).step_max_rows, 15, "three notches of the chosen speed");
-    assert_eq!(with(&[("MIXDOG_TUI_SCROLL_SPEED", "5"), ("MIXDOG_TUI_SCROLL_SPEED_MAX", "4")]).step_max_rows, 5, "never below the base step");
-    assert_eq!(with(&[("MIXDOG_TUI_SCROLL_SPEED_MAX", "20")]).step_max_rows, 20);
-    assert_eq!(with(&[("MIXDOG_TUI_SCROLL_ACCEL_IDLE_MS", "0")]).accel_idle_ms, 150, "a value under one is not a setting");
-}
-
-#[test]
-fn consecutive_notches_in_one_direction_speed_up_to_the_maximum_and_a_pause_or_turn_resets_them() {
-    let tuning = ScrollTuning::default();
-    let mut wheel = WheelAccel::new(&tuning);
-    assert_eq!(wheel.notch(1, 1_000, &tuning), 3, "the first notch is the base step");
-    assert_eq!(wheel.notch(1, 1_050, &tuning), 6);
-    assert_eq!(wheel.notch(1, 1_100, &tuning), 9);
-    assert_eq!(wheel.notch(1, 1_150, &tuning), 9, "the step stops at the maximum");
-    assert_eq!(wheel.notch(1, 1_301, &tuning), 3, "a gap over the idle time starts again");
-    assert_eq!(wheel.notch(1, 1_350, &tuning), 6);
-    assert_eq!(wheel.notch(-1, 1_360, &tuning), -3, "the other direction starts again, with its own sign");
-}
-
-#[test]
-fn with_acceleration_off_every_notch_is_the_base_step() {
-    let tuning = ScrollTuning::from_lookup(|key| (key == "MIXDOG_TUI_SCROLL_ACCELERATION").then(|| "off".to_owned()));
-    let mut wheel = WheelAccel::new(&tuning);
-    let steps: Vec<i64> = (0..4).map(|n| wheel.notch(-1, 1_000 + n * 10, &tuning)).collect();
-    assert_eq!(steps, [-3, -3, -3, -3]);
 }

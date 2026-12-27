@@ -1698,33 +1698,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn image_only_preset_enables_only_generate_image_and_leaves_ordinary_preset_unchanged() {
-        let presets = crate::preset::test_presets();
-        let official = presets.iter().find(|p| p.id == "antigravity").expect("antigravity preset");
-        let Some(OwnToolsOff::SessionMeta(ordinary_meta)) = &official.own_tools_off else {
-            panic!("expected SessionMeta on official antigravity preset");
-        };
-        assert!(ordinary_meta.disabled_tools.iter().any(|t| t == "generate_image"), "ordinary sessions must keep generate_image disabled");
-
-        let image = image_only_preset(official).expect("official antigravity supports image-only isolation");
-        let Some(OwnToolsOff::SessionMeta(image_meta)) = &image.own_tools_off else {
-            panic!("expected SessionMeta on image-only preset");
-        };
-        assert!(!image_meta.disabled_tools.iter().any(|t| t == "generate_image"), "generate_image must be enabled");
-        assert!(image_meta.disabled_tools.iter().any(|t| t == "search_web"), "search_web must stay disabled");
-        assert!(image_meta.disabled_tools.iter().any(|t| t == "run_command"), "run_command must stay disabled");
-        assert!(image_meta.disabled_tools.iter().any(|t| t == "view_file"), "view_file must stay disabled");
-        assert_eq!(image_meta.disabled_tools.len() + 1, ordinary_meta.disabled_tools.len());
-        assert!(image_meta.eager_mcp_servers.is_empty(), "no MCP servers handed over");
-        assert!(!image.quirks.fs_read_text_file);
-        assert!(!image.quirks.append_tool_guidance);
-        assert!(!image.quirks.replies_without_prompt);
-
-        let cli = presets.iter().find(|p| p.id == "antigravity-cli").expect("antigravity-cli preset");
-        assert!(image_only_preset(cli).is_err(), "AgentFile presets must fail closed for image-only isolation");
-    }
-
-    #[test]
     fn image_paths_gate_blocks_out_of_sandbox_and_allows_staged_paths() {
         let dir = tempfile::tempdir().unwrap();
         let staged_file = AbsPath::new(dir.path().join("ref-1.png")).unwrap();

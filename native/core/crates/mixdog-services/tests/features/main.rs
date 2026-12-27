@@ -7,8 +7,6 @@ compile_error!(
 
 mod bots_delivery;
 mod channels;
-mod connectors;
-mod hugging_face;
 mod import;
 mod local_provider;
 mod media_adapters;
@@ -24,8 +22,3 @@ mod memory_ingest_shape;
 mod memory_session_search;
 mod native_asset;
 mod scheduler;
-mod tidy;
-mod voice;
-
-#[path = "../auto_effort_label_matches_judge.rs"]
-mod auto_effort_label_matches_judge;

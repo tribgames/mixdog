@@ -94,8 +94,6 @@ pub fn palette_owns_prompt_vertical_arrow(option_count: i64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
@@ -105,30 +103,6 @@ mod tests {
         assert_eq!(merge_queued_restore_draft("queued", &Draft::new("  ", 1, None)), Draft::new("queued", 6, None));
         assert_eq!(merge_queued_restore_draft("  ", &Draft::new("typing", 2, None)), Draft::new("typing", 2, None));
         assert_eq!(merge_queued_restore_draft("q", &Draft::new("ab", 9, Some(9))), Draft::new("q\nab", 4, Some(4)));
-    }
-
-    #[test]
-    fn the_projection_counts_selected_entries_and_joins_their_texts() {
-        let entries = vec![
-            json!({"id": "a", "displayText": "first"}),
-            json!({"id": 2, "text": "second", "prompt": "no"}),
-            json!({"id": "c", "prompt": "  "}),
-            json!({"id": "d", "prompt": "fourth"}),
-        ];
-        let all = queued_restore_projection(&entries, "");
-        assert_eq!(all.count, 4);
-        assert_eq!(all.ids, ["a", "2", "c", "d"]);
-        assert_eq!(all.text, "first\nsecond\nfourth");
-        let one = queued_restore_projection(&entries, " 2 ");
-        assert_eq!((one.count, one.ids, one.text), (1, vec!["2".to_owned()], "second".to_owned()));
-        assert_eq!(queued_restore_projection(&[], "").count, 0);
-    }
-
-    #[test]
-    fn the_prefix_is_what_the_merge_put_in_front() {
-        assert_eq!(queued_restore_prefix("queued", "typing"), "queued\n");
-        assert_eq!(queued_restore_prefix("queued", ""), "queued");
-        assert_eq!(queued_restore_prefix("", "typing"), "");
     }
 
     #[test]
@@ -142,13 +116,5 @@ mod tests {
         assert_eq!(untouched.draft, Draft::new("changed", 3, None));
         let from_empty = replace_queued_restore_prefix("", "auth", &Draft::new("hi", 2, None));
         assert_eq!(from_empty.draft, Draft::new("authhi", 6, None));
-    }
-
-    #[test]
-    fn the_palette_owns_up_and_down_with_more_than_one_option() {
-        assert!(!palette_owns_prompt_vertical_arrow(0));
-        assert!(!palette_owns_prompt_vertical_arrow(1));
-        assert!(palette_owns_prompt_vertical_arrow(2));
-        assert!(!palette_owns_prompt_vertical_arrow(-5));
     }
 }

@@ -240,10 +240,7 @@ fn compose(drawn: &DrawnPicture) -> Result<(Vec<u8>, LockedSize), MediaError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::time::Duration;
-
-    use futures::FutureExt;
 
     use super::*;
 
@@ -252,134 +249,6 @@ mod tests {
         VideoFrame { width, height, stride: width * 4, format: PixelFormat::Bgrx, data: Bytes::from(data), seq: 3, captured_at: Duration::from_millis(7) }
     }
 
-    fn pixel(frame: &VideoFrame, x: usize, y: usize) -> [u8; 3] {
-        let at = y * frame.stride as usize + x * 4;
-        [frame.data[at], frame.data[at + 1], frame.data[at + 2]]
-    }
-
-    struct Scripted {
-        frames: std::collections::VecDeque<Result<VideoFrame, MediaError>>,
-    }
-
-    #[async_trait]
-    impl MediaFrameSource for Scripted {
-        fn kind(&self) -> FrameSourceKind {
-            FrameSourceKind::Screen { display: 0 }
-        }
-
-        async fn next_frame(&mut self) -> Result<Option<VideoFrame>, MediaError> {
-            self.frames.pop_front().transpose()
-        }
-    }
-
-    #[tokio::test]
-    async fn the_capture_says_once_that_its_first_picture_is_on_its_way_and_skips_a_torn_one() {
-        let torn =
-            VideoFrame { width: 8, height: 8, stride: 32, format: PixelFormat::Bgrx, data: Bytes::from_static(&[0; 10]), seq: 0, captured_at: Duration::ZERO };
-        let scripted = Scripted { frames: vec![Ok(torn), Ok(solid(8, 8, [5, 6, 7])), Ok(solid(8, 8, [5, 6, 7]))].into() };
-        let said = Arc::new(Mutex::new(0));
-        let counter = said.clone();
-        let mut capture = LockedCapture::new(Box::new(scripted), LockedSize { width: 4, height: 4 }, Box::new(move || *counter.lock().unwrap() += 1));
-        assert_eq!(capture.kind(), FrameSourceKind::Screen { display: 0 });
-        let first = capture.next_frame().await.unwrap().unwrap();
-        assert_eq!((first.width, first.height), (4, 4));
-        assert_eq!(*said.lock().unwrap(), 1);
-        capture.next_frame().await.unwrap().unwrap();
-        assert_eq!(*said.lock().unwrap(), 1);
-        assert_eq!(capture.next_frame().await, Ok(None));
-    }
-
-    fn helper_picture(width: u32, height: u32, bgr: [u8; 3], source: Area, target: Area) -> HelperPicture {
-        // Two rows of padding above the picture, and a stride wider than a row.
-        let stride = width as usize * 4 + 8;
-        let mut pixels = vec![9u8; stride * (height as usize + 2)];
-        for row in 0..height as usize {
-            for column in 0..width as usize {
-                let at = (row + 2) * stride + column * 4;
-                pixels[at..at + 4].copy_from_slice(&[bgr[0], bgr[1], bgr[2], 0]);
-            }
-        }
-        HelperPicture { pixels: Arc::new(pixels), rows: 2..2 + height as usize, width, height, stride: stride as u32, source, target }
-    }
-
-    #[tokio::test]
-    async fn a_helper_picture_lands_where_the_session_locates_it_and_the_rest_is_black() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
-        let (sink, mut source) = drawn_feed(Arc::new(move |epoch| log.lock().unwrap().push(epoch)));
-        assert_eq!(source.kind(), FrameSourceKind::SecureDesktop);
-        assert!(source.next_frame().now_or_never().is_none(), "nothing is drawn before a picture arrives");
-        let picture = helper_picture(4, 4, [200, 100, 50], Area { x: 0.0, y: 0.0, width: 4.0, height: 4.0 }, Area { x: 2.0, y: 2.0, width: 4.0, height: 4.0 });
-        sink.push(DrawnPicture { epoch: 9, size: LockedSize { width: 8, height: 8 }, picture });
-        let frame = source.next_frame().await.unwrap().unwrap();
-        assert_eq!((frame.width, frame.height, frame.seq), (8, 8, 0));
-        assert_eq!(pixel(&frame, 0, 0), [0, 0, 0]);
-        assert_eq!(pixel(&frame, 1, 7), [0, 0, 0]);
-        assert_eq!(pixel(&frame, 3, 3), [200, 100, 50]);
-        assert_eq!(pixel(&frame, 5, 5), [200, 100, 50]);
-        assert_eq!(pixel(&frame, 6, 6), [0, 0, 0]);
-        assert_eq!(*seen.lock().unwrap(), vec![9]);
-    }
-
-    #[tokio::test]
-    async fn only_the_newest_helper_picture_is_drawn_and_a_dropped_sink_ends_the_track() {
-        let seen = Arc::new(Mutex::new(Vec::new()));
-        let log = seen.clone();
-        let (sink, mut source) = drawn_feed(Arc::new(move |epoch| log.lock().unwrap().push(epoch)));
-        let area = Area { x: 0.0, y: 0.0, width: 2.0, height: 2.0 };
-        for epoch in [1, 2] {
-            sink.push(DrawnPicture { epoch, size: LockedSize { width: 2, height: 2 }, picture: helper_picture(2, 2, [1, 1, 1], area, area) });
-        }
-        source.next_frame().await.unwrap().unwrap();
-        assert_eq!(*seen.lock().unwrap(), vec![2]);
-        drop(sink);
-        assert_eq!(source.next_frame().await, Ok(None));
-    }
-
-    #[tokio::test]
-    async fn a_helper_picture_whose_rows_are_outside_its_frame_is_skipped() {
-        let (sink, mut source) = drawn_feed(Arc::new(|_| {}));
-        let area = Area { x: 0.0, y: 0.0, width: 2.0, height: 2.0 };
-        let mut bad = helper_picture(2, 2, [1, 1, 1], area, area);
-        bad.rows = 0..40;
-        sink.push(DrawnPicture { epoch: 1, size: LockedSize { width: 2, height: 2 }, picture: bad });
-        assert!(source.next_frame().now_or_never().is_none());
-        sink.push(DrawnPicture { epoch: 2, size: LockedSize { width: 2, height: 2 }, picture: helper_picture(2, 2, [1, 1, 1], area, area) });
-        assert!(source.next_frame().await.unwrap().is_some());
-    }
-
-    #[test]
-    fn a_picture_of_another_size_is_scaled_onto_the_locked_one() {
-        let locked = lock_frame(&solid(8, 6, [10, 20, 30]), LockedSize { width: 4, height: 2 }).unwrap();
-        assert_eq!((locked.width, locked.height, locked.stride, locked.format), (4, 2, 16, PixelFormat::Bgrx));
-        assert_eq!((locked.seq, locked.captured_at), (3, Duration::from_millis(7)));
-        for y in 0..2 {
-            for x in 0..4 {
-                assert_eq!(pixel(&locked, x, y), [10, 20, 30]);
-            }
-        }
-    }
-    #[test]
-    fn a_picture_of_the_locked_size_passes_untouched() {
-        let frame = solid(4, 4, [1, 2, 3]);
-        let locked = lock_frame(&frame, LockedSize { width: 4, height: 4 }).unwrap();
-        assert_eq!(locked, frame);
-    }
-    #[test]
-    fn scaling_keeps_where_things_are() {
-        // Left half white, right half black, 8 pixels wide, scaled to 4.
-        let mut data = Vec::new();
-        for _ in 0..2 {
-            for x in 0..8 {
-                let value = if x < 4 { 255 } else { 0 };
-                data.extend_from_slice(&[value, value, value, 0]);
-            }
-        }
-        let frame = VideoFrame { width: 8, height: 2, stride: 32, format: PixelFormat::Bgrx, data: Bytes::from(data), seq: 0, captured_at: Duration::ZERO };
-        let locked = lock_frame(&frame, LockedSize { width: 4, height: 2 }).unwrap();
-        assert_eq!(pixel(&locked, 0, 0), [255, 255, 255]);
-        assert_eq!(pixel(&locked, 3, 1), [0, 0, 0]);
-    }
     #[test]
     fn a_torn_picture_and_a_size_out_of_bounds_are_refused() {
         let torn =

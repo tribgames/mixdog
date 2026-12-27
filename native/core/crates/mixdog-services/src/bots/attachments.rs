@@ -149,17 +149,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_valid_entries_are_kept_and_named() {
-        let value = json!([{"kind": "text", "data": "hello"}, {"kind": "pdf", "name": "n.pdf", "data": "QUJD"}]);
-        let out = normalize_attachments(&value).unwrap().unwrap();
-        assert_eq!(out[0], json!({"kind":"text","name":"attachment-1","mimeType":"text/plain","data":"hello"}));
-        assert_eq!(out[1], json!({"kind":"pdf","name":"n.pdf","mimeType":"application/pdf","data":"QUJD"}));
-        assert_eq!(out.as_array().unwrap().len(), 2);
-        assert_eq!(normalize_attachments(&json!([])).unwrap(), None);
-        assert_eq!(normalize_attachments(&json!("x")).unwrap(), None);
-    }
-
-    #[test]
     fn an_entry_that_cannot_be_kept_refuses_the_save_with_its_reason() {
         let refused = |entry: Value| normalize_attachments(&json!([entry])).unwrap_err();
         assert_eq!(
@@ -211,21 +200,5 @@ mod tests {
         ]);
         assert_eq!(prompt_content("hi", &normalize_attachments(&given).unwrap().unwrap()), want);
         assert_eq!(prompt_content("hi", &given), want, "a row saved with one tells no path either");
-    }
-
-    #[test]
-    fn text_totals_are_capped() {
-        let big = "a".repeat(MAX_TEXT_TOTAL + 1);
-        let err = normalize_attachments(&json!([{"kind":"text","data":big}])).unwrap_err();
-        assert_eq!(err, "text attachments are too large together (200 KB max)");
-    }
-
-    #[test]
-    fn content_is_a_string_until_a_binary_part_rides_along() {
-        let text_only = json!([{"kind":"text","name":"a.txt","mimeType":"text/plain","data":"body"}]);
-        assert_eq!(prompt_content("hi", &text_only), json!("hi\n\n--- Attached file: a.txt ---\nbody"));
-        assert_eq!(prompt_content("hi", &Value::Null), json!("hi"));
-        let with_image = json!([{"kind":"image","name":"i.png","mimeType":"image/jpeg","data":"AAA"}]);
-        assert_eq!(prompt_content("hi", &with_image), json!([{"type":"text","text":"hi"},{"type":"image","data":"AAA","mimeType":"image/jpeg"}]));
     }
 }

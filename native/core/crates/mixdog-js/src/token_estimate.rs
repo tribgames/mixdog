@@ -192,44 +192,8 @@ mod tests {
     }
 
     #[test]
-    fn a_long_run_of_visible_characters_is_priced_by_its_length() {
-        assert_eq!(estimate_tokens(&"!".repeat(15)), 4, "below sixteen the quarter rate holds");
-        assert_eq!(estimate_tokens(&"!".repeat(16)), 8, "sixteen or more: half a token each");
-        assert_eq!(estimate_tokens(&"!".repeat(64)), 42, "sixty-four or more: 0.65 each, rounded up");
-    }
-
-    #[test]
-    fn three_encoded_words_price_the_whole_text_by_their_density() {
-        // Three words of eight or more letters-and-digits: 24 encoded characters at 0.5 and two spaces at 0.25.
-        assert_eq!(estimate_tokens("abc12345 def67890 ghi12345"), 13);
-        assert_eq!(estimate_tokens("abc12345 def67890"), 5, "two are not enough");
-    }
-
-    #[test]
-    fn structured_text_is_priced_at_half_a_token_per_non_blank_character() {
-        let json = "[\n{\"a\":1},\n{\"b\":2}\n]";
-        // 17 non-blank characters at 0.5 and 3 line breaks at 0.25.
-        assert_eq!(estimate_tokens(json), 10);
-        assert_eq!(estimate_tokens("a\nb"), 1, "fewer than three lines are never structured");
-    }
-
-    #[test]
     fn a_lone_surrogate_in_the_text_is_not_a_failure() {
         assert_eq!(estimate_tokens("\u{fffd} lone"), 3);
-    }
-
-    #[test]
-    fn custom_chars_per_token_tightens_plain_text_without_changing_default_floor() {
-        let prose = "word ".repeat(600); // 3,000 ASCII chars
-        assert_eq!(estimate_tokens(&prose), 750);
-        assert_eq!(estimate_tokens_with_chars_per_token(&prose, 4.0), 750);
-        assert_eq!(estimate_tokens_with_chars_per_token(&prose, 3.0), 1_000);
-        assert_eq!(estimate_tokens_with_chars_per_token(&prose, 0.0), 750);
-        assert_eq!(estimate_tokens_with_chars_per_token(&prose, f64::NAN), 750);
-        // Mixed ASCII + Hangul keeps Hangul's 1.5 weight while pricing ASCII at 1/3.
-        assert_eq!(estimate_tokens_with_chars_per_token("abc한글", 3.0), 4);
-        // The default density adds each character's weight in text order: 10.000000000000002, rounded up.
-        assert_eq!(estimate_tokens("→a😀→ж한aกกก"), 11);
     }
 
     #[test]

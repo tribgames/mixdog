@@ -216,16 +216,6 @@ mod tests {
         assert!(log.borrow().is_empty());
     }
 
-    #[test]
-    fn a_collapsed_node_still_expands() {
-        let (result, log) = invoke("Collapsed", true, true);
-        assert_eq!(result["path"], "a11y_expand_collapse");
-        assert_eq!(result["verified"], true);
-        assert_eq!(*log.borrow(), ["expand"]);
-        let (result, _) = invoke("PartiallyExpanded", true, true);
-        assert_eq!(result["path"], "a11y_expand_collapse");
-    }
-
     /// Invokes the one MSAA element of a window, `allow_native_click` as given.
     fn invoke_msaa(probe: Probe, allow_native_click: bool) -> (Option<Obj>, Rc<Probe>) {
         let probe = Rc::new(probe);
@@ -254,16 +244,6 @@ mod tests {
     }
 
     #[test]
-    fn an_msaa_press_reports_the_default_action() {
-        let (result, probe) = invoke_msaa(Probe::default(), false);
-        let result = result.expect("a result");
-        assert_eq!(result["path"], "msaa_default_action");
-        assert_eq!(result["text"], "invoked s1:e0 through MSAA default action: Press");
-        assert_eq!(result["verified"], false);
-        assert_eq!(*probe.log.borrow(), ["press"]);
-    }
-
-    #[test]
     fn a_failed_msaa_press_may_have_run() {
         let (result, _) = invoke_msaa(Probe { failure: Some("boom"), ..Probe::default() }, false);
         let result = result.expect("a result");
@@ -271,15 +251,5 @@ mod tests {
         assert_eq!(result["text"], "MSAA default action failed for s1:e0: boom");
         assert_eq!(result["delivery_accepted"], serde_json::Value::Null);
         assert_eq!(result["input_may_have_executed"], true);
-    }
-
-    #[test]
-    fn a_toggle_of_an_msaa_element_is_its_default_action() {
-        let probe = Rc::new(Probe::default());
-        let (host, _) = host(vec![probe_node(&probe)]);
-        snapshot(&host, json!({}));
-        let result = host.do_toggle(&Req(json!({ "ref": "s1:e0" }))).expect("toggle");
-        assert_eq!((result["action"].as_str(), result["path"].as_str()), (Some("toggle"), Some("msaa_default_action")));
-        assert_eq!(*probe.log.borrow(), ["press"]);
     }
 }

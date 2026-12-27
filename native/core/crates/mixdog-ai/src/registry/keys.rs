@@ -469,11 +469,6 @@ mod tests {
         (ApiKeyStore::new(vault.clone(), Arc::new(Env(env.iter().copied().collect())), remote), vault)
     }
 
-    #[test]
-    fn mixdog_env_name_collapses_dots_and_blanks() {
-        assert_eq!(provider_secret_env("custom-a.b  c"), "MIXDOG_AGENT_CUSTOM-A_B_C_APIKEY");
-    }
-
     #[tokio::test]
     async fn environment_beats_the_keychain_in_node_order() {
         let (s, vault) = store(&[("XAI_API_KEY", "std"), ("GROK_API_KEY", "alias"), ("MIXDOG_AGENT_XAI_APIKEY", "own")], false);

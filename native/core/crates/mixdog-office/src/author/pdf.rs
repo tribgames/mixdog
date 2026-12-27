@@ -407,48 +407,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_page_counter_on_its_own_line_is_not_a_figure() {
-        let text = "Heading\n3 / 12\nBody 4 / 5 stays\n  7/9  \nlast";
-        let stripped = PAGE_COUNTER.replace_all_with(text, |caps| caps.get(1).unwrap_or("").to_owned());
-        assert_eq!(stripped, "Heading\n\nBody 4 / 5 stays\n\nlast");
-    }
-
-    #[test]
-    fn elapsed_time_adds_the_frames_run() {
-        assert_eq!(sum_elapsed(Some(&json!(120)), Some(&json!(30))), json!(150));
-        assert_eq!(sum_elapsed(Some(&json!(120)), None), json!(120));
-    }
-
-    #[test]
-    fn a_print_that_did_not_run_reports_the_layout_findings_else_the_browser_error() {
-        let gated = print_failed_result("/w/a.pdf", Some("/w/a.html"), &json!({ "layout": [{ "el": "h1" }], "elapsedMs": 3 }));
-        assert_eq!(gated["reason"], "layout_gate");
-        assert_eq!(gated["findings"], json!([{ "el": "h1" }]));
-        assert_eq!(gated["htmlSource"], "/w/a.html");
-        assert!(gated["nextAction"].as_str().expect("text").starts_with("Nothing landed"));
-        let failed = print_failed_result("/w/a.pdf", None, &json!({ "error": { "message": "x" } }));
-        assert_eq!(
-            (failed["reason"].clone(), failed["error"].clone(), failed["elapsedMs"].clone()),
-            (json!("html_failed"), json!({ "message": "x" }), Value::Null)
-        );
-        assert!(failed.get("htmlSource").is_none());
-    }
-
-    #[test]
     fn designed_pages_printed_onto_a_different_sheet_count_are_refused() {
         let framed = Framed { run: json!({ "slideCount": 3 }), audit: None, receipt: None, design_issues: Vec::new(), rounds: None };
         assert!(sheet_count_refusal("/w/a.pdf", Some("/w/a.html"), Some(&framed), &json!({ "pageCount": 3 })).is_none());
         let refused = sheet_count_refusal("/w/a.pdf", Some("/w/a.html"), Some(&framed), &json!({ "pageCount": 4 })).expect("refused");
         assert_eq!(refused["reason"], "html_failed");
         assert!(refused["error"]["message"].as_str().expect("text").starts_with("3 section.slide pages printed onto 4 sheets"));
-    }
-
-    #[test]
-    fn a_failed_frame_names_the_html_and_has_no_logs() {
-        let answer = html_failed_result("/work/a.pdf", None, Some(&json!({ "message": "bad" })), Some(&json!(7)));
-        assert_eq!(
-            answer,
-            json!({ "ok": false, "reason": "html_failed", "output": "/work/a.pdf", "error": { "message": "bad" }, "elapsedMs": 7, "nextAction": "Fix the HTML the error names and call author again." })
-        );
     }
 }

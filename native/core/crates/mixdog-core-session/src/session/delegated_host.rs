@@ -1,19 +1,19 @@
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use async_trait::async_trait;
 use futures::future::BoxFuture;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::thread::Decision;
+use mixdog_core_base::rooms::ids::room_member_of_session;
 use mixdog_services::bots::delivery::queue::Handoffs;
 use serde_json::Value;
+
+use super::seams::RoomMemberEvents;
 
 /// `answer(...finishArgs) → boolean` of a delegated request: takes a copy's answer to its owner, which decides it as an answer of its
 /// own card (the request it names is the owner's, whatever the copy's was); false when the owner had already settled it.
 pub type Answer = Arc<dyn Fn(Decision) -> BoxFuture<'static, Result<bool, CoreError>> + Send + Sync>;
 /// `copyFor(chat, { title })`: the request as that chat shows it.
 pub type CopyFor = Arc<dyn Fn(&str, &str) -> Value + Send + Sync>;
-
-type DelegatedHandoff = (CopyFor, Vec<(String, Delegated, u64)>);
 
 /// `{ id, sessionId, request, answer }`: `session_id` is the conversation that shows it.
 #[derive(Clone)]
@@ -24,19 +24,14 @@ pub struct Delegated {
     pub answer: Answer,
 }
 
-/// One session runtime's approval queue (`registerApprovalQueue`).
+/// One session runtime's approval queue (`registerApprovalQueue`). It is called with the host's registry locked, so that what it holds
+/// follows the pending list step by step: an implementation never calls back into the host.
 pub trait ApprovalQueue: Send + Sync {
     fn session_id(&self) -> String;
     fn disposed(&self) -> bool;
     fn offer(&self, delegated: &Delegated);
     /// `result`: `{ approved, device, record }`, which lets a copy say who answered.
     fn withdraw(&self, id: &str, result: Option<&Value>);
-}
-
-/// `open(sessionId)`: brings a session's runtime up, so a chat that is not loaded can show the copy.
-#[async_trait]
-pub trait SessionOpener: Send + Sync {
-    async fn open(&self, session_id: &str) -> Result<(), String>;
 }
 
 struct Handoff {
@@ -47,35 +42,33 @@ struct Handoff {
 }
 
 struct Pending {
-    serial: u64,
     asked: Delegated,
     /// `delegateToHandoffs`: the request as each chat shows it, and the copies now held.
-    handoff: Option<DelegatedHandoff>,
+    handoff: Option<(CopyFor, Vec<Delegated>)>,
+}
+
+impl Pending {
+    /// The request in each chat that shows it.
+    fn copies(&self) -> &[Delegated] {
+        self.handoff.as_ref().map_or(std::slice::from_ref(&self.asked), |(_, copies)| copies)
+    }
 }
 
 #[derive(Default)]
 struct Registry {
     queues: Vec<Arc<dyn ApprovalQueue>>,
     pending: Vec<Pending>,
-    opener: Option<Arc<dyn SessionOpener>>,
     handoffs: Vec<Handoff>,
     /// The run ids whose hand-off ended, with the session the work was handed to when the end or the note of it says.
     ended: Vec<(String, Option<String>)>,
-    serial: u64,
 }
 
-/// What `syncHandoffCopies` decided, run after the lock is released and in this order.
-enum Step {
-    Withdraw { chat: String, id: String },
-    Deliver { copy: Delegated, serial: u64, asked_serial: u64 },
-}
-
+/// The requests that wait and the chats they are shown in. A chat that is not loaded has no queue to offer its copy to: the copy waits
+/// here, is answered from here ([`Self::answer_of`]), and is offered once the chat loads ([`Self::register_queue`]).
 #[derive(Default)]
 pub struct DelegatedApprovalHost {
     registry: Mutex<Registry>,
-    /// The deferred offers still running, for the tests to await.
-    #[cfg(feature = "test-support")]
-    deferred: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    rooms: OnceLock<Weak<dyn RoomMemberEvents>>,
 }
 
 /// The report-watch store's [`Handoffs`] over the one host: a watch added is `noteHandoff`, a watch
@@ -132,13 +125,9 @@ impl DelegatedApprovalHost {
         Arc::new(Self::default())
     }
 
-    /// Returns once every deferred offer, and any it started in turn, has ended.
-    #[cfg(feature = "test-support")]
-    pub async fn deferred_offers(&self) {
-        loop {
-            let Some(offer) = self.deferred.lock().unwrap().pop() else { return };
-            crate::session::testing::awaiting(|| "a deferred offer to end".to_owned(), offer).await.unwrap();
-        }
+    /// Binds the rooms, which show what waits for a member whether or not the member's chat is loaded; a second bind is refused.
+    pub fn bind_rooms(&self, rooms: &Arc<dyn RoomMemberEvents>) -> Result<(), Weak<dyn RoomMemberEvents>> {
+        self.rooms.set(Arc::downgrade(rooms))
     }
 
     fn lock(&self) -> MutexGuard<'_, Registry> {
@@ -153,14 +142,14 @@ impl DelegatedApprovalHost {
 
     /// `noteHandoff`: chat `homeSessionId` handed session `taskSessionId` work (`title`: the target's
     /// name in that chat) under report watch `runId`.
-    pub fn note_handoff(self: &Arc<Self>, watch: &Value) {
+    pub fn note_handoff(&self, watch: &Value) {
         let field = |name: &str| watch.get(name);
         let (run_id, task, home) = (field("runId"), field("taskSessionId"), field("homeSessionId"));
         if falsy(run_id) || falsy(task) || falsy(home) || task == home {
             return;
         }
         let (run_id, task) = (js_string(run_id.unwrap_or(&Value::Null)), js_string(task.unwrap_or(&Value::Null)));
-        let steps = {
+        let moved = {
             let mut registry = self.lock();
             if let Some((_, known)) = registry.ended.iter_mut().find(|(ended, _)| *ended == run_id) {
                 // A note that follows its end learns whose session the end belongs to.
@@ -178,19 +167,19 @@ impl DelegatedApprovalHost {
                 Some(at) => registry.handoffs[at] = handoff,
                 None => registry.handoffs.push(handoff),
             }
-            sync_copies(&mut registry, &task)
+            registry.sync_copies(&task)
         };
-        self.run(steps);
+        self.tell_rooms(&moved);
     }
 
     /// `endHandoff`: the report watch `run_id` is gone, so its hand-off ends for good.
-    pub fn end_handoff(self: &Arc<Self>, run_id: &str) {
+    pub fn end_handoff(&self, run_id: &str) {
         self.end_handoff_of(run_id, None);
     }
 
     /// `endHandoff` of a watch that names its task session (`task`): the end is remembered until that session ends.
-    pub fn end_handoff_of(self: &Arc<Self>, run_id: &str, task: Option<String>) {
-        let steps = {
+    pub fn end_handoff_of(&self, run_id: &str, task: Option<String>) {
+        let moved = {
             let mut registry = self.lock();
             let held = registry.handoffs.iter().position(|held| held.run_id == run_id);
             let task = task.or_else(|| held.map(|at| registry.handoffs[at].session_id.clone()));
@@ -200,9 +189,9 @@ impl DelegatedApprovalHost {
             }
             let Some(at) = held else { return };
             let task = registry.handoffs.remove(at).session_id;
-            sync_copies(&mut registry, &task)
+            registry.sync_copies(&task)
         };
-        self.run(steps);
+        self.tell_rooms(&moved);
     }
 
     /// The session `session_id` ended: the hand-offs of work given to it that ended are no longer remembered as ended.
@@ -210,15 +199,15 @@ impl DelegatedApprovalHost {
         self.lock().ended.retain(|(_, task)| task.as_deref() != Some(session_id));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    fn ended_held(&self) -> usize {
-        self.lock().ended.len()
-    }
-
-    /// `registerApprovalQueue`: the returned handle's `unregister` is Node's returned function.
+    /// `registerApprovalQueue`: the queue is offered every request waiting for its chat, and each that comes until it is
+    /// unregistered. The returned handle's `unregister` is Node's returned function.
     pub fn register_queue(&self, queue: Arc<dyn ApprovalQueue>) -> QueueHandle {
-        self.lock().queues.push(queue.clone());
+        let mut registry = self.lock();
+        registry.queues.push(queue.clone());
+        for copy in registry.waiting_for(&queue.session_id()) {
+            queue.offer(copy);
+        }
+        drop(registry);
         QueueHandle { queue }
     }
 
@@ -230,139 +219,113 @@ impl DelegatedApprovalHost {
         registry.queues.len() != before
     }
 
-    /// `registerDelegatedApprovalOpener`.
-    pub fn register_opener(&self, opener: Arc<dyn SessionOpener>) {
-        self.lock().opener = Some(opener);
-    }
-
-    /// Clears the opener only while it is still `opener`.
-    pub fn unregister_opener(&self, opener: &Arc<dyn SessionOpener>) {
-        let mut registry = self.lock();
-        if registry.opener.as_ref().is_some_and(|held| Arc::ptr_eq(held, opener)) {
-            registry.opener = None;
-        }
-    }
-
     /// `delegateApproval`: show `delegated` in its top-level conversation, now or once it loads.
-    pub fn delegate_approval(self: &Arc<Self>, delegated: Delegated) {
-        let (serial, copy) = {
+    pub fn delegate_approval(&self, delegated: Delegated) {
+        {
             let mut registry = self.lock();
-            registry.serial += 1;
-            let serial = registry.serial;
-            let entry = Pending { serial, asked: delegated.clone(), handoff: None };
-            put_pending(&mut registry, entry);
-            (serial, delegated)
-        };
-        self.deliver(copy, Current::Plain { serial });
+            put_pending(&mut registry, Pending { asked: delegated.clone(), handoff: None });
+            registry.offer(&delegated);
+        }
+        self.tell_rooms(&[delegated]);
     }
 
     /// `delegateToHandoffs`: a top-level session's request that every chat handing it work shows too,
     /// now and while it waits.
-    pub fn delegate_to_handoffs(self: &Arc<Self>, asked: Delegated, copy_for: CopyFor) {
+    pub fn delegate_to_handoffs(&self, asked: Delegated, copy_for: CopyFor) {
         let session = asked.session_id.clone();
-        let steps = {
+        let moved = {
             let mut registry = self.lock();
-            registry.serial += 1;
-            let serial = registry.serial;
-            put_pending(&mut registry, Pending { serial, asked, handoff: Some((copy_for, Vec::new())) });
-            sync_copies(&mut registry, &session)
+            put_pending(&mut registry, Pending { asked, handoff: Some((copy_for, Vec::new())) });
+            registry.sync_copies(&session)
         };
-        self.run(steps);
+        self.tell_rooms(&moved);
     }
 
     /// `withdrawDelegatedApproval`: the owner settled `id`, so every copy goes away.
     pub fn withdraw_delegated_approval(&self, id: &str, result: Option<&Value>) {
-        let queues = {
+        let settled = {
             let mut registry = self.lock();
             let Some(at) = registry.pending.iter().position(|held| held.asked.id == id) else { return };
-            registry.pending.remove(at);
-            registry.queues.clone()
+            for queue in &registry.queues {
+                queue.withdraw(id, result);
+            }
+            registry.pending.remove(at)
         };
-        for queue in queues {
-            queue.withdraw(id, result);
-        }
+        self.tell_rooms(settled.copies());
     }
 
     /// `delegatedApprovalsFor`: the pending delegated approvals (and hand-off copies) a top-level
     /// session should show.
     pub fn delegated_approvals_for(&self, session_id: &str) -> Vec<Delegated> {
+        self.lock().waiting_for(session_id).cloned().collect()
+    }
+
+    /// What answers the request `id` in one of the chats `shows` takes; `None` when it does not wait there.
+    pub fn answer_of(&self, id: &str, shows: impl Fn(&str) -> bool) -> Option<Answer> {
         let registry = self.lock();
-        registry
-            .pending
-            .iter()
-            .filter_map(|held| match &held.handoff {
-                Some((_, copies)) => copies.iter().find(|(chat, _, _)| chat == session_id).map(|(_, copy, _)| copy.clone()),
-                None => (held.asked.session_id == session_id).then(|| held.asked.clone()),
-            })
-            .collect()
+        let held = registry.pending.iter().find(|held| held.asked.id == id)?;
+        held.copies().iter().find(|copy| shows(&copy.session_id)).map(|copy| copy.answer.clone())
     }
 
-    fn run(self: &Arc<Self>, steps: Vec<Step>) {
-        for step in steps {
-            match step {
-                Step::Withdraw { chat, id } => {
-                    for queue in self.live_queues_of(&chat) {
-                        queue.withdraw(&id, None);
-                    }
-                }
-                Step::Deliver { copy, serial, asked_serial } => self.deliver(copy, Current::Copy { asked_serial, serial }),
-            }
+    /// `copies` came or went: the room of each chat that is a room's member shows what waits for its members.
+    fn tell_rooms(&self, copies: &[Delegated]) {
+        let Some(rooms) = self.rooms.get().and_then(Weak::upgrade) else { return };
+        for member in copies.iter().filter_map(|copy| room_member_of_session(&copy.session_id)) {
+            rooms.questions_moved(&member.room_id);
         }
-    }
-
-    /// `liveQueuesOf`: queues of `session_id` still alive; disposed ones are dropped on the way.
-    fn live_queues_of(&self, session_id: &str) -> Vec<Arc<dyn ApprovalQueue>> {
-        let mut registry = self.lock();
-        registry.queues.retain(|queue| !queue.disposed());
-        registry.queues.iter().filter(|queue| queue.session_id() == session_id).cloned().collect()
-    }
-
-    /// `offerTo`: whether any live queue of the copy's chat took it.
-    fn offer_to(&self, copy: &Delegated) -> bool {
-        let live = self.live_queues_of(&copy.session_id);
-        for queue in &live {
-            queue.offer(copy);
-        }
-        !live.is_empty()
-    }
-
-    fn still(&self, current: &Current, copy: &Delegated) -> bool {
-        let registry = self.lock();
-        let Some(held) = registry.pending.iter().find(|held| held.asked.id == copy.id) else { return false };
-        match (*current, &held.handoff) {
-            (Current::Plain { serial }, None) => held.serial == serial,
-            (Current::Copy { asked_serial, serial }, Some((_, copies))) => {
-                held.serial == asked_serial && copies.iter().any(|(chat, _, held_serial)| *chat == copy.session_id && *held_serial == serial)
-            }
-            _ => false,
-        }
-    }
-
-    /// `deliver`: offer `copy` in its chat now, or once that chat loads while it still holds.
-    fn deliver(self: &Arc<Self>, copy: Delegated, current: Current) {
-        if self.offer_to(&copy) {
-            return;
-        }
-        let Some(opener) = self.lock().opener.clone() else { return };
-        let host = self.clone();
-        let offer = tokio::spawn(async move {
-            // `.catch(() => {})`: a chat that cannot be opened shows nothing.
-            if opener.open(&copy.session_id).await.is_ok() && host.still(&current, &copy) {
-                host.offer_to(&copy);
-            }
-        });
-        #[cfg(feature = "test-support")]
-        self.deferred.lock().unwrap().push(offer);
-        #[cfg(not(feature = "test-support"))]
-        drop(offer);
     }
 }
 
-/// What must still hold for a deferred offer.
-#[derive(Clone, Copy)]
-enum Current {
-    Plain { serial: u64 },
-    Copy { asked_serial: u64, serial: u64 },
+impl Registry {
+    /// `liveQueuesOf`: queues of `session_id` still alive; disposed ones are dropped on the way.
+    fn live_queues_of(&mut self, session_id: &str) -> Vec<Arc<dyn ApprovalQueue>> {
+        self.queues.retain(|queue| !queue.disposed());
+        self.queues.iter().filter(|queue| queue.session_id() == session_id).cloned().collect()
+    }
+
+    fn waiting_for<'a>(&'a self, session_id: &'a str) -> impl Iterator<Item = &'a Delegated> {
+        self.pending.iter().flat_map(Pending::copies).filter(move |copy| copy.session_id == session_id)
+    }
+
+    /// `offerTo`: `copy` in its chat's live queues.
+    fn offer(&mut self, copy: &Delegated) {
+        for queue in self.live_queues_of(&copy.session_id) {
+            queue.offer(copy);
+        }
+    }
+
+    /// `syncHandoffCopies`: bring each pending request of `session_id` that hand-offs reach to exactly
+    /// the chats now handing it work: a new chat gets its copy, a chat whose hand-offs all ended loses
+    /// only its own. The copies that came or went.
+    fn sync_copies(&mut self, session_id: &str) -> Vec<Delegated> {
+        let chats = chats_of(self, session_id);
+        let (mut gone, mut new) = (Vec::new(), Vec::new());
+        for held in &mut self.pending {
+            let Some((copy_for, copies)) = &mut held.handoff else { continue };
+            if held.asked.session_id != session_id {
+                continue;
+            }
+            gone.extend(copies.extract_if(.., |copy| !chats.iter().any(|(chat, _)| *chat == copy.session_id)));
+            for (chat, title) in &chats {
+                if copies.iter().any(|copy| copy.session_id == *chat) {
+                    continue;
+                }
+                let copy = Delegated { id: held.asked.id.clone(), session_id: chat.clone(), request: copy_for(chat, title), answer: held.asked.answer.clone() };
+                copies.push(copy.clone());
+                new.push(copy);
+            }
+        }
+        for copy in &gone {
+            for queue in self.live_queues_of(&copy.session_id) {
+                queue.withdraw(&copy.id, None);
+            }
+        }
+        for copy in &new {
+            self.offer(copy);
+        }
+        gone.append(&mut new);
+        gone
+    }
 }
 
 /// The handle `register_queue` returns.
@@ -384,80 +347,5 @@ fn put_pending(registry: &mut Registry, entry: Pending) {
     match registry.pending.iter().position(|held| held.asked.id == entry.asked.id) {
         Some(at) => registry.pending[at] = entry,
         None => registry.pending.push(entry),
-    }
-}
-
-/// `syncHandoffCopies`: bring each pending request of `session_id` that hand-offs reach to exactly
-/// the chats now handing it work: a new chat gets its copy, a chat whose hand-offs all ended loses
-/// only its own.
-fn sync_copies(registry: &mut Registry, session_id: &str) -> Vec<Step> {
-    let chats = chats_of(registry, session_id);
-    let mut serial = registry.serial;
-    let mut steps = Vec::new();
-    for held in &mut registry.pending {
-        let Some((copy_for, copies)) = &mut held.handoff else { continue };
-        if held.asked.session_id != session_id {
-            continue;
-        }
-        let mut kept = Vec::new();
-        for (chat, copy, copy_serial) in std::mem::take(copies) {
-            if chats.iter().any(|(held_chat, _)| *held_chat == chat) {
-                kept.push((chat, copy, copy_serial));
-            } else {
-                steps.push(Step::Withdraw { chat, id: copy.id });
-            }
-        }
-        *copies = kept;
-        for (chat, title) in &chats {
-            if copies.iter().any(|(held_chat, _, _)| held_chat == chat) {
-                continue;
-            }
-            serial += 1;
-            let copy = Delegated { id: held.asked.id.clone(), session_id: chat.clone(), request: copy_for(chat, title), answer: held.asked.answer.clone() };
-            copies.push((chat.clone(), copy.clone(), serial));
-            steps.push(Step::Deliver { copy, serial, asked_serial: held.serial });
-        }
-    }
-    registry.serial = serial;
-    steps
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn watch(run: &str, task: &str, home: &str) -> Value {
-        json!({ "runId": run, "taskSessionId": task, "homeSessionId": home })
-    }
-
-    #[tokio::test]
-    async fn an_ended_hand_off_is_forgotten_with_the_task_session_whichever_order_its_end_and_note_come_in() {
-        let host = DelegatedApprovalHost::new();
-        let handoffs = HostHandoffs::new(host.clone());
-        // Ended after it was noted.
-        let (a, b) = (watch("run-a", "task-1", "chat-a"), watch("run-b", "task-2", "chat-b"));
-        host.note_handoff(&a);
-        host.note_handoff(&b);
-        handoffs.end_watch(&a);
-        handoffs.end_watch(&b);
-        // Ended before it was ever noted.
-        let early = watch("run-c", "task-3", "chat-c");
-        handoffs.end_watch(&early);
-        assert_eq!(host.ended_held(), 3);
-
-        host.session_ended("task-1");
-        host.session_ended("task-3");
-        assert_eq!(host.ended_held(), 1);
-
-        host.note_handoff(&b);
-        assert!(host.handoff_chats_of("task-2").is_empty(), "an ended hand-off of a session that is still there is not noted again");
-
-        // A note that follows an end that named no task learns it.
-        host.end_handoff("run-d");
-        host.note_handoff(&watch("run-d", "task-4", "chat-d"));
-        host.session_ended("task-4");
-        assert_eq!(host.ended_held(), 1);
     }
 }

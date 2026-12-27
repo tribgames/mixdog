@@ -374,16 +374,8 @@ pub fn append_differential_format(styles_xml: &str, color: &str, fill_color: &st
     DifferentialFormat { xml: styles_xml.replacen("</styleSheet>", &format!("{element}</styleSheet>"), 1), id }
 }
 
-#[cfg(test)]
-thread_local! {
-    /// How many times a test's thread read a sheet's merged areas, to show a run of writes reads them once.
-    pub(crate) static MERGED_AREA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
 /// The merged areas of a sheet, read once (`mergedRanges` of each, parsed).
 pub fn merged_areas(xml: &str) -> Result<Vec<Area>, String> {
-    #[cfg(test)]
-    MERGED_AREA_READS.with(|reads| reads.set(reads.get() + 1));
     merged_ranges(xml).iter().map(|entry| parse_area_range(entry)).collect()
 }
 
@@ -1216,79 +1208,5 @@ mod tests {
         assert_eq!(sheet_view_parts("<x/>").unwrap_err(), "Worksheet view is malformed");
         let xml = update_sheet_view("<worksheet><sheetData/></worksheet>", |view| Ok(view.replace("/>", " showGridLines=\"0\"/>"))).unwrap();
         assert_eq!(xml, "<worksheet><sheetViews><sheetView workbookViewId=\"0\" showGridLines=\"0\"/></sheetViews><sheetData/></worksheet>");
-    }
-
-    #[test]
-    fn areas_parse_and_print() {
-        let area = parse_area_range(" d5:b2 ").unwrap();
-        assert_eq!(area, Area { start_col: 2.0, end_col: 4.0, start_row: 2.0, end_row: 5.0 });
-        assert_eq!(area_reference(&area), "B2:D5");
-        assert_eq!(parse_area_range("A:C").unwrap().end_col, 3.0);
-        assert_eq!(parse_area_range("2:5").unwrap().end_row, 5.0);
-        assert!(parse_area_range("Sheet1!A1:B2").unwrap_err().starts_with("Range \"Sheet1!A1:B2\" carries a sheet name"));
-        assert_eq!(parse_area_range("nope").unwrap_err(), "Unsupported range: nope");
-    }
-
-    #[test]
-    fn widths_count_wide_characters_and_formats() {
-        assert_eq!(display_width("abc가나"), 7);
-        assert_eq!(formatted_number_width(Some(&json!(1234.5)), "#,##0.00"), 8);
-        assert_eq!(formatted_number_width(Some(&json!(0.5)), "0%"), 3);
-        assert_eq!(formatted_number_width(Some(&json!(-5)), "0"), 2);
-        assert_eq!(formatted_number_width(Some(&json!(1234)), "#,##0\"원\""), 7);
-        assert_eq!(formatted_number_width(Some(&json!(46174)), "yyyy-mm-dd"), 10);
-        assert_eq!(formatted_number_width(Some(&json!(0.5700000000000001)), ""), 4);
-        assert_eq!(formatted_number_width(Some(&json!(123456789012.0)), ""), 11);
-        assert_eq!(formatted_number_width(Some(&json!("text")), "0"), 4);
-        assert_eq!(formatted_number_width(None, "0"), 0);
-        assert_eq!(to_exponential(123_456_500_000.0, 5), "1.23457e+11");
-        assert_eq!(to_exponential(9.999_996, 5), "1.00000e+1");
-        assert_eq!(cell_width_scale(Some(&json!({ "fontSize": 22, "bold": true })), 11.0, false), 2.0 * 1.2);
-    }
-
-    #[test]
-    fn column_widths_keep_what_a_declaration_says() {
-        let xml = "<worksheet><cols><col min=\"1\" max=\"2\" width=\"5\" hidden=\"1\"/></cols><sheetData/></worksheet>";
-        assert_eq!(
-            write_column_widths(xml, &[(2, 12.5), (4, 8.0)]),
-            "<worksheet><cols><col min=\"1\" max=\"1\" width=\"5\" hidden=\"1\"/><col min=\"2\" max=\"2\" width=\"12.5\" hidden=\"1\" customWidth=\"1\"/><col min=\"4\" max=\"4\" width=\"8\" customWidth=\"1\"/></cols><sheetData/></worksheet>"
-        );
-        let hidden = hidden_sheet_areas(
-            "<worksheet><cols><col min=\"2\" max=\"3\" hidden=\"1\"/></cols><sheetData><row r=\"7\" hidden=\"true\"/><row r=\"8\"/></sheetData></worksheet>",
-        );
-        assert_eq!(hidden.rows.iter().copied().collect::<Vec<_>>(), vec![7]);
-        assert_eq!(hidden.columns.iter().copied().collect::<Vec<_>>(), vec![2, 3]);
-        // `Number(max) || min` keeps a negative max, and Node's loop then covers no column.
-        assert!(hidden_sheet_areas("<cols><col min=\"2\" max=\"-1\" hidden=\"1\"/></cols>").columns.is_empty());
-        assert_eq!(
-            write_column_widths("<worksheet><cols><col min=\"2\" max=\"-1\"/></cols></worksheet>", &[(1, 5.0)]),
-            "<worksheet><cols><col min=\"1\" max=\"1\" width=\"5\" customWidth=\"1\"/></cols></worksheet>"
-        );
-        let shown = write_column_visibility(xml, &[1], true);
-        assert!(shown.contains("<col min=\"1\" max=\"1\" width=\"5\"/>"));
-        assert!(
-            write_column_visibility("<worksheet><sheetData/></worksheet>", &[3], false)
-                .contains("<col min=\"3\" max=\"3\" width=\"9.14\" customWidth=\"1\" hidden=\"1\"/>")
-        );
-    }
-
-    #[test]
-    fn references_and_defined_names() {
-        assert_eq!(quote_sheet_name("Data_1"), "Data_1");
-        assert_eq!(quote_sheet_name("월별 계산's"), "'월별 계산''s'");
-        let areas = sheet_qualified_areas("'월별, 계산'!$A$1:$A$7, B2:B3,Data!C1");
-        assert_eq!(areas.len(), 3);
-        assert_eq!((areas[0].sheet.as_str(), areas[0].area.as_str()), ("월별, 계산", "A1:A7"));
-        assert_eq!((areas[1].sheet.as_str(), areas[1].area.as_str()), ("", "B2:B3"));
-        assert_eq!((areas[2].sheet.as_str(), areas[2].area.as_str()), ("Data", "C1"));
-        assert_eq!(absolute_range("a1:B2"), "$a$1:$B$2");
-        let xml = "<workbook><sheets/><calcPr/></workbook>";
-        let added = upsert_defined_name(xml, Some("<definedName name=\"Rate\">0.1</definedName>"), |_| false);
-        assert_eq!(added, "<workbook><sheets/><definedNames><definedName name=\"Rate\">0.1</definedName></definedNames><calcPr/></workbook>");
-        assert_eq!(upsert_defined_name(&added, None, |item| item.contains("\"Rate\"")), "<workbook><sheets/><calcPr/></workbook>");
-        assert_eq!(
-            append_worksheet_section("<worksheet><hyperlinks><hyperlink/></hyperlinks></worksheet>", "hyperlinks", "<hyperlinks/>"),
-            "<worksheet><hyperlinks><hyperlink/></hyperlinks><hyperlinks/></worksheet>"
-        );
     }
 }

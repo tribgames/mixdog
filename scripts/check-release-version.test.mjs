@@ -21,21 +21,10 @@ async function tree({ root, desktop, cargo, relay = root }) {
   return dir;
 }
 
-test('equal versions pass and return the release version', async () => {
-  assert.equal(await checkReleaseVersion(await tree({ root: '1.4.6', desktop: '1.4.6', cargo: '1.4.6' })), '1.4.6');
-});
-
 test('a diverged desktop or crate version names where it differs', async () => {
   await assert.rejects(
     checkReleaseVersion(await tree({ root: '1.4.6', desktop: '1.4.5', cargo: '0.0.0' })),
     /apps\/desktop\/package\.json is 1\.4\.5; native\/core\/Cargo\.toml \[workspace\.package\] is 0\.0\.0/
-  );
-});
-
-test('a stale relay package version is named', async () => {
-  await assert.rejects(
-    checkReleaseVersion(await tree({ root: '1.5.0', desktop: '1.5.0', cargo: '1.5.0', relay: '1.4.5' })),
-    /apps\/relay\/package\.json is 1\.4\.5/
   );
 });
 

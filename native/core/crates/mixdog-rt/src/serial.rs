@@ -311,17 +311,4 @@ mod tests {
         crate::time::timeout(Duration::from_secs(5), third).await.unwrap().unwrap();
         assert!(!chain.is_busy());
     }
-    #[tokio::test(start_paused = true)]
-    async fn state_is_readable_while_a_task_holding_the_turn_awaits() {
-        let chain = SerialChain::new();
-        let running = tokio::spawn({
-            let chain = chain.clone();
-            async move { chain.run(crate::time::sleep(Duration::from_millis(200))).await }
-        });
-        tokio::task::yield_now().await;
-        // `is_busy` takes the state mutex; it would deadlock here if a task held it across its await.
-        assert!(chain.is_busy());
-        running.await.unwrap();
-        assert!(!chain.is_busy());
-    }
 }

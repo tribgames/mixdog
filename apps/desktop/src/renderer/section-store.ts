@@ -9,6 +9,7 @@ export {
   installedSectionStore,
   sectionStoreFor,
   sectionsSourceFromFoldStore,
+  subscribeConnectionReturn,
   subscribeSectionChanges,
   windowSectionStore,
   type FoldStoreLike,

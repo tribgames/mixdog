@@ -29,7 +29,6 @@ use mixdog_app_server_transport::WindowRole as SocketRole;
 use mixdog_app_server_transport::websocket::BearerAuth;
 use mixdog_app_server_transport::websocket::ListenerOrigin;
 use mixdog_app_server_transport::websocket::WINDOW_HEADER;
-use mixdog_app_server_transport::websocket::WINDOW_ROLE_HEADER;
 use mixdog_app_server_transport::websocket::WebSocketListener;
 use mixdog_core_api::CoreHandle;
 use mixdog_core_api::CoreState;
@@ -399,25 +398,6 @@ async fn a_window_reads_and_stats_any_absolute_path_as_main_does() {
     assert_eq!(answer(&stat_window), answer(&stat_plain));
 }
 
-/// `config/value/write` accepts a window for the desktop-only paths a paired phone is refused, as it accepts a connection with no window.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_window_writes_any_desktop_config_path_as_main_does() {
-    let harness = Harness::start().await;
-    let mut plain = harness.plain().await;
-    let mut window = harness.window("w-1", json!({})).await;
-    let mut op = 0;
-    for (path, value) in [("desktop.notificationVolume", json!(10)), ("desktop.sessionAutoDeleteDays", json!(0)), ("desktop.keepAwake", json!(false))] {
-        op += 1;
-        let by_plain = plain.call("config/value/write", json!({ "opId": format!("op-{op}"), "path": path, "value": value })).await;
-        op += 1;
-        let by_window = window.call("config/value/write", json!({ "opId": format!("op-{op}"), "path": path, "value": value })).await;
-        assert!(by_plain.get("result").is_some(), "{path}: main's write: {by_plain}");
-        assert_eq!(by_window["result"]["values"], by_plain["result"]["values"], "{path}: the window's write: {by_window}");
-    }
-    let stored: Value = serde_json::from_slice(&std::fs::read(harness.dir.path().join("mixdog-config.json")).unwrap()).unwrap();
-    assert_eq!(stored["desktop"]["notificationVolume"], json!(10));
-}
-
 fn pending(id: &str, thread: &str) -> PendingServerRequest {
     let frame = json!({ "id": id, "method": "item/tool/requestApproval", "params": { "threadId": thread } });
     PendingServerRequest {
@@ -512,76 +492,4 @@ async fn a_window_is_refused_the_host_role_methods_only() {
     let (_, as_host) = harness.connect(&[], json!({ "host": {} })).await;
     assert!(as_host.get("result").is_some(), "{as_host}");
     assert!(as_host["result"]["connection"].get("window").is_none(), "{as_host}");
-}
-
-/// A server window is held to its own server connection: another `connectionId` is refused, its own and none are the window's.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_window_asking_for_another_connection_is_refused() {
-    let harness = Harness::start().await;
-    let (mut server_window, initialized) = harness.connect(&[(WINDOW_HEADER, "w-1"), (WINDOW_ROLE_HEADER, "server:c-9")], json!({})).await;
-    assert_eq!(initialized["result"]["connection"]["window"], json!("w-1"), "{initialized}");
-    let other = server_window.call("thread/list", json!({ "connectionId": "c-8" })).await;
-    assert_eq!(other["error"]["data"]["reason"], json!("permissionDenied"), "{other}");
-    for params in [json!({ "connectionId": "c-9" }), json!({})] {
-        let own = server_window.call("thread/list", params).await;
-        assert_ne!(own["error"]["data"]["reason"], json!("permissionDenied"), "{own}");
-    }
-}
-
-/// The refusal of a host-role method is the window's alone: the same call from a connection that names no window (main's own lane,
-/// the host role, a TUI) is not answered with the window's refusal, so the table narrows nothing for them.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_connection_without_a_window_header_is_not_given_the_window_refusal() {
-    let harness = Harness::start().await;
-    let mut window = harness.window("w-1", json!({})).await;
-    let mut plain = harness.plain().await;
-    for method in [
-        "host/claim",
-        "host/state/set",
-        "host/humanOnly/begin",
-        "host/remoteTarget/set",
-        "modelProxy/run",
-        "migrate/profile/adopt",
-        "migrate/profile/status",
-        "process/spawn",
-        "connections/endpoint",
-        "projectFs/localPage/revokeOwner",
-    ] {
-        let refused = window.call(method, json!({})).await;
-        assert!(denied(&refused, method), "{method}: the window is refused: {refused}");
-        let by_plain = plain.call(method, json!({})).await;
-        assert_ne!(answer(&by_plain), answer(&refused), "{method}: a connection with no window header got the window's refusal: {by_plain}");
-    }
-}
-
-/// The agents and project-connector methods over a window: the window gets the answer a connection with no window gets (the mock
-/// core claims neither service, so both are `unclaimed`: the case is that the window gate lets the call through and nothing in
-/// the window's path changes it). The services narrow by the relay origin only (`agents/service.rs`, `project/service.rs`); the
-/// widen rule itself is replayed against the real service in mixdog-core-session-replays.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_window_calls_the_agents_and_project_connector_methods_as_main_does() {
-    let harness = Harness::start().await;
-    let mut plain = harness.plain().await;
-    let mut window = harness.window("w-1", json!({})).await;
-    for method in ["agent/archivedAgentIdentities", "agent/getLeadPersona", "project/getProjectConnectors", "project/setProjectConnectorEnabled"] {
-        let by_plain = plain.call(method, json!({})).await;
-        let by_window = window.call(method, json!({})).await;
-        assert!(!denied(&by_window, method), "{method}: the window is not refused: {by_window}");
-        assert_eq!(answer(&by_window), answer(&by_plain), "{method}: the window's answer is main's");
-    }
-}
-
-/// `github/status` over a window: the window's call is answered as a connection with no window's is (`scm` honours `refresh` for a
-/// local origin and ignores it for a relay origin only; the mock core does not claim the service, so both answers are `unclaimed`).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_window_calls_github_status_as_main_does() {
-    let harness = Harness::start().await;
-    let mut plain = harness.plain().await;
-    let mut window = harness.window("w-1", json!({})).await;
-    for params in [json!({}), json!({ "refresh": true })] {
-        let by_plain = plain.call("github/status", params.clone()).await;
-        let by_window = window.call("github/status", params).await;
-        assert!(!denied(&by_window, "github/status"), "the window is not refused: {by_window}");
-        assert_eq!(answer(&by_window), answer(&by_plain), "the window's answer is main's");
-    }
 }

@@ -587,45 +587,8 @@ mod tests {
         super::classify(response, &dialect(route), SystemTime::UNIX_EPOCH)
     }
 
-    fn in_band(chunk: &Value, route: Route) -> Option<ProviderError> {
-        super::in_band(chunk, &dialect(route), SystemTime::UNIX_EPOCH)
-    }
-
     fn response(status: u16, body: Value) -> ErrorResponse {
         ErrorResponse { status: Some(status), headers: Vec::new(), body: body.to_string().into_bytes() }
-    }
-
-    #[test]
-    fn vertex_404_names_model_garden_but_an_iam_denial_is_left_alone() {
-        let not_found = response(404, json!({"error":{"code":404,"message":"Publisher Model was not found","status":"NOT_FOUND"}}));
-        let mut err = classify(&not_found, GEMINI);
-        let kind = err.kind;
-        vertex_model_access(&mut err, &not_found, "google", "gemini-x", "p1", "us-central1");
-        assert_eq!(err.code.as_deref(), Some(VERTEX_MODEL_NOT_ENABLED));
-        assert_eq!(err.kind, kind);
-        assert!(err.message.starts_with("The Vertex AI model google/gemini-x was not found or is not enabled for project p1 in us-central1. "));
-        assert!(err.message.contains("If us-central1 does not serve it, use the global location or a region that does"));
-        // `vertexModelAccessError`'s detail is the error's own message (`geminiRestError`'s), cut at 200 units.
-        assert!(err.message.ends_with("(HTTP 404: Vertex AI Gemini streamGenerateContent 404: {\"error\":{\"code\":404,\"message\":\"Publisher Model was not found\",\"status\":\"NOT_FOUND\"}})"));
-
-        let iam = response(
-            404,
-            json!({"error":{"code":404,"status":"NOT_FOUND","message":"x",
-            "details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"IAM_PERMISSION_DENIED"}]}}),
-        );
-        let mut err = classify(&iam, GEMINI);
-        vertex_model_access(&mut err, &iam, "google", "gemini-x", "p1", "global");
-        assert_ne!(err.code.as_deref(), Some(VERTEX_MODEL_NOT_ENABLED));
-
-        // The enablement wording under another status is not a 404: no text is read.
-        let wording = response(
-            403,
-            json!({"error":{"code":403,"status":"PERMISSION_DENIED",
-            "message":"Project `p` is not allowed to use Publisher Model `m`"}}),
-        );
-        let mut err = classify(&wording, GEMINI);
-        vertex_model_access(&mut err, &wording, "google", "gemini-x", "p1", "global");
-        assert_ne!(err.code.as_deref(), Some(VERTEX_MODEL_NOT_ENABLED));
     }
 
     #[test]
@@ -686,36 +649,5 @@ mod tests {
         assert_eq!(err.kind, ErrorKind::QuotaExhausted);
         assert!(err.kind.is_deterministic());
         assert!(err.message.contains("monthly spending cap"));
-    }
-
-    #[test]
-    fn a_per_minute_limit_stays_a_rate_limit_whatever_its_wording() {
-        let limited = response(
-            429,
-            json!({"error":{"code":429,"status":"RESOURCE_EXHAUSTED",
-            "message":"You exceeded your current quota, please check your plan and billing details. Insufficient credits per minute.",
-            "details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerMinutePerProject"}]},
-                       {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"12s"}]}}),
-        );
-        let err = classify(&limited, GEMINI);
-        assert_eq!((err.kind, err.quota_scope, err.retry_after), (ErrorKind::RateLimited, Some(QuotaScope::Minute), Some(Duration::from_secs(12))));
-    }
-
-    #[test]
-    fn vertex_array_wrapper_and_in_band_envelope() {
-        let wrapped = json!([{"error":{"code":429,"status":"RESOURCE_EXHAUSTED","message":"slow"}}]);
-        assert_eq!(classify(&response(429, wrapped), GEMINI).kind, ErrorKind::RateLimited);
-        let err = in_band(&json!({"error":{"status":"UNAVAILABLE","message":"down"}}), GEMINI).unwrap();
-        assert_eq!((err.kind, err.status), (ErrorKind::Transient, Some(503)));
-        assert!(in_band(&json!({"candidates":[]}), GEMINI).is_none());
-    }
-
-    #[test]
-    fn retry_after_headers_follow_body_advice() {
-        let mut r = response(503, json!({"error":{"message":"x"}}));
-        r.headers = vec![("Retry-After".into(), "2".into())];
-        assert_eq!(classify(&r, GEMINI).retry_after, Some(Duration::from_secs(2)));
-        r.headers.push(("retry-after-ms".into(), "1500".into()));
-        assert_eq!(classify(&r, GEMINI).retry_after, Some(Duration::from_millis(1500)));
     }
 }

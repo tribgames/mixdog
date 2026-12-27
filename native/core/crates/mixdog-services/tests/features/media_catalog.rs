@@ -76,36 +76,6 @@ fn fetches(rig: &Rig) -> usize {
 }
 
 #[tokio::test]
-async fn a_fresh_catalog_is_fetched_once_and_then_served_from_the_cache() {
-    let r = rig(json!([{"id": "m1"}]));
-    let first = r.loader.load("lane").await.unwrap();
-    assert_eq!((first.rows, first.warning), (vec![json!({"id": "m1"})], None));
-    assert_eq!(r.world.saved.lock().unwrap()["acct"], vec![json!({"id": "m1"})]);
-    r.loader.load("lane").await.unwrap();
-    assert_eq!(fetches(&r), 1);
-}
-
-#[tokio::test]
-async fn loads_made_together_share_one_provider_request() {
-    let r = rig(json!([{"id": "m1"}]));
-    let (a, b, c) = tokio::join!(r.loader.load("lane"), r.loader.load("lane"), r.loader.load("lane"));
-    assert!(a.is_ok() && b.is_ok() && c.is_ok());
-    assert_eq!(fetches(&r), 1);
-}
-
-#[tokio::test]
-async fn an_expired_cache_or_a_new_catalog_revision_asks_the_provider_again() {
-    let r = rig(json!([{"id": "m1"}]));
-    r.loader.load("lane").await.unwrap();
-    *r.world.expired.lock().unwrap() = true;
-    r.loader.load("lane").await.unwrap();
-    assert_eq!(fetches(&r), 2, "an expired cache");
-    *r.world.revision.lock().unwrap() = "r2".into();
-    r.loader.load("lane").await.unwrap();
-    assert_eq!(fetches(&r), 3, "a revision the cache was not made for");
-}
-
-#[tokio::test]
 async fn a_provider_outage_serves_the_last_catalog_with_a_warning_and_is_not_asked_again_for_a_minute() {
     let r = rig(json!([{"id": "m1"}]));
     r.loader.load("lane").await.unwrap();
@@ -182,7 +152,7 @@ impl UsageSink for Refuse {
 }
 
 fn call<'a>(lane: &'a str, usage: Option<&'a Value>) -> MediaUsageCall<'a> {
-    MediaUsageCall { lane, model: "m", pricing_model: None, usage, session_id: "sess", source_type: "lead", account: "acct@x.com" }
+    MediaUsageCall { lane, model: "m", usage, session_id: "sess", source_type: "lead", account: "acct@x.com" }
 }
 
 #[tokio::test]

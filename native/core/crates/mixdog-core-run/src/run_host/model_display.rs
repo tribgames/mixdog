@@ -174,6 +174,3 @@ pub fn display_model_name(model: &str, hint: &str) -> String {
     }
     if hint.is_empty() { id } else { hint.to_owned() }
 }
-
-#[cfg(test)]
-mod tests {}

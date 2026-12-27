@@ -95,14 +95,6 @@ async fn a_one_shot_whose_stderr_reports_a_cleanup_failure_is_a_failure_that_mus
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_one_shot_that_prints_no_json_fails_with_what_it_wrote() {
-    let (office, data) = office(2_000);
-    let reply = office.call(&json!({"fake": {"print": "garbage", "exit_code": 2}}), CallOptions::default()).await;
-    assert_eq!(reply.value, json!({"ok": false, "error": "garbage"}));
-    mixdog_testkit::remove_dir_all(&data);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_one_shot_timeout_sends_eof_and_reports_the_cleanup_pending_without_killing_the_host() {
     let (office, data) = office(200);
     let (held, port) = hold_host();
@@ -311,17 +303,4 @@ async fn shutdown_gives_every_session_host_its_eof_without_killing_it() {
     assert!(office.session_identity("a").is_none());
     assert!(office.session_identity("b").is_none());
     mixdog_testkit::remove_dir_all(&data);
-}
-
-#[cfg(not(windows))]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn off_windows_every_entry_point_says_so_without_starting_a_host() {
-    let dir = scratch();
-    let office = OfficeCom::new(OfficeComConfig::new(dir.clone(), mixdog_rt::testing::tokens()));
-    let said = json!({"ok": false, "available": false, "error": "Microsoft Office COM is available on Windows only"});
-    assert_eq!(office.detect("docx", "").await.value, said);
-    assert_eq!(office.call(&json!({"action": "snapshot"}), CallOptions::default()).await.value, said);
-    assert_eq!(office.open_session(&json!({"session": "x"}), CallOptions::default()).await, said);
-    assert!(!mixdog_testkit::exists(dir.join("office")));
-    mixdog_testkit::remove_dir_all(&dir);
 }

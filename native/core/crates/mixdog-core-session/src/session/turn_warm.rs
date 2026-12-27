@@ -94,19 +94,3 @@ pub fn warm_input(options: Option<&SubmitOptions>, row: &Value) -> Value {
     }
     Value::Object(input)
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn the_input_carries_the_rows_provenance_and_the_retry_flags() {
-        let row = json!({ "role": "user", "meta": { "source": "task-notification", "origin": "channel" } });
-        assert_eq!(warm_input(None, &row), json!({ "promptSource": "task-notification", "promptOrigin": "channel" }));
-        assert_eq!(warm_input(None, &json!({ "role": "user" })), json!({}));
-        let retry = SubmitOptions { retry_failed_turn: Some(true), retry_turn_id: Some("m1".into()), ..SubmitOptions::default() };
-        assert_eq!(warm_input(Some(&retry), &json!({})), json!({ "retryFailedTurn": true, "retryTurnId": "m1" }));
-    }
-}

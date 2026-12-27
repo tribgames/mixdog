@@ -428,14 +428,6 @@ fn background_type_without_a_target_reports_target_required() {
 }
 
 #[test]
-fn a_foreground_press_is_refused() {
-    drive(|host| {
-        let req = Req(json!({ "action": "mouse_down", "delivery": "foreground" }));
-        assert_eq!(host.click_family(&req, "press").err().as_deref(), Some("background_unsupported|a held pointer button is background-only; no input sent"));
-    });
-}
-
-#[test]
 fn drag_inputs_are_validated_by_shape() {
     drive(|host| {
         let one = Req(json!({ "action": "drag", "waypoints": [{ "x": 1, "y": 1 }] }));

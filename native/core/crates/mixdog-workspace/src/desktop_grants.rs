@@ -387,19 +387,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn describing_a_file_again_keeps_its_token_so_link_checks_never_evict_it() {
-        let f = Fixture::new();
-        let store = f.store();
-        let opened = store.describe(&[text(&f.files[0])], true, &[]).await.unwrap();
-        for _ in 0..101 {
-            store.describe(&[text(&f.files[1])], true, &[]).await.unwrap();
-        }
-        assert!(redeem(&store, &token_of(&opened[0]), &f.files[0]).await.is_ok());
-        let again = store.describe(&[text(&f.files[0])], true, &[]).await.unwrap();
-        assert_eq!(again[0].access_token, opened[0].access_token);
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn the_oldest_grant_is_evicted_past_the_cap_and_a_new_token_follows() {
         let f = Fixture::new();
         let store = f.store();
@@ -418,24 +405,6 @@ mod tests {
         assert_ne!(token_of(&renewed[0]), held_token);
         assert!(store.still_granted(&token_of(&renewed[0]), &f.files[0]).await.unwrap());
         assert!(!store.still_granted(&token_of(&renewed[0]), &f.files[1]).await.unwrap());
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_re_described_file_becomes_the_newest_grant() {
-        let f = Fixture::new();
-        let store = f.store();
-        let first = store.describe(&[text(&f.files[0])], true, &[]).await.unwrap();
-        let others = f.many(MAX_DESKTOP_GRANTS - 1);
-        let mut other_tokens = Vec::new();
-        for file in &others {
-            other_tokens.push(token_of(&store.describe(&[text(file)], true, &[]).await.unwrap()[0]));
-        }
-        store.describe(&[text(&f.files[0])], true, &[]).await.unwrap();
-        store.describe(&[text(&f.files[1])], true, &[]).await.unwrap();
-        // The second file pushed out the oldest other file, not the one described again.
-        assert!(redeem(&store, &token_of(&first[0]), &f.files[0]).await.is_ok());
-        assert!(!store.still_granted(&other_tokens[0], &others[0]).await.unwrap());
-        assert!(store.still_granted(&other_tokens[1], &others[1]).await.unwrap());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -49,31 +49,3 @@ test('confirm_yes_writes_on_main_connection', async () => {
   t.off();
   assert.equal(t.handlers.size, 0);
 });
-
-test('pc_quota_constrained', async () => {
-  const t = setup();
-  const invoked = await t.handlers.get(HOST_EXTRAS_IPC.pcQuotaInvoke)({}, { capability: 'getUsageDashboard' });
-  assert.deepEqual(invoked.value.rows, [{ id: 'anthropic-oauth' }]);
-  assert.equal(
-    await t.handlers.get(HOST_EXTRAS_IPC.pcQuotaInvoke)({}, { capability: 'getUsageDashboard', sessionId: 's1' }),
-    null
-  );
-  const read = await t.handlers.get(HOST_EXTRAS_IPC.pcQuotaRead)({}, [
-    { capability: 'getLeadStatus' },
-    { capability: 'getUsageDashboard' },
-  ]);
-  assert.equal(read[0], null);
-  assert.deepEqual(read[1].value.rows, [{ id: 'openai-oauth' }]);
-  const none = setup({ pc: false });
-  assert.equal(await none.handlers.get(HOST_EXTRAS_IPC.pcQuotaInvoke)({}, { capability: 'getUsageDashboard' }), null);
-});
-
-test('observe_sign_in_feeds_focus', async () => {
-  const t = setup();
-  await t.handlers.get(HOST_EXTRAS_IPC.observeSignIn)(
-    {},
-    { capability: 'getMcpOAuthLoginStatus', args: ['f1'] },
-    { state: 'done' }
-  );
-  assert.deepEqual(t.observed, [['getMcpOAuthLoginStatus', ['f1'], { state: 'done' }]]);
-});

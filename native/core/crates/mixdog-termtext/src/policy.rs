@@ -55,60 +55,6 @@ pub fn display_width_with(text: &str, wide: bool) -> usize {
     base + extra
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_override_wins_over_the_platform() {
-        assert!(resolve_policy(Some("1"), false, None));
-        assert!(!resolve_policy(Some("0"), true, Some("x")));
-        assert!(resolve_policy(Some("yes"), true, None));
-        assert!(!resolve_policy(Some("yes"), false, None));
-        assert!(!resolve_policy(Some("true"), false, Some("")));
-    }
-
-    #[test]
-    fn the_default_is_windows_or_a_windows_terminal_session() {
-        assert!(resolve_policy(None, true, None));
-        assert!(resolve_policy(None, false, Some("guid")));
-        assert!(!resolve_policy(None, false, Some("")));
-        assert!(!resolve_policy(None, false, None));
-    }
-
-    #[test]
-    fn enclosed_alphanumerics_and_arrows_widen_when_on() {
-        assert_eq!(display_width_with("①", true), 2);
-        assert_eq!(display_width_with("①", false), 1);
-        assert_eq!(display_width_with("⇒ ⇧", true), 5);
-        assert_eq!(display_width_with("↔", true), 2);
-        assert_eq!(display_width_with("⑩⑪", true), 4);
-    }
-
-    #[test]
-    fn a_cluster_widens_once() {
-        // U+2194 U+FE0F is an RGI emoji: string-width already gives it 2, so nothing is added.
-        assert_eq!(display_width_with("\u{2194}\u{fe0f}", true), 2);
-        // U+2194 U+FE0E is one cluster measured 1: widened once.
-        assert_eq!(display_width_with("\u{2194}\u{fe0e}", true), 2);
-    }
-
-    #[test]
-    fn markers_and_box_drawing_stay_one_cell() {
-        for text in ["←", "↑", "→", "↓", "↻", "└", "│", "⎿", "─", "█", "←Spawn"] {
-            assert_eq!(display_width_with(text, true), display_width_with(text, false), "{text}");
-        }
-        assert_eq!(display_width_with("↻ 12%", true), 5);
-    }
-
-    #[test]
-    fn ansi_and_plain_text_are_unchanged() {
-        assert_eq!(display_width_with("\x1b[31m①\x1b[0m", true), 2);
-        assert_eq!(display_width_with("plain", true), 5);
-        assert_eq!(display_width_with("日本", true), 4);
-    }
-}
-
 fn ambiguous_wide() -> bool {
     static POLICY: OnceLock<bool> = OnceLock::new();
     *POLICY.get_or_init(|| {

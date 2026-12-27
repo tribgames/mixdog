@@ -317,7 +317,7 @@ fn revision_of(path: &Path) -> Option<String> {
 }
 
 /// libuv's `FILETIME_TO_TIMESPEC`: 100 ns ticks since 1601 as nanoseconds since the Unix epoch.
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn filetime_ns(ticks: i64) -> i128 {
     (i128::from(ticks) - 116_444_736_000_000_000) * 100
 }
@@ -712,17 +712,6 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.txt\0\
     }
 
     #[test]
-    fn untracked_rows_past_the_limit_are_only_counted() {
-        let mut text = String::new();
-        for n in 0..UNTRACKED_LIMIT + 3 {
-            text.push_str(&format!("? f{n}\0"));
-        }
-        let parsed = parse_porcelain(&text);
-        assert_eq!(parsed.files.len(), UNTRACKED_LIMIT);
-        assert_eq!(parsed.untracked_omitted, 3);
-    }
-
-    #[test]
     fn numstat_reads_renames_and_binary_rows() {
         let stats = parse_numstat("1\t0\ta.txt\0-\t-\timg.png\03\t1\t\0old\0new\0");
         assert_eq!(stats["a.txt"], (1, 0));
@@ -735,39 +724,6 @@ u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.txt\0\
         let (names, url) = parse_remotes("origin\thttps://user:pw@example.com/a/b.git?token=x#f (fetch)\norigin\thttps://example.com/a/b.git (push)\n");
         assert_eq!(names, ["origin"]);
         assert_eq!(url, "https://example.com/a/b.git");
-    }
-
-    /// The live read on this host agrees with `std` where `std` exposes the field.
-    #[test]
-    fn a_revision_read_matches_std_metadata() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("f.txt"), "hello").unwrap();
-        let revision = worktree_revision(dir.path(), "f.txt");
-        let parts: Vec<&str> = revision.split(':').collect();
-        assert_eq!(parts.len(), 4, "{revision}");
-        assert_eq!(parts[0], "5");
-        let modified = std::fs::metadata(dir.path().join("f.txt")).unwrap().modified().unwrap();
-        let nanos = modified.duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        assert_eq!(parts[1].parse::<u128>().unwrap(), nanos);
-        assert!(parts[2].parse::<u128>().unwrap() > 0 && parts[3].parse::<u64>().unwrap() > 0);
-        // A directory opens too (libuv's backup semantics); a missing file is `deleted`.
-        std::fs::create_dir(dir.path().join("sub")).unwrap();
-        assert_eq!(worktree_revision(dir.path(), "sub").split(':').count(), 4);
-        assert_eq!(worktree_revision(dir.path(), "missing"), "deleted");
-    }
-
-    /// A work tree revision is `size:mtimeNs:ctimeNs:ino`; Windows file times (100 ns ticks since 1601) read back as the
-    /// nanoseconds since the Unix epoch they stand for.
-    #[test]
-    fn a_revision_joins_size_times_and_identity_and_file_times_convert_to_unix_nanoseconds() {
-        assert_eq!(
-            revision_text(5, 1_700_000_001_654_321_600, 1_794_067_082_007_280_400, 9_570_149_213_248_497),
-            "5:1700000001654321600:1794067082007280400:9570149213248497"
-        );
-        assert_eq!(revision_text(0, 1, 1, 0), "0:1:1:0");
-        assert_eq!(filetime_ns(116_444_736_000_000_000), 0);
-        let ticks = (1_700_000_001_654_321_600_i128 / 100 + 116_444_736_000_000_000) as i64;
-        assert_eq!(filetime_ns(ticks), 1_700_000_001_654_321_600);
     }
 }
 

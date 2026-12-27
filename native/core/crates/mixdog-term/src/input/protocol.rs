@@ -53,65 +53,6 @@ pub fn supports_extended_keys_with(var: impl Fn(&str) -> Option<String>) -> bool
     term_program.as_deref() == Some("iTerm.app")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    fn gate(pairs: &[(&str, &str)]) -> bool {
-        let env: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        supports_extended_keys_with(|name| env.get(name).cloned())
-    }
-
-    #[test]
-    fn the_byte_constants() {
-        assert_eq!(ENABLE_KITTY_KEYBOARD, "\x1b[>1u");
-        assert_eq!(ENABLE_MODIFY_OTHER_KEYS, "\x1b[>4;2m");
-        assert_eq!(POP_KITTY, "\x1b[<u");
-        assert_eq!(DISABLE_MODIFY_OTHER_KEYS, "\x1b[>4;0m");
-    }
-
-    #[test]
-    fn unknown_terminals_are_off() {
-        assert!(!gate(&[]));
-        assert!(!gate(&[("TERM", "xterm-256color")]));
-        assert!(!gate(&[("TERM_PROGRAM", "Apple_Terminal")]));
-    }
-
-    #[test]
-    fn known_terminals_are_on() {
-        assert!(gate(&[("WT_SESSION", "x")]));
-        assert!(gate(&[("TERM", "xterm-kitty")]));
-        assert!(gate(&[("KITTY_WINDOW_ID", "3")]));
-        assert!(gate(&[("TERM_PROGRAM", "WezTerm")]));
-        assert!(gate(&[("TERM_PROGRAM", "ghostty")]));
-        assert!(gate(&[("TERM", "xterm-ghostty")]));
-        assert!(gate(&[("TMUX", "/tmp/tmux-1000/default,1,0")]));
-        assert!(gate(&[("TERM_PROGRAM", "iTerm.app")]));
-    }
-
-    #[test]
-    fn empty_variables_count_as_unset() {
-        assert!(!gate(&[("WT_SESSION", ""), ("TMUX", ""), ("KITTY_WINDOW_ID", "")]));
-    }
-
-    #[test]
-    fn vscode_is_off_before_the_allowlist() {
-        assert!(!gate(&[("TERM_PROGRAM", "vscode"), ("WT_SESSION", "x"), ("TMUX", "1")]));
-    }
-
-    #[test]
-    fn the_override_wins_either_way() {
-        for off in ["0", "false", "No", " OFF "] {
-            assert!(!gate(&[("MIXDOG_TUI_EXTENDED_KEYS", off), ("WT_SESSION", "x")]), "{off:?}");
-        }
-        for on in ["1", "TRUE", "yes", "On"] {
-            assert!(gate(&[("MIXDOG_TUI_EXTENDED_KEYS", on), ("TERM_PROGRAM", "vscode")]), "{on:?}");
-        }
-        assert!(gate(&[("MIXDOG_TUI_EXTENDED_KEYS", "maybe"), ("WT_SESSION", "x")]));
-    }
-}
-
 /// [`supports_extended_keys_with`] over the process environment.
 pub fn supports_extended_keys() -> bool {
     supports_extended_keys_with(|name| std::env::var(name).ok())

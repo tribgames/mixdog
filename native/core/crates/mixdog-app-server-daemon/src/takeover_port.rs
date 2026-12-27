@@ -261,21 +261,8 @@ impl TakeoverPort for CoreTakeover {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_core_api::domain::computer::ComputerAction;
-    use mixdog_core_api::domain::computer::ComputerBackend;
-    use mixdog_core_api::domain::computer::ComputerError;
-    use mixdog_core_api::domain::computer::ComputerRequest;
-    use mixdog_core_api::domain::computer::ComputerStatus;
-    use mixdog_core_api::domain::computer::DesktopIdentity;
-    use mixdog_core_api::domain::computer::DisplayId;
-    use mixdog_core_api::domain::computer::DisplayInfo;
-    use mixdog_core_api::domain::computer::InputOutcome;
-    use mixdog_core_api::domain::computer::ScreenInput;
-    use mixdog_core_api::domain::media::MediaFrameSource;
-    use mixdog_core_api::domain::tool::ToolPart;
     use mixdog_core_base::support::testing::request;
     use mixdog_core_base::support::testing::value;
-    use mixdog_core_session::session::secret_input::GatedComputerBackend;
 
     use super::*;
 
@@ -326,44 +313,6 @@ mod tests {
         assert!(owner.begin("s3").unwrap_err().contains("(a step only the user can do)"));
         holds.end("s1");
         assert!(owner.begin("s1").is_ok());
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_browser_takeover_is_refused_with_its_own_step() {
-        let (holds, owner) = owner();
-        holds.take_with("s1", None, "t1");
-        holds.0.lock().unwrap().get_mut("s1").unwrap().step = Some("step \"the captcha\"".to_owned());
-        let refused = owner.begin("s1").unwrap_err();
-        assert!(refused.contains("the user has taken over (step \"the captcha\")"), "{refused}");
-    }
-
-    /// A backend that runs one `computer` call until told to finish.
-    struct Running(Arc<tokio::sync::Notify>);
-
-    #[async_trait]
-    impl ComputerBackend for Running {
-        async fn run(&self, _: ComputerRequest, _: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
-            self.0.notified().await;
-            Ok(Vec::new())
-        }
-        fn inject(&self, _: ScreenInput) -> Result<InputOutcome, ComputerError> {
-            Ok(InputOutcome::Applied)
-        }
-        fn release_input(&self) -> Result<u32, ComputerError> {
-            Ok(0)
-        }
-        fn input_desktop(&self) -> Option<DesktopIdentity> {
-            None
-        }
-        fn displays(&self) -> Result<Vec<DisplayInfo>, ComputerError> {
-            Ok(Vec::new())
-        }
-        fn screen_source(&self, _: DisplayId) -> Result<Box<dyn MediaFrameSource>, ComputerError> {
-            Err(ComputerError::Cancelled)
-        }
-        fn status(&self) -> ComputerStatus {
-            ComputerStatus::default()
-        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -445,64 +394,6 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert!(!owner.ready("s1", "t1").await, "an earlier takeover of the session is not the held one");
         assert!(started.elapsed() >= UNSEEN_READY);
-    }
-    /// A secret being taken over holds the browser before its takeover card is open: no card is ready on that hold.
-    #[tokio::test(start_paused = true)]
-    #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
-    async fn a_hold_without_a_card_yet_makes_no_takeover_ready() {
-        let (holds, owner) = owner();
-        holds.0.lock().unwrap().insert("s1".into(), TakeoverHold { held: true, ..TakeoverHold::default() });
-        let waiting = tokio::spawn({
-            let owner = owner.clone();
-            async move { owner.ready("s1", "t1").await }
-        });
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!waiting.is_finished(), "the card is not open yet");
-        holds.take("s1", None);
-        assert!(waiting.await.unwrap());
-    }
-    #[tokio::test(start_paused = true)]
-    #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
-    async fn a_screen_takeover_is_ready_once_computer_use_drained() {
-        let holds = Arc::new(Holds::default());
-        let lock = Arc::new(HumanOnlyLock::new(holds.clone()));
-        let owner = Arc::new(CoreTakeover::new(holds.clone()).with_computer_drain(lock.clone()));
-        let finish = Arc::new(tokio::sync::Notify::new());
-        let backend = Arc::new(GatedComputerBackend::new(Arc::new(Running(finish.clone())), lock));
-        let call =
-            tokio::spawn(async move { backend.run(ComputerRequest { action: ComputerAction::Capture, input: json!({}) }, CancellationToken::new()).await });
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        holds.take("s1", Some("step \"x\""));
-        let waiting = tokio::spawn({
-            let owner = owner.clone();
-            async move { owner.ready("s1", "t1").await }
-        });
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        assert!(!waiting.is_finished(), "a Computer Use operation is still running");
-        finish.notify_one();
-        call.await.unwrap().unwrap();
-        assert!(waiting.await.unwrap());
-        // A browser takeover never waits on Computer Use.
-        holds.take("s2", None);
-        assert!(owner.ready("s2", "t1").await);
-    }
-    #[tokio::test(start_paused = true)]
-    #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]
-    async fn the_drain_is_chosen_by_the_surface_of_the_takeover_that_is_held() {
-        let holds = Arc::new(Holds::default());
-        let lock = Arc::new(HumanOnlyLock::new(holds.clone()));
-        let owner = Arc::new(CoreTakeover::new(holds.clone()).with_computer_drain(lock.clone()));
-        let finish = Arc::new(tokio::sync::Notify::new());
-        let backend = Arc::new(GatedComputerBackend::new(Arc::new(Running(finish.clone())), lock));
-        let call =
-            tokio::spawn(async move { backend.run(ComputerRequest { action: ComputerAction::Capture, input: json!({}) }, CancellationToken::new()).await });
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        // A browser takeover is the one held; a later screen takeover of the session does not make it wait.
-        let hold = TakeoverHold { held: true, screen: Some("later".into()), names_screen: false, step: Some("s".into()), id: Some("t1".into()) };
-        holds.0.lock().unwrap().insert("s1".into(), hold);
-        assert!(owner.ready("s1", "t1").await);
-        finish.notify_one();
-        call.await.unwrap().unwrap();
     }
     #[tokio::test(start_paused = true)]
     #[allow(clippy::disallowed_methods, reason = "Test-only explicit Tokio watchdog or fixture clock; keep it independent of the product replay-time adapter.")]

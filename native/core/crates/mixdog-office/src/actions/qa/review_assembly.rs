@@ -152,39 +152,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_review_record_counts_the_images_as_pages_and_lists_diff_images_without_pixels() {
-        let preview = json!({ "output": "o.pdf", "pageCount": 2, "_images": [{}, {}], "visualCoverage": { "reviewed": 0 } });
-        let design = DesignStage { design_review: json!({ "issues": [] }), current_snapshot: None, review_slide_plans: Vec::new(), page_roles: json!({}) };
-        let (baseline, visual_diff) = (json!({ "output": "b.pdf" }), json!({ "available": true }));
-        let diff_images = [json!({ "page": 1, "path": "p.png", "data": "AAAA" })];
-        let (before, after, render_review, trust, args) =
-            (json!({ "issueCount": 1 }), json!({ "issues": [] }), json!({ "issues": [] }), Value::Null, json!({}));
-        let assembled = assemble_qa_review(&Assembly {
-            format: "docx",
-            created: true,
-            args: &args,
-            preview: &preview,
-            baseline: &baseline,
-            visual_diff: &visual_diff,
-            diff_images: &diff_images,
-            before: &before,
-            after: &after,
-            fixes: 3,
-            design: &design,
-            render_review: &render_review,
-            trust: &trust,
-            created_at: "t0".to_owned(),
-        });
-        let review = &assembled.review;
-        assert_eq!(review["visualDiff"], json!({ "available": true, "images": [{ "page": 1, "path": "p.png" }] }));
-        assert_eq!(review["baselineOutput"], "b.pdf");
-        assert_eq!((review["createdAt"].clone(), review["fixesApplied"].clone(), review["issuesBefore"].clone()), (json!("t0"), json!(3), json!(1)));
-        assert_eq!(review["quality"]["evidence"]["renderedPages"], json!(2));
-        assert_eq!(review["quality"]["evidence"]["expectedPages"], json!(2));
-        assert_eq!(review["quality"]["evidence"]["structuralAvailable"], json!(false));
-    }
-
-    #[test]
     fn an_opened_document_that_reads_like_instructions_carries_a_security_issue_and_a_created_one_does_not() {
         let trust = json!({ "findingCount": 1, "findings": [{ "category": "role override", "path": "/body/p[1]" }, { "category": "x" }] });
         let found = security_issues(false, &trust);

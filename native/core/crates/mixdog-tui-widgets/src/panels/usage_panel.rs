@@ -14,14 +14,15 @@ use mixdog_view_model::display::usage_dashboard::{compact_number, money};
 use serde_json::Value;
 
 use crate::panel_cell_text::{cells, pad_panel_cells, truncate_panel_text};
-use crate::panels::{field, items, paint_frame, put, rows_of, text_or_empty, truthy};
-use crate::{Justify, paint_split, split_row, themed};
+use crate::panels::{field, items, paint_frame, put, text_or_empty, truthy};
+use crate::{Justify, Modes, Split, paint_split, split_row, themed};
 
 /// The widest a provider label is.
 const PROVIDER_LABEL_WIDTH: usize = 28;
 const CREDIT_LABEL: &str = "Credit";
 const STATUS_SEPARATOR: &str = " \u{2502} ";
 const DAY_MS: f64 = 24.0 * 60.0 * 60_000.0;
+const HEADER_MODES: Modes = (TextWrap::Wrap, TextWrap::Wrap);
 
 /// The props of the panel.
 #[derive(Clone, Debug)]
@@ -68,9 +69,26 @@ impl<'a> UsagePanelProps<'a> {
         self.columns.saturating_sub(self.index_width() + self.label_width() + 8)
     }
 
+    /// The title, the keys the panel names (the scroll keys when `hinted`) and how the two share the header.
+    fn header(&self, hinted: bool) -> (String, String, Split) {
+        let title = text_or_empty(field(self.dashboard, "title"));
+        let title = if title.is_empty() { "Provider Quotas".to_owned() } else { title };
+        let scroll = if hinted { "\u{2191}/\u{2193} Scroll \u{b7} PgUp/PgDn Page \u{b7} " } else { "" };
+        let help = format!("{scroll}Esc Back \u{b7} /usage refresh");
+        let split = split_row(&title, &help, self.columns.saturating_sub(4), HEADER_MODES, Justify::Between);
+        (title, help, split)
+    }
+
     /// The provider rows that fit the panel: all of them when the owner did not measure it.
     fn max_provider_rows(&self) -> usize {
-        if self.panel_rows > 0 { 1.max(self.panel_rows.saturating_sub(6)) } else { self.provider_rows().len() }
+        let count = self.provider_rows().len();
+        if self.panel_rows == 0 {
+            return count;
+        }
+        // Beside the header: the border, the description and the blank above and below it.
+        let under = |hinted: bool| self.panel_rows.saturating_sub(5 + usize::from(self.header(hinted).2.rows));
+        let plain = under(false);
+        if count <= plain && !self.is_loading() && !self.is_checking() { plain } else { 1.max(under(true)) }
     }
 
     fn max_scroll_offset(&self) -> usize {
@@ -349,21 +367,16 @@ pub fn paint_usage_panel(painter: &mut Painter, x: i32, y: i32, props: &UsagePan
     let index_width = props.index_width();
     let label_width = props.label_width();
     let status_width = props.status_width();
-    let title = text_or_empty(field(props.dashboard, "title"));
-    let title = if title.is_empty() { "Provider Quotas".to_owned() } else { title };
     let subtitle = text_or_empty(field(props.dashboard, "subtitle"));
     let subtitle = if subtitle.is_empty() { "Statusline-style provider quota windows.".to_owned() } else { subtitle };
     let description = truncate_panel_text(&subtitle, columns.saturating_sub(4));
     let scroll = state.scroll_offset(props);
     let visible: &[Value] = if props.panel_rows > 0 { &rows[scroll.min(rows.len())..(scroll + props.max_provider_rows()).min(rows.len())] } else { rows };
-    let scroll_hint =
-        if props.scrollable() || props.is_loading() || props.is_checking() { "\u{2191}/\u{2193} Scroll \u{b7} PgUp/PgDn Page \u{b7} " } else { "" };
-    let help = format!("{scroll_hint}Esc Back \u{b7} /usage refresh");
-    let modes = (TextWrap::Wrap, TextWrap::Wrap);
-    let header = split_row(&title, &help, inner, modes, Justify::Between);
-    let left = (title.clone(), themed(Key::PanelTitle));
-    let right = (help.clone(), themed(Key::Subtle));
-    let mut used: u16 = 1 + paint_split(painter, cx, y + 1, &header, &left, &right, modes);
+    let hinted = props.scrollable() || props.is_loading() || props.is_checking();
+    let (title, help, header) = props.header(hinted);
+    let left = (title, themed(Key::PanelTitle));
+    let right = (help, themed(Key::Subtle));
+    let mut used: u16 = 1 + paint_split(painter, cx, y + 1, &header, &left, &right, HEADER_MODES);
     if (props.is_loading() || props.is_checking()) && rows.is_empty() {
         used += 1;
         used += put(painter, cx, y + i32::from(used), "Checking providers...", themed(Key::StatusSubtle), inner, TextWrap::Wrap);
@@ -396,160 +409,4 @@ pub fn paint_usage_panel(painter: &mut Painter, x: i32, y: i32, props: &UsagePan
     let height = props.fill_height.unwrap_or(used + 1);
     paint_frame(painter, x, y, columns, height);
     height
-}
-
-/// The rows the panel takes.
-pub fn usage_panel_rows(props: &UsagePanelProps, state: &UsagePanelState) -> u16 {
-    rows_of(props.columns, |painter| paint_usage_panel(painter, 0, 0, props, state))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mixdog_js::time::{Tz, with_local_zone};
-    use mixdog_term::frame::Grid;
-    use mixdog_term::input::decode_key;
-    use serde_json::json;
-
-    fn screen(props: &UsagePanelProps, state: &UsagePanelState, rows: u16) -> Vec<String> {
-        let mut grid = Grid::new(props.columns as u16, rows);
-        let mut painter = Painter::new(&mut grid);
-        paint_usage_panel(&mut painter, 0, 0, props, state);
-        (0..rows).map(|row| grid.row_text(row).trim_end().to_owned()).collect()
-    }
-
-    fn texts(parts: &[Part]) -> String {
-        parts.iter().map(|part| part.text.as_str()).collect()
-    }
-
-    #[test]
-    fn a_window_reads_percent_first_then_dollars_then_credits_and_marks_an_estimate() {
-        let oauth = json!({ "label": "5h", "usedPct": 17.4, "source": "oauth" });
-        assert_eq!(window_value(Some(&oauth)), ("17%".to_owned(), Key::Success));
-        let hot = json!({ "usedPct": 96, "source": "api" });
-        assert_eq!(window_value(Some(&hot)), ("96%".to_owned(), Key::Error));
-        let billing = json!({ "remainingUsd": 4.5, "source": "api" });
-        assert_eq!(window_value(Some(&billing)), ("$4.50".to_owned(), Key::Warning));
-        let spent = json!({ "usedUsd": 1.5, "limitUsd": 20, "source": "api" });
-        assert_eq!(window_value(Some(&spent)).0, "$1.50/$20");
-        let credits = json!({ "remainingCredits": 1500, "limitCredits": 20000, "usedPct": "", "source": "api" });
-        assert_eq!(window_value(Some(&credits)), ("1.5K/20K".to_owned(), Key::Success));
-        let estimate = json!({ "usedPct": 50 });
-        assert_eq!(window_value(Some(&estimate)), ("est 50%".to_owned(), Key::Warning));
-        assert_eq!(window_value(Some(&json!({ "source": "api" }))), (String::new(), Key::Subtle));
-    }
-
-    #[test]
-    fn a_reset_is_a_local_time_and_carries_the_date_from_a_day_away() {
-        let now = 1_700_000_000_000.0;
-        with_local_zone(Tz::UTC, || {
-            assert_eq!(reset_label(Some(&json!(now + 3_600_000.0)), now), "23:13");
-            assert_eq!(reset_label(Some(&json!(now + 2.0 * 86_400_000.0)), now), "11-16 22:13");
-            assert_eq!(reset_label(Some(&json!(0)), now), "");
-            assert_eq!(reset_label(Some(&json!("x")), now), "");
-        });
-        with_local_zone(Tz::Asia__Seoul, || {
-            assert_eq!(reset_label(Some(&json!(now + 3_600_000.0)), now), "08:13");
-        });
-        let local = json!({ "usedPct": 5, "resetAt": now + 1000.0, "source": "local" });
-        assert_eq!(window_reset_text(Some(&local), now), "");
-        let api = json!({ "usedPct": 5, "resetAt": now + 1000.0, "source": "api" });
-        with_local_zone(Tz::UTC, || assert!(window_reset_text(Some(&api), now).starts_with("\u{21bb} 22:")));
-    }
-
-    #[test]
-    fn a_narrow_row_keeps_the_most_used_windows_in_list_order() {
-        let row = json!({ "windows": [
-            { "label": "5h", "usedPct": 0, "source": "api" },
-            { "label": "week", "usedPct": 40, "source": "api" },
-            { "label": "month", "usedPct": 17, "source": "api" },
-        ] });
-        let parts = row_status_parts(&row, 80, 40, 0.0);
-        assert_eq!(texts(&parts), "WEEK 40% \u{2502} MONTH 17%");
-        let narrow = row_status_parts(&row, 60, 20, 0.0);
-        assert_eq!(texts(&narrow), "WEEK 40%");
-        let wide = row_status_parts(&row, 120, 60, 0.0);
-        assert_eq!(wide.len(), 3 * 3 + 2);
-    }
-
-    #[test]
-    fn a_row_without_windows_says_its_state_or_its_credit() {
-        assert_eq!(texts(&row_status_parts(&json!({ "status": "checking" }), 80, 40, 0.0)), "checking...");
-        assert_eq!(texts(&row_status_parts(&json!({ "status": "hidden" }), 80, 40, 0.0)), "-");
-        assert_eq!(texts(&row_status_parts(&json!({ "status": "hidden", "primary": "n/a" }), 80, 40, 0.0)), "n/a");
-        assert_eq!(texts(&row_status_parts(&json!({ "status": "error", "primary": "x" }), 80, 40, 0.0)), "");
-        assert_eq!(texts(&row_status_parts(&json!({ "status": "ok", "primary": "12 tokens" }), 80, 40, 0.0)), "12 tokens");
-        assert_eq!(texts(&row_status_parts(&json!({ "remainingUsd": 12.5 }), 80, 40, 0.0)), "Credit $13");
-        // Under 80 columns the credit is only shown when the row has no windows.
-        assert_eq!(texts(&row_status_parts(&json!({ "remainingUsd": 12.5 }), 60, 40, 0.0)), "Credit $13");
-        let with_window = json!({ "remainingUsd": 12.5, "windows": [{ "label": "w", "usedPct": 1, "source": "api" }] });
-        assert_eq!(texts(&row_status_parts(&with_window, 60, 40, 0.0)), "W 1%");
-        let zero = row_status_parts(&json!({ "remainingUsd": 0 }), 80, 40, 0.0);
-        assert_eq!(zero[2], Part { text: "$0".to_owned(), key: Key::Text });
-    }
-
-    #[test]
-    fn parts_are_fitted_cut_with_an_ellipsis_and_a_blank_run_is_padded() {
-        let parts = vec![part("AB", Key::Text), part(" \u{2502} ", Key::Inactive), part("CDEFGH", Key::Text)];
-        assert_eq!(texts(&fit_parts(parts.clone(), 20)), "AB \u{2502} CDEFGH");
-        assert_eq!(texts(&fit_parts(parts.clone(), 8)), "AB \u{2502} CD\u{2026}");
-        assert_eq!(texts(&fit_parts(vec![part("AB", Key::Text), part("   ", Key::Text)], 4)), "AB  ");
-        assert_eq!(texts(&fit_parts(parts, 0)), "");
-    }
-
-    #[test]
-    fn the_panel_lists_providers_loads_and_says_when_there_are_none() {
-        let dashboard = json!({ "title": "Quotas", "subtitle": "Per provider", "rows": [
-            { "id": "a", "label": "Anthropic", "windows": [{ "label": "5h", "usedPct": 12, "source": "api" }] },
-            { "id": "b", "status": "checking" },
-        ] });
-        let mut props = UsagePanelProps::new(Some(&dashboard));
-        props.columns = 80;
-        let lines = screen(&props, &UsagePanelState::new(), 10);
-        assert!(lines[1].contains("Quotas") && lines[1].contains("Esc Back \u{b7} /usage refresh"));
-        assert!(lines[3].contains("Per provider"));
-        assert!(lines[5].starts_with("\u{2502} 1. Anthropic") && lines[5].contains("5H 12%"), "{}", lines[5]);
-        assert!(lines[6].contains("2. b") && lines[6].contains("checking..."), "{}", lines[6]);
-        assert_eq!(usage_panel_rows(&props, &UsagePanelState::new()), 8);
-        let empty = json!({ "rows": [] });
-        let mut none = UsagePanelProps::new(Some(&empty));
-        assert!(screen(&none, &UsagePanelState::new(), 8)[6].contains("No providers configured."));
-        none.loading = true;
-        let loading = screen(&none, &UsagePanelState::new(), 8);
-        assert!(loading[3].contains("Checking providers...") && loading[1].contains("Scroll"));
-    }
-
-    #[test]
-    fn the_rows_scroll_by_line_and_page_inside_the_measured_panel() {
-        let rows: Vec<Value> = (0..10).map(|n| json!({ "id": format!("p{n}"), "status": "local" })).collect();
-        let dashboard = json!({ "rows": rows });
-        let mut props = UsagePanelProps::new(Some(&dashboard));
-        props.panel_rows = 10;
-        // Four provider rows fit; six hidden.
-        assert_eq!(props.max_provider_rows(), 4);
-        let mut state = UsagePanelState::new();
-        let press = |state: &mut UsagePanelState, sequence: &str| {
-            let (_, key) = decode_key(sequence);
-            state.handle_key(&key, &props);
-        };
-        press(&mut state, "\x1b[B");
-        assert_eq!(state.scroll_offset(&props), 1);
-        press(&mut state, "\x1b[6~");
-        assert_eq!(state.scroll_offset(&props), 5);
-        press(&mut state, "\x1b[6~");
-        assert_eq!(state.scroll_offset(&props), 6);
-        press(&mut state, "\x1b[H");
-        assert_eq!(state.scroll_offset(&props), 0);
-        press(&mut state, "\x1b[F");
-        assert_eq!(state.scroll_offset(&props), 6);
-        press(&mut state, "\x1b[5~");
-        assert_eq!(state.scroll_offset(&props), 2);
-        let lines = screen(&props, &state, 12);
-        assert!(lines[5].contains("3.") && lines[5].contains("p2"), "{}", lines[5]);
-        let mut loading = props.clone();
-        loading.loading = true;
-        let mut other = UsagePanelState::new();
-        other.handle_key(&decode_key("\x1b[B").1, &loading);
-        assert_eq!(other.scroll_offset(&loading), 0);
-    }
 }

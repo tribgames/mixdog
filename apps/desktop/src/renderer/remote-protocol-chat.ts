@@ -116,7 +116,7 @@ export interface ChatShared {
   /** The lane of capability-route.ts, built on the connection this client is. */
   lane: ChatLane;
   coreErrorForWindow(error: unknown): unknown;
-  /** `normalizedProviderModels` (main/desktop-support.ts): Node's host shaped the daemon's catalog rows with it. */
+  /** `normalizedProviderModels` (shared/desktop-transcript-limits.ts): Node's host shaped the daemon's catalog rows with it. */
   normalizedProviderModels(rows: unknown): DesktopModelOption[];
   /** `sessionStateOf` (protocol-client): the `SessionSnapshot` of a thread this client folds. */
   sessionStateOf(threadId: string): SessionSnapshot | undefined;

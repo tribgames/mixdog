@@ -47,8 +47,9 @@ fn end_externally(pid: u32) {
     status.unwrap();
 }
 
+/// An abort ends the wait with `false` (`waitForShellDescendants`), not with a confirmation: the survivor is still there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_survivor_is_listed_and_its_end_wakes_the_waiter() {
+async fn a_survivor_is_listed_an_abort_confirms_nothing_and_its_end_wakes_the_waiter() {
     let m = manager();
     let watch = ProcessSurvivors::new(m.clone());
     let h = handle("survivor-wait");
@@ -57,6 +58,17 @@ async fn a_survivor_is_listed_and_its_end_wakes_the_waiter() {
     let report = watch.survivors(&h).expect("the sleeper outlived its command");
     assert!(report.reachable);
 
+    let abort = CancellationToken::new();
+    let aborted = tokio::spawn({
+        let (watch, h, abort) = (watch.clone(), h.clone(), abort.clone());
+        async move { watch.wait_gone(&h, &abort).await }
+    });
+    abort.cancel();
+    let confirmed = mixdog_rt::time::timeout(Duration::from_secs(10), aborted).await.expect("the abort ends the wait").unwrap();
+    assert!(!confirmed, "an aborted wait confirms nothing");
+    assert!(pid_alive(sleeper), "aborting a wait does not touch the survivor");
+    assert!(watch.survivors(&h).is_some());
+    assert!(!watch.wait_gone(&h, &abort).await, "an abort already raised answers false at once");
     let waiter = tokio::spawn({
         let (watch, h) = (watch.clone(), h.clone());
         async move { watch.wait_gone(&h, &CancellationToken::new()).await }
@@ -161,27 +173,6 @@ async fn replay_limit_does_not_discard_live_survivor_ownership() {
     assert!(still_owned);
     assert!(killed.unwrap());
     assert!(watch.survivors(&old).is_none());
-}
-
-/// An abort ends the wait with `false` (`waitForShellDescendants`), not with a confirmation: the survivor is still there.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_abort_ends_the_wait_unconfirmed_and_leaves_the_survivor_running() {
-    let m = manager();
-    let watch = ProcessSurvivors::new(m.clone());
-    let h = handle("survivor-abort");
-    let sleeper = run_and_find_sleeper(&m, &h).await;
-    let abort = CancellationToken::new();
-    let waiter = tokio::spawn({
-        let (watch, h, abort) = (watch.clone(), h.clone(), abort.clone());
-        async move { watch.wait_gone(&h, &abort).await }
-    });
-    abort.cancel();
-    let confirmed = mixdog_rt::time::timeout(Duration::from_secs(10), waiter).await.expect("the abort ends the wait").unwrap();
-    assert!(!confirmed, "an aborted wait confirms nothing");
-    assert!(pid_alive(sleeper), "aborting a wait does not touch the survivor");
-    assert!(watch.survivors(&h).is_some());
-    assert!(!watch.wait_gone(&h, &abort).await, "an abort already raised answers false at once");
-    end_externally(sleeper);
 }
 
 /// A process this test starts outside the command's job, attached to the root's console: the console host then outlives the

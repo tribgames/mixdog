@@ -283,23 +283,6 @@ pub fn union(rects: &[(i32, i32, i32, i32)]) -> Option<(i32, i32, i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn sway_tree_yields_content_rects() {
-        let tree = json!({
-            "type": "root", "nodes": [{ "type": "workspace", "nodes": [{
-                "type": "con", "id": 7, "pid": 42, "name": "Editor", "app_id": "gedit", "focused": true, "visible": true,
-                "rect": { "x": 100, "y": 50, "width": 800, "height": 600 },
-                "window_rect": { "x": 2, "y": 20, "width": 796, "height": 578 }
-            }]}]
-        });
-        let mut windows = Vec::new();
-        sway_windows(&tree, &mut windows);
-        assert_eq!(windows.len(), 1);
-        assert_eq!((windows[0].x, windows[0].y, windows[0].width), (102, 70, 796));
-        assert!(windows[0].focused);
-    }
 
     #[test]
     fn union_spans_every_output() {

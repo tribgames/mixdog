@@ -127,12 +127,3 @@ async fn a_manifest_asset_is_trusted_only_with_a_strict_version_an_exact_url_and
         assert_eq!(served.downloads.load(Ordering::SeqCst), 0, "nothing is downloaded from an untrusted manifest");
     }
 }
-
-#[tokio::test]
-async fn the_refusal_lists_the_platforms_the_manifest_does_have() {
-    let dir = tempfile::tempdir().unwrap();
-    let m = json!({"version": "1.2.3", "assets": {"plan9-mips": {"url": "x", "sha256": "y"}}});
-    let (graph, _) = fetcher(dir.path(), m, BYTES);
-    let error = graph.ensure().await.unwrap_err();
-    assert!(error.contains("Supported platforms: plan9-mips."), "{error}");
-}

@@ -1,9 +1,7 @@
 # Dead code removal
 
-Read this before removing any unused symbol, file, or dependency. A tool
-report is a candidate list, never proof: exports reached through dynamic
-import, reflection, string lookup, templates, or configuration look unused
-to every scanner.
+Read this before removing any unused symbol, file, or package. A tool report is
+a candidate list, never proof.
 
 ## Candidates
 
@@ -22,24 +20,30 @@ never route one through `tidy` (they are not tidy engines):
 Do not add stricter compiler flags for a routine cleanup.
 
 An import the project cannot resolve, or one whose package is absent from the
-manifest, is not dead code but a phantom dependency: report it under "Bugs
-found" and never settle it by installing the package.
+manifest, is not dead code but a phantom dependency: report it as a defect and
+never settle it by installing the package.
 
 ## Verify every candidate
 
+Trace each candidate towards a supported entry point. A trace that reaches one
+keeps it; only a finished search that finds none is evidence that it is dead.
+
 1. `code_graph mode:references symbols:[name]` — zero references outside the
    declaration is the first gate, not the last.
-2. Search the symbol name and module path across the repository, including
-   tests, configs, templates, docs, JSON/YAML, and string literals. Classify
-   hits against the actual declaration:
+2. Search the symbol name and module path across the repository, string literals
+   included, and where callers stand outside the imports: CI files (hidden
+   folders) and their inline code, Makefiles, Dockerfiles, scripts, configs,
+   templates, code generation, plugins, remote flags, files kept only as a
+   compiled check. Classify hits against the actual declaration:
    - A resolved call, import, registry entry, or executable string/template
-     lookup is a consumer; keep the symbol.
-   - A test or documentation may establish a supported contract. An example,
-     historical comment, or unrelated same-spelled name is not itself a live
-     dynamic reference; inspect its meaning instead of counting text matches.
-   - An unresolved dynamic lookup blocks deletion; neither zero static
-     references nor an ambiguous textual hit settles it.
-     Reading consumers outside the selected area does not authorize editing them.
+     lookup from live code is a consumer; keep the symbol.
+   - A test or documentation may establish a supported contract; an example,
+     historical comment, or unrelated same-spelled name is no consumer.
+   - Only tests reach it: if the behavior is required, report the missing
+     wiring; if separate evidence shows it is not, the tests go with it.
+   - An unresolved dynamic lookup blocks deletion.
+
+   Reading consumers outside the selected area does not authorize editing them.
 3. Apply the never-dead list below.
 4. Verify removal has no required side effects. Unread variables can have
    effectful initializers, and the last unused import binding can still load a
@@ -52,8 +56,6 @@ found" and never settle it by installing the package.
   `package.json` `exports`/`main`/`bin` targets, framework-discovered files
   (routes, migrations, plugins, fixtures).
 - Public API of a library package: any export from the package entry.
-- Symbols referenced by tests — tests are consumers; delete the test first
-  only when the behavior itself is being removed on separate evidence.
 - `@public`/`@api` annotated symbols, registry or factory tables
   (`create…Tool`, `register…`), event names, wire strings, config keys.
 - Feature-flag rollback paths that a comment or docs name as intentional;
@@ -85,11 +87,16 @@ evidence. Apply this procedure before classifying an old path as dead:
 1. Unused imports and locals (SAFE only after usage and side-effect verification).
 2. Unused private functions, methods, constants (SAFE once verified).
 3. Unused exports (CAREFUL) — after the never-dead check.
-4. Orphan files (CAREFUL) — a file nobody imports; delete whole, then grep
-   for its path in configs and docs.
-5. Dependencies in `package.json` / `pyproject.toml` (CAREFUL) — last, after
-   the code that used them is gone; keep the lockfile consistent through the
-   project's own package manager.
+4. Orphan files (CAREFUL) — first prove that the file has no runtime or build
+   duty by searching for its path and name as in step 2 above; then delete it
+   whole.
+5. Packages (CAREFUL) — last, after the code that used them is gone. Manifests
+   and lockfile are in scope here. Check aliases, binaries, peer packages,
+   plugins, drivers, type packages, workspaces and CI; remove through the
+   project's own package manager, look at the lockfile's difference, and verify
+   the build.
+
+For a large removal, a reader who removed nothing checks the consumers again.
 
 Group edits by file so one batch never touches a file another batch edits.
 Verification and rollback follow the skill body (section 5). Record usage and

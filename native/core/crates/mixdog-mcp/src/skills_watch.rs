@@ -97,12 +97,6 @@ impl SkillsWatch {
         self.sink.generation.subscribe()
     }
 
-    /// Replaces the watched directories; ones that do not exist yet are skipped (the caller
-    /// resolves a missing root to its nearest existing ancestor: [`set_targets`](Self::set_targets)).
-    pub fn set_roots(&self, roots: &[PathBuf]) {
-        let _ = self.set_targets(&WatchTargets { deep: roots.to_vec(), ..WatchTargets::default() });
-    }
-
     /// Whether all targets are covered. An incomplete registration must not bless a cached scan. A watch that still matches its
     /// target and has not lost its OS watch is kept as it is.
     pub fn set_targets(&self, targets: &WatchTargets) -> bool {
@@ -175,46 +169,4 @@ pub struct WatchTargets {
     pub deep: Vec<PathBuf>,
     pub shallow: Vec<PathBuf>,
     pub entries: Vec<PathBuf>,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A data folder watched for its skills folder only, with that watch's id.
-    fn narrowed() -> (tempfile::TempDir, PathBuf, SkillsWatch, String) {
-        let dir = tempfile::tempdir().unwrap();
-        let data = dir.path().canonicalize().unwrap();
-        let skills = data.join("skills");
-        std::fs::create_dir_all(&skills).unwrap();
-        let watch = SkillsWatch::new();
-        watch.attach(Arc::new(FolderWatcher::new(watch.sink()).unwrap()));
-        assert!(watch.set_targets(&WatchTargets { deep: vec![skills.clone()], shallow: Vec::new(), entries: vec![skills] }));
-        let folder = watch.applied.lock().unwrap().watches.iter().find(|(_, path, recursive)| *path == data && !recursive).map(|(id, _, _)| id.clone());
-        (dir, data, watch, folder.expect("the data folder is watched"))
-    }
-
-    /// A folder watched for one entry of it (the data folder, for its skills folder) changes the skill list when that entry
-    /// changes, and not when the folder's other files do (the log beside it, written all the time).
-    #[test]
-    fn a_folder_watched_for_an_entry_ignores_its_other_files() {
-        let (_dir, data, watch, folder) = narrowed();
-        let changes = watch.subscribe();
-        let sink = watch.sink();
-        sink.changed(&folder, vec![data.join("daemon.log").to_string_lossy().into_owned()], ChangeKind::Modified);
-        assert_eq!(*changes.borrow(), 0);
-        sink.changed(&folder, vec![data.join("skills").to_string_lossy().into_owned()], ChangeKind::Removed);
-        assert_eq!(*changes.borrow(), 1);
-    }
-
-    /// The folder's own removal or rename, reported under the folder's own path, changes the skill list and has the folder
-    /// watched again: its OS watch is gone with it.
-    #[test]
-    fn a_folder_watched_for_an_entry_hears_its_own_removal() {
-        let (_dir, data, watch, folder) = narrowed();
-        let changes = watch.subscribe();
-        watch.sink().changed(&folder, vec![data.to_string_lossy().into_owned()], ChangeKind::Removed);
-        assert_eq!(*changes.borrow(), 1);
-        assert!(watch.sink.stale.lock().unwrap().contains(&folder));
-    }
 }

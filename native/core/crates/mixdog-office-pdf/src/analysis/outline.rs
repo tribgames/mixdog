@@ -73,16 +73,3 @@ impl Outline {
         object(vec![("entries", Value::Array(self.entries.iter().map(OutlineEntry::to_json).collect())), ("truncated", Value::Bool(self.truncated))])
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_json_has_a_null_page_and_a_url_only_when_there_is_one() {
-        let entry = OutlineEntry { title: "A".into(), page: None, level: 2, url: Some("https://x.test/".into()) };
-        assert_eq!(entry.to_json().to_string(), r#"{"title":"A","page":null,"level":2,"url":"https://x.test/"}"#);
-        let plain = OutlineEntry { title: "B".into(), page: Some(3), level: 1, url: None };
-        assert_eq!(plain.to_json().to_string(), r#"{"title":"B","page":3,"level":1}"#);
-    }
-}

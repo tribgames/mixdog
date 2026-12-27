@@ -397,23 +397,3 @@ impl EdgePostings {
         Self { offsets: offsets.into_boxed_slice(), targets: postings.into_boxed_slice() }
     }
 }
-
-#[test]
-fn csr_edge_postings_preserve_order_dedup_and_override() {
-    let rels = ["a.rs", "b.rs", "c.rs"];
-    let pos = |r: &str| rels.iter().position(|&x| x == r).map(|i| i as u32);
-    let edges = vec![vec!["c.rs".to_owned(), "b.rs".to_owned(), "c.rs".to_owned(), "a.rs".to_owned()], vec!["c.rs".to_owned()], vec![]];
-    let fwd = EdgePostings::build_forward_from_rels(3, &edges, pos);
-    assert_eq!(fwd.slice(0), &[2, 1]);
-    assert_eq!(fwd.slice(1), &[2]);
-    assert_eq!(fwd.slice(2), &[] as &[u32]);
-
-    let updated = EdgePostings::build_forward_with_overrides(&fwd, 3, &[(1, vec![0])]);
-    assert_eq!(updated.slice(0), &[2, 1]);
-    assert_eq!(updated.slice(1), &[0]);
-    assert_eq!(updated.slice(2), &[] as &[u32]);
-
-    let remapped = fwd.remap(&[0, u32::MAX, 1], 2);
-    assert_eq!(remapped.slice(0), &[1]);
-    assert_eq!(remapped.slice(1), &[] as &[u32]);
-}

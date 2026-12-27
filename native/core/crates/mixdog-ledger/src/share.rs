@@ -1,9 +1,11 @@
-//! What the shared statistics keep in the ledger while the person takes part: the consent, the requests counted for the
-//! next reports, the reports waiting to be sent and the last published files.
+//! What the shared statistics keep in the ledger: the consent, the requests counted for the next reports and the reports waiting
+//! to be sent while the person takes part, the ticket for taking part again, and the last published files.
 //!
 //! All of it is rows of `metadata` under `share:`, so an earlier release opens the ledger as before and leaves them alone.
 //! A request is counted by one insert inside the transaction that records it, which adds nothing while there is no consent.
 //! Every change here is one immediate transaction: several cores may share the ledger, and each decides from what is stored.
+
+use std::collections::BTreeSet;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -30,9 +32,10 @@ const LEASE_MS: i64 = 120_000;
 const STATE: &str = "share:ctl:state";
 const RETRY: &str = "share:ctl:retry";
 const LEASE: &str = "share:ctl:lease";
-/// The number of the last report of this consent. It only grows, so of two reports of a day the later one is known.
+/// The number of the last report. It only grows, over a leaving too, so of two reports of a day the later one is known.
 const REVISION: &str = "share:ctl:revision";
-const DROP: &str = "share:ctl:drop:";
+/// [`Kept`]
+const KEPT: &str = "share:ctl:kept";
 const REPORT: &str = "share:out:";
 const PUBLISHED: &str = "share:pub:";
 /// [`Asked`]
@@ -161,6 +164,14 @@ fn insert(tx: &Transaction, ts: i64, id: &str, counted: &Counted) -> Result<()> 
     Ok(())
 }
 
+/// Changes what is counted of a record whose stored figures were corrected, if it still is.
+pub(crate) fn recount(tx: &Transaction, ts: i64, id: &str, change: impl FnOnce(&mut Counted)) -> Result<()> {
+    let key = format!("{}:{id}", row_key(ts));
+    let Some(mut counted) = get::<Counted>(tx, &key)? else { return Ok(()) };
+    change(&mut counted);
+    put(tx, &key, &counted)
+}
+
 /// The tasks that ended since: their run ends after its last request is counted, so they ride on the next write.
 fn count_ends(tx: &Transaction, ended: Vec<mixdog_rt::uses::Ended>) -> Result<()> {
     ended.into_iter().try_for_each(|end| {
@@ -188,6 +199,18 @@ pub struct Ticket {
     pub secret: String,
 }
 
+/// The ticket while nobody takes part: joining again goes on with it, so that the server replaces what it has of a day.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    ticket: Ticket,
+    /// [`State::skew`], which was learned with it.
+    skew: i64,
+    /// [`State::closed`]. Not the last day alone: a report that waited at leaving was not sent, and nothing may have been told of
+    /// the days before a consent.
+    #[serde(default)]
+    closed: BTreeSet<i64>,
+}
+
 /// The consent; it is there exactly while the person takes part.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,9 +234,14 @@ pub struct State {
     /// The last day whose report has its [`Measured`].
     #[serde(default)]
     pub measured: i64,
-    /// What was used before the consent is still to be told ([`earlier`]). No day is closed until then.
+    /// What was used before the consent, or told under a ticket that was lost, is still to be told ([`earlier`]). No day is closed
+    /// until then.
     #[serde(default)]
     pub earlier: bool,
+    /// The last days whose closed report was handed to the network under the ticket, or needed none. None in a consent an earlier
+    /// build began ([`closed_days`]).
+    #[serde(default)]
+    pub closed: Option<BTreeSet<i64>>,
 }
 
 impl State {
@@ -329,8 +357,6 @@ pub struct Closed {
 pub struct Control {
     pub state: Option<State>,
     pub retry: Retry,
-    /// Tickets of a withdrawn consent the server has not confirmed deleting.
-    pub drops: Vec<Ticket>,
     /// The reports not taken yet, the oldest day first.
     pub reports: Vec<(i64, Sealed)>,
 }
@@ -385,9 +411,8 @@ fn under(conn: &Connection, prefix: &str) -> Result<Vec<(String, String)>> {
 }
 
 pub fn control(conn: &Connection) -> Result<Control> {
-    let drops = under(conn, DROP)?.into_iter().map(|(id, secret)| Ticket { id, secret }).collect();
     let reports = under(conn, REPORT)?.into_iter().filter_map(|(day, sealed)| Some((day.parse().ok()?, serde_json::from_str(&sealed).ok()?))).collect();
-    Ok(Control { state: get(conn, STATE)?, retry: get(conn, RETRY)?.unwrap_or_default(), drops, reports })
+    Ok(Control { state: get(conn, STATE)?, retry: get(conn, RETRY)?.unwrap_or_default(), reports })
 }
 
 /// Hands `each` what was counted from `from` up to `to`, with its time, the oldest first.
@@ -592,16 +617,20 @@ pub fn count_earlier(conn: &mut Connection, epoch: &str, rows: &[(i64, String, C
     within(conn, epoch, |tx, state| if state.earlier { rows.iter().try_for_each(|(at, id, row)| insert(tx, *at, id, row)) } else { Ok(()) })
 }
 
-/// Keeps the reports of the days up to `last`, those before the consent, for sending at once. That happens once.
+/// Keeps the reports of the days up to `last`, those before the open one, for sending at once. That happens once.
 pub fn tell_earlier(conn: &mut Connection, epoch: &str, last: i64, now: i64, reports: &[(i64, String)]) -> Result<()> {
     within(conn, epoch, |tx, state| {
         if !std::mem::take(&mut state.earlier) {
             return Ok(());
         }
         for (day, body) in reports {
-            put(tx, &format!("{REPORT}{day:07}"), &Sealed { body: body.clone(), due: now, revision: next_revision(tx)? })?;
+            // One that waits since the day was counted says more.
+            if !waits(tx, *day)? {
+                put(tx, &format!("{REPORT}{day:07}"), &Sealed { body: body.clone(), due: now, revision: next_revision(tx)? })?;
+            }
         }
         state.sealed = state.sealed.max(last);
+        close(tx, state, last - LATE_DAYS + 1..=last)?;
         delete_range(tx, ROW, &row_key(state.end_of(last)))
     })
 }
@@ -664,25 +693,31 @@ fn within(conn: &mut Connection, epoch: &str, change: impl FnOnce(&Transaction, 
     Ok(tx.commit()?)
 }
 
-/// Records the consent; one that stands is left as it is. Yesterday stays open too, for a server whose day is behind this
-/// PC's: with nothing counted of it, it has no report.
+/// Records the consent, with the ticket of the last one if it was kept; one that stands is left as it is. Yesterday stays open
+/// too, for a server whose day is behind this PC's: with nothing counted of it, it has no report.
 pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if get::<State>(&tx, STATE)?.is_none() {
         forget(&tx)?;
         delete(&tx, RETRY)?;
-        let sealed = now.div_euclid(DAY_MS) - 2;
-        let state = State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed, told: None, measured: 0, earlier: true };
+        let (ticket, skew, closed) = get::<Kept>(&tx, KEPT)?.map_or_else(Default::default, |kept| (Some(kept.ticket), kept.skew, kept.closed));
+        delete(&tx, KEPT)?;
+        let sealed = (now + skew).div_euclid(DAY_MS) - 2;
+        let state =
+            State { epoch: epoch.to_owned(), since: now, ticket, skew, noted: now, sealed, told: None, measured: 0, earlier: true, closed: Some(closed) };
         put(&tx, STATE, &state)?;
     }
     Ok(tx.commit()?)
 }
 
-/// Withdraws the consent: what was counted and not sent goes, and the ticket waits for its deletion on the server.
+/// Withdraws the consent: what was counted and not sent goes, and the ticket is kept unused.
 pub fn leave(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if let Some(ticket) = get::<State>(&tx, STATE)?.and_then(|state| state.ticket) {
-        owe_deletion(&tx, &ticket)?;
+    if let Some(state) = get::<State>(&tx, STATE)? {
+        let closed = closed_days(&tx, &state)?;
+        if let Some(ticket) = state.ticket {
+            put(&tx, KEPT, &Kept { ticket, skew: state.skew, closed })?;
+        }
     }
     delete(&tx, STATE)?;
     delete(&tx, RETRY)?;
@@ -692,38 +727,83 @@ pub fn leave(conn: &mut Connection) -> Result<()> {
 }
 
 fn forget(conn: &Connection) -> Result<()> {
-    delete(conn, REVISION)?;
     delete(conn, MEASURED)?;
     [ROW, CODE, SPENT].iter().try_for_each(|prefix| delete_all(conn, prefix))
 }
 
-fn owe_deletion(conn: &Connection, ticket: &Ticket) -> Result<()> {
-    conn.prepare_cached("INSERT OR REPLACE INTO metadata VALUES (?1,?2)")?.execute([format!("{DROP}{}", ticket.id), ticket.secret.clone()])?;
+fn waits(conn: &Connection, day: i64) -> Result<bool> {
+    Ok(get::<Sealed>(conn, &format!("{REPORT}{day:07}"))?.is_some())
+}
+
+fn closed_days(conn: &Connection, state: &State) -> Result<BTreeSet<i64>> {
+    if let Some(closed) = &state.closed {
+        return Ok(closed.clone());
+    }
+    without_waiting(conn, state.day_of(state.since).max(state.sealed - LATE_DAYS)..=state.sealed)
+}
+
+fn without_waiting(conn: &Connection, days: std::ops::RangeInclusive<i64>) -> Result<BTreeSet<i64>> {
+    let mut without = BTreeSet::new();
+    for day in days {
+        if !waits(conn, day)? {
+            without.insert(day);
+        }
+    }
+    Ok(without)
+}
+
+/// Notes that `days` are closed; those with a report are when it is sent ([`hand_over`]).
+fn close(conn: &Connection, state: &mut State, days: std::ops::RangeInclusive<i64>) -> Result<()> {
+    let mut closed = closed_days(conn, state)?;
+    closed.extend(without_waiting(conn, days)?);
+    closed.retain(|day| *day >= state.sealed - LATE_DAYS);
+    state.closed = Some(closed);
     Ok(())
 }
 
-/// Keeps a ticket the server issued. One that came after its consent was withdrawn, or beside another, is to be deleted.
-pub fn issued(conn: &mut Connection, epoch: &str, ticket: &Ticket) -> Result<()> {
+/// The report of the closed `day` is about to be sent, and counts as told from here on, whatever becomes of the consent before the
+/// answer; `false` where it was withdrawn.
+pub fn hand_over(conn: &mut Connection, epoch: &str, day: i64) -> Result<bool> {
+    let mut stands = false;
+    within(conn, epoch, |tx, state| {
+        let mut closed = closed_days(tx, state)?;
+        closed.insert(day);
+        state.closed = Some(closed);
+        stands = true;
+        Ok(())
+    })?;
+    Ok(stands)
+}
+
+/// Keeps a ticket the server issued, and follows the clock its answer told. One that came after the consent was withdrawn waits
+/// for the next; one beside another was never used and goes.
+pub fn issued(conn: &mut Connection, ticket: Ticket, server_now: Option<i64>, now: i64) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    match get::<State>(&tx, STATE)?.filter(|state| state.epoch == epoch && state.ticket.is_none()) {
-        Some(state) => put(&tx, STATE, &State { ticket: Some(ticket.clone()), ..state })?,
-        None => owe_deletion(&tx, ticket)?,
+    match get::<State>(&tx, STATE)? {
+        Some(mut state) if state.ticket.is_none() => {
+            state.ticket = Some(ticket);
+            if let Some(server_now) = server_now {
+                set_clock(&tx, &mut state, server_now, now)?;
+            }
+            put(&tx, STATE, &state)?;
+        }
+        None if get::<Kept>(&tx, KEPT)?.is_none() => {
+            put(&tx, KEPT, &Kept { ticket, skew: server_now.map_or(0, |server_now| server_now - now), closed: BTreeSet::new() })?;
+        }
+        _ => {}
     }
     Ok(tx.commit()?)
 }
 
-/// The server does not know the ticket any more, nor what was told under it; the next report asks for another.
+/// The server does not know the ticket any more, nor what was told under it: the next report asks for another, and the last days
+/// are told again.
 pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
     within(conn, epoch, |_, state| {
         if state.ticket.take_if(|ticket| ticket.id == id).is_some() {
-            state.told = None;
+            (state.told, state.earlier, state.closed) = (None, true, Some(BTreeSet::new()));
         }
         Ok(())
     })
-}
-
-pub fn dropped(conn: &mut Connection, id: &str) -> Result<()> {
-    delete(conn, &format!("{DROP}{id}"))
 }
 
 /// Closes the days up to `last`: their reports wait to be sent, and what was counted of them goes, as does the code that was
@@ -742,6 +822,7 @@ pub fn seal(conn: &mut Connection, epoch: &str, from: i64, last: i64, days: &[(i
             }
         }
         state.sealed = last;
+        close(tx, state, from + 1..=last)?;
         for prefix in [CODE, SPENT] {
             delete_range(tx, prefix, &format!("{prefix}{:07}", last - KEPT_DAYS + 1))?;
         }
@@ -790,27 +871,38 @@ pub fn settled(conn: &mut Connection, epoch: &str, day: i64, revision: u64) -> R
 /// Follows the server's clock. While this PC's ran ahead, days were closed too early. The report of the server's own day waits
 /// for its end, without what is still to come of it: a closed day is not opened again. Those of days after it go.
 pub fn follow_clock(conn: &mut Connection, epoch: &str, server_now: i64, now: i64) -> Result<()> {
-    within(conn, epoch, |tx, state| {
-        // The server tells whole seconds, and its answer took its time.
-        if (server_now - now - state.skew).abs() <= 60_000 {
-            return Ok(());
-        }
-        state.skew = server_now - now;
-        let today = server_now.div_euclid(DAY_MS);
-        if state.sealed >= today {
-            state.sealed = today;
-            delete_range(tx, &format!("{REPORT}{:07}", today + 1), &after(REPORT))?;
-            let early = format!("{REPORT}{today:07}");
-            if let Some(report) = get::<Sealed>(tx, &early)? {
-                put(tx, &early, &Sealed { due: report.due.max(state.end_of(today)), ..report })?;
-            }
-        }
-        delete_range(tx, &row_key(state.end_of(today)), &after(ROW))
-    })
+    within(conn, epoch, |tx, state| set_clock(tx, state, server_now, now))
 }
 
-pub fn retry(conn: &mut Connection, retry: Retry) -> Result<()> {
-    if retry == Retry::default() { delete(conn, RETRY) } else { put(conn, RETRY, &retry) }
+fn set_clock(tx: &Transaction, state: &mut State, server_now: i64, now: i64) -> Result<()> {
+    // The server tells whole seconds, and its answer took its time.
+    if (server_now - now - state.skew).abs() <= 60_000 {
+        return Ok(());
+    }
+    state.skew = server_now - now;
+    let today = server_now.div_euclid(DAY_MS);
+    if state.sealed >= today {
+        state.sealed = today;
+        if let Some(closed) = &mut state.closed {
+            closed.retain(|day| *day <= today);
+        }
+        delete_range(tx, &format!("{REPORT}{:07}", today + 1), &after(REPORT))?;
+        let early = format!("{REPORT}{today:07}");
+        if let Some(report) = get::<Sealed>(tx, &early)? {
+            put(tx, &early, &Sealed { due: report.due.max(state.end_of(today)), ..report })?;
+        }
+    }
+    delete_range(tx, &row_key(state.end_of(today)), &after(ROW))
+}
+
+/// Nothing is asked before `retry`; the closed day whose report was not taken, if it was one, waits on.
+pub fn retry(conn: &mut Connection, epoch: &str, untaken: Option<i64>, retry: Retry) -> Result<()> {
+    within(conn, epoch, |tx, state| {
+        if let (Some(day), Some(closed)) = (untaken, &mut state.closed) {
+            closed.remove(&day);
+        }
+        if retry == Retry::default() { delete(tx, RETRY) } else { put(tx, RETRY, &retry) }
+    })
 }
 
 #[derive(Serialize, Deserialize)]
