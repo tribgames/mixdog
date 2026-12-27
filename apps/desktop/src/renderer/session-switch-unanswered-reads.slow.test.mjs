@@ -32,7 +32,7 @@ const cards = (p) =>
     };
   });
 test('a cold return to a session whose changed files are no longer held never blocks on unanswered reads, and fills in place when they answer', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   await p.act(withChanges);
   await p.act(() => window.rig.ws.open(window.rig.ws.session('A')));
   await p.act(() => window.rig.openAt('A', 'A-u40'));
@@ -109,7 +109,7 @@ async function lastTurnEndsReadDiffering(p, extra = { path: 'build/out.js', outs
 }
 
 test('a held card with an unshown revertable file blocks whole-turn Undo until revealed via Show 1 more file', async (t) => {
-  const p = await rig(t);
+  const p = await rig(t, { virtualTime: true });
   await lastTurnEndsReadDiffering(p, 'src/extra.ts');
   await p.act(() => window.rig.wheel('pane-1', -40));
   await p.frames(({ core }) => core.answerReads(), { count: 12 });
