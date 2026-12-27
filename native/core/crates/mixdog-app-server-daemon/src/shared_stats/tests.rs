@@ -610,6 +610,13 @@ async fn a_ledger_of_an_earlier_build_goes_on() {
     assert_eq!(sent, [("2026-03-07".to_owned(), 1), ("2026-03-10".to_owned(), 2)]);
 }
 
+/// Leaves what was told last as a build that measured another way told it.
+fn told_measuring_otherwise(rig: &Rig) {
+    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
+    let other = r#"UPDATE metadata SET value=replace(value,'\"measure\":','\"measure\":9') WHERE key='share:ctl:state'"#;
+    assert_eq!(conn.execute(other, []).unwrap(), 1);
+}
+
 /// Provider, plan and week of the accounts in a report.
 fn accounts_in(body: &Value) -> Vec<(&str, &str, u64)> {
     let plans = body["plans"].as_array().unwrap();
@@ -647,10 +654,7 @@ async fn every_connected_account_has_a_row_in_every_report_used_or_not() {
     assert_eq!(rig.reports().len(), told.len());
 
     // After an update that measures another way they are read anew, though the day is not over.
-    let conn = Connection::open(rig.dir.path().join("ledger.sqlite")).unwrap();
-    let other = r#"UPDATE metadata SET value=replace(value,'\"measure\":','\"measure\":9') WHERE key='share:ctl:state'"#;
-    assert_eq!(conn.execute(other, []).unwrap(), 1);
-    drop(conn);
+    told_measuring_otherwise(&rig);
     rig.request("e").await;
     rig.minutes(61).await;
     assert_eq!(PLANS_READ.load(Ordering::Relaxed), 2 * accounts.len());
@@ -690,6 +694,24 @@ async fn days_that_ended_while_the_pc_was_off_have_the_accounts_too() {
     let days: BTreeSet<_> = reports.iter().map(|(day, _)| day.as_str()).collect();
     assert!(days.is_superset(&BTreeSet::from(["2026-03-11", "2026-03-12"])), "{days:?}");
     assert!(reports.iter().all(|(_, body)| accounts_in(body) == [("anthropic", "", 5), ("anthropic", "max", 80)]), "{reports:?}");
+}
+
+#[tokio::test]
+async fn a_day_told_of_before_an_update_that_measures_another_way_closes_with_the_accounts_read_anew() {
+    let rig = Rig::new("http://stats");
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 80)];
+    rig.join().await;
+    rig.request("a").await;
+    rig.minutes(61).await;
+    let of_the_day = || rig.reports().into_iter().filter(|(day, _)| day == "2026-03-10").map(|(_, body)| body).next_back().unwrap();
+    assert_eq!(accounts_in(&of_the_day()), [("anthropic", "max", 80)]);
+    rig.request("b").await;
+    told_measuring_otherwise(&rig);
+    *ACCOUNTS.lock().unwrap() = vec![("account-1", "anthropic-oauth", "Max", 7)];
+    rig.clock.fetch_add(2 * DAY, Ordering::Relaxed);
+    rig.house.tick().await.unwrap();
+    rig.pass(7 * HOUR).await;
+    assert_eq!(accounts_in(&of_the_day()), [("anthropic", "max", 7)]);
 }
 
 /// A provider whose accounts are described as given, by id; any other is signed out.

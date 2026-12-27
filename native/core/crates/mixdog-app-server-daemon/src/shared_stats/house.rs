@@ -638,7 +638,7 @@ impl House {
         for ((day, tally), plans) in days.into_iter().zip(plans.by_ref()) {
             let mut plans = plan_rows(plans);
             let told = state.before.as_ref().filter(|told| told.day == day);
-            if let Some(told) = told {
+            if let Some(told) = told.filter(|told| is_measured_alike(&told.body)) {
                 let told = plans_in(&told.body);
                 plans.retain(|plan| told.iter().all(|told| told.provider != plan.provider));
                 plans.extend(told);
@@ -861,8 +861,9 @@ impl House {
         }
         days.retain(|day, _| last - day < LATE_DAYS);
         let known = known_plans(state.told.as_ref(), now);
-        // The days that ended while the PC was off, and that nothing was told of.
-        let missed: Vec<i64> = days.keys().copied().filter(|day| *day != last && state.told.as_ref().is_none_or(|told| told.day != *day)).collect();
+        // The days that ended while the PC was off, and that nothing was told of the way it is measured now.
+        let plans_told = state.told.as_ref().filter(|told| is_measured_alike(&told.body));
+        let missed: Vec<i64> = days.keys().copied().filter(|day| *day != last && plans_told.is_none_or(|told| told.day != *day)).collect();
         let mut plans_of: BTreeMap<i64, Vec<AccountPlan>> = BTreeMap::new();
         if !missed.is_empty() {
             let times: Vec<i64> = missed.iter().map(|day| state.end_of(*day) - 1).chain([now]).collect();
@@ -893,7 +894,7 @@ impl House {
             // How far a weekly limit is used up is known for now, from what was told on the day, or as it was read then.
             let plans = if day == last {
                 self.plans_now(plans_of.remove(&day), &known).await
-            } else if let Some(told) = told {
+            } else if let Some(told) = plans_told.filter(|told| told.day == day) {
                 plans_in(&told.body)
             } else {
                 plan_rows(plans_of.remove(&day).unwrap_or_default())
