@@ -5,9 +5,11 @@ import { localizeCodedError } from './localized-error';
 import { asRecord, formatElapsed } from './text-format';
 import type { ToolHeaderFailure } from './transcript-tool-core';
 import {
+  knownStatus,
   parseBackgroundTaskEnvelope,
   shortMachineId,
   shortTaskId,
+  statusKey,
   TOOL_ACTIVITY_ROUTINE_RESULT,
   toolActivityCleanOutput,
   toolActivityFailureBody,
@@ -31,40 +33,15 @@ export { toolActivityCleanOutput, toolActivityIsCompleted, toolActivityStripInst
 
 export type ToolActivityStructuredKind = 'plan' | 'todos' | 'questions' | '';
 
-function statusKey(status: string): string {
-  return status
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_');
-}
-
 /** A task or tool status in the active language; an unknown status stays as the runtime wrote it. */
 function toolStatusLabel(status: string): string {
-  switch (statusKey(status)) {
-    case 'queued':
-      return TOOL_DETAIL_LABELS.queued;
-    case 'running':
-      return TOOL_DETAIL_LABELS.running;
-    case 'completed':
-      return TOOL_DETAIL_LABELS.completed;
-    case 'failed':
-      return TOOL_DETAIL_LABELS.failed;
-    case 'cancelled':
-    case 'canceled':
-      return TOOL_DETAIL_LABELS.cancelled;
-    case 'timeout':
-    case 'timed_out':
-      return TOOL_DETAIL_LABELS.timeout;
-    case 'pending':
-      return TOOL_DETAIL_LABELS.pending;
-    default:
-      return status;
-  }
+  const known = knownStatus(status);
+  return known ? TOOL_DETAIL_LABELS[known] : status;
 }
 
 function normalizeStructuredStatus(status: unknown): string {
   const value = statusKey(String(status || 'pending'));
-  if (/^(?:complete|completed|done|success|succeeded|checked)$/.test(value)) return 'completed';
+  if (toolActivityIsCompleted(value)) return 'completed';
   if (/^(?:active|current|in_progress|inprogress|running)$/.test(value)) return 'in_progress';
   if (/^(?:error|failed|failure)$/.test(value)) return 'failed';
   return value || 'pending';
@@ -301,7 +278,7 @@ export function localizeToolHeaderFailure(failure: ToolHeaderFailure | null | un
 
 /** A failed foreground command: "실패 · fatal: permission denied", or the exit
  *  when the command said nothing. */
-export function toolActivityShellFailureLabel(facts: { exit: string; reason: string }, _current: string): ToolOutcome {
+export function toolActivityShellFailureLabel(facts: { exit: string; reason: string }): ToolOutcome {
   const code = facts.exit && Number(facts.exit) !== 0 ? t('Exit {{code}}', { code: facts.exit }) : '';
   const reason = localizeToolFailureReason(facts.reason);
   return toolActivityOutcome(t('Failed'), code, '', reason);

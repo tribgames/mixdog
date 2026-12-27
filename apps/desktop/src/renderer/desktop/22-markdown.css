@@ -114,9 +114,6 @@
 :root .markdown-code > pre {
   background: transparent;
 }
-.tool-state.exited {
-  color: var(--mx-warning);
-}
 
 /* Chat interaction audit additions. */
 .conversation {
@@ -818,7 +815,6 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 .message,
 .message-body,
 .markdown,
-.tool-card,
 .code-diff,
 .diff-file {
   min-width: 0;
@@ -1161,7 +1157,6 @@ html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing]:is([data-fade-st
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.tool-state,
 .tool-header > svg {
   flex: 0 0 auto;
 }
@@ -1430,42 +1425,6 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
   font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
 }
-[data-component="tool-status-title"],
-[data-component="tool-count-summary"],
-[data-component="tool-count-label"] {
-  display: inline-flex;
-  align-items: baseline;
-  white-space: nowrap;
-}
-/* Failed tools stay visually quiet (TUI parity): no red band or card tint. */
-.tool-card.failed .tool-icon,
-.tool-state.failed {
-  color: var(--mx-danger);
-}
-.tool-state.warning {
-  color: var(--mx-warning);
-}
-/* Successful tool work is the transcript baseline, not an alert. Keep settled
-   child rows neutral under the ListTree activity group; rare failures and
-   warnings retain their semantic colors below. */
-.tool-card .tool-icon {
-  transition: color 150ms ease;
-}
-.tool-card.settled .tool-icon {
-  color: var(--mx-icon-muted);
-}
-.tool-card:not(.settled) .tool-icon {
-  color: var(--mx-text-muted);
-}
-/* Re-assert outcome colors AFTER settled green (equal specificity — source
-   order decides). Warning means the invocation returned but its work failed
-   or only part of a mutation committed; red is total invocation failure. */
-.tool-card.failed .tool-icon {
-  color: var(--mx-danger);
-}
-.tool-card.warning .tool-icon {
-  color: var(--mx-warning);
-}
 @media (prefers-reduced-motion: reduce) {
   /* The active rule carries [data-active="true"]; matching its specificity
      lets source order restore the plain ink under reduced motion. */
@@ -1485,8 +1444,7 @@ html[data-mixdog-mobile-tabs] [data-component="text-shimmer"] [data-slot="text-s
 :root[data-mixdog-motion="paused"] .session-row-spinner,
 :root[data-mixdog-motion="paused"] .workspace-tab-status,
 :root[data-mixdog-motion="paused"] [data-component="text-shimmer"] [data-slot="text-shimmer-glint"],
-:root[data-mixdog-motion="paused"] [data-component="text-shimmer"] [data-slot="text-shimmer-glint"]::before,
-:root[data-mixdog-motion="paused"] .tool-card:not(.settled) .tool-icon {
+:root[data-mixdog-motion="paused"] [data-component="text-shimmer"] [data-slot="text-shimmer-glint"]::before {
   animation-play-state: paused !important;
 }
 /* A sweep nobody can see holds still, on the same signals as the running

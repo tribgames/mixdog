@@ -388,9 +388,6 @@ button {
   animation-play-state: paused !important;
 }
 
-.tool-card {
-  overflow: hidden;
-}
 .tool-header {
   width: 100%;
   display: flex;
@@ -399,18 +396,9 @@ button {
   background: transparent;
   text-align: left;
 }
-.tool-icon {
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-}
 .tool-title {
   min-width: 0;
   flex: 1;
-}
-.tool-state {
-  display: flex;
-  align-items: center;
 }
 .turn-status,
 .live-activity {

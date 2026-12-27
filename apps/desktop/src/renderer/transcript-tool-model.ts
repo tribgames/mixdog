@@ -17,6 +17,7 @@ import {
   type ToolOutputSection,
 } from './transcript-tool-sections';
 import {
+  COMMAND_TOOLS,
   desktopToolActivityCategory,
   desktopToolActivityModeledName,
   desktopToolActivityRowVerb,
@@ -125,8 +126,6 @@ const ROUTINE_RESULT_TOOLS = new Set([
 interface DesktopToolActivityItemPresentation {
   category: string;
   title: string;
-  /** Set when a bridge call ran the presented tool (`call_tool`). */
-  via?: 'call_tool';
   /** The short verb the call's own row opens with. */
   verb: string;
   subject: string;
@@ -157,14 +156,12 @@ interface DesktopToolActivityItemPresentation {
   /** A finished command's own card: its closed row tells its state and time beside its command. */
   metaOnRow: boolean;
   outputLanguage: string;
-  previewText: string;
   beforeText: string;
   afterText: string;
   replacementLanguage: string;
   structuredKind: ToolActivityStructuredKind;
   structuredRows: ToolActivityStructuredRow[];
   hasDetails: boolean;
-  hideSubjectWhenOpen: boolean;
   /** File/folder the call targeted (`file_path`, `path`…), so the header
    *  subject can open it like a chat file link. */
   targetPath: string;
@@ -346,15 +343,14 @@ function toolActivityFailureOutcome(input: {
   backgroundTask: PresentationBackgroundTask;
   foregroundShellFailure: boolean;
   rawResult: string;
-  /** The output comes without the app's head (`shellExitHeadTaken`). */
-  headTaken: boolean;
   outputText: string;
   resultLabel: string;
   /** The whole output's exit code and reason (`ToolOutputFacts.shellFailure`). */
   shellFailure: ToolOutputFacts['shellFailure'];
 }): { resultLabel: string; outputText: string; outputNote: string; reason: string; headTaken: boolean } {
   const { state, backgroundTask, foregroundShellFailure, rawResult } = input;
-  let { outputText, resultLabel, headTaken } = input;
+  let { outputText, resultLabel } = input;
+  let headTaken = false;
   let outputNote = '';
   let reason = '';
   if (state === 'unknown') {
@@ -370,9 +366,8 @@ function toolActivityFailureOutcome(input: {
     reason = backgroundTask.reason;
   } else if (backgroundTask?.running) resultLabel = '';
   if (foregroundShellFailure) {
-    outputText = shellFailureOutput(rawResult, outputText, headTaken);
-    headTaken = false;
-    ({ label: resultLabel, reason } = toolActivityShellFailureLabel(input.shellFailure, resultLabel));
+    outputText = shellFailureOutput(rawResult, outputText, false);
+    ({ label: resultLabel, reason } = toolActivityShellFailureLabel(input.shellFailure));
   }
   const runEnd = input.command && input.tone !== 'neutral' && !backgroundTask ? shellRunEnd(outputText) : null;
   if (runEnd) {
@@ -638,7 +633,7 @@ function presentationTone(
   const call = toolCallOutcome(item);
   let tone: string = call.tone;
   const reportedFailure =
-    /fail|error|timeout|denied/i.test(String(model.terminalStatus || '')) || Boolean(backgroundTask?.failed);
+    model.terminalStatus === 'failed' || model.terminalStatus === 'denied' || Boolean(backgroundTask?.failed);
   if (tone === 'neutral' && reportedFailure) tone = 'error';
   // A foreground command that failed reads "실패 · <why>" and keeps its output.
   // (A non-zero exit is a "warning" tone: the call itself did not fail.)
@@ -648,7 +643,7 @@ function presentationTone(
     call.state !== 'unknown' &&
     !model.pending &&
     !backgroundTask &&
-    /^(?:shell|bash|bash_session|shell_command|job_wait)$/.test(normalizedName);
+    COMMAND_TOOLS.test(normalizedName);
   // A failed command looks like every other failure to the reader; "warning"
   // stays the internal tone (a non-zero exit is not a failed call).
   if (foregroundShellFailure) tone = 'error';
@@ -835,7 +830,6 @@ function presentationOutcome(input: {
   restoredNotice: boolean;
   structuredRows: readonly ToolActivityStructuredRow[];
   rawResult: unknown;
-  headTaken: boolean;
   outputText: string;
   /** What the label reads of the shown output; blank when none is shown. */
   shown: ShownOutputFacts;
@@ -870,7 +864,6 @@ function presentationOutcome(input: {
     backgroundTask,
     foregroundShellFailure,
     rawResult: typeof rawResult === 'string' ? rawResult : '',
-    headTaken: input.headTaken,
     outputText: deduped.outputText,
     resultLabel,
     shellFailure: input.shellFailure,
@@ -1201,7 +1194,6 @@ export function desktopToolActivityItemPresentation(
     restoredNotice,
     structuredRows: structured.rows,
     rawResult: item.rawResult,
-    headTaken: shellExitHeadTaken(item),
     outputText: bodyText,
     shown: bodyText ? facts : NO_SHOWN_OUTPUT,
     shellFailure: facts.shellFailure,
@@ -1273,8 +1265,7 @@ export function desktopToolActivityItemPresentation(
       structured.rows.length
   );
   // The words of an agent row stand alone; only a failure or a cancellation is told beside them.
-  const agentWordsAlone =
-    normalizedName === 'agent' && tone === 'neutral' && !/cancel/i.test(String(model.terminalStatus || ''));
+  const agentWordsAlone = normalizedName === 'agent' && tone === 'neutral' && model.terminalStatus !== 'cancelled';
   const headerTarget = patchSummary ? localizePatchTarget(patchSummary[1]) : fileHeaderSubject(subject, targetPath);
   const headerSubject = importedCount ? `×${importedCount}` : rowSubject(normalizedName, headerTarget);
   // The row of a completion and of a cancel says how it ended; a line of the text it says it with is no second outcome.
@@ -1287,7 +1278,6 @@ export function desktopToolActivityItemPresentation(
   return {
     category,
     title,
-    ...(identity.via ? { via: identity.via } : {}),
     verb: lateResult ? t('Result of {{call}}', { call: callVerb }) : callVerb,
     subject,
     targets,
@@ -1308,14 +1298,12 @@ export function desktopToolActivityItemPresentation(
     taskId: agentWordsAlone || taskCall ? '' : (backgroundTask?.id ?? ''),
     metaOnRow,
     outputLanguage,
-    previewText,
     beforeText,
     afterText,
     replacementLanguage: editTexts.replacementLanguage,
     structuredKind: structured.kind,
     structuredRows: structured.rows,
     hasDetails,
-    hideSubjectWhenOpen: Boolean(command),
     targetPath,
     ...(normalizedName === 'read' && Number(args.offset) > 0 ? { targetLine: Math.floor(Number(args.offset)) } : {}),
     headerSubject,

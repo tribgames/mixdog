@@ -1,20 +1,4 @@
-import {
-  AppWindow,
-  Bot,
-  Brain,
-  Brush,
-  ChevronRight,
-  Code2,
-  FileSpreadsheet,
-  GitBranch,
-  Globe,
-  Layers3,
-  Monitor,
-  PackageOpen,
-  Plug,
-  ScrollText,
-  Settings2,
-} from 'lucide-react';
+import { ChevronRight, Globe } from 'lucide-react';
 import React, {
   Suspense,
   lazy,
@@ -56,7 +40,6 @@ import {
 } from './transcript-tool-core';
 import { t } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
-import { localizeToolHeaderFailure } from './transcript-tool-result';
 import { preloadMarkdownBody } from './markdown-body-loader';
 import { LocalPathMention, openWebLinkInSystemBrowser, webLinkMenu } from './MarkdownLink';
 import {
@@ -70,7 +53,6 @@ import { ToolComputerReadinessCard } from './transcript-computer-card';
 import { usePersistedThumbnail } from './persisted-thumbnail';
 import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-card-model';
 import { useToolOutcomeUnknown } from './connection-link-store';
-import { MxIcon } from './MxIcon';
 import { formatElapsed } from './text-format';
 import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
@@ -129,18 +111,15 @@ import {
   subscribeStartedTasks,
   diffTargetPath,
   flattenedToolActivityItems,
-  isHookApprovalDenialToolItem,
   shortMachineId,
   TOOL_DETAIL_LABELS,
   toolActivityIsCompleted,
   toolItemDone,
-  toolItemHasDiff,
   type ToolActivityBrowserPage,
-  type ToolCardModel,
 } from './transcript-tool-model';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { deriveToolCardModel, deriveToolOutcomeTone, splitLineDeltaTokens } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { splitLineDeltaTokens } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 
 interface DetailLinePart {
   text: string;
@@ -149,11 +128,6 @@ interface DetailLinePart {
 
 const TOOL_DISCLOSURE_LIMIT = 1_000;
 const toolDisclosureStates = new Map<string, boolean>();
-
-function toolDisclosureKey(item: TranscriptItem, scope: string): string {
-  const id = String(item.id ?? '').trim();
-  return id ? `${scope}:${id}` : '';
-}
 
 function rememberToolDisclosure(key: string, open: boolean): void {
   if (!key) return;
@@ -457,26 +431,6 @@ class ToolSummaryTail extends React.Component<ToolSummaryTailProps> {
     );
   }
 }
-
-/** Live elapsed text since `startedAt` (from `minMs`), ticking on its own so
- *  only this leaf re-renders each second. */
-const Elapsed = React.memo(function Elapsed({
-  startedAt,
-  prefix = '',
-  minMs = 1_000,
-}: {
-  startedAt: number;
-  prefix?: string;
-  minMs?: number;
-}) {
-  const elapsedMs = Math.max(0, useClock(true) - startedAt);
-  return elapsedMs >= minMs ? (
-    <>
-      {prefix}
-      {formatElapsed(elapsedMs)}
-    </>
-  ) : null;
-});
 
 type LineCounts = { additions: number; deletions: number };
 
@@ -1028,9 +982,9 @@ export function ToolRowOutcome({
   );
 }
 
-/** A `terminal` run's row (option A of the terminal mockup): the verb shines
- *  while the command runs, "Done" once it ended, and the row ends with the
- *  state's dot and "View", which opens the dock on the run's tab. */
+/** A `terminal` run's row: the verb shines while the command runs, "Done"
+ *  once it ended, and the row ends with the state's dot and "View", which
+ *  opens the dock on the run's tab. */
 function TerminalRunHeader({
   terminalRun: run,
   sessionId,
@@ -1324,8 +1278,8 @@ function renderToolActivityFields(presentation: ToolActivityPresentation) {
 }
 
 /** A file change: its full path on one quiet line (copy at the far right; the
- *  path opens the side diff pane where there is one), then the diff in its
- *  own outlined frame that scrolls under the fixed path line. */
+ *  path opens the side diff pane where there is one), then the diff, edge to
+ *  edge, scrolling under the fixed path line. */
 function renderToolActivityDiff(patch: string, full: ToolActivityPresentation, onOpenDiff: (() => void) | null) {
   const path = full.targetPath || diffTargetPath(full.diffPatch);
   return (
@@ -1911,160 +1865,4 @@ function ToolActivityItemRow({
       </ToolCopyGateContext.Provider>
     </article>
   );
-}
-
-export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem; disclosureScope?: string }) {
-  const disclosureKey = toolDisclosureKey(item, disclosureScope);
-  const [open, toggleOpen] = useRememberedDisclosure(disclosureKey);
-  const contentId = useId();
-  const done = toolItemDone(item);
-  const startedAt = Number(item.startedAt || 0);
-  const callFailedCount = Math.max(0, Number(item.callErrorCount || 0));
-  const exitFailedCount = Math.max(0, Number(item.exitErrorCount || 0));
-  const denied = isHookApprovalDenialToolItem(item);
-  const category = desktopToolActivityCategory(item.name, item.args);
-  const rawResult = item.result ?? item.rawResult;
-  const count = Math.max(1, Math.round(Number(item.count || 1)));
-  const model = useMemo(
-    () =>
-      deriveToolCardModel(
-        {
-          name: item.name,
-          args: item.args,
-          result: item.result,
-          rawResult: item.rawResult,
-          isError: item.isError,
-          errorCount: item.errorCount,
-          callErrorCount: item.callErrorCount,
-          exitErrorCount: item.exitErrorCount,
-          count: item.count,
-          completedCount: done ? count : 0,
-          startedAt: item.startedAt,
-          completedAt: item.completedAt,
-          aggregate: Boolean(item.aggregate),
-          categories: item.categories,
-          doneCategories: item.doneCategories,
-          headerFinalized: item.headerFinalized,
-          startedTask: item.startedTask,
-          // A pending card is derived at zero elapsed ("Running"); the ticking
-          // `<Elapsed>` leaf appends the live time, so the card never re-renders
-          // per second.
-          nowMs: done ? undefined : startedAt || undefined,
-        },
-        { formatElapsed }
-      ) as ToolCardModel,
-    [item, done, startedAt, count]
-  );
-  const hasResult = typeof rawResult === 'string' ? Boolean(rawResult.trim()) : rawResult != null;
-  const hasDetails = Boolean(model.detailLine);
-  const partialMutation = callFailedCount > 0 && toolItemHasDiff(item);
-  const outcomeTone = deriveToolOutcomeTone({
-    pending: model.pending,
-    groupCount: count,
-    callFailedCount,
-    exitFailedCount,
-    terminalStatus: denied ? 'denied' : model.terminalStatus,
-    partialMutation,
-  });
-  const failure = outcomeTone === 'error';
-  const warning = outcomeTone === 'warning';
-  const errorCard = (failure || warning) && hasResult;
-  const detailRowVisible = Boolean(model.detailLine) && open;
-  const localizedFailure = model.headerFailureText ? localizeToolHeaderFailure(model.headerFailure) || t('Failed') : '';
-  return (
-    <article
-      className={`tool-card ${failure ? 'failed' : ''} ${warning ? 'warning' : ''} ${done ? 'settled' : ''}`}
-      data-category={category}
-      data-kind={errorCard ? 'tool-error-card' : undefined}
-      data-open={open ? 'true' : 'false'}
-      aria-live={isProvisionalCall(item) ? 'off' : undefined}
-    >
-      <button
-        type="button"
-        className="tool-header"
-        disabled={!hasDetails}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={toggleOpen}
-        aria-expanded={hasDetails ? open : undefined}
-        aria-controls={hasDetails ? contentId : undefined}
-      >
-        <span className="tool-icon">{toolIcon(category)}</span>
-        <span
-          className="tool-title"
-          title={[model.labelText, model.summaryText ? `(${model.summaryText})` : ''].filter(Boolean).join(' ')}
-        >
-          <b
-            data-component={item.aggregate ? 'tool-count-summary' : 'tool-status-title'}
-            data-active={!done ? 'true' : 'false'}
-          >
-            {model.labelText}
-          </b>
-        </span>
-        {model.headerFailureText && (
-          <span
-            className={`tool-state ${warning ? 'warning' : 'failed'}`}
-            role="status"
-            title={localizedFailure !== model.headerFailureText ? model.headerFailureText : undefined}
-          >
-            {localizedFailure}
-          </span>
-        )}
-        {!done && (
-          <span className="sr-only" role="status">
-            {t('Running')}
-          </span>
-        )}
-        <FoldedFindHint folded={!open} text={() => toolItemsFindText([item])} />
-        {hasDetails && (
-          <span className="tool-chevron" aria-hidden="true">
-            <ChevronRight size={16} />
-          </span>
-        )}
-      </button>
-      {detailRowVisible && (
-        <div className="tool-detail-line" id={contentId} data-component="tool-collapsed-summary">
-          <span className="tool-detail-text" data-placeholder={model.detailIsPlaceholder || undefined}>
-            {(splitLineDeltaTokens(model.detailLine) as DetailLinePart[]).map((part, index) =>
-              part.delta ? (
-                // biome-ignore lint/suspicious/noArrayIndexKey: tokens of one detail line; the position is the identity.
-                <em key={index} data-delta={part.delta}>
-                  {part.text}
-                </em>
-              ) : (
-                // biome-ignore lint/suspicious/noArrayIndexKey: tokens of one detail line; the position is the identity.
-                <React.Fragment key={index}>{part.text}</React.Fragment>
-              )
-            )}
-            {model.detailIsPlaceholder && !done && startedAt > 0 && <Elapsed startedAt={startedAt} prefix=" · " />}
-          </span>
-        </div>
-      )}
-      <TranscriptArtifacts items={[item]} />
-    </article>
-  );
-}
-
-const TOOL_CATEGORY_ICONS: Record<string, React.ReactNode> = {
-  Patch: <Code2 size={16} />,
-  Read: <MxIcon name="open-file" size={16} />,
-  Search: <MxIcon name="magnifying-glass" size={16} />,
-  'Web Research': <Globe size={16} />,
-  Shell: <MxIcon name="terminal" size={16} />,
-  Git: <GitBranch size={16} />,
-  Agent: <Bot size={16} />,
-  Task: <MxIcon name="tasks" size={16} />,
-  Memory: <Brain size={16} />,
-  MCP: <Plug size={16} />,
-  Skill: <ScrollText size={16} />,
-  Load: <PackageOpen size={16} />,
-  Setup: <Settings2 size={16} />,
-  Browser: <AppWindow size={16} />,
-  Computer: <Monitor size={16} />,
-  Office: <FileSpreadsheet size={16} />,
-  Media: <MxIcon name="photo" size={16} />,
-  Tidy: <Brush size={16} />,
-};
-
-function toolIcon(category: unknown) {
-  return TOOL_CATEGORY_ICONS[String(category)] ?? <Layers3 size={16} />;
 }
