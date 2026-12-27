@@ -129,7 +129,7 @@ pub(super) fn others(
     let mut others = made[end..].to_vec();
     let mut spans = vec![(0..count, 0..end)];
     while let Some((messages, requests)) = spans.pop() {
-        if messages.len() == requests.len() {
+        if requests.is_empty() || messages.len() == requests.len() {
             continue;
         }
         // One without a time came before the next that has one.
