@@ -56,3 +56,32 @@ pub fn remove_dir_all(path: impl AsRef<Path>) {
     let path = path.as_ref().to_owned();
     on_lane(move |lane| mixdog_statefile::remove_dir_all(lane, &path)).unwrap();
 }
+
+/// Makes the atomic replacement of `path` fail at once, until [`allow_replacing`]. Over a folder Windows answers as for a file
+/// somebody holds for a moment, which is tried again for seconds; over a read-only file the refusal is final.
+pub fn refuse_replacing(path: impl AsRef<Path>) {
+    let path = path.as_ref();
+    let exists = exists(path).unwrap();
+    if cfg!(windows) {
+        if !exists {
+            write(path, "");
+        }
+        mixdog_testkit::set_readonly(path, true);
+    } else {
+        if exists {
+            remove_file(path);
+        }
+        create_dir_all(path);
+    }
+}
+
+/// Leaves nothing at a `path` [`refuse_replacing`] made unwritable.
+pub fn allow_replacing(path: impl AsRef<Path>) {
+    let path = path.as_ref();
+    if cfg!(windows) {
+        mixdog_testkit::set_readonly(path, false);
+        remove_file(path);
+    } else {
+        remove_dir_all(path);
+    }
+}

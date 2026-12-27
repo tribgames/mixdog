@@ -233,57 +233,79 @@ export function CurveChart({
     low = end.at - 22;
   }
 
-  // A change is told where neither a line nor another change runs.
-  const placed: Array<{ x: number; y: number; broad: number; tall: number }> = [];
   const changes = [...curves]
     .sort((a, b) => Number(b === front) - Number(a === front))
-    .flatMap((curve) => (curve.changes ?? []).map((change) => ({ curve, ...change })))
-    .map(({ curve, ago, from, to }) => {
-      const text = `${tick(from)} → ${tick(to)}`;
-      const date = dated(figures, ago);
-      const broad = slim ? Math.max(penned(text, 600), penned(date, 500)) : penned(date, 500) + penned(text, 600) + 6;
-      const tall = slim ? 32 : 16;
-      const cx = x(ago);
-      const cy = on(curve, ago) ?? y(to);
-      const [over, under, after, before] = [cy - tall - 5, cy + 5, cx + 8, cx - broad - 8];
-      const spots = (
-        to < from
-          ? [
-              [after, over],
-              [before, under],
-              [after, over - 14],
-              [before, under + 14],
-              [after, under + 14],
-              [before, under + 28],
-            ]
-          : [
-              [after, under],
-              [before, over],
-              [after, under + 14],
-              [before, over - 14],
-              [after, over - 14],
-              [after, under + 28],
-            ]
-      ).map(([spotX = 0, spotY = 0], order) => {
-        let cost = order + Math.max(0, left - spotX, spotX + broad - right + 4) * 50;
-        cost += Math.max(0, 2 - spotY, spotY + tall - foot + 2) * 50;
-        for (const other of curves) {
-          for (let part = 0; part <= 8; part++) {
-            const there = span * (1 - (spotX + (broad * part) / 8 - left) / (right - left));
-            const line = on(other, Math.max(0, Math.min(span, there)));
-            if (line !== null && line > spotY - 2 && line < spotY + tall + 2) cost += 12;
-          }
+    .flatMap((curve) =>
+      (curve.changes ?? []).map((change) => ({
+        ...change,
+        curve,
+        text: `${tick(change.from)} → ${tick(change.to)}`,
+        x: x(change.ago),
+        y: on(curve, change.ago) ?? y(change.to),
+      }))
+    );
+  // Those of a day are told together, equal ones once, where neither a line nor another day's words run.
+  const placed: Array<{ x: number; y: number; broad: number; tall: number }> = [];
+  const told = [...new Set(changes.map(({ ago }) => ago))].flatMap((ago) => {
+    const all = changes.filter((change) => change.ago === ago);
+    const [lead] = all;
+    if (!lead) return [];
+    const lines = [...new Set([...all].sort((a, b) => b.to - a.to).map(({ text }) => text))];
+    const date = dated(figures, ago);
+    const stacked = slim || lines.length > 1;
+    const wide = Math.max(...lines.map((text) => penned(text, 600)));
+    const broad = stacked ? Math.max(wide, penned(date, 500)) : penned(date, 500) + wide + 6;
+    const tall = stacked ? 16 + lines.length * 16 : 16;
+    const heights = all.map((change) => change.y);
+    const [over, under] = [Math.min(...heights) - tall - 5, Math.max(...heights) + 5];
+    const [after, before] = [lead.x + 8, lead.x - broad - 8];
+    const nextTo = placed.flatMap((other) =>
+      [other.y + other.tall + 2, other.y - tall - 2].flatMap((free) => [
+        [after, free],
+        [before, free],
+      ])
+    );
+    const spots = [
+      ...(lead.to < lead.from
+        ? [
+            [after, over],
+            [before, under],
+            [after, over - 14],
+            [before, under + 14],
+            [after, under + 14],
+            [before, under + 28],
+          ]
+        : [
+            [after, under],
+            [before, over],
+            [after, under + 14],
+            [before, over - 14],
+            [after, over - 14],
+            [after, under + 28],
+          ]),
+      ...nextTo,
+    ].map(([wantedX = 0, wantedY = 0], order) => {
+      const spotX = Math.max(left, Math.min(wantedX, right + 4 - broad));
+      const spotY = Math.max(2, Math.min(wantedY, foot - tall - 2));
+      let cost = order + Math.abs(wantedX - spotX) * 50;
+      for (const other of curves) {
+        for (let part = 0; part <= 8; part++) {
+          const there = span * (1 - (spotX + (broad * part) / 8 - left) / (right - left));
+          const line = on(other, Math.max(0, Math.min(span, there)));
+          if (line !== null && line > spotY - 2 && line < spotY + tall + 2) cost += 12;
         }
-        for (const other of placed) {
-          const beside = spotX >= other.x + other.broad + 6 || spotX + broad + 6 <= other.x;
-          if (!beside && spotY < other.y + other.tall && spotY + tall > other.y) cost += 200;
-        }
-        return { x: spotX, y: spotY, broad, tall, cost };
-      });
-      const spot = spots.reduce((best, one) => (one.cost < best.cost ? one : best));
-      placed.push(spot);
-      return { key: `${curve.id} ${ago}`, curve, text, date, spot, cx, cy };
+      }
+      for (const other of placed) {
+        const beside = spotX >= other.x + other.broad + 6 || spotX + broad + 6 <= other.x;
+        if (!beside && spotY < other.y + other.tall && spotY + tall > other.y) cost += 1000;
+      }
+      return { x: spotX, y: spotY, broad, tall, cost };
     });
+    const spot = spots.reduce((best, one) => (one.cost < best.cost ? one : best));
+    placed.push(spot);
+    const leads = new Set(all.filter(({ curve }) => curve === front).map(({ text }) => text));
+    return [{ ago, date, spot, stacked, lines: lines.map((text) => ({ text, isFront: leads.has(text) })) }];
+  });
 
   const first = Math.max(...curves.map(({ days }) => days[0]?.ago ?? last));
   const within = (ago: number) => Math.max(last, Math.min(first, ago));
@@ -320,7 +342,6 @@ export function CurveChart({
       {/* biome-ignore lint/a11y/useSemanticElements: a drawing with its days under the arrow keys */}
       <div
         className="pubstats-chart"
-        data-slim={slim ? '' : undefined}
         style={{ height: high, '--side': `${width - stop}px` } as CSSProperties}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the arrows go through its days
         tabIndex={0}
@@ -372,8 +393,15 @@ export function CurveChart({
                 d={`M${till + 1} ${from}H${stop + 1}C${stop + 7} ${from} ${stop + 5} ${cut(at)} ${stop + 11} ${cut(at)}`}
               />
             ))}
-          {changes.map(({ key, curve, cx, cy }) => (
-            <circle key={key} data-front={lead(curve)} style={own(curve)} cx={cx} cy={cy} r="3.5" />
+          {changes.map((change) => (
+            <circle
+              key={`${change.curve.id} ${change.ago}`}
+              data-front={lead(change.curve)}
+              style={own(change.curve)}
+              cx={change.x}
+              cy={change.y}
+              r="3.5"
+            />
           ))}
         </svg>
         {steps.map((value) => (
@@ -391,9 +419,19 @@ export function CurveChart({
             <Word>{dated(figures, ago)}</Word>
           </small>
         ))}
-        {changes.map(({ key, curve, spot, date, text }) => (
-          <p key={key} data-front={lead(curve)} style={{ left: cut(spot.x), top: cut(spot.y), width: spot.broad }}>
-            <span>{date}</span> <b>{text}</b>
+        {told.map(({ ago, date, spot, stacked, lines }) => (
+          <p
+            key={ago}
+            data-stacked={stacked ? '' : undefined}
+            style={{ left: cut(spot.x), top: cut(spot.y), width: spot.broad }}
+          >
+            <span>{date}</span>
+            {lines.map(({ text, isFront }) => (
+              <Fragment key={text}>
+                {' '}
+                <b data-front={isFront ? '' : undefined}>{text}</b>
+              </Fragment>
+            ))}
           </p>
         ))}
         {side > 0 && (

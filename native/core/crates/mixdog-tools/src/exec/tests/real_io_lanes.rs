@@ -379,12 +379,12 @@ async fn a_real_non_zero_exit_keeps_its_code() {
 #[tokio::test]
 async fn a_real_command_over_its_time_limit_is_killed_with_nodes_text() {
     let rig = real_rig();
-    let err = rig.shell.call(&ctx(&rig, "r3"), serde_json::json!({"command": format!("echo begin; {LONG_SLEEP}"), "timeout_ms": 5000})).await.unwrap_err();
+    let err = rig.shell.call(&ctx(&rig, "r3"), serde_json::json!({"command": format!("echo begin; {LONG_SLEEP}"), "timeout_ms": 1000})).await.unwrap_err();
     assert!(matches!(err.code, ToolErrorCode::DeadlineExceeded { partial: true }));
     // How much output a slow shell start got in before the kill varies; the status text does not.
     assert!(
         err.message_for_model
-            .starts_with("Error: [shell-run-failed] [timeout: 5000ms signal: SIGKILL cause: timeout] — command killed; partial effects may remain\n\n"),
+            .starts_with("Error: [shell-run-failed] [timeout: 1000ms signal: SIGKILL cause: timeout] — command killed; partial effects may remain\n\n"),
         "{}",
         err.message_for_model
     );

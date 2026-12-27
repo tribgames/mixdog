@@ -25,6 +25,18 @@ pub struct StatsSharing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub since: Option<i64>,
+    /// What is still on its way in the first two minutes after joining.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaits: Option<StatsAwaits>,
+}
+
+/// `report`: the server has not taken the first report yet. `file`: it just has, and the published figures are about to follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum StatsAwaits {
+    Report,
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -35,6 +47,9 @@ pub struct SharedStatsQuery {
     /// Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub period: Option<u32>,
+    /// Answers with the figures kept and asks the server nothing; otherwise it is asked for the newest each time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 /// Params of `stats/getSharedStats`.

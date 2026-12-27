@@ -307,6 +307,18 @@ test('a line runs from its first known day to its last, and over a single missin
   assert.deepEqual(evenedOf([null, null]), []);
 });
 
+test('a day that is not over stands as it is, and evens no other', () => {
+  const over = evenedOf([40, 42, 44]).map(({ value }) => value);
+  assert.deepEqual(
+    evenedOf([40, 42, 44, 90], true).map(({ value }) => value),
+    [...over, 90]
+  );
+  assert.deepEqual(
+    evenedOf([40, 42, 44, null], true).map(({ value }) => value),
+    over
+  );
+});
+
 test('the value of a plan is what its limit gives now, on a day what it gave then', () => {
   const [row] = valueRows(1);
   const [{ plans }] = valuesOf(read({ value: [{ ...row, factor: 44, course: [45, 45, 45, 45, 39, 39, 39] }] }));

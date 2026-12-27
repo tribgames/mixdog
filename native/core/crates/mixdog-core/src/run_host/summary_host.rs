@@ -369,7 +369,7 @@ impl SummarySender for RouteSummarySender {
                     let message = mixdog_ai::service::error_text::own_words(&error.into_message());
                     if next { SummaryFailure::NextRoute(message) } else { SummaryFailure::Failed(message) }
                 })?;
-                let source_type = self.header_source_type.as_deref().or(call.shape.request_kind.as_deref()).unwrap_or("");
+                let source_type = call.shape.request_kind.as_deref().or(self.header_source_type.as_deref()).unwrap_or("");
                 deps.record_acp_completion(
                     AcpUsageScope {
                         provider: &self.provider,

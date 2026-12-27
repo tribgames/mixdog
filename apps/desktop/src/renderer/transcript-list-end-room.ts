@@ -144,10 +144,11 @@ export function useEndRoom({
     markRef.current = rows[start] ? { rows, at: start, below: total - model.rowStart(start), width, height } : null;
   }, [aboveEnd, bottomInset, dropEndRoom, followingRef, giveEndRoom, heightRef, model, rowsRef, widthRef, windowRef]);
 
-  const easeFrameRef = useRef(0);
+  /** Cancels the frame the room eases by; null while it does not. */
+  const cancelEaseRef = useRef<(() => void) | null>(null);
   const stopEase = useCallback(() => {
-    cancelAnimationFrame(easeFrameRef.current);
-    easeFrameRef.current = 0;
+    cancelEaseRef.current?.();
+    cancelEaseRef.current = null;
   }, []);
   useLayoutEffect(() => stopEase, [stopEase]);
 
@@ -165,18 +166,23 @@ export function useEndRoom({
    *  room of each frame on the page. */
   const easeHeldRoom = useCallback(
     (layOut: () => void) => {
-      if (easeFrameRef.current) return;
+      if (cancelEaseRef.current) return;
       const view = viewport.current?.ownerDocument.defaultView;
       const from = heldRef.current ? roomRef.current : 0;
       heldRef.current = false;
       if (from === 0 || !view) return;
       const start = view.performance.now();
+      const nextFrame = () => {
+        const frame = view.requestAnimationFrame(step);
+        cancelEaseRef.current = () => view.cancelAnimationFrame(frame);
+      };
       const step = (now: number) => {
         roomRef.current = Math.min(roomRef.current, from * heightMotionLeft(view, start, now));
-        easeFrameRef.current = roomRef.current > 0 ? requestAnimationFrame(step) : 0;
+        cancelEaseRef.current = null;
+        if (roomRef.current > 0) nextFrame();
         layOut();
       };
-      easeFrameRef.current = requestAnimationFrame(step);
+      nextFrame();
     },
     [viewport]
   );

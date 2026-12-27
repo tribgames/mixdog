@@ -1,0 +1,56 @@
+/* The statistics on the web page (page.tsx): what differs there from the app's window. */
+
+/* What the title's line holds at its end. */
+.pubstats-tools:not([data-line]) {
+  margin: 0;
+}
+[data-fill] .pubstats-tools[data-line] {
+  margin-top: 0;
+  /* The title's bar lies over the line around a choice. */
+  padding-top: 1px;
+}
+
+.tools .mx-segments:not(#_) > button {
+  min-width: 52px;
+}
+html[data-mixdog-mobile-tabs] .tools .mx-segments:not(#_) > button {
+  min-width: 48px;
+  padding: 0 6px;
+}
+
+/* "Try again" as the page has it itself. */
+html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
+  --b-height: 44px;
+  padding: 0 16px;
+}
+
+/* The page's own edges. On the right the scrollbar's room is a part of them. */
+.pubstats-room:not([data-phone]) .pubstats-page {
+  --side: max(40px, (100% - 1120px) / 2);
+  padding-inline: var(--side) calc(var(--side) - 8px);
+}
+.pubstats-room:not([data-phone]) .pubstats-page.is-full {
+  max-height: 872px;
+}
+
+[data-phone] .pubstats-speed :is(.pubstats-list-head, .pubstats-row) {
+  column-gap: 3px;
+}
+
+/* No row has anything to press at its end. */
+.pubstats-picks li > .pubstats-act,
+.pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) > :last-child {
+  display: none;
+}
+.pubstats-room .pubstats-picks li {
+  grid-template-columns: 24px 40px minmax(0, 1fr) 72px;
+}
+.pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) {
+  grid-template-columns: 64px 172px minmax(0, 1fr) 72px 88px;
+}
+[data-tight] .pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) {
+  grid-template-columns: 56px minmax(0, 1fr) 72px 80px;
+}
+[data-phone] .pubstats-page:not(.pubstats-speed) > .pubstats-addons :is(.pubstats-list-head, .pubstats-row) {
+  grid-template-columns: minmax(0, 1fr) 64px 72px;
+}

@@ -21,22 +21,17 @@ import { t } from '../i18n';
 import { showErrorToast, showLocalizedErrorToast } from '../notifications';
 import { record } from '../record-utils';
 import { useSection } from '../section-store';
-import {
-  BUILT_IN_FEATURES,
-  builtInFeatureSupported,
-  type BuiltInFeatureId,
-} from '../settings/built-in-feature-registry';
+import { builtInFeatureSupported, type BuiltInFeatureId } from '../settings/built-in-feature-registry';
 import { requestBuiltInFeature } from '../settings/built-in-feature-request';
 import { getCachedDesktopStatus, writeDesktopStatus } from '../settings/desktop-status-cache';
 import { capabilityBlockedRemotely } from '../settings/remote-capability-guard';
 import { useDesktopStatus } from '../settings/use-desktop-status';
 import { subscribeSetupChanges } from '../setup-change-refresh';
+import { extensionName, featureOf } from './stats-addon-names';
 import { Act } from './stats-parts';
 import type { StatsApi } from './stats-routes';
 
-const featureOf = (id: string) => BUILT_IN_FEATURES.find((feature) => feature.id === id);
-export const extensionName = (id: string) => t(featureOf(id)?.title ?? id);
-export const connectorName = (id: string) => connectorById(id)?.name ?? id;
+export { connectorName, extensionName } from './stats-addon-names';
 
 const DESKTOP_SWITCHES = {
   browser: { on: 'browserControl', installed: 'browserInstalled' },
