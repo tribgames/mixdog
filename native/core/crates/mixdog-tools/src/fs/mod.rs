@@ -84,6 +84,11 @@ pub fn result_root(cwd: &std::path::Path, path: &str) -> Option<std::path::PathB
     Some(common::resolve_path(&cwd, path).ok()?.as_path().to_path_buf())
 }
 
+/// The file `read` means by `path`, in every spelling it takes (`~/…`, `/c/…`).
+pub fn read_root(cwd: &std::path::Path, path: &str) -> Option<std::path::PathBuf> {
+    result_root(cwd, &read::normalize_read_path(path))
+}
+
 /// Resolves and admits `raw` for reading against `cwd` using the same spelling,
 /// lexical, and symlink-target guards as the `read` tool. Intended for blocking
 /// worker threads outside a live `ToolContext`.

@@ -21,6 +21,7 @@ use super::execution_tail::MessageRows;
 use super::execution_tail::TailContext;
 use super::execution_tail::least_verbatim_tokens;
 use super::file_restore::FileRestorer;
+use super::file_restore::RestoreTime;
 use super::fresh::AttachmentSeam;
 use super::fresh::FreshContext;
 use super::fresh::FreshError;
@@ -159,6 +160,8 @@ pub struct CompactorConfig {
     pub token_calibration: f64,
     pub handoff_token_cap: Option<u64>,
     pub sizes: CompactSizes,
+    /// The size restored files and skills may fill the rebuilt conversation up to; `None` leaves them the soft target.
+    pub restore_ceiling: Option<u64>,
 }
 
 impl CompactorConfig {
@@ -175,6 +178,7 @@ impl CompactorConfig {
             token_calibration: policy.token_calibration,
             handoff_token_cap: None,
             sizes: CompactSizes::of(settings.agent_owner),
+            restore_ceiling: Some(policy.restore_ceiling()),
         };
         Some((policy, config))
     }
@@ -289,7 +293,7 @@ impl FreshCompactor {
             .map_err(|unavailable| CompactError::Failed(unavailable.to_string()))
     }
 
-    fn options(&self, request: &CompactRequest<'_>, handoff_text: String, preview: bool, preview_summary: bool) -> FreshOptions {
+    fn options(&self, request: &CompactRequest<'_>, handoff_text: String, preview: bool, preview_summary: bool, time: &RestoreTime) -> FreshOptions {
         FreshOptions {
             reserve_tokens: self.config.reserve_tokens,
             max_budget_tokens: self.config.max_budget_tokens,
@@ -306,6 +310,8 @@ impl FreshCompactor {
             tail_reminder: request.tail_reminder.map(str::to_owned),
             token_calibration: self.config.token_calibration,
             sizes: self.config.sizes,
+            restore_ceiling: self.config.restore_ceiling,
+            restore_time: time.clone(),
             summary_ends: None,
         }
     }
@@ -319,12 +325,13 @@ impl FreshCompactor {
         summarize: bool,
         handoff_text: String,
         handoff_room: Option<usize>,
+        time: &RestoreTime,
     ) -> Result<PlannedFresh, FreshError> {
         fresh_context_compact_messages_with_skills_and_room(
             ctx,
             request.messages,
             request.budget_tokens,
-            &self.options(request, handoff_text, true, summarize),
+            &self.options(request, handoff_text, true, summarize, time),
             self.parts.skills.as_deref(),
             self.parts.file_restore.as_deref(),
             handoff_room,
@@ -352,16 +359,16 @@ impl FreshCompactor {
     /// holds of the conversation, so whatever a step takes counts (the tail, unbound reasoning, a byte limit): beside a
     /// summary, which the dialogue moves into, or by rules alone, which can cut more tool rounds. Below the threshold an ACP
     /// conversation is still promoted when only a summarized rebuild fits the byte limit.
-    async fn plan_preview(&self, request: &CompactRequest<'_>, meter: &MessageMeter<'_>) -> (bool, Result<PlannedFresh, FreshError>) {
+    async fn plan_preview(&self, request: &CompactRequest<'_>, meter: &MessageMeter<'_>, time: &RestoreTime) -> (bool, Result<PlannedFresh, FreshError>) {
         let ctx = self.parts.context(meter, true);
-        let by_rules = || self.preview(&ctx, request, false, String::new(), None);
+        let by_rules = || self.preview(&ctx, request, false, String::new(), None, time);
         let Some(source) = self.summary.as_deref() else { return (false, by_rules().await) };
         let before = replaceable(&ctx, request.messages).await.ok();
         if before.as_ref().is_some_and(|before| !before.readable) {
             return (false, by_rules().await);
         }
         let byte_limited = antigravity_fresh_replay_limit(meter.replay_owner.as_str()).is_some();
-        let summarized = self.preview(&ctx, request, true, String::new(), None).await;
+        let summarized = self.preview(&ctx, request, true, String::new(), None, time).await;
         if !Self::drops_enough(&ctx, source, before.as_ref(), &summarized, false).await {
             let ruled = by_rules().await;
             // A live or restored session can send just the suffix. Only the wire can tell us it needs a full replay.
@@ -376,7 +383,7 @@ impl FreshCompactor {
             return (true, summarized);
         }
         let handoff_room = if enforces_acp_handoff_room_floor(request) { source.acp_handoff_room_floor() } else { None };
-        (true, self.preview(&ctx, request, true, source.minimum_handoff_text().unwrap_or_default(), handoff_room).await)
+        (true, self.preview(&ctx, request, true, source.minimum_handoff_text().unwrap_or_default(), handoff_room, time).await)
     }
 
     async fn prepare_checked(&self, messages: &[AgentMessage]) -> bool {
@@ -434,7 +441,7 @@ impl Compactor for FreshCompactor {
         let prepared = self.prepare_checked(request.messages).await;
         let meter = self.parts.replay_meter(&request.trigger);
         let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
-        let (summary_triggered, outcome) = self.plan_preview(request, &meter).await;
+        let (summary_triggered, outcome) = self.plan_preview(request, &meter, &RestoreTime::default()).await;
         match outcome {
             Ok(planned) => {
                 let reserve = if summary_triggered { SUMMARY_OUTPUT_TOKENS.saturating_sub(planned.summary_body_tokens) } else { 0 };
@@ -457,7 +464,7 @@ impl Compactor for FreshCompactor {
 
     async fn summary_reduces(&self, request: &CompactRequest<'_>) -> bool {
         let meter = self.parts.replay_meter(&request.trigger);
-        let planned = self.preview(&self.parts.context(&meter, true), request, true, String::new(), None).await;
+        let planned = self.preview(&self.parts.context(&meter, true), request, true, String::new(), None, &RestoreTime::default()).await;
         planned.is_ok_and(|planned| {
             let after = meter.compact_messages(&planned.result.messages) + SUMMARY_OUTPUT_TOKENS.saturating_sub(planned.summary_body_tokens);
             after < meter.compact_messages(request.messages)
@@ -480,8 +487,9 @@ impl Compactor for FreshCompactor {
         let meter = self.parts.replay_meter(&request.trigger);
         let max_replay_bytes = antigravity_fresh_replay_limit(meter.replay_owner.as_str());
         let copy = matches!(request.trigger, CompactTrigger::Heir(_));
+        let restore_time = RestoreTime::default();
         let should_summarize = if self.summary.is_some() {
-            let (summarize, preview) = self.plan_preview(&request, &meter).await;
+            let (summarize, preview) = self.plan_preview(&request, &meter, &restore_time).await;
             preview.map_err(failure)?;
             summarize
         } else {
@@ -501,7 +509,7 @@ impl Compactor for FreshCompactor {
             summary_route = handoff.route;
         }
         let ctx = self.parts.context(&meter, false);
-        let options = self.options(&request, handoff_text, false, false);
+        let options = self.options(&request, handoff_text, false, false, &restore_time);
         let result = match fresh_context_compact_messages_with_skills(
             &ctx,
             request.messages,
@@ -587,7 +595,8 @@ impl Compactor for FreshCompactor {
         self.prepare(request.messages).await;
         let started = tokio::time::Instant::now();
         let ctx = self.parts.context(&meter, false);
-        let options = FreshOptions { summary_ends: Some(prepared.anchor), ..self.options(&request, prepared.text.clone(), false, false) };
+        let options =
+            FreshOptions { summary_ends: Some(prepared.anchor), ..self.options(&request, prepared.text.clone(), false, false, &RestoreTime::default()) };
         let result = fresh_context_compact_messages_with_skills(
             &ctx,
             request.messages,

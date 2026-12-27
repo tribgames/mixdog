@@ -3,6 +3,7 @@
 //! (`SessionFork`) and the route resolver (`SummaryRoutes`) from the run's own rows, archive and
 //! blobs plus what the session side supplies ([`CompactionWorld`]).
 
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -10,12 +11,14 @@ use mixdog_agent::boundary::CompactSettings;
 use mixdog_agent::compact::compactor::{FreshCompactor, FreshParts, HandoffSource, PlannedHandoff, SessionCompactor, TriggerSeams};
 use mixdog_agent::compact::dropped::Redactor;
 use mixdog_agent::compact::estimate::MediaMeter;
+use mixdog_agent::compact::file_restore::{DiskFileRestorer, FileRestorer, IndexOnlyFileRestorer, SessionReads};
 use mixdog_agent::compact::fresh::AttachmentSeam;
 use mixdog_agent::compact::summary_run::SummaryMode;
 use mixdog_agent::compact::triggers::ToolMediaMeter;
 use mixdog_agent::env::{Clock, Compactor};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_protocol::ProviderId;
+use mixdog_rt::{InLane, InteractiveIo};
 use mixdog_store::schema::record::Header;
 use serde_json::Value;
 
@@ -23,6 +26,7 @@ use mixdog_agent::compact::execution_tail::MessageRows;
 use mixdog_agent::message::AgentMessage;
 
 use super::assemble::CompactorInput;
+use super::attachment_placement::ReadAccess;
 use super::attachment_reference::ReferencedMedia;
 use super::host_seams::CompactorSource;
 use super::message_row::{message_of, row_of};
@@ -69,16 +73,44 @@ pub trait CompactionWorld: Send + Sync + 'static {
     fn retire_fork(&self, thread: &ThreadId);
 }
 
+/// What bringing files back from disk after a compaction needs of the process.
+pub struct FileRestore {
+    pub io: mixdog_rt::InteractiveIo,
+    /// How the session's own `read` answers a path.
+    pub access: Arc<dyn ReadAccess>,
+    /// `sensitive_scopes(&[home, mixdog home, data dir])`: files under them are never restored.
+    pub secrets: Arc<Vec<Vec<String>>>,
+}
+
+/// The files a compaction of `thread` may bring back: those its `read` opens unasked, credentials never.
+struct ThreadReads {
+    thread: ThreadId,
+    access: Arc<dyn ReadAccess>,
+    secrets: Arc<Vec<Vec<String>>>,
+}
+
+#[async_trait]
+impl SessionReads for ThreadReads {
+    /// What cannot be told, as of a session that is not loaded, is not read.
+    async fn may_read(&self, path: &Path) -> bool {
+        self.access.may_read(&self.thread, &path.to_string_lossy()).await == Some(true)
+    }
+
+    fn holds_secrets(&self, _lane: &InLane<InteractiveIo>, path: &Path) -> bool {
+        mixdog_workspace::sensitive::is_sensitive(path, &self.secrets)
+    }
+}
+
 pub struct SessionCompactors {
     world: Arc<dyn CompactionWorld>,
     clock: Arc<dyn Clock>,
     skills: Option<(Arc<mixdog_mcp::skill_catalog::SkillCatalog>, Arc<super::skill_session::HeaderSkillArm>)>,
-    file_restore_io: Option<mixdog_rt::InteractiveIo>,
+    file_restore: Option<FileRestore>,
 }
 
 impl SessionCompactors {
     pub fn new(world: Arc<dyn CompactionWorld>, clock: Arc<dyn Clock>) -> Self {
-        Self { world, clock, skills: None, file_restore_io: None }
+        Self { world, clock, skills: None, file_restore: None }
     }
 
     pub fn with_skills(mut self, catalog: Arc<mixdog_mcp::skill_catalog::SkillCatalog>, arm: Arc<super::skill_session::HeaderSkillArm>) -> Self {
@@ -86,8 +118,8 @@ impl SessionCompactors {
         self
     }
 
-    pub fn with_file_restore_io(mut self, io: mixdog_rt::InteractiveIo) -> Self {
-        self.file_restore_io = Some(io);
+    pub fn with_file_restore(mut self, restore: FileRestore) -> Self {
+        self.file_restore = Some(restore);
         self
     }
 }
@@ -151,13 +183,12 @@ impl SessionCompactors {
             file_restore: {
                 let cwd = super::resume_tools::header_cwd(header);
                 let cwd = (!cwd.as_os_str().is_empty()).then_some(cwd);
-                match self.file_restore_io {
-                    Some(io) => Some(Arc::new(mixdog_agent::compact::file_restore::DiskFileRestorer::new(cwd, io))
-                        as Arc<dyn mixdog_agent::compact::file_restore::FileRestorer>),
-                    None => cwd.map(|cwd| {
-                        Arc::new(mixdog_agent::compact::file_restore::IndexOnlyFileRestorer::new(cwd))
-                            as Arc<dyn mixdog_agent::compact::file_restore::FileRestorer>
-                    }),
+                match &self.file_restore {
+                    Some(restore) => {
+                        let reads = Arc::new(ThreadReads { thread: thread.clone(), access: restore.access.clone(), secrets: restore.secrets.clone() });
+                        Some(Arc::new(DiskFileRestorer::new(cwd, restore.io, reads)) as Arc<dyn FileRestorer>)
+                    }
+                    None => cwd.map(|cwd| Arc::new(IndexOnlyFileRestorer::new(cwd)) as Arc<dyn FileRestorer>),
                 }
             },
         });
@@ -187,5 +218,52 @@ impl MessageRows for CompactionRows {
             && (message.message_id.is_none()
                 || message_of(&stored).is_ok_and(|was| was.message == message.message && (message.stored.is_none() || was.stored == message.stored)));
         if unchanged { stored } else { row_of(message) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_agent::compact::file_restore::DiskReadOutcome;
+    use mixdog_rt::{CancellationToken, LaneToken};
+
+    use super::*;
+
+    /// How a session's `read` answers: refuses `denied.rs`, and is not known at all where the session is not loaded.
+    struct Answers {
+        loaded: bool,
+    }
+
+    #[async_trait]
+    impl ReadAccess for Answers {
+        async fn may_read(&self, _: &ThreadId, path: &str) -> Option<bool> {
+            self.loaded.then(|| !path.ends_with("denied.rs"))
+        }
+    }
+
+    /// What a compaction puts into a conversation without being asked: only a file the session's own `read` opens unasked, and
+    /// never one that holds credentials, whatever `read` says.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_comes_back_only_where_read_opens_it_unasked_and_never_a_secret() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = mixdog_workspace::pathguard::canonical(dir.path()).unwrap();
+        let (base, tokens) = (root.clone(), mixdog_rt::testing::tokens());
+        let written = tokens.durability_io.submit(&CancellationToken::new(), move |lane| {
+            for name in ["open.rs", "denied.rs", ".env", "server.pem", "id_ed25519", ".npmrc"] {
+                mixdog_statefile::append_file(lane, &base.join(name), b"content\n").unwrap();
+            }
+            mixdog_statefile::append_file(lane, &base.join("data.bin2"), b"\x00\x01\x02").unwrap();
+        });
+        written.unwrap().await.unwrap();
+        let restorer = |loaded| {
+            let reads = ThreadReads { thread: ThreadId::from("sess_a"), access: Arc::new(Answers { loaded }), secrets: Arc::default() };
+            DiskFileRestorer::new(Some(root.clone()), tokens.interactive_io, Arc::new(reads))
+        };
+        let open = restorer(true);
+        assert!(matches!(open.read_slice("open.rs", None, None, 1_000).await, DiskReadOutcome::Content(slice) if slice.body == "content"));
+        assert_eq!(open.read_slice("gone.rs", None, None, 1_000).await, DiskReadOutcome::Deleted);
+        for refused in ["denied.rs", ".env", "server.pem", "id_ed25519", ".npmrc", "data.bin2", "//host/share/open.rs"] {
+            assert_eq!(open.read_slice(refused, None, None, 1_000).await, DiskReadOutcome::Unavailable, "{refused}");
+        }
+        assert_eq!(restorer(false).read_slice("open.rs", None, None, 1_000).await, DiskReadOutcome::Unavailable, "a session not loaded");
     }
 }
