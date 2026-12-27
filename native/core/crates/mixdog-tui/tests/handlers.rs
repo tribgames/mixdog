@@ -952,7 +952,7 @@ fn paging_scrolls_by_sixty_percent_of_the_rows_unless_an_overlay_owns_the_keys()
     assert_eq!(host.named("scroll"), [json!(["scroll", 14])], "24 rows when the size is unknown");
     host.scroll_focus = OverlayOwner { btw_panel: true, ..OverlayOwner::default() };
     host.events.clear();
-    assert_eq!(handle_global_key(&mut host, "", &page_up), GlobalKeyOutcome::Consumed);
+    assert_eq!(handle_global_key(&mut host, "", &page_up), GlobalKeyOutcome::Pass, "the overlay pages itself");
     assert!(host.named("scroll").is_empty());
 
     let ctrl_end = key(|k| {

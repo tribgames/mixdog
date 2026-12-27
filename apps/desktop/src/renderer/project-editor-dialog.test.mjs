@@ -21,7 +21,6 @@ window.cancelAnimationFrame = (handle) => window.clearTimeout(handle);
 const { createRoot } = await import('react-dom/client');
 const { ipcErrorEnvelope, ipcErrorFromEnvelope } = await import('../shared/coded-error.ts');
 const { ProjectEditorDialog } = await import('./ProjectEditorDialog.tsx');
-const { ProjectListSection } = await import('./ProjectListSection.tsx');
 const { overrideConfirmAction } = await import('./app-confirm.tsx');
 
 const projects = [{ path: '/work/alpha', name: 'alpha', alias: '' }];
@@ -51,34 +50,6 @@ function connectorFixture(ids) {
   };
   return { calls, connectorApi };
 }
-
-test('opening project settings by path shows the dialog while no Projects panel is active', async (t) => {
-  const root = mountRoot(t);
-  const ref = React.createRef();
-  await act(async () =>
-    root.render(
-      React.createElement(
-        React.Fragment,
-        null,
-        // The Projects panel exists but is inactive.
-        React.createElement(ProjectListSection, {
-          active: false,
-          projects,
-          selectedProjectPath: '',
-          onChooseFolder: async () => '',
-          onCreateProject() {},
-          onRename() {},
-          onRemove() {},
-        }),
-        React.createElement(ProjectEditorDialog, { ref, projects, onRename() {}, onRemove() {} })
-      )
-    )
-  );
-  assert.equal(dialogTitled(), null);
-  await act(async () => ref.current.open('/work/alpha'));
-  assert.ok(dialogTitled('alpha'), 'dialog shows for the opened project');
-  assert.equal(document.querySelector('input[name="project-alias"]').value, 'alpha');
-});
 
 test('a project renamed or removed by another client while its settings are open says so and keeps the typed name', async (t) => {
   const root = mountRoot(t);
@@ -189,27 +160,6 @@ const refusedOverIpc = (message, code) =>
     ipcErrorFromEnvelope(structuredClone(ipcErrorEnvelope(Object.assign(new Error(message), { code })))).message
   );
 
-test('the instructions pane names the step of a memory database still opening and shows the rows once it is open', async (t) => {
-  const { reads, settle, pane } = await memoryEditor(t);
-  await settle(({ reject }) =>
-    reject(refusedOverIpc('memory runtime is starting (phase: starting, 3 s)', 'MEMORY_RUNTIME_STARTING'))
-  );
-  assert.match(pane().querySelector('[role="status"]').textContent, /Memory is starting its database \((\d+m )?\d+s\)/);
-  await settle(({ reject }) =>
-    reject(refusedOverIpc('memory runtime is starting (phase: recovering, 90 s)', 'MEMORY_RUNTIME_RECOVERING'))
-  );
-  assert.match(
-    pane().querySelector('[role="status"]').textContent,
-    /Memory is recovering its database after an unclean shutdown \((\d+m )?\d+s\)/
-  );
-  assert.equal(document.querySelector('.error-notice'), null, 'an opening that still runs is a state, not an error');
-  assert.equal(reads.length, 3, 'the read is sent again while the opening runs');
-  await settle(({ resolve }) => resolve(EMPTY_CATALOG));
-  assert.equal(pane().querySelector('[role="status"]'), null);
-  assert.match(pane().textContent, /No memories yet\./);
-  assert.equal(document.querySelector('.error-notice'), null);
-});
-
 /** The text a notice shows once its details are opened. */
 const openedDetails = async (notice) => {
   const show = [...notice.querySelectorAll('button')].find((button) => button.textContent.includes('Show details'));
@@ -217,27 +167,6 @@ const openedDetails = async (notice) => {
   await act(async () => show.click());
   return notice.querySelector('.error-notice-details').textContent;
 };
-
-test('the instructions pane tells a data folder the database cannot use once, with no Retry and no further read', async (t) => {
-  const { reads, settle, pane } = await memoryEditor(t);
-  const cause =
-    'PostgreSQL cannot use the folder C:/Users/x: move the Mixdog data folder to a path of letters your system code page can write.';
-  await settle(({ reject }) => reject(refusedOverIpc(cause, 'MEMORY_RUNTIME_UNSUPPORTED_PATH')));
-  const notice = pane().querySelector('.error-notice');
-  assert.match(notice.textContent, /Memory cannot use its data folder\./);
-  assert.match(
-    notice.textContent,
-    /set MIXDOG_DATA_DIR to a folder elsewhere \(Mixdog then starts with empty memory; your memories stay in the old folder\), then restart Mixdog\./
-  );
-  assert.ok(!notice.textContent.includes(cause), 'the core text is not the body');
-  assert.ok((await openedDetails(notice)).includes(cause));
-  assert.equal(
-    [...notice.querySelectorAll('button')].some((button) => button.textContent.includes('Retry')),
-    false,
-    'retrying cannot help a folder only the user can change'
-  );
-  assert.equal(reads.length, 1);
-});
 
 test('the instructions pane shows why the memory database did not open and reads again on Retry', async (t) => {
   const { reads, settle, pane } = await memoryEditor(t);

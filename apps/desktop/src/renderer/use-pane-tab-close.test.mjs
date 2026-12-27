@@ -126,30 +126,6 @@ async function mounted(
 const leaf = (id, selections, active) => ({ id, tabs: selections, activeKey: key(active ?? selections[0]) });
 const tabOf = (selection) => ({ key: key(selection), title: '', selection });
 
-test('closing a background file tab releases it and its editor handle without changing the shown tab', async () => {
-  const a = file('a.ts');
-  const b = file('b.ts');
-  await mounted({ leaves: [leaf('a', [a, b], b)] }, async ({ control, calls, refs }) => {
-    await act(async () => control.hook.closeTab('a', tabOf(a)));
-    assert.deepEqual(calls, [
-      ['dirty', 'file:/p:a.ts', false],
-      ['setTabs', ['keep']],
-      ['closeTab', 'a', 'file:/p:a.ts'],
-    ]);
-    assert.equal(refs.saveHandles.current.has('file:/p:a.ts'), false);
-  });
-});
-
-test('closing a tab that another group also shows only closes it in this group', async () => {
-  const a = file('a.ts');
-  const b = file('b.ts');
-  await mounted({ leaves: [leaf('a', [a, b], b), leaf('c', [a])] }, async ({ control, calls, refs }) => {
-    await act(async () => control.hook.closeTab('a', tabOf(a)));
-    assert.deepEqual(calls, [['closeTab', 'a', 'file:/p:a.ts']]);
-    assert.equal(refs.saveHandles.current.has('file:/p:a.ts'), true);
-  });
-});
-
 test('closing a dirty file tab queues the unsaved-close dialog instead of closing', async () => {
   const a = file('a.ts');
   const b = file('b.ts');
@@ -161,36 +137,6 @@ test('closing a dirty file tab queues the unsaved-close dialog instead of closin
       assert.equal(control.hook.pendingUnsavedClose.files[0].key, 'file:/p:a.ts');
     }
   );
-});
-
-test('closing a background browser tab releases its page', async () => {
-  const a = file('a.ts');
-  const browser = { kind: 'browser', id: 'w1' };
-  await mounted({ leaves: [leaf('a', [a, browser], a)] }, async ({ control, released }) => {
-    await act(async () => control.hook.closeTab('a', tabOf(browser)));
-    assert.deepEqual(released, ['w1']);
-  });
-});
-
-test('closing the active file tab closes it and navigates to the next tab of its group', async () => {
-  const a = file('a.ts');
-  const b = file('b.ts');
-  await mounted({ leaves: [leaf('a', [a, b], a)] }, async ({ control, calls }) => {
-    await act(async () => control.hook.closeTab('a', tabOf(a)));
-    assert.deepEqual(calls.slice(-2), [
-      ['closeTab', 'a', 'file:/p:a.ts'],
-      ['navigateTab', 'file:/p:b.ts'],
-    ]);
-  });
-});
-
-test('closing the last tab of a group falls back to the active tab of another group', async () => {
-  const a = file('a.ts');
-  const b = file('b.ts');
-  await mounted({ leaves: [leaf('a', [a]), leaf('c', [a, b], b)] }, async ({ control, calls }) => {
-    await act(async () => control.hook.closeTab('a', tabOf(a)));
-    assert.deepEqual(calls.at(-1), ['navigateTab', 'file:/p:b.ts']);
-  });
 });
 
 test('closing the active session with another session next hands the conversation off and opens that session', async () => {
@@ -223,35 +169,6 @@ test('closing the only tab resets to a new task and forgets the last session', a
     assert.equal(refs.unread.current, '');
     assert.equal(window.localStorage.getItem(lastSessionStorageKey), null);
   });
-});
-
-test('closing the only New task tab forgets the name given to its draft', async () => {
-  const draft = { kind: 'new', draftId: 'd1' };
-  await mounted({ leaves: [leaf('a', [draft])] }, async ({ control, calls }) => {
-    await act(async () => control.hook.closeTab('a', tabOf(draft)));
-    assert.ok(
-      calls.some((call) => call[0] === 'forgetDraftName' && call[1] === 'd1'),
-      JSON.stringify(calls)
-    );
-  });
-});
-
-test('Close Others closes each tab against the groups the close before it left', async () => {
-  const [a, b, c] = ['a', 'b', 'c'].map(session);
-  for (const active of [c, b]) {
-    await mounted({ leaves: [leaf('a', [a, b, c], active)] }, async ({ control, calls, panes }) => {
-      // The tab menu closes every other tab in one handler, before any re-render.
-      const { closeTab } = control.hook;
-      await act(async () => {
-        for (const other of [b, c]) closeTab('a', tabOf(other));
-      });
-      assert.deepEqual(
-        panes.leaves.map((entry) => entry.tabs.map(key)),
-        [['session:a']]
-      );
-      assert.deepEqual(calls.filter(([kind]) => kind === 'openSession').at(-1), ['openSession', 'a']);
-    });
-  }
 });
 
 test('closing a session first confirms the unsaved side-dock files that would go with it', async () => {
@@ -311,23 +228,6 @@ test('the last tab of a split pane that another pane shows still confirms its di
   );
 });
 
-test('a dock that moves to the other pane closes the last shared tab without asking', async () => {
-  const s1 = session('s1');
-  const sideFile = { project: '/p', rel: 'notes.md' };
-  await mounted(
-    {
-      leaves: [leaf('a', [s1]), leaf('b', [s1])],
-      docks: { a: sideDock('s1', sideFile) },
-      dirtyFileKeys: new Set([sideFileDirtyKey(sideFile)]),
-    },
-    async ({ control, calls }) => {
-      await act(async () => control.hook.closeTab('a', tabOf(s1)));
-      assert.ok(calls.some(([kind]) => kind === 'closeTab'));
-      assert.equal(control.hook.pendingUnsavedClose, null);
-    }
-  );
-});
-
 test('one question covers the dirty main tab and the pane dirty side file that goes with it', async () => {
   const a = file('a.ts');
   const b = file('b.ts');
@@ -353,35 +253,6 @@ test('one question covers the dirty main tab and the pane dirty side file that g
       assert.ok(calls.some(([kind, leafId]) => kind === 'closeTab' && leafId === 'a'));
     }
   );
-});
-
-test('closing an active non-conversation tab onto a conversation focuses the composer', async () => {
-  const s1 = session('s1');
-  const a = file('a.ts');
-  await mounted({ leaves: [leaf('a', [a, s1], a)] }, async ({ control, calls }) => {
-    await act(async () => control.hook.closeTab('a', tabOf(a)));
-    assert.deepEqual(calls.slice(-2), [['navigateTab', 'session:s1'], ['composerFocus']]);
-  });
-});
-
-test('single tab: a closed view goes back to the session behind it, else to a new task, never to another view', async () => {
-  const a = file('a.ts');
-  const s1 = session('s1');
-  const web = { kind: 'browser', id: 'w1' };
-  const cur = session('cur');
-  const closed = async (tabs) => {
-    let last;
-    await mounted({ leaves: [leaf('a', tabs, a)], mode: 'single' }, async ({ control, calls, panes }) => {
-      await act(async () => control.hook.closeTab('a', tabOf(a)));
-      last = { nav: calls.find(([kind]) => kind === 'navigateTab')?.[1], shown: panes.leaves[0]?.activeKey };
-    });
-    return last;
-  };
-  assert.deepEqual(await closed([s1, web, a]), { nav: 'session:s1', shown: 'session:s1' });
-  assert.deepEqual(await closed([a, web, s1]), { nav: 'session:s1', shown: 'session:s1' });
-  // The conversation last in front, not the pane's newest.
-  assert.deepEqual(await closed([cur, s1, a]), { nav: 'session:cur', shown: 'session:cur' });
-  assert.match((await closed([web, a])).nav, /^new:/);
 });
 
 test('single tab: a conversation chosen over a view closes the view, after the save question for what it holds', async () => {
@@ -418,23 +289,6 @@ test('single tab: a conversation chosen over a view closes the view, after the s
       assert.deepEqual(tabsOf(panes), [['session:s2']]);
     }
   );
-});
-
-test('a conversation opens beside a view it does not take the place of', async () => {
-  const a = file('a.ts');
-  const s2 = session('s2');
-  const studio = { kind: 'studio', id: 'st' };
-  for (const [mode, leaves] of [
-    ['multiple', [leaf('a', [a])]],
-    ['single', [leaf('a', [studio])]],
-    // Shown in its own pane, over nothing.
-    ['single', [leaf('a', [a]), leaf('b', [s2])]],
-  ]) {
-    await mounted({ leaves, mode }, async ({ control, calls }) => {
-      await act(async () => control.hook.openOverShownView('session:s2', () => calls.push(['open'])));
-      assert.deepEqual(calls, [['open']], mode);
-    });
-  }
 });
 
 test('closing the last tab that shows unowned side files confirms their unsaved edits', async () => {

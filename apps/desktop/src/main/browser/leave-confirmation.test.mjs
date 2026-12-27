@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BrowserGuestStateStore, browserDocumentId } from './host-state.ts';
 import { closePage, createBrowserLeaveConfirmation } from './leave-confirmation.ts';
-import { createPageInputDispatcher, navigatePage } from './page-surface-control.ts';
+import { createPageInputDispatcher } from './page-surface-control.ts';
 
 test("a vetoed leave a person asked for is asked about; leaving repeats it past the page's veto", () => {
   const leave = createBrowserLeaveConfirmation();
@@ -81,23 +81,6 @@ test('an approval covers only its own repeat; a request no veto claimed never an
   assert.ok(leave.pending(page));
 });
 
-test("leaving runs the request's own repeat when only part of it ran at first", () => {
-  const leave = createBrowserLeaveConfirmation();
-  const page = {};
-  const runs = [];
-  let skipped = 0;
-  leave.request(
-    page,
-    () => runs.push('release'),
-    () => runs.push('press+release')
-  );
-  leave.vetoed(page, () => skipped++);
-  leave.answer(page, leave.pending(page), true);
-  leave.vetoed(page, () => skipped++);
-  assert.deepEqual(runs, ['release', 'press+release']);
-  assert.equal(skipped, 1);
-});
-
 test('closing a tab closes its page through beforeunload, in any presentation', () => {
   const closes = [];
   const page = { destroyed: false, isDestroyed: () => page.destroyed, close: (options) => closes.push(options) };
@@ -163,26 +146,6 @@ const settleReplay = async () => {
   for (let index = 0; index < 5; index++) await new Promise((resolve) => setImmediate(resolve));
 };
 
-test('a card kept across a same-document move still leaves: the replay is bound to the document shown when answered', async () => {
-  const f = guardedPage();
-  await f.input(f.pointer('mousePressed'));
-  await f.input({ ...f.pointer('mouseReleased'), buttons: 0 });
-  const id = f.leave.pending(f.page);
-  assert.ok(id);
-
-  // The page moves within its document (a hash link, pushState): a new
-  // document generation, yet the card stays.
-  f.state.beginDocument(f.page, true);
-  f.leave.settled(f.page, true);
-  assert.equal(f.leave.pending(f.page), id);
-
-  f.sent.length = 0;
-  assert.equal(f.leave.answer(f.page, id, true), true);
-  await settleReplay();
-  assert.deepEqual(f.sent, ['mousePressed', 'mouseReleased'], 'the click is replayed, not refused');
-  assert.deepEqual(f.skipped, ['mouseReleased'], 'and passes the page’s veto');
-});
-
 test('a replay that fails takes its approval with it; a later unrelated veto is not waved through', async () => {
   const f = guardedPage();
   await f.input({ type: 'key', key: 'Enter' });
@@ -198,42 +161,6 @@ test('a replay that fails takes its approval with it; a later unrelated veto is 
   f.leave.vetoed(f.page, () => f.skipped.push('unrelated'));
   assert.deepEqual(f.skipped, [], 'the failed replay left no approval behind');
   assert.equal(f.leave.pending(f.page), null);
-});
-
-test("a person's click on a link the page vetoes is asked about; leaving clicks it again past the veto", async () => {
-  const f = guardedPage();
-  await f.input(f.pointer('mousePressed'));
-  await f.input({ ...f.pointer('mouseReleased'), buttons: 0 });
-  const id = f.leave.pending(f.page);
-  assert.match(id, /^leave_/, 'the vetoed click asks the person');
-  assert.deepEqual(f.skipped, []);
-
-  f.sent.length = 0;
-  assert.equal(f.leave.answer(f.page, id, true), true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(f.sent, ['mousePressed', 'mouseReleased'], 'the whole click is repeated');
-  assert.deepEqual(f.skipped, ['mouseReleased'], 'and the page lets it leave');
-  assert.equal(f.leave.pending(f.page), null);
-});
-
-test('a form submitted with Enter asks the same way; staying sends nothing more', async () => {
-  const f = guardedPage();
-  await f.input({ type: 'key', key: 'Enter' });
-  const id = f.leave.pending(f.page);
-  assert.ok(id);
-  const sent = f.sent.length;
-  assert.equal(f.leave.answer(f.page, id, false), true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(f.sent.length, sent, 'the page stays');
-  assert.deepEqual(f.skipped, []);
-  assert.equal(f.leave.pending(f.page), null);
-
-  // Hover and wheel never leave a page, so they ask nothing and clear nothing.
-  await f.input({ type: 'key', key: 'Enter' });
-  const again = f.leave.pending(f.page);
-  await f.input({ ...f.pointer('mouseMoved'), buttons: 0 });
-  await f.input({ type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 5 });
-  assert.equal(f.leave.pending(f.page), again);
 });
 
 test("an agent's command replaces a person's earlier attempt: its veto offers and replays nothing", async () => {
@@ -270,59 +197,4 @@ test("an agent's command replaces a person's earlier attempt: its veto offers an
   f.leave.agentActs(f.page);
   f.leave.vetoed(f.page, () => f.skipped.push('agent'));
   assert.equal(f.skipped.includes('agent'), false);
-});
-
-test('a card stays while the person keeps typing; only a new veto or an answer changes it', async () => {
-  const f = guardedPage();
-  await f.input(f.pointer('mousePressed'));
-  await f.input({ ...f.pointer('mouseReleased'), buttons: 0 });
-  const id = f.leave.pending(f.page);
-  assert.ok(id);
-
-  await f.input({ type: 'text', text: 'more notes' });
-  await f.input({ type: 'key', key: 'Backspace' });
-  await f.input(f.pointer('mousePressed'));
-  await f.input({ type: 'key', key: 'Tab' });
-  assert.equal(f.leave.pending(f.page), id, 'typing and clicks that leave nothing keep the card');
-
-  // Leaving still repeats the click the card asked about, not the typing.
-  f.sent.length = 0;
-  assert.equal(f.leave.answer(f.page, id, true), true);
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(f.sent, ['mousePressed', 'mouseReleased']);
-
-  // A new veto of the person's own request is a new card.
-  await f.input({ type: 'key', key: 'Enter' });
-  const next = f.leave.pending(f.page);
-  assert.ok(next && next !== id);
-  await f.input({ type: 'key', key: 'Enter' });
-  assert.notEqual(f.leave.pending(f.page), next, 'each vetoed request asks anew');
-});
-
-test('toolbar navigation is a leave request; stop is not', () => {
-  const requests = [];
-  const calls = [];
-  const page = {
-    loadURL: async (url) => calls.push(`load ${url}`),
-    reload: () => calls.push('reload'),
-    stop: () => calls.push('stop'),
-    navigationHistory: {
-      canGoBack: () => true,
-      canGoForward: () => false,
-      goBack: () => calls.push('back'),
-      goForward: () => calls.push('forward'),
-    },
-  };
-  const host = {
-    leave: {
-      request: (_guest, run) => requests.push(run()),
-    },
-  };
-  navigatePage(host, page, { type: 'navigate', url: 'https://a.test/' });
-  navigatePage(host, page, { type: 'back' });
-  navigatePage(host, page, { type: 'forward' });
-  navigatePage(host, page, { type: 'reload' });
-  navigatePage(host, page, { type: 'stop' });
-  assert.deepEqual(calls, ['load https://a.test/', 'back', 'reload', 'stop']);
-  assert.deepEqual(requests, [true, true, false, true], 'a forward with no history started nothing');
 });

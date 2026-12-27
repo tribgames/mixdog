@@ -74,10 +74,10 @@ const NOTICE_MS = 2_500;
 /** A video pin's region shows while the video is this close (s) to its time. */
 const PIN_TIME_WINDOW_S = 0.5;
 
-export const VISUALIZE_COMMENT_HINT_SEEN_KEY = 'mixdog:visualize-comment-hint-seen';
+const VISUALIZE_COMMENT_HINT_SEEN_KEY = 'mixdog:visualize-comment-hint-seen';
 
 /** What Comment mode accepts for these pane kinds, and the way out, as one line; no key is named on a touch screen. */
-export function visualizeCommentHintText(kinds: readonly string[]): string {
+function visualizeCommentHintText(kinds: readonly string[]): string {
   const hints = visualizeCommentHints(kinds);
   if (touchPrimaryPointer()) {
     return hints

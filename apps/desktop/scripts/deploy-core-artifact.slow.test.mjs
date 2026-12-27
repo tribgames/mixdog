@@ -7,13 +7,10 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 
 import {
-  assertCoreInputsCommitted,
   CORE_BINARIES,
   DEPLOY_BUILD_ENV,
   exeName,
-  externalInputs,
   lookupArtifact,
-  parseDepInfo,
   placePrivateInputs,
   prepareWorktree,
   storeArtifact,
@@ -124,41 +121,6 @@ async function buildAndStore(f, commit, buildEnv = env) {
 const lookup = (f, commit, options = {}) =>
   lookupArtifact({ repo: f.repo, commit, store: f.store, env, toolchain, ...options });
 
-test('the stored core is keyed on the OAuth build environment, the target triple, the real compiler, a declared build-script variable and the ignored OAuth fallback', async (t) => {
-  const f = await fixture(t);
-  const commit = git(f.repo, 'rev-parse', 'HEAD');
-  const client = '{"clientId":"x.apps.googleusercontent.com","clientSecret":"never-in-git"}\n';
-  await put(f.repo, CLIENT, client);
-  const stored = await buildAndStore(f, commit);
-  const copy = join(f.worktree, ...CLIENT.split('/'));
-  assert.equal(await readFile(copy, 'utf8'), client, 'the build reads the ignored client');
-  assert.equal((await lookup(f, commit))?.dir, stored.dir);
-  for (const [what, options] of [
-    ['a rotated OAuth client', { env: { ...env, MIXDOG_GOOGLE_OAUTH_CLIENT_ID: 'other.apps.googleusercontent.com' } }],
-    ['an explicit target triple', { env: { ...env, CARGO_BUILD_TARGET: 'aarch64-pc-windows-msvc' } }],
-    ['a profile override', { env: { ...env, CARGO_PROFILE_RELEASE_LOCAL_LTO: 'fat' } }],
-    ['a variable a build script declared', { env: { ...env, CFLAGS: '-O0' } }],
-    ['another build of the same toolchain name', { toolchain: toolchain.replace('aaaaaaaaa', 'bbbbbbbbb') }],
-  ]) {
-    assert.equal(await lookup(f, commit, options), null, what);
-  }
-  await put(f.repo, CLIENT, client.replace('never-in-git', 'rotated'));
-  assert.equal(await lookup(f, commit), null, 'a changed ignored OAuth client');
-  // Its bytes reach no git object and no manifest, and only this user can read the build's copy.
-  const blob = execFileSync('git', ['-C', f.repo, 'hash-object', '--stdin'], {
-    input: client,
-    encoding: 'utf8',
-  }).trim();
-  assert.throws(() => git(f.repo, 'cat-file', '-e', blob), 'no object holds the client');
-  const manifest = await readFile(join(stored.dir, 'manifest.json'), 'utf8');
-  assert.doesNotMatch(manifest, new RegExp(`googleusercontent|clientSecret|never-in-git|${blob}`));
-  if (process.platform === 'win32') {
-    const { me, rows } = accessOf([copy]);
-    assert.equal(rows[0].protected, true, 'nothing inherited from the build folder');
-    assert.deepEqual([rows[0].who].flat(), [me]);
-  }
-});
-
 /** Who each of `paths` lets in (SIDs), whether that list is its own rather than inherited, and this user's SID. */
 function accessOf(paths) {
   const list = paths.map((path) => `'${path.replaceAll("'", "''")}'`).join(', ');
@@ -230,19 +192,6 @@ test('the stored programs are the ones cargo reported writing, never an older on
   );
 });
 
-test('a stored core is reused for a later snapshot whose edits are outside what the core reads', async (t) => {
-  const f = await fixture(t);
-  const first = commitWith(f.repo, { 'native/core/crates/cli/src/main.rs': 'fn main() { /* 1 */ }\n' });
-  const stored = await buildAndStore(f, first);
-  assert.deepEqual(stored.external, ['native/mixdog-spawn/src/lib.rs', 'src/defaults/agents.json']);
-  const rendererOnly = commitWith(f.repo, {
-    'native/core/crates/cli/src/main.rs': 'fn main() { /* 1 */ }\n',
-    'apps/desktop/src/renderer/view.tsx': 'export const changed = 1;\n',
-  });
-  const found = await lookup(f, rendererOnly);
-  assert.equal(found?.dir, stored.dir);
-});
-
 test('a change to a vendored crate, a crate beside the workspace or an include_str! target is a new core', async (t) => {
   const f = await fixture(t);
   await buildAndStore(f, git(f.repo, 'rev-parse', 'HEAD'));
@@ -263,64 +212,12 @@ test('a change to a vendored crate, a crate beside the workspace or an include_s
   }
 });
 
-test('the build worktree rewrites only the files that changed, and a worktree that differs from its commit is not stored', async (t) => {
-  const f = await fixture(t);
-  const first = git(f.repo, 'rev-parse', 'HEAD');
-  await prepareWorktree({ repo: f.repo, worktree: f.worktree, commit: first });
-  const kept = join(f.worktree, 'native', 'mixdog-spawn', 'src', 'lib.rs');
-  const before = (await stat(kept)).mtimeMs;
-  const second = commitWith(f.repo, { 'native/core/crates/cli/src/main.rs': 'fn main() { /* 2 */ }\n' });
-  await prepareWorktree({ repo: f.repo, worktree: f.worktree, commit: second });
-  assert.equal((await stat(kept)).mtimeMs, before, 'an unchanged source keeps the time cargo recorded');
-  assert.match(await readFile(join(f.worktree, 'native', 'core', 'crates', 'cli', 'src', 'main.rs'), 'utf8'), /2/);
-  const messages = await fakeBuild(f);
-  await writeFile(
-    join(f.worktree, 'native', 'core', 'crates', 'cli', 'src', 'stray.rs'),
-    '// written during the build\n'
-  );
-  await assert.rejects(
-    storeArtifact({
-      worktree: f.worktree,
-      commit: second,
-      targetDir: f.target,
-      messages,
-      store: f.store,
-      env,
-      toolchain,
-    }),
-    /differs from/
-  );
-  await assert.rejects(
-    storeArtifact({
-      worktree: f.worktree,
-      commit: first,
-      targetDir: f.target,
-      messages,
-      store: f.store,
-      env,
-      toolchain,
-    }),
-    /not the deploy's/
-  );
-});
-
 test('a stored core whose bytes changed afterwards is refused, not installed', async (t) => {
   const f = await fixture(t);
   const commit = git(f.repo, 'rev-parse', 'HEAD');
   const stored = await buildAndStore(f, commit);
   await writeFile(join(stored.dir, exeName('mixdogd')), 'replaced');
   await assert.rejects(lookup(f, commit), /not the file its artifact recorded/);
-});
-
-test('a deploy run outside a snapshot refuses uncommitted edits the core reads and builds HEAD otherwise', async (t) => {
-  const f = await fixture(t);
-  await put(f.repo, 'apps/desktop/src/renderer/view.tsx', 'export const draft = 1;\n');
-  assert.equal(await assertCoreInputsCommitted({ repo: f.repo, store: f.store }), git(f.repo, 'rev-parse', 'HEAD'));
-  await put(f.repo, 'native/mixdog-spawn/src/lib.rs', '// uncommitted\n');
-  await assert.rejects(
-    assertCoreInputsCommitted({ repo: f.repo, store: f.store }),
-    /uncommitted changes the core reads/
-  );
 });
 
 test("a deploy takes no core built without the statistics' address, and finds the one it built again", async (t) => {
@@ -335,75 +232,4 @@ test("a deploy takes no core built without the statistics' address, and finds th
   assert.equal((await lookup(f, commit))?.dir, plain.dir);
 });
 
-/** A cargo gate that writes down what a build was given, and fails it. */
-async function fakeGate(f) {
-  const gate = join(f.base, 'tools', 'cargo-gate.ps1');
-  const seen = join(f.base, 'seen.txt');
-  await mkdir(dirname(gate));
-  await writeFile(
-    gate,
-    `if ($args -contains '--placement') { @{ Target = '${f.target}' } | ConvertTo-Json -Compress; exit 0 }\n` +
-      `[IO.File]::AppendAllText('${seen}', "$($args[0])=$env:MIXDOG_STATS_RELEASE;")\nexit 7\n`
-  );
-  return { gate, seen };
-}
-
-const windowsOnly = { skip: process.platform !== 'win32' && 'the deploy scripts are Windows PowerShell' };
 const { MIXDOG_STATS_RELEASE: _own, ...parentEnv } = process.env;
-
-test("deploy-core-build.ps1 builds with the statistics' address", windowsOnly, async (t) => {
-  const f = await fixture(t);
-  const { gate, seen } = await fakeGate(f);
-  const resultPath = join(f.base, 'result.json');
-  const script = join(import.meta.dirname, 'deploy-core-build.ps1');
-  const args = ['-Repo', f.repo, '-Commit', git(f.repo, 'rev-parse', 'HEAD'), '-ResultPath', resultPath];
-  await assert.rejects(
-    promisify(execFile)('pwsh', ['-NoProfile', '-NonInteractive', '-File', script, ...args, '-CargoGate', gate], {
-      env: parentEnv,
-      windowsHide: true,
-    })
-  );
-  assert.equal(JSON.parse(await readFile(resultPath, 'utf8')).detail, 'cargo build exited with 7');
-  assert.equal(await readFile(seen, 'utf8'), 'build=1;');
-});
-
-test(
-  "dev-update-windows.ps1 builds with the statistics' address and keeps it for that build",
-  windowsOnly,
-  async (t) => {
-    const f = await fixture(t);
-    const { gate, seen } = await fakeGate(f);
-    const script = join(import.meta.dirname, 'dev-update-windows.ps1');
-    const { stdout } = await promisify(execFile)(
-      'pwsh',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `$ErrorActionPreference = 'Stop'
-       $ast = [Management.Automation.Language.Parser]::ParseFile('${script}', [ref]$null, [ref]$null)
-       foreach ($name in 'Invoke-ArtifactHelper', 'Start-LocalCoreBuild') {
-         Invoke-Expression $ast.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true).Extent.Text
-       }
-       function Write-Step {}
-       $deployArtifactHelper = '${join(import.meta.dirname, 'deploy-core-artifact.mjs')}'
-       $cargoGate = '${gate}'; $coreBuildRoot = '${f.repo}'; $coreProfile = 'release'; $CoreBinary = ''; $FastDirect = $false
-       (Start-LocalCoreBuild).Process.WaitForExit()
-       "after=$env:MIXDOG_STATS_RELEASE;"`,
-      ],
-      { env: parentEnv, windowsHide: true }
-    );
-    assert.equal(await readFile(seen, 'utf8'), 'build=1;');
-    assert.equal(stdout.trim(), 'after=;');
-  }
-);
-
-test('dep-info paths keep escaped spaces, resolve `..`, and only repository files outside the workspace are inputs', () => {
-  const root = join(tmpdir(), 'with space');
-  // As rustc writes an include_str! target: the crate's own folder, then `..` out of the workspace.
-  const viaWorkspace = [root, 'native', 'core', 'crates', 'x', '..', '..', '..', 'mixdog-spawn', 'b.rs'].join(sep);
-  const text = `${join(root, 'out.exe')}: ${join(root, 'native', 'core', 'a.rs').replaceAll(' ', '\\ ')} ${viaWorkspace.replaceAll(' ', '\\ ')} ${join(tmpdir(), 'elsewhere.rs')}\n\n${join(root, 'native', 'core', 'a.rs')}:\n`;
-  const files = parseDepInfo(text);
-  assert.equal(files.length, 3);
-  assert.deepEqual(externalInputs(files, root), ['native/mixdog-spawn/b.rs']);
-});

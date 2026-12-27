@@ -65,13 +65,6 @@ export function inputTokensOfFirstRequest(stdout, provider) {
   throw new Error('the exec reported no completed model request');
 }
 
-/** `--usage-log` document of a run: the totals, for a run that made exactly the one request. */
-export function usageLogInput(document, provider) {
-  const totals = document?.totals ?? {};
-  const cache = provider === 'anthropic-oauth' ? (totals.cacheTokens || 0) + (totals.cacheWriteTokens || 0) : 0;
-  return (totals.inputTokens || 0) + cache;
-}
-
 const WINDOWS_ARGUMENT_LIMIT = 30_000;
 // One exec is one model request; one that has not finished by now is a hung provider or core, not a slow answer.
 const EXEC_DEADLINE_MS = 300_000;

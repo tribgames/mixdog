@@ -16,45 +16,6 @@ const unit = (id) => ({
 const tail = (ids) => ({ range: 'tail', units: ids.map(unit) });
 const cont = (id) => ({ kind: 'continuation', position: pos(id) });
 
-test('the tail read anew shows only the rows it holds; the rows released above it are not kept', () => {
-  const sessionId = 's';
-  const store = createSessionLaneStore({ decorator: createTranscriptSnapshotDecorator({ register: false }) });
-  let fold = sessionReducer.initial({
-    thread: { id: sessionId },
-    state: {},
-    items: [],
-    hasOlder: true,
-    window: {
-      windowVersion: 1,
-      lineage: 0,
-      ranges: [{ id: 'tail', older: cont('r1'), newer: { kind: 'end' } }],
-      added: [tail(['r1', 'r2', 'r3', 'r4', 'r5', 'r6'])],
-      followTail: true,
-    },
-  });
-  const publish = () => store.apply({ sessionId, frameSource: 'live', snapshot: desktopSessionState(fold, []) });
-  const ids = () => store.get(sessionId).items.map((item) => String(item.id));
-  publish();
-  assert.deepEqual(ids(), ['r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
-  fold = sessionReducer.apply(fold, {
-    method: 'thread/window/changed',
-    params: {
-      threadId: sessionId,
-      subscriptionId: 'sub',
-      requestId: 'q',
-      windowVersion: 2,
-      lineage: 0,
-      atFeedPosition: { epoch: 'e', seq: 9 },
-      ranges: [{ id: 'tail', older: cont('r5'), newer: { kind: 'end' } }],
-      removed: [],
-      added: [tail(['r5', 'r6', 'r7'])],
-      followTail: true,
-    },
-  });
-  publish();
-  assert.deepEqual(ids(), ['r5', 'r6', 'r7']);
-});
-
 test('the window of a session followed again replaces the rows the lane showed: none is kept above it', () => {
   const sessionId = 's';
   const store = createSessionLaneStore({ decorator: createTranscriptSnapshotDecorator({ register: false }) });

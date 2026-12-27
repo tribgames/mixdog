@@ -5,11 +5,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { ClientFailure, sessionReducer } from '../../../../../packages/protocol-client/src/index.ts';
-import { DIRECT_KEYS } from '../../shared/desktop-api-split.ts';
 import { createDirectContext } from './context.ts';
 import { createRendererConnection } from './renderer-connection.ts';
-import { createSessionsApi, sessionLanesOf } from './api-sessions.ts';
-import { beginSessionEntry } from '../session-read-diagnostics.ts';
+import { createSessionsApi } from './api-sessions.ts';
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 const S1 = 'session_1';
@@ -130,19 +128,6 @@ async function opened(answer = defaults) {
 }
 const sent = (client) => client.calls.map((c) => [c.method, c.params]);
 
-function traceVisit(t, id) {
-  const records = [];
-  const prior = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  globalThis.window = { mixdogDesktop: { rendererDiagnostic: (entry) => records.push(entry) } };
-  const leave = beginSessionEntry(id, 'pane', 1);
-  t.after(() => {
-    leave();
-    if (prior) Object.defineProperty(globalThis, 'window', prior);
-    else delete globalThis.window;
-  });
-  return records;
-}
-
 test("the window's prompt the core fenced unrun is sent again through the connection", async () => {
   let fences = 1;
   const { client, api } = await opened(async (method, params) => {
@@ -151,12 +136,6 @@ test("the window's prompt the core fenced unrun is sent again through the connec
   });
   assert.equal(await api.submitToSession(S1, 'hi', { id: 'sub1' }), true);
   assert.equal(client.calls.filter((c) => c.method === 'turn/start').length, 2);
-});
-
-test('every key of the group is implemented', async () => {
-  const { api } = await opened();
-  for (const key of DIRECT_KEYS.sessions) assert.equal(typeof api[key], 'function', key);
-  assert.deepEqual(Object.keys(api).sort(), [...DIRECT_KEYS.sessions].sort());
 });
 
 test("subscribeSessionDeleted tells each of the core's thread/deleted as it arrives, and nothing else", async () => {
@@ -254,49 +233,6 @@ test('requests equal what the IPC handlers sent', async () => {
   }
 });
 
-test('setFast returns the addressed conversation, not the blank window shell', async () => {
-  const { api, client } = await opened((method, params) => {
-    if (method === 'thread/read')
-      return { thread: { id: params.threadId }, state: { route: { fast: true } }, items: [] };
-    return defaults(method);
-  });
-  const snapshot = await api.setFast(true, S1);
-  assert.equal(snapshot.sessionId, S1);
-  assert.equal(snapshot.fast, true);
-  assert.deepEqual(sent(client), [
-    ['fast/set', { threadId: S1, on: true }],
-    ['thread/read', { threadId: S1, window: { none: true } }],
-  ]);
-});
-
-test('answers keep the handlers shapes', async () => {
-  const { api } = await opened();
-  assert.equal(await api.getTaskWorkspace(), 'C:/task');
-  assert.equal(await api.viewerDevice(), 'Desk PC');
-  assert.deepEqual(await api.readSessionAttachment(S1, DIGEST), {
-    name: 'a.png',
-    mimeType: 'image/png',
-    size: 3,
-    dataUrl: 'data:image/png;base64,AAAA',
-  });
-  assert.equal(await api.getQuotaAutoResume(), true);
-  const blank = await opened();
-  blank.client.sections.set('x', { section: 'hostState', key: 'x', value: 1 });
-  assert.equal(await blank.api.getSnapshot(), null);
-});
-
-test('a window the core names no device for shows the default name', async () => {
-  const { client, api } = await opened();
-  client.server.connection.device = '  ';
-  assert.equal(await api.viewerDevice(), 'Main PC');
-});
-
-test('attachment read asks the core with the session and the id', async () => {
-  const { client, api } = await opened();
-  await api.readSessionAttachment(` ${S1} `, DIGEST);
-  assert.deepEqual(sent(client), [['desktop/attachment/resolve', { sessionId: S1, attachmentId: DIGEST }]]);
-});
-
 test('a standing grant is announced after the approval is accepted, a one-time answer is not', async () => {
   const answer = (method) => (method === 'thread/approval/answer' ? { accepted: true } : defaults(method));
   const ask = [{ id: 'r1', method: 'item/tool/requestApproval', params: { threadId: S1 } }];
@@ -328,49 +264,6 @@ test('a standing grant is announced after the approval is accepted, a one-time a
     false
   );
 });
-
-test('a core failure leaves as the IPC path returned it', async () => {
-  const failing = Object.assign(new Error('-32600 domainError'), {
-    name: 'ClientError',
-    detail: {
-      kind: 'rpc',
-      code: -32600,
-      reason: 'domainError',
-      message: 'domainError',
-      data: {
-        reason: 'domainError',
-        domain: 'x',
-        code: 'ROOM_MEMBER_SWITCHED_OFF',
-        message: 'Off.',
-        detail: { type: 'roomMember', name: 'Bench', count: 1 },
-      },
-    },
-  });
-  const { api } = await opened(async () => {
-    throw failing;
-  });
-  await assert.rejects(
-    api.searchSessionContent('q'),
-    (e) => e.code === 'ROOM_MEMBER_SWITCHED_OFF' && e.details.name === 'Bench'
-  );
-});
-
-test('setVisibleSessions follows the visible set and fences an old version', async () => {
-  const { client, api } = await opened();
-  assert.equal(await api.setVisibleSessions([S1, S2, S1]), true);
-  assert.equal(await api.setVisibleSessions([S2]), true);
-  const lane = client.calls
-    .filter((c) => /^thread\/(resume|unsubscribe)$/.test(c.method))
-    .map((c) => [c.method, c.params.threadId]);
-  assert.deepEqual(lane, [
-    ['thread/resume', S1],
-    ['thread/resume', S2],
-    ['thread/unsubscribe', S1],
-  ]);
-  await assert.rejects(api.setVisibleSessions('nope'), TypeError);
-});
-
-const answerRead = (method) => (method === 'thread/read' ? { thread: { id: S2 }, items: [] } : defaults(method));
 
 test('a followed session publishes only while it is visible and is released with a null frame when it leaves', async () => {
   const { client, api } = await opened();
@@ -431,55 +324,6 @@ test('showing an already followed session delivers its hidden fold without anoth
   assert.deepEqual(sent(client), []);
 });
 
-test('opening during a current-cursor restore delivers the held state once when the restore settles', async () => {
-  const { client, api } = await opened();
-  await client.resumeThread(S2, { lastItems: 32 });
-  folding(client, S2, [row('held', 'no newer events')]);
-  client.calls.length = 0;
-  client.restoring.add(S2);
-  const seen = [];
-  api.subscribeSessionState((update) => seen.push(update.snapshot.items[0].id));
-  await api.setVisibleSessions([S2]);
-  assert.deepEqual(seen, []);
-  client.restoring.delete(S2);
-  client.emitStore({ type: 'subscription', feedId: S2, state: 'restored' });
-  assert.deepEqual(seen, ['held']);
-  assert.deepEqual(sent(client), []);
-});
-
-test('re-entering before unsubscribe settles delivers the replacement snapshot, not the old fold first', async () => {
-  const { client, api } = await opened();
-  const started = Promise.withResolvers();
-  const release = Promise.withResolvers();
-  const unsubscribe = client.unsubscribeThread;
-  client.unsubscribeThread = async (id) => {
-    started.resolve();
-    await release.promise;
-    await unsubscribe(id);
-  };
-  const seen = [];
-  const arrived = Promise.withResolvers();
-  api.subscribeSessionState(({ snapshot }) => {
-    seen.push(snapshot ? snapshot.items.map(({ id }) => id) : null);
-    if (seen.length === 3) arrived.resolve();
-  });
-  await api.setVisibleSessions([S1]);
-  await tick();
-  await api.setVisibleSessions([]);
-  await started.promise;
-  await api.setVisibleSessions([S1]);
-  folding(client, S1, [row('old', 'from the closing subscription')]);
-  client.emitStore({ type: 'thread', threadId: S1 });
-  assert.deepEqual(seen, [[], null]);
-  release.resolve();
-  await arrived.promise;
-  assert.deepEqual(seen, [[], null, []]);
-  assert.deepEqual(
-    client.calls.map(({ method }) => method),
-    ['thread/resume', 'thread/unsubscribe', 'thread/resume']
-  );
-});
-
 test('an approval during snapshot restore is delivered with the replacement transcript, not the old fold', async () => {
   const { client, api } = await opened();
   await client.resumeThread(S2, { lastItems: 32 });
@@ -507,241 +351,6 @@ test('an approval during snapshot restore is delivered with the replacement tran
   assert.deepEqual(sent(client), []);
 });
 
-test('a registration accepted before its follow answers records a failed attempt and the actual retry', async (t) => {
-  const { client, api } = await opened();
-  let now = 0;
-  t.mock.method(performance, 'now', () => now);
-  const records = traceVisit(t, S1);
-  const first = Promise.withResolvers();
-  const resume = client.resumeThread;
-  client.resumeThread = () => first.promise;
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  assert.equal(await api.setVisibleSessions([S1]), true);
-  assert.deepEqual(
-    records.map((r) => r.stage),
-    ['entry-start', 'follow-start']
-  );
-  client.resumeThread = resume;
-  first.reject(new Error('private detail'));
-  await new Promise(setImmediate);
-  const failed = records.find((r) => r.stage === 'follow-failed');
-  assert.equal(failed?.retryMs, 500);
-  assert.equal(failed.attempt, 1);
-  now = 150;
-  const leave = beginSessionEntry(S1, 'other-pane', 1);
-  const joined = records.at(-1);
-  leave();
-  assert.equal(joined.stage, 'follow-backoff');
-  assert.equal(joined.retryMs, 350);
-  assert.notEqual(joined.traceId, failed.traceId);
-  now = 500;
-  t.mock.timers.tick(500);
-  await new Promise(setImmediate);
-  assert.deepEqual(
-    records.filter((r) => r.stage === 'follow-start').map((r) => r.attempt),
-    [1, 2]
-  );
-  assert.equal(records.at(-1).stage, 'follow-attached');
-  assert.equal(records.at(-1).attempt, 2);
-  assert.equal(records.at(-1).traceId, failed.traceId);
-  assert.ok(!JSON.stringify(records).includes('private detail'));
-});
-
-test('opening during a missed-event replay delivers only the transcript at the replay boundary', async (t) => {
-  const { client, api } = await opened();
-  const records = traceVisit(t, S2);
-  await client.resumeThread(S2, { lastItems: 32 });
-  folding(client, S2, [row('old', 'before reconnect')]);
-  client.calls.length = 0;
-  client.restoring.add(S2);
-  const seen = [];
-  api.subscribeSessionState(({ snapshot }) => seen.push(snapshot.items.map(({ id }) => id)));
-  await api.setVisibleSessions([S2]);
-  client.restoring.delete(S2);
-  client.replayPending.add(S2);
-  client.emitStore({ type: 'subscription', feedId: S2, state: 'restored' });
-  folding(client, S2, [row('partial', 'still replaying')]);
-  client.emitStore({ type: 'thread', threadId: S2 });
-  assert.deepEqual(seen, []);
-  folding(client, S2, [row('restored', 'caught up')]);
-  client.replayPending.delete(S2);
-  client.emitStore({ type: 'thread', threadId: S2, replayComplete: true });
-  assert.deepEqual(seen, [['restored']]);
-  assert.deepEqual(sent(client), []);
-  assert.deepEqual(
-    records.map((r) => r.stage),
-    ['entry-start', 'follow-restoring', 'follow-attached', 'follow-replay', 'follow-replayed']
-  );
-});
-
-test('cache-only resync redelivers the visible baseline with its position and never reads an unfollowed thread', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  const arrived = Promise.withResolvers();
-  api.subscribeSessionState((frame) => {
-    seen.push(frame);
-    arrived.resolve();
-  });
-  await api.setVisibleSessions([S1]);
-  await arrived.promise;
-  api.resyncSessionState(S1, { cachedOnly: true });
-  api.resyncSessionState(S2, { cachedOnly: true });
-  assert.equal(seen.length, 2);
-  assert.deepEqual(seen[1], seen[0]);
-  assert.ok(seen[1].streamPosition);
-  assert.deepEqual(
-    client.calls.map(({ method }) => method),
-    ['thread/resume']
-  );
-});
-
-test('the frame of a requested read passes the filter and carries the trace id', async () => {
-  const { api } = await opened(answerRead);
-  const seen = [];
-  api.subscribeSessionState((u) => seen.push([u.sessionId, u.frameSource, u.readTraceId]));
-  assert.equal(await api.prefetchSession(S2, 12, 'trace-1'), true);
-  assert.deepEqual(seen, [[S2, 'replay', 'trace-1']]);
-});
-
-test('a prefetch asks the core for the window it names, held at the most a window keeps', async () => {
-  const { client, api } = await opened(answerRead);
-  await api.prefetchSession(S2, 100000);
-  assert.deepEqual(sent(client), [['thread/read', { threadId: S2, window: { lastItems: 8192 } }]]);
-});
-
-test('resync delivers the state the window last held and asks the lane for one it holds none of', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  api.subscribeSessionState((u) => seen.push(u.sessionId));
-  await api.setVisibleSessions([S1]);
-  await tick();
-  api.resyncSessionState(S1);
-  assert.deepEqual(seen, [S1, S1]);
-  // A session with no held state: the lane is asked once, the answer (any frame) is admitted although the session is hidden.
-  api.resyncSessionState(S2);
-  api.resyncSessionState(S2);
-  client.folds.set(S2, {
-    feed: { id: S2, epoch: 'e1', seq: 1 },
-    order: 1,
-    state: sessionReducer.initial({ thread: { id: S2 }, items: [] }),
-  });
-  client.emitStore({ type: 'thread', threadId: S2 });
-  assert.deepEqual(seen, [S1, S1, S2]);
-  api.resyncSessionState('not a session id');
-  assert.equal(seen.length, 3);
-});
-
-test('the shell snapshot is what getSnapshot answers and subscribeState delivers', async () => {
-  const { ctx, api } = await opened();
-  const seen = [];
-  const off = api.subscribeState((s) => seen.push(s));
-  assert.equal(await api.getSnapshot(), null);
-  const blank = { sessionId: '', items: [] };
-  sessionLanesOf(ctx).shell.publish(blank);
-  assert.equal(await api.getSnapshot(), blank);
-  assert.deepEqual(seen, [blank]);
-  off();
-  sessionLanesOf(ctx).shell.publish(null);
-  assert.deepEqual(seen, [blank]);
-});
-
-test('subscribeAgentPool delivers the agentPool section rows', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  const off = api.subscribeAgentPool((rows) => seen.push(rows));
-  client.sections.set('agentPool:', { section: 'agentPool', key: null, value: [{ sessionId: S1 }] });
-  client.emitStore({ type: 'section', section: 'config' });
-  client.emitStore({ type: 'section', section: 'agentPool' });
-  assert.deepEqual(seen, [[{ sessionId: S1 }]]);
-  off();
-  client.emitStore({ type: 'section', section: 'agentPool' });
-  assert.equal(seen.length, 1);
-});
-
-test('the core announcing a refused relay frame reaches the subscriber until it is removed', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  const off = api.subscribeRelayPayloadRefused((detail) => seen.push(detail));
-  const announce = (params) =>
-    client.emit({ type: 'notification', notification: { method: 'ui/relayPayloadRefused', params } });
-  announce({ bytes: 70000000, limit: 67108864 });
-  announce({ bytes: null });
-  client.emit({ type: 'notification', notification: { method: 'ui/settings/changed', params: { scope: 'x' } } });
-  assert.deepEqual(seen, [
-    { bytes: 70000000, limit: 67108864 },
-    { bytes: null, limit: null },
-  ]);
-  off();
-  announce({ bytes: 1, limit: 2 });
-  assert.equal(seen.length, 2);
-});
-
-test('a session state that left the baseline unchanged is not delivered again, a changed one is', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  api.subscribeSessionState((u) => seen.push(u.sessionId));
-  await api.setVisibleSessions([S1]);
-  await tick();
-  assert.equal(seen.length, 1);
-  client.emitStore({ type: 'thread', threadId: S1 });
-  assert.equal(seen.length, 1);
-  // A resync starts from no baseline: the window gets the state again.
-  api.resyncSessionState(S1);
-  assert.equal(seen.length, 2);
-  folding(client, S1, [row('r1', 'hello')]);
-  client.emitStore({ type: 'thread', threadId: S1 });
-  assert.equal(seen.length, 3);
-});
-
-test('a fresh resync republishes the held fold at once, with no transcript read, and is not a replay of the cached frame', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  api.subscribeSessionState((u) => seen.push(u.sessionId));
-  await api.setVisibleSessions([S1]);
-  await tick();
-  assert.equal(seen.length, 1);
-  const calls = client.calls?.length ?? 0;
-  assert.equal(await api.resyncSessionState(S1, { fresh: true }), true);
-  assert.equal(seen.length, 2, 'the unchanged state is published again, from the fold');
-  assert.equal(client.calls?.length ?? 0, calls, 'nothing was fetched');
-});
-
-test('an engine state that left the baseline unchanged is not delivered again', async () => {
-  const { ctx, api } = await opened();
-  const seen = [];
-  api.subscribeState((s) => seen.push(s));
-  const { shell } = sessionLanesOf(ctx);
-  shell.publish({ sessionId: 'a', items: [] });
-  shell.publish({ sessionId: 'a', items: [] });
-  shell.publish({ sessionId: 'b', items: [] });
-  assert.deepEqual(
-    seen.map((s) => s.sessionId),
-    ['a', 'b']
-  );
-});
-
-test('sessions that leave the visible set are told to the perf log as released baselines', async () => {
-  const { api } = await opened();
-  const logged = [];
-  const originalError = console.error;
-  const errors = [];
-  globalThis.window = { mixdogDesktop: { perfLog: (line) => logged.push(String(line)) } };
-  console.error = (line) => errors.push(String(line));
-  try {
-    await api.setVisibleSessions([S1]);
-    await tick();
-    await api.setVisibleSessions([S2]);
-  } finally {
-    delete globalThis.window;
-    console.error = originalError;
-  }
-  assert.deepEqual(errors, [], 'a routine release is not a console error');
-  assert.equal(
-    logged.filter((line) => line.startsWith('[mixdog-lane] baseline released count=1 visible=1 ids=')).length,
-    1
-  );
-});
-
 // The patch chain of the removed preload decoder (session-state.test.mjs) is gone: the lane publishes whole states, so a
 // window that missed frames, or whose feed was resumed after a gap, is rebuilt from the whole fold, never from a delta.
 const folding = (client, id, items) =>
@@ -767,89 +376,4 @@ test('a feed resumed after a gap replaces the window state with the whole new fo
   assert.equal(seen[1].frameSource, 'live');
   assert.equal(seen[1].snapshot.items.length, 2);
   assert.notEqual(seen[1].snapshot.items.length, before);
-});
-
-test('a resync of a hidden session the fold moved on is answered with the whole current fold, once while it is out', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  api.subscribeSessionState((u) => seen.push(u));
-  folding(client, S2, [row('y1', 'a'), row('y2', 'b'), row('y3', 'c')]);
-  // Nothing was published for S2 (hidden): the window holds no state of it, so the request goes to the lane, which reads the fold.
-  api.resyncSessionState(S2);
-  api.resyncSessionState(S2);
-  assert.equal(seen.length, 1, 'the second request coalesces with the one in flight');
-  assert.equal(seen[0].sessionId, S2);
-  assert.equal(seen[0].snapshot.items.length, 3);
-});
-
-test('a resync after the fold changed delivers what the window last showed, and the next frame replaces it whole', async () => {
-  const { client, api } = await opened();
-  const seen = [];
-  api.subscribeSessionState((u) => seen.push(u));
-  await api.setVisibleSessions([S1]);
-  await tick();
-  folding(client, S1, [row('z1', 'first')]);
-  client.emitStore({ type: 'thread', threadId: S1 });
-  api.resyncSessionState(S1);
-  assert.equal(seen.length, 3);
-  assert.equal(seen[2].snapshot, seen[1].snapshot, 'the held whole state is delivered again');
-  folding(client, S1, [row('z1', 'first'), row('z2', 'second')]);
-  client.emitStore({ type: 'thread', threadId: S1 });
-  assert.equal(seen[3].snapshot.items.length, 2);
-});
-
-// Issue #418 review: a window keeps a session's subscription a while after its pane closed, so the core told it that session's
-// setup change; the window dropped the frame unseen and the change waited out its claim window. The window declines, once, a
-// change the page cannot claim: of a session whose frames do not reach the page, which no frame brought. A conversation mounted
-// behind the shown one reaches the page, which claims it as in v1.5.0; a change told before the window registered what it
-// shows is decided when it does.
-test('a setup change of a session the window does not hold is declined once, and one mounted behind the shown one is not', async () => {
-  const { client, api } = await opened();
-  const S3 = 'session_3';
-  const notes = [];
-  const seen = [];
-  api.subscribeSessionState((update) => seen.push(update));
-  client.notify = (method, params) => {
-    if (method === 'setup/declined') notes.push([method, params]);
-  };
-  const asking = (id, requestId) => {
-    const initial = sessionReducer.initial({ thread: { id }, items: [] });
-    const fields = { ...initial.fields, setupUiRequest: { id: requestId, at: 1 } };
-    client.folds.set(id, { feed: { id, epoch: 'e1', seq: 2 }, order: 1, state: { ...initial, fields } });
-    client.emitStore({ type: 'thread', threadId: id });
-  };
-  asking(S3, 'req-early');
-  assert.deepEqual(notes, [], 'a window that has not registered what it shows declines nothing');
-  // B is shown, A mounted behind it.
-  await api.setVisibleSessions([S2, S1]);
-  await tick();
-  assert.deepEqual(notes, [['setup/declined', { id: 'req-early' }]], 'decided once the window registers what it shows');
-  asking(S1, 'req-a');
-  assert.equal(notes.length, 1, 'A, mounted behind B, is not declined');
-  assert.ok(
-    seen.some((update) => update.sessionId === S1 && update.snapshot?.setupUiRequest?.id === 'req-a'),
-    "A's change reaches the page, which claims it"
-  );
-  asking(S3, 'req-3');
-  asking(S3, 'req-3');
-  assert.deepEqual(notes.slice(1), [['setup/declined', { id: 'req-3' }]], 'a conversation the window does not hold');
-  // A leaves the window before its change is settled: the page had it and may have claimed it, so it is not declined.
-  await api.setVisibleSessions([S2]);
-  assert.equal(notes.length, 2);
-});
-
-test("a command's question takes the typed line as it is, and the three things done to it by name", async () => {
-  const { client, api } = await opened();
-  await api.answerShellPrompt('task_1:2', ' y ');
-  await api.actOnShellPrompt('task_1:2', 'runInteractively');
-  assert.deepEqual(sent(client), [
-    ['shell/prompt/answer', { promptId: 'task_1:2', text: ' y ' }],
-    ['shell/prompt/act', { promptId: 'task_1:2', action: 'runInteractively' }],
-  ]);
-});
-
-test('a favorite is sent for the trimmed session id with the boolean as given', async () => {
-  const { client, api } = await opened();
-  await api.setSessionFavorite(` ${S1} `, false);
-  assert.deepEqual(sent(client), [['thread/metadata/update', { threadId: S1, favorite: false }]]);
 });

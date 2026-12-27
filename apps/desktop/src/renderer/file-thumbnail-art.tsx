@@ -91,7 +91,7 @@ function codeTokens(line: string): CodeStroke[] {
 /** Strokes of one code line: punctuation joins its neighbour and adjacent
  *  same-kind runs merge into one bar, so a line reads as a few clean strokes
  *  instead of a row of dots. Indentation stays as a leading gap. */
-export function codeStrokes(line: string): CodeStroke[] {
+function codeStrokes(line: string): CodeStroke[] {
   const merged: CodeStroke[] = [];
   for (const token of codeTokens(line.replace(/\s+$/, ''))) {
     const previous = merged.at(-1);
@@ -118,7 +118,7 @@ function firstLines(text: string, count = MINIMAP_LINES): string[] {
 }
 
 /** Code minimap rows: the first 14 lines as token-coloured strokes. */
-export function codeMinimapLines(text: string): CodeStroke[][] {
+function codeMinimapLines(text: string): CodeStroke[][] {
   return firstLines(text).map(codeStrokes);
 }
 
@@ -133,7 +133,7 @@ const PROSE_UNITS = 34;
 
 /** Prose minimap rows: headings, paragraph lines wrapped to the page width,
  *  and blank-line gaps, capped at the minimap height. */
-export function textMinimapLines(text: string): TextRow[] {
+function textMinimapLines(text: string): TextRow[] {
   const rows: TextRow[] = [];
   for (const raw of text.replace(/^(?:[ \t]*\r?\n)+/, '').split(/\r?\n/)) {
     if (rows.length >= MINIMAP_LINES) break;

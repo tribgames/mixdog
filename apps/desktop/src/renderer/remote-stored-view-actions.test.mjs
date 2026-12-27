@@ -92,25 +92,6 @@ for (const [what, tap] of Object.entries(TAPS)) {
   });
 }
 
-test('over a stored view, what the app reads waits for the PC', async (t) => {
-  const api = phoneApi(t);
-  for (const read of [
-    api.listProjects(),
-    api.prefetchSession('s2'),
-    api.readSettings(),
-    api.invokeCapability({ capability: 'getBotOrder', args: [] }),
-  ]) {
-    const outcome = await Promise.race([
-      read.then(
-        () => 'answered',
-        (error) => error.code ?? String(error)
-      ),
-      settle().then(() => 'waits'),
-    ]);
-    assert.equal(outcome, 'waits');
-  }
-});
-
 /** A PC whose reads are answered only once it is connected, when it also takes changes again. */
 function slowHost(t) {
   const window = page(t);

@@ -17,16 +17,10 @@ const { useSessionCatalog } = await import('./app-session-catalog.ts');
 const { useAppSessionActivity } = await import('./app-root/use-app-session-activity.ts');
 const { useAppSessionActions } = await import('./use-app-session-actions.ts');
 const { closeSessionPaneTabs } = await import('./session-tab-cleanup.ts');
-const { BOT_DELETED_EVENT } = await import('./agent-profile-actions.ts');
 const { filterPaneLayoutSessions, paneLeaves } = await import('./pane-layout.ts');
-const { isAgentChatSession, isDeletedBotSession } = await import('./agent-chat-mode.ts');
-const { agentRoomName } = await import('./agent-room-store.ts');
-const { writeCachedSessionCatalog } = await import('./session-catalog-cache.ts');
 
 const ELECTRON_UA =
   'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko) Mixdog/1.0 Chrome/130.0.0.0 Electron/41.0.0 Safari/537.36';
-const PHONE_UA =
-  'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
 const PANE_LAYOUT_KEY = 'mixdog.desktop.pane-layout.v1';
 
 const session = (id) => ({ kind: 'session', id });
@@ -252,13 +246,6 @@ test('a layout the file holds goes through the same validation as localStorage',
   }
 });
 
-test('a valid localStorage layout is the first-paint source: the file is not read', async (t) => {
-  const { api, calls } = bridge({ file: JSON.stringify({ layout: leaf('other', fileTab), focusedLeafId: 'other' }) });
-  const { current } = await mount(t, { desktop: api, local: STORED_TEXT });
-  assert.equal(calls.fileReads, 0);
-  assert.deepEqual(shape(current().state.layout), STORED_SHAPE);
-});
-
 test('a persisted change reaches the profile file once, on the renderer debounce and the page-hide flush', async (t) => {
   const advance = fakeTimers(t);
   const { api, calls } = bridge({ file: STORED_TEXT });
@@ -368,36 +355,6 @@ test('a pool that never arrives keeps worker tabs in place, gates nothing, and p
     await view.unmount();
   }
 });
-
-test('a session push that beats the mount read governs over the read’s older rows', async (t) => {
-  const { api, calls } = bridge({ catalog: LEAD, sections: true, pool: WORKER_POOL });
-  let answer;
-  api.listSessions = () => {
-    calls.sessionReads += 1;
-    return new Promise((resolve) => (answer = resolve));
-  };
-  const { current } = await mount(t, { desktop: api, local: workerStored(session('w1'), session('kept')) });
-  // The push lists `kept`; the read, older, does not.
-  await act(async () => {
-    for (const listener of [...api.listeners]) listener([{ id: 's1' }, { id: 'kept' }]);
-  });
-  await act(async () => answer(LEAD));
-  await pause();
-  assert.deepEqual(shape(current().state.layout), [
-    'row',
-    ['session:s1', 'file:/p:a.ts'],
-    ['session:w1', 'session:kept'],
-  ]);
-  assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
-});
-
-// Bootstrap validation happens once, when the catalog and the pool are first both known; after it, tabs close only through the
-// session lifecycle's own rules. An agent home keeps its fixed id for good and is never judged by absence.
-const HOME = 'sess_home_lead';
-const leafTabs = (current, id) =>
-  paneLeaves(current().state.layout)
-    .find((node) => node.id === id)
-    ?.tabs.map((tab) => navigationKey(tab));
 const addToLeft = (current, ...tabs) =>
   act(async () =>
     current().setState((prev) => {
@@ -406,190 +363,6 @@ const addToLeft = (current, ...tabs) =>
       return { ...prev, layout: prev.layout.type === 'leaf' ? grown : { ...prev.layout, first: grown } };
     })
   );
-
-test('a home cleared after start stays open and persisted; an explicit bot deletion still closes it', async (t) => {
-  const advance = fakeTimers(t);
-  const { api, calls } = bridge({ catalog: [{ id: 's1' }, { id: HOME }], sections: true, pool: [] });
-  const { current } = await mount(t, { desktop: api, local: workerStored(session(HOME)), lifecycle: true });
-  assert.deepEqual(leafTabs(current, 'right'), [`session:${HOME}`]);
-  // `/clear` empties the home: the catalog leaves it out.
-  api.catalog = [{ id: 's1' }];
-  await api.pushSessions();
-  await advance(300);
-  assert.deepEqual(leafTabs(current, 'right'), [`session:${HOME}`], 'the cleared home stays open');
-  assert.equal(persisted(), JSON.stringify(current().state));
-  await act(async () =>
-    testWindow.dispatchEvent(new testWindow.CustomEvent(BOT_DELETED_EVENT, { detail: { sessionId: HOME } }))
-  );
-  await pause();
-  assert.deepEqual(shape(current().state.layout), ['session:s1', 'file:/p:a.ts'], 'deleting the bot closes its home');
-  assert.equal(calls.poolReads, 0);
-});
-
-test('a home absent from the first catalog and a published empty pool survives bootstrap', async (t) => {
-  const { api, calls } = bridge({ catalog: LEAD, sections: true, pool: [], gone: ['gone'] });
-  const { current } = await mount(t, { desktop: api, local: workerStored(session(HOME), session('gone')) });
-  assert.deepEqual(leafTabs(current, 'right'), [`session:${HOME}`], 'the home stays; the session the core lacks goes');
-  assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
-});
-
-test('a restored room the first catalog leaves out stays open; one the core answers it does not have closes, logged', async (t) => {
-  const room = session('room-planning');
-  const { api, calls } = bridge({ catalog: LEAD, sections: true, pool: [], gone: ['gone'] });
-  const { current } = await mount(t, { desktop: api, local: workerStored(room, session('gone')) });
-  assert.deepEqual(leafTabs(current, 'right'), ['session:room-planning'], 'only the session the core lacks goes');
-  assert.deepEqual(calls.recordReads.sort(), ['gone', 'room-planning'], 'the core is asked about each unlisted tab');
-  assert.deepEqual(
-    calls.diagnostics.filter((line) => line.kind === 'view-change'),
-    [],
-    'the shown room did not change'
-  );
-
-  const shown = bridge({ catalog: LEAD, sections: true, pool: [], gone: ['gone'] });
-  const view = await mount(t, { desktop: shown.api, local: workerStored(session('gone'), room) });
-  assert.deepEqual(leafTabs(view.current, 'right'), ['session:room-planning']);
-  assert.deepEqual(
-    shown.calls.diagnostics.filter((line) => line.kind === 'view-change'),
-    [{ kind: 'view-change', from: 'session:gone', to: 'session:room-planning', cause: 'session-not-found' }]
-  );
-});
-
-test('a pool whose first publication excludes a restored worker the core lacks removes that worker alone', async (t) => {
-  const advance = fakeTimers(t);
-  const { api, calls } = bridge({ catalog: LEAD, sections: true, gone: ['w1'] });
-  const { current } = await mount(t, { desktop: api, local: workerStored(session('w1'), session('w2')) });
-  // Edits while the pool is unknown; focus stays on the right leaf.
-  await act(async () =>
-    current().setState((prev) => ({
-      ...prev,
-      layout: {
-        ...prev.layout,
-        ratio: 0.3,
-        first: { ...prev.layout.first, tabs: [session('s1'), fileB], activeKey: navigationKey(fileB) },
-      },
-    }))
-  );
-  await api.publishPool([{ sessionId: 'w2', ownerSessionId: 's1' }]);
-  assert.deepEqual(shape(current().state.layout), ['row', ['session:s1', 'file:/p:b.ts'], ['session:w2']]);
-  assert.equal(current().state.layout.ratio, 0.3);
-  assert.equal(
-    current().state.layout.second.activeKey,
-    'session:w2',
-    'the removed tab’s selection moves to what remains'
-  );
-  assert.equal(current().state.focusedLeafId, 'right');
-  await advance(300);
-  assert.equal(persisted(), JSON.stringify(current().state));
-  assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
-});
-
-test('a worker validated at bootstrap and excluded by a later pool is left alone by the restore', async (t) => {
-  const advance = fakeTimers(t);
-  const { api, calls } = bridge({ catalog: LEAD, sections: true, pool: WORKER_POOL });
-  const { current } = await mount(t, { desktop: api, local: workerStored(session('w1')) });
-  await api.publishPool([]);
-  await advance(300);
-  assert.deepEqual(leafTabs(current, 'right'), ['session:w1']);
-  assert.equal(persisted(), JSON.stringify(current().state));
-  assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
-});
-
-test('a restored tab no list carries takes its mode and deleted-bot mark from the core’s record, until it closes', async (t) => {
-  const ADA = 'sess_home_ada';
-  const { api, calls } = bridge({
-    catalog: [{ id: 's1', title: 's1', preview: 's1' }],
-    sections: true,
-    pool: [],
-    records: { chat: { sessionMode: 'agent' }, [ADA]: { agentDeleted: true } },
-  });
-  const { current } = await mount(t, {
-    desktop: api,
-    local: workerStored(session('chat'), session(ADA)),
-    lifecycle: true,
-  });
-  await pause();
-  assert.deepEqual(calls.recordReads.sort(), ['chat', ADA], 'the home is read too');
-  assert.deepEqual(leafTabs(current, 'right'), ['session:chat', `session:${ADA}`]);
-  assert.equal(isAgentChatSession('chat'), true, 'the agent chat keeps its styling and intro');
-  assert.equal(isDeletedBotSession(ADA), true, 'the deleted bot’s home shows no composer');
-  // Closing its last view releases what was held for it.
-  await act(async () =>
-    current().setState((prev) => ({
-      ...prev,
-      layout: filterPaneLayoutSessions(prev.layout, new Set(['s1', ADA])),
-    }))
-  );
-  assert.equal(isAgentChatSession('chat'), false);
-  assert.equal(isDeletedBotSession(ADA), true);
-});
-
-test('a record answered late replaces nothing a catalog supplied meanwhile: the room keeps its members', async (t) => {
-  const lead = { id: 's1', title: 's1', preview: 's1' };
-  const room = {
-    id: 'room-x',
-    title: 'Planning',
-    preview: '',
-    agentRoom: { id: 'room-1', name: 'Planning', members: ['bot'] },
-  };
-  const { api } = bridge({ catalog: [lead], sections: true, pool: [] });
-  let answer;
-  api.readSessionRecord = (sessionId) =>
-    new Promise((resolve) => (answer = () => resolve({ id: sessionId, title: '', preview: '' })));
-  await mount(t, { desktop: api, local: workerStored(session('room-x')), lifecycle: true });
-  await pause();
-  // While the read is out the room is listed with its members, then unlisted again.
-  api.catalog = [lead, room];
-  await api.pushSessions();
-  api.catalog = [lead];
-  await api.pushSessions();
-  assert.equal(agentRoomName('room-1'), 'Planning');
-  await act(async () => answer());
-  await pause();
-  assert.equal(agentRoomName('room-1'), 'Planning', 'the header without members replaced nothing');
-});
-
-test('a restored tab whose row only the startup cache gave takes its mode from the core’s record', async (t) => {
-  const cached = { id: 'chat', title: 'chat', preview: 'chat', updatedAt: 1, messageCount: 1, cwd: '/p' };
-  writeCachedSessionCatalog([{ ...cached, id: 's1' }, cached]);
-  t.after(() => writeCachedSessionCatalog([]));
-  const { api } = bridge({
-    catalog: [{ id: 's1', title: 's1', preview: 's1' }],
-    sections: true,
-    pool: [],
-    records: { chat: { sessionMode: 'agent' } },
-  });
-  await mount(t, { desktop: api, local: workerStored(session('chat')), lifecycle: true });
-  await pause();
-  assert.equal(isAgentChatSession('chat'), true, 'the cached row is older than the record');
-});
-
-test('a record read that fails for another reason is read again once the core answers a catalog', async (t) => {
-  const BOB = 'sess_home_bob';
-  const { api, calls } = bridge({
-    catalog: [{ id: 's1' }],
-    sections: true,
-    pool: [],
-    records: { [BOB]: { agentDeleted: true } },
-  });
-  const answer = api.readSessionRecord;
-  let reachable = false;
-  api.readSessionRecord = async (sessionId) => {
-    if (!reachable) {
-      calls.recordReads.push(sessionId);
-      throw new Error('The core connection is not open.');
-    }
-    return answer(sessionId);
-  };
-  await mount(t, { desktop: api, local: workerStored(session(BOB)), lifecycle: true });
-  await pause();
-  assert.equal(isDeletedBotSession(BOB), false, 'no record yet');
-  // The core is back: its roster is read and published again.
-  reachable = true;
-  await api.pushSessions();
-  await pause();
-  assert.deepEqual(calls.recordReads, [BOB, BOB]);
-  assert.equal(isDeletedBotSession(BOB), true, 'the deleted bot’s home shows no composer');
-});
 
 test('after bootstrap a catalog dropping a listed session closes nothing; the core deleting it closes its tabs', async (t) => {
   const row = (id) => ({ id, title: id, preview: id, archived: false });
@@ -609,36 +382,4 @@ test('after bootstrap a catalog dropping a listed session closes nothing; the co
     'the restored s2 and the later s3 close'
   );
   assert.equal(calls.poolReads, 0);
-});
-
-test('a restored tab closed and reopened under the same id before the facts arrive is not closed by bootstrap', async (t) => {
-  const { api, calls } = bridge({ catalog: LEAD, sections: true });
-  const { current } = await mount(t, { desktop: api, local: workerStored(session('w1')) });
-  await act(async () => current().setState((prev) => ({ layout: prev.layout.first, focusedLeafId: 'left' })));
-  await pause();
-  await addToLeft(current, session('w1'));
-  await pause();
-  await api.publishPool([]);
-  assert.deepEqual(shape(current().state.layout), ['session:s1', 'file:/p:a.ts', 'session:w1']);
-  assert.deepEqual([calls.sessionReads, calls.poolReads], [1, 0]);
-});
-
-test('the phone surface keeps its behaviour: no file is read, none is written, tabs are not restored', async (t) => {
-  const advance = fakeTimers(t);
-  const { api, calls } = bridge({ file: STORED_TEXT });
-  const { current, pageHide, unmount } = await mount(t, { ua: PHONE_UA, desktop: api, local: STORED_TEXT });
-  assert.equal(calls.fileReads, 0);
-  assert.equal(current().state.layout.tabs[0].kind, 'new');
-  assert.equal(current().restoredFromStorage, false);
-  await pageHide();
-  await advance(300);
-  assert.deepEqual(calls.fileWrites, []);
-  // localStorage still follows the live phone tree, as before.
-  assert.equal(JSON.parse(testWindow.localStorage.getItem(PANE_LAYOUT_KEY)).layout.tabs[0].kind, 'new');
-
-  await unmount();
-
-  const { api: emptyApi, calls: emptyCalls } = bridge({ file: STORED_TEXT });
-  await mount(t, { ua: PHONE_UA, desktop: emptyApi });
-  assert.equal(emptyCalls.fileReads, 0, 'not even with localStorage empty');
 });

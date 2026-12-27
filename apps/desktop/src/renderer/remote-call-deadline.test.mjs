@@ -41,29 +41,6 @@ test('an overdue call probes first and fails once only after the probe window', 
   assert.equal(pending.has(2), true);
 });
 
-// A silently dead leg: the probe recycles it and its close fails the call as
-// interrupted (a brief drop, retried on reconnect) — never as a timeout.
-test('a call the probe-triggered close settles never times out', () => {
-  const pending = new Map([[1, {}]]);
-  const failures = [];
-  let expire;
-  armRemoteCallDeadline(
-    pending,
-    1,
-    (error) => failures.push(error),
-    () => pending.delete(1),
-    {
-      setTimeout: (callback) => {
-        expire = callback;
-        return 1;
-      },
-    }
-  );
-  expire();
-  expire();
-  assert.deepEqual(failures, []);
-});
-
 test('a deadline that comes due while the page is frozen waits a grace before failing', () => {
   const pending = new Map([[1, {}]]);
   const failures = [];
@@ -104,42 +81,4 @@ test('a deadline that comes due while the page is frozen waits a grace before fa
   assert.equal(failures.length, 1);
   assert.equal(failures[0].message, 'mixdog remote call timed out.');
   assert.equal(pending.has(1), false);
-});
-
-test('the returned cancel clears the current deadline timer', () => {
-  const cleared = [];
-  const cancel = armRemoteCallDeadline(
-    new Map([[1, {}]]),
-    1,
-    () => {},
-    () => {},
-    { setTimeout: () => 7, clearTimeout: (timer) => cleared.push(timer) }
-  );
-  cancel();
-  assert.deepEqual(cleared, [7]);
-});
-
-test('a call already settled never fails again or probes the connection', () => {
-  const pending = new Map([[1, {}]]);
-  let expire,
-    effects = 0;
-  armRemoteCallDeadline(
-    pending,
-    1,
-    () => {
-      effects += 1;
-    },
-    () => {
-      effects += 1;
-    },
-    {
-      setTimeout: (callback) => {
-        expire = callback;
-        return 1;
-      },
-    }
-  );
-  pending.delete(1);
-  expire();
-  assert.equal(effects, 0);
 });

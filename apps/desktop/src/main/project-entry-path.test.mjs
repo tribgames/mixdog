@@ -53,3 +53,18 @@ test('a drive or filesystem root accepts entries under it', () => {
   const entry = 'mixdog-entry-path-missing/file.txt';
   assert.equal(projectEntryPathIn(root, entry), resolve(root, entry));
 });
+
+test('a dangling link is judged by where it points', async () => {
+  await withRoot(async (root, base) => {
+    const outside = join(base, 'outside');
+    const inside = join(root, 'inside');
+    await fs.mkdir(outside);
+    await fs.mkdir(inside);
+    await fs.symlink(outside, join(root, 'out'), 'junction');
+    await fs.symlink(inside, join(root, 'in'), 'junction');
+    await fs.rm(outside, { recursive: true });
+    await fs.rm(inside, { recursive: true });
+    assert.throws(() => projectEntryPathIn(root, 'out/x.txt'), /outside the project/);
+    assert.doesNotThrow(() => projectEntryPathIn(root, 'in/x.txt'));
+  });
+});

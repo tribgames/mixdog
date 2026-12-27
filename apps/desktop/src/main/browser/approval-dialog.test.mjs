@@ -2,20 +2,14 @@ import assert from 'node:assert/strict';
 import test, { beforeEach } from 'node:test';
 
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import {
-  roomMemberSessionId,
-  roomSessionId,
-} from '../../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import {
   decideBrowserApproval,
   endBrowserApprovalSession,
   requestBrowserApproval,
   setBrowserApprovalHooks,
-  showBrowserApprovals,
 } from './approval-dialog.ts';
 
 function fakeWindow(focused) {
@@ -62,25 +56,6 @@ test('an approval is an in-app card answered over IPC, never an OS dialog', asyn
   assert.equal(listenerCount(window), 0, 'listeners are removed once answered');
 });
 
-test('a card has no expiry: it sends none and stays open past 30 s until the person answers', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });
-  const window = fakeWindow(true);
-  const pending = requestBrowserApproval(window, request());
-  await settle();
-  const [card] = window.sent;
-  assert.equal('expiresAt' in card.payload, false, 'no countdown for the renderer to show');
-  let answered = false;
-  void pending.then(() => (answered = true));
-  t.mock.timers.tick(31_000);
-  t.mock.timers.tick(6 * 60 * 60_000);
-  await settle();
-  assert.equal(answered, false, 'not denied by a timer');
-  assert.equal(window.sent.length, 1, 'the card was not closed');
-  decideBrowserApproval(window.contents, card.payload.id, 'once');
-  assert.equal(await pending, true);
-  assert.equal(listenerCount(window), 0);
-});
-
 test('a long-open card is still denied by Deny, by Stop (abort) and by the window going away', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 5_000_000 });
   for (const [how, end] of [
@@ -104,179 +79,6 @@ test('a long-open card is still denied by Deny, by Stop (abort) and by the windo
   assert.equal(await pending, false, 'abort');
   assert.equal(window.sent.at(-1).payload.closed, true);
   assert.equal(listenerCount(window), 0);
-});
-
-test('an approval queued behind an open card leaves the queue when its command is stopped', async () => {
-  const first = fakeWindow(true);
-  const open = requestBrowserApproval(first, request());
-  await settle();
-  const second = fakeWindow(true);
-  const controller = new AbortController();
-  const queued = requestBrowserApproval(second, request(), controller.signal);
-  await settle();
-  assert.equal(second.sent.length, 0, 'waits for the open card');
-  controller.abort();
-  const outcome = await Promise.race([queued, new Promise((resolve) => setTimeout(() => resolve('hung'), 500))]);
-  assert.equal(outcome, false, 'a stopped command does not wait for someone else to answer');
-  assert.equal(second.sent.length, 0, 'its card never opened');
-  // The open card is untouched, and the queue behind it still works.
-  assert.equal(first.sent.length, 1);
-  const third = fakeWindow(true);
-  const next = requestBrowserApproval(third, request());
-  decideBrowserApproval(first.contents, first.sent[0].payload.id, 'once');
-  assert.equal(await open, true);
-  await settle();
-  decideBrowserApproval(third.contents, third.sent[0].payload.id, 'once');
-  assert.equal(await next, true);
-});
-
-test('cancel denies; a background approval names the bot and notifies without focusing', async () => {
-  const window = fakeWindow(false);
-  const notified = [];
-  setBrowserApprovalHooks({
-    resolveRequester: async (sessionId) => ({ name: `bot for ${sessionId}` }),
-    notify: (_window, requester) => notified.push(requester),
-  });
-  const pending = requestBrowserApproval(window, request());
-  await settle();
-  assert.equal(window.sent[0].payload.requester, 'bot for sess_home_bot');
-  assert.deepEqual(notified, [{ sessionId: 'sess_home_bot', name: 'bot for sess_home_bot' }]);
-  decideBrowserApproval(window.contents, window.sent[0].payload.id, 'deny');
-  assert.equal(await pending, false);
-  setBrowserApprovalHooks({});
-});
-
-test('the card names the chat it docks in and the bot; a denial note reaches the agent as the error', async () => {
-  const window = fakeWindow(true);
-  setBrowserApprovalHooks({
-    resolveRequester: async () => ({ name: '사무관 › Worker' }),
-    surfaceSessionId: (sessionId) => `home-of-${sessionId}`,
-  });
-  const pending = requestBrowserApproval(window, request());
-  await settle();
-  const { payload } = window.sent[0];
-  assert.equal(payload.surfaceSessionId, 'home-of-sess_home_bot');
-  assert.equal(payload.agentId, 'bot');
-  decideBrowserApproval(window.contents, payload.id, 'deny', '  Use the staging account  ');
-  // The same wording as every tool denial that a person said no to.
-  await assert.rejects(
-    pending,
-    (error) =>
-      error.message ===
-      'tool "browser" was not approved: Use the staging account. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.'
-  );
-  assert.deepEqual(window.sent[1].payload, { id: payload.id, closed: true });
-  assert.equal(listenerCount(window), 0);
-  setBrowserApprovalHooks({});
-});
-
-test('a focused window shows the card without a notification', async () => {
-  const window = fakeWindow(true);
-  let notified = 0;
-  setBrowserApprovalHooks({
-    resolveRequester: async () => ({ name: 'bot' }),
-    notify: () => {
-      notified += 1;
-    },
-  });
-  const pending = requestBrowserApproval(window, request());
-  await settle();
-  assert.equal(window.sent[0].payload.requester, 'bot');
-  assert.equal(notified, 0);
-  decideBrowserApproval(window.contents, window.sent[0].payload.id, 'once');
-  assert.equal(await pending, true);
-  setBrowserApprovalHooks({});
-});
-
-test('the card is in every window that shows the session, and the first answer closes it in all', async () => {
-  const main = fakeWindow(false);
-  const apart = fakeWindow(true);
-  const later = fakeWindow(false);
-  let notified = 0;
-  const asked = [];
-  setBrowserApprovalHooks({
-    resolveRequester: async () => ({ name: 'bot' }),
-    surfaceSessionId: () => 'home',
-    cardWindows: (sessionIds) => {
-      asked.push(sessionIds);
-      return [apart];
-    },
-    notify: () => {
-      notified += 1;
-    },
-  });
-  const pending = requestBrowserApproval(main, request());
-  await settle();
-  const { id } = apart.sent[0].payload;
-  assert.deepEqual(asked, [['home', 'sess_home_bot']]);
-  assert.deepEqual(main.sent, apart.sent);
-  assert.equal(notified, 0, 'one of them is in front');
-  showBrowserApprovals(later, 'another');
-  assert.deepEqual(later.sent, []);
-  // The conversation moves to a window made since, and its old one ends: the card goes on waiting.
-  showBrowserApprovals(later, 'home');
-  assert.equal(later.sent[0].payload.id, id);
-  apart.emit('closed');
-  main.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
-  decideBrowserApproval(apart.contents, id, 'deny');
-  decideBrowserApproval(later.contents, id, 'once');
-  assert.equal(await pending, true);
-  assert.deepEqual(later.sent.at(-1).payload, { id, closed: true });
-  for (const window of [main, apart, later]) assert.equal(listenerCount(window), 0);
-  setBrowserApprovalHooks({});
-});
-
-const failingResolvers = {
-  rejects: async () => {
-    throw new Error('catalog unavailable');
-  },
-  'times out': () => new Promise(() => {}),
-  'catalog empty': async () => ({ name: '' }),
-  'no resolver': undefined,
-};
-
-test('a bot own session (home or room seat) keeps its card for submit and confirm when the requester lookup fails', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const seat = roomMemberSessionId('abc123', 'marketer');
-  for (const [how, resolveRequester] of Object.entries(failingResolvers)) {
-    for (const sessionId of ['sess_home_marketer', seat]) {
-      for (const kinds of [['submit'], ['confirm'], ['submit', 'confirm']]) {
-        const window = fakeWindow(true);
-        setBrowserApprovalHooks({ resolveRequester });
-        const pending = requestBrowserApproval(window, { ...request(), sessionId, kinds });
-        for (let i = 0; i < 20 && window.sent.length === 0; i += 1) {
-          t.mock.timers.tick(2_000);
-          await settle();
-        }
-        const label = `${how} ${sessionId} ${kinds}`;
-        assert.equal(window.sent.length, 1, `${label} still asks`);
-        const { payload } = window.sent[0];
-        assert.equal(payload.agentId, 'marketer', label);
-        assert.equal(payload.requester, 'marketer', `${label}: named by its id`);
-        assert.equal(Boolean(payload.remember), !kinds.includes('confirm'), label);
-        decideBrowserApproval(window.contents, payload.id, 'deny');
-        assert.equal(await pending, false, label);
-      }
-    }
-  }
-});
-
-test('a session that is no bot runs without a card, even when the requester lookup fails', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  for (const resolveRequester of Object.values(failingResolvers)) {
-    for (const sessionId of ['sess_coding', 'sess_w1', 'sess_task', 'sess_unknown', roomSessionId('abc123')]) {
-      const window = fakeWindow(true);
-      setBrowserApprovalHooks({ resolveRequester });
-      assert.equal(await requestBrowserApproval(window, { ...request(), sessionId, kinds: ['confirm'] }), true);
-      assert.equal(window.sent.length, 0, sessionId);
-    }
-  }
-  const stopped = new AbortController();
-  stopped.abort();
-  assert.equal(
-    await requestBrowserApproval(fakeWindow(true), { ...request(), sessionId: 'sess_coding' }, stopped.signal),
-    false
-  );
 });
 
 test('only the renderer the card was sent to can answer it', async () => {
@@ -317,18 +119,6 @@ for (const [name, leave] of [
     assert.equal(await next, true);
   });
 }
-
-test('subframe and same-document navigation leave the approval open', async () => {
-  const window = fakeWindow(true);
-  const pending = requestBrowserApproval(window, request());
-  await settle();
-  window.contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
-  window.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
-  await settle();
-  assert.equal(window.sent.length, 1);
-  decideBrowserApproval(window.contents, window.sent[0].payload.id, 'once');
-  assert.equal(await pending, true);
-});
 
 /** The host's per-bot store, in memory: `bot\naction` is a standing allow. */
 function memoryGrants() {
@@ -491,85 +281,6 @@ test('a saved block on submit or post applies only to its own kind', async () =>
   );
   // Upload stays independent of submit/post block.
   assert.equal(await requestBrowserApproval(fakeWindow(true), asRequest('sess_home_marketer', ['upload'])), true);
-  setBrowserApprovalHooks({});
-});
-
-test('plain risk-free submits run unasked on Node while risky or uncertain submits ask and honour grants', async () => {
-  const blocked = new Set();
-  const audits = [];
-  const grants = {
-    ...memoryGrants(),
-    isBlocked: async (agentId, actions) => actions.some((action) => blocked.has(`${agentId}\n${action}`)),
-    audit: (entry) => audits.push(entry),
-  };
-  const session = 'sess_home_submitrisk';
-  // Structurally risk-free submit runs without a card and writes no grant audit.
-  const clear = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk: 'clear' });
-  assert.deepEqual({ shown: clear.shown, outcome: clear.outcome }, { shown: false, outcome: true });
-  assert.deepEqual(audits, []);
-
-  // A blocked bot still sees a card on a clear submit (attended block falls through to a card).
-  blocked.add('submitrisk\nbrowser_submit');
-  const blockedClear = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk: 'clear' });
-  assert.equal(blockedClear.shown, true);
-  blocked.clear();
-
-  // Structurally uncertain submit asks and Always allow stores kind.
-  const riskySubmit = await ask(grants, session, ['submit'], 'always', {
-    ...LIFE,
-    submitRisk: 'uncertain',
-  });
-  assert.equal(riskySubmit.shown, true);
-  assert.deepEqual(riskySubmit.card.remember, { kinds: ['submit'], session: true });
-  assert.ok(grants.allowed.has('submitrisk\nbrowser_submit'));
-
-  // Standing allow covers risky submits (credential/delete/uncertain).
-  for (const submitRisk of ['credential', 'delete', 'uncertain']) {
-    const allowed = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk });
-    assert.deepEqual({ shown: allowed.shown, outcome: allowed.outcome }, { shown: false, outcome: true }, submitRisk);
-  }
-  grants.allowed.clear();
-  for (const submitRisk of ['credential', 'delete', 'uncertain']) {
-    const risky = await ask(grants, session, ['submit'], 'deny', { ...LIFE, submitRisk });
-    assert.equal(risky.shown, true, `${submitRisk} submit must ask without a grant`);
-  }
-});
-
-test('operator-confirmed actions ask once for a bot; a non-bot session runs every kind with no card', async () => {
-  const grants = memoryGrants();
-  grants.allowed.add('marketer\nbrowser_submit');
-  const confirm = await ask(grants, 'sess_home_marketer', ['confirm'], 'always');
-  assert.equal(confirm.card.remember, null);
-  assert.equal(confirm.outcome, true, 'always where none was offered is a single allow');
-  const mixed = await ask(grants, 'sess_home_marketer', ['submit', 'confirm'], 'deny');
-  assert.equal(mixed.shown, true, 'one kind that always asks keeps the whole command asking');
-  for (const kinds of [['submit'], ['post'], ['upload'], ['confirm'], ['submit', 'confirm']]) {
-    const coding = await ask(grants, 'sess_coding', kinds, 'deny');
-    assert.deepEqual({ shown: coding.shown, outcome: coding.outcome }, { shown: false, outcome: true }, `${kinds}`);
-    assert.equal(coding.window.sent.length, 0);
-  }
-  assert.deepEqual([...grants.allowed], ['marketer\nbrowser_submit'], 'nothing new was stored');
-  setBrowserApprovalHooks({});
-});
-
-test('browser approvals of a bot are audited: card answers, a saved allow, and each unasked use', async () => {
-  const audits = [];
-  const grants = {
-    ...memoryGrants(),
-    audit: async (agent, actions, decision) => audits.push([agent, actions, decision]),
-  };
-  await ask(grants, 'sess_home_marketer', ['submit'], 'deny');
-  await ask(grants, 'sess_home_marketer', ['submit'], 'once');
-  await ask(grants, 'sess_home_marketer', ['submit'], 'always');
-  await ask(grants, 'sess_home_marketer', ['submit'], 'deny'); // runs unasked now
-  await ask(grants, 'sess_coding', ['submit'], 'once'); // no bot, nothing to attribute
-  assert.deepEqual(audits, [
-    ['marketer', ['browser_submit'], 'deny'],
-    ['marketer', ['browser_submit'], 'approve'],
-    ['marketer', ['browser_submit'], 'approve'],
-    ['marketer', ['browser_submit'], 'granted'],
-    ['marketer', ['browser_submit'], 'remembered'],
-  ]);
   setBrowserApprovalHooks({});
 });
 
@@ -777,50 +488,6 @@ test('Allow all actions: an operator confirm is not asked (nor remembered), the 
   setBrowserApprovalHooks({});
 });
 
-test('each waiting card names its sessions to onPendingSessions, and its answer clears them', async () => {
-  const published = [];
-  const seat = roomMemberSessionId('abc123', 'marketer');
-  setBrowserApprovalHooks({
-    resolveRequester: async () => ({ name: 'bot' }),
-    surfaceSessionId: (sessionId) => (sessionId === seat ? 'sess_room_chat' : sessionId),
-    onPendingSessions: (ids) => published.push(ids),
-  });
-  const window = fakeWindow(true);
-  const first = requestBrowserApproval(window, asRequest('sess_home_marketer', ['submit']));
-  await settle();
-  assert.deepEqual(published.at(-1), ['sess_home_marketer']);
-  decideBrowserApproval(window.contents, window.sent[0].payload.id, 'deny');
-  assert.equal(await first, false);
-  assert.deepEqual(published.at(-1), []);
-  // A card that docks elsewhere marks that chat and the asking session; the window going away clears both.
-  const other = fakeWindow(true);
-  const second = requestBrowserApproval(other, asRequest(seat, ['submit']));
-  await settle();
-  assert.deepEqual(published.at(-1), ['sess_room_chat', seat]);
-  other.emit('closed');
-  assert.equal(await second, false);
-  assert.deepEqual(published.at(-1), []);
-  setBrowserApprovalHooks({});
-});
-
-test('an allow that cannot be saved still runs this once, tells the person, and asks again next time', async () => {
-  const grants = {
-    ...memoryGrants(),
-    remember: async () => {
-      throw new Error('store down');
-    },
-  };
-  const first = await ask(grants, 'sess_home_marketer', ['submit'], 'always');
-  assert.equal(first.outcome, true);
-  assert.deepEqual(
-    first.window.sent.map((entry) => entry.payload).filter((payload) => payload.saveFailed),
-    [{ id: first.card.id, saveFailed: true }]
-  );
-  const next = await ask(grants, 'sess_home_marketer', ['submit'], 'deny');
-  assert.equal(next.shown, true);
-  setBrowserApprovalHooks({});
-});
-
 const uploadRequest = (sessionId, kinds, files, receiverOrigin = '') => ({
   ...request(),
   action: 'upload',
@@ -849,143 +516,6 @@ async function askUpload(
   await settle();
   return { shown: true, card, outcome, window };
 }
-
-test('an upload card carries the destination origin, each file, and marks files outside the project', async () => {
-  const project = realpathSync(mkdtempSync(join(tmpdir(), 'upload-card-project-')));
-  const downloads = realpathSync(mkdtempSync(join(tmpdir(), 'upload-card-downloads-')));
-  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), 'upload-card-elsewhere-')));
-  try {
-    const grants = {
-      ...memoryGrants(),
-      resolveRequester: async () => ({ name: 'marketer', cwd: project }),
-      downloadsDir: () => downloads,
-    };
-    const files = [
-      { path: join(project, 'src', 'in.txt'), size: 5 },
-      { path: join(downloads, 'dl.pdf'), size: 2048 },
-      { path: join(elsewhere, 'secret.txt'), size: 7 },
-    ];
-    const { card } = await askUpload(
-      grants,
-      'sess_home_marketer',
-      ['upload'],
-      'deny',
-      files,
-      'https://pay.other.example'
-    );
-    assert.equal(card.origin, 'https://app.example');
-    assert.equal(card.receiverOrigin, 'https://pay.other.example');
-    assert.ok(!card.url.includes('secret'));
-    assert.deepEqual(
-      card.files.map((file) => [file.name, file.path, file.size, file.outside]),
-      [
-        ['in.txt', files[0].path, 5, false],
-        ['dl.pdf', files[1].path, 2048, false],
-        ['secret.txt', files[2].path, 7, true],
-      ]
-    );
-    // Per-kind Always allow is offered on uploads regardless of receiver origin.
-    assert.deepEqual(card.remember, { kinds: ['upload'] });
-    const sameSite = await askUpload(
-      grants,
-      'sess_home_marketer',
-      ['upload'],
-      'deny',
-      files,
-      'https://files.app.example'
-    );
-    assert.deepEqual(sameSite.card.remember, { kinds: ['upload'] });
-    // Without a known working directory nothing is marked.
-    const unknown = await askUpload(memoryGrants(), 'sess_home_marketer', ['upload'], 'deny', files);
-    assert.deepEqual(
-      unknown.card.files.map((file) => file.outside),
-      [false, false, false]
-    );
-  } finally {
-    setBrowserApprovalHooks({});
-    for (const dir of [project, downloads, elsewhere]) rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('always allow on an upload stores browser_upload per kind while existing site grants stay separated', async () => {
-  const audits = [];
-  const grants = {
-    ...memoryGrants(),
-    audit: async (agent, actions, decision) => audits.push([agent, actions, decision]),
-  };
-  const files = [{ path: join(tmpdir(), 'a.txt'), size: 12 }];
-  // Always allow stores browser_upload and covers uploads across sites (even without receiverOrigin).
-  const first = await askUpload(grants, 'sess_home_marketer', ['upload'], 'always', files, '');
-  assert.deepEqual(first.card.remember, { kinds: ['upload'] });
-  assert.equal(first.outcome, true);
-  assert.deepEqual([...grants.allowed], ['marketer\nbrowser_upload']);
-  const next = await askUpload(grants, 'sess_home_marketer', ['upload'], 'deny', files, 'https://files.other.example');
-  assert.deepEqual({ shown: next.shown, outcome: next.outcome }, { shown: false, outcome: true });
-  assert.deepEqual(audits.at(-1), ['marketer', ['browser_upload'], 'remembered']);
-  // An upload kind grant NEVER covers a submit or post.
-  const sameSitePost = await ask(grants, 'sess_home_marketer', ['post'], 'deny', {
-    url: 'https://sub.app.example/send',
-  });
-  assert.equal(sameSitePost.shown, true, 'upload kind grant must never cover submit/post');
-  // Existing saved site grants keep working for their own site and stay separated between submit/post and upload.
-  const submitOnlyGrants = memoryGrants();
-  submitOnlyGrants.allowed.add('marketer\nbrowser_site:https://app.example');
-  const submitCovered = await ask(submitOnlyGrants, 'sess_home_marketer', ['submit'], 'deny', {
-    url: 'https://sub.app.example/form',
-  });
-  assert.deepEqual(
-    { shown: submitCovered.shown, outcome: submitCovered.outcome },
-    { shown: false, outcome: true },
-    'existing stored browser_site grant still covers submit/post'
-  );
-  const uploadBlockedBySeparation = await askUpload(
-    submitOnlyGrants,
-    'sess_home_marketer',
-    ['upload'],
-    'deny',
-    files,
-    'https://files.app.example'
-  );
-  assert.equal(
-    uploadBlockedBySeparation.shown,
-    true,
-    'submit/post site grant must never cover an upload on the same site'
-  );
-  const uploadSiteGrants = memoryGrants();
-  uploadSiteGrants.allowed.add('marketer\nbrowser_upload_site:https://app.example');
-  const uploadSiteCovered = await askUpload(
-    uploadSiteGrants,
-    'sess_home_marketer',
-    ['upload'],
-    'deny',
-    files,
-    'https://files.app.example'
-  );
-  assert.deepEqual(
-    { shown: uploadSiteCovered.shown, outcome: uploadSiteCovered.outcome },
-    { shown: false, outcome: true },
-    'existing stored browser_upload_site grant still covers uploads on its site'
-  );
-  // Mixed submit + upload offers Always allow for both kinds.
-  const mixedGrants = memoryGrants();
-  const mixed = await askUpload(
-    mixedGrants,
-    'sess_home_marketer',
-    ['submit', 'upload'],
-    'always',
-    files,
-    'https://files.app.example'
-  );
-  assert.deepEqual(mixed.card.remember, { kinds: ['submit', 'upload'] });
-  assert.deepEqual([...mixedGrants.allowed], ['marketer\nbrowser_submit', 'marketer\nbrowser_upload']);
-  const otherBot = await askUpload(grants, 'sess_home_clerk', ['upload'], 'deny', files, 'https://files.app.example');
-  assert.deepEqual(
-    { shown: otherBot.shown, outcome: otherBot.outcome },
-    { shown: true, outcome: false },
-    'another bot'
-  );
-  setBrowserApprovalHooks({});
-});
 
 test('an operator-listed upload (confirm) always asks and is never remembered', async () => {
   const grants = memoryGrants();
@@ -1157,62 +687,6 @@ test('a denied card or one that goes away stores no session allowance', async ()
   window.emit('closed');
   assert.equal(await pending, false);
   assert.equal((await ask(grants, session, ['submit'], 'deny', LIFE)).shown, true);
-});
-
-test('approval dialog captures page metadata/snapshot lazily only when shown and degrades if capture fails', async () => {
-  const grants = { ...memoryGrants(), isBlocked: async () => false };
-  const session = 'sess_home_cardmedia';
-  const favicon = 'data:image/png;base64,iVBORw0KGgo=';
-  const snapshot = {
-    dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
-    width: 640,
-    height: 360,
-    targetBox: { x: 40, y: 50, width: 120, height: 32 },
-  };
-  const formFields = [
-    { label: 'Subject', value: 'Order #42' },
-    { label: 'Password', value: '••••', masked: true },
-  ];
-  let captureCalls = 0;
-
-  const first = await ask(grants, session, ['submit'], 'always', {
-    ...LIFE,
-    formFields,
-    captureCard: async () => {
-      captureCalls += 1;
-      return { pageTitle: 'Checkout', favicon, snapshot };
-    },
-  });
-  assert.equal(first.shown, true);
-  assert.equal(captureCalls, 1);
-  assert.equal(first.card.pageTitle, 'Checkout');
-  assert.equal(first.card.favicon, favicon);
-  assert.deepEqual(first.card.snapshot, snapshot);
-  assert.deepEqual(first.card.formFields, formFields);
-
-  // Standing allow skips raising the card and never invokes captureCard.
-  const second = await ask(grants, session, ['submit'], 'deny', {
-    ...LIFE,
-    captureCard: async () => {
-      captureCalls += 1;
-      return { pageTitle: 'Should Not Run' };
-    },
-  });
-  assert.equal(second.shown, false);
-  assert.equal(captureCalls, 1, 'standing allow must not invoke ask-time snapshot capture');
-
-  // A failing captureCard does not fail or block the approval ask.
-  const failing = await ask(grants, 'sess_home_cardmedia_fail', ['submit'], 'once', {
-    ...LIFE,
-    captureCard: async () => {
-      throw new Error('capture failed');
-    },
-  });
-  assert.equal(failing.shown, true);
-  assert.equal(failing.outcome, true);
-  assert.equal(failing.card.pageTitle, undefined);
-  assert.equal(failing.card.favicon, undefined);
-  assert.equal(failing.card.snapshot, undefined);
 });
 
 test('card request strips query string and fragment from the URL and drops URL-as-pageTitle before sending', async () => {

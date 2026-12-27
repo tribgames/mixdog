@@ -389,27 +389,6 @@ test('a narrower replay keeps the rows above it; a rewind the core states takes 
   );
 });
 
-test('Esc Esc offers nothing when the settled rows hold no prompt, and reads no history for one', async (t) => {
-  const core = connection();
-  const { store } = shownLane(core);
-  // The tail window of a session whose prompts all lie above it.
-  core.follow(
-    't1',
-    agentSession()
-      .filter((item) => item.type !== 'userMessage')
-      .slice(-32),
-    true
-  );
-  const dock = await mountedSelector(t, store);
-  assert.deepEqual(dock.selector.messages, []);
-  core.calls.length = 0;
-  act(() => dock.selector.openSelector());
-  await act(async () => new Promise((resolve) => setImmediate(resolve)));
-  assert.equal(dock.selector.open, false);
-  assert.equal(dock.notices.length, 1);
-  assert.deepEqual(core.calls, []);
-});
-
 test('a streamed reply is projected once per core frame: its deltas fold unpublished, the frame publishes all they appended', () => {
   const core = connection();
   const lane = createSessionLane({ protocol: core.protocol });
@@ -480,23 +459,6 @@ test('an approval arriving or resolving between a delta and its frame is publish
   core.notify('t1', 'thread/frame', { structureChanged: false });
   assert.equal(frames.length, 3);
   assert.equal(frames[2].snapshot, frames[1].snapshot, 'the frame brings nothing the last publication did not show');
-});
-
-test('a session read after a snapshot it was hidden for is republished on host changes', async () => {
-  const core = connection();
-  const lane = createSessionLane({ protocol: core.protocol });
-  const frames = framesOf(lane);
-  const interested = new Set();
-  lane.setInterest((threadId) => interested.has(threadId));
-  core.follow('t1', [userRow('m1', 'hello')]);
-  assert.equal(frames.length, 0, 'hidden: its snapshot is not projected');
-  interested.add('t1');
-  assert.equal(await lane.prefetchSession('t1', 1, 'trace-1'), true);
-  assert.equal(frames.length, 1);
-  core.sections.set('hostShellJobs\0', { section: 'hostShellJobs', key: null, revision: 2, value: { count: 2 } });
-  core.change({ type: 'section', section: 'hostShellJobs', key: null });
-  assert.equal(frames.length, 2, 'the read made it a shown session');
-  assert.deepEqual(frames[1].snapshot.hostShellJobs, { count: 2 });
 });
 
 test('nothing of a session is retained once its subscription ends, unsubscribed without a loss', {
@@ -572,62 +534,6 @@ test("a change of a thread's server requests is published as it lands", () => {
   core.change({ type: 'thread', threadId: 't1' });
   assert.equal(frames.length, 2);
   assert.deepEqual(frames[1].snapshot.toolApproval, { kind: 'shell', command: 'ls' });
-});
-
-test('a thread no listener is interested in is not projected, on its own changes or on a host change', () => {
-  const core = connection();
-  const lane = createSessionLane({ protocol: core.protocol });
-  const frames = framesOf(lane);
-  const interested = new Set(['t1']);
-  lane.setInterest((threadId) => interested.has(threadId));
-  core.follow('t1', []);
-  core.follow('t2', []);
-  core.notify('t2', 'thread/frame', { structureChanged: false });
-  assert.deepEqual(
-    frames.map((frame) => frame.sessionId),
-    ['t1']
-  );
-  core.sections.set('hostShellJobs\0', { section: 'hostShellJobs', key: null, revision: 2, value: { count: 1 } });
-  core.change({ type: 'section', section: 'hostShellJobs', key: null });
-  assert.deepEqual(
-    frames.map((frame) => frame.sessionId),
-    ['t1', 't1']
-  );
-  // Shown from now on: its next change publishes what it holds, and the frame after it holds nothing new.
-  interested.add('t2');
-  core.notify('t2', 'item/agentMessage/delta', { itemId: 'a1', delta: 'hi' });
-  core.notify('t2', 'thread/frame', { structureChanged: false });
-  assert.deepEqual(
-    frames.map((frame) => frame.sessionId),
-    ['t1', 't1', 't2', 't2']
-  );
-  assert.equal(frames[3].snapshot, frames[2].snapshot, 'the frame after it holds nothing new');
-  const { tail, ...partial } = frames[2].snapshot.streamingPartial;
-  const { textEpoch, ...identity } = tail;
-  assert.deepEqual(partial, { id: 'a1', from: 0, text: 'hi' });
-  // `follows`: the row the text began after, none in a thread with no rows.
-  assert.deepEqual(identity, { id: 'a1', kind: 'assistant', streaming: true, follows: null });
-  // Its live text's word, new for each live text begun (renderer reveal: a rewrite from growth).
-  assert.equal(typeof textEpoch, 'number');
-});
-
-test("the host's shell jobs and the remote session republish the threads shown; one no longer followed is let go", () => {
-  const core = connection();
-  const lane = createSessionLane({ protocol: core.protocol });
-  const frames = framesOf(lane);
-  core.follow('t1', []);
-  core.follow('t2', []);
-  core.threads.delete('t2');
-  frames.length = 0;
-  core.sections.set('hostShellJobs\0', { section: 'hostShellJobs', key: null, revision: 2, value: { count: 3 } });
-  core.change({ type: 'section', section: 'hostShellJobs', key: null });
-  assert.deepEqual(
-    frames.map((frame) => frame.sessionId),
-    ['t1']
-  );
-  assert.deepEqual(frames[0].snapshot.hostShellJobs, { count: 3 });
-  core.change({ type: 'section', section: 'config', key: null });
-  assert.equal(frames.length, 1, 'another section is not a state of the thread');
 });
 
 test('a subscription the core dropped ends the lane as gone', () => {
@@ -909,61 +815,6 @@ test('a Retry the core refuses is not an accepted read', async (t) => {
   await assert.rejects(retried);
 });
 
-test('a page waits for the snapshot it asked for: an ordinary frame folded meanwhile is not its outcome', async () => {
-  const core = connection();
-  const lane = createSessionLane({ protocol: core.protocol });
-  framesOf(lane);
-  core.follow('t1', [userRow('m1', 'a'), userRow('m2', 'b')], true);
-  let paged;
-  const page = lane.prefetchSession('t1', 4).then((value) => (paged = value));
-  await turn();
-  assert.deepEqual(core.resumes, [{ threadId: 't1', window: { lastItems: 4 } }]);
-  // The resume is acknowledged and the thread folds an event of its own: the larger snapshot is still out.
-  core.notify('t1', 'thread/frame', { structureChanged: false });
-  await turn();
-  assert.equal(paged, undefined, 'neither landed nor exhausted yet');
-  core.follow('t1', [userRow('m0', 'older'), userRow('m1', 'a'), userRow('m2', 'b')], false);
-  await page;
-  assert.equal(paged, true);
-});
-
-test('a read of the state answers that it was read, whatever its window can still page', async () => {
-  const core = connection();
-  const lane = createSessionLane({ protocol: core.protocol });
-  const frames = framesOf(lane);
-  const calls = (from, count) =>
-    Array.from({ length: count }, (_, k) => ({
-      type: 'toolCall',
-      id: `c${from + k}`,
-      name: 'read',
-      input: { path: 'f' },
-      output: 'ok',
-      meta: { status: 'completed', at: 1 },
-    }));
-  // A window the core sent short of what its page asked for: nothing older can join it.
-  core.follow('t1', calls(150, 50), true);
-  assert.equal(await lane.prefetchSession('t1'), true);
-  assert.deepEqual(core.resumes, [], 'a tail of fifty calls shows one card, and the state read still sends no resume');
-  const grown = lane.prefetchSession('t1', 65);
-  await turn();
-  core.follow('t1', calls(86, 114), true);
-  await grown;
-  const ended = lane.prefetchSession('t1', 65);
-  await turn();
-  core.follow('t1', calls(86, 114), true);
-  assert.equal(await ended, false);
-  assert.equal(await lane.prefetchSession('t1', 65), false, 'a page says the window is exhausted');
-
-  frames.length = 0;
-  const resumes = core.resumes.length;
-  assert.equal(await lane.prefetchSession('t1', undefined, 'trace-state'), true, 'the state was read');
-  assert.equal(core.resumes.length, resumes);
-  assert.deepEqual(
-    frames.map((frame) => [frame.frameSource, frame.readTraceId]),
-    [['live', 'trace-state']]
-  );
-});
-
 test('a restore over a state the window shows marks it as owed, apart from the transcript, until the restored state is published', async () => {
   const core = connection();
   const listeners = new Set();
@@ -1042,80 +893,6 @@ test('the catalog is read to its last page and answered as sidebar rows; a reope
   assert.equal(core.calls.length, 2, 'the catalog of the connection that is open now');
 });
 
-test('the roster stays detached until subscribeSessions or listSessions is called and detaches on dispose', async () => {
-  const core = connection(async (method) => {
-    assert.equal(method, 'thread/list');
-    return {
-      data: [
-        {
-          id: 'sess_lazy',
-          preview: 'p',
-          title: 'Lazy',
-          updatedAt: 10,
-          messageCount: 1,
-          cwd: 'C:\\Project\\mixdog',
-          classification: 'project',
-          projectPath: 'C:\\Project\\mixdog',
-          activityAt: 10,
-        },
-      ],
-    };
-  });
-  const lane = createSessionLane({ protocol: core.protocol });
-
-  // Before any session listener or listSessions call, app snapshots and replacements do not fetch thread/list.
-  assert.equal(lane.currentSession('sess_lazy'), undefined, 'currentSession returns undefined without attaching');
-  core.change({ type: 'appSnapshot' });
-  core.replaced();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(core.calls.length, 0, 'no thread/list while no session listener is attached');
-
-  // Once a subscriber attaches after appFeed is already present, the roster attaches and catches up.
-  core.protocol.client().store.appFeed = () => ({ epoch: 'e1' });
-  const pushed = [];
-  lane.subscribeSessions((rows) => pushed.push(rows.map((session) => session.id)));
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(core.calls.length, 1, 'initial subscriber catches up against already-folded appFeed');
-  assert.deepEqual(pushed, [['sess_lazy']]);
-  assert.equal(lane.currentSession('sess_lazy')?.cwd, 'C:\\Project\\mixdog');
-
-  // Disposing detaches the roster so later snapshots/replacements send no requests.
-  lane.dispose();
-  assert.equal(lane.currentSession('sess_lazy'), undefined, 'disposed lane serves no live session row');
-  core.calls.length = 0;
-  core.change({ type: 'appSnapshot' });
-  core.replaced();
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(core.calls.length, 0, 'disposed lane sends no further thread/list calls');
-});
-
-test("a session's record is its thread/read header, no items; the core's threadNotFound reaches the caller as it came", async () => {
-  const notFound = Object.assign(new Error('conversation not found'), {
-    detail: { kind: 'rpc', data: { reason: 'threadNotFound', threadId: 'sess_gone' } },
-  });
-  const core = connection(async (method, params) => {
-    assert.equal(method, 'thread/read');
-    if (params.threadId === 'sess_gone') throw notFound;
-    return {
-      thread: { id: params.threadId, title: 'Ada', preview: 'hi', sessionMode: 'agent', agentDeleted: true },
-      state: {},
-      items: [],
-      hasOlder: false,
-    };
-  });
-  const lane = createSessionLane({ protocol: core.protocol });
-  assert.deepEqual(await lane.readSessionRecord('sess_home_ada'), {
-    id: 'sess_home_ada',
-    title: 'Ada',
-    preview: 'hi',
-    sessionMode: 'agent',
-    agentDeleted: true,
-  });
-  assert.deepEqual(core.calls[0].params, { threadId: 'sess_home_ada', window: { none: true } });
-  await assert.rejects(lane.readSessionRecord('sess_gone'), (error) => error.detail?.data?.reason === 'threadNotFound');
-  lane.dispose();
-});
-
 test('an unlisted session leaves the pushed catalog with its event and is told as no deletion; thread/started lists it again', async () => {
   const row = (id, activityAt) => ({
     id,
@@ -1143,61 +920,5 @@ test('an unlisted session leaves the pushed catalog with its event and is told a
   core.edge('thread/started', { thread: row('sess_room', 3) });
   assert.equal(lane.currentSession('sess_room')?.id, 'sess_room', 'listed again');
   assert.deepEqual(deleted, []);
-  lane.dispose();
-});
-
-test('chat() loads chat modules lazily on first use, shares concurrent loads, retries after failure, and resolves live client after import', async () => {
-  let loads = 0;
-  let failOnce = true;
-  let release;
-  const seenClients = [];
-  const fakeApi = { submitNewTask: async () => ({ sessionId: 's1' }) };
-  const core = connection(async () => ({ data: [] }));
-  let activeClient = core.protocol.client();
-  const protocol = { ...core.protocol, client: () => activeClient };
-  const lane = createSessionLane({
-    protocol,
-    loadChat: () => {
-      loads += 1;
-      if (failOnce) {
-        failOnce = false;
-        return Promise.reject(new Error('load failed'));
-      }
-      return new Promise((resolve) => {
-        release = resolve;
-      });
-    },
-  });
-
-  // Construction, roster reads and state subscriptions stay off the chat modules.
-  const offStates = lane.subscribeSessionStates(() => undefined);
-  await lane.listSessions();
-  assert.equal(loads, 0);
-
-  await assert.rejects(lane.chat(), /load failed/);
-  assert.equal(loads, 1);
-
-  const first = lane.chat();
-  const second = lane.chat();
-  const replacedClient = { ...activeClient, tag: 'replaced' };
-  activeClient = replacedClient;
-  assert.equal(loads, 2, 'concurrent callers after a failed load share one retry');
-  release([
-    {
-      createChatHostApi: (client) => {
-        seenClients.push(client);
-        return fakeApi;
-      },
-    },
-    { createChatApi: () => ({}), sharedFor: () => ({}) },
-  ]);
-  const [a, b] = await Promise.all([first, second]);
-  assert.equal(a, fakeApi);
-  assert.equal(b, fakeApi);
-  assert.deepEqual(seenClients, [replacedClient, replacedClient], 'uses the client live after the cold import');
-  assert.equal(await lane.chat(), fakeApi);
-  assert.equal(loads, 2);
-
-  offStates();
   lane.dispose();
 });

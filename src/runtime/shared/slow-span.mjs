@@ -7,46 +7,13 @@ const SPAN_RING_CAPACITY = 64;
 
 const current = runtimeAsyncLocalStorage();
 
-/** Short, log-safe id of a session id. */
-export function shortId(id) {
-  const text = String(id ?? '');
-  return text ? text.slice(0, 8) : '';
-}
-
-/** Appends detail (e.g. the action name) to the label of the span the caller runs in. */
-export function annotateSpan(detail) {
-  const span = current.getStore();
-  if (span && detail) span.label += `:${detail}`;
-}
-
-/** Closes the running phase of the caller's span at `now`, under `name`. */
-export function markPhase(name) {
-  const span = current.getStore();
-  if (!span) return;
-  const t = span.now();
-  span.phases.push([name, t - span.mark]);
-  span.mark = t;
-}
-
-/** Adds `ms` to the named cost of the caller's span. Unlike markPhase these
- *  phases may overlap each other and the sequential ones (parallel git children,
+/** Adds `ms` to the named cost of the caller's span. These phases may
+ *  overlap each other (parallel git children,
  *  a gate wait inside an action), so each name reports its summed time. */
 export function notePhase(name, ms) {
   const span = current.getStore();
   if (!span || !(ms >= 0)) return;
   span.costs.set(name, (span.costs.get(name) ?? 0) + ms);
-}
-
-/** Runs `task`, adding its elapsed time to the caller's span under `name`. */
-export async function timePhase(name, task) {
-  const span = current.getStore();
-  if (!span) return task();
-  const started = span.now();
-  try {
-    return await task();
-  } finally {
-    notePhase(name, span.now() - started);
-  }
 }
 
 const round = (ms) => Math.round(ms);
@@ -93,7 +60,7 @@ export function createSlowSpans({
     setLog(next) {
       sink = typeof next === 'function' ? next : () => {};
     },
-    /** Runs `fn` inside a span; markPhase/annotateSpan inside it attach to this span. */
+    /** Runs `fn` inside a span; notePhase inside it adds to this span. */
     async trace(label, fn) {
       const start = now();
       const span = { label: String(label), start, mark: start, now, phases: [], costs: new Map() };

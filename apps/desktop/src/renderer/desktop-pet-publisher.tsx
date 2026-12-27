@@ -159,13 +159,6 @@ export function resetDesktopPetPosition(): Promise<void> {
   return changeConfig((api) => api.resetDesktopPetPosition!());
 }
 
-/** Test seam: forget the cached setting. */
-export function resetDesktopPetConfigForTests(): void {
-  config = null;
-  started = false;
-  listeners.clear();
-}
-
 /** The one chat the pet talks to: Mixy's home chat. */
 export const DESKTOP_PET_SESSION_ID = agentHomeSessionId(MIXY_AGENT_ID);
 
@@ -182,13 +175,6 @@ let sawWorking = false;
 /** The latest completion that was on screen in Mixy's own chat: seen there,
  *  so the pet never replays it after the user leaves that view. */
 let seenKey = '';
-
-/** Test seam: forget what the pet saw this renderer lifetime. */
-export function resetDesktopPetSeenForTests(): void {
-  firstSeenAt = 0;
-  sawWorking = false;
-  seenKey = '';
-}
 
 /** The focused pane's message field (the pet's click on Mixy's own view). */
 const COMPOSER_FIELD_SELECTOR = '.pane-cell.is-focused form.composer textarea';

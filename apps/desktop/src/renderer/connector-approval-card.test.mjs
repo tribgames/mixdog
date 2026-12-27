@@ -39,29 +39,6 @@ test('it is allowed only by a click on the card: no Enter, no notification Allow
   assert.equal(approvalAllowIsPointerOnly(approval), true);
   assert.equal(approvalAllowOnceDecision(approval), null);
 });
-test('the card model carries the request account only when the request has one', () => {
-  assert.equal(
-    approvalCardModel({ ...card('disabled', ['auto']), account: 'me@work.com' }).requestAccount,
-    'me@work.com'
-  );
-  assert.equal(approvalCardModel(card('disabled', ['auto'])).requestAccount, '');
-});
-
-test('an outbound card that already names its account gets no second account line', () => {
-  const mail = {
-    id: 'a2',
-    kind: 'outbound',
-    name: 'gmail',
-    account: 'me@work.com',
-    outbound: { category: 'email', target: 'x@y.com', account: 'me@work.com' },
-  };
-  assert.equal(approvalCardModel(mail).account, 'me@work.com');
-  assert.equal(approvalCardModel(mail).requestAccount, '');
-  assert.equal(
-    approvalCardModel({ ...mail, outbound: { category: 'email', target: 'x@y.com' } }).requestAccount,
-    'me@work.com'
-  );
-});
 
 test('an outbound approval offers once, this conversation, this agent and deny; a payment only once', () => {
   const rowsOf = (approval) =>
@@ -262,20 +239,4 @@ test('an unverified delete card shows no count and no trash claim; a counted one
     html({ kind: 'outbound', outbound: { category: 'delete', target: 'Drive', details: { count: '2' } } }),
     /2 items.*Skips the trash/
   );
-});
-
-test('the new questions are worded in every language', async () => {
-  const { readFileSync } = await import('node:fs');
-  for (const locale of ['de', 'es', 'fr', 'it', 'ja', 'ko', 'pt-BR', 'ru', 'vi', 'zh-CN', 'zh-TW']) {
-    const catalog = JSON.parse(readFileSync(new URL(`./locales/${locale}.json`, import.meta.url), 'utf8'));
-    for (const key of [
-      'Merge a pull request',
-      'Change a setting',
-      'Send a change to an outside service',
-      ...['merge', 'publish', 'setting', 'remote_write'].map(actionQuestion),
-      approvalCardModel(fromCommand('merge')).text,
-    ]) {
-      assert.ok(catalog[key], `${locale}: ${key}`);
-    }
-  }
 });

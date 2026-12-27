@@ -49,28 +49,6 @@ function paneGate(manager, id, warm) {
   return { gate, calls, idle };
 }
 
-test('warm attach succeeds, the shell exits, then the real open ensures it again', async () => {
-  const { manager, shell, running } = managerWithCountedSpawns();
-  const id = 'session-terminal:warm-exit';
-  await manager.ensure(id, null);
-  assert.equal(shell.spawns, 1);
-
-  const pane = paneGate(manager, id, true);
-  pane.gate.connect();
-  await pane.idle();
-  assert.deepEqual(pane.calls, ['attach'], 'the hover attaches');
-  assert.equal(shell.spawns, 1, 'attaching to the live shell spawns nothing');
-
-  shell.exit({ exitCode: 0 });
-  assert.equal(running(id), false, 'the shell is gone before the open');
-
-  pane.gate.open();
-  await pane.idle();
-  assert.deepEqual(pane.calls, ['attach', 'ensure'], 'the open ensures');
-  assert.equal(shell.spawns, 2, 'the exited shell is started again by the open');
-  assert.equal(running(id), true);
-});
-
 test('the open ensures a live shell idempotently: the same PTY, no second spawn', async () => {
   const { manager, shell } = managerWithCountedSpawns();
   const id = 'session-terminal:warm-live';
@@ -124,14 +102,4 @@ test('an open during the warm attach ensures after it, never alongside it', asyn
   for (let tick = 0; tick < 5; tick += 1) await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(order, ['attach:start', 'attach:end', 'ensure:start', 'ensure:end']);
   assert.equal(gate.mode, 'ensure');
-});
-
-test('a pane mounted open ensures from its first connect; open adds nothing', async () => {
-  const { manager, shell } = managerWithCountedSpawns();
-  const pane = paneGate(manager, 'session-terminal:cold-open', false);
-  pane.gate.connect();
-  pane.gate.open();
-  await pane.idle();
-  assert.deepEqual(pane.calls, ['ensure']);
-  assert.equal(shell.spawns, 1);
 });

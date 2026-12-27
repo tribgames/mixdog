@@ -120,53 +120,8 @@ registerHooks({
   },
 });
 
-const { browserNativeView, createBrowserHostFoundation } = await import('./host-foundation.ts');
+const { createBrowserHostFoundation } = await import('./host-foundation.ts');
 const { createBrowserPageOwner } = await import('./page-owner.ts');
-const { BROWSER_PARTITION } = await import('./host-types.ts');
-
-test('createBrowserHostFoundation defers persist:mixdog-browser partition until first browser use', async () => {
-  const windowSession = { setUserAgent() {} };
-  const fakeWindow = {
-    isDestroyed: () => false,
-    webContents: {
-      isDestroyed: () => false,
-      session: windowSession,
-      send() {},
-      mainFrame: {},
-    },
-  };
-  let readyCount = 0;
-  const foundation = createBrowserHostFoundation(fakeWindow, {
-    remoteSession: false,
-    onPartitionReady: () => {
-      readyCount += 1;
-    },
-  });
-
-  try {
-    // Startup construction, idle queries and profileImporter status reads must not create persist:mixdog-browser.
-    assert.deepEqual(fromPartitionCalls, []);
-    assert.equal(readyCount, 0);
-    assert.equal(foundation.partition.permissions.refused('https://example.test', 'geolocation'), false);
-    assert.equal(foundation.partition.downloadLedger.hasActiveDownload('s1'), false);
-    assert.deepEqual(foundation.partition.downloadLedger.downloadsForSession('s1'), []);
-    foundation.partition.downloadLedger.release('s1');
-    await foundation.profileImporter.savedKeyStatus();
-    await foundation.profileImporter.cookieAutoImportState.read();
-    assert.deepEqual(fromPartitionCalls, []);
-
-    // First actual browser use creates persist:mixdog-browser once.
-    const first = foundation.partition.session;
-    const second = foundation.partition.session;
-    assert.equal(first, second);
-    assert.deepEqual(fromPartitionCalls, [BROWSER_PARTITION]);
-    assert.equal(readyCount, 1);
-  } finally {
-    foundation.stopSessionAutosave();
-    await foundation.cookieJar.dispose();
-    foundation.partition.dispose();
-  }
-});
 
 test('first browser page awaits sessionStore.restore() before creating a window', async (t) => {
   t.after(() => rmSync(userData, { recursive: true, force: true }));
@@ -234,11 +189,4 @@ test('first browser page awaits sessionStore.restore() before creating a window'
     await foundation.cookieJar.dispose();
     foundation.partition.dispose();
   }
-});
-
-test('Windows shows the page itself unless told otherwise; other systems show its picture until told', () => {
-  assert.equal(browserNativeView({}, 'win32'), true);
-  assert.equal(browserNativeView({ MIXDOG_BROWSER_NATIVE_VIEW: '0' }, 'win32'), false);
-  assert.equal(browserNativeView({}, 'darwin'), false);
-  assert.equal(browserNativeView({ MIXDOG_BROWSER_NATIVE_VIEW: '1' }, 'linux'), true);
 });

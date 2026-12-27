@@ -481,7 +481,8 @@ async fn a_full_disk_is_told_no_longer_than_it_keeps_rows() {
     directory.shutdown().await;
 }
 
-/// A room post a full disk refused is kept unshown, and saved by itself once there is room, with no other write asking for it.
+/// A room post a full disk refused is kept unshown, and saved by itself once there is room, with no other write asking for it:
+/// once, though it is posted again meanwhile.
 #[tokio::test(start_paused = true)]
 async fn a_room_post_a_full_disk_refused_is_saved_by_itself() {
     use super::room_log::RoomLog;
@@ -491,7 +492,8 @@ async fn a_room_post_a_full_disk_refused_is_saved_by_itself() {
     *rig.store.failing.lock().unwrap() = Some(mixdog_store::log::DISK_FULL.into());
     let post = json!({ "role": "user", "content": "posted", "meta": { "transcript": { "messageId": "m1" } } });
     let log = super::room_log::SessionRoomLog::new(directory.clone());
-    log.append_rows(handle.id.as_str(), vec![post]).await.expect_err("the post hears that it is not saved");
+    log.append_rows(handle.id.as_str(), vec![post.clone()]).await.expect_err("the post hears that it is not saved");
+    log.append_rows(handle.id.as_str(), vec![post]).await.expect_err("posted again, it is still not saved");
     mixdog_rt::time::sleep(std::time::Duration::from_secs(12)).await;
     assert!(texts(&rig, &handle.id).is_empty());
     *rig.store.failing.lock().unwrap() = None;

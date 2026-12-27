@@ -10,7 +10,7 @@ import {
 import type { VisualizeChoice } from './visualize-feedback-store';
 
 export const VISUALIZE_PICK_TTL_MS = 2_000;
-export const MAX_VISUALIZE_CAPTURES_IN_FLIGHT = 1;
+const MAX_VISUALIZE_CAPTURES_IN_FLIGHT = 1;
 /** How far (CSS px) the element may have moved since the pick and still be
  *  cropped where it was pinned. */
 const VISUALIZE_CROP_DRIFT_PX = 1;

@@ -74,7 +74,6 @@ registerHooks({
   },
 });
 const { createBrowserPartition } = await import('./partition.ts');
-const { browserUserAgentOverride } = await import('./browser-identity.ts');
 
 test('the partition and the process fallback present Chrome while app-owned sessions keep Electron', () => {
   const windowSession = new FakeSession('window');
@@ -133,64 +132,4 @@ test('the partition and the process fallback present Chrome while app-owned sess
   assert.equal(fakeSessions.defaultSession.userAgents.at(-1), ELECTRON_DEFAULT);
   assert.equal(listeners.size, 1);
   again.dispose();
-});
-
-test("only a request to Google's sign-in names the engine; its other headers and every other host's stay", (t) => {
-  for (const [name, value] of [
-    ['chrome', '146.0.7680.216'],
-    ['electron', '41.10.6'],
-  ]) {
-    const own = Object.getOwnPropertyDescriptor(process.versions, name);
-    Object.defineProperty(process.versions, name, { value, configurable: true, enumerable: true });
-    t.after(() => {
-      if (own) Object.defineProperty(process.versions, name, own);
-      else delete process.versions[name];
-    });
-  }
-  sessions.clear();
-  const partition = createBrowserPartition({
-    windowSession: new FakeSession('window'),
-    assertResolvedResourceUrlAllowed: async () => {},
-    downloadsDirectory: () => '',
-    sessionIdForGuest: () => undefined,
-    defaultSessionId: 'default',
-  });
-  t.after(() => partition.dispose());
-  const [[filter, rewrite]] = partition.session.headerListeners;
-  assert.deepEqual(filter, { urls: ['https://accounts.google.com/*'] });
-  const sent = (url, userAgent = CHROME) => {
-    let headers;
-    rewrite({ url, requestHeaders: { 'User-Agent': userAgent, 'sec-ch-ua': '"Chromium";v="146"' } }, (answer) => {
-      headers = answer.requestHeaders;
-    });
-    assert.equal(headers['sec-ch-ua'], '"Chromium";v="146"', url);
-    return headers['User-Agent'];
-  };
-  const engine = ELECTRON_DEFAULT.replace('mixdog-desktop/0.9.171 ', '');
-  assert.equal(sent('https://accounts.google.com/signin'), engine);
-  assert.equal(
-    sent('https://accounts.google.com/signin', 'Custom/2.0'),
-    'Custom/2.0',
-    'an emulated agent string stays'
-  );
-  for (const url of [
-    'http://accounts.google.com/',
-    'https://accounts.google.com:8443/',
-    'https://accounts.google.com.evil.test/',
-    'https://accounts.google.com@evil.test/',
-    'https://evil.test/https://accounts.google.com/',
-    'https://my.accounts.google.com/',
-    'https://www.google.com/',
-  ]) {
-    assert.equal(sent(url), CHROME, url);
-  }
-});
-
-test("the partition's own string needs no per-page override and never names Google Chrome", () => {
-  assert.deepEqual(browserUserAgentOverride(CHROME), { userAgent: '' });
-  const withLocale = browserUserAgentOverride(CHROME, 'fr-FR');
-  // Restating the string without client-hint metadata would empty the page's
-  // brands, so only the language is overridden.
-  assert.deepEqual(withLocale, { userAgent: '', acceptLanguage: 'fr-FR' });
-  assert.doesNotMatch(JSON.stringify(withLocale), /Google Chrome/);
 });

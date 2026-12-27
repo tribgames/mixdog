@@ -82,9 +82,3 @@ function subscribe(listener: () => void): () => void {
 export function useSidebarHiddenBots(): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, sidebarHiddenBots, () => EMPTY);
 }
-
-/** Test seam: forget the in-memory cache so storage is re-read. */
-export function resetSidebarHiddenBotsCache(): void {
-  cache = null;
-  unsaved = false;
-}

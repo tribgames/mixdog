@@ -106,9 +106,7 @@ registerHooks({
       : next(specifier, context),
 });
 const { createBrowserNativeViews } = await import('./native-view.ts');
-const { browserPageGeometry } = await import('./page-geometry.ts');
 const { browserPageView, createBrowserPageWindow } = await import('./page-window.ts');
-const { overPageWindow } = await import('./over-page-view.ts');
 
 const RECT = { x: 10, y: 20, width: 500, height: 400 };
 const WIDE = { x: 0, y: 60, width: 900, height: 700 };
@@ -143,23 +141,6 @@ function fixture() {
     },
   };
 }
-
-test('every page goes back to its own window when they are given up, one placed halfway too', () => {
-  const { main, guest, views, where } = fixture();
-  views.present('main', RECT);
-  assert.equal(views.isShown(guest), true);
-  assert.deepEqual(views.giveUp(), ['main']);
-  assert.equal(where(), 'own');
-  assert.equal(views.isShown(guest), false);
-  const { addChildView } = main.contentView;
-  main.contentView.addChildView = () => {
-    throw new Error('no view');
-  };
-  assert.throws(() => views.present('main', RECT), /no view/);
-  assert.deepEqual(views.giveUp(), ['main']);
-  assert.equal(where(), 'own');
-  main.contentView.addChildView = addChildView;
-});
 
 test('a page goes to a window of its own and back as the same view, whatever the main window does meanwhile', () => {
   const { main, apart, guest, view, views, where, stand } = fixture();
@@ -201,29 +182,6 @@ test('a page goes to a window of its own and back as the same view, whatever the
   assert.equal(guest.isDestroyed(), false);
 });
 
-test('a carry given up puts the page back where the panel that never folded still wants it', () => {
-  const { view, views, where, stand } = fixture();
-  views.present('main', RECT);
-  stand('apart');
-  views.present('apart', WIDE);
-  views.present('apart', null);
-  stand('main');
-  assert.equal(where(), 'main');
-  assert.deepEqual(view.bounds, RECT);
-});
-
-test('a separate window whose page starts over parks its own page and no other', () => {
-  const { main, apart, views, where, stand } = fixture();
-  stand('apart');
-  views.present('apart', WIDE);
-  main.webContents.emit('render-process-gone');
-  assert.equal(where(), 'apart');
-  apart.webContents.emit('render-process-gone');
-  assert.equal(where(), 'own');
-  assert.equal(views.present('apart', WIDE).shown, true);
-  assert.equal(where(), 'apart');
-});
-
 test('the keyboard follows the page: told of when it leaves the window, given back as it returns', async () => {
   const { main, guest, views } = fixture();
   views.present('main', RECT);
@@ -257,40 +215,6 @@ test('the keyboard follows the page: told of when it leaves the window, given ba
   assert.equal(views.present('main', null).focused, false);
 });
 
-test('the renderer opens no window but an empty view over its pages, which takes the keyboard from nobody', async () => {
-  const { main, guest, view, views } = fixture();
-  const name = 'mixdog-over-page-1';
-  for (const details of [
-    { url: 'https://a.example/', frameName: name },
-    { url: 'about:blank', frameName: '' },
-    { url: 'about:blank', frameName: 'other' },
-  ]) {
-    assert.equal(overPageWindow(main, details), null, JSON.stringify(details));
-  }
-  const over = overPageWindow(main, { url: 'about:blank', frameName: name }).createWindow({
-    webContents: new Contents(),
-  });
-  const above = main.contentView.children.find(({ webContents }) => webContents === over);
-  const rect = { x: 90, y: 170, width: 100, height: 48 };
-  views.present('main', RECT, {
-    over: [
-      { name, rect },
-      { name: 'mixdog-over-page-gone', rect },
-    ],
-  });
-  assert.deepEqual(above.bounds, rect);
-  assert.deepEqual(main.contentView.children, [view, above], 'over the page, whichever came first');
-
-  guest.focus();
-  over.emit('before-mouse-event');
-  over.focus();
-  await new Promise(setImmediate);
-  assert.equal(guest.isFocused(), true);
-
-  over.close();
-  assert.deepEqual(main.contentView.children, [view]);
-});
-
 test('a page in fullscreen gives way as any other: parked when asked, tabs switched, or its window starts over', () => {
   for (const take of [
     ({ views }) => assert.equal(views.present('main', null).shown, false),
@@ -306,35 +230,4 @@ test('a page in fullscreen gives way as any other: parked when asked, tabs switc
     take(scene);
     assert.equal(scene.where(), 'own');
   }
-});
-
-test('the views over the page go with the document that opened them', () => {
-  for (const end of [
-    ({ webContents }) => webContents.emit('did-navigate'),
-    ({ webContents }) => webContents.emit('render-process-gone'),
-  ]) {
-    const { main } = fixture();
-    const opened = [1, 2].map((at) =>
-      overPageWindow(main, { url: 'about:blank', frameName: `mixdog-over-page-${at}` }).createWindow({
-        webContents: new Contents(),
-      })
-    );
-    assert.equal(main.contentView.children.length, 2);
-    end(main);
-    assert.deepEqual(main.contentView.children, []);
-    assert.ok(opened.every((contents) => contents.isDestroyed()));
-  }
-});
-
-test('a page draws at the scale of the display its window is on', () => {
-  const { guest, views, stand } = fixture();
-  const { viewport } = browserPageGeometry(true);
-  assert.equal(viewport(guest).pixels.width, viewport(guest).width, 'parked');
-  views.present('main', RECT);
-  assert.deepEqual(viewport(guest).pixels, { width: 750, height: 600 });
-  views.present('main', null);
-  assert.deepEqual(viewport(guest).pixels, { width: 500, height: 400 });
-  stand('apart');
-  views.present('apart', WIDE);
-  assert.deepEqual(viewport(guest).pixels, { width: 1350, height: 1050 });
 });

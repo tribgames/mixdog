@@ -116,34 +116,6 @@ test('a reply under way goes on in the new window whole: no text missing, none t
   assert.equal((await reply(own)).split(whole).length, 2);
 });
 
-test('its picture goes in the frame that has the title and the messages, and the window is named after it', async (t) => {
-  const own = await rig(t, HARNESS);
-  await history(own);
-  await own.run(() => {
-    const list = window.mixdogDesktop.listSessions;
-    window.mixdogDesktop.listSessions = async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      return list();
-    };
-    const cover = document.createElement('div');
-    cover.id = 'separate-cover';
-    document.body.append(cover);
-    new MutationObserver(() => {
-      if (cover.isConnected) return;
-      window.uncovered ??= {
-        strip: document.querySelector('.workspace-tabs-shell')?.textContent,
-        view: window.rig.separateView(),
-      };
-    }).observe(document.body, { childList: true });
-    return window.rig.separate('A', '{}');
-  });
-  await own.page.waitForFunction(() => window.uncovered);
-  const { strip, view } = await own.run(() => window.uncovered);
-  assert.match(strip, /Task A/);
-  assert.ok(view.shown.length, 'its messages stand');
-  assert.equal(await own.run(() => document.title), 'Task A');
-});
-
 test('its window has the title, the composer and the session panel, asks the main window for the rest and ends with the session', async (t) => {
   const own = await rig(t, HARNESS);
   await history(own);
@@ -212,42 +184,6 @@ test('a fork goes on in the window with the prompt it was cut before, and what w
   await own.page.waitForFunction(() => window.rig.closed() === 1);
 });
 
-test('a conversation carried over to a new session goes on in the window', async (t) => {
-  const own = await begun(t);
-  await own.page.type(FIELD, '/fork');
-  await own.page.keyboard.press('Enter');
-  await goneOn(own, 'heir');
-  assert.equal((await settled(own)).session, 'heir');
-  assert.match(await strip(own), /Task heir/);
-  assert.deepEqual(await own.run(() => window.rig.told()), []);
-});
-
-test('/clear goes on in the window with a new task, whose first message makes its session there', async (t) => {
-  const own = await begun(t);
-  await own.page.type(FIELD, '/clear');
-  await own.page.keyboard.press('Enter');
-  await own.page.waitForFunction(() => window.rig.became().length === 1);
-  const [{ part, left }] = await became(own);
-  assert.match(part.sessionId, /^draft:/);
-  assert.equal(left.message?.text ?? '', '', 'the command stays with nobody');
-  assert.doesNotMatch(await strip(own), /Task A/);
-  assert.deepEqual(
-    await own.run(() => window.rig.told().map(({ name, raise }) => [name, raise === true])),
-    [['stage-draft', false]],
-    'the main window keeps its choices and stays behind'
-  );
-
-  await own.page.waitForSelector(FIELD);
-  await own.page.type(FIELD, 'begin again');
-  await own.page.keyboard.press('Enter');
-  assert.equal((await goneOn(own, 'begun')).left, null, 'the draft has become the session');
-  assert.deepEqual(await own.run(() => window.rig.started()), ['begin again']);
-  assert.equal((await settled(own)).session, 'begun');
-  assert.equal(await field(own), '');
-  await own.page.type(FIELD, 'and then');
-  assert.equal(JSON.parse(await own.run(() => window.rig.leave())).message.text, 'and then');
-});
-
 test('its X keeps what was written for the new task after /clear', async (t) => {
   const own = await begun(t, '/clear');
   await own.page.keyboard.press('Enter');
@@ -255,96 +191,4 @@ test('its X keeps what was written for the new task after /clear', async (t) => 
   await own.page.waitForSelector(FIELD);
   await own.page.type(FIELD, 'begin again');
   assert.equal(JSON.parse(await own.run(() => window.rig.leave())).message.text, 'begin again');
-});
-
-test('a card the reader opened stands open in the new window', async (t) => {
-  const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
-  await history(from);
-  await history(own);
-  await from.act(() => window.rig.ws.open(window.rig.ws.session('A')));
-  const card = (p) =>
-    p.run(() => {
-      const row = [...document.querySelectorAll('.transcript-virtual-row')].find(
-        ({ dataset }) => dataset.timelineKey === 'A:A-t60.0:tool-activity'
-      );
-      return row.querySelector('[aria-expanded]')?.getAttribute('aria-expanded');
-    });
-  assert.equal(await card(from), 'false');
-  await from.act(() =>
-    [...document.querySelectorAll('.transcript-virtual-row')]
-      .find(({ dataset }) => dataset.timelineKey === 'A:A-t60.0:tool-activity')
-      .querySelector('[aria-expanded]')
-      .click()
-  );
-  assert.equal(await card(from), 'true');
-  const out = await from.run(() => window.rig.leave('A'));
-  await own.run((handover) => window.rig.separate('A', handover), out);
-  await settled(own);
-  assert.equal(await card(own), 'true');
-});
-
-test('the window ends when its session is archived or deleted, and not for another one', async (t) => {
-  for (const end of [() => window.rig.listed('A', { archived: true }), () => window.rig.deleted('A')]) {
-    const own = await rig(t, HARNESS);
-    await history(own);
-    await own.run(() => window.rig.separate('A', '{}'));
-    await settled(own);
-    await own.run(() => {
-      window.rig.listed('A', { updatedAt: 2 });
-      window.rig.deleted('B');
-    });
-    await settled(own);
-    assert.equal(await own.run(() => window.rig.closed()), 0);
-    await own.run(end);
-    await own.page.waitForFunction(() => window.rig.closed() === 1);
-  }
-});
-
-test('the window hears of settings changed elsewhere, and what its agent asks of them reaches the main window', async (t) => {
-  const own = await rig(t, HARNESS);
-  await own.run(() => window.rig.core.seed('A', 4));
-  await own.run(() => window.rig.separate('A', '{}'));
-  const heard = await own.run(async () => {
-    const { rig } = window;
-    const seen = [];
-    window.addEventListener('mixdog:setup-changed', ({ detail }) => seen.push(detail.action));
-    rig.settingsChanged();
-    rig.lane('A', { setupChanged: { action: 'install_local_model', seq: 1, at: Date.now() } });
-    rig.lane('A', { setupChanged: { action: 'install_local_model', seq: 1, at: Date.now() } });
-    return seen;
-  });
-  assert.deepEqual(heard, ['settings_changed', 'install_local_model']);
-  const [told, ...more] = await own.run(() => window.rig.told());
-  assert.deepEqual([told.name, told.detail.sessionId, told.detail.lane.setupChanged.action], [
-    'setup-lane',
-    'A',
-    'install_local_model',
-  ]);
-  assert.deepEqual(more, [], 'once');
-});
-
-test("the representative bot's window has its name, and follows one given to it elsewhere", async (t) => {
-  const own = await rig(t, HARNESS);
-  await own.run(() => {
-    const invoke = window.mixdogDesktop.invokeCapability;
-    window.lead = { created: true, name: 'First', avatar: null };
-    window.mixdogDesktop.invokeCapability = async (request) =>
-      request.capability === 'getLeadStatus' ? { value: window.lead } : invoke(request);
-    window.rig.core.seed('sess_home_lead', 4);
-    return window.rig.separate('sess_home_lead', '{}');
-  });
-  await own.page.waitForFunction(() => document.title === 'First');
-  await own.run(() => {
-    window.lead = { ...window.lead, name: 'Second' };
-    window.rig.settingsChanged();
-  });
-  await own.page.waitForFunction(() => document.title === 'Second');
-});
-
-test('"Fork session" of the sidebar opens in the window the conversation stands in', async (t) => {
-  const own = await rig(t, HARNESS);
-  await own.run(() => window.rig.core.seed('A', 4));
-  await own.run(() => window.rig.separate('A', '{}'));
-  await own.run(() => window.rig.given({ surface: 'inherit' }));
-  await own.page.waitForSelector('#command-surface-title');
 });

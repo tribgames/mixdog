@@ -62,7 +62,7 @@ function boundedRun(items: readonly unknown[], joint: number, prepend: boolean):
 
 /** `page` (older rows) lands above the window; while the window exceeds its
  *  bounds its newest rows go (then the page's oldest), and it says so. */
-export function prependHistoryPage<T extends HistoryItem>(
+function prependHistoryPage<T extends HistoryItem>(
   window: TranscriptHistoryWindow<T>,
   page: readonly T[],
   hasOlder: boolean
@@ -78,7 +78,7 @@ export function prependHistoryPage<T extends HistoryItem>(
 
 /** `page` (newer rows) lands below the window; while the window exceeds its
  *  bounds its oldest rows go (then the page's newest), and it says so. */
-export function appendHistoryPage<T extends HistoryItem>(
+function appendHistoryPage<T extends HistoryItem>(
   window: TranscriptHistoryWindow<T>,
   page: readonly T[],
   hasNewer: boolean

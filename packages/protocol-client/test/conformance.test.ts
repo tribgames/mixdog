@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import type { ClientErrorDetail, ClientEvent, Json, ProtocolClient, ThreadReducer } from '../src/api.ts';
-import { ClientFailure, connect, ladderDelay, uuidv7 } from '../src/client.ts';
+import { ClientFailure, connect, ladderDelay } from '../src/client.ts';
 import { type MockConn, MockNetwork } from '../src/mock.ts';
 
 const dir = new URL('../conformance/', import.meta.url);
@@ -285,8 +285,4 @@ test('ladder: full jitter, doubling to the cap', () => {
     [125, 250, 500, 1000, 2000, 2500, 2500]
   );
   assert.equal(ladderDelay(3, 0), 0);
-});
-
-test('default op ids are UUIDv7', () => {
-  assert.match(uuidv7(1762350000000), /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });

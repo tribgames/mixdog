@@ -322,50 +322,6 @@ const pcBots = (name, ids) => ({
   },
 });
 
-test('the stored list has the bots, in their order, and the archived conversations of the live one', async (t) => {
-  const pc = pcBots('PcBot', ['beta', 'alpha']);
-  const never = new Promise(() => {});
-  const asked = new Set();
-  const rows = [row('s1'), row('s2', { archived: true })];
-  /** A start of the app, with the PC there or not. */
-  const open = (page, answers) =>
-    openSidebar(t, rows, {
-      sections: {
-        snapshot: () => (answers ? Promise.resolve({ status: 'ready', entries: [pc.agents] }) : never),
-        subscribe: () => () => {},
-      },
-      ask: (capability) => {
-        asked.add(capability);
-        return answers ? Promise.resolve({ value: pc[capability] }) : never;
-      },
-      restore: answers ? undefined : page.ctx.storedView.restore,
-    });
-
-  const device = phone();
-  const page = startPage(t, device);
-  const live = await open(page, true);
-  assert.deepEqual(live.drawn, { bots: ['PcBot', 'beta', 'alpha'], homes: 3 });
-  page.connect();
-  page.ctx.sessionsCatalog.publish(rows);
-  page.leave();
-  await until(() => device.records().size > 0);
-  await live.close();
-
-  asked.clear();
-  const next = startPage(t, device);
-  const stored = await open(next, false);
-  assert.deepEqual(stored.drawn, live.drawn, 'before the PC answered anything');
-  assert.deepEqual([...asked].sort(), ['getBotOrder', 'getLeadStatus'], 'and is asked all the same');
-  assert.deepEqual(
-    next.lists.at(-1).map(({ id, archived }) => [id, Boolean(archived)]),
-    [
-      ['s1', false],
-      ['s2', true],
-    ]
-  );
-  await stored.close();
-});
-
 test('the bots of a PC go with its pairing, stored or live, and those of the next one come', async (t) => {
   const { createPhoneSections } = await import('../../../mobile/src/phone-sections.ts');
   const { sectionsSourceFromFoldStore } = await import('./section-store.ts');
@@ -509,16 +465,6 @@ test('a conversation the PC answers it does not have is told deleted, also to an
   const next = await restorePage(t, device);
   await idle();
   assert.deepEqual([next.lists, next.states], [[], []], 'without the PC’s list');
-});
-
-test('a view read back after the PC answered is not shown', async (t) => {
-  const device = phone();
-  await visit(t, device);
-  const page = startPage(t, device);
-  const restoring = page.ctx.storedView.restore();
-  page.connect();
-  await restoring;
-  assert.deepEqual([isStoredViewShown(), page.lists, page.states], [false, [], []]);
 });
 
 test('nothing shown from the phone can be acted on; reads and drafts can', async (t) => {

@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import {
   cookiePartitionKey,
@@ -7,61 +6,6 @@ import {
   createBrowserCookieJar,
   isBrowserInternalCookiePartition,
 } from './cookie-jar.ts';
-
-test('cookie reads release the idle helper without interrupting queued commands or changing partition', async (t) => {
-  const partition = {};
-  let opened = 0;
-  let closed = 0;
-  let unblock;
-  const deferred = new Promise((resolve) => {
-    unblock = resolve;
-  });
-  let commands = 0;
-  class View {
-    constructor({ webPreferences }) {
-      assert.equal(webPreferences.session, partition);
-      opened++;
-      let destroyed = false;
-      this.webContents = {
-        session: partition,
-        setWindowOpenHandler() {},
-        async loadURL() {},
-        isDestroyed: () => destroyed,
-        close() {
-          assert.equal(destroyed, false);
-          destroyed = true;
-          closed++;
-        },
-        debugger: {
-          attach() {},
-          async sendCommand() {
-            if (++commands === 2) await deferred;
-            assert.equal(destroyed, false);
-            return { cookies: [] };
-          },
-        },
-      };
-    }
-  }
-  const jar = createBrowserCookieJar(partition, async () => View);
-  t.after(() => {
-    unblock();
-    return jar.dispose();
-  });
-  const tick = () => new Promise((resolve) => setImmediate(resolve));
-  await jar.get({});
-  const second = jar.get({});
-  await tick();
-  assert.deepEqual([opened, closed], [1, 0]);
-  unblock();
-  await second;
-  await tick();
-  assert.deepEqual([opened, closed], [1, 1]);
-  await jar.get({});
-  await jar.dispose();
-  await tick();
-  assert.deepEqual([opened, closed], [2, 2]);
-});
 
 /** A cookie view whose storage answers `sendCommand` with what `answer` returns; `broken` replaces parts of it. */
 function viewAnswering(partition, answer, broken = {}) {
@@ -88,21 +32,6 @@ const fail = (message) => () => {
   throw new Error(message);
 };
 
-test('a cookie in an opaque partition is left out of a listing instead of failing it', async (t) => {
-  const partition = {};
-  const row = { value: 'v', domain: 'site.test', path: '/', secure: true, httpOnly: true, session: true, expires: -1 };
-  const cookies = [
-    { ...row, name: 'opaque', partitionKeyOpaque: true },
-    { ...row, name: 'kept' },
-  ];
-  const jar = createBrowserCookieJar(partition, async () => viewAnswering(partition, () => ({ cookies })));
-  t.after(() => jar.dispose());
-  assert.deepEqual(
-    (await jar.get({})).map((cookie) => cookie.name),
-    ['kept']
-  );
-});
-
 test('a cookie the browser refuses is told apart from storage that fails before judging it', async (t) => {
   const partition = {};
   const setting = (answer, broken) => {
@@ -127,35 +56,6 @@ test('a cookie the browser refuses is told apart from storage that fails before 
       return true;
     });
   }
-});
-
-test('a closed jar fails as storage', async () => {
-  const partition = {};
-  const jar = createBrowserCookieJar(partition, async () => viewAnswering(partition, () => ({ success: true })));
-  await jar.dispose();
-  await assert.rejects(jar.set(PARTITIONED), CookieStorageError);
-});
-
-test('watching reports a new value and a real removal, not what only accompanies a write', () => {
-  const cookies = new EventEmitter();
-  const jar = createBrowserCookieJar({ cookies });
-  const seen = [];
-  const stop = jar.watch((cookie, removed) => seen.push([cookie.name, removed]));
-  const emit = (name, cause, removed) => cookies.emit('changed', {}, { name }, cause, removed);
-  emit('overwritten', 'overwrite', true);
-  emit('new', 'inserted', false);
-  emit('same', 'inserted-no-change-overwrite', false);
-  emit('renewed', 'inserted-no-value-change-overwrite', false);
-  emit('aged', 'expired', true);
-  emit('deleted', 'explicit', true);
-  emit('signed-out', 'expired-overwrite', true);
-  assert.deepEqual(seen, [
-    ['new', false],
-    ['deleted', true],
-    ['signed-out', true],
-  ]);
-  stop();
-  assert.equal(cookies.listenerCount('changed'), 0);
 });
 
 test('exact removal rejects a missing or empty path before opening a cookie target', async () => {

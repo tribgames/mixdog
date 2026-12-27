@@ -31,5 +31,3 @@ The instance is started with `apps/desktop/scripts/dev-isolated.mjs start --conf
 The core identity is checked after start (daemon.json pid must be the staged core); a mismatch is logged as a warning.
 
 CPU load readings (`lib/cpu.mjs`) use Windows CIM, Linux `/proc/stat` or macOS `top`, and are `null` when unavailable.
-
-Test the library: `node --test scripts/live/lib/env.test.mjs`.

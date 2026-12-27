@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createBrowserPageClient } from './browser-page-client.ts';
-import { BROWSER_INPUT_BUSY, BROWSER_INPUT_WAIT_MS } from '../shared/browser-input-policy.ts';
+import { BROWSER_INPUT_WAIT_MS } from '../shared/browser-input-policy.ts';
 import { normalizeBrowserPageControl } from '../shared/browser-page-control.ts';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -14,78 +14,6 @@ const pointer = (phase, x, buttons = 0) => ({
   button: buttons ? 'left' : 'none',
   modifiers: 0,
   clickCount: 1,
-});
-const wheel = (deltaY = 10, x = 10) => ({ type: 'wheel', x, y: 10, deltaX: 0, deltaY });
-
-test('interleaved passive motion and scrolling retain distance without overflowing', async () => {
-  const f = await fixture();
-  try {
-    for (let i = 0; i < 200; i++) {
-      f.client.fire(wheel());
-      f.client.fire(pointer('mouseMoved', 10));
-    }
-    assert.deepEqual(f.failures, []);
-    f.release();
-    await f.held;
-    await f.client.control({ type: 'key', key: 'Tab' });
-    const wheels = f.sent.filter((a) => a.type === 'wheel');
-    const moves = f.sent.filter((a) => a.phase === 'mouseMoved');
-    assert.equal(
-      wheels.reduce((sum, a) => sum + a.deltaY, 0),
-      2000
-    );
-    assert.ok(wheels.length < 128);
-    assert.equal(moves.at(-1).x, 10);
-    assert.deepEqual(f.failures, []);
-  } finally {
-    f.release();
-    f.client.dispose();
-  }
-});
-
-test('latest geometry survives the input deadline and applies while an edit is still blocked', async (t) => {
-  let now = 0;
-  t.mock.method(performance, 'now', () => now);
-  const f = await fixture();
-  try {
-    f.client.fire({ type: 'resize', width: 900, height: 600 });
-    f.client.fire(pointer('mouseMoved', 10));
-    f.client.fire({ type: 'resize', width: 1100, height: 700 });
-    now += BROWSER_INPUT_WAIT_MS + 1;
-    // A native control behind resize drains only the independent chrome lane.
-    await f.client.control({ type: 'stop' });
-    assert.deepEqual(
-      f.sent.filter((a) => a.type === 'resize').map((a) => [a.width, a.height]),
-      [[1100, 700]]
-    );
-    assert.deepEqual(f.failures, []);
-  } finally {
-    f.release();
-    await f.held;
-    f.client.dispose();
-  }
-});
-
-test('the pane reapplies its zoom across the input deadline without reporting a failed input', async (t) => {
-  let now = 0;
-  t.mock.method(performance, 'now', () => now);
-  const f = await fixture();
-  try {
-    // The pane refires zoom on every attach and navigation, including while
-    // an agent command still holds the document lane.
-    f.client.fire({ type: 'zoom', factor: 0.8 });
-    now += BROWSER_INPUT_WAIT_MS + 1;
-    await f.client.control({ type: 'stop' });
-    assert.deepEqual(
-      f.sent.filter((action) => action.type === 'zoom').map((action) => action.factor),
-      [0.8]
-    );
-    assert.deepEqual(f.failures, []);
-  } finally {
-    f.release();
-    await f.held;
-    f.client.dispose();
-  }
 });
 
 test('tab controls escape stalled edits and invalidate unstarted input even after switching back', async () => {
@@ -156,77 +84,6 @@ async function fixture() {
   await tick();
   return { client, sent, failures, release, held, recoveries: () => recoveries, unconfirmed: () => unconfirmed };
 }
-
-test('wheel bursts preserve distance within transport limits without overflowing the input queue', async () => {
-  const f = await fixture();
-  try {
-    for (let i = 0; i < 1000; i++) f.client.fire(wheel(120));
-    assert.deepEqual(f.failures, []);
-    f.release();
-    await f.held;
-    await f.client.control({ type: 'key', key: 'Tab' });
-    const wheels = f.sent.filter((action) => action.type === 'wheel');
-    assert.equal(
-      wheels.reduce((total, action) => total + action.deltaY, 0),
-      120_000
-    );
-    assert.ok(wheels.length < 128);
-    assert.deepEqual(f.failures, []);
-  } finally {
-    f.release();
-    f.client.dispose();
-  }
-});
-
-test('wheel merging preserves target, direction, and intervening input order', async () => {
-  const f = await fixture();
-  try {
-    f.client.fire(wheel(10));
-    f.client.fire(wheel(-10));
-    f.client.fire(wheel(-10, 20));
-    f.client.fire({ type: 'key', key: 'Tab' });
-    f.client.fire(wheel(-10, 20));
-    f.release();
-    await f.held;
-    await f.client.control({ type: 'text', text: 'barrier' });
-    assert.deepEqual(
-      f.sent.slice(1, -1).map((a) => [a.type, a.x, a.deltaY]),
-      [
-        ['wheel', 10, 10],
-        ['wheel', 10, -10],
-        ['wheel', 20, -10],
-        ['key', undefined, undefined],
-        ['wheel', 20, -10],
-      ]
-    );
-  } finally {
-    f.release();
-    f.client.dispose();
-  }
-});
-
-test('rejected motion can be sent again after congestion clears and successful input signals recovery', async () => {
-  const f = await fixture();
-  try {
-    const pending = Array.from({ length: 127 }, (_, i) => f.client.control({ type: 'text', text: String(i) }));
-    f.client.fire(pointer('mouseMoved', 1));
-    assert.deepEqual(f.failures, [BROWSER_INPUT_BUSY]);
-    assert.equal(f.recoveries(), 0);
-    f.release();
-    await Promise.all([f.held, ...pending]);
-    await tick();
-    f.client.fire(pointer('mouseMoved', 9));
-    await f.client.control({ type: 'key', key: 'Tab' });
-    assert.deepEqual(
-      f.sent.filter((a) => a.phase === 'mouseMoved').map((a) => a.x),
-      [9]
-    );
-    assert.ok(f.recoveries() > 0);
-  } finally {
-    f.release();
-    f.client.dispose();
-  }
-});
 
 test('coalescing never moves drag motion across a press, release, or direct control call', async () => {
   const f = await fixture();

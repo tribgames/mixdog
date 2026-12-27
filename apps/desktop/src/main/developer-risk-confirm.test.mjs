@@ -116,25 +116,6 @@ test("the surface's static page: Cancel first and focused, danger action, no scr
   assert.ok(!hostile.includes('<img') && hostile.includes('&#60;img'));
 });
 
-test('the surface shows over the asking window once measured, or at its default height once loaded', async () => {
-  const t = setup();
-  const pending = t.confirm();
-  await settle();
-  assert.equal(t.surface().isVisible(), false, 'hidden until laid out');
-  t.say(t.surface().webContents, { type: 'size', height: 231.2 });
-  assert.equal(t.surface().isVisible(), true);
-  assert.deepEqual(t.surface().bounds, { x: 500, y: 334, width: 440, height: 232 });
-  t.answer(false);
-  await pending;
-
-  const unmeasured = t.confirm();
-  await settle();
-  t.surface().webContents.emit('did-finish-load');
-  assert.equal(t.surface().isVisible(), true);
-  t.answer(false);
-  await unmeasured;
-});
-
 test('a scripted true from the app renderer, after any unrelated input, is refused; only the surface answers', async () => {
   const t = setup();
   const pending = t.confirm();

@@ -54,9 +54,15 @@ impl<'a> ContextPanelProps<'a> {
         finite_number(field(field(self.detail, "usage"), "windowTokens"))
     }
 
+    /// The rows around the inspector would leave it fewer than the three it needs: only the title and the bar stay.
+    fn compact(&self) -> bool {
+        self.inspection().is_some() && (1..13).contains(&self.panel_rows)
+    }
+
     fn inspector_props<'b>(&self, inspection: &'b Value) -> InspectorProps<'b> {
         let measured = if self.panel_rows == 0 { 26 } else { self.panel_rows };
-        InspectorProps { inspection, columns: self.columns, rows: 3.max(measured.saturating_sub(10)), window_tokens: self.window_tokens() }
+        let around = if self.compact() { 4 } else { 10 };
+        InspectorProps { inspection, columns: self.columns, rows: 3.max(measured.saturating_sub(around)), window_tokens: self.window_tokens() }
     }
 }
 
@@ -384,10 +390,15 @@ fn paint_usage_view(painter: &mut Painter, x: i32, y: i32, props: &ContextPanelP
     at += painter.line(at, y, " ", themed(Key::Inactive)) as i32;
     let summary_width = inner.saturating_sub(pct_width + bar_width + 3);
     painter.line(at, y, &truncate_panel_text(&summary_text, summary_width), themed(Key::Text));
-    // The block under the bar starts one row below it (`marginTop={1}`).
-    let mut rows: u16 = 1.max(bar_rows) + 1;
+    let mut rows: u16 = 1.max(bar_rows);
+    if !props.compact() {
+        // The block under the bar starts one row below it (`marginTop={1}`).
+        rows += 1;
+    }
     if let Some(inspection) = props.inspection() {
-        rows += put(painter, x, y + i32::from(rows), &truncate_panel_text(&source_line, inner), themed(Key::Subtle), inner, TextWrap::Wrap);
+        if !props.compact() {
+            rows += put(painter, x, y + i32::from(rows), &truncate_panel_text(&source_line, inner), themed(Key::Subtle), inner, TextWrap::Wrap);
+        }
         let inspector = props.inspector_props(inspection);
         rows += paint_context_inspector(painter, x, y + i32::from(rows), &inspector, state.inspector());
     } else {
@@ -427,12 +438,14 @@ pub fn paint_context_panel(painter: &mut Painter, x: i32, y: i32, props: &Contex
     let left = (props.title.clone(), themed(Key::PanelTitle));
     let right = ("Esc back".to_owned(), themed(Key::Subtle));
     let mut rows: u16 = 1 + paint_split(painter, cx, y + 1, &title, &left, &right, modes);
-    // A blank row, the description row (a blank when there is none), a blank row.
-    rows += 1;
-    let description = panel_description(props);
-    let shown = if description.is_empty() { " " } else { description.as_str() };
-    rows += painter.text(cx, y + i32::from(rows), shown, themed(Key::Subtle), inner, TextWrap::Wrap);
-    rows += 1;
+    if !props.compact() {
+        // A blank row, the description row (a blank when there is none), a blank row.
+        rows += 1;
+        let description = panel_description(props);
+        let shown = if description.is_empty() { " " } else { description.as_str() };
+        rows += painter.text(cx, y + i32::from(rows), shown, themed(Key::Subtle), inner, TextWrap::Wrap);
+        rows += 1;
+    }
     if props.is_context_usage() {
         if let Some(detail) = props.detail {
             rows += paint_usage_view(painter, cx, y + i32::from(rows), props, state, detail);

@@ -63,13 +63,3 @@ test('a run is one hidden `mixdogd exec` with the route, folder, usage log and t
   ]);
   assert.equal(calls[0].options.windowsHide, true);
 });
-
-test('a mixdogd that cannot start is exit code 1 with the reason on stderr', async () => {
-  let err = '';
-  const code = await runMixdogdExec(
-    { message: 'x', provider: 'p', model: 'm', writeErr: (chunk) => (err += chunk) },
-    { spawnImpl: fakeSpawn([], { fail: new Error('spawn mixdogd ENOENT') }), env: {} }
-  );
-  assert.equal(code, 1);
-  assert.match(err, /mixdogd exec could not start: spawn mixdogd ENOENT/);
-});

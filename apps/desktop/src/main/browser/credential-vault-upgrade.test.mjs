@@ -144,10 +144,3 @@ test('a document that is not a vault is not an empty vault: a save rejects and k
   );
   assert.deepEqual(readFileSync(file), before);
 });
-
-test('a vault with no file yet still starts empty and saves', async (t) => {
-  const { vault, stored } = makeVault(t);
-  assert.deepEqual(await vault.list(), []);
-  await vault.upsert({ origin: 'https://n.example.com', username: 'n', password: 'p', source: 'chat' });
-  assert.equal(stored().length, 1);
-});

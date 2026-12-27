@@ -32,11 +32,10 @@ pub(super) fn project_into(data: &Path, db: &Path, sessions: &[String], ddl: &st
             break;
         }
     }
-    let labels = PlaceholderLabels::default();
     for (held, damage) in heads {
         let head = held.head()?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
-        upsert(&tx, &head, DirtyMark::Clear, &labels, None).map_err(|e| e.to_string())?;
+        upsert(&tx, &head, DirtyMark::Clear, None).map_err(|e| e.to_string())?;
         if let Some(damage) = damage {
             set_status_on(&tx, &head.session, SessionStatus::Damaged, Some(&damage)).map_err(|e| e.to_string())?;
         }
@@ -218,7 +217,7 @@ pub(super) trait ProjectTo {
 impl ProjectTo for Connection {
     fn started(&mut self, head: &CatalogHead) -> Result<(), String> {
         let tx = self.transaction().map_err(|e| e.to_string())?;
-        upsert(&tx, head, DirtyMark::Clear, &PlaceholderLabels::default(), None).map_err(|e| e.to_string())?;
+        upsert(&tx, head, DirtyMark::Clear, None).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     }
 

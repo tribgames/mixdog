@@ -144,11 +144,3 @@ export function cancelEditorPanePrefetch(): void {
   cancelEditorIntent?.();
   cancelEditorIntent = null;
 }
-
-/** Test seam: what an editor intent downloads, and a fresh intent and editor load state. */
-export function _setEditorChunkFetchForTest(fetch: () => Promise<void>): void {
-  cancelEditorPanePrefetch();
-  editorIntentFetched = false;
-  editorPrefetch.reset();
-  setEditorChunkFetch(fetch);
-}

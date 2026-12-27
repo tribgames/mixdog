@@ -225,10 +225,6 @@ registerIdleReclaim(() => {
   leftDisclosureScopes.clear();
 });
 
-export function toolDisclosureCount(): number {
-  return toolDisclosureStates.size;
-}
-
 /** Open state remembered per disclosure key across virtualized remounts. The
  *  transcript row's ResizeObserver picks up the height a flip changes.
  *  `chosen` is false while the row only follows `defaultOpen`. */
@@ -887,7 +883,7 @@ let toolMarkdownWarm: Promise<void> | null = null;
 /** Loads the rich renderer once, when a transcript starts, and keeps the
  *  component: a body mounted afterwards draws rendered at once instead of
  *  showing its raw text for the first time and swapping. */
-export function warmToolMarkdownBody(): Promise<void> {
+function warmToolMarkdownBody(): Promise<void> {
   toolMarkdownWarm ||= preloadMarkdownBody().then(
     (module) => {
       loadedToolMarkdownBody = module.default;
@@ -909,7 +905,7 @@ function structuredKindLabel(kind: string): string {
   return kind === 'todos' ? TOOL_DETAIL_LABELS.todos : TOOL_DETAIL_LABELS.plan;
 }
 
-export function ToolActivityRichBody({ text, fallbackClassName }: { text: string; fallbackClassName: string }) {
+function ToolActivityRichBody({ text, fallbackClassName }: { text: string; fallbackClassName: string }) {
   const fallback = (
     <pre className={fallbackClassName} data-transcript-pending="">
       {text}
@@ -1513,7 +1509,7 @@ function ToolActivityPreview({
 /** A call a server window lost the result of with its link: it says so
  *  instead of running forever, and is never run again. Unknown is not failed:
  *  the row takes the warning tone. */
-export function outcomeUnknownPresentation(base: ToolActivityPresentation): ToolActivityPresentation {
+function outcomeUnknownPresentation(base: ToolActivityPresentation): ToolActivityPresentation {
   return { ...base, pending: false, tone: 'warning', resultLabel: t('Interrupted'), outcomeReason: '' };
 }
 

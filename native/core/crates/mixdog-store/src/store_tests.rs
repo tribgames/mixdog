@@ -1,5 +1,5 @@
 //! Store behaviour (SM §11.8): writer transitions with fault injection, projection,
-//! rewind and lineage paging, catalog upsert, folds and refold.
+//! rewind and lineage paging, catalog upsert and folds.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests inspect log files and the index directly")]
 
 use std::io;
@@ -27,7 +27,6 @@ use crate::projection::Projection;
 use crate::schema::checkpoint::FramePos;
 use crate::sqlite::rewind::MessageSpan;
 use crate::sqlite::*;
-use crate::title::PlaceholderLabels;
 
 const LOG_ID: &str = "4f1c2a9e0b7d3c5a6e8f9012";
 
@@ -1817,23 +1816,6 @@ async fn catalog_upsert_keeps_sid_and_searches_folds() {
     assert_eq!(hit("wo").await, std::slice::from_ref(&after));
     assert!(hit("ünïcode spec").await.is_empty(), "the old title fold was replaced");
     assert_eq!(hit("").await, std::slice::from_ref(&after), "chat rows are not searchable");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn placeholder_titles_refold_on_language_change() {
-    let env = Env::new();
-    env.store.upsert(head("s1", "task", "[Video #1]"), DirtyMark::Set).await.unwrap();
-    assert_eq!(env.store.search("video", 50, None).await.unwrap().len(), 1);
-    let summary = env.store.summary("s1").await.unwrap().unwrap();
-    let ko = PlaceholderLabels { image: "이미지".into(), video: "영상".into(), file: "파일".into() };
-    env.store.set_placeholder_labels(ko).await.unwrap();
-    // The refold step runs right after the transaction that stored the labels, so the
-    // next append transaction is ordered after it.
-    env.store.mark_dirty("s1", LOG_ID, new_activation()).await.unwrap();
-    assert_eq!(env.store.search("영상", 50, None).await.unwrap(), [summary]);
-    let title_fold: String =
-        rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap().query_row("SELECT title_fold FROM sessions WHERE id = 's1'", [], |r| r.get(0)).unwrap();
-    assert_eq!(title_fold, "영상");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

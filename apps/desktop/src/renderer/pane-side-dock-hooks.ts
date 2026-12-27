@@ -410,7 +410,7 @@ export const PANE_SIDE_DOCK_HEIGHT_KEY = 'mixdog.desktop.pane-side-dock-height.v
 export const PANE_SIDE_DOCK_MIN_HEIGHT = 160;
 export const PANE_SIDE_DOCK_DEFAULT_HEIGHT = 320;
 /** The chat keeps at least this much of the cell above a bottom dock. */
-export const PANE_SIDE_DOCK_BOTTOM_CHAT_FLOOR = 200;
+const PANE_SIDE_DOCK_BOTTOM_CHAT_FLOOR = 200;
 
 /** A bottom dock's rendered height: the preference, held between the dock
  *  floor and what leaves the chat its floor. `room` is the height the chat

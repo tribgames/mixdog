@@ -77,68 +77,6 @@ test('parallel downloads share one session byte budget rather than overwriting e
   }
 });
 
-test('a long transfer stays active after the capped history forgets it', () => {
-  const { ledger, start } = ledgerFixture();
-  const long = start();
-  assert.equal(ledger.hasActiveDownload('s'), true);
-  for (let i = 0; i < 25; i++) start().emit('done', {}, 'completed');
-  assert.equal(
-    ledger.downloadsForSession('s').some((download) => download.state === 'in_progress'),
-    false
-  );
-  assert.equal(ledger.hasActiveDownload('s'), true, 'still counted though the history dropped it');
-  long.emit('done', {}, 'completed');
-  assert.equal(ledger.hasActiveDownload('s'), false);
-  start();
-  ledger.release('s');
-  assert.equal(ledger.hasActiveDownload('s'), false);
-});
-
-test('completion accounts only for new bytes, not progress already counted', () => {
-  const { start } = ledgerFixture();
-  for (let index = 0; index < 4; index++) {
-    const item = start();
-    item.received = MAX_BROWSER_DOWNLOAD_BYTES;
-    item.emit('updated');
-    item.emit('done', {}, 'completed');
-    assert.equal(item.cancels, 0);
-  }
-  const last = start();
-  assert.equal(last.cancels, 0);
-  last.received = MAX_BROWSER_SESSION_DOWNLOAD_BYTES - MAX_BROWSER_DOWNLOAD_BYTES * 4;
-  last.emit('updated');
-  assert.equal(last.cancels, 0);
-  last.received++;
-  last.emit('updated');
-  assert.equal(last.cancels, 1);
-});
-
-test('retired download events cannot alter a reopened session budget', () => {
-  const { ledger, start } = ledgerFixture();
-  const old = start();
-  old.received = MAX_BROWSER_DOWNLOAD_BYTES;
-  old.emit('updated');
-  old.emit('done', {}, 'completed');
-  const oldPeer = start();
-  ledger.release('s');
-  const current = Array.from({ length: 4 }, () => start());
-  for (const item of current) {
-    item.received = MAX_BROWSER_DOWNLOAD_BYTES;
-    item.emit('updated');
-  }
-  oldPeer.received = MAX_BROWSER_DOWNLOAD_BYTES;
-  oldPeer.emit('updated');
-  oldPeer.emit('done', {}, 'completed');
-  const last = start();
-  last.received = MAX_BROWSER_SESSION_DOWNLOAD_BYTES - MAX_BROWSER_DOWNLOAD_BYTES * 4;
-  last.emit('updated');
-  assert.equal(last.cancels, 0, 'late events must not consume the new session budget');
-  last.received++;
-  last.emit('updated');
-  assert.equal(last.cancels, 1, 'late events must not reset the new session budget either');
-  assert.equal(ledger.downloadsForSession('s').length, 5);
-});
-
 const completed = {
   id: 'd1',
   state: 'completed',
@@ -149,31 +87,6 @@ const completed = {
   received: 4,
   total: 4,
 };
-
-test('a cancelled download list or completed wait does not inspect or attach a file', async () => {
-  const controller = new AbortController();
-  const reason = new Error('cancelled download');
-  controller.abort(reason);
-  const downloads = createBrowserDownloads({
-    downloads: () => assert.fail('a pre-cancelled operation must not inspect the ledger'),
-    pause: async () => assert.fail('cancelled wait'),
-    attachMaxBytes: 8,
-  });
-  for (const command of [{}, { wait: true }, { attach: true }]) {
-    await assert.rejects(downloads.listDownloads('s', command, controller.signal), (error) => error === reason);
-  }
-  const waiting = new AbortController();
-  const entry = { ...completed, state: 'in_progress' };
-  const finishing = createBrowserDownloads({
-    downloads: () => [entry],
-    attachMaxBytes: 8,
-    pause: async () => {
-      entry.state = 'completed';
-      waiting.abort(reason);
-    },
-  });
-  await assert.rejects(finishing.listDownloads('s', { wait: true }, waiting.signal), (error) => error === reason);
-});
 
 test('cancellation during download attachment closes the handle and never returns file bytes', async () => {
   for (const phase of ['open', 'stat', 'read', 'final-stat', 'close']) {

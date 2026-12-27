@@ -115,10 +115,6 @@ export function clearSurfaceDataCache(): void {
 
 registerIdleReclaim(clearSurfaceDataCache);
 
-export function surfaceDataCacheSize(): number {
-  return surfaceDataCache.size;
-}
-
 export function getStatsDataCache(api: SurfaceApi, allowStale = false): Record<string, unknown> | undefined {
   const cache = statsDataCache.get(api);
   return cache && (allowStale || cache.acceptedRevision === cache.revision) ? cache.data : undefined;
@@ -129,10 +125,6 @@ export function setStatsDataCache(api: SurfaceApi, value: Record<string, unknown
   cache.data = value;
   cache.acceptedRevision = cache.revision;
   for (const listener of cache.listeners) listener();
-}
-
-export function hasStatsDataCache(api: SurfaceApi): boolean {
-  return getStatsDataCache(api) !== undefined;
 }
 
 export function subscribeStatsDataCache(api: SurfaceApi, listener: () => void): () => void {

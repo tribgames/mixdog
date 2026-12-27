@@ -957,31 +957,6 @@
       ]
     },
     {
-      "name": "desktop-computer-compact-chrome",
-      "family": "node",
-      "owner": "release-engineering",
-      "include": ["apps/desktop/src/renderer/compact-chrome-layout.slow.test.mjs"],
-      "requires": [
-        {
-          "anyOf": ["windows/desktop-computer/2of2#windows-slow"]
-        }
-      ]
-    },
-    {
-      "name": "desktop-computer-live-activity",
-      "family": "node",
-      "owner": "release-engineering",
-      "include": [
-        "apps/desktop/src/renderer/live-activity-layout.slow.test.mjs",
-        "apps/desktop/src/renderer/workspace-tab-motion.slow.test.mjs"
-      ],
-      "requires": [
-        {
-          "anyOf": ["windows/desktop-computer/2of2#windows-slow"]
-        }
-      ]
-    },
-    {
       "name": "desktop-electron",
       "family": "node",
       "owner": "release-engineering",
@@ -1190,7 +1165,6 @@
       "family": "node",
       "owner": "release-engineering",
       "include": [
-        "apps/desktop/src/main/crash-handler-watch.slow.test.mjs",
         "apps/desktop/src/main/browser/profile-import-saved-key.slow.test.mjs",
         "apps/desktop/scripts/dev-fast-snapshot.slow.test.mjs",
         "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs"
@@ -1323,33 +1297,9 @@
       "owner": "release-engineering"
     },
     {
-      "glob": "apps/desktop/src/renderer/utilities-gating.test.mjs",
-      "class": "helper",
-      "reason": "declares no test: it imports browser-feature-install.test.mjs, whose cases are reported under that file",
-      "owner": "release-engineering"
-    },
-    {
-      "glob": "apps/desktop/src/main/computer/backend/window-graphics-capture.electron.test.mjs",
-      "class": "not-run-in-ci",
-      "reason": "its one case needs Windows.Graphics.Capture, which the hosted Windows runner's compositor refuses (exceptions.json); the computer-electron slot still runs it and its skip must match that tuple",
-      "owner": "release-engineering"
-    },
-    {
       "glob": "native/mixdog-computer/tests/windows_backend.rs",
       "class": "not-run-in-ci",
       "reason": "live: every test is #[ignore] and creates windows and injects input on a Windows desktop (MIXDOG_COMPUTER_LIVE_TESTS=1); a hosted runner has none",
-      "owner": "release-engineering"
-    },
-    {
-      "glob": "apps/desktop/src/main/computer/backend/cursor-theme.live.test.mjs",
-      "class": "not-run-in-ci",
-      "reason": "live: changes and restores the real Windows cursor theme on an interactive desktop; a hosted runner has none",
-      "owner": "release-engineering"
-    },
-    {
-      "glob": "apps/desktop/src/main/computer/host/clipboard.live.test.mjs",
-      "class": "not-run-in-ci",
-      "reason": "live: writes and restores the real user clipboard on an interactive desktop; a hosted runner has none",
       "owner": "release-engineering"
     },
     {

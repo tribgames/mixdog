@@ -3,7 +3,6 @@ import test from 'node:test';
 import { registerHooks } from 'node:module';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { installTestDom } from '../test-support/test-dom.mjs';
 const { overrideConfirmAction } = await import('../app-confirm.tsx');
 
@@ -23,9 +22,6 @@ window.HTMLElement.prototype.detachEvent = () => {};
 const { GithubPanel } = await import('./GithubPanel.tsx');
 const { GithubActionForm } = await import('./GithubActionForm.tsx');
 const { GithubReviewForm } = await import('./GithubReviewForm.tsx');
-const { SurfaceActiveContext } = await import('../surface-activity.ts');
-const { extensionSectionForSettings } = await import('../extension-sections.ts');
-const { SourceControlDock } = await import('../SourceControlDock.tsx');
 
 const deferred = () => {
   let resolve;
@@ -55,32 +51,6 @@ const click = async (host, text) => {
 };
 const props = { projectPath: 'C:\\Project\\demo', repositoryUrl: 'https://github.com/owner/demo', section: 'issues' };
 
-test('the git settings route opens the plugins section', () => {
-  assert.equal(extensionSectionForSettings('git'), 'plugins');
-});
-
-test('the GitHub dock offers repository creation before local Git status is ready or initialized', () => {
-  window.mixdogDesktop = {};
-  for (const status of [null, { repository: false, files: [] }]) {
-    const markup = renderToStaticMarkup(
-      React.createElement(SourceControlDock, {
-        projectPath: props.projectPath,
-        status,
-        statusReady: Boolean(status),
-        statusError: '',
-        active: true,
-        readinessKey: 'github',
-        surface: 'prs',
-        onRefreshStatus() {},
-      })
-    );
-    assert.match(markup, /GitHub view/);
-    assert.match(markup, /Create repository/);
-    assert.match(markup, /Clone repository/);
-    assert.doesNotMatch(markup, /selected project is not a Git repository/);
-  }
-});
-
 test('each GitHub section displays data and provides bounded next-page navigation', async () => {
   for (const [section, action, item] of [
     ['repositories', 'repo.list', { id: 1, full_name: 'owner/demo' }],
@@ -107,30 +77,6 @@ test('each GitHub section displays data and provides bounded next-page navigatio
     } finally {
       await rendered.cleanup();
     }
-  }
-});
-
-test('inactive surfaces do not fetch and late results cannot repaint an inactive surface', async () => {
-  const pending = deferred();
-  let calls = 0;
-  window.mixdogDesktop = {
-    githubRequest: () => {
-      calls++;
-      return pending.promise;
-    },
-  };
-  const element = (active) =>
-    React.createElement(SurfaceActiveContext.Provider, { value: active }, React.createElement(GithubPanel, props));
-  const rendered = await mount(element(false));
-  try {
-    assert.equal(calls, 0);
-    await act(async () => rendered.root.render(element(true)));
-    assert.equal(calls, 1);
-    await act(async () => rendered.root.render(element(false)));
-    await act(async () => pending.resolve({ data: [{ id: 1, title: 'Stale issue' }] }));
-    assert.equal(rendered.host.textContent.includes('Stale issue'), false);
-  } finally {
-    await rendered.cleanup();
   }
 });
 

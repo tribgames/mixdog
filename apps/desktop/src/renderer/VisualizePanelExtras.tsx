@@ -171,7 +171,7 @@ export function visualizeVersionActions(
 }
 
 /** The mark of the running turn's own tab, shown because the user asked for it while the turn still writes it. */
-export function visualizeTurnWorkAction(
+function visualizeTurnWorkAction(
   tab: Pick<Tab, 'turnWork'>,
   setNotice: (notice: Notice | null) => void
 ): DockAction | null {

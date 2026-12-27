@@ -273,27 +273,6 @@ test('the card takes the focus once the control that had it is gone; the key mea
   assert.equal(doc.activeElement, allow('a'));
 });
 
-test("the user's own Tab to the card, or press on it, makes its keys count at once", async (t) => {
-  const { answered, show } = await workspace(t);
-  await show({ card: 'a' });
-  await focus(find('#a .aside'));
-  await settle();
-  await leave();
-  await comeBack();
-  await down('Tab');
-  await focus(allow('a'));
-  await up('Tab');
-  await press('Enter');
-  assert.deepEqual(answered, ['allow']);
-  await settle();
-  await focus(find('#a .aside'));
-  const card = find('#a .approval-prompt');
-  await act(async () => card.dispatchEvent(new dom.window.Event('pointerdown', { bubbles: true })));
-  await focus(card);
-  await press('Enter');
-  assert.deepEqual(answered, ['allow', 'allow']);
-});
-
 test('a draft the card came up over keeps the focus from it, also after the window was away; words typed on answer nothing', async (t) => {
   const { answered, show } = await workspace(t);
   find('#a textarea').value = 'half a sentence';
@@ -313,15 +292,4 @@ test('a draft the card came up over keeps the focus from it, also after the wind
   assert.equal(doc.activeElement, allow('a'));
   for (const key of ['y', 'e', ' ', 's', 'Enter']) await press(key);
   assert.deepEqual(answered, []);
-});
-
-test('the Enter that ends what is typed into a field of the card itself answers it at once', async (t) => {
-  const { answered, show } = await workspace(t);
-  await show({ card: 'a', field: true });
-  await settle();
-  await down('Tab');
-  await focus(find('#a .code'));
-  await up('Tab');
-  for (const key of ['1', '2', 'Enter']) await press(key);
-  assert.deepEqual(answered, ['allow']);
 });

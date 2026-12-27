@@ -40,7 +40,7 @@ function statusKey(status: string): string {
 }
 
 /** A task or tool status in the active language; an unknown status stays as the runtime wrote it. */
-export function toolStatusLabel(status: string): string {
+function toolStatusLabel(status: string): string {
   switch (statusKey(status)) {
     case 'queued':
       return TOOL_DETAIL_LABELS.queued;

@@ -2,91 +2,12 @@ import { posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { noteOfficeWrite } from '../core/office-write-ledger.mjs';
-import { koreanParticleReplacements } from '../shared/korean-particles.mjs';
 import { presetLabels } from '../shared/labels.mjs';
-import {
-  OFFICE_RELATIONSHIP_BASE,
-  TEMPLATE_TOKEN_SOURCE,
-  XML_HEADER,
-  paragraphTexts,
-  replaceAcrossRuns,
-  tagPattern,
-  xmlAttribute,
-  xmlDecode,
-  xmlEncode,
-} from './portable-xml.mjs';
+import { OFFICE_RELATIONSHIP_BASE, XML_HEADER, tagPattern, xmlAttribute, xmlDecode, xmlEncode } from './portable-xml.mjs';
 
 // The first eight bytes of every legacy Office (OLE compound) file.
 const OLE_COMPOUND_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
-function templateTokenMatches(text) {
-  return [...String(text || '').matchAll(new RegExp(TEMPLATE_TOKEN_SOURCE, 'gu'))].map((match) => ({
-    raw: match[0],
-    key: match[1],
-  }));
-}
-
-async function fillPartTokens(zip, part, tag, tokens, particles, replace, filled) {
-  let xml = await zipText(zip, part);
-  let changed = false;
-  const text = particles.length ? paragraphTexts(xml, tag).join('') : '';
-  for (const entry of particles) {
-    if (!text.includes(entry.find)) continue;
-    const replaced = replace(xml, tag, entry.find, entry.replace);
-    if (!replaced.count) continue;
-    xml = replaced.xml;
-    changed = true;
-    filled[entry.key] = (filled[entry.key] || 0) + replaced.count;
-  }
-  const variants = new Map(
-    templateTokenMatches(paragraphTexts(xml, tag).join('')).map((match) => [match.raw, match.key])
-  );
-  for (const [raw, key] of variants) {
-    if (!Object.hasOwn(tokens, key)) continue;
-    const replaced = replace(xml, tag, raw, String(tokens[key] ?? ''));
-    if (!replaced.count) continue;
-    xml = replaced.xml;
-    changed = true;
-    filled[key] = (filled[key] || 0) + replaced.count;
-  }
-  if (changed) zip.file(part, xml);
-}
-
-async function unfilledTokenKeys(zip, parts, tag) {
-  const remaining = new Set();
-  for (const part of parts) {
-    const xml = await zipText(zip, part);
-    for (const match of templateTokenMatches(paragraphTexts(xml, tag).join(''))) remaining.add(match.key);
-  }
-  return [...remaining].sort();
-}
-
-export async function fillTemplateParts(zip, parts, tag, operation, { replace = replaceAcrossRuns } = {}) {
-  const tokens = operation.tokens;
-  if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) {
-    throw new Error('fill_template requires tokens as an object');
-  }
-  const filled = {};
-  const particles = koreanParticleReplacements(tokens);
-  for (const part of parts) await fillPartTokens(zip, part, tag, tokens, particles, replace, filled);
-  const unfilledTokens = await unfilledTokenKeys(zip, parts, tag);
-  if (operation.strict && unfilledTokens.length) {
-    throw new Error(`Unfilled template tokens: ${unfilledTokens.join(', ')}`);
-  }
-  if (!Object.keys(filled).length && unfilledTokens.length) {
-    throw new Error(
-      `fill_template changed nothing: the document carries ${unfilledTokens.map((key) => `{{${key}}}`).join(', ')}` +
-        ` and tokens named ${Object.keys(tokens).join(', ') || 'nothing'}`
-    );
-  }
-  return {
-    op: 'fill_template',
-    changed: Object.keys(filled).length > 0,
-    filled,
-    unfilledTokens,
-    strict: Boolean(operation.strict),
-  };
-}
 export async function loadPackage(path) {
   const data = await readFile(path);
   // Office tool definitions reach this module at runtime boot; JSZip is only

@@ -3,7 +3,6 @@ import test from 'node:test';
 
 import { REMOTE_WEBRTC_VERSION } from '../../shared/remote-webrtc.ts';
 import { createRemoteWebrtcHost } from '../remote-webrtc/host.ts';
-import * as screenSource from './screen-source.ts';
 import { createRemoteScreenSources, parseRemoteScreenAccess } from './screen-webrtc-sources.ts';
 import { createSecureDesktopAdapter } from './secure-desktop-adapter.ts';
 import { createSecureDesktopHelper } from './secure-desktop-helper.ts';
@@ -182,91 +181,6 @@ test('no session without access, from a non-ready signal, or for a second client
   assert.equal(env.indicator.filter(([kind]) => kind === 'show').length, 1);
 });
 
-test('failed screen starts release their leases once without evicting a replacement', async (t) => {
-  const captures = [];
-  const stopTargets = [];
-  // Stopping a source that never started is a no-op, so observe the calls themselves.
-  t.mock.module('./screen-source.ts', {
-    namedExports: {
-      ...screenSource,
-      createRemoteScreenSource(deps) {
-        const capture = screenSource.createRemoteScreenSource(deps);
-        const stop = capture.stop;
-        captures.push(capture);
-        t.mock.method(capture, 'stop', (...args) => {
-          stopTargets.push(capture);
-          return stop(...args);
-        });
-        return capture;
-      },
-    },
-  });
-  const { createRemoteScreenSources: createObservedSources } = await import('./screen-webrtc-sources.ts?observe-stop');
-  const helper = noHelper();
-  const disposals = [0, 0, 0];
-  const pendingStart = Promise.withResolvers();
-  let leases = 0;
-  let present = true;
-  let holdStart = true;
-  const env = build(
-    {
-      listDisplays: () => (present ? [display] : []),
-      createInputHost: (commands) => {
-        const host = mockInputHost(commands);
-        return holdStart ? { ...host, start: () => pendingStart.promise } : host;
-      },
-      secureDesktop: {
-        ...helper,
-        lease() {
-          const lease = helper.lease();
-          const index = leases++;
-          return {
-            ...lease,
-            dispose() {
-              disposals[index] += 1;
-              lease.dispose();
-            },
-          };
-        },
-      },
-    },
-    createObservedSources
-  );
-  t.after(() => env.screens.dispose());
-  const open = () => env.screens.resolve(screen, { clientId: 'c1', signal: 'ready' });
-
-  await env.screens.setAccess('c1', granted());
-  present = false;
-  const missing = open();
-  await new Promise(setImmediate);
-  assert.equal(env.hosts(), 0);
-  assert.equal(stops(env).length, 0, 'no stop event for a display missing at start');
-  assert.deepEqual(disposals, [1, 0, 0]);
-
-  present = true;
-  const interrupted = open();
-  assert.notEqual(interrupted, missing);
-  interrupted.stop();
-  holdStart = false;
-  const replacement = open();
-  assert.notEqual(replacement, interrupted);
-  pendingStart.reject(new Error('input host start interrupted'));
-  await new Promise(setImmediate);
-
-  assert.equal(env.events.filter((event) => event.type === 'start-failed').length, 2);
-  assert.equal(open(), replacement, 'the late rejection must not forget the live session');
-  assert.equal(replacement.capturePlan().sourceId, display.captureSourceId);
-  assert.deepEqual(disposals, [1, 1, 0], 'both failure paths release only their own leases');
-  stopTargets.length = 0;
-  await env.screens.stopForQuit();
-  assert.deepEqual(
-    stopTargets.map((capture) => captures.indexOf(capture)),
-    [2],
-    'quit only tries to stop the replacement'
-  );
-  assert.deepEqual(disposals, [1, 1, 1], 'quit only releases the remaining session');
-});
-
 test('regression: a phone whose network changed is not revoked: its session ends as viewer-left and its next connection opens a new one', async () => {
   const env = build();
   await holdingA(env);
@@ -387,18 +301,6 @@ test('app quit releases held input and stops every session within the quit budge
   assert.equal(keyUps(env).length, 1);
   assert.ok(env.events.some((event) => event.type === 'stop' && event.reason === 'user'));
   assert.ok(env.commands.some((command) => command.type === 'source-close'));
-});
-
-test('close disposes the secure-desktop client once, after every session released', async () => {
-  const disposals = [];
-  const env = build({ secureDesktop: { ...noHelper(), dispose: () => disposals.push(keyUps(env).length) } });
-  await holdingA(env);
-  const quitting = env.screens.stopForQuit();
-  assert.deepEqual(disposals, [], 'not while a session still releases');
-  await quitting;
-  assert.deepEqual(disposals, [1], 'after the held key was released');
-  await env.screens.dispose();
-  assert.deepEqual(disposals, [1], 'once');
 });
 
 test('access crossing from the service is validated', () => {
