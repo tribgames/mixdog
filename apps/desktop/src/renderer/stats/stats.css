@@ -729,8 +729,8 @@
 
 /* ── which effort is worth it ── */
 .pubstats-sweet {
-  --cols: 164px minmax(0, 1fr) 248px;
-  --four: 62px 62px 76px 48px;
+  --cols: 164px minmax(0, 1fr) 258px;
+  --four: 72px 62px 76px 48px;
   margin-bottom: 32px;
   padding: 1px 16px 4px;
 }
@@ -848,11 +848,12 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   line-height: 20px;
 }
 [data-slim] .pubstats-sweet {
-  --cols: 164px minmax(0, 1fr) 240px;
-  --four: 62px 58px 74px 46px;
+  --cols: 164px minmax(0, 1fr) 250px;
+  --four: 72px 58px 74px 46px;
 }
+/* The efforts and the figures each have the whole width, under the name. */
 [data-tight] .pubstats-sweet {
-  --cols: 164px minmax(0, 1fr);
+  --cols: minmax(0, 1fr);
   --four: 1fr 1fr 1.2fr auto;
 }
 [data-tight] .pubstats-sweet > .pubstats-list-head {
@@ -861,13 +862,10 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   align-content: center;
 }
 [data-tight] .pubstats-sweet > section {
-  padding: 6px 0 8px;
+  padding: 12px 0 8px;
 }
-[data-tight] .pubstats-sweet .pubstats-who {
-  grid-row: 1 / 3;
-}
-[data-tight] :is(.pubstats-four-names, .pubstats-four) {
-  grid-column: 2;
+[data-tight] :is(.pubstats-marks, .pubstats-rungs, .pubstats-four-names, .pubstats-four) {
+  grid-column: 1;
 }
 [data-tight] .pubstats-four-names > * {
   justify-self: start;
@@ -879,17 +877,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   min-width: 40px;
 }
 [data-phone] .pubstats-sweet {
-  --cols: minmax(0, 1fr);
   padding-inline: 12px;
-}
-[data-phone] :is(.pubstats-marks, .pubstats-rungs, .pubstats-four-names, .pubstats-four) {
-  grid-column: 1;
-}
-[data-phone] .pubstats-sweet .pubstats-who {
-  grid-row: auto;
-}
-[data-phone] .pubstats-sweet > section {
-  padding: 12px 0 8px;
 }
 
 /* ── plan value: a tile for each provider, its best plan as a column, its plans beneath ── */

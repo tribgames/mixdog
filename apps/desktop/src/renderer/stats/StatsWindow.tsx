@@ -26,7 +26,7 @@ export default function StatsWindow({
   const phone = usePhoneSurfaceMarked();
   const [listing, setListing] = useState(false);
   const routes = useStatsRoutes(api);
-  const { page, goTo, title, hint, isOffered, choices, choose, size, room } = useStatsContent({
+  const { page, goTo, title, hint, choices, choose, size, room } = useStatsContent({
     phone,
     useFigures: useSharedFigures,
     person: {
@@ -76,13 +76,13 @@ export default function StatsWindow({
           </button>
         )
       }
-      rail={<StatsMenu page={page} offered={isOffered} onPage={open} />}
+      rail={<StatsMenu page={page} onPage={open} />}
       tools={!listing && !ownLine && tools}
       closeLabel={phone && !listing ? t('Back') : undefined}
       onClose={() => (phone && !listing ? setListing(true) : onClose())}
     >
       {listing ? (
-        <StatsMenu phone offered={isOffered} onPage={open} />
+        <StatsMenu phone onPage={open} />
       ) : (
         <div className="pubstats-window">
           {ownLine && tools}

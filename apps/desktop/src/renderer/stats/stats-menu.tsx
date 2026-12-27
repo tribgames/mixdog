@@ -191,20 +191,15 @@ export const PAGES = Object.fromEntries(MENU.flatMap(({ pages }) => pages).map((
 export function StatsMenu({
   page,
   phone = false,
-  offered,
   onPage,
 }: {
   page?: PageId;
   phone?: boolean;
-  offered(page: MenuPage): boolean;
   onPage(page: PageId): void;
 }) {
-  const groups = MENU.map(({ label, pages }) => ({ label, pages: pages.filter(offered) })).filter(
-    ({ pages }) => pages.length
-  );
   return (
     <nav className={phone ? 'pubstats-menu is-phone' : 'pubstats-menu'} aria-label={t('Statistics')}>
-      {groups.map(({ label, pages }) => (
+      {MENU.map(({ label, pages }) => (
         <section key={label}>
           {label && <h3>{label}</h3>}
           {pages.map(({ id, label: name, icon: Icon }) => (

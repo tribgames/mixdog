@@ -20,7 +20,7 @@ import {
   type TrendFact,
   trendFacts,
 } from './stats-figures';
-import { type Choice, hasAny, type MenuPage, type PageId, PAGES } from './stats-menu';
+import { type Choice, hasAny, type PageId, PAGES } from './stats-menu';
 import {
   collecting,
   ConnectorsPage,
@@ -232,14 +232,6 @@ export function useStatsContent({
     ...offered.filter((one) => (one === 'lang' ? loading || languages.length > 0 : one !== 'agent' || lang === 'all')),
   ];
 
-  // A page is there once any period that was read has something for it; until one was, all of them are.
-  const read = STATS_PERIODS.map((one) => figures.of(one))
-    .filter((one) => typeof one === 'object')
-    // A period with nothing tells nothing of the pages before the longest one was read.
-    .filter((one) => typeof longest === 'object' || hasAny(one));
-  const isOffered = ({ id, has }: MenuPage) =>
-    id === 'dashboard' || id === page || !read.length || read.some((one) => has(one));
-
   const goTo = (next: PageId) => {
     setPage(next);
     setOpened(null);
@@ -447,5 +439,5 @@ export function useStatsContent({
       </LoadingContext.Provider>
     </StatsRoom>
   );
-  return { page, goTo, title, hint, isOffered, isEmpty, choices, choose, size, room };
+  return { page, goTo, title, hint, isEmpty, choices, choose, size, room };
 }

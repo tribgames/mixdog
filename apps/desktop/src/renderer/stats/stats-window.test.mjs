@@ -123,24 +123,7 @@ test('figures that do not fit leave every page standing', async (t) => {
   assert.ok(pages >= 10, `${pages} pages`);
   for (let at = 0; at < pages; at++) {
     await click(all('.pubstats-menu button')[at]);
-    assert.ok(document.querySelector('.pubstats-page'), `page ${at}`);
+    assert.ok(document.querySelector('.pubstats-page, .pubstats-empty'), `page ${at}`);
     assert.doesNotMatch(document.querySelector('.pubstats-window').innerHTML, /NaN|undefined|Infinity|\[object/);
-  }
-});
-
-test('a file that failed or is missing takes no page out of the menu, an empty longest one does', async (t) => {
-  const nothing = { picks: {}, share: {}, speed: {}, plans: {}, mix: {} };
-  for (const list of ['languages', 'trend', 'sweet', 'value', 'extensions', 'connectors']) nothing[list] = [];
-  const empty = (period) => ({ figures: sharedFigures(period, nothing) });
-  for (const [what, answers, pages] of [
-    ['the longest one failed', { 7: empty(7), 30: { unreachable: true } }, 12],
-    ['the longest one is missing', { 7: empty(7), 30: {} }, 12],
-    ['a short one is missing', { 7: {} }, 12],
-    ['the longest one is empty', { 7: empty(7), 30: empty(30) }, 1],
-  ]) {
-    await t.test(what, async (each) => {
-      const { all } = await open(each, { answers });
-      assert.equal(all('.pubstats-menu button').length, pages);
-    });
   }
 });
