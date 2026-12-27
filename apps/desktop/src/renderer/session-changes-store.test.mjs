@@ -396,7 +396,8 @@ test('a failed lazy file read shows a retryable failure, never "no textual diffe
 test('without a publication revision, a tool completing before the last transcript item still refreshes the session diff', async (t) => {
   let reads = 0;
   const view = mount(t, {
-    invokeCapability: async () => {
+    invokeCapability: async ({ capability }) => {
+      if (capability !== 'getSessionReviewDiff') return { value: null };
       reads += 1;
       return { value: { supported: true, files: [], patch: '' } };
     },

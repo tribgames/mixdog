@@ -3,7 +3,7 @@ import type { SetupLaneSource } from './app-shell-ui-open-request';
 import type { DesktopApi } from '../shared/contract';
 import type { Snapshot } from './desktop-types';
 import { rereadMixyStatus } from './mixy-identity';
-import { sectionStoreFor } from './section-store';
+import { sectionStoreFor, subscribeConnectionReturn } from './section-store';
 import { invalidatePresetsRequest, invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
 
 /** Window event every settings reader re-reads on after a setup-tool change. */
@@ -66,18 +66,7 @@ export function useSettingsChangeSync(
     };
     const stops = [api.subscribeSettingsChanged?.((change) => (change.scope === 'agent' ? reread() : announce()))];
     const store = sectionStoreFor(api);
-    let connected = store?.status() === 'ready';
-    let away = false;
-    stops.push(
-      store?.subscribe('*', () => {
-        const ready = store.status() === 'ready';
-        if (connected && !ready) away = true;
-        connected = ready;
-        if (!ready || !away) return;
-        away = false;
-        reread();
-      })
-    );
+    stops.push(store && subscribeConnectionReturn(store, reread));
     for (const event of ['mixdog:remote-reconnected', 'mixdog:remote-state-gap']) {
       window.addEventListener(event, reread);
       stops.push(() => window.removeEventListener(event, reread));
