@@ -38,15 +38,12 @@ async function open(t, page, files = { 1: sharedFigures(1), 7: sharedFigures(7),
     if (headers['If-None-Match'] === ETag) return new Response(null, { status: 304, headers: { ETag } });
     return Response.json({ v: 1, signed: JSON.stringify(file), sig: '' }, { headers: { ETag } });
   });
-  const seen = { pages: [], offered: [] };
+  const seen = { pages: [] };
   statistics = createStatistics({
     room: document.getElementById('room'),
     tools: document.getElementById('tools'),
     narrow: { matches: false, addEventListener: () => {} },
     onPage: (id) => seen.pages.push(id),
-    onOffered: (ids) => {
-      seen.offered = ids;
-    },
     onWanted: () => void statistics.ask(),
   });
   const ask = async () => {
@@ -85,4 +82,14 @@ test('only the file of the page and period in sight is asked for, by its tag, an
   await click(all('#tools .mx-segments [data-value="1"]')[0]);
   await show('valueTrend');
   assert.deepEqual([...new Set(asked.map(([path]) => path))], ['/v1/public/1.json', '/v1/public/30.json']);
+});
+
+test('a page without figures says they are being gathered, whatever maker was chosen on another one', async (t) => {
+  const without = (period) => sharedFigures(period, { sweet: [] });
+  const { show, texts, click, all } = await open(t, 'share', { 7: without(7), 30: without(30) });
+  await click(all('.pubstats-tools .mx-pick > button')[0]);
+  await click(all('[role="option"]').find(({ textContent }) => textContent.trim() === 'Anthropic'));
+  assert.ok(texts('.pubstats-row .pubstats-name').every((name) => name.startsWith('Claude')));
+  await show('sweet');
+  assert.deepEqual(texts('.pubstats-empty'), ['데이터 모으는 중']);
 });
