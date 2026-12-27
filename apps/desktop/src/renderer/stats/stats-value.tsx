@@ -67,7 +67,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
   const gap = phone ? 8 : 12;
   const wide = cut((width - gap * (across - 1)) / across - 0.05);
   // On lines below one another the highest column is as high as a single line has it.
-  const tall = tight ? 240 : Math.max(120, height - 32 - 322);
+  const tall = tight ? 240 : Math.max(120, height - 32 - 286);
   const doorOf = (target: EventTarget) => (target as Element).closest<HTMLElement>('[data-open]');
   const opener = (provider: string, tier: string | undefined, children: ReactNode, className?: string) => (
     <button
@@ -136,6 +136,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
                   undefined,
                   <>
                     <span className="pubstats-worth-name">
+                      {icon && <ProviderIcon provider={icon} width={16} height={16} />}
                       <span>
                         <Word>{name}</Word>
                       </span>
@@ -147,9 +148,6 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
                         className="pubstats-column pubstats-whole"
                         style={{ '--h': (best.factor / max).toFixed(4) } as CSSProperties}
                       />
-                    </span>
-                    <span className="pubstats-worth-sign">
-                      {icon && <ProviderIcon provider={icon} width={18} height={18} />}
                     </span>
                   </>,
                   'pubstats-worth-open'
@@ -261,7 +259,6 @@ export function ValueTrendPage({
                 })),
               }))}
               scale={{ top, step: stepOf([1, 2, 5, 10, 20, 50, 100, 200], top, 5.6), tick: times }}
-              side={phone ? 132 : 176}
               high={phone ? 240 : 270}
               front={fronts.get(provider)}
               onFront={(tier) => setFronts((now) => new Map(now).set(provider, tier))}

@@ -57,7 +57,6 @@
     .pubstats-sort,
     .pubstats-name button,
     .pubstats-worth button,
-    .pubstats-chart li > button,
     .pubstats-curve-names button,
     .pubstats-rungs button
   ),
@@ -273,8 +272,7 @@
 .pubstats-mix-head > span:not(.sr-only),
 .pubstats-worth-name > span,
 .pubstats-flow ul > li > span > span,
-.pubstats-chart li > button > span,
-.pubstats-curve-names button > span > span,
+.pubstats-curve-names button > span,
 .is-share li > span,
 .is-plans li > span,
 .is-plans p > small,
@@ -437,10 +435,6 @@
 .pubstats-grid {
   stroke: var(--stats-line);
   stroke-dasharray: 2 4;
-}
-.pubstats-end-tie {
-  fill: none;
-  stroke: var(--stats-line);
 }
 
 /* ── lists ── */
@@ -883,28 +877,30 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: 20px minmax(0, 1fr) 36px;
+  grid-template-rows: 20px minmax(0, 1fr);
 }
 .pubstats-worth-name {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 2px;
-  color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-weight: var(--mx-weight-medium);
   white-space: nowrap;
 }
-.pubstats-worth-name > svg {
+.pubstats-worth-name > :first-child:not(span) {
+  flex: none;
+  margin-inline-end: 6px;
+  color: var(--ink);
+}
+.pubstats-worth-name > svg:last-child {
+  flex: none;
+  color: var(--mx-text-muted);
   opacity: 0;
   transition: opacity var(--mx-motion-ink);
 }
-.pubstats-worth > section:hover .pubstats-worth-name {
-  color: var(--mx-text);
-}
-.pubstats-worth > section:hover .pubstats-worth-name > svg,
-.pubstats-worth-open:focus-visible .pubstats-worth-name > svg,
-[data-phone] .pubstats-worth-name > svg {
+.pubstats-worth > section:hover .pubstats-worth-name > svg:last-child,
+.pubstats-worth-open:focus-visible .pubstats-worth-name > svg:last-child,
+[data-phone] .pubstats-worth-name > svg:last-child {
   opacity: 1;
 }
 .pubstats-worth-top {
@@ -926,11 +922,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   width: var(--stats-column);
   height: calc((100% - 40px) * var(--h));
   border-radius: 3px 3px 0 0;
-}
-.pubstats-worth-sign {
-  display: grid;
-  place-items: center;
-  color: var(--mx-text-soft);
 }
 .pubstats-worth section li {
   min-height: 51px;
@@ -979,7 +970,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   padding-bottom: 32px;
 }
 .pubstats-worth[data-stacked] > section {
-  grid-template-rows: calc(var(--tall) + 104px) auto;
+  grid-template-rows: calc(var(--tall) + 68px) auto;
 }
 
 /* ── curves over the days: a frame per provider, or one for the models ── */
@@ -1057,39 +1048,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-window .pubstats-chart > p > b[data-front] {
   color: var(--mx-text);
-  font-weight: var(--mx-weight-semibold);
-}
-.pubstats-chart > ol {
-  position: absolute;
-  top: 0;
-  right: 0;
-}
-.pubstats-chart > ol > li {
-  position: absolute;
-  right: 0;
-  left: 0;
-  translate: 0 -50%;
-}
-.pubstats-window .pubstats-chart li > button {
-  width: 100%;
-  height: 20px;
-  display: flex;
-  justify-content: space-between;
-  color: var(--mx-text-muted);
-  white-space: nowrap;
-}
-.pubstats-window .pubstats-chart li > button:hover,
-.pubstats-window .pubstats-chart li[data-front] > button {
-  color: var(--mx-text);
-}
-.pubstats-chart li > button small {
-  margin-inline-start: 6px;
-  font-weight: var(--mx-weight-regular);
-}
-.pubstats-window .pubstats-chart li > button > b {
-  font-weight: inherit;
-}
-.pubstats-window .pubstats-chart li[data-front] > button {
   font-weight: var(--mx-weight-semibold);
 }
 .pubstats-cross {
@@ -1171,29 +1129,38 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-weight: var(--mx-weight-semibold);
 }
 
-/* Without room for them at the ends of the curves, the names stand beneath. */
+/* The names over the curves. What stands under them is part of their height, which a chart that fills its page leaves them. */
+.pubstats-curve-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 18px;
+}
 .pubstats-window .pubstats-curve-names {
-  margin-top: 12px;
+  padding-bottom: 12px;
 }
 .pubstats-curve-names > li {
-  height: 51px;
-  box-shadow: 0 -1px var(--stats-line);
+  min-width: 0;
 }
 .pubstats-window .pubstats-curve-names button {
-  width: 100%;
-  height: 100%;
+  max-width: 100%;
+  height: 28px;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  color: var(--mx-text-soft);
+  gap: 7px;
+  color: var(--mx-text-muted);
+  white-space: nowrap;
 }
-.pubstats-curve-names button > span {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.pubstats-window .pubstats-curve-names button:hover {
+  color: var(--mx-text);
+}
+[data-phone] .pubstats-curve-names button {
+  height: 40px;
+}
+.pubstats-curve-names small {
+  font-weight: var(--mx-weight-regular);
 }
 .pubstats-curve-names i:not([class]) {
+  flex: none;
   width: 10px;
   height: 10px;
   border-radius: 3px;
@@ -1692,7 +1659,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 [data-loading] .pubstats-chart::before {
   content: "";
   position: absolute;
-  inset: 8px var(--side) 24px 38px;
+  inset: 8px 12px 24px 38px;
   border-radius: 4px;
   background: var(--mx-hover);
 }

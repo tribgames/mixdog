@@ -456,8 +456,8 @@ export function SpeedTrendPage({
           dayNote={fact === 'kept' ? t('Code written 7 days earlier') : undefined}
           curves={curves}
           scale={scale}
-          side={tight ? 0 : 212}
-          high={tight ? 320 : height - 60}
+          high={320}
+          fills={tight ? undefined : height - 60}
           front={front}
           onFront={setFront}
           day={day}

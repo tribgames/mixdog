@@ -168,10 +168,6 @@ html[data-mixdog-mobile-tabs] .pubstats-empty > .mx-button.is-set {
 [data-small] .pubstats-trend {
   grid-template-columns: minmax(0, 1fr);
 }
-[data-small] .pubstats-curve-names button > span > span {
-  text-align: start;
-  white-space: normal;
-}
 
 /* the dashboard */
 .pubstats-room[data-small] .pubstats-tilefield {

@@ -1,5 +1,5 @@
-// Figures over the days as curves: the names at their ends, one of them in front, and a day's figures where one points.
-import { type CSSProperties, Fragment, type PointerEvent, useLayoutEffect, useRef } from 'react';
+// Figures over the days as curves: the names over them, one of them in front, and a day's figures where one points.
+import { type CSSProperties, Fragment, type PointerEvent, useLayoutEffect, useRef, useState } from 'react';
 
 import { t, uiFormatLocale } from '../i18n';
 import { cut } from './stats-charts';
@@ -82,15 +82,15 @@ function penned(text: string, weight: number): number {
   return Math.ceil(pen.measureText(text).width) + 2;
 }
 
-/** A curve through points from left to right that never leaves the range of its neighbours. */
+/** A curve through points from left to right that never leaves the range of its neighbours, level at both ends: two points
+ *  make a curve, too. */
 export function curved(points: ReadonlyArray<readonly [number, number]>): string {
   const rise = points.slice(1).map(([x, y], index) => {
     const [fromX, fromY] = points[index] ?? [x, y];
     return (y - fromY) / (x - fromX);
   });
   const lean = points.map((_, index) => {
-    const before = rise[index - 1] ?? rise[index] ?? 0;
-    const after = rise[index] ?? before;
+    const [before = 0, after = 0] = [rise[index - 1], rise[index]];
     return before * after <= 0 ? 0 : (2 * before * after) / (before + after);
   });
   return points
@@ -167,7 +167,7 @@ export function daysTold(span: number, wide: number): number[] {
   return told;
 }
 
-/** An axis, a curve for each line, and names with their figures at the ends or, without a `side` for them, beneath. */
+/** An axis, a curve for each line, and over them the names with their figures. */
 export function CurveChart({
   id,
   label,
@@ -176,8 +176,8 @@ export function CurveChart({
   dayNote,
   curves,
   scale: { base = 0, top, step, tick },
-  side,
-  high,
+  high: least,
+  fills = 0,
   front: wanted,
   onFront,
   day,
@@ -194,9 +194,9 @@ export function CurveChart({
   dayNote?: string;
   curves: readonly Curve[];
   scale: CurveScale;
-  /** The room for the names, in px. */
-  side: number;
   high: number;
+  /** The height the names and the chart fill together, where that leaves the chart more than `high`. */
+  fills?: number;
   front?: string;
   onFront(id: string): void;
   /** The day one points at. */
@@ -206,11 +206,18 @@ export function CurveChart({
   pointed(day: number): readonly PointedRow[];
 }) {
   const { width: room, phone } = useStatsLayout();
+  const names = useRef<HTMLOListElement>(null);
+  const [over, setOver] = useState(0);
+  // They take a second line where one has no room for them.
+  useLayoutEffect(() => {
+    if (fills) setOver(names.current?.offsetHeight ?? 0);
+  });
+  const high = Math.max(least, fills - over);
   // It stands in a frame.
   const width = room - (phone ? 24 : 32);
   const front = curves.find((curve) => curve.id === wanted) ?? curves[0];
   const left = 38;
-  const right = width - (side || 12);
+  const right = width - 12;
   const foot = high - 24;
   const slim = right - left < 340;
   const x = (ago: number) => cut(left + (1 - ago / span) * (right - left));
@@ -224,24 +231,13 @@ export function CurveChart({
   const steps = Array.from({ length: Math.floor((top - base) / step + 0.001) + 1 }, (_, index) => base + index * step);
   const ticks = daysTold(span, right - left);
 
-  // The names at the ends keep a line's distance.
+  // As they lie at their ends, the highest first.
   const ends = curves
     .map((curve) => {
       const till = curve.days.at(-1);
-      const end = y(till ? till.value : curve.end);
-      return { curve, x: x(till?.ago ?? 0), y: end, at: end };
+      return { curve, x: x(till?.ago ?? 0), y: y(till ? till.value : curve.end) };
     })
     .sort((a, b) => a.y - b.y);
-  ends.forEach((end, index) => {
-    const above = ends[index - 1];
-    if (above) end.at = Math.max(end.at, above.at + 22);
-  });
-  for (let index = ends.length - 1, low = foot; index >= 0; index--) {
-    const end = ends[index];
-    if (!end) continue;
-    end.at = Math.min(end.at, low);
-    low = end.at - 22;
-  }
 
   const changes = [...curves]
     .sort((a, b) => Number(b === front) - Number(a === front))
@@ -321,38 +317,39 @@ export function CurveChart({
   const within = (ago: number) => Math.max(0, Math.min(first, ago));
   const point = (event: PointerEvent<HTMLDivElement>) => {
     const spot = event.clientX - event.currentTarget.getBoundingClientRect().left;
-    const over = spot > right + 8 || (event.target as Element).closest('button');
-    onDay(over ? null : within(Math.round(span * (1 - (spot - left) / (right - left)))));
+    onDay(within(Math.round(span * (1 - (spot - left) / (right - left)))));
   };
   if (!front) return null;
   const lead = (curve: Curve) => (curve === front ? '' : undefined);
   const own = ({ ink }: Curve) => (ink ? inked(ink) : undefined);
   const rows = day === null ? [] : pointed(day);
   const cross = day === null ? 0 : x(day);
-  const name = (curve: Curve) => (
-    <button type="button" aria-pressed={curve === front} onClick={() => onFront(curve.id)}>
-      <span>
-        {!side && <i />}
-        <span>
-          <Word>{curve.name}</Word>
-        </span>
-        {curve.note && side > 140 && (
-          <small>
-            <Word>{curve.note}</Word>
-          </small>
-        )}
-      </span>
-      <b>
-        <Word>{curve.said}</Word>
-      </b>
-    </button>
-  );
   return (
     <>
+      <ol ref={names} className="pubstats-curve-names">
+        {ends.map(({ curve }) => (
+          <li key={curve.id} data-front={lead(curve)} style={own(curve)}>
+            <button type="button" aria-pressed={curve === front} onClick={() => onFront(curve.id)}>
+              <i />
+              <span>
+                <Word>{curve.name}</Word>
+              </span>
+              {curve.note && (
+                <small>
+                  <Word>{curve.note}</Word>
+                </small>
+              )}
+              <b>
+                <Word>{curve.said}</Word>
+              </b>
+            </button>
+          </li>
+        ))}
+      </ol>
       {/* biome-ignore lint/a11y/useSemanticElements: a drawing with its days under the arrow keys */}
       <div
         className="pubstats-chart"
-        style={{ height: high, '--side': `${width - right}px` } as CSSProperties}
+        style={{ height: high }}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the arrows go through its days
         tabIndex={0}
         role="group"
@@ -395,14 +392,6 @@ export function CurveChart({
                 d={way(curve)}
               />
             ))}
-          {side > 0 &&
-            ends.map(({ curve, x: till, y: from, at }) => (
-              <path
-                key={curve.id}
-                className="pubstats-end-tie"
-                d={`M${till + 1} ${from}H${right + 1}C${right + 7} ${from} ${right + 5} ${cut(at)} ${right + 11} ${cut(at)}`}
-              />
-            ))}
           {changes.map((change) => (
             <circle
               key={`${change.curve.id} ${change.ago}`}
@@ -430,7 +419,7 @@ export function CurveChart({
             key={ago}
             className="pubstats-chart-x"
             data-first={ago === span ? '' : undefined}
-            data-edge={!ago && !side ? '' : undefined}
+            data-edge={ago ? undefined : ''}
             style={{ left: x(ago) }}
           >
             <Word>{told(ago)}</Word>
@@ -451,15 +440,6 @@ export function CurveChart({
             ))}
           </p>
         ))}
-        {side > 0 && (
-          <ol style={{ left: right + 16, width: side - 16 }}>
-            {ends.map(({ curve, at }) => (
-              <li key={curve.id} data-front={lead(curve)} style={{ top: cut(at) }}>
-                {name(curve)}
-              </li>
-            ))}
-          </ol>
-        )}
         {day !== null && rows.length > 0 && (
           <>
             <div className="pubstats-cross" style={{ left: cross, height: foot }} aria-hidden="true">
@@ -488,15 +468,6 @@ export function CurveChart({
           </>
         )}
       </div>
-      {!side && (
-        <ol className="pubstats-curve-names">
-          {ends.map(({ curve }) => (
-            <li key={curve.id} data-front={lead(curve)} style={own(curve)}>
-              {name(curve)}
-            </li>
-          ))}
-        </ol>
-      )}
     </>
   );
 }
