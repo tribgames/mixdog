@@ -138,7 +138,7 @@ fn discard(data: &Path, entry: &Retired, attempt: &str) -> Option<String> {
     {
         return Some(blocker);
     }
-    housekeeping::prune_registration(common, &folder, true);
+    housekeeping::prune_registration(&housekeeping::store_mark(data), common, &folder, true);
     for registration in housekeeping::admin_registrations(common) {
         if signature_in(&registration.admin, attempt).is_some() {
             let _ = std::fs::remove_dir_all(&registration.admin);
@@ -352,7 +352,8 @@ impl Worktrees {
     /// One attempt, from the checks to the record: made whole, or taken back.
     async fn build(&self, entry: &Retired, top_level: &Path, cancel: &CancellationToken) -> Result<WorktreeRecord, ScmFailure> {
         let path = PathBuf::from(&entry.record.path);
-        if !on_lane(self.scm().lane, cancel, move || housekeeping::is_gone(&path)).await? {
+        let mark = housekeeping::store_mark(self.data_dir());
+        if !on_lane(self.scm().lane, cancel, move || housekeeping::is_gone_from(&mark, &path)).await? {
             return Err(occupied(&entry.record));
         }
         self.assert_branch_as_left(entry, cancel).await?;

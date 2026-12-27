@@ -218,8 +218,8 @@ impl DiskWatch {
     }
 
     /// Once the reclaimers freed nothing on a drive they are not asked for it again while that stands: until it had its room
-    /// back, it turned critical, or an hour passed over work they saw too fresh or not at all. An hour of rest is what they
-    /// ask of work on a low drive; what takes longer goes with their own passes.
+    /// back, it turned critical, or an hour passed over work they saw too fresh or not at all. An hour of rest is the
+    /// least they ask of work on a low drive; what takes longer goes with their own passes.
     fn may_reclaim(&self, drive: &Drive) -> bool {
         let Some(spent) = self.spent.get(&drive.volume.id) else { return true };
         let waited = !(0..HOUR_MS).contains(&(self.deps.now)().saturating_sub(spent.at));

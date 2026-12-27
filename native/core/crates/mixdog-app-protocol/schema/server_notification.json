@@ -885,15 +885,22 @@
       "type": "object"
     },
     "HostNotificationCloseParams": {
-      "description": "`host/notification/close`: closes the toasts still showing for a server's connection (its notifier ended), so a toast cannot be clicked after the link it is about is gone.",
+      "description": "`host/notification/close`: closes the notification of one approval or question (`waitId`) that was answered or withdrawn, or without one every toast still showing for a server's connection (its notifier ended), so a toast cannot be clicked after what it is about is gone.",
       "properties": {
         "connectionId": {
-          "type": "string"
+          "description": "The server connection the notification is for; none for this PC's own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "waitId": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "required": [
-        "connectionId"
-      ],
       "type": "object"
     },
     "HostNotificationShowParams": {
@@ -934,6 +941,13 @@
           "format": "double",
           "type": [
             "number",
+            "null"
+          ]
+        },
+        "waitId": {
+          "description": "The approval or question the notification tells of: `host/notification/close` names it once nothing waits any more.",
+          "type": [
+            "string",
             "null"
           ]
         }

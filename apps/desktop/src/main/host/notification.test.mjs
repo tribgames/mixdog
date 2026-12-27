@@ -19,6 +19,7 @@ function build(overrides = {}) {
     handleNotification: (method, handler) => handlers.set(method, handler),
     handleRequest: (method, handler) => handlers.set(method, handler),
     notify: (method, params) => sent.push([method, params]),
+    onClose: () => {},
   };
   const calls = { toasts: [], activations: [], focused: [], steps: [], sounds: [] };
   const listeners = [];

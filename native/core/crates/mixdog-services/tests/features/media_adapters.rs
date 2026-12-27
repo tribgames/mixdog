@@ -1,6 +1,7 @@
 //! The media provider adapters against a scripted upstream: the request each one sends, how it reads each answer and each
 //! failure, and what it hands back.
 
+use mixdog_services::media::gemini_audio;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -964,6 +965,28 @@ async fn gemini_omni_answers_in_one_call_with_the_video_inline() {
 }
 
 // ---- Gemini speech and music ----
+
+#[tokio::test]
+async fn lyria_composes_from_words_and_pictures_and_keeps_the_lyrics_it_wrote() {
+    let song = json!({"steps": [{"type": "model_output", "content": [
+        {"type": "text", "text": " [Verse]\nSleep now "},
+        {"type": "audio", "data": b64(b"ID3"), "mime_type": "audio/mpeg"}
+    ]}], "usage": {"total_input_tokens": 9, "total_output_tokens": 7}});
+    let http = Http::with(vec![answer(200, song), answer(200, json!({"steps": [{"type": "model_output", "content": [{"type": "text", "text": "no"}]}]}))]);
+    let audio =
+        gemini_audio::generate_audio(&http, "gk", "lyria-3.5-clip", "a lullaby", &json!({}), &list(vec![reference("/9j/AA==")]), &cancel()).await.unwrap();
+    assert_eq!((audio.bytes.as_slice(), audio.mime.as_str(), audio.lyrics.as_deref()), (&b"ID3"[..], "audio/mpeg", Some("[Verse]\nSleep now")));
+    assert_eq!(audio.usage, Some(json!({"inputTokens": 9, "outputTokens": 7, "images": 1})), "billed by the song");
+    let sent = http.sent();
+    assert_eq!(sent[0].headers.last(), Some(&("Api-Revision".to_owned(), "2026-05-20".to_owned())));
+    assert_eq!(
+        mixdog_js::json_stringify(&sent[0].body),
+        r#"{"model":"lyria-3.5-clip","input":[{"type":"image","data":"/9j/AA==","mime_type":"image/jpeg"},{"type":"text","text":"a lullaby"}]}"#
+    );
+    let error = gemini_audio::generate_audio(&http, "gk", "lyria-3-clip", "a lullaby", &json!({}), &none(), &cancel()).await.unwrap_err();
+    assert_eq!(failure_of(&error), ("Lyria music returned no audio", Some("MEDIA_EMPTY_RESULT"), Some(502)));
+    assert_eq!(http.sent()[1].body["input"], "a lullaby", "words alone are the plain input");
+}
 
 const VEO_URI: &str = "https://generativelanguage.googleapis.com/v1beta/files/abc:download";
 

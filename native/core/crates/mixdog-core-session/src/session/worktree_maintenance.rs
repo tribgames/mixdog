@@ -22,7 +22,6 @@ use mixdog_rt::CancellationToken;
 use mixdog_rt::TaskClass;
 use mixdog_scm::error::ScmFailure;
 use mixdog_scm::worktree::maintenance::CleanupOptions;
-use mixdog_scm::worktree::maintenance::FirstRemoval;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::manager::Worktrees;
 use serde_json::Value;
@@ -36,8 +35,9 @@ pub type LiveSessions = Arc<dyn Fn() -> HashSet<String> + Send + Sync>;
 /// Stops the snapshot cleanups still retrying for a session (every session's with `None`).
 pub type CancelSnapshotCleanups = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
-/// Tells the user, once per data directory, of the first removal nobody asked for.
-pub type FirstRemovalNotice = Arc<dyn Fn(FirstRemoval) + Send + Sync>;
+/// Tells the user, once per data directory, a day before the first cleanup nobody asked for, how many worktrees it is about. Whether
+/// an app that shows it has it.
+pub type FirstRemovalNotice = Arc<dyn Fn(usize) -> bool + Send + Sync>;
 
 #[derive(Clone)]
 pub struct WorktreeMaintenance {
@@ -98,19 +98,18 @@ pub fn startup_summary(report: &Value) -> Option<String> {
 
 /// The line the daemon logs after the periodic cleanup; `None` when nothing happened.
 pub fn cleanup_summary(report: &Value) -> Option<String> {
-    let (removed, freed, errors) = (count(report, "removed"), count(report, "reproducible"), count(report, "errors"));
+    let (removed, errors) = (count(report, "removed"), count(report, "errors"));
     let incomplete = incomplete_ids(report);
-    if removed == 0 && freed == 0 && errors == 0 && incomplete.is_empty() {
+    if removed == 0 && errors == 0 && incomplete.is_empty() {
         return None;
     }
     let ids = if incomplete.is_empty() { String::new() } else { format!(" ({})", incomplete.join(", ")) };
-    let freed = if freed == 0 { String::new() } else { format!(", dependencies and caches freed in {freed}") };
-    Some(format!("worktree cleanup: removed {removed}{freed}, incomplete {}{ids}, errors {errors}", incomplete.len()))
+    Some(format!("worktree cleanup: removed {removed}, incomplete {}{ids}, errors {errors}", incomplete.len()))
 }
 
 #[async_trait::async_trait]
 impl mixdog_core_base::disk_watch::Reclaim for WorktreeMaintenance {
-    /// Merged, clean worktrees and the reproducible folders of the others go after one hour without a use.
+    /// Merged, clean worktrees go after a day without a use.
     async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
         let freed =
             self.one_pass(cancel, |this, cancel| async move { this.worktrees.reclaim_idle_worktrees(&this.sessions, &this.options(), &cancel).await }).await;
@@ -125,12 +124,10 @@ impl mixdog_core_base::disk_watch::Reclaim for WorktreeMaintenance {
 
 impl WorktreeMaintenance {
     pub fn new(worktrees: Arc<Worktrees>, sessions: Arc<dyn SessionSource>, live: LiveSessions, cancel_snapshot_cleanups: CancelSnapshotCleanups) -> Self {
-        let first_removal: FirstRemovalNotice =
-            Arc::new(|told| tracing::info!("worktree cleanup: the first removal of unused worktrees: {told:?} (Settings, Worktrees)"));
-        Self { worktrees, sessions, live, cancel_snapshot_cleanups, first_removal, pass: Arc::default() }
+        Self { worktrees, sessions, live, cancel_snapshot_cleanups, first_removal: Arc::new(|_| false), pass: Arc::default() }
     }
 
-    /// Where the notice of the very first automatic removal goes; the log without one.
+    /// Where the notice of the very first automatic removal goes; without one nobody is told, and nothing goes.
     pub fn with_first_removal_notice(mut self, notice: FirstRemovalNotice) -> Self {
         self.first_removal = notice;
         self

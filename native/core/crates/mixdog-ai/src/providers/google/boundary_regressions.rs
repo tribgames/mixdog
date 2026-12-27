@@ -295,7 +295,7 @@ async fn vertex_tier_catalog() -> (Arc<crate::catalog::CatalogService>, tempfile
 
     let dir = tempfile::tempdir().unwrap();
     let table = json!({
-        "vertex_ai/gemini-3.6-flash": {
+        "vertex_ai/gemini-3.5-flash": {
             "litellm_provider": "vertex_ai-language-models",
             "input_cost_per_token": 2e-06,
             "output_cost_per_token": 8e-06,
@@ -343,6 +343,8 @@ async fn priced_vertex_turn(
     let deps = AccountingDeps::new(Arc::new(CatalogPricing(service)), Arc::new(move || Some(sink.clone())));
     let adapter = AccountedAdapter::wrap(Arc::new(super::vertex_express_at("fixture", None, http.clone(), traits())), "vertex-ai", Arc::new(deps));
     let mut req = request();
+    // Not one of the models whose rates go by the day.
+    req.model = "gemini-3.5-flash".into();
     req.options.model_parameters = Some(json!({"serviceTier": requested}));
     let mut stream = adapter.attempt(Arc::new(req)).await.unwrap();
     while let Some(event) = stream.next().await {

@@ -23,6 +23,7 @@ use tokio::task::JoinHandle;
 /// The longest session title a notification carries (UTF-16 units, the last of them an ellipsis when cut).
 const TITLE_UNITS: usize = 80;
 const SHOW: Method = Method("host/notification/show");
+const CLOSE: Method = Method("host/notification/close");
 /// The body of an error notification the phones read: this process has no UI language, so it is English.
 const TURN_FAILED_PUSH_TEXT: &str = "The turn stopped with an error.";
 /// The body of a question's push.
@@ -499,13 +500,15 @@ impl Completion {
 #[derive(Clone)]
 struct Delivery {
     target: String,
+    /// The approval or question told, which its toast is closed by ([`Ctx::close_toast`]).
+    wait: Option<String>,
     live: Arc<Mutex<bool>>,
     cancel: CancellationToken,
 }
 
 impl Delivery {
     fn new(target: String) -> Self {
-        Self { target, live: Arc::new(Mutex::new(true)), cancel: CancellationToken::new() }
+        Self { target, wait: None, live: Arc::new(Mutex::new(true)), cancel: CancellationToken::new() }
     }
     fn invalidate(&self) {
         *self.live.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = false;
@@ -630,13 +633,22 @@ impl Ctx {
         Conversation::of(session_id, &SessionFields { run_owner, ..fields.clone() })
     }
 
-    fn show(&self, toast: &HostToast) {
-        let sent = serde_json::to_value(toast)
-            .map_err(|error| error.to_string())
-            .and_then(|params| self.env.host.notify(HostCapability::Notifications, SHOW, params).map_err(|error| format!("{error:?}")));
+    fn show(&self, toast: &HostToast, delivery: &Delivery) {
+        let sent = serde_json::to_value(toast).map_err(|error| error.to_string()).and_then(|mut params| {
+            if let Some(wait) = &delivery.wait {
+                params["waitId"] = json!(wait);
+            }
+            self.env.host.notify(HostCapability::Notifications, SHOW, params).map_err(|error| format!("{error:?}"))
+        });
         if let Err(error) = sent {
             self.log(&format!("failed {error}"));
         }
+    }
+
+    /// Nothing waits for `wait` any more: the toast this PC's host shows of it goes. Its delivery is no longer current, so none
+    /// follows. With no host there is no toast.
+    fn close_toast(&self, wait: &str) {
+        let _ = self.env.host.notify(HostCapability::Notifications, CLOSE, json!({ "waitId": wait }));
     }
 
     fn clear_pending_toast(&self, thread_id: &str) {
@@ -714,7 +726,7 @@ impl Ctx {
                 }
                 drop(pending);
                 for (_, shown) in shown {
-                    self.show(&shown);
+                    self.show(&shown, &due);
                 }
             });
         }
@@ -954,7 +966,7 @@ impl Notifier {
         };
         // Do not hold the queue lock while taking a delivery lock: tell takes them in the reverse order.
         for (toast, delivery) in ready {
-            delivery.while_current(|| self.ctx.show(&toast));
+            delivery.while_current(|| self.ctx.show(&toast, &delivery));
         }
     }
 
@@ -1167,8 +1179,8 @@ impl Notifier {
             self.ctx.clear_pending_toast_if(&delivery);
         }
         // An approval no session shows any more is done with; its id is forgotten.
-        if !previous.is_empty() && previous != key && !self.waits.values().any(|shown| *shown == previous) {
-            self.told.remove(&previous);
+        if !previous.is_empty() && previous != key && !self.waits.values().any(|shown| *shown == previous) && self.told.remove(&previous) {
+            self.ctx.close_toast(&previous);
         }
         if update.replay {
             return;
@@ -1195,6 +1207,7 @@ impl Notifier {
                 delivery.invalidate();
                 ctx.clear_pending_toast_if(delivery);
                 told.remove(id);
+                ctx.close_toast(id);
             }
             open
         });
@@ -1213,7 +1226,7 @@ impl Notifier {
         let target = approval.get("surfaceSessionId").and_then(Value::as_str).filter(|id| !id.is_empty()).unwrap_or(session_id).to_owned();
         let row = self.rows.get(&target).cloned();
         let origin_row = self.rows.get(session_id).cloned();
-        let delivery = Delivery::new(target.clone());
+        let delivery = Delivery { wait: Some(key.clone()), ..Delivery::new(target.clone()) };
         let mut tell = WaitTell {
             origin: session_id.to_owned(),
             delivery: delivery.clone(),

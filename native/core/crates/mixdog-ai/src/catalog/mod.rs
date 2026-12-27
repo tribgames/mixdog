@@ -31,6 +31,7 @@ pub use listing::enrich_listed;
 pub use listing::keep_native;
 pub use listing::restate_row;
 pub use lookup::ANTIGRAVITY_FALLBACK;
+pub(crate) use lookup::cursor_context_price;
 pub use lookup::guess_context_window;
 pub use lookup::seed_display_name;
 pub use lookup::seed_roster;

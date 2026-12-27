@@ -1119,6 +1119,8 @@ pub struct Real {
     pub maintenance_loop: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// The sensitive rewrites an earlier process left owed, running behind the serving core: the first stop step ends them.
     pub mark_rewrites: MarkRewritesRun,
+    /// The maintenance schedule itself: its timer holds it weakly, so it ticks for as long as this does.
+    pub maintenance_schedule: Arc<mixdog_core_base::maintenance::MaintenanceSchedule>,
     /// The `worktree-cleanup` registration, kept for the schedule's life.
     pub worktree_task: mixdog_core_base::maintenance::TaskRegistration,
     /// Cancelled by the first stop step, BEFORE the directory shuts down: the worktree maintenance (startup reconcile, hourly cleanup) reads the directory.
@@ -1778,10 +1780,14 @@ struct SavedLoginRuntimeHooks {
 }
 
 impl mixdog_core_session::session::runtime_hooks::RuntimeHooks for SavedLoginRuntimeHooks {
-    fn started(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) {
+    fn started(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64, moved: Arc<tokio::sync::Notify>) {
         self.clock.runtime_started(thread, runtime);
         self.office.started(thread);
-        self.inner.started(thread, runtime);
+        self.inner.started(thread, runtime, moved);
+    }
+
+    fn shown_questions(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) -> Option<Vec<serde_json::Value>> {
+        self.inner.shown_questions(thread, runtime)
     }
 
     fn stopped(&self, thread: &mixdog_core_api::ids::ThreadId, runtime: u64) {
@@ -3868,10 +3874,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             snapshot_cleanups.cancel_hook(),
         )
         .with_first_removal_notice({
-            let notices = desktop_notices.clone();
-            Arc::new(move |first| match first {
-                mixdog_scm::worktree::maintenance::FirstRemoval::Coming(count) => notices.worktrees_first_cleanup(count),
-                mixdog_scm::worktree::maintenance::FirstRemoval::Done(count) => notices.worktrees_removed_for_space(count),
+            let (notices, presence) = (desktop_notices.clone(), b.presence.clone());
+            Arc::new(move |count| {
+                let shown = mixdog_core_api::DesktopPresence::desktop_attached(&*presence);
+                if shown {
+                    notices.worktrees_first_cleanup(count);
+                }
+                shown
             })
         }),
     );
@@ -4259,11 +4268,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let route_facts: Arc<dyn mixdog_core::run_host::route_change::RouteFacts> = route_facts_ai.clone();
     let delegated = mixdog_core_session::session::delegated_host::DelegatedApprovalHost::new(); // also the hub below and `HostHandoffs`
     let handoff_hub = mixdog_core_session::session::runtime_hooks::HandoffQuestionsHub::new(delegated.clone()); // `SessionDeps.runtime_hooks`; the room approvals ask the same hub
-    handoff_hub.bind(Arc::new(LateThreads(late.clone()))).map_err(|_| ComposeError::AlreadyBound("handoff questions feed"))?;
     let late_agent_status = Arc::new(crate::late_session::LateAgentStatus::default()); // `SessionDeps.agent_status`, bound once the agent registry and the shell jobs exist
     let late_turn_admission = Arc::new(crate::late_session::LateTurnAdmission::default()); // `SessionDeps.turn_admission`, bound with the session workspaces
     let late_live_workspace = Arc::new(crate::late_session::LateLiveWorkspace::default()); // `SessionDeps.live_workspace`, bound with the session workspaces
     let late_room_members = Arc::new(mixdog_core::run_host::room_approvals::LateRoomMembers::default()); // `SessionDeps.room_members`: bound to the rooms below
+    let handed_rooms: Arc<dyn mixdog_core_session::session::RoomMemberEvents> = late_room_members.clone();
+    delegated.bind_rooms(&handed_rooms).map_err(|_| ComposeError::AlreadyBound("rooms of handed questions"))?;
     let late_list_rooms = Arc::new(crate::late_session::LateListRooms::default()); // `SessionDeps.rooms`: bound to the room rows of the thread list below
     let late_live_rooms: Arc<std::sync::OnceLock<std::sync::Weak<mixdog_core_rooms::rooms::live::LiveRooms>>> = Arc::default();
     let route_change = Arc::new(mixdog_core::run_host::route_change::RunHostRouteChange::new(route_facts, clock_agent.clone()));
@@ -6837,6 +6847,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         goal_recovery,
         worktree_stop,
         maintenance_stop,
+        maintenance_schedule,
         worktree_task,
         maintenance_loop: std::sync::Mutex::new(maintenance_loop),
         mark_rewrites,

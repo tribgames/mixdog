@@ -151,9 +151,6 @@ pub struct Worktrees {
     /// How many checkouts the idle limits had git and the files asked of.
     #[cfg(test)]
     pub(crate) looks: std::sync::atomic::AtomicUsize,
-    /// How many were searched for reproducible folders.
-    #[cfg(test)]
-    pub(crate) searches: std::sync::atomic::AtomicUsize,
 }
 
 /// The public shape of a record.
@@ -323,8 +320,6 @@ impl Worktrees {
             looked: Default::default(),
             #[cfg(test)]
             looks: Default::default(),
-            #[cfg(test)]
-            searches: Default::default(),
             scm,
             data_dir,
         }
@@ -956,7 +951,7 @@ impl Worktrees {
         let path = PathBuf::from(&record.path);
         // A merge, rebase, pick, revert or bisect may hold work that neither the files nor HEAD
         // show yet.
-        if path.exists()
+        if !self.is_gone(&path)
             && let Ok(identity) = self.scm.open(&path, cancel).await
             && operation_in_progress(&identity.identity.git_dir).is_some()
         {
@@ -1005,7 +1000,7 @@ impl Worktrees {
         if key != path_key(&real_expected) || key == root || !key.starts_with(&format!("{root}/")) {
             return Err(unsafe_("outside-managed-root"));
         }
-        if crate::worktree::housekeeping::is_gone(path) {
+        if self.is_gone(path) {
             return Ok(());
         }
         self.assert_back_link(record, cancel).await

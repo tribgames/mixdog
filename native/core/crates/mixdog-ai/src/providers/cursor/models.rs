@@ -504,7 +504,24 @@ pub fn select_variant(model: &CursorModel, ask: &ParameterAsk<'_>) -> Result<Mod
 pub fn resolve_selection(catalog: &[CursorModel], requested: &str, ask: &ParameterAsk<'_>) -> Result<ModelSelection, ProviderError> {
     let mut selection = resolve_variant(catalog, requested, ask)?;
     selection.pricing_model = pricing_model(catalog, requested);
+    let billed = selection.pricing_model.as_deref().unwrap_or(&selection.model_id);
+    if let Some(mode) = crate::catalog::cursor_context_price(billed, chosen_window(catalog, &selection)) {
+        selection.pricing_model = Some(mode);
+    }
     Ok(selection)
+}
+
+/// The context window `selection` asks for: its `context` parameter, else what Max mode gives the model; 0 when it asks for none.
+fn chosen_window(catalog: &[CursorModel], selection: &ModelSelection) -> u64 {
+    match selection.parameters.iter().find(|(id, _)| id == "context") {
+        Some((_, value)) => super::listing::context_window_of(value),
+        None => catalog.iter().find(|m| selection.max_mode && m.id == selection.model_id).map_or(0, |m| m.max_context_window),
+    }
+}
+
+/// Whether `selection` asks for Fast: by its parameter, or by the id of a variant.
+pub fn asks_fast(selection: &ModelSelection) -> bool {
+    selection.parameters.iter().any(|(id, value)| id == "fast" && value == "true") || variants::parse_variant_id(&selection.model_id).fast
 }
 
 /// `selection` under the id the listing gave its variant, when the selection names a parameterized model by its
@@ -608,7 +625,25 @@ mod tests {
         let m = model();
         let s = select_variant(&m, &ParameterAsk::default()).unwrap();
         assert_eq!(s.parameters, [("effort".into(), "low".into()), ("fast".into(), "false".into())]);
+        assert!(!asks_fast(&s));
         let s = select_variant(&m, &ParameterAsk { effort: Some("HIGH"), fast: true, ..Default::default() }).unwrap();
         assert_eq!(s.parameters, [("effort".into(), "high".into()), ("fast".into(), "true".into())]);
+        assert!(asks_fast(&s));
+    }
+
+    #[test]
+    fn a_chosen_context_bills_as_its_mode() {
+        let sizes = |size: &str| variant(&[("context", size)], size == "256k");
+        let grok = CursorModel {
+            id: "grok-4.7".into(),
+            definitions: vec![def("context", &["256k", "500k"])],
+            variants: vec![sizes("256k"), sizes("500k")],
+            ..model()
+        };
+        for (size, billed) in [("256k", None), ("500k", Some("grok-4.7-500k"))] {
+            let route = serde_json::json!({ "context": size });
+            let ask = ParameterAsk { route: route.as_object(), ..Default::default() };
+            assert_eq!(resolve_selection(std::slice::from_ref(&grok), "grok-4.7", &ask).unwrap().pricing_model.as_deref(), billed);
+        }
     }
 }

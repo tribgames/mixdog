@@ -647,6 +647,7 @@ impl Notifier {
             volume: None,
             connection_id: Some(self.env.connection_id.clone()),
             label: Some(self.server_label.clone()),
+            wait_id: None,
         };
         if let Err(error) = self.env.sink.show(params) {
             tracing::warn!(connection = %self.env.connection_id, %error, "server notification failed");

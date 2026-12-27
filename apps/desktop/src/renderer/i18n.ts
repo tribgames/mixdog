@@ -163,7 +163,7 @@ i18next.addResourceBundle('en', 'translation', {
   'Island: Failed {{code}}': 'Failed · exit code {{code}}',
   'Island: Close all': 'Close all',
   'Island: Git actions': 'Git actions',
-  'Island: {{cost}} est. cost': '{{cost}} est. cost',
+  'Island: {{cost}} API value': '{{cost}} API value',
   'Turn changes: {{count}} files changed': '{{count}} files changed',
   'Preview badge: New': 'New',
   'Checks: Passed': 'passed',

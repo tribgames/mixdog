@@ -279,13 +279,13 @@ export function metricValue(bucket: TrendTotals, metric: Metric): number {
 
 export function trendMetricTitle(metric: Metric, bucket: { costUnpricedTurns: number }): string | undefined {
   if (metric === 'tokens') return t('Cache excluded');
-  if (metric === 'costUsd' && bucket.costUnpricedTurns > 0) return t('Partial cost');
+  if (metric === 'costUsd' && bucket.costUnpricedTurns > 0) return t('Partial API value');
   return undefined;
 }
 
 export function trendEmptyText(metric: Metric, series: TrendBucket[]): string {
   if (metric === 'costUsd' && series.some((entry) => entry.costUnpricedTurns > 0)) return t('Price unavailable');
-  if (metric === 'costUsd' && series.some((entry) => entry.turns > 0)) return `${t('Cost')} ${usageMoney(0)}`;
+  if (metric === 'costUsd' && series.some((entry) => entry.turns > 0)) return `${t('API value')} ${usageMoney(0)}`;
   if (series.some((entry) => entry.unmeasuredTurns > 0)) return t('Unknown usage');
   return t('No usage in this period.');
 }
@@ -321,13 +321,40 @@ export function trendPeriodLabel(
   }).formatRange(new Date(`${bucket.startDay}T00:00:00`), new Date(`${bucket.endDay}T00:00:00`));
 }
 
-export function periodLabel(view: StatsView | 'window', period: Row, firstDay?: string): string {
+/** A span between two instants with its dates in numbers and no leading zero on the hour, so a narrow place holds both ends. */
+export function compactRangeLabel(fromMs: number, toMs: number, withYear = false): string {
+  const format = new Intl.DateTimeFormat(uiFormatLocale(), {
+    ...(withYear ? { year: 'numeric' as const } : {}),
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    ...timeFormatOptions(),
+  });
+  const from = new Date(fromMs);
+  const to = new Date(toMs);
+  if (withYear || from.getFullYear() === to.getFullYear()) return format.formatRange(from, to);
+  // A span across New Year makes formatRange spell both years; a window lasts
+  // days, so its dates alone are unambiguous.
+  const separator = format.formatRangeToParts(from, to).find((part) => part.source === 'shared')?.value;
+  return `${format.format(from)}${separator}${format.format(to)}`;
+}
+
+/** The served period; without known bounds the last 24 hours and all history read as their name, any other view as empty.
+ *  `compact` spells a clocked span's dates in numbers. */
+export function periodLabel(view: StatsView | 'window', period: Row, firstDay?: string, compact = false): string {
   // A range cut by the clock reads like the rolling window: only the exact
   // instants tell the reader where a partial day was cut. So does one limit
   // window of a subscription, from its opening to its reset.
   const clocked = view === 'custom' && Boolean(period.startTime || period.endTime);
   if (view === 'hour' || view === 'window' || clocked) {
-    if (!period.fromMs || !period.toMs) return view === 'hour' ? t('Last 24 hours') : '—';
+    if (!period.fromMs || !period.toMs) return view === 'hour' ? t('Last 24 hours') : '';
+    const from = new Date(Number(period.fromMs));
+    const to = new Date(Number(period.toMs));
+    if (compact) {
+      const past = clocked && from.getFullYear() !== new Date().getFullYear();
+      return compactRangeLabel(from.getTime(), to.getTime(), past);
+    }
     const options: Intl.DateTimeFormatOptions = {
       month: 'short',
       day: 'numeric',
@@ -336,13 +363,10 @@ export function periodLabel(view: StatsView | 'window', period: Row, firstDay?: 
       ...timeFormatOptions(),
     };
     if (clocked) options.year = 'numeric';
-    return new Intl.DateTimeFormat(uiFormatLocale(), options).formatRange(
-      new Date(Number(period.fromMs)),
-      new Date(Number(period.toMs))
-    );
+    return new Intl.DateTimeFormat(uiFormatLocale(), options).formatRange(from, to);
   }
   const startDay = view === 'year' ? firstDay : period.startDay;
-  if (!startDay || !period.endDay) return view === 'year' ? t('All') : '—';
+  if (!startDay || !period.endDay) return view === 'year' ? t('All') : '';
   return new Intl.DateTimeFormat(uiFormatLocale(), {
     year: 'numeric',
     month: 'short',

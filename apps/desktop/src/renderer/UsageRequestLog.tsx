@@ -48,7 +48,7 @@ const COLUMNS = [
   { key: 'session', label: 'Session' },
   { key: 'model', label: 'Model' },
   { key: 'tokens', label: 'Tokens', numeric: true },
-  { key: 'cost', label: 'Cost', numeric: true },
+  { key: 'cost', label: 'API value', numeric: true },
   { key: 'duration', label: 'Time taken', numeric: true },
   { key: 'status', label: 'Status' },
 ] as const;
@@ -185,7 +185,7 @@ function RequestRow({ row, today, providerNames }: { row: Row; today: string; pr
         className="request-log-num"
         title={
           subscription
-            ? `${t('Est. value')} — ${t('OAuth values use list prices. API costs may be estimates; neither is an invoice.')}`
+            ? `${t('API value')} — ${t('OAuth values use list prices. API costs may be estimates; neither is an invoice.')}`
             : undefined
         }
       >

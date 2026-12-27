@@ -2467,6 +2467,8 @@ pub(crate) struct SessionActor {
     /// This runtime's identity among every runtime of the process ([`RUNTIMES`]), minted at boot: its start and stop name it,
     /// since a reopened thread's runtime can start before the earlier one's stop lands.
     runtime: u64,
+    /// Told when the questions of other sessions this runtime shows moved ([`Self::show_handed_questions`]).
+    handed_moved: Arc<tokio::sync::Notify>,
     /// Last field: decrements the directory's live-actor count only after all actor-owned state drops.
     _lifetime: super::residency::ActorLifetimeGuard,
 }
@@ -2803,6 +2805,7 @@ impl SessionActor {
             runs_begun: 0,
             usage_incremental: false,
             runtime: 0,
+            handed_moved: Arc::default(),
             deps,
             _lifetime: lifetime,
         }
@@ -2837,6 +2840,7 @@ impl SessionActor {
                 // cancelled drain).
                 Ok(()) = self.start_hold.changed(), if self.drain_held => self.stepping(),
                 Ok(()) = self.core_stop.changed() => self.stepping(),
+                () = self.handed_moved.notified() => { self.stepping(); self.show_handed_questions() }
                 () = resumed_tools_settled(self.resumed_tools.as_deref()), if self.resumed_tools.is_some() => {
                     self.stepping();
                     let cancelled = self.resumed_tools.take().is_some_and(|gate| gate.is_cancelled());
@@ -2962,7 +2966,8 @@ impl SessionActor {
         self.seed_route_config();
         self.seed_todo();
         self.runtime = RUNTIMES.fetch_add(1, SeqCst) + 1;
-        self.deps.runtime_hooks.started(&self.id, self.runtime);
+        self.deps.runtime_hooks.started(&self.id, self.runtime, self.handed_moved.clone());
+        self.show_handed_questions();
         self.load_persisted_prompts();
         self.publish_undo_scope();
         // An open loop the header kept is let go of now when nothing holds it any more (what died with an earlier process).

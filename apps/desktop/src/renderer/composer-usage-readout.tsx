@@ -235,7 +235,7 @@ const DISPLAY_ORDER = ['total', 'speed', 'hit'];
 
 /** The estimated-cost item for an already formatted amount (`$6,216.60`); its `$` marks it, so it carries no icon. */
 export function costReadoutItem(cost: string): ReadoutItem {
-  const label = t('Island: {{cost}} est. cost', { cost });
+  const label = t('Island: {{cost}} API value', { cost });
   return { icon: null, text: cost, label, word: label };
 }
 
