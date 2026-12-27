@@ -2395,6 +2395,8 @@ pub struct RecordingPlace {
     /// The Projects marked used after an accepted new task, in order; `touch_error` makes that write fail.
     pub touched: std::sync::Mutex<Vec<String>>,
     pub touch_error: Option<String>,
+    /// What the next entered worktree answers: the folder held for the first turn.
+    pub held: std::sync::Mutex<Option<Box<dyn Send>>>,
 }
 
 #[async_trait::async_trait]
@@ -2414,9 +2416,9 @@ impl super::NewThreadPlace for RecordingPlace {
         worktree: &Value,
         input: Option<&Value>,
         _: &mixdog_rt::CancellationToken,
-    ) -> Result<(), mixdog_core_api::CoreError> {
+    ) -> Result<Option<Box<dyn Send>>, mixdog_core_api::CoreError> {
         self.entered.lock().expect("entered").push((thread.as_str().to_owned(), worktree.clone(), input.cloned()));
-        Ok(())
+        Ok(self.held.lock().expect("held").take())
     }
 }
 

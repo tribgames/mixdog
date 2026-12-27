@@ -1889,7 +1889,7 @@ impl DirInner {
     /// sooner when it asks again, and once whole only the rows stored since are looked at.
     async fn complete_names(&self, id: &ThreadId, ctl: &ReadCtl) -> Result<(), CoreError> {
         let _one = tokio::select! {
-            held = self.naming.lock() => held,
+            held = self.naming.acquire() => held,
             () = ctl.cancel.cancelled() => return ctl.check(),
         };
         loop {

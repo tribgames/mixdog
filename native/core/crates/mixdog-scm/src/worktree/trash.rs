@@ -27,8 +27,8 @@ use crate::worktree::registry::STORE_DIR;
 
 pub(crate) const TRASH_DIR: &str = ".trash";
 const RECORD: &str = ".json";
-const RETRIES: u32 = 6;
-const RETRY_DELAY: Duration = Duration::from_millis(150);
+pub(crate) const RETRIES: u32 = 6;
+pub(crate) const RETRY_DELAY: Duration = Duration::from_millis(150);
 
 /// What a deletion freed, and the first entry that could not go (relative to the folder) with why.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

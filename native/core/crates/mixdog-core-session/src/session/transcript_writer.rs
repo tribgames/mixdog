@@ -384,7 +384,8 @@ impl Writer {
         let mut lines = Vec::new();
         for message in history.rows() {
             let role = message.get("role").and_then(Value::as_str).unwrap_or_default();
-            if role != "user" && role != "assistant" {
+            // The lines keep no source by which a reader could tell a hook's row from the user's words.
+            if (role != "user" && role != "assistant") || mixdog_protocol::message_class::meta_source(message) == Some("hook") {
                 continue;
             }
             let text = self.redact(&conversation_text(message.get("content").unwrap_or(&Value::Null)));
@@ -835,6 +836,17 @@ mod tests {
         turn.final_text("typed 471189");
         turn.flushed().await;
         assert_eq!(texts(&r.path), ["the code is [redacted]", "typed [redacted]"]);
+    }
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_seeded_transcript_leaves_out_what_a_hook_said() {
+        let r = rig();
+        let prior = [
+            json!({ "role": "user", "content": "go" }),
+            json!({ "role": "user", "content": "<system-reminder>\n2 todo steps are open.\n</system-reminder>", "meta": "hook" }),
+            json!({ "role": "assistant", "content": "done" }),
+        ];
+        r.files.turn(SESSION, &r.header, &prior).unwrap().flushed().await;
+        assert_eq!(texts(&r.path), ["go", "done"]);
     }
     /// A value marked while an append is queued or running (the patched Node's "marked while an append is in flight" test): the
     /// append's line is redacted, the line after the mark is written redacted, and none is lost.

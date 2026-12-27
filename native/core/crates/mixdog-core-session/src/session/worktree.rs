@@ -188,8 +188,6 @@ pub struct SelectBranch {
     pub expected_revision: Option<u64>,
     pub confirm_large: bool,
     pub tx_id: String,
-    /// No worktree is made: a branch no checkout holds is checked out in the project folder.
-    pub no_worktree: bool,
 }
 
 /// `mergeWorkspace`: merge the retained worktree into the project folder's checked-out branch.
@@ -257,6 +255,9 @@ enum Target {
     },
 }
 
+/// Holds a new task's folder until its first turn runs there ([`AdmissionGate::expect_turn`]).
+type FirstTurn = Arc<Mutex<Option<TurnGuard>>>;
+
 #[derive(Default)]
 struct Options {
     expected_revision: Option<u64>,
@@ -266,7 +267,9 @@ struct Options {
     name_hint: Option<String>,
     changes: Option<String>,
     base: Option<String>,
-    no_worktree: bool,
+    /// No worktree is made: a branch no checkout holds is checked out in the project folder. What holds the folder for the first
+    /// turn goes in here.
+    in_place: Option<FirstTurn>,
 }
 
 struct Fields {
@@ -625,7 +628,21 @@ impl SessionWorkspaces {
     }
 
     pub async fn select_branch(&self, session: &str, input: SelectBranch, own_turn: bool, cancel: &CancellationToken) -> Result<JsonValue, ScmFailure> {
-        self.inner.select_branch(session, input, own_turn, cancel).await
+        self.inner.select_branch(session, input, own_turn, None, cancel).await
+    }
+
+    /// [`Self::select_branch`] of a new task that wants no worktree: a branch no checkout holds is checked out in the project folder.
+    /// Until the guard drops the folder stays on it.
+    pub(crate) async fn select_branch_in_place(
+        &self,
+        session: &str,
+        input: SelectBranch,
+        cancel: &CancellationToken,
+    ) -> Result<(JsonValue, Option<TurnGuard>), ScmFailure> {
+        let first_turn = FirstTurn::default();
+        let entered = self.inner.select_branch(session, input, false, Some(first_turn.clone()), cancel).await?;
+        let held = first_turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        Ok((entered, held))
     }
 
     /// The user's own merge in the app, with the cleanup it may ask for.
@@ -663,7 +680,7 @@ impl Checkouts for Inner {
         self.ops
             .on_disk(cancel, move || {
                 // The turn, its commands and its workers name their folder as the session does; a removal names the real one.
-                mixdog_scm::worktree::paths::canonical(&folder);
+                mixdog_scm::worktree::paths::learn(&folder);
                 let Ok(identity) = mixdog_scm::repo::discover(&folder) else { return Ok(None) };
                 let Some(top) = identity.work_tree else { return Ok(None) };
                 if same_path(&text(&identity.git_dir), &text(&identity.common_dir)) {
@@ -674,6 +691,12 @@ impl Checkouts for Inner {
                 Ok(Some(Checkout { top_level: text(&top), external: !managed }))
             })
             .await?
+    }
+
+    async fn real(&self, folders: Vec<String>) -> Result<Vec<String>, ScmFailure> {
+        let named: Vec<PathBuf> = folders.iter().filter(|folder| !folder.is_empty()).map(PathBuf::from).collect();
+        let mut real = self.ops.wt.canonical_paths(named, &CancellationToken::new()).await?.into_iter();
+        Ok(folders.into_iter().map(|folder| if folder.is_empty() { folder } else { text(&real.next().expect("one path in, one out")) }).collect())
     }
 }
 
@@ -800,15 +823,16 @@ impl Inner {
 
 /// The agent tool's spawn admission over this runtime's gate (`spawn-prep.mjs:127`
 /// `enterWorkerSpawn`, `spawn-plan.mjs` `workspaceCwdLock`).
+#[async_trait]
 impl mixdog_agent::agent_tool::flow::world::SpawnAdmission for SessionWorkspaces {
     fn workspace_cwd_lock(&self, owner_ids: &[String]) -> Option<String> {
         let ids: Vec<&str> = owner_ids.iter().map(String::as_str).collect();
         self.inner.gate.workspace_cwd_lock(&ids)
     }
 
-    fn enter_worker_spawn(&self, owner_ids: &[String], cwd: &str) -> Result<Box<dyn Send>, String> {
+    async fn enter_worker_spawn(&self, owner_ids: &[String], cwd: &str) -> Result<Box<dyn Send>, String> {
         let ids: Vec<&str> = owner_ids.iter().map(String::as_str).collect();
-        match self.inner.gate.enter_worker_spawn(&ids, cwd) {
+        match self.inner.gate.enter_worker_spawn(&ids, cwd, &*self.inner).await {
             Ok(guard) => Ok(Box::new(guard)),
             Err(failure) => Err(thrown_message(&failure)),
         }

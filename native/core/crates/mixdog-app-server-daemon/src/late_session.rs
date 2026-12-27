@@ -617,7 +617,7 @@ impl mixdog_core_session::session::NewThreadPlace for LateNewPlace {
         worktree: &Value,
         input: Option<&Value>,
         cancel: &mixdog_rt::CancellationToken,
-    ) -> Result<(), mixdog_core_api::CoreError> {
+    ) -> Result<Option<Box<dyn Send>>, mixdog_core_api::CoreError> {
         self.place().enter_worktree(thread, worktree, input, cancel).await
     }
 }

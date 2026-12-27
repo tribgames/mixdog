@@ -74,7 +74,7 @@ impl Inner {
     }
 
     /// Refuses while another session than `actor` and its workers, or a background command, works in one of `wanted`.
-    async fn check_folder_consumers_and_jobs(&self, wanted: &[String], actor: Option<&str>) -> Result<(), ScmFailure> {
+    pub(super) async fn check_folder_consumers_and_jobs(&self, wanted: &[String], actor: Option<&str>) -> Result<(), ScmFailure> {
         let affected = self.sessions_in(wanted).await?;
         let blocking: Vec<String> = affected
             .iter()
@@ -84,8 +84,7 @@ impl Inner {
         if !blocking.is_empty() {
             return Err(folder_in_use(blocking));
         }
-        let jobs = self.host.running_jobs().await;
-        if jobs.iter().any(|j| !j.terminal && wanted.iter().any(|f| is_within(f, &j.cwd))) {
+        if self.job_in(wanted).await? {
             return Err(errors::busy(RefusalReason::FolderShellJobs));
         }
         let ids: Vec<String> = affected.into_iter().map(|s| s.id).collect();

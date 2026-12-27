@@ -17,6 +17,7 @@ use super::worktree_tests::git;
 use super::worktree_tests::link_dir;
 use super::worktree_tests::run;
 use super::*;
+use mixdog_agent::agent_tool::flow::world::SpawnAdmission;
 
 const HOUR: i64 = 60 * 60_000;
 
@@ -95,6 +96,12 @@ fn terminal_in(folder: &Path, busy: bool) -> TerminalFolder {
     TerminalFolder { cwd: folder.to_string_lossy().into_owned(), busy }
 }
 
+/// Another way to `folder`, which nothing has used yet.
+fn another_way(rig: &Rig, folder: &Path) -> PathBuf {
+    let link = rig._dir.path().join("link");
+    link_dir(folder, &link);
+    link
+}
 #[tokio::test]
 async fn a_turn_keeps_its_folder_until_it_ends() {
     let hold = async |rig: &Rig, folder: &Path| {
@@ -103,8 +110,7 @@ async fn a_turn_keeps_its_folder_until_it_ends() {
     };
     keeps_the_folder_while_there(hold, |_, turn| drop(turn)).await;
     let through_a_link = async |rig: &Rig, folder: &Path| {
-        let link = rig._dir.path().join("link");
-        link_dir(folder, &link);
+        let link = another_way(rig, folder);
         rig.ws.admit_turn("other", Arc::new(move || link.to_string_lossy().into_owned()), &CancellationToken::new()).await.unwrap()
     };
     keeps_the_folder_while_there(through_a_link, |_, turn| drop(turn)).await;
@@ -126,6 +132,8 @@ async fn an_agent_with_a_turn_to_come_keeps_its_folder() {
         state.unfinished = vec!["worker".into()];
     };
     keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().unfinished.clear()).await;
+    let through_a_link = async |rig: &Rig, folder: &Path| hold(rig, &another_way(rig, folder)).await;
+    keeps_the_folder_while_there(through_a_link, |rig, ()| rig.state.lock().unwrap().unfinished.clear()).await;
 }
 
 #[tokio::test]
@@ -136,20 +144,41 @@ async fn a_background_command_of_a_session_there_keeps_the_folder_until_it_ends(
         state.sharing_shell_jobs = 1;
     };
     keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().sharing_shell_jobs = 0).await;
+    let through_a_link = async |rig: &Rig, folder: &Path| {
+        let link = another_way(rig, folder);
+        rig.state.lock().unwrap().jobs = vec![link.to_string_lossy().into_owned()];
+    };
+    keeps_the_folder_while_there(through_a_link, |rig, ()| rig.state.lock().unwrap().jobs.clear()).await;
 }
 
 #[tokio::test]
 async fn a_terminal_keeps_its_folder_until_it_is_closed() {
     let hold = async |rig: &Rig, folder: &Path| rig.state.lock().unwrap().terminals = vec![terminal_in(&folder.join("sub"), false)];
     keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().terminals.clear()).await;
+    let through_a_link = async |rig: &Rig, folder: &Path| {
+        let link = another_way(rig, folder);
+        rig.state.lock().unwrap().terminals = vec![terminal_in(&link, false)];
+    };
+    keeps_the_folder_while_there(through_a_link, |rig, ()| rig.state.lock().unwrap().terminals.clear()).await;
 }
 
 #[tokio::test]
 async fn a_worker_being_started_keeps_the_folder_until_the_start_ends() {
-    let hold = async |rig: &Rig, _: &Path| rig.ws.gate().enter_worker_spawn(&["lead"], "/elsewhere").unwrap();
+    let start = async |rig: &Rig, lead: &str, cwd: &Path| rig.ws.enter_worker_spawn(&[lead.to_owned()], &cwd.to_string_lossy()).await;
+    let hold = async |rig: &Rig, _: &Path| start(rig, "lead", Path::new("/elsewhere")).await.unwrap();
     keeps_the_folder_while_there(hold, |_, spawn| drop(spawn)).await;
-    let there = async |rig: &Rig, folder: &Path| rig.ws.gate().enter_worker_spawn(&["another lead"], &folder.to_string_lossy()).unwrap();
+    let there = async |rig: &Rig, folder: &Path| start(rig, "another lead", folder).await.unwrap();
     keeps_the_folder_while_there(there, |_, spawn| drop(spawn)).await;
+    let through_a_link = async |rig: &Rig, folder: &Path| start(rig, "another lead", &another_way(rig, folder)).await.unwrap();
+    keeps_the_folder_while_there(through_a_link, |_, spawn| drop(spawn)).await;
+
+    // The other way round: none is started once the folder is being removed.
+    let (rig, _, cwd) = entered().await;
+    let removal = rig.ws.folder_admission(None).admit(std::slice::from_ref(&cwd), true).await.unwrap();
+    let link = another_way(&rig, &cwd);
+    assert!(start(&rig, "another lead", &link).await.is_err());
+    drop(removal);
+    assert!(start(&rig, "another lead", &link).await.is_ok());
 }
 
 #[tokio::test]

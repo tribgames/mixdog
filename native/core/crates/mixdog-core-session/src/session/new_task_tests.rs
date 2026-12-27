@@ -368,6 +368,37 @@ async fn a_first_message_the_model_does_not_take_leaves_nothing_behind() {
     within("the changed draft", submit(&directory, "op-words", "sub-clip", "only words", json!({}))).await.expect("sent");
     assert_eq!((directory.loaded_ids().len(), runs.load(Ordering::SeqCst)), (1, 1));
 }
+/// The folder a new task was given stays held until its first turn counts as running, and no longer, with a receipt or without.
+#[tokio::test(start_paused = true)]
+async fn the_folder_of_a_new_task_is_held_until_its_first_turn_runs() {
+    struct Seen(std::sync::Weak<()>, std::sync::Mutex<Vec<bool>>);
+    impl super::TurnStarts for Seen {
+        fn turn_started(&self, _: &mixdog_core_api::ids::ThreadId, _: &mixdog_core_api::ids::TurnId) {
+            self.1.lock().unwrap().push(self.0.strong_count() == 1);
+        }
+    }
+    for kind in ["task", "projectTask"] {
+        let rig = Rig::new();
+        counting(&rig);
+        let folder = Arc::new(());
+        let seen = Arc::new(Seen(Arc::downgrade(&folder), Default::default()));
+        assert!(rig.turn_starts.bind(seen.clone()).is_ok());
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.new_place = Arc::new(super::testing::RecordingPlace { held: std::sync::Mutex::new(Some(Box::new(folder))), ..Default::default() });
+        let start = CoreRequest {
+            method: Method("thread/start"),
+            params: json!({
+                "opId": "op-held", "kind": kind, "projectPath": "/ws", "draft": { "worktree": { "branch": "topic", "newWorktree": false } },
+                "initialInput": { "prompt": "write the report" },
+            }),
+            op: Some(OpId::from("op-held")),
+            ctx: CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, CancellationToken::new()),
+        };
+        within("the answer", SessionDirectory::new(Arc::new(deps)).request(start)).await.expect("started");
+        assert_eq!(*seen.1.lock().unwrap(), [true], "held as the turn starts");
+        assert_eq!(seen.0.strong_count(), 0, "let go once it runs");
+    }
+}
 /// A receipt that is already on disk when the core starts (the one Node wrote, carried over by the migration under the same name and
 /// bytes) is answered as Node answers it: `accepted` replays the session and sends nothing.
 #[tokio::test(start_paused = true)]

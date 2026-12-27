@@ -175,6 +175,8 @@ pub struct AutoOptions {
     pub agreed: Option<String>,
     /// Its conversation works elsewhere: only what runs in the folder keeps it, not that it is open.
     pub owner_elsewhere: bool,
+    /// The user asked for it: the terminals that stand idle in the folder are closed with it and do not keep it.
+    pub by_user: bool,
 }
 
 impl Default for AutoOptions {
@@ -186,6 +188,7 @@ impl Default for AutoOptions {
             idle: None,
             agreed: None,
             owner_elsewhere: false,
+            by_user: false,
         }
     }
 }
@@ -485,7 +488,7 @@ impl Worktrees {
         if path.exists() {
             self.stop_file_watcher(&path, cancel).await?;
         }
-        let unused = self.process_in(record, cancel).await?.is_none();
+        let unused = self.left_alone(record, cancel).await?;
         let (store, folder) = (self.data_dir().join(STORE_DIR), self.stored_path(record));
         let last = Last { unused, unchanged, allowed: true };
         let cleared = on_lane(self.scm().lane, cancel, move || crate::worktree::trash::remove_tree(&store, &folder, last)).await?;
@@ -511,7 +514,7 @@ impl Worktrees {
         let root = crate::worktree::names::managed_root(self.data_dir(), Path::new(&record.repo_common_dir));
         let store = self.data_dir().join(STORE_DIR);
         let moved = on_lane(self.scm().lane, cancel, move || {
-            // The caller has looked at it under its hold: free, as it was judged, and with no work but what was agreed to.
+            // As it was judged, with no work but what was agreed to, and with nobody in it: the caller has looked under its hold.
             let last = Last { unused: true, unchanged: true, allowed: true };
             crate::worktree::trash::into_trash(&store, &folder, &root, &id, last)
         })
@@ -589,6 +592,9 @@ impl Worktrees {
         }
         self.assert_managed_path(record, cancel).await?;
         self.assert_recovery_stores_clear(record, cancel).await?;
+        if !self.left_alone(record, cancel).await? {
+            return Err(errors::busy_with("folder-in-use", None, Some(record.id.clone()), None));
+        }
         self.assert_removable(record, cancel).await?;
         let owned_lock = format!("{MIXDOG_LOCK_PREFIX}{}", record.owner_session_id.as_deref().unwrap_or("undefined"));
         let locked = registration.as_ref().and_then(|r| r.locked.clone());
@@ -1230,12 +1236,12 @@ impl Worktrees {
         Ok(self.lease_holds(lease.as_ref()) || open && owner_works_in(record, places))
     }
 
-    /// Keeps new work out of the folder and refuses while anything runs there. `None`: nothing
-    /// here knows who works in folders, or there is no folder.
-    pub(crate) async fn hold_users(&self, record: &WorktreeRecord) -> Result<Option<Box<dyn Send>>, ScmFailure> {
+    /// Keeps new work out of the folder and refuses while anything runs there, and unless it goes `by_user` while a terminal is
+    /// open there. `None`: nothing here knows who works in folders, or there is no folder.
+    pub(crate) async fn hold_users(&self, record: &WorktreeRecord, by_user: bool) -> Result<Option<Box<dyn Send>>, ScmFailure> {
         let path = Path::new(&record.path);
         match self.folder_users() {
-            Some(users) if path.join(".git").exists() => users.hold(path).await.map(Some),
+            Some(users) if path.join(".git").exists() => users.hold(path, by_user).await.map(Some),
             _ => Ok(None),
         }
     }
@@ -1269,14 +1275,15 @@ impl Worktrees {
         if held || current.as_ref() != lease {
             return Ok(Err(kept(KeepReason::InUse)));
         }
-        let users = match self.hold_users(checked).await {
+        let users = match self.hold_users(checked, options.by_user).await {
             Ok(users) => users,
             Err(error) if error.code() == Some(errors::WORKTREE_BUSY_JOBS) => return Ok(Err(kept(KeepReason::InUse))),
             Err(error) => return Err(error),
         };
         // With nobody to ask who works in the folder, an open owner may.
         let busy = if by_folder && users.is_some() { options.in_use.folder_in_use(checked).await } else { options.in_use.in_use(checked).await };
-        if busy || self.process_in(checked, cancel).await?.is_some() {
+        // The shell of a terminal that closes with the folder is such a process: the user's own removal asks once it is closed.
+        if busy || !options.by_user && self.process_in(checked, cancel).await?.is_some() {
             return Ok(Err(kept(KeepReason::InUse)));
         }
         if let Some(idle) = &options.idle
@@ -1353,6 +1360,15 @@ impl Worktrees {
         Judged { artefacts, agreed, .. }: Judged,
         cancel: &CancellationToken,
     ) -> Result<Auto, ScmFailure> {
+        // What a terminal there still began is seen by the checks below, as nothing begins anew once it is closed.
+        if options.by_user {
+            for (name, error) in self.run_root_cleanups(record, |cleanup| !cleanup.only_when_given_up()).await {
+                tracing::warn!(id = %record.id, "worktree cleanup {name}: {error}");
+            }
+            if !self.left_alone(record, cancel).await? {
+                return Ok(Auto::Kept(kept(KeepReason::InUse)));
+            }
+        }
         if self.checkout_token(record, cancel).await? != token {
             return Ok(Auto::Kept(kept(KeepReason::Changed)));
         }
@@ -1638,7 +1654,7 @@ impl Worktrees {
                 self.take_back_deletion(&mut current, cancel).await?;
             }
             if current.state != "ready" || self.is_gone(Path::new(&current.path)) {
-                let _users = self.hold_users(&current).await?;
+                let _users = self.hold_users(&current, true).await?;
                 // Of a folder that is gone only commits can still be missed.
                 let (tip, unmerged) = self.checkout_unmerged(&current, cancel).await?;
                 let told = || agreed.is_some() && stamp_of_work(tip.as_deref(), &unmerged, &Files::new()) == agreed;
@@ -1653,6 +1669,7 @@ impl Worktrees {
             preserve_branch: !self.current_settings().await.delete_branch,
             agreed,
             owner_elsewhere: !owner_works_in(&current, &places),
+            by_user: true,
             ..AutoOptions::default()
         };
         self.remove_verified(&mut current, &options, cancel).await?.ok_or_else(missing)

@@ -41,11 +41,12 @@ pub struct Checkout {
     pub external: bool,
 }
 
-/// Resolves the checkout containing a folder (`None` outside a git checkout). Reads the disk,
+/// Resolves the checkout containing a folder (`None` outside a git checkout), and folders to their real places. Reads the disk,
 /// so the gate asks before it takes its lock.
 #[async_trait]
 pub trait Checkouts: Send + Sync {
     async fn of(&self, folder: &str, cancel: &CancellationToken) -> Result<Option<Checkout>, ScmFailure>;
+    async fn real(&self, folders: Vec<String>) -> Result<Vec<String>, ScmFailure>;
 }
 
 struct Turn {
@@ -321,25 +322,50 @@ impl AdmissionGate {
         Ok(())
     }
 
+    /// Counts a turn `session` has still to start in `folder` as one that runs there, for everybody else: until the guard drops no
+    /// change of a checkout takes the folder. Refuses while one has it.
+    pub(super) fn expect_turn(self: &Arc<Self>, session: &str, folder: String) -> Result<TurnGuard, ScmFailure> {
+        let id = key(session);
+        let mut state = self.state();
+        if state.folder_holds.values().any(|hold| hold.session != id && is_within(&hold.folder, &folder)) {
+            return Err(transition_refused(FOLDER_TRANSITION));
+        }
+        let token = self.id();
+        state.turns.insert(token, Turn { session: id, cwd: Arc::new(move || folder.clone()), readers: Vec::new() });
+        Ok(TurnGuard { gate: self.clone(), token })
+    }
+
     /// Admit one preparation of a worker that is to work in `cwd`, for the Leads in `session_ids`.
-    pub fn enter_worker_spawn(self: &Arc<Self>, session_ids: &[&str], cwd: &str) -> Result<SpawnGuard, ScmFailure> {
+    pub async fn enter_worker_spawn(self: &Arc<Self>, session_ids: &[&str], cwd: &str, checkouts: &dyn Checkouts) -> Result<SpawnGuard, ScmFailure> {
         let mut ids: Vec<String> = session_ids.iter().map(|s| key(s)).filter(|s| !s.is_empty()).collect();
         ids.sort();
         ids.dedup();
-        let mut state = self.state();
-        if ids.iter().any(|id| state.transitions.contains_key(id)) {
-            return Err(transition_refused(SPAWN_TRANSITION));
+        // Where the worker and its Leads' workers run, read from the disk only once a removal holds a folder.
+        let mut real: Option<Vec<String>> = None;
+        loop {
+            let roots: Vec<String> = {
+                let mut state = self.state();
+                if ids.iter().any(|id| state.transitions.contains_key(id)) {
+                    return Err(transition_refused(SPAWN_TRANSITION));
+                }
+                let mut removals = state.folder_holds.values().filter(|hold| hold.removes).peekable();
+                match &real {
+                    None if removals.peek().is_some() => ids.iter().filter_map(|id| state.cwd_locks.get(id).cloned()).chain([cwd.to_owned()]).collect(),
+                    real => {
+                        if removals.any(|hold| real.iter().flatten().any(|root| is_within(&hold.folder, root))) {
+                            return Err(transition_refused(SPAWN_REMOVAL));
+                        }
+                        for id in &ids {
+                            *state.spawns.entry(id.clone()).or_default() += 1;
+                        }
+                        let token = self.id();
+                        state.spawn_folders.insert(token, cwd.to_owned());
+                        return Ok(SpawnGuard { gate: self.clone(), ids, token });
+                    }
+                }
+            };
+            real = Some(checkouts.real(roots).await?);
         }
-        let roots = || ids.iter().filter_map(|id| state.cwd_locks.get(id).map(String::as_str)).chain([cwd]);
-        if state.folder_holds.values().any(|hold| hold.removes && roots().any(|root| is_within(&hold.folder, root))) {
-            return Err(transition_refused(SPAWN_REMOVAL));
-        }
-        for id in &ids {
-            *state.spawns.entry(id.clone()).or_default() += 1;
-        }
-        let token = self.id();
-        state.spawn_folders.insert(token, cwd.to_owned());
-        Ok(SpawnGuard { gate: self.clone(), ids, token })
     }
 
     /// Record (or clear with `None`) the worktree root a Lead's workers must run in.
@@ -361,11 +387,11 @@ impl AdmissionGate {
         session_ids.iter().find_map(|id| state.cwd_locks.get(&key(id)).cloned())
     }
 
-    /// Whether a worker is being started in `folder`, or for a Lead whose workers run there.
-    pub(super) fn spawning_in(&self, folder: &str) -> bool {
+    /// The folders workers are being started in, and those the workers of their Leads run in.
+    pub(super) fn spawn_folders(&self) -> Vec<String> {
         let state = self.state();
-        state.spawn_folders.values().any(|cwd| is_within(folder, cwd))
-            || state.spawns.iter().any(|(id, starting)| *starting > 0 && state.cwd_locks.get(id).is_some_and(|cwd| is_within(folder, cwd)))
+        let leads = state.spawns.iter().filter(|(_, starting)| **starting > 0).filter_map(|(id, _)| state.cwd_locks.get(id));
+        state.spawn_folders.values().chain(leads).cloned().collect()
     }
 
     fn release(&self, f: impl FnOnce(&mut State)) {
@@ -469,6 +495,10 @@ mod tests {
         async fn of(&self, folder: &str, _cancel: &CancellationToken) -> Result<Option<Checkout>, ScmFailure> {
             Ok(Some(Checkout { top_level: folder.to_owned(), external: false }))
         }
+
+        async fn real(&self, folders: Vec<String>) -> Result<Vec<String>, ScmFailure> {
+            Ok(folders)
+        }
     }
 
     fn cwd(path: &str) -> Cwd {
@@ -476,32 +506,32 @@ mod tests {
         Arc::new(move || path.clone())
     }
 
-    #[test]
-    fn a_transition_and_a_worker_spawn_never_overlap() {
+    #[tokio::test]
+    async fn a_transition_and_a_worker_spawn_never_overlap() {
         let gate = AdmissionGate::new();
-        let spawn = gate.enter_worker_spawn(&["lead"], "/p").unwrap();
+        let spawn = gate.enter_worker_spawn(&["lead"], "/p", &Plain).await.unwrap();
         assert_eq!(gate.begin_transition("lead", "t").err().and_then(|e| e.code()), Some("WORKTREE_BUSY_JOBS"));
         drop(spawn);
         let transition = gate.begin_transition("lead", "t").unwrap();
         assert!(gate.begin_transition("lead", "t2").is_err());
-        assert!(gate.enter_worker_spawn(&["lead"], "/p").is_err());
+        assert!(gate.enter_worker_spawn(&["lead"], "/p", &Plain).await.is_err());
         drop(transition);
         assert!(gate.begin_transition("lead", "t3").is_ok());
     }
 
     /// Neither into it nor for a Lead whose workers run there; another change of the folder only makes the worker's turn wait.
-    #[test]
-    fn no_worker_is_started_for_a_folder_being_removed() {
+    #[tokio::test]
+    async fn no_worker_is_started_for_a_folder_being_removed() {
         let gate = AdmissionGate::new();
         gate.set_workspace_cwd_lock("lead", Some("/p/wt"));
         let removal = gate.hold_folder_to_remove("", "/p/wt").unwrap();
         for (lead, cwd) in [("other", "/p/wt/sub"), ("lead", "/elsewhere")] {
-            assert_eq!(gate.enter_worker_spawn(&[lead], cwd).err().and_then(|refused| refused.code()), Some("WORKTREE_BUSY_JOBS"));
+            assert_eq!(gate.enter_worker_spawn(&[lead], cwd, &Plain).await.err().and_then(|refused| refused.code()), Some("WORKTREE_BUSY_JOBS"));
         }
-        assert!(gate.enter_worker_spawn(&["other"], "/p").is_ok());
+        assert!(gate.enter_worker_spawn(&["other"], "/p", &Plain).await.is_ok());
         drop(removal);
         let _change = gate.hold_checkout_folder("other", "/p/wt", true).unwrap();
-        assert!(gate.enter_worker_spawn(&["lead"], "/p/wt").is_ok());
+        assert!(gate.enter_worker_spawn(&["lead"], "/p/wt", &Plain).await.is_ok());
     }
 
     #[tokio::test]

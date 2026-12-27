@@ -15,6 +15,8 @@ use crate::worktree::include;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::now_ms;
 use crate::worktree::registry::WorktreeRecord;
+use crate::worktree::trash::RETRIES;
+use crate::worktree::trash::RETRY_DELAY;
 
 const DAY_MS: i64 = 24 * 60 * 60_000;
 
@@ -92,8 +94,9 @@ fn admin_written(git_dir: &Path) -> i64 {
 #[async_trait::async_trait]
 pub trait FolderUsers: Send + Sync {
     /// Keeps new work out of `folder` until the answer is dropped (it waits meanwhile), or refuses
-    /// with `WORKTREE_BUSY_JOBS` while something already runs there.
-    async fn hold(&self, folder: &Path) -> Result<Box<dyn Send>, ScmFailure>;
+    /// with `WORKTREE_BUSY_JOBS` while something already runs there. `by_user`: the user asked for the removal, which closes the
+    /// terminals that stand idle there, so they do not refuse it.
+    async fn hold(&self, folder: &Path, by_user: bool) -> Result<Box<dyn Send>, ScmFailure>;
 }
 
 /// The processes of this machine whose working folder is in `folder`, where the system does not
@@ -166,6 +169,17 @@ impl Worktrees {
     pub(crate) async fn process_in(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Option<u32>, ScmFailure> {
         let path = PathBuf::from(&record.path);
         on_lane(self.scm().lane, cancel, move || process_inside(&path)).await
+    }
+
+    /// Whether no process works in the checkout once its terminals were told to close: a shell takes a moment to end.
+    pub(crate) async fn left_alone(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
+        for _ in 0..RETRIES {
+            if self.process_in(record, cancel).await?.is_none() {
+                return Ok(true);
+            }
+            mixdog_rt::time::sleep(RETRY_DELAY).await;
+        }
+        Ok(self.process_in(record, cancel).await?.is_none())
     }
 }
 

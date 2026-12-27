@@ -212,8 +212,8 @@ impl Inner {
     }
 
     /// The checkout that holds `branch`, else the project folder switched to it (`create` makes it there) under the guards of any
-    /// checkout there: no other session at work in the folder, no uncommitted changes. Never a worktree. The folder stays held
-    /// until the transition ends, so that its undo can switch it back.
+    /// checkout there: no other session at work in the folder, no command in its background, no uncommitted changes. Never a worktree.
+    /// The folder stays held until the transition ends, so that its undo can switch it back.
     async fn held_or_switched(
         self: &Arc<Self>,
         session: &str,
@@ -233,7 +233,9 @@ impl Inner {
         if let Some(held) = self.ops.checkout_of(project, branch, session, cancel).await? {
             return Ok(held);
         }
-        let folder = self.hold_project_folder(Some(session), &text(&project.top_level), true)?;
+        let top = text(&project.top_level);
+        let folder = self.hold_project_folder(Some(session), &top, true)?;
+        self.check_folder_consumers_and_jobs(&[top], Some(session)).await?;
         *project = self.ops.inspect(&previous.project_path, cancel).await?;
         let checkout = |branch: Option<String>, create: bool, detach: Option<String>| CheckoutRequest {
             project_path: project.project_path.clone(),
@@ -282,7 +284,7 @@ impl Inner {
         let (branch, create) = branch_choice;
         let project_path = previous.project_path.clone();
         let mut project = self.ops.inspect(&project_path, cancel).await?;
-        let resolved = if options.no_worktree {
+        let resolved = if options.in_place.is_some() {
             self.held_or_switched(session, previous, &mut project, branch_choice, journal, cancel).await?
         } else {
             self.ops.resolve_branch(&project_path, branch, create, None, TxScope { session, tx_id }, options.confirm_large, cancel).await?
@@ -299,6 +301,14 @@ impl Inner {
         let cwd = checkout_folder(&resolved.path, &subdir);
         if !self.ops.exists(&cwd, cancel).await? {
             return Err(errors::missing(None, None, Some(cwd)));
+        }
+        if let Some(first_turn) = &options.in_place {
+            let held = self.gate.expect_turn(session, self.real(vec![cwd.clone()]).await?.remove(0))?;
+            // Another task may have switched the checkout since it was found on the branch; from here on none does.
+            if self.ops.inspect(&cwd, cancel).await?.current_branch.as_deref() != Some(branch) {
+                return Err(folder_in_use(Vec::new()));
+            }
+            *first_turn.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(held);
         }
         if entry.is_some() {
             self.host.copy_project_identity(&project_path, &cwd).await?;

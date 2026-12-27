@@ -372,6 +372,8 @@ pub struct HostState {
     /// The stored sessions a folder removal considers.
     pub stored: Vec<LiveSession>,
     pub terminals: Vec<TerminalFolder>,
+    /// The folders of the running background commands, whoever started them.
+    pub jobs: Vec<String>,
     /// The idle sessions that go on without anybody asking.
     pub unfinished: Vec<String>,
     /// The session is a sub-agent that last worked in its folder then.
@@ -428,7 +430,7 @@ impl WorkspaceHost for FakeHost {
     }
 
     async fn running_jobs(&self) -> Vec<JobCwd> {
-        Vec::new()
+        self.state.lock().unwrap().jobs.iter().map(|cwd| JobCwd { cwd: cwd.clone(), terminal: false }).collect()
     }
 
     async fn terminal_folders(&self) -> Vec<TerminalFolder> {
@@ -948,16 +950,16 @@ async fn a_confirmed_large_checkout_is_made() {
 /// The agent tool's spawn admission is this runtime's gate: a spawn for a Lead whose workspace is
 /// changing is refused with Node's thrown text, one after it settles is held, and a worktree-bound
 /// Lead's root is the workers' lock.
-#[test]
-fn the_spawn_admission_is_the_workspace_gate() {
+#[tokio::test]
+async fn the_spawn_admission_is_the_workspace_gate() {
     use mixdog_agent::agent_tool::flow::world::SpawnAdmission;
     let rig = rig();
     let owners = ["lead".to_owned(), "worker".to_owned()];
     let transition = rig.ws.gate().begin_transition("lead", "tx").unwrap();
-    let refused = rig.ws.enter_worker_spawn(&owners, "/p").err();
+    let refused = rig.ws.enter_worker_spawn(&owners, "/p").await.err();
     assert_eq!(refused.as_deref(), Some("The Lead workspace is changing; spawn the worker after it settles."));
     drop(transition);
-    let held = rig.ws.enter_worker_spawn(&owners, "/p").expect("admitted once the transition left");
+    let held = rig.ws.enter_worker_spawn(&owners, "/p").await.expect("admitted once the transition left");
     assert!(rig.ws.gate().begin_transition("lead", "tx2").is_err(), "no transition while the spawn is held");
     drop(held);
     assert_eq!(rig.ws.workspace_cwd_lock(&owners), None);
@@ -1357,7 +1359,8 @@ mod default_worktree_fallback_tests {
         // Git repository with an invalid `.worktreeinclude` (overlapping explicit entries): refused.
         std::fs::write(rig.repo.join(".worktreeinclude"), "copy a\ncopy a/b\n").unwrap();
         rig.state.lock().unwrap().cwd = rig.repo.to_string_lossy().into_owned();
-        let err = service.enter_new_thread_worktree(&thread, &draft, None, &cancel).await.expect_err("bad .worktreeinclude must be refused");
+        let entered = service.enter_new_thread_worktree(&thread, &draft, None, &cancel).await.map(drop);
+        let err = entered.expect_err("bad .worktreeinclude must be refused");
         match err {
             CoreError::DomainError { code, detail, .. } => {
                 assert_eq!(code.as_deref(), Some(errors::WORKTREE_UNSUPPORTED_REPO));
@@ -1415,14 +1418,14 @@ mod default_worktree_fallback_tests {
         rig.worktrees.list(None, &KeepAll, &CancellationToken::new()).await.unwrap().len()
     }
 
-    /// `newWorktree: false`: the project folder is switched, or the checkout that holds the branch joined; a refusal and a start that
-    /// fails afterwards leave the folder as it was, and no worktree is ever made.
+    /// `newWorktree: false`: the project folder is switched, or the checkout that holds the branch joined, and stays on the branch
+    /// until the first turn runs; a refusal and a start that fails afterwards leave the folder as it was, and no worktree is ever made.
     #[tokio::test]
     async fn a_new_tasks_branch_without_a_new_worktree_is_worked_on_where_it_is() {
         let rig = rig();
         let scopes = mixdog_core_base::support::testing::scopes(rig._dir.path(), "git").await;
         let service = ThreadScmService::new(rig.ws.clone(), Arc::new(NoopReview), scopes);
-        let enter = async |branch: &str, create: bool| {
+        let start = async |branch: &str, create: bool| {
             let draft = json!({ "branch": branch, "create": create, "newWorktree": false });
             let entered = service.enter_new_thread_worktree(&ThreadId::from("lead"), &draft, None, &CancellationToken::new()).await;
             entered.map_err(|refused| match refused {
@@ -1430,6 +1433,7 @@ mod default_worktree_fallback_tests {
                 other => panic!("{other:?}"),
             })
         };
+        let enter = async |branch: &str, create: bool| start(branch, create).await.map(drop);
         let checked_out = || git(&rig.repo, &["symbolic-ref", "--short", "HEAD"]).trim().to_owned();
         let refused = |code: &str| Err(code.to_owned());
         let repo = rig.repo.to_string_lossy().into_owned();
@@ -1444,6 +1448,11 @@ mod default_worktree_fallback_tests {
         rig.state.lock().unwrap().live = vec![LiveSession { id: "other".into(), cwd: Some(repo.clone()), active: true, ..LiveSession::default() }];
         assert_eq!(enter("topic", false).await, refused("WORKTREE_BUSY_JOBS"));
         rig.state.lock().unwrap().live.clear();
+        // Left running by a conversation that is idle or not loaded any more.
+        rig.state.lock().unwrap().jobs = vec![rig.repo.join("server").to_string_lossy().into_owned()];
+        assert_eq!(enter("topic", false).await, refused("WORKTREE_BUSY_JOBS"));
+        assert_eq!(checked_out(), "main");
+        rig.state.lock().unwrap().jobs.clear();
         rig.state.lock().unwrap().fail_apply = true;
         assert!(enter("fresh", true).await.is_err());
         rig.state.lock().unwrap().fail_apply = false;
@@ -1452,14 +1461,15 @@ mod default_worktree_fallback_tests {
         assert!(rig.state.lock().unwrap().workspace.is_none());
 
         for (branch, create) in [("fresh", true), ("fresh", true), ("topic", false)] {
-            enter(branch, create).await.unwrap();
+            let first_turn = start(branch, create).await.unwrap();
+            assert!(rig.ws.hold_project_folder(&repo).is_err(), "another task cannot switch the folder before the first turn of this one");
+            drop(first_turn);
+            drop(rig.ws.hold_project_folder(&repo).unwrap());
             assert_eq!(checked_out(), branch);
             let state = rig.state.lock().unwrap();
             let workspace = state.workspace.as_ref().unwrap();
             assert_eq!((&workspace["branch"], &workspace["worktreeId"], state.cwd.as_str()), (&json!(branch), &Value::Null, repo.as_str()));
         }
-        // Nothing of the switch holds the folder any more.
-        drop(rig.ws.hold_project_folder(&repo).unwrap());
         assert_eq!(worktree_count(&rig).await, 0);
 
         let elsewhere = rig._dir.path().join("elsewhere");

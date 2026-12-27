@@ -402,7 +402,7 @@ impl Worktrees {
             return Ok(());
         }
         let snapshot = is_snapshot(record);
-        let _users = match self.hold_users(record).await {
+        let _users = match self.hold_users(record, false).await {
             Ok(users) => users,
             Err(error) if error.code() == Some(errors::WORKTREE_BUSY_JOBS) => {
                 keep(report, record, if snapshot { "snapshot-in-use" } else { "in-use" });
@@ -442,7 +442,7 @@ impl Worktrees {
         let users = if self.snapshot_holder_live(record, &options.live, cancel).await? {
             None
         } else {
-            match self.hold_users(record).await {
+            match self.hold_users(record, false).await {
                 Ok(users) => Some(users),
                 Err(error) if error.code() == Some(errors::WORKTREE_BUSY_JOBS) => None,
                 Err(error) => return Err(error),

@@ -658,7 +658,7 @@ pub(crate) struct DirState {
     /// The record reads of listed headers under way ([`DirInner::read_listed_record`]), by session and members asked for.
     listed_reads: Mutex<HashMap<ListedKey, ListedRead>>,
     /// Held while the names a thread's index lacks are completed ([`DirInner::complete_names`]): one thread's at a time.
-    pub(super) naming: tokio::sync::Mutex<()>,
+    pub(super) naming: tokio::sync::Semaphore,
     /// Creates in flight (`getSessionCreatePromise()`): the idle probes of the background warm-ups read it.
     creating: std::sync::atomic::AtomicUsize,
     /// Durable launch provenance store for wake suppression and actor integration.
@@ -1506,7 +1506,7 @@ impl ThreadDirectory for SessionDirectory {
                     return self.remote_control(&req, &params).await;
                 }
                 let handle = self.begin_thread(&req, &params, None, None).await?;
-                self.enter_draft_worktree(&handle, &req, &params).await?;
+                let _held = self.enter_draft_worktree(&handle, &req, &params).await?;
                 let mut result = json!({ "thread": *handle.cell.view.load_full().summary });
                 if let Some(input) = params.initial_input
                     && let Some(turn) = self.first_turn(&handle, &req, input).await?
@@ -1635,7 +1635,7 @@ impl SessionDirectory {
             opens: Default::default(),
             loads: Default::default(),
             listed_reads: Default::default(),
-            naming: Default::default(),
+            naming: tokio::sync::Semaphore::new(1),
             creating: Default::default(),
             provenance: Mutex::new(None),
             undo_work: Mutex::new(None),

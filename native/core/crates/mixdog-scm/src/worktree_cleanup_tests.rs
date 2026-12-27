@@ -36,6 +36,7 @@ use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::RemoveRequest;
+use crate::worktree::removal::RootCleanup;
 use crate::worktree::restore::Checkout;
 use crate::worktree::settings::WorktreeSettings;
 
@@ -51,17 +52,34 @@ type Entered = Box<dyn FnOnce(&Path) + Send>;
 #[derive(Default)]
 struct Users {
     busy: AtomicBool,
+    /// A terminal stands idle in the folder.
+    terminal: AtomicBool,
     /// Runs as the folder is taken: what happens between the choice and the removal.
     entered: Mutex<Option<Entered>>,
+    /// Runs as the terminals of the folder are closed.
+    closing: Mutex<Option<Entered>>,
+}
+
+#[async_trait::async_trait]
+impl RootCleanup for Users {
+    fn name(&self) -> &str {
+        "terminals"
+    }
+    async fn run(&self, root: &Path, _: &str) -> Result<(), String> {
+        if let Some(closing) = self.closing.lock().unwrap().take() {
+            closing(root);
+        }
+        Ok(())
+    }
 }
 
 #[async_trait::async_trait]
 impl FolderUsers for Users {
-    async fn hold(&self, folder: &Path) -> Result<Box<dyn Send>, ScmFailure> {
+    async fn hold(&self, folder: &Path, by_user: bool) -> Result<Box<dyn Send>, ScmFailure> {
         if let Some(entered) = self.entered.lock().unwrap().take() {
             entered(folder);
         }
-        if self.busy.load(Ordering::SeqCst) {
+        if self.busy.load(Ordering::SeqCst) || self.terminal.load(Ordering::SeqCst) && !by_user {
             return Err(errors::busy_with("folder-in-use", None, None, None));
         }
         Ok(Box::new(()))
@@ -130,6 +148,7 @@ fn owner(session: &str) -> Owner {
 async fn world<const N: usize>(owners: [(&str, &str); N]) -> (World, [WorktreeRecord; N]) {
     let (guard, data, repo, worktrees, records, cancel) = managed_worktrees(owners).await;
     let users = Arc::new(Users::default());
+    let worktrees = worktrees.with_root_cleanup(users.clone());
     worktrees.set_folder_users(users.clone());
     for ((session, _), record) in owners.iter().zip(&records) {
         worktrees.claim_owner(&record.id, owner(session), &cancel).await.unwrap();
@@ -1071,6 +1090,10 @@ async fn a_chosen_worktree_the_user_keeps_or_worked_in_stays() {
     assert_eq!(remove(&worked.id, None).await.unwrap_err().code(), Some(errors::WORKTREE_DIRTY));
     assert!(draft.exists());
 
+    // The terminal that stands idle there keeps it from the cleanup, and goes with it when the user removes it.
+    world.users.terminal.store(true, Ordering::SeqCst);
+    let report = world.pass(40 * DAY).await;
+    assert!(report["kept"].as_array().unwrap().iter().any(|row| row["id"] == other.id.as_str() && row["reason"] == "in-use"), "{report}");
     assert_eq!(remove(&other.id, None).await.unwrap()["removed"], true);
     assert!(!Path::new(&other.path).exists());
 }
@@ -1136,6 +1159,10 @@ async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() 
     let (agreed, _) = told(&first).await;
     *world.users.entered.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("later.txt"), "mine").unwrap()));
     stays(&agreed, errors::WORKTREE_BUSY_JOBS, "a file came as the folder was taken").await;
+    std::fs::remove_file(path.join("later.txt")).unwrap();
+    let (agreed, _) = told(&first).await;
+    *world.users.closing.lock().unwrap() = Some(Box::new(|folder| std::fs::write(folder.join("later.txt"), "mine").unwrap()));
+    stays(&agreed, errors::WORKTREE_BUSY_JOBS, "a file came from its terminal as it was closed").await;
     std::fs::remove_file(path.join("later.txt")).unwrap();
 
     std::fs::create_dir_all(path.join("own")).unwrap();

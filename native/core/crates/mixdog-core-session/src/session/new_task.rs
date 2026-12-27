@@ -753,7 +753,7 @@ impl SessionDirectory {
         if params.draft.as_ref().is_some_and(|draft| draft.worktree.is_some()) {
             quit_gate("requestWorktree", closing).await;
         }
-        self.enter_draft_worktree(&handle, req, &params).await?;
+        let held = self.enter_draft_worktree(&handle, req, &params).await?;
         go_on()?;
         step.set(Step::Sending);
         let summary = serde_json::to_value(&*handle.cell.view.load_full().summary).unwrap_or(Value::Null);
@@ -767,6 +767,7 @@ impl SessionDirectory {
         } else {
             self.first_turn(&handle, req, input).await?
         };
+        drop(held);
         crash_gate("submitted");
         request.commit(Phase::Accepted).await?;
         // Recency is advisory, also after the prompt is accepted: a failed write changes nothing of the task, its receipt or its

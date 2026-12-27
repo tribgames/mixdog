@@ -29,7 +29,7 @@ impl Inner {
         let (carry, confirm_large) = carrying;
         if let Some(branch) = branch {
             let input = SelectBranch { branch, create, confirm_large, tx_id, ..SelectBranch::default() };
-            return self.select_branch(target, input, own_turn, cancel).await;
+            return self.select_branch(target, input, own_turn, None, cancel).await;
         }
         // A valid slug names the worktree; any other text is a hint the slug is made from.
         let name = mixdog_js::js_trim(&name.unwrap_or_default()).to_owned();
@@ -55,7 +55,7 @@ impl Inner {
         }
         let branch = self.project_folder_branch(target, &workspace.project_path, cancel).await?;
         let input = SelectBranch { branch, expected_revision: Some(workspace.revision), tx_id, ..SelectBranch::default() };
-        self.select_branch(target, input, own_turn, cancel).await
+        self.select_branch(target, input, own_turn, None, cancel).await
     }
 
     /// The branch checked out in the project folder, which `return` goes back to: a detached folder refuses.

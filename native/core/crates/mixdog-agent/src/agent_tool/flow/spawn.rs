@@ -444,7 +444,7 @@ impl SpawnFlowImpl {
         self.registry.refresh_tags_from_sessions(false, &context.scope()).await?;
         // Shared admission with Lead workspace transitions: no spawn is prepared while the
         // Lead's workspace changes, no transition starts mid-spawn, which ends with the worker's first turn started.
-        let starting = Starting::new(self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()], &folder)?);
+        let starting = Starting::new(self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()], &folder).await?);
         let plan = self.resolve_spawn_plan_with_config(args, caller_cwd, context, pre_resolved, isolated, inherited_cwd).await?;
         let spec = self.spawn_session_spec(&plan, args, context);
         let Created { session, effective_cwd } = self.create_spawned_session(&plan, &spec).await?;

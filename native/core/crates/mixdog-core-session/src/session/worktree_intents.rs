@@ -192,6 +192,7 @@ impl Inner {
         session: &str,
         input: SelectBranch,
         own_turn: bool,
+        in_place: Option<FirstTurn>,
         cancel: &CancellationToken,
     ) -> Result<JsonValue, ScmFailure> {
         self.host.ensure_session(session).await?;
@@ -206,7 +207,7 @@ impl Inner {
             confirm_large: input.confirm_large,
             own_turn,
             tx_id: mixdog_js::js_trim(&input.tx_id).to_owned(),
-            no_worktree: input.no_worktree,
+            in_place,
             ..Options::default()
         };
         let result = self.run_branch(session, &input.branch, input.create, options, cancel).await?;

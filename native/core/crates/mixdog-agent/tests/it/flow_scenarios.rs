@@ -539,13 +539,14 @@ struct SpawnHost {
     host: Value,
 }
 
+#[async_trait]
 impl SpawnAdmission for SpawnHost {
     fn workspace_cwd_lock(&self, owners: &[String]) -> Option<String> {
         // The lock is held by one session: it pins a worker only when that session is an owner asked.
         let holder = s(&self.scenario, "lockOwner");
         owners.iter().any(|o| *o == holder).then(|| lock(&self.shared.workspace_lock).clone()).flatten()
     }
-    fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
+    async fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
         self.shared.spawning.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(Box::new(Admitted(self.shared.spawning.clone())))
     }
@@ -1631,11 +1632,12 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
     }
 
     struct StatefulWorld(Arc<DispatchState>);
+    #[async_trait]
     impl SpawnAdmission for StatefulWorld {
         fn workspace_cwd_lock(&self, _: &[String]) -> Option<String> {
             None
         }
-        fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
+        async fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
             Ok(Box::new(()))
         }
     }
@@ -2151,11 +2153,12 @@ async fn same_tag_respawn_and_integrate_serialize_admission_and_reservation() {
     }
 
     struct RaceWorld(Arc<RaceState>);
+    #[async_trait]
     impl SpawnAdmission for RaceWorld {
         fn workspace_cwd_lock(&self, _: &[String]) -> Option<String> {
             None
         }
-        fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
+        async fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
             Ok(Box::new(()))
         }
     }
