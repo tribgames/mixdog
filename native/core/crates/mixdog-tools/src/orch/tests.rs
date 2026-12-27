@@ -333,7 +333,7 @@ mod agent_calls {
                     report: self.0.then(|| TaskReport {
                         executions: vec!["read_1".to_owned(), "job_1".to_owned()],
                         status: "completed".to_owned(),
-                        rest: "Not done: tests".to_owned(),
+                        rest: "Todo steps left open:\n- tests".to_owned(),
                     }),
                     ..TaskView::default()
                 };
@@ -357,7 +357,7 @@ mod agent_calls {
             }
         }
         let whole = "agent task: job_1\nstatus: completed\n\nThe answer is 42.";
-        let reported = format!("{whole}\n\nNot done: tests");
+        let reported = format!("{whole}\n\nTodo steps left open:\n- tests");
         let given = "agent task: job_1\nstatus: completed\n\n(already given to you; agent read with output:\"tail\" prints it again)";
         let stands = json!({ "code": "agent-view", "executionId": "read_1", "status": "completed" });
         let view = json!({ "code": "agent-view" });

@@ -1962,7 +1962,8 @@ impl Run {
         let elapsed_ms = u64::try_from(tools_ended_ms - tools_started_ms).unwrap_or(0);
         self.last_tool_batch_ended_ms = Some(tools_ended_ms);
         self.tool_batch_just_completed = true;
-        self.note_tool_batch_completed(&calls, &response.content, results_from).await?;
+        let wraps_up = self.turn_limit_noticed || self.compaction_guard.is_stopped() || crate::no_tool::deadline_reached(response.stop.as_ref());
+        self.note_tool_batch_completed(&calls, &response.content, results_from, wraps_up).await?;
         self.mark_step_effort(&calls, results_from);
         // The batch completes after its results are shown: a result reaches the thread through the sink's own queue and this
         // event through the observer's, so only a result the thread has accepted is ahead of the event. The results are saved

@@ -309,6 +309,9 @@ impl TodoView for List {
     async fn all_closed(&self) -> bool {
         self.closed
     }
+    async fn open_steps(&self) -> Vec<String> {
+        if self.closed { Vec::new() } else { vec!["2. [>] Build the checkbox".to_owned()] }
+    }
     async fn goal_active(&self) -> bool {
         self.goal
     }
@@ -317,6 +320,9 @@ impl TodoView for List {
     }
     async fn user_waiting(&self) -> bool {
         false
+    }
+    fn is_mutation(&self, call: &ToolCall) -> bool {
+        call.name == "echo"
     }
     async fn genuine_prompt(&self) {}
 }
@@ -368,6 +374,76 @@ async fn a_wait_on_the_user_ends_on_the_question_until_a_typed_steer() {
         if typed.is_none() {
             assert_eq!(report_of(&output), "진행해도 될까요?");
         }
+    }
+}
+
+/// The note stands behind the results of the response that owed it, in the requests after it and in the history alike,
+/// and the turn that ends with the step open sends nothing more.
+#[tokio::test]
+async fn the_stale_note_follows_the_tenth_responses_results_and_stays_there() {
+    for has_todo in [true, false] {
+        let mut script: Vec<Attempt> = (1..=11).map(|n| turn(vec![call(&format!("c{n}"), "echo", json!({})), done(StopReason::ToolUse)])).collect();
+        script.push(turn(vec![text("fin"), done(StopReason::EndTurn)]));
+        let h = Harness::new(script);
+        let tools = if has_todo { vec![Echo::tool(), Echo::named("todo")] } else { vec![Echo::tool()] };
+        let output = finish(todo_run(&h, List { closed: false, goal: true }, true, tools).await).await;
+        let requests = h.provider.requests();
+        assert_eq!(requests.len(), 12, "an open step wakes no finished turn");
+        let noted: Vec<usize> = output.transcript.iter().enumerate().filter(|(_, m)| m.text().contains("1 todo step is open")).map(|(at, _)| at).collect();
+        if !has_todo {
+            assert!(noted.is_empty(), "{noted:?}");
+            continue;
+        }
+        let [at] = noted[..] else { panic!("one note: {noted:?}") };
+        assert_eq!(output.transcript[at - 1].tool_call_id(), Some("c10"));
+        assert_eq!(output.transcript[at].source, Some(mixdog_agent::message::Source::Hook), "no row of a hook's is shown");
+        assert!(!wire_dump(&requests[9]).iter().any(|row| row.contains("todo step is open")));
+        let sent = wire_dump(&requests[10]);
+        assert!(sent.last().unwrap().contains("2. [>] Build the checkbox"), "{sent:?}");
+        assert_eq!(wire_dump(&requests[11])[..sent.len()], sent[..], "the sent prefix is kept");
+    }
+}
+
+/// The response a turn is told to wrap up after, or its deadline ended, gets no note and leaves it owed: the next turn's
+/// first working response has it.
+#[tokio::test]
+async fn a_response_that_ends_the_work_neither_gives_nor_uses_up_the_stale_note() {
+    let step = |n: usize, stop: StopReason| turn(vec![call(&format!("c{n}"), "echo", json!({})), done(stop)]);
+    let noted = |output: &RunOutput| output.transcript.iter().filter(|m| m.text().contains("1 todo step is open")).count();
+    for ends_by in ["limit", "deadline", "compaction"] {
+        let mut script: Vec<Attempt> = (1..=9).map(|n| step(n, StopReason::ToolUse)).collect();
+        script.push(step(10, if ends_by == "deadline" { StopReason::Other("reasoning_deadline_exceeded".into()) } else { StopReason::ToolUse }));
+        if ends_by != "deadline" {
+            script.push(turn(vec![text("wrap"), done(StopReason::EndTurn)]));
+        }
+        let h = Harness::new(script);
+        let guards = Arc::new(TodoGuards::new(Arc::new(List { closed: false, goal: false }), false));
+        guards.start_turn(true).await;
+        let run = |h: &Harness, cfg: RunConfig| {
+            let mut env = h.run_env();
+            env.guards = guards.clone();
+            let tools = ToolSet::with_builtins(vec![Echo::tool(), Echo::named("todo")], vec!["echo".into(), "todo".into()]);
+            Run::new(env, h.cancel.clone(), h.provider.clone(), tools, h.tool_env(), cfg, vec![AgentMessage::user("go")], RunCarry::default())
+        };
+        let mut cfg = config();
+        if ends_by == "limit" {
+            cfg.limits = Some(TurnLimits { max_tool_calls: Some(10), ..TurnLimits::default() });
+        }
+        let mut limited = run(&h, cfg);
+        let spare = if ends_by == "compaction" {
+            let guard = mixdog_agent::limits::CompactionGuard::new(1);
+            guard.record_compaction();
+            limited = limited.with_compaction_guard(guard);
+            10
+        } else {
+            1
+        };
+        assert_eq!(noted(&finish(limited).await), 0, "{ends_by}");
+
+        let mut script: Vec<Attempt> = (1..=spare).map(|n| step(n, StopReason::ToolUse)).collect();
+        script.push(turn(vec![text("fin"), done(StopReason::EndTurn)]));
+        let h = Harness::new(script);
+        assert_eq!(noted(&finish(run(&h, config())).await), 1, "{ends_by}: the note is still owed");
     }
 }
 

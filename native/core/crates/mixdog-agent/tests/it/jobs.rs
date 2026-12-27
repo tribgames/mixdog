@@ -308,16 +308,16 @@ async fn a_read_before_a_cancelled_jobs_report_does_not_stand_for_it() {
             ..NewJob::default()
         })
         .unwrap();
-    board.set_report_appendix("t1", Arc::new(|_: Option<&str>| "Not done: tests".to_owned()));
+    board.set_report_appendix("t1", Arc::new(|_: Option<&str>| "Todo steps left open:\n- tests".to_owned()));
     board.cancel("t1", "stopped", CancelNotice::Default);
     assert!(AgentTasks::reports_later(&board, "t1"));
     assert_eq!(board.report_read("t1", "lead"), None);
     board.settle_cancelled("t1", Some(TaskResult::Content("partial".into())));
     let (id, _reply) = mixdog_rt::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("the report goes out").unwrap();
     assert_eq!(id, "t1");
-    assert_eq!((board.report_read("t1", "lead").as_deref(), board.report_read("t1", "other")), (Some("Not done: tests"), None));
+    assert_eq!((board.report_read("t1", "lead").as_deref(), board.report_read("t1", "other")), (Some("Todo steps left open:\n- tests"), None));
     let view = AgentTasks::view(&board, &ThreadId::from("lead"), "t1").expect("the owner's row");
-    assert!(view.text.ends_with("\n\npartial\n\nNot done: tests") && !view.head.contains("partial"), "{}", view.text);
+    assert!(view.text.ends_with("\n\npartial\n\nTodo steps left open:\n- tests") && !view.head.contains("partial"), "{}", view.text);
     assert!(!AgentTasks::reports_later(&board, "t1"));
 }
 

@@ -524,11 +524,19 @@ impl Run {
     }
 
     /// A tool batch ran with `calls`, which the model sent with the text `said`; its result
-    /// messages start at `results_from`.
-    pub(crate) async fn note_tool_batch_completed(&mut self, calls: &[ToolCall], said: &str, results_from: usize) -> Result<(), AgentError> {
+    /// messages start at `results_from`. `wraps_up`: the turn is at its end or was told to reply now, so the note about the
+    /// todo list, which says to keep working, waits for a later turn.
+    pub(crate) async fn note_tool_batch_completed(&mut self, calls: &[ToolCall], said: &str, results_from: usize, wraps_up: bool) -> Result<(), AgentError> {
         self.no_tool.continuations_since_tool_batch = 0;
         let results = self.messages[results_from..].to_vec();
-        or_cancelled(&self.cancel, self.env.guards.note_tool_batch(calls, &results)).await.ok_or(AgentError::Aborted)?;
+        let (execution, _, _) = self.execution_view(calls);
+        or_cancelled(&self.cancel, self.env.guards.note_tool_batch(&execution, &results)).await.ok_or(AgentError::Aborted)?;
+        if !wraps_up && self.tools.get(TODO_TOOL).is_some() {
+            let note = or_cancelled(&self.cancel, self.env.guards.stale_note(&execution, &results)).await.ok_or(AgentError::Aborted)?;
+            if let Some(note) = note {
+                self.push(AgentMessage::sourced(Source::Hook, note)).await?;
+            }
+        }
         let todo_only = calls.iter().all(|call| call.name == TODO_TOOL);
         if !todo_only {
             self.no_tool.end_todo_runs();
@@ -560,7 +568,6 @@ impl Run {
         // The UI sealed its streaming row at a tool boundary; earlier
         // committed parts must not re-prepend at terminal.
         self.no_tool.parts.clear();
-        let (execution, _, _) = self.execution_view(calls);
         let edited = execution.iter().any(|call| {
             self.messages[results_from..].iter().any(|m| {
                 m.tool_call_id() == Some(call.id.as_str())

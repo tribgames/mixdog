@@ -93,6 +93,7 @@ fn should_exclude(m: &AgentMessage) -> bool {
         Some(Source::ActiveTurnContinuation) => "compact-active-turn-continuation",
         Some(Source::CompactExecutionRecovery) => "compact-execution-recovery",
         Some(Source::CompactFileRestore) => "compact-file-restore",
+        // `Source::Hook` is not named: the work may still stand under what a hook asked for.
         _ => "",
     };
     should_exclude_ingest_message(&IngestView {

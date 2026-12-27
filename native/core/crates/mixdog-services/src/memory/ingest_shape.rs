@@ -198,8 +198,7 @@ pub fn should_exclude_ingest_message(message: &Value) -> bool {
         Some("assistant") => Role::Assistant,
         _ => return !message.is_object(),
     };
-    let meta = message.get("meta");
-    let meta_source = meta.and_then(|m| m.get("source")).filter(|s| truthy(Some(s))).map(value_to_string).unwrap_or_default();
+    let meta_source = mixdog_protocol::message_class::meta_source(message).unwrap_or_default();
     if meta_source == "memory-cycle" {
         return true;
     }
@@ -207,8 +206,8 @@ pub fn should_exclude_ingest_message(message: &Value) -> bool {
     excluded(&IngestView {
         role,
         first_text: &first_text,
-        meta_source: &meta_source,
-        skill_body: mixdog_protocol::message_class::meta_source(message) == Some("skill"),
+        meta_source,
+        skill_body: meta_source == "skill",
         has_tool_calls: message.get("toolCalls").is_some_and(Value::is_array),
     })
 }
@@ -230,6 +229,18 @@ mod tests {
             }
         }
         assert!(!should_exclude_ingest_message(&json!({ "role": "user", "content": "Steps." })));
+    }
+
+    /// Nor does what a hook or the runtime said under a hook's source.
+    #[test]
+    fn a_hook_row_is_kept_out_of_memory_in_either_meta_form() {
+        for meta in [json!("hook"), json!({ "source": "hook", "sentRequestTail": true })] {
+            for content in ["<system-reminder>\n2 todo steps are open.\n</system-reminder>", "Stop hook: run the tests"] {
+                let row = json!({ "role": "user", "content": content, "meta": meta });
+                assert!(should_exclude_ingest_message(&row), "{row}");
+                assert!(super::project_session_messages_for_ingest(&json!([row])).is_empty());
+            }
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The host half of the todo/goal turn guards (Node `session/loop/no-tool-turn/todo-check.mjs`
 //! and `shared/background-wait.mjs`). The logic is `mixdog_agent::todo::TodoGuards`; this
-//! supplies what it reads — the list and the Goal through the session actor's stores and the
-//! background work a turn waits on — and the turn-start step.
+//! supplies what it reads — the list and the Goal through the session actor's stores, the
+//! background work a turn waits on, and which calls count as work — and the turn-start step.
 
 use std::sync::Arc;
 
@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use mixdog_agent::agent_tool::flow::seams::RunningTask;
 use mixdog_agent::env::TurnGuards;
 use mixdog_agent::todo::{TodoGuards, TodoView};
+use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
 use mixdog_tools::state::goal::GoalPort;
@@ -131,6 +132,17 @@ pub fn is_git_mutation(name: &str, args: &JsonValue) -> bool {
     }
 }
 
+fn is_agent_work(name: &str, args: &JsonValue) -> bool {
+    strip_mcp(name).eq_ignore_ascii_case("agent")
+        && mixdog_tools::orch::agent::resolve_agent_action(args).is_some_and(|a| a.eq_ignore_ascii_case("spawn") || a.eq_ignore_ascii_case("send"))
+}
+
+/// The work a todo list tracks: file edits, command execution, managed-worktree changes and delegated agent work.
+fn is_mutating_call(name: &str, args: &JsonValue) -> bool {
+    let lowered = strip_mcp(name).to_lowercase();
+    lowered == "apply_patch" || lowered == "edit" || is_git_mutation(name, args) || is_shell_tool(name) || is_agent_work(name, args)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -224,6 +236,26 @@ mod tests {
         assert!(g.guards().completion_reminder(false).await.is_none(), "only an active Goal");
     }
 
+    #[tokio::test]
+    async fn the_view_tells_work_from_reads_and_lists_the_open_steps() {
+        let todos = Arc::new(Todos::new(list("in_progress")));
+        let view = HostTodoView::new(ThreadId::from("t"), todos, Arc::new(Goal(None)), Arc::new(Work(vec![])));
+        assert_eq!(view.open_steps().await, ["1. [>] a"]);
+        for (name, args, work) in [
+            ("edit", json!({}), true),
+            ("shell", json!({ "command": "ls" }), true),
+            ("agent", json!({ "action": "spawn", "agent": "worker", "prompt": "do it" }), true),
+            ("agent", json!({ "action": "status" }), false),
+            ("worktree", json!({ "action": "list" }), false),
+            ("read", json!({}), false),
+            ("grep", json!({}), false),
+            ("todo", json!({ "op": "advance" }), false),
+        ] {
+            let call = ToolCall { id: "c".into(), name: name.into(), arguments: args, native_type: None };
+            assert_eq!(view.is_mutation(&call), work, "{name} {}", call.arguments);
+        }
+    }
+
     #[async_trait]
     impl TodoStore for Todos {
         async fn read(&self, _: &ThreadId) -> TodoList {
@@ -253,6 +285,10 @@ impl TodoView for HostTodoView {
         self.todos.read(&self.thread).await.all_closed()
     }
 
+    async fn open_steps(&self) -> Vec<String> {
+        self.todos.read(&self.thread).await.open_lines()
+    }
+
     async fn goal_active(&self) -> bool {
         // A Goal that cannot be read is no active Goal (`activeGoal` catches).
         self.goals
@@ -269,6 +305,10 @@ impl TodoView for HostTodoView {
 
     async fn user_waiting(&self) -> bool {
         self.todos.user_waiting(&self.thread)
+    }
+
+    fn is_mutation(&self, call: &ToolCall) -> bool {
+        is_mutating_call(&call.name, &call.arguments)
     }
 
     fn turn_started(&self) {

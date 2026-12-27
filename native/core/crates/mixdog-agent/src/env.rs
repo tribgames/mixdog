@@ -1408,7 +1408,7 @@ pub trait McpCatalog: Send + Sync {
     }
 }
 
-/// Todo / goal tracking around the end of a turn. State lives with the
+/// Todo / goal tracking during a turn and around its end. State lives with the
 /// session (a user cycle spans several turns).
 #[async_trait]
 pub trait TurnGuards: Send + Sync {
@@ -1420,6 +1420,11 @@ pub trait TurnGuards: Send + Sync {
     fn saved(&self) -> Option<serde_json::Value>;
     /// A batch of tool calls ran: record what it says of the list and of a wait on the user.
     async fn note_tool_batch(&self, _calls: &[ToolCall], _results: &[AgentMessage]) {}
+    /// The note about a todo list left behind by the work, owed after a model response of the loop whose calls were
+    /// `calls`, once [`Self::note_tool_batch`] recorded them.
+    async fn stale_note(&self, _calls: &[ToolCall], _results: &[AgentMessage]) -> Option<String> {
+        None
+    }
     /// What to send before the turn may end, if anything.
     async fn completion_reminder(&self, turn_limited: bool) -> Option<String>;
 }

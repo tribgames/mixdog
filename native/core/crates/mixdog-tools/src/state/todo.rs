@@ -123,13 +123,19 @@ impl TodoList {
         })
     }
 
-    /// Lines naming what an agent leaves undone, empty when nothing is.
+    /// The open steps, one line each, under the numbers the whole list gives them.
+    pub fn open_lines(&self) -> Vec<String> {
+        let numbered = self.tasks().enumerate().filter(|(_, task)| task.status.open());
+        numbered.map(|(at, task)| format!("{}. [{}] {}", at + 1, task.status.mark(), task.content)).collect()
+    }
+
+    /// Lines naming the steps an agent leaves open, empty when there are none.
     pub fn not_done_report(&self) -> String {
         let unfinished = self.unfinished_items();
         if unfinished.is_empty() {
             return String::new();
         }
-        let mut lines = vec!["Not done:".to_owned()];
+        let mut lines = vec!["Todo steps left open:".to_owned()];
         lines.extend(unfinished.iter().map(|task| format!("- {}", task.content)));
         lines.join("\n")
     }
@@ -890,6 +896,15 @@ Tasks
         };
         let (_, reply) = commit(&stored, json!({"op":"done","index":3}));
         assert_eq!(reply, "2/3 · done: c · next: 2. b");
+    }
+
+    #[test]
+    fn the_report_names_the_steps_left_open() {
+        let (list, _) = commit(&TodoList::default(), json!({"op":"set","items":["A","B","C"],"done":1}));
+        assert_eq!(list.not_done_report(), "Todo steps left open:\n- B\n- C");
+        assert_eq!(list.open_lines(), ["2. [>] B", "3. [ ] C"]);
+        let (closed, _) = commit(&list, json!({"op":"done","index":[2,3]}));
+        assert_eq!(closed.not_done_report(), "");
     }
 
     /// Node's `init`, `append`, `rm` and item wordings.

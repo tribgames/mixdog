@@ -23,7 +23,7 @@ pub struct IngestView<'a> {
     pub role: Role,
     /// The first text of the content (a string, or the first text part).
     pub first_text: &'a str,
-    /// `meta.source` as stored; empty when absent.
+    /// The source `meta` names, bare or as `meta.source`; empty when absent.
     pub meta_source: &'a str,
     /// The injected skill body marker (`meta: 'skill'`).
     pub skill_body: bool,
@@ -35,7 +35,7 @@ fn excluded_user_text(view: &IngestView<'_>) -> bool {
     let start = js_trim_start(text);
     matches!(
         view.meta_source,
-        "task-notification" | "compact-summary" | "compact-active-turn-continuation" | "compact-execution-recovery" | "compact-file-restore"
+        "task-notification" | "compact-summary" | "compact-active-turn-continuation" | "compact-execution-recovery" | "compact-file-restore" | "hook"
     ) || REFERENCE_FILES.is_match(start)
         || js_trim(text) == "(attachment)"
         || (text.starts_with(SUMMARY_PREFIX_ANCHOR) && SUMMARY_HEADER.is_match(text))

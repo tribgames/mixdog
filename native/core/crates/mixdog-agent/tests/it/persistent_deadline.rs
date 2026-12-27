@@ -156,6 +156,9 @@ impl TodoView for Audited {
     async fn all_closed(&self) -> bool {
         true
     }
+    async fn open_steps(&self) -> Vec<String> {
+        Vec::new()
+    }
     async fn goal_active(&self) -> bool {
         true
     }
@@ -163,6 +166,9 @@ impl TodoView for Audited {
         false
     }
     async fn user_waiting(&self) -> bool {
+        false
+    }
+    fn is_mutation(&self, _: &ToolCall) -> bool {
         false
     }
     async fn genuine_prompt(&self) {}
