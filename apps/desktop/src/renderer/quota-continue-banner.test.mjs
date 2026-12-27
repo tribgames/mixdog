@@ -81,8 +81,8 @@ test('a plan or billing stop shows its own guidance and never offers a resume', 
       )
     );
     const section = banner(document);
-    assert.equal(section.querySelector('.composer-quota-card-title').textContent, translate(title));
-    assert.equal(section.querySelector('.composer-quota-card-guide').textContent, `· ${translate(guide)}`);
+    assert.equal(section.querySelector('.composer-notice-title').textContent, translate(title));
+    assert.equal(section.querySelector('.composer-notice-guide').textContent, `· ${translate(guide)}`);
     assert.equal(section.querySelector('button'), null);
     assert.equal(section.querySelector('.composer-quota-card-reset'), null);
   }

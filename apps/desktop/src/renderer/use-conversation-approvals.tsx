@@ -1,13 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-  type RefObject,
-} from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { isAgentHomeSessionId } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { BROWSER_SECRET_SELF_DECISION } from '../shared/contract-browser';
 import { isOtherDevice } from '../shared/session-devices';
@@ -31,7 +22,7 @@ import type { ConversationView } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { approvalInstanceKey } from './renderer-logic.mjs';
-import { ShellPromptCard, ShellPromptSegment } from './ShellPromptCard';
+import { ShellPromptCard, ShellPromptNotice } from './ShellPromptCard';
 import { useShellPromptFlash, useShellPrompts } from './shell-prompts';
 import { RETIRED_APPROVAL_MS, type RetiredApproval, useRetiredApproval } from './use-retired-approval';
 import { useRelayedQuestion } from './use-relayed-question';
@@ -143,13 +134,6 @@ export function useConversationApprovals(
     output: shellOutput,
     maybe: maybePrompt,
   } = useShellPrompts(docked ? decidedSessionId : '', openedPrompt);
-  const commandInput = useMemo(
-    () =>
-      maybePrompt && (
-        <ShellPromptSegment prompt={maybePrompt} onOpen={() => setOpenedPrompt(maybePrompt.promptId)} />
-      ),
-    [maybePrompt]
-  );
   const shellPromptFlash = useShellPromptFlash(docked ? decidedSessionId : '', viewerDevice);
   // The command's question that stands in the dock: what comes after it waits behind it.
   const dockedShellPrompt = useRef('');
@@ -340,7 +324,11 @@ export function useConversationApprovals(
   }
   return {
     approvalDock,
-    commandInput,
+    /** The notice of a command that may be asking; a docked card, which has the composer's place, goes before it. */
+    commandInput:
+      maybePrompt && !approvalDock ? (
+        <ShellPromptNotice prompt={maybePrompt} onOpen={() => setOpenedPrompt(maybePrompt.promptId)} />
+      ) : null,
     questionCard,
     /** The question that waits here for the user, the conversation's own or a handed-off session's; '' without one. */
     questionId: dismissQuestion ? pendingApprovalId : (relay?.id ?? ''),

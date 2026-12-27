@@ -119,7 +119,7 @@ const DECORATIVE_LOOP_HOSTS = [
   '.mx-bot-sent-dot',
   '.session-rail ul.composer-island-jobs .sidebar-resource-icon',
   '.spin',
-  '.composer-quota-card-resume-icon',
+  '.composer-notice-button-icon',
   '.sidebar-dialog-loading > svg',
   '.github-device-code-spinner',
 ].join(', ');

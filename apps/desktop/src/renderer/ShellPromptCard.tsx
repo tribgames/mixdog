@@ -3,10 +3,10 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from
 import type { ShellPrompt, ShellPromptAction } from '../../../../packages/protocol/src/index.ts';
 import { useApprovalDecision } from './ApprovalCard';
 import { type ApprovalButton, ApprovalPrompt, ApprovalRaw, ApprovalWords, spelled } from './approval-prompt';
+import { ComposerNotice, ComposerNoticeButton } from './ComposerNotice';
 import { useConversationReleaseHold } from './conversation-release';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
-import { MxIcon } from './MxIcon';
 import { ownedFocus } from './own-scroll-writes';
 import { useSessionTitle } from './session-glance-store';
 import { replyToShellPrompt, type ShellPromptReply } from './shell-prompts';
@@ -205,21 +205,25 @@ export function ShellPromptCard({
   );
 }
 
-/** A command that may be asking: a pill of the island, while the composer goes on taking messages; its card comes up on a
- *  press. */
-export function ShellPromptSegment({ prompt, onOpen }: { prompt: ShellPrompt; onOpen(): void }) {
-  const text = t('May be waiting for input');
-  const name = `${spelled(purpose(prompt))} · ${text}`;
+/** A command that may be asking, told over the composer, which goes on taking messages; its card comes up on a press. */
+export function ShellPromptNotice({ prompt, onOpen }: { prompt: ShellPrompt; onOpen(): void }) {
+  const textId = useId();
+  const inline = usePhoneSurfaceMarked();
+  const heading = t('May be waiting for input');
+  const words = spelled(purpose(prompt));
   return (
-    <button
-      type="button"
-      className="composer-island-seg composer-island-seg-warning"
-      aria-label={name}
-      title={name}
-      onClick={onOpen}
+    <ComposerNotice
+      className="composer-command-card"
+      inline={inline}
+      aria-label={heading}
+      title={words}
+      heading={heading}
+      guide={words}
+      textId={textId}
     >
-      <MxIcon name="shell-prompt" size={14} />
-      <span className="composer-island-seg-word">{text}</span>
-    </button>
+      <ComposerNoticeButton icon="shell-prompt" aria-describedby={textId} onClick={onOpen}>
+        {t('View')}
+      </ComposerNoticeButton>
+    </ComposerNotice>
   );
 }

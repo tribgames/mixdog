@@ -1590,11 +1590,12 @@ ul.composer-island-jobs > .composer-island-row {
   color: var(--mx-warning);
   flex: none;
 }
-/* The quota banner: one pill line in the island's material at the
-   composer's width, between the island and the prompt input. Only the icon
-   carries the warning hue. A radius of half the one-line height draws the
-   same pill, and a banner that wraps onto more lines a rounded card. */
-.composer-quota-card {
+/* A notice (ComposerNotice.tsx: the quota's, a command's that may be asking):
+   one pill line in the island's material at the composer's width, between the
+   island and the prompt input. Only the icon carries the warning hue. A radius
+   of half the one-line height draws the same pill, and a notice that wraps
+   onto more lines a rounded card. */
+.composer-notice {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1615,20 +1616,21 @@ ul.composer-island-jobs > .composer-island-row {
   letter-spacing: -0.005em;
   white-space: nowrap;
 }
-.composer-quota-card-icon {
+.composer-notice-icon {
   flex: none;
   align-self: center;
   color: var(--mx-warning);
 }
 /* No part wraps inside itself; the parts wrap between them. What gives way,
-   in order: the guidance (it takes only the room left on its line, and when
-   that runs out it is hidden, keeping its box so the overflow measurement
-   stays stable); the title, to its short form (useCompactQuota); the resume
-   button, to a line of its own; the reset, under the title; and last the
-   title, cut. The icon and the title are one part, so the icon never stands
-   on a line of its own. The text block is the button's height, so one line
-   stays centred in the pill. */
-.composer-quota-card-text {
+   in order: the quiet line (it takes only the room left on its line; when
+   that runs out the quota's guidance is hidden, keeping its box so the
+   overflow measurement stays stable, and a command's words are cut); the
+   quota's title, to its short form (useCompactQuota); the button, to a line
+   of its own; the reset, under the title; and last the title, cut. The icon
+   and the title are one part, so the icon never stands on a line of its own.
+   The text block is the button's height, so one line stays centred in the
+   pill. */
+.composer-notice-text {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 30px;
@@ -1638,49 +1640,52 @@ ul.composer-island-jobs > .composer-island-row {
   align-content: center;
   gap: 0 6px;
 }
-.composer-quota-card-text > * {
+.composer-notice-text > * {
   flex: none;
 }
-.composer-quota-card-text > .composer-quota-card-head {
+.composer-notice-text > .composer-notice-head {
   flex: 0 1 auto;
   min-width: 0;
   display: flex;
   align-items: baseline;
   gap: 8px;
 }
-.composer-quota-card-head > .composer-quota-card-title {
+.composer-notice-head > .composer-notice-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* `contain: inline-size` keeps the guidance's text out of the line's
+/* `contain: inline-size` keeps the quiet line's text out of the line's
    minimum width, so it is the only part that gives way. */
-.composer-quota-card-text > .composer-quota-card-guide {
+.composer-notice-text > .composer-notice-guide {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   contain: inline-size;
 }
-.composer-quota-card-title {
+.composer-command-card .composer-notice-guide {
+  text-overflow: ellipsis;
+}
+.composer-notice-title {
   font-weight: var(--mx-weight-semibold);
 }
 .composer-quota-card-reset,
-.composer-quota-card-guide {
+.composer-notice-guide {
   color: var(--mx-text-muted);
 }
-.composer-quota-card[data-guidance-hidden="true"] .composer-quota-card-guide {
+.composer-quota-card[data-guidance-hidden="true"] .composer-notice-guide {
   visibility: hidden;
 }
-.composer-quota-card[data-reset-wrapped="true"] .composer-quota-card-text,
-.composer-quota-card[data-reset-wrapped="true"] .composer-quota-card-head {
+.composer-quota-card[data-reset-wrapped="true"] .composer-notice-text,
+.composer-quota-card[data-reset-wrapped="true"] .composer-notice-head {
   flex-basis: 100%;
 }
 .composer-quota-card[data-reset-wrapped="true"] .composer-quota-card-reset-sep {
   display: none;
 }
-/* The island's primary button, as a pill: a still clock while off, a
-   spinning loader while the resume is reserved. */
-.composer-quota-card .composer-quota-card-resume {
+/* The island's primary button, as a pill: a resume's clock is still while
+   off, a spinning loader while the resume is reserved. */
+.composer-notice .composer-notice-button {
   flex: none;
   margin-left: auto;
   display: inline-flex;
@@ -1691,14 +1696,14 @@ ul.composer-island-jobs > .composer-island-row {
   border-radius: 999px;
   font-weight: var(--mx-weight-semibold);
 }
-.composer-quota-card-resume-icon {
+.composer-notice-button-icon {
   flex: none;
 }
-.composer-quota-card-resume[data-reserved="true"] .composer-quota-card-resume-icon {
+.composer-notice-button[data-reserved="true"] .composer-notice-button-icon {
   animation: var(--mx-motion-spin);
 }
 @media (prefers-reduced-motion: reduce) {
-  .composer-quota-card-resume[data-reserved="true"] .composer-quota-card-resume-icon {
+  .composer-notice-button[data-reserved="true"] .composer-notice-button-icon {
     animation: none;
   }
 }
@@ -2250,44 +2255,50 @@ html[data-mixdog-mobile-tabs] :is(.composer-island-close, .composer-island-flash
 }
 /* Touch targets: every panel button takes the 44px touch tier; the footer
    row grows around it with its own 7/8px. */
-html[data-mixdog-mobile-tabs] .composer-island-button:where(:not(.composer-quota-card-resume)) {
+html[data-mixdog-mobile-tabs] .composer-island-button:where(:not(.composer-notice-button)) {
   height: var(--mx-touch);
   padding-inline: 12px;
 }
-.composer-quota-card[data-inline] {
+.composer-notice[data-inline] {
   flex-wrap: nowrap;
 }
-.composer-quota-card[data-inline] .composer-quota-card-text {
+.composer-notice[data-inline] .composer-notice-text {
   flex-wrap: nowrap;
   align-items: center;
 }
-.composer-quota-card[data-inline] .composer-quota-card-head {
+.composer-notice[data-inline] .composer-notice-head {
   flex: 1;
   align-items: center;
 }
-.composer-quota-card[data-inline] .composer-quota-card-title {
+/* The words beside a command's title take the room it leaves. */
+.composer-command-card[data-inline] .composer-notice-head {
+  flex: 0 1 auto;
+}
+.composer-notice[data-inline] .composer-notice-title {
   flex: 1;
 }
-.composer-quota-card[data-inline] .composer-quota-card-resume {
+.composer-notice[data-inline] .composer-notice-button {
   position: relative;
   justify-content: center;
-  min-width: 110px;
   padding-inline: 8px;
 }
-.composer-quota-card[data-inline] .composer-quota-card-resume::after {
+.composer-quota-card[data-inline] .composer-notice-button {
+  min-width: 110px;
+}
+.composer-notice[data-inline] .composer-notice-button::after {
   content: "";
   position: absolute;
   inset-inline: 0;
   height: var(--mx-touch);
 }
 .composer-quota-card[data-compact],
-.composer-quota-card[data-compact] :is(.composer-quota-card-head, .composer-quota-card-resume) {
+.composer-quota-card[data-compact] :is(.composer-notice-head, .composer-notice-button) {
   column-gap: 4px;
 }
-.composer-quota-card[data-compact] .composer-quota-card-title {
+.composer-quota-card[data-compact] .composer-notice-title {
   font-size: var(--mx-font-meta);
 }
-.composer-quota-card[data-compact] .composer-quota-card-resume {
+.composer-quota-card[data-compact] .composer-notice-button {
   min-width: 0;
 }
 /* A long branch name in a panel head reads over two lines before it is cut;

@@ -20,10 +20,9 @@ import type { ComposerStyle } from './composer-style-preference';
 import type { SessionRailCategory } from './session-rail-folds';
 
 /** What always shows, whatever the layout: no element of it, so it takes no turn in hiding. */
-export const COMMAND_INPUT = 'command-input';
 export const QUOTA_RESUME = 'quota-resume';
 export const SERVER_ACCOUNT = 'server-account';
-export const isPinned = (id: string) => id === COMMAND_INPUT || id === QUOTA_RESUME || id === SERVER_ACCOUNT;
+export const isPinned = (id: string) => id === QUOTA_RESUME || id === SERVER_ACCOUNT;
 
 const READOUTS = ['tokens', 'speed', 'cache'];
 
@@ -60,7 +59,6 @@ export interface ComposerSurface {
   hiddenInPanel?: readonly SessionRailCategory[];
   /** Beside that panel, with "Hide the island" on: only what the panel leaves out. */
   islandBesidePanel?: boolean;
-  commandInput?: boolean;
   quotaResume?: boolean;
   serverAccount?: boolean;
 }
@@ -174,7 +172,6 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
     } else if (!picksInPanel) shown = atStart(shown, 'below-right', [SERVER_ACCOUNT]);
   }
   if (surface.quotaResume) shown = atStart(shown, 'island-mid', [QUOTA_RESUME]);
-  if (surface.commandInput) shown = atStart(shown, 'island-mid', [COMMAND_INPUT]);
   const look = surface.phone ? phoneLook(layout, surface.draft ? 'new-task' : 'conversation') : null;
   if (!surface.draft) return { layout: shown, keep: [], wraps: null, look };
   const rows = ['composer', 'below'] as const;
