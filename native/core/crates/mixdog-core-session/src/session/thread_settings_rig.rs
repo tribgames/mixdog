@@ -15,7 +15,7 @@ use mixdog_core_base::support::testing::scopes;
 use mixdog_core_ports::ports::threads::ThreadState;
 use mixdog_scm::engine::Scm;
 use mixdog_scm::error::ScmFailure;
-use mixdog_scm::worktree::maintenance::SessionActivity;
+use mixdog_scm::worktree::maintenance::SessionPlace;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::maintenance::ShellJob;
 use mixdog_scm::worktree::manager::Worktrees;
@@ -130,8 +130,8 @@ impl SessionSource for NoSessions {
     async fn archived(&self) -> Option<HashSet<String>> {
         None
     }
-    async fn activity(&self, _: &[String]) -> HashMap<String, SessionActivity> {
-        HashMap::new()
+    async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
+        Ok(Vec::new())
     }
     async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {
         Ok(Vec::new())

@@ -145,6 +145,7 @@ pub use self::worktree_state::replacement_session_cwd;
 pub use self::worktree_state::restore_workspace_after_resume;
 pub use self::worktree_state::workspace_for_project_selection;
 pub use self::worktree_texts::RECOVERY_TURN_REFUSAL;
+pub use self::worktree_texts::agent_folder_refusal;
 pub use self::worktree_texts::thrown_message;
 pub use mixdog_scm::worktree::errors::is_unsupported_repo_fallback;
 
@@ -787,9 +788,9 @@ impl mixdog_agent::agent_tool::flow::world::SpawnAdmission for SessionWorkspaces
         self.inner.gate.workspace_cwd_lock(&ids)
     }
 
-    fn enter_worker_spawn(&self, owner_ids: &[String]) -> Result<Box<dyn Send>, String> {
+    fn enter_worker_spawn(&self, owner_ids: &[String], cwd: &str) -> Result<Box<dyn Send>, String> {
         let ids: Vec<&str> = owner_ids.iter().map(String::as_str).collect();
-        match self.inner.gate.enter_worker_spawn(&ids) {
+        match self.inner.gate.enter_worker_spawn(&ids, cwd) {
             Ok(guard) => Ok(Box::new(guard)),
             Err(failure) => Err(thrown_message(&failure)),
         }

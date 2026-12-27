@@ -68,6 +68,8 @@ struct Hold {
 struct State {
     transitions: HashMap<String, String>,
     spawns: HashMap<String, u32>,
+    /// The folder of each worker being started.
+    spawn_folders: HashMap<u64, String>,
     cwd_locks: HashMap<String, String>,
     turns: HashMap<u64, Turn>,
     folder_holds: HashMap<u64, Hold>,
@@ -307,8 +309,8 @@ impl AdmissionGate {
         Ok(())
     }
 
-    /// Admit one worker-spawn preparation for the Leads in `session_ids`.
-    pub fn enter_worker_spawn(self: &Arc<Self>, session_ids: &[&str]) -> Result<SpawnGuard, ScmFailure> {
+    /// Admit one preparation of a worker that is to work in `cwd`, for the Leads in `session_ids`.
+    pub fn enter_worker_spawn(self: &Arc<Self>, session_ids: &[&str], cwd: &str) -> Result<SpawnGuard, ScmFailure> {
         let mut ids: Vec<String> = session_ids.iter().map(|s| key(s)).filter(|s| !s.is_empty()).collect();
         ids.sort();
         ids.dedup();
@@ -319,7 +321,9 @@ impl AdmissionGate {
         for id in &ids {
             *state.spawns.entry(id.clone()).or_default() += 1;
         }
-        Ok(SpawnGuard { gate: self.clone(), ids })
+        let token = self.id();
+        state.spawn_folders.insert(token, cwd.to_owned());
+        Ok(SpawnGuard { gate: self.clone(), ids, token })
     }
 
     /// Record (or clear with `None`) the worktree root a Lead's workers must run in.
@@ -341,10 +345,11 @@ impl AdmissionGate {
         session_ids.iter().find_map(|id| state.cwd_locks.get(&key(id)).cloned())
     }
 
-    /// Whether a worker is being started for a Lead whose workers run in `folder`.
+    /// Whether a worker is being started in `folder`, or for a Lead whose workers run there.
     pub(super) fn spawning_in(&self, folder: &str) -> bool {
         let state = self.state();
-        state.spawns.iter().any(|(id, starting)| *starting > 0 && state.cwd_locks.get(id).is_some_and(|cwd| is_within(folder, cwd)))
+        state.spawn_folders.values().any(|cwd| is_within(folder, cwd))
+            || state.spawns.iter().any(|(id, starting)| *starting > 0 && state.cwd_locks.get(id).is_some_and(|cwd| is_within(folder, cwd)))
     }
 
     fn release(&self, f: impl FnOnce(&mut State)) {
@@ -416,11 +421,13 @@ impl Drop for TurnGuard {
 pub struct SpawnGuard {
     gate: Arc<AdmissionGate>,
     ids: Vec<String>,
+    token: u64,
 }
 
 impl Drop for SpawnGuard {
     fn drop(&mut self) {
         self.gate.release(|s| {
+            s.spawn_folders.remove(&self.token);
             for id in &self.ids {
                 match s.spawns.get(id).copied().unwrap_or(1) {
                     0 | 1 => {
@@ -456,12 +463,12 @@ mod tests {
     #[test]
     fn a_transition_and_a_worker_spawn_never_overlap() {
         let gate = AdmissionGate::new();
-        let spawn = gate.enter_worker_spawn(&["lead"]).unwrap();
+        let spawn = gate.enter_worker_spawn(&["lead"], "/p").unwrap();
         assert_eq!(gate.begin_transition("lead", "t").err().and_then(|e| e.code()), Some("WORKTREE_BUSY_JOBS"));
         drop(spawn);
         let transition = gate.begin_transition("lead", "t").unwrap();
         assert!(gate.begin_transition("lead", "t2").is_err());
-        assert!(gate.enter_worker_spawn(&["lead"]).is_err());
+        assert!(gate.enter_worker_spawn(&["lead"], "/p").is_err());
         drop(transition);
         assert!(gate.begin_transition("lead", "t3").is_ok());
     }

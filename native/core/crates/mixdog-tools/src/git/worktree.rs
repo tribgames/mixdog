@@ -19,9 +19,9 @@ use mixdog_scm::error::ScmFailure;
 use mixdog_scm::exec::ExecOutput;
 use mixdog_scm::git::Git;
 use mixdog_scm::git::RunOptions;
+use mixdog_scm::worktree::maintenance::CleanupOptions;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::manager::Worktrees;
-use mixdog_scm::worktree::retention::SnapshotRetention;
 use mixdog_scm::worktree::texts::failure_json;
 use serde_json::Map;
 use serde_json::json;
@@ -122,7 +122,7 @@ impl Env<'_> {
 const ACTIONS: [&str; 8] = ["enter", "return", "merge", "remove", "add", "snapshot", "list", "prune"];
 const CARRY_CHOICES: [&str; 2] = ["leave", "carry"];
 /// Every argument, with the actions it applies to.
-const FIELDS: [(&str, &[&str]); 12] = [
+const FIELDS: [(&str, &[&str]); 13] = [
     ("session_id", &["enter", "return", "merge", "remove"]),
     ("name", &["enter"]),
     ("branch", &["enter", "remove", "add"]),
@@ -131,6 +131,7 @@ const FIELDS: [(&str, &[&str]); 12] = [
     ("carry", &["enter"]),
     ("commit", &["snapshot"]),
     ("path", &["remove"]),
+    ("paths", &["remove"]),
     ("force", &["remove"]),
     ("dry_run", &["prune"]),
     ("confirm_large", &["enter", "add", "snapshot"]),
@@ -302,7 +303,17 @@ fn input_error(input: &Object) -> Option<String> {
         return Some("carry must be leave or carry".to_owned());
     }
     let has = |field: &str| input.contains_key(field);
+    let paths = input.get("paths").map(|paths| paths.as_array().map_or(&[][..], Vec::as_slice));
+    if paths.is_some_and(|paths| paths.is_empty() || paths.iter().any(|path| path.as_str().is_none_or(|path| path.trim().is_empty()))) {
+        return Some("paths must be a list of paths".to_owned());
+    }
     match action {
+        "remove" if has("paths") && flag(input, "force") => {
+            Some("force applies to one worktree at a time: name it with path, on the user's request".to_owned())
+        }
+        "remove" if has("paths") && (has("path") || has("branch") || has("session_id")) => {
+            Some("paths names the worktrees; it excludes path, branch and session_id".to_owned())
+        }
         "enter" if has("create") && !has("branch") => Some("create needs branch".to_owned()),
         "enter" if has("branch") && (has("name") || has("carry")) => {
             Some("branch excludes name and carry (the branch names the worktree; changes stay in the project folder)".to_owned())
@@ -319,15 +330,8 @@ impl WorktreeServices {
     /// The workspace API's `listWorktrees({ includeSnapshots: true })` (`worktree-tool.mjs`):
     /// every managed worktree, snapshots included, with who keeps it now.
     async fn rows(&self, cancel: &CancellationToken) -> Result<Vec<JsonValue>, ScmFailure> {
-        // Without details the list weighs no cleanup limit, so `now` is never read.
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let now = mixdog_rt::time::now_ms();
         self.worktrees.list_with_retention(&self.stored, &(self.live)(), false, now, cancel).await
-    }
-
-    /// Who keeps what now, for a prune.
-    async fn retention(&self, cancel: &CancellationToken) -> Result<SnapshotRetention, ScmFailure> {
-        let stored = self.stored.stored_session_ids().await?;
-        self.worktrees.retention((self.live)(), stored, cancel).await
     }
 }
 
@@ -594,24 +598,55 @@ async fn snapshot(env: &Env<'_>, input: &Object) -> Result<String, Failure> {
     Ok(ok_json(out))
 }
 
-/// Prune acts on one repository, never on every repository the store knows: outside one it is refused.
+/// The cleanup of one repository, never of every repository the store knows: outside one it is refused.
 async fn prune(env: &Env<'_>, lead: &Arc<WorktreeServices>, input: &Object) -> Result<String, Failure> {
     let dir = work_dir(env, input);
     let repo = repository(env, "prune", &dir).await?;
+    let options =
+        CleanupOptions { live: (lead.live)(), current_live: lead.live.clone(), repo_common_dir: Some(repo), explicit: true, ..CleanupOptions::default() };
     if flag(input, "dry_run") {
+        let going = lead.worktrees.plan_worktree_cleanup(&lead.stored, &options, env.cancel).await?;
         let rows = list_rows(env, &dir).await?;
-        let removable: Vec<JsonValue> = rows.into_iter().filter(|row| row.get("removable").is_some_and(|v| truthy(Some(v)))).collect();
+        let removable: Vec<JsonValue> = rows.into_iter().filter(|row| row["id"].as_str().is_some_and(|id| going.contains(id))).collect();
         return Ok(ok_json(request(vec![("action", json!("prune")), ("dryRun", json!(true)), ("wouldRemove", JsonValue::Array(removable))])));
     }
-    let retention = lead.retention(env.cancel).await?;
-    let result = lead.worktrees.prune(Some(Path::new(&repo)), &retention, false, env.cancel).await?;
+    let report = object(lead.worktrees.run_worktree_cleanup(&lead.stored, &options, env.cancel).await?);
     let mut out = request(vec![("action", json!("prune"))]);
-    out.extend(object(result));
+    for key in ["removed", "kept", "errors", "reproducible"] {
+        let told = report.get(key).filter(|value| matches!(key, "removed" | "kept") || value.as_array().is_some_and(|items| !items.is_empty()));
+        out.extend(told.map(|value| (key.to_owned(), value.clone())));
+    }
     Ok(ok_json(out))
+}
+
+/// Several worktrees removed one after another, each judged on its own: one that is refused keeps none of the others. Every path is
+/// answered as the removal of that one alone would be.
+async fn remove_each(env: &Env<'_>, lead: &Arc<WorktreeServices>, paths: &[JsonValue]) -> String {
+    let mut shown: Vec<String> = Vec::new();
+    for path in paths.iter().filter_map(JsonValue::as_str) {
+        let path = resolve(&env.cwd, path.trim()).to_string_lossy().into_owned();
+        if !shown.iter().any(|other| same_path(other, &path)) {
+            shown.push(path);
+        }
+    }
+    let mut results = Vec::new();
+    for path in shown {
+        let told = match lead.sessions.run(SessionOp::RemovePath { path: path.clone(), force: false }, &env.session_id, env.cancel).await {
+            Ok(result) => transition_result(Object::new(), result),
+            Err(failure) => failure_json(&failure, false).unwrap_or_else(|| json!({ "ok": false, "error": failure.to_string() })).to_string(),
+        };
+        let mut row = request(vec![("path", json!(path))]);
+        row.extend(object(serde_json::from_str(&told).unwrap_or_default()));
+        results.push(JsonValue::Object(row));
+    }
+    json!({ "ok": results.iter().all(|row| row["ok"] == true), "action": "remove", "results": results }).to_string()
 }
 
 /// The session transitions: enter, return, merge, and remove by session, branch or path.
 async fn transition(env: &Env<'_>, lead: &Arc<WorktreeServices>, action: &str, input: &Object) -> Result<String, Failure> {
+    if let Some(paths) = input.get("paths").and_then(JsonValue::as_array) {
+        return Ok(remove_each(env, lead, paths).await);
+    }
     let session_id = text_arg(input, "session_id");
     let branch = text_arg(input, "branch");
     let tx_id = tx_id_of(env, action);
@@ -695,6 +730,18 @@ mod tests {
             "start_point needs create:true (an existing branch is checked out as it is)"
         );
         assert_eq!(problem(json!({"action": "remove", "path": "../w", "branch": "b"})).unwrap(), "path names the worktree; it excludes branch and session_id");
+        for paths in [json!([]), json!("../w"), json!(["../w", " "])] {
+            assert_eq!(problem(json!({"action": "remove", "paths": paths})).unwrap(), "paths must be a list of paths");
+        }
+        assert_eq!(
+            problem(json!({"action": "remove", "paths": ["../w"], "force": true})).unwrap(),
+            "force applies to one worktree at a time: name it with path, on the user's request"
+        );
+        assert_eq!(
+            problem(json!({"action": "remove", "paths": ["../w"], "path": "../v"})).unwrap(),
+            "paths names the worktrees; it excludes path, branch and session_id"
+        );
+        assert!(problem(json!({"action": "remove", "paths": ["../w", "../v"]})).is_none());
         assert_eq!(problem(json!({"action": "snapshot", "commit": " "})).unwrap(), "commit must be a commit");
         assert!(problem(json!({"action": "enter", "branch": "b", "create": true})).is_none());
         assert!(problem(json!({"action": "add", "branch": "b", "create": true, "start_point": "HEAD", "confirm_large": true})).is_none());

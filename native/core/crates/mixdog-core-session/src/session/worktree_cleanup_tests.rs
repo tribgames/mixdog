@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use mixdog_scm::worktree::maintenance::CleanupOptions;
-use mixdog_scm::worktree::maintenance::SessionActivity;
+use mixdog_scm::worktree::maintenance::SessionPlace;
 use mixdog_scm::worktree::maintenance::ShellJob;
 use mixdog_scm::worktree::settings::WorktreeSettings;
 
@@ -33,8 +33,8 @@ impl SessionSource for Stored {
     async fn archived(&self) -> Option<HashSet<String>> {
         None
     }
-    async fn activity(&self, _: &[String]) -> HashMap<String, SessionActivity> {
-        HashMap::new()
+    async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
+        Ok(Vec::new())
     }
     async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {
         Ok(Vec::new())
@@ -44,7 +44,7 @@ impl SessionSource for Stored {
 /// The hourly cleanup as it finds the worktrees after a day, the Lead's conversation still open: the ids it removed.
 async fn a_day_later(rig: &Rig) -> JsonValue {
     // The notice before the first removal was given long ago.
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0}"#).unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
     let sessions: Arc<dyn SessionSource> = Arc::new(Stored);
     let options = CleanupOptions {
         live: ["lead".to_owned()].into(),
@@ -106,6 +106,17 @@ async fn a_worker_keeps_its_folder_while_it_works() {
     keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().live[1].active = false).await;
 }
 
+/// Nothing of it runs yet: a turn waits in its queue, or a wake is on its way.
+#[tokio::test]
+async fn an_agent_with_a_turn_to_come_keeps_its_folder() {
+    let hold = async |rig: &Rig, folder: &Path| {
+        let mut state = rig.state.lock().unwrap();
+        state.live = vec![session_in(folder, "worker", false)];
+        state.unfinished = vec!["worker".into()];
+    };
+    keeps_the_folder_while_there(hold, |rig, ()| rig.state.lock().unwrap().unfinished.clear()).await;
+}
+
 #[tokio::test]
 async fn a_background_command_of_a_session_there_keeps_the_folder_until_it_ends() {
     let hold = async |rig: &Rig, folder: &Path| {
@@ -124,8 +135,10 @@ async fn a_terminal_keeps_its_folder_until_it_is_closed() {
 
 #[tokio::test]
 async fn a_worker_being_started_keeps_the_folder_until_the_start_ends() {
-    let hold = async |rig: &Rig, _: &Path| rig.ws.gate().enter_worker_spawn(&["lead"]).unwrap();
+    let hold = async |rig: &Rig, _: &Path| rig.ws.gate().enter_worker_spawn(&["lead"], "/elsewhere").unwrap();
     keeps_the_folder_while_there(hold, |_, spawn| drop(spawn)).await;
+    let there = async |rig: &Rig, folder: &Path| rig.ws.gate().enter_worker_spawn(&["another lead"], &folder.to_string_lossy()).unwrap();
+    keeps_the_folder_while_there(there, |_, spawn| drop(spawn)).await;
 }
 
 #[tokio::test]
@@ -182,18 +195,43 @@ async fn a_worktree_left_and_taken_is_merged_and_given_up() {
     assert!(rig.worktrees.retired_of_session("lead", &CancellationToken::new()).await.unwrap().is_none());
 }
 
-/// Rule 5: a record that is only kept does not block; a turn running in the folder, and a sub-agent that can go on, do.
+/// A removal somebody asks for goes by the same rule: an agent that is done and a conversation that is idle do not block it, what
+/// works there or is to go on does.
 #[tokio::test]
-async fn a_closed_sub_agents_record_does_not_block_a_removal() {
+async fn a_requested_removal_is_kept_out_by_work_and_not_by_a_finished_agent() {
     let (rig, _, cwd) = entered().await;
     run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
-    let sub = LiveSession { id: "sub".into(), cwd: Some(cwd.to_string_lossy().into_owned()), owner_closed: true, ..LiveSession::default() };
-    let admission = rig.ws.folder_admission(Some("lead"));
-    let refused = async |stored: LiveSession| {
-        rig.state.lock().unwrap().stored = vec![stored];
-        admission.admit(std::slice::from_ref(&cwd), true).await.is_err()
+    let agent = LiveSession { owner: Some("agent".into()), ..session_in(&cwd, "agent", false) };
+    rig.state.lock().unwrap().stored = vec![agent.clone(), session_in(&cwd, "stored", true)];
+    let refused = async |change: fn(&mut worktree_tests::HostState, &Path)| {
+        {
+            let mut state = rig.state.lock().unwrap();
+            (state.live, state.unfinished, state.sharing_shell_jobs) = (vec![agent.clone()], Vec::new(), 0);
+            state.terminals.clear();
+            change(&mut state, &cwd);
+        }
+        let op = SessionOp::RemovePath { path: cwd.to_string_lossy().into_owned(), force: true };
+        run(&rig, op).await.err().and_then(|refused| refused.code())
     };
-    assert!(refused(LiveSession { owner_closed: false, ..sub.clone() }).await);
-    assert!(refused(LiveSession { active: true, ..sub.clone() }).await);
-    assert!(!refused(sub).await);
+    let busy = Some("WORKTREE_BUSY_JOBS");
+    assert_eq!(refused(|state, _| state.live[0].active = true).await, busy);
+    assert_eq!(refused(|state, _| state.unfinished = vec!["agent".into()]).await, busy);
+    assert_eq!(refused(|state, _| state.sharing_shell_jobs = 1).await, busy);
+    assert_eq!(refused(|state, cwd| state.terminals = vec![cwd.to_string_lossy().into_owned()]).await, busy);
+    assert!(cwd.exists());
+    assert_eq!(refused(|_, _| {}).await, None);
+    assert!(!cwd.exists());
+}
+
+/// An agent that is sent on after its worktree went is refused and told how to go on; it makes no worktree again.
+#[tokio::test]
+async fn an_agent_sent_on_after_its_worktree_went_is_refused() {
+    let (rig, id, cwd) = entered().await;
+    rig.state.lock().unwrap().agent_since = Some(mixdog_rt::time::now_ms());
+    next_turn(&rig).await.unwrap();
+    assert_eq!(a_day_later(&rig).await, json!([id]));
+    let refused = next_turn(&rig).await.unwrap_err();
+    let told = agent_folder_refusal(&cwd.to_string_lossy());
+    assert_eq!((refused.code(), refused.message()), (Some("WORKTREE_MISSING"), Some(told.as_str())));
+    assert!(!cwd.exists());
 }

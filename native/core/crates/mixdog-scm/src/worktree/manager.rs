@@ -1,4 +1,4 @@
-//! Managed worktrees: create, snapshot, list, remove, prune and merge. Every mutation runs
+//! Managed worktrees: create, snapshot, list, remove and merge. Every mutation runs
 //! under the repository's whole-repository write lock and revalidates only what it needs from
 //! git; refusals are the typed ones of [`crate::worktree::errors`].
 
@@ -1083,32 +1083,6 @@ impl Worktrees {
             return self.remove_snapshot_for(&record.id, force, session_id, cancel).await;
         }
         self.remove(&record.id, force, session_id, cancel).await
-    }
-
-    /// Removes what no session keeps: clean, merged, unretained worktrees of the repository
-    /// (every repository with `None`). `dry_run` only names them.
-    pub async fn prune(
-        &self,
-        repo_common_dir: Option<&Path>,
-        retention: &dyn Retention,
-        dry_run: bool,
-        cancel: &CancellationToken,
-    ) -> Result<Value, ScmFailure> {
-        let rows = self.list(repo_common_dir, retention, cancel).await?;
-        let removable: Vec<Value> = rows.into_iter().filter(|row| row["removable"] == true).collect();
-        if dry_run {
-            return Ok(json!({ "dryRun": true, "wouldRemove": removable }));
-        }
-        let (mut removed, mut kept) = (Vec::new(), Vec::new());
-        for row in removable {
-            let id = row["id"].as_str().unwrap_or_default().to_owned();
-            match self.remove(&id, false, row["ownerSessionId"].as_str(), cancel).await {
-                Ok(_) => removed.push(json!(id)),
-                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
-                Err(failure) => kept.push(json!({ "id": id, "code": failure.code() })),
-            }
-        }
-        Ok(json!({ "removed": removed, "kept": kept }))
     }
 
     /// Merges the worktree's branch into the project folder's branch; the target is remembered

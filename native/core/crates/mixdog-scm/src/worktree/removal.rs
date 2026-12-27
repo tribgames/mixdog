@@ -32,7 +32,10 @@ use crate::worktree::housekeeping::remnant;
 use crate::worktree::housekeeping::repo_cwd;
 use crate::worktree::include;
 use crate::worktree::maintenance::JobsInUse;
+use crate::worktree::maintenance::SessionPlace;
 use crate::worktree::maintenance::SessionSource;
+use crate::worktree::maintenance::owner_works_in;
+use crate::worktree::maintenance::worked_in;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
@@ -114,6 +117,10 @@ impl InUse for InUseOrNotOurs {
     async fn in_use(&self, record: &WorktreeRecord) -> bool {
         self.1.in_use(record).await || !(self.0)()
     }
+
+    async fn folder_in_use(&self, record: &WorktreeRecord) -> bool {
+        self.1.folder_in_use(record).await || !(self.0)()
+    }
 }
 
 /// The removal of a merged worktree whose conversation is kept: nothing in it may have been used
@@ -166,11 +173,20 @@ pub struct AutoOptions {
     pub idle: Option<Idle>,
     /// The stamp of the work the user agreed to lose with it ([`Worktrees::inspected`]): any other work keeps it.
     pub agreed: Option<String>,
+    /// Its conversation works elsewhere: only what runs in the folder keeps it, not that it is open.
+    pub owner_elsewhere: bool,
 }
 
 impl Default for AutoOptions {
     fn default() -> Self {
-        Self { in_use: Arc::new(NeverInUse), preserve_branch: false, final_check_timeout: FINAL_DIRTY_CHECK_TIMEOUT, idle: None, agreed: None }
+        Self {
+            in_use: Arc::new(NeverInUse),
+            preserve_branch: false,
+            final_check_timeout: FINAL_DIRTY_CHECK_TIMEOUT,
+            idle: None,
+            agreed: None,
+            owner_elsewhere: false,
+        }
     }
 }
 
@@ -1188,10 +1204,25 @@ impl Worktrees {
         Ok(Some(json!({ "branch": branch, "head": head, "installed": installed, "links": links })))
     }
 
-    /// Whether a session that keeps the worktree was used after `before`.
+    /// Whether a session that works in the checkout did so after `before`; sessions nobody can list may have.
     pub(crate) async fn sessions_used_since(&self, record: &WorktreeRecord, idle: &Idle) -> bool {
-        let ids: Vec<String> = record.owner_session_id.iter().chain(record.shared_session_ids.iter()).cloned().collect();
-        idle.sessions.activity(&ids).await.values().any(|activity| activity.last_active_at.is_some_and(|at| at > idle.before))
+        let Ok(places) = idle.sessions.places().await else { return true };
+        worked_in(std::slice::from_ref(record), &places).values().any(|at| *at > idle.before)
+    }
+
+    /// Whether somebody who can go on in the checkout at any time has it open: another core, or the conversation that opened it
+    /// unless it works elsewhere.
+    pub(crate) async fn opened(
+        &self,
+        record: &WorktreeRecord,
+        live: &HashSet<String>,
+        places: &[SessionPlace],
+        cancel: &CancellationToken,
+    ) -> Result<bool, ScmFailure> {
+        let lease = self.read_owner_lease(record, cancel).await?;
+        let alive = lease.as_ref().and_then(|lease| lease.owner.pid).is_some_and(|pid| pid_alive_or_unknown(Some(pid)));
+        let open = alive || record.owner_session_id.as_ref().is_some_and(|id| live.contains(id));
+        Ok(self.lease_holds(lease.as_ref()) || open && owner_works_in(record, places))
     }
 
     /// Keeps new work out of the folder and refuses while anything runs there. `None`: nothing
@@ -1224,7 +1255,8 @@ impl Worktrees {
             return Ok(Err(kept(KeepReason::Changed)));
         }
         let current = self.read_owner_lease(checked, cancel).await?;
-        let held = if options.idle.is_some() {
+        let by_folder = options.idle.is_some() || options.owner_elsewhere;
+        let held = if by_folder {
             self.lease_holds(current.as_ref())
         } else {
             current.as_ref().and_then(|lease| lease.owner.pid).is_some_and(|pid| pid_alive_or_unknown(Some(pid)))
@@ -1238,7 +1270,7 @@ impl Worktrees {
             Err(error) => return Err(error),
         };
         // With nobody to ask who works in the folder, an open owner may.
-        let busy = if options.idle.is_some() && users.is_some() { options.in_use.folder_in_use(checked).await } else { options.in_use.in_use(checked).await };
+        let busy = if by_folder && users.is_some() { options.in_use.folder_in_use(checked).await } else { options.in_use.in_use(checked).await };
         if busy || self.process_in(checked, cancel).await?.is_some() {
             return Ok(Err(kept(KeepReason::InUse)));
         }
@@ -1478,13 +1510,13 @@ impl Worktrees {
     /// Removes a worktree whose owner is gone, on an explicit request: its retention is read
     /// again under the lock, so an owner that came back or a session the store still keeps it
     /// for refuses. `allow_retained` (the user deleting it from the list): a retained session
-    /// no longer protects it; a live owner or another session's shared reference still does.
+    /// no longer protects it; one that has it open or another session's shared reference still does.
     pub async fn remove_orphaned(
         &self,
         entry_id: &str,
         force: bool,
         live: &HashSet<String>,
-        retained: &HashSet<String>,
+        sessions: &Arc<dyn SessionSource>,
         allow_retained: bool,
         cancel: &CancellationToken,
     ) -> Result<Value, ScmFailure> {
@@ -1493,8 +1525,10 @@ impl Worktrees {
         let _lock = opened.lock_repository().await?;
         let mut current =
             self.record(cancel, entry_id).await?.filter(|r| !is_snapshot(r)).ok_or_else(|| errors::missing(Some(entry_id.to_owned()), None, None))?;
-        let (owner_live, _, removable) = self.retention_of(&current, live, retained, cancel).await?;
-        if owner_live {
+        let retained = sessions.stored_session_ids().await?;
+        let (owner_live, _, removable) = self.retention_of(&current, live, &retained, cancel).await?;
+        let open = if allow_retained { self.opened(&current, live, &sessions.places().await?, cancel).await? } else { owner_live };
+        if open {
             return Err(errors::busy_with(errors::RefusalReason::WorkspaceLease.wire(), None, Some(entry_id.to_owned()), None));
         }
         let request = RemoveRequest { entry_id: entry_id.to_owned(), force, session_id: current.owner_session_id.clone(), ..RemoveRequest::default() };
@@ -1558,7 +1592,7 @@ impl Worktrees {
         }
     }
 
-    /// Removes the worktree `entry_id` the user chose among others. One the user keeps stays, and one its owner has open, both
+    /// Removes the worktree `entry_id` the user chose among others. One the user keeps stays, and one its owner works in, both
     /// read under the lock. It is verified like any the cleanup takes: under its hold, against any work but the one whose stamp the
     /// user agreed to (`agreed`), users and repositories of its own inside it. `ours`: this core still owns the data folder, asked before anything goes.
     pub async fn remove_chosen(
@@ -1574,14 +1608,14 @@ impl Worktrees {
         let refused = |why: &str| errors::busy_with(why, None, Some(entry_id.to_owned()), Some(why.to_owned()));
         let found = self.record(cancel, entry_id).await?.ok_or_else(missing)?;
         let opened = self.scm().open(&repo_cwd(&found), cancel).await?;
-        let retained = sessions.stored_session_ids().await?;
+        let places = sessions.places().await?;
         let mut current = {
             let _lock = opened.lock_repository().await?;
             let mut current = self.record(cancel, entry_id).await?.filter(|record| !is_snapshot(record)).ok_or_else(missing)?;
             if is_pinned(&current) {
                 return Err(refused("pinned"));
             }
-            if self.retention_of(&current, &live(), &retained, cancel).await?.0 {
+            if self.opened(&current, &live(), &places, cancel).await? {
                 return Err(refused("in-use"));
             }
             self.assert_recovery_stores_clear(&current, cancel).await?;
@@ -1613,6 +1647,7 @@ impl Worktrees {
             in_use: Arc::new(InUseOrNotOurs(ours.clone(), JobsInUse { sessions: sessions.clone(), live: HashSet::new(), current_live: live.clone() })),
             preserve_branch: !self.current_settings().await.delete_branch,
             agreed,
+            owner_elsewhere: !owner_works_in(&current, &places),
             ..AutoOptions::default()
         };
         self.remove_verified(&mut current, &options, cancel).await?.ok_or_else(missing)

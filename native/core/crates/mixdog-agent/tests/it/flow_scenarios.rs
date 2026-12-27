@@ -529,7 +529,7 @@ impl SpawnAdmission for SpawnHost {
         let holder = s(&self.scenario, "lockOwner");
         owners.iter().any(|o| *o == holder).then(|| lock(&self.shared.workspace_lock).clone()).flatten()
     }
-    fn enter_worker_spawn(&self, _: &[String]) -> Result<Box<dyn Send>, String> {
+    fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
         Ok(Box::new(()))
     }
 }
@@ -1616,7 +1616,7 @@ async fn isolated_worker_multiturn_tag_reuse_and_kept_copy_continuation_through_
         fn workspace_cwd_lock(&self, _: &[String]) -> Option<String> {
             None
         }
-        fn enter_worker_spawn(&self, _: &[String]) -> Result<Box<dyn Send>, String> {
+        fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
             Ok(Box::new(()))
         }
     }
@@ -2136,7 +2136,7 @@ async fn same_tag_respawn_and_integrate_serialize_admission_and_reservation() {
         fn workspace_cwd_lock(&self, _: &[String]) -> Option<String> {
             None
         }
-        fn enter_worker_spawn(&self, _: &[String]) -> Result<Box<dyn Send>, String> {
+        fn enter_worker_spawn(&self, _: &[String], _: &str) -> Result<Box<dyn Send>, String> {
             Ok(Box::new(()))
         }
     }

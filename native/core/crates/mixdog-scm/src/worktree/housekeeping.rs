@@ -278,7 +278,7 @@ mod tests {
         let journals = data.join(mixdog_workspace::recovery::JOURNALS_DIR);
         let staged = data.join("desktop").join(EDITOR_RECOVERY).join(&digest);
         let current = journals.join(&digest);
-        let mut record = crate::worktree::retention::test_record(&checkout);
+        let mut record = crate::worktree::registry::test_record(&checkout);
         record.extra.insert("editorRecoveryStores".into(), serde_json::json!([{ "root": root, "directory": old }]));
         let descriptor = record.extra.clone();
         std::fs::create_dir_all(&staged).unwrap();
@@ -300,7 +300,7 @@ mod tests {
         let root = checkout.join("proj");
         let digest: String = Sha256::digest(resolved_text(&root).as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
         let store = dir.path().join("data").join(EDITOR_RECOVERY).join(digest);
-        let mut record = crate::worktree::retention::test_record(&checkout);
+        let mut record = crate::worktree::registry::test_record(&checkout);
         record.extra.insert("editorRecoveryStores".into(), serde_json::json!([{ "root": root, "directory": store }]));
         assert_eq!(retained_store(&record, &dir.path().join("data").join(mixdog_workspace::recovery::JOURNALS_DIR)), None);
         std::fs::create_dir_all(&store).unwrap();

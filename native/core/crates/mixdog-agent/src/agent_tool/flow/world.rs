@@ -135,8 +135,8 @@ pub trait SpawnAdmission: Send + Sync {
     fn workspace_cwd_lock(&self, owner_ids: &[String]) -> Option<String>;
     /// `enterWorkerSpawn(ownerIds)`: held while a worker is prepared, so no Lead workspace
     /// transition runs in the meantime; refused (Node throws) while one of those Leads' workspace
-    /// changes, with the refusal's message.
-    fn enter_worker_spawn(&self, owner_ids: &[String]) -> Result<Box<dyn Send>, String>;
+    /// changes, with the refusal's message. `cwd`: the folder the worker is to work in, which no removal takes meanwhile.
+    fn enter_worker_spawn(&self, owner_ids: &[String], cwd: &str) -> Result<Box<dyn Send>, String>;
 }
 
 /// A worker session reused by a `send`, and the manager and surface that hold it.

@@ -284,7 +284,7 @@ impl Inner {
     }
 
     /// Validate the removal first (a dirty or unmerged worktree without `force` refuses with
-    /// the session untouched), then return the session to its project folder, release the live
+    /// the session untouched, as does one somebody else works in), then return the session to its project folder, release the live
     /// lease and remove. A removal that still fails puts the session back exactly.
     async fn remove_retained(
         self: &Arc<Self>,
@@ -301,9 +301,13 @@ impl Inner {
         } else {
             None
         };
-        if let Some(entry) = &entry {
-            self.ops.assert_removable(&entry.id, force, session, cancel).await?;
-        }
+        let _unused = match &entry {
+            Some(entry) => {
+                self.ops.assert_removable(&entry.id, force, session, cancel).await?;
+                Some(self.take_unused(std::path::Path::new(&entry.path), Some(session), true).await?)
+            }
+            None => None,
+        };
         let mut result = json!({ "revision": previous.revision, "workspace": previous.to_value() });
         if previous.is_bound() {
             let project = self.ops.inspect(&previous.project_path, cancel).await?;

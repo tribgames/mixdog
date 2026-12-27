@@ -2290,6 +2290,13 @@ impl SessionDirectory {
         !matches!(queued, Ok(Ok(queued)) if queued.is_empty())
     }
 
+    /// Whether thread `id` goes on without anybody asking: [`Self::turn_ahead`], a wake handed to it that began no turn yet, or work it
+    /// left in the background.
+    pub async fn goes_on(&self, id: &ThreadId) -> bool {
+        let woken = || self.handle(id).is_some_and(|handle| handle.cell.wake_handoff.load(std::sync::atomic::Ordering::SeqCst) != 0);
+        woken() || self.turn_ahead(id).await || self.thread_or_its_work_running(id).await
+    }
+
     /// Whether session `parent` had its chance to read what was reported to it by `ended` (epoch ms): it ended a turn after that
     /// and has none to come, or it is gone.
     pub async fn heard_by(&self, parent: &ThreadId, ended: f64) -> bool {

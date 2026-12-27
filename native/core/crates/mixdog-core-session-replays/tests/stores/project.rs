@@ -9,7 +9,6 @@
 //! test fails when a recorded step is never replayed.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests drive git and the disk directly")]
 
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -28,7 +27,7 @@ use mixdog_mcp::permissions::PolicyIo;
 use mixdog_protocol::Origin;
 use mixdog_rt::CancellationToken;
 use mixdog_scm::error::ScmFailure;
-use mixdog_scm::worktree::maintenance::SessionActivity;
+use mixdog_scm::worktree::maintenance::SessionPlace;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::maintenance::ShellJob;
 use serde_json::Map;
@@ -87,8 +86,8 @@ impl SessionSource for Sessions {
         None
     }
 
-    async fn activity(&self, _ids: &[String]) -> HashMap<String, SessionActivity> {
-        HashMap::new()
+    async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
+        Ok(Vec::new())
     }
 
     async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {

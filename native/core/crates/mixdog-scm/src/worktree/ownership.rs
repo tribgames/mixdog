@@ -284,10 +284,4 @@ impl Worktrees {
         .await??;
         Ok(json!({ "released": true }))
     }
-
-    /// Whether a runtime still holds the worktree: the owner's or a sharer's lease whose
-    /// process is alive or cannot be told dead.
-    pub async fn owner_live(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
-        Ok(self.leases_of(record, cancel).await?.iter().any(|lease| pid_alive_or_unknown(lease.owner.pid)))
-    }
 }

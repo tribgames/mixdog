@@ -24,6 +24,8 @@ pub struct SessionView {
     pub workspace: Option<Value>,
     /// The desktop metadata's Project path when its classification is `project`.
     pub desktop_project: Option<String>,
+    /// A sub-agent's: when it last worked in its folder or was put there (epoch ms).
+    pub agent_since: Option<i64>,
 }
 
 /// What `assertLeadIdle` reads: the Lead's turn, its workers and jobs, and the background
@@ -121,6 +123,10 @@ pub trait WorkspaceHost: Send + Sync + 'static {
 
     /// The folders the running terminals were started in.
     async fn terminal_folders(&self) -> Vec<String>;
+
+    /// Those of the idle sessions `session_ids` that go on without anybody asking: a turn is still to come, a wake is on its way, or
+    /// what they left in the background still runs.
+    async fn unfinished(&self, session_ids: Vec<String>) -> Vec<String>;
 
     /// Running background shell jobs owned by any of `session_ids`.
     async fn shell_job_count(&self, session_ids: &[String]) -> u64;

@@ -9,7 +9,7 @@
     "idempotentHint": false,
     "openWorldHint": false
   },
-  "description": "Mixdog-managed Git worktrees; run ordinary git in shell (shell allows only git worktree list). enter: create/re-enter and move session into it; return: back to Project (kept); add: managed branch checkout, session stays; snapshot: turn-scoped read-only commit checkout for comparisons (removed at turn end); list; prune: remove clean, merged, unretained worktrees. merge (into recorded target) and remove only on user request. On WORKTREE_DIRTY_CHOICE or WORKTREE_LARGE_REPO_CONFIRM, ask the user and retry with carry or confirm_large.",
+  "description": "Mixdog-managed Git worktrees; ordinary git: shell (shell allows only git worktree list). When the user asks for a worktree: enter creates/re-enters it and moves session in, add checks out a branch, session stays. return: back to Project (kept); snapshot: turn-scoped read-only commit checkout; list; prune: remove unused. On user request: merge (into recorded target), remove; remove also what this session opened once merged and clean. WORKTREE_DIRTY_CHOICE or WORKTREE_LARGE_REPO_CONFIRM: ask user, retry with carry or confirm_large.",
   "inputSchema": {
     "type": "object",
     "properties": {
@@ -61,6 +61,13 @@
       "path": {
         "type": "string",
         "description": "remove: the managed worktree at this path."
+      },
+      "paths": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "remove: several at once, each on its own; never with force."
       },
       "force": {
         "type": "boolean",

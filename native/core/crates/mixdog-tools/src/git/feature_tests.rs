@@ -2,7 +2,6 @@
 //! name what does not belong together, and the session transitions a Lead sends to its runtime (scripted here).
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "the test builds real repositories with blocking filesystem and process calls")]
 
-use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -22,7 +21,7 @@ use mixdog_protocol::ToolCallId;
 use mixdog_protocol::TurnId;
 use mixdog_scm::engine::Scm;
 use mixdog_scm::error::ScmFailure;
-use mixdog_scm::worktree::maintenance::SessionActivity;
+use mixdog_scm::worktree::maintenance::SessionPlace;
 use mixdog_scm::worktree::maintenance::SessionSource;
 use mixdog_scm::worktree::maintenance::ShellJob;
 use mixdog_scm::worktree::manager::Worktrees;
@@ -267,8 +266,8 @@ impl SessionSource for Stores {
     async fn archived(&self) -> Option<HashSet<String>> {
         None
     }
-    async fn activity(&self, _: &[String]) -> HashMap<String, SessionActivity> {
-        HashMap::new()
+    async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
+        Ok(Vec::new())
     }
     async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {
         Ok(Vec::new())
@@ -389,6 +388,27 @@ async fn a_lead_adds_lists_prunes_dry_and_removes_by_path_on_a_real_repository()
     let removed = parsed(&run(&rig, "lead", &rig.ws, remove).await);
     assert_eq!(removed["removed"], true, "{removed}");
     assert!(!path.exists());
+}
+
+/// Several worktrees removed in one call: each is judged alone, and one that is refused neither stops nor undoes the others.
+#[tokio::test]
+async fn several_worktrees_are_removed_in_one_call_each_with_its_own_outcome() {
+    let rig = rig();
+    let mut paths = Vec::new();
+    for branch in ["one", "busy", "two"] {
+        let add = json!({"action": "add", "branch": branch, "create": true});
+        let added = parsed(&text_of(rig.tool.call(&context(&rig.ws, "lead", branch), add).await));
+        paths.push(PathBuf::from(added["path"].as_str().unwrap()));
+    }
+    std::fs::write(paths[1].join("draft.txt"), "mine").unwrap();
+    let asked = json!([paths[0], paths[1], "../nowhere", paths[2], paths[0]]);
+    let told = parsed(&run(&rig, "lead", &rig.ws, json!({"action": "remove", "paths": asked})).await);
+    let results = told["results"].as_array().unwrap();
+    let outcomes: Vec<_> = results.iter().map(|row| (row["ok"].as_bool().unwrap(), row["code"].as_str())).collect();
+    assert_eq!(outcomes, [(true, None), (false, Some("WORKTREE_DIRTY")), (false, None), (true, None)], "{told}");
+    assert_eq!((&told["ok"], &results[0]["removed"], &results[1]["path"]), (&json!(false), &json!(true), &json!(paths[1])));
+    assert!(results[2]["error"].as_str().unwrap().contains("is not a Mixdog-managed worktree"), "{told}");
+    assert_eq!(paths.iter().map(|path| path.exists()).collect::<Vec<_>>(), [false, true, false]);
 }
 
 /// A delegated worker lists and makes its own read-only snapshot (held by its session); it creates no branch worktree,
@@ -571,7 +591,8 @@ fn the_lead_and_worker_definitions_differ_as_their_permissions_do() {
     assert_eq!(agent.input_schema["properties"]["action"]["enum"], json!(["list", "snapshot"]));
     let keys = |spec: &ToolSpec| -> Vec<String> { spec.input_schema["properties"].as_object().unwrap().keys().cloned().collect() };
     assert_eq!(keys(agent), ["action", "commit", "confirm_large", "repository"]);
-    for key in ["session_id", "name", "branch", "create", "start_point", "carry", "commit", "path", "force", "dry_run", "confirm_large", "repository"] {
+    for key in ["session_id", "name", "branch", "create", "start_point", "carry", "commit", "path", "paths", "force", "dry_run", "confirm_large", "repository"]
+    {
         assert!(keys(lead).contains(&key.to_owned()), "the Lead definition offers {key}");
     }
 }

@@ -27,7 +27,7 @@ use crate::golden_tests::scm;
 use crate::worktree::errors;
 use crate::worktree::idle::FolderUsers;
 use crate::worktree::maintenance::CleanupOptions;
-use crate::worktree::maintenance::SessionActivity;
+use crate::worktree::maintenance::SessionPlace;
 use crate::worktree::maintenance::SessionSource;
 use crate::worktree::maintenance::ShellJob;
 use crate::worktree::manager::CreateRequest;
@@ -73,6 +73,10 @@ struct Known {
     stored: HashSet<String>,
     favorites: Option<HashSet<String>>,
     activity: HashMap<String, i64>,
+    /// The worktree each session is bound to.
+    bound: HashMap<String, String>,
+    /// An agent's folder and when it last worked there.
+    agent: Option<(String, i64)>,
     jobs: Vec<ShellJob>,
 }
 
@@ -91,9 +95,16 @@ impl SessionSource for Sessions {
     async fn archived(&self) -> Option<HashSet<String>> {
         None
     }
-    async fn activity(&self, ids: &[String]) -> HashMap<String, SessionActivity> {
+    async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
         let known = self.0.lock().unwrap();
-        ids.iter().filter_map(|id| known.activity.get(id).map(|at| (id.clone(), SessionActivity { last_active_at: Some(*at), title: None }))).collect()
+        let place = |id: &String| SessionPlace {
+            id: id.clone(),
+            worktree_id: known.bound.get(id).cloned(),
+            last_active_at: known.activity.get(id).copied().unwrap_or(0),
+            ..SessionPlace::default()
+        };
+        let agent = known.agent.clone().map(|(cwd, at)| SessionPlace { id: "agent".into(), cwd: Some(cwd), last_active_at: at, ..SessionPlace::default() });
+        Ok(known.stored.iter().map(place).chain(agent).collect())
     }
     async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {
         Ok(self.0.lock().unwrap().jobs.clone())
@@ -115,7 +126,7 @@ fn owner(session: &str) -> Owner {
     Owner { session_id: session.into(), runtime_token: "this-run".into(), pid: Some(std::process::id()) }
 }
 
-/// One ready worktree of each `(session, name)`, every session stored, open here and holding its lease.
+/// One ready worktree of each `(session, name)`, every session stored, open here, bound to it and holding its lease.
 async fn world<const N: usize>(owners: [(&str, &str); N]) -> (World, [WorktreeRecord; N]) {
     let (guard, data, repo, worktrees, records, cancel) = managed_worktrees(owners).await;
     let users = Arc::new(Users::default());
@@ -124,11 +135,12 @@ async fn world<const N: usize>(owners: [(&str, &str); N]) -> (World, [WorktreeRe
         worktrees.claim_owner(&record.id, owner(session), &cancel).await.unwrap();
     }
     let stored = owners.iter().map(|(session, _)| (*session).to_owned()).collect();
-    let known = Arc::new(Sessions(Mutex::new(Known { stored, favorites: Some(HashSet::new()), ..Known::default() })));
+    let bound = owners.iter().zip(&records).map(|((session, _), record)| ((*session).to_owned(), record.id.clone())).collect();
+    let known = Arc::new(Sessions(Mutex::new(Known { stored, bound, favorites: Some(HashSet::new()), ..Known::default() })));
     let world = World { _guard: guard, data, repo, worktrees, users, known, cancel, began: now_ms() };
     // The notice before the first removal was given long ago.
     std::fs::create_dir_all(world.store()).unwrap();
-    std::fs::write(world.store().join("first-cleanup.json"), r#"{"toldAt":0}"#).unwrap();
+    std::fs::write(world.store().join("first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
     (world, records)
 }
 
@@ -336,6 +348,56 @@ async fn above_the_limit_the_longest_idle_clean_one_goes_after_a_day() {
     assert!([&first, &third].iter().all(|kept| Path::new(&kept.path).exists()));
     assert_eq!(limited(1, 29 * DAY).await["removed"], json!([]));
     assert_eq!(limited(1, 31 * DAY).await["removed"], json!([first.id]), "thirty days are what people have today");
+}
+
+/// A conversation that opened a worktree and works elsewhere neither keeps it by being open nor uses it by going on; an agent that
+/// works in it does. The list, the preview and the plan of a cleanup name what the pass takes.
+#[tokio::test]
+async fn a_worktree_opened_for_others_goes_by_the_use_of_its_folder() {
+    let (world, [first, second]) = world([FIRST, SECOND]).await;
+    let (later, inside) = (25 * HOUR, Path::new(&second.path).join("src").to_string_lossy().into_owned());
+    world.know(|known| {
+        known.bound.clear();
+        known.activity = [("s1".to_owned(), world.began + later), ("s2".to_owned(), world.began + later)].into();
+        known.agent = Some((inside, world.began + 2 * HOUR));
+    });
+    let options = world.at(later);
+    let row = async |record: &WorktreeRecord| {
+        let rows = world.worktrees.list_with_retention(&world.sessions(), &options.live, false, options.now, &world.cancel).await.unwrap();
+        rows.into_iter().find(|row| row["id"] == record.id.as_str()).unwrap()
+    };
+    // The list goes by the usual thirty days.
+    assert_eq!((&row(&first).await["ownerLive"], &row(&first).await["removable"]), (&json!(false), &json!(false)));
+    let month = CleanupOptions { now: world.began + 30 * DAY + HOUR, ..options.clone() };
+    let rows = world.worktrees.list_with_retention(&world.sessions(), &month.live, true, month.now, &world.cancel).await.unwrap();
+    let told =
+        |record: &WorktreeRecord| rows.iter().find(|row| row["id"] == record.id.as_str()).map(|row| (row["removable"].clone(), row["cleanupReason"].clone()));
+    assert_eq!(told(&first), Some((json!(true), json!("age"))));
+    assert_eq!(told(&second), Some((json!(false), Value::Null)));
+
+    let (ids, _) = world.worktrees.preview_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap();
+    assert_eq!(ids, [first.id.clone()]);
+    assert_eq!(world.worktrees.plan_worktree_cleanup(&world.sessions(), &options, &world.cancel).await.unwrap(), HashSet::from([first.id.clone()]));
+    assert_eq!(world.pass(later).await["removed"], json!([first.id]));
+    assert_eq!(world.pass(27 * HOUR).await["removed"], json!([second.id]), "a day after the agent");
+}
+
+/// An agent goes on only in the worktree it worked in: not where that is gone, and not in another one at the same place.
+#[tokio::test]
+async fn an_agent_goes_on_only_in_the_worktree_it_worked_in() {
+    let (world, [first]) = world([FIRST]).await;
+    let (path, worked) = (PathBuf::from(&first.path), world.began);
+    let goes_on = async |cwd: &Path, since: i64| world.worktrees.checkout_for_agent(cwd, since, &world.cancel).await.map_err(|refused| refused.code());
+    assert_eq!(goes_on(&path, worked).await, Ok(()));
+    assert_eq!(goes_on(&world.repo.join("gone"), worked).await, Ok(()), "not a worktree of ours");
+    let missing = Err(Some(errors::WORKTREE_MISSING));
+    assert_eq!(goes_on(&path.join("gone"), worked).await, missing);
+    assert_eq!(goes_on(&path, first.created_at - 1).await, missing, "made after the agent worked there");
+    assert_eq!(world.pass(25 * HOUR).await["removed"], json!([first.id]));
+    assert_eq!(goes_on(&path, worked).await, missing);
+    assert!(!path.exists(), "nor does the agent make it again");
+    restored(world.turn(&path, "s1").await.unwrap());
+    assert_eq!(goes_on(&path, worked).await, Ok(()), "its conversation does");
 }
 
 /// Rules 1 and 3: whatever may be work, and every use, keeps the checkout. Each case is undone again, and the checkout that was
@@ -1108,13 +1170,13 @@ async fn a_chosen_worktree_goes_with_what_the_user_agreed_to_lose_and_no_more() 
 }
 
 /// Nothing goes before a day has passed over the notice of how many worktrees it is about: neither on a full volume, nor while no app
-/// was there to show it, nor by an earlier version's notice.
+/// was there to show it, nor by the notice an earlier rule gave, which was about fewer.
 #[tokio::test]
 async fn the_first_cleanup_is_announced_and_waits_for_a_day() {
     let (world, [first, second]) = world([FIRST, SECOND]).await;
     std::fs::write(Path::new(&second.path).join("draft.txt"), "mine").unwrap();
     let marker = world.store().join("first-cleanup.json");
-    std::fs::write(&marker, r#"{"noticedAt":0}"#).unwrap();
+    std::fs::write(&marker, r#"{"toldAt":0}"#).unwrap();
     let (told, shown): (Arc<Mutex<Vec<usize>>>, Arc<AtomicBool>) = Default::default();
     let at = |later: i64| {
         let (sink, shown) = (told.clone(), shown.clone());

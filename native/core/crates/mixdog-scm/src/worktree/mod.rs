@@ -27,7 +27,6 @@ pub mod registry;
 pub mod release;
 pub mod removal;
 pub mod restore;
-pub mod retention;
 pub mod review_bases;
 pub mod settings;
 pub mod setup_claim;

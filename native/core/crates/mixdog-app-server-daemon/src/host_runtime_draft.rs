@@ -255,7 +255,8 @@ impl HostRuntime for LiveHostRuntime {
     }
 
     async fn running_jobs(&self) -> Vec<JobCwd> {
-        self.shells.tasks().host_state().jobs.iter().map(|row| JobCwd { cwd: row.cwd.clone(), terminal: false }).collect()
+        // Every one: the desktop strip (`host_state`) holds the newest 60.
+        self.shells.tasks().list().into_iter().filter(|row| row.reserves_folder()).map(|row| JobCwd { cwd: row.cwd, terminal: false }).collect()
     }
 
     async fn terminal_folders(&self) -> Vec<String> {

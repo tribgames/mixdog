@@ -434,13 +434,14 @@ impl SpawnFlowImpl {
         isolated: Option<IsolatedWorkerInfo>,
         inherited_cwd: bool,
     ) -> Result<PreparedSpawn, String> {
-        if isolated.is_none() {
-            self.worker_cwd(args, caller_cwd, context, inherited_cwd)?;
-        }
+        let folder = match &isolated {
+            Some(info) => info.worktree_root.clone(),
+            None => self.worker_cwd(args, caller_cwd, context, inherited_cwd)?,
+        };
         self.registry.refresh_tags_from_sessions(false, &context.scope()).await?;
         // Shared admission with Lead workspace transitions: no spawn is prepared while the
         // Lead's workspace changes, no transition starts mid-spawn.
-        let _leave = self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()])?;
+        let _leave = self.admission.enter_worker_spawn(&[context.owner_id(), context.caller_id()], &folder)?;
         let plan = self.resolve_spawn_plan_with_config(args, caller_cwd, context, pre_resolved, isolated, inherited_cwd).await?;
         let spec = self.spawn_session_spec(&plan, args, context);
         let Created { session, effective_cwd } = self.create_spawned_session(&plan, &spec).await?;

@@ -56,11 +56,19 @@ impl Inner {
     }
 
     /// The turn runs in the folder it had: one the idle cleanup took is made again there, and one that cannot be refuses
-    /// the turn as a session in recovery does.
+    /// the turn as a session in recovery does. A sub-agent's is never made again for it.
     async fn ensure_checkout(&self, session: &str, view: &SessionView, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         let Some(cwd) = [Some(view.runtime_cwd.as_str()), view.cwd.as_deref()].into_iter().flatten().find(|cwd| !cwd.is_empty()) else {
             return Ok(());
         };
+        if let Some(since) = view.agent_since {
+            return self.ops.wt.checkout_for_agent(std::path::Path::new(cwd), since, cancel).await.map_err(|failure| match failure.detail().cloned() {
+                Some(detail) if failure.code() == Some(errors::WORKTREE_MISSING) => {
+                    ScmFailure::coded_with_message(errors::WORKTREE_MISSING, detail, agent_folder_refusal(cwd))
+                }
+                _ => failure,
+            });
+        }
         match self.ops.wt.checkout_for_turn(std::path::Path::new(cwd), &self.ops.owner(session), cancel).await {
             Ok(restore::Checkout::Restored(record)) => {
                 self.ops.make_dir(cwd, cancel).await?;

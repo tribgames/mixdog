@@ -1061,8 +1061,8 @@ impl crate::worktree::maintenance::SessionSource for Sessions {
     async fn archived(&self) -> Option<std::collections::HashSet<String>> {
         None
     }
-    async fn activity(&self, _: &[String]) -> std::collections::HashMap<String, crate::worktree::maintenance::SessionActivity> {
-        Default::default()
+    async fn places(&self) -> Result<Vec<crate::worktree::maintenance::SessionPlace>, crate::error::ScmFailure> {
+        Ok(Vec::new())
     }
     async fn running_jobs(&self) -> Result<Vec<crate::worktree::maintenance::ShellJob>, crate::error::ScmFailure> {
         Ok(self.jobs.clone())
@@ -1092,9 +1092,9 @@ impl crate::worktree::maintenance::SessionSource for CountedSessions {
         self.touch();
         None
     }
-    async fn activity(&self, _: &[String]) -> std::collections::HashMap<String, crate::worktree::maintenance::SessionActivity> {
+    async fn places(&self) -> Result<Vec<crate::worktree::maintenance::SessionPlace>, crate::error::ScmFailure> {
         self.touch();
-        Default::default()
+        Ok(Vec::new())
     }
     async fn running_jobs(&self) -> Result<Vec<crate::worktree::maintenance::ShellJob>, crate::error::ScmFailure> {
         self.touch();
@@ -1132,7 +1132,7 @@ async fn the_cleanup_pass_removes_unretained_work_but_not_what_a_job_or_a_stored
     use crate::worktree::settings::WorktreeSettings;
     let (_guard, data, _repo, worktrees, [first, second], cancel) = managed_worktrees([FIRST, SECOND]).await;
     // The notice before the first removal was given long ago.
-    std::fs::write(data.path().join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0}"#).unwrap();
+    std::fs::write(data.path().join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
     let off = CleanupOptions { settings: Some(WorktreeSettings { auto_cleanup: false, ..WorktreeSettings::default() }), ..CleanupOptions::default() };
     // The final status check is bounded and a check that runs out is `busy`; the bound is lifted
     // so a slow `git status` on a loaded machine cannot turn the removal below into a `busy` keep.
@@ -1191,7 +1191,7 @@ async fn a_registered_recovery_store_keeps_its_worktree_through_a_restart_until_
     // A descriptor outside the scope rules is refused, not recorded.
     let stray = worktrees.with_recovery_store(checkout, data.path(), RecoveryAction::Inspect, || async { Ok(()) }, &cancel).await.unwrap_err();
     assert_eq!(stray.code(), Some(crate::worktree::errors::WORKTREE_FILE_RECOVERY));
-    std::fs::write(data.path().join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0}"#).unwrap();
+    std::fs::write(data.path().join("worktrees-v1/first-cleanup.json"), r#"{"toldAt":0,"rule":2}"#).unwrap();
     // The restart pass finds no stored session for it, but the retained record stops the removal.
     let sessions: std::sync::Arc<dyn SessionSource> = std::sync::Arc::new(Sessions { stored: Default::default(), jobs: Vec::new() });
     let options = CleanupOptions { settings: Some(crate::worktree::settings::WorktreeSettings::default()), ..CleanupOptions::default() };

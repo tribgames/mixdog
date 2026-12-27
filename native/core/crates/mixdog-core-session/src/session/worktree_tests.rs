@@ -12,7 +12,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use mixdog_scm::engine::Scm;
-use mixdog_scm::worktree::maintenance::SessionActivity;
+use mixdog_scm::worktree::maintenance::SessionPlace;
 use mixdog_scm::worktree::maintenance::ShellJob;
 use mixdog_scm::worktree::manager::Retention;
 use mixdog_scm::worktree::registry::WorktreeRecord;
@@ -64,8 +64,8 @@ impl SessionSource for StoresLead {
     async fn archived(&self) -> Option<std::collections::HashSet<String>> {
         None
     }
-    async fn activity(&self, _: &[String]) -> HashMap<String, SessionActivity> {
-        HashMap::new()
+    async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
+        Ok(Vec::new())
     }
     async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {
         Ok(Vec::new())
@@ -373,6 +373,10 @@ pub struct HostState {
     pub stored: Vec<LiveSession>,
     /// The folders running terminals were started in.
     pub terminals: Vec<String>,
+    /// The idle sessions that go on without anybody asking.
+    pub unfinished: Vec<String>,
+    /// The session is a sub-agent that last worked in its folder then.
+    pub agent_since: Option<i64>,
 }
 struct FakeHost {
     state: Arc<Mutex<HostState>>,
@@ -394,6 +398,7 @@ impl WorkspaceHost for FakeHost {
             runtime_cwd: state.cwd.clone(),
             workspace: state.workspace.clone(),
             desktop_project: None,
+            agent_since: state.agent_since,
         })
     }
 
@@ -429,6 +434,11 @@ impl WorkspaceHost for FakeHost {
 
     async fn terminal_folders(&self) -> Vec<String> {
         self.state.lock().unwrap().terminals.clone()
+    }
+
+    async fn unfinished(&self, session_ids: Vec<String>) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        session_ids.into_iter().filter(|id| state.unfinished.contains(id)).collect()
     }
 
     async fn shell_job_count(&self, _session_ids: &[String]) -> u64 {
@@ -761,10 +771,11 @@ async fn project_branch_admission_refuses_folders_other_sessions_use() {
         vec![LiveSession { id: "other".into(), cwd: Some(rig.repo.join("sub").to_string_lossy().into_owned()), active: true, ..LiveSession::default() }];
     let refused = admission.admit(&folders, false).await.err().unwrap();
     assert_eq!(refused.code(), Some("WORKTREE_BUSY_JOBS"));
-    // An idle session only blocks a removal.
+    assert!(admission.admit(&folders, true).await.is_err());
+    // An idle session blocks neither, and a removal is told that it has its place there.
     rig.state.lock().unwrap().live[0].active = false;
     assert!(admission.admit(&folders, false).await.is_ok());
-    assert!(admission.admit(&folders, true).await.is_err());
+    assert_eq!(admission.admit(&folders, true).await.unwrap().retained_session_ids, ["other"]);
 }
 #[tokio::test]
 async fn a_recovery_session_refuses_its_turn_and_a_creation_intent_provisions_at_the_first_turn() {
@@ -944,10 +955,10 @@ fn the_spawn_admission_is_the_workspace_gate() {
     let rig = rig();
     let owners = ["lead".to_owned(), "worker".to_owned()];
     let transition = rig.ws.gate().begin_transition("lead", "tx").unwrap();
-    let refused = rig.ws.enter_worker_spawn(&owners).err();
+    let refused = rig.ws.enter_worker_spawn(&owners, "/p").err();
     assert_eq!(refused.as_deref(), Some("The Lead workspace is changing; spawn the worker after it settles."));
     drop(transition);
-    let held = rig.ws.enter_worker_spawn(&owners).expect("admitted once the transition left");
+    let held = rig.ws.enter_worker_spawn(&owners, "/p").expect("admitted once the transition left");
     assert!(rig.ws.gate().begin_transition("lead", "tx2").is_err(), "no transition while the spawn is held");
     drop(held);
     assert_eq!(rig.ws.workspace_cwd_lock(&owners), None);
@@ -1001,6 +1012,7 @@ mod raw_git_worktree_guard_tests {
                 runtime_cwd: s.cwd.clone(),
                 workspace: s.workspace.clone(),
                 desktop_project: None,
+                agent_since: None,
             })
         }
 
@@ -1050,6 +1062,10 @@ mod raw_git_worktree_guard_tests {
             Vec::new()
         }
 
+        async fn unfinished(&self, _session_ids: Vec<String>) -> Vec<String> {
+            Vec::new()
+        }
+
         async fn shell_job_count(&self, _session_ids: &[String]) -> u64 {
             0
         }
@@ -1096,8 +1112,8 @@ mod raw_git_worktree_guard_tests {
         async fn archived(&self) -> Option<HashSet<String>> {
             None
         }
-        async fn activity(&self, _: &[String]) -> HashMap<String, SessionActivity> {
-            HashMap::new()
+        async fn places(&self) -> Result<Vec<SessionPlace>, ScmFailure> {
+            Ok(Vec::new())
         }
         async fn running_jobs(&self) -> Result<Vec<ShellJob>, ScmFailure> {
             Ok(Vec::new())

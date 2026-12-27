@@ -513,7 +513,9 @@ impl Worktrees {
         if let Some(record) = &record {
             let own = std::process::id();
             let leases = self.leases_of(record, cancel).await?;
-            if leases.iter().any(|l| pid_alive_or_unknown(l.owner.pid) && (removing || l.owner.pid != Some(own))) {
+            // The admission of a removal names the sessions that have their place in the folder.
+            let stays = |session: &String| removing && admitted.retained_session_ids.contains(session);
+            if leases.iter().any(|l| pid_alive_or_unknown(l.owner.pid) && (l.owner.pid != Some(own) || stays(&l.owner.session_id))) {
                 return Err(errors::busy(errors::RefusalReason::WorkspaceLease));
             }
         }

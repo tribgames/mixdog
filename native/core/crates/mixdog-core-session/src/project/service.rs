@@ -362,8 +362,8 @@ impl ProjectService {
         self.worktrees.remove_chosen(id, agreed, &self.sessions, &self.live, ours, cancel).await
     }
 
-    /// Delete managed worktree `entryId` from the worktree list, whoever owns it: a live owner or a
-    /// session or background command working in the folder refuses; dirty or unmerged work needs
+    /// Delete managed worktree `entryId` from the worktree list, whoever owns it: an owner that has it open or
+    /// whatever works in the folder refuses; dirty or unmerged work needs
     /// `force`.
     pub async fn delete_worktree(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         let input = fields(input, "entryId")?;
@@ -384,11 +384,11 @@ impl ProjectService {
             .find(|row| entry_id.is_some() && row["id"].as_str() == entry_id.as_deref())
             .ok_or_else(|| errors::missing(entry_id.clone(), None, None))?;
         let folder = row["path"].as_str().unwrap_or_default().to_owned();
-        let _admitted = self.workspaces.folder_admission(None).admit(&[PathBuf::from(&folder)], false).await?;
+        let _admitted = self.workspaces.folder_admission(None).admit(&[PathBuf::from(&folder)], true).await?;
         // The scope is read again under the admission, as the callback of `withManagementFolders` does.
         let live = (self.live)();
-        let retained = self.sessions.stored_session_ids().await?;
-        let removed = self.worktrees.remove_orphaned(entry_id.as_deref().unwrap_or_default(), flag(&input, "force"), &live, &retained, true, cancel).await?;
+        let removed =
+            self.worktrees.remove_orphaned(entry_id.as_deref().unwrap_or_default(), flag(&input, "force"), &live, &self.sessions, true, cancel).await?;
         Ok(json!({ "removed": removed, "entryId": entry_id, "path": folder }))
     }
 

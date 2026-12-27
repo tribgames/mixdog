@@ -11,6 +11,13 @@ use mixdog_scm::error::ScmFailure;
 /// `WORKTREE_MISSING` there and only there.
 pub const RECOVERY_TURN_REFUSAL: &str = "The worktree for this session no longer exists; pick a branch or remove the worktree to continue.";
 
+/// The refusal of a sub-agent's turn whose worktree is gone or another one by now, told to the Lead that sent it on.
+pub fn agent_folder_refusal(cwd: &str) -> String {
+    format!(
+        "This agent's worktree at {cwd} is gone, or a newer one took its place; the agent does not go on. Spawn a new agent in an existing folder (worktree add checks out a branch again)."
+    )
+}
+
 const DEFAULTS: [(&str, &str); 23] = [
     ("WORKTREE_BUSY_JOBS", "The session has running jobs; wait for them or stop them before changing its workspace."),
     ("WORKTREE_BRANCH_OCCUPIED", "The branch is checked out in another worktree."),
