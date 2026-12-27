@@ -5886,7 +5886,6 @@
   "Segmented bar": "区切りバー",
   "Select": "選択",
   "Select {{kind}}: {{prompt}}": "{{kind}}を選択: {{prompt}}",
-  "Select a category to list its entries here.": "左でカテゴリを選択すると、ここに項目が表示されます。",
   "Select a project to review changes.": "変更をレビューするプロジェクトを選択してください。",
   "Select account for {{provider}}": "{{provider}} のアカウントを選択",
   "Select all": "すべて選択",

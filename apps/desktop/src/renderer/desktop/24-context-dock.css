@@ -25,12 +25,6 @@
   padding: 18px 20px 20px;
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
-/* The caption between the two sections owned no rule, so it ran to the card
-   edge while the sections stayed on their 22px column. It now rides that column and owns its own bottom band. */
-.context-card > p {
-  margin: 0;
-  padding: 0 22px 20px;
-}
 .context-usage-heading {
   display: flex;
   align-items: flex-end;
@@ -189,193 +183,224 @@
   }
 }
 
-/* Inspector = master/detail. Categories
-   navigate on the left; the right pane always shows the outcome of the last
-   choice, so a click has one obvious destination. Both panes scroll on their
-   own inside the dialog's fixed frame. */
-/* No rule above the panes: the bar's own band separates them. Between the panes runs one hairline that stops 24px short
-   of both ends and fades out there. It
-   is a grid item over the nav's right edge, so its length follows the pane
-   height as the dialog grows, and it never scrolls with the nav's rows. */
+/* Inspector = the block map over the full width, then master/detail: the
+   categories navigate on the left, and the right pane always shows the entries
+   of one of them. Both panes scroll on their own inside the dialog's fixed
+   frame; hairlines part them from the map, the foot and each other. The
+   categories, the entry groups and the pane's head share one row height, and a
+   row's wash runs 8px past its text, as the session panel's rows do.
+   Every hairline has one --context-step (23-route-editor.css) on either side,
+   up to the wash of the chosen row. */
+.context-card {
+  --context-row: 36px;
+  --context-list-pad: var(--context-step);
+  container: context-card / inline-size;
+}
+/* The dialog stands at its full height: eleven categories still fit. */
+@media (min-height: 864px) {
+  .context-card {
+    --context-row: 44px;
+  }
+}
 .context-inspector {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(300px, 5fr) minmax(0, 7fr);
+  /* The categories take what their longest row needs, up to half. */
+  grid-template-columns: fit-content(50%) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
 }
-.context-inspector::after {
-  content: "";
-  grid-column: 1;
-  grid-row: 1;
-  justify-self: end;
-  align-self: center;
-  width: var(--mx-hairline);
-  height: calc(100% - 48px);
-  background: linear-gradient(transparent, var(--mx-border-muted) 12%, var(--mx-border-muted) 88%, transparent);
-  pointer-events: none;
+.context-inspector > .context-block-map {
+  grid-column: 1 / -1;
+  margin: 0 var(--context-inset) var(--context-step);
 }
 .context-inspector-nav,
 .context-inspector-detail {
   min-width: 0;
   min-height: 0;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+}
+.context-inspector-nav {
+  min-width: max(340px, 41cqi);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
-}
-/* The nav is a column whose card is the LAST, growing child: it runs to the
-   pane's bottom edge instead of stopping short and leaving an unframed band
-   under the rows. Rows stay anchored at the top. */
-.context-inspector-nav {
-  grid-column: 1;
-  grid-row: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px 16px 16px 22px;
-}
-.context-inspector-nav > .context-mix-list {
-  flex: 1 0 auto;
-  align-content: start;
+  padding: var(--context-list-pad) calc(var(--context-inset) - var(--mx-scrollbar-gutter)) var(--context-list-pad)
+    var(--context-inset);
 }
 /* The detail pane is a column whose LAST child (list or preview) takes the
    remaining height and scrolls; the bar above it stays put. */
 .context-inspector-detail {
-  grid-column: 2;
-  grid-row: 1;
   display: flex;
   flex-direction: column;
-  padding: 0 22px 16px 16px;
+  padding-top: var(--context-list-pad);
+  border-inline-start: var(--mx-hairline) solid var(--mx-border-muted);
 }
-/* The session's spend under both panes: label faint, figure bright, spacing
-   alone between figures; turns and compactions follow at the same spacing
-   (pushed to the far end they read as a detached group). */
+/* The session's spend under both panes: the label over its figure, nine even
+   columns, a hairline between what is told of the conversation, its tokens and
+   its cache. Where nine do not fit (`data-folded`, ContextBody.tsx), each group
+   is a row of three; a column is never narrower than its figure. */
 .context-session-usage {
   flex: 0 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  /* Seven figures plus the turn count share one line at the dialog's width. */
-  column-gap: 16px;
-  row-gap: 4px;
-  padding: 10px 22px 16px;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
-  font-variant-numeric: tabular-nums;
-}
-.context-session-usage span {
-  white-space: nowrap;
-}
-.context-session-usage strong {
-  color: var(--mx-text);
-  font-weight: var(--mx-weight-semibold);
-}
-.context-session-usage-end {
-  display: inline-flex;
-  gap: 16px;
-}
-.context-inspector .context-block-map {
-  grid-template-columns: repeat(16, minmax(0, 1fr));
-  gap: 3px;
-}
-.context-inspector .context-block-map i {
-  min-height: 12px;
-}
-/* Category list rides the popup action plate — one
-   framed card with hairline-separated rows, the same plate the Compact
-   button uses, so it reads as a control group and not loose text. */
-.context-mix-list {
   display: grid;
-  gap: 0;
-  overflow: hidden;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-popup-action-bg);
-  box-shadow: var(--mx-popup-action-ring);
-}
-.context-mix-list > .context-mix-row {
-  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.context-mix-remainder {
-  display: grid;
-  background: var(--mx-bg-layer-1);
-}
-.context-mix-remainder .context-mix-row + .context-mix-row {
+  grid-template-columns: repeat(3, minmax(min-content, 1fr));
+  gap: 12px 16px;
+  /* Less what the first and the last line leave empty over and under their figures. */
+  padding: calc(var(--context-step) - 2px) var(--context-inset) calc(var(--context-inset) - 4px);
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
-.context-mix-remainder .context-mix-row,
-.context-mix-remainder .context-mix-row strong {
+.context-session-usage > dl {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  margin: 0;
+}
+@container context-card (min-width: 58em) {
+  .context-session-usage:not([data-folded]) {
+    grid-template-columns: repeat(9, minmax(min-content, 1fr));
+    column-gap: 24px;
+  }
+  .context-session-usage:not([data-folded]) > dl {
+    position: relative;
+    grid-column: span 3;
+  }
+  .context-session-usage:not([data-folded]) > dl + dl::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: -13px;
+    border-inline-start: var(--mx-hairline) solid var(--mx-border-muted);
+  }
+  .context-session-usage:not([data-folded]) dt {
+    overflow-wrap: normal;
+  }
+}
+.context-session-usage > dl > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 2px;
+}
+.context-session-usage dt {
   color: var(--mx-text-faint);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+  overflow-wrap: anywhere;
+}
+.context-session-usage dt:lang(ko) {
+  word-break: keep-all;
+}
+.context-session-usage dd {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--mx-line-ui);
+  white-space: nowrap;
+}
+/* The mark of a lower bound stays beside its figure without competing with it. */
+.context-session-usage dd small {
+  color: var(--mx-text-faint);
+  font-size: inherit;
+  font-weight: var(--mx-weight-regular);
+}
+/* The categories: dot · name · count · share · tokens, each column as wide as
+   its longest figure. */
+.context-mix-list {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto auto auto;
 }
 .context-inspector .context-mix-row {
-  width: 100%;
-  min-height: 36px;
+  grid-column: 1 / -1;
+  min-height: var(--context-row);
+  margin-inline: -8px;
   display: grid;
-  grid-template-columns: 10px minmax(0, 1fr) auto auto;
+  grid-template-columns: subgrid;
   align-items: center;
-  column-gap: 12px;
-  padding: 6px 12px;
+  gap: 0;
+  padding: 4px 8px;
   border: 0;
-  border-radius: 0;
+  border-radius: var(--mx-radius-lg);
   background: transparent;
   box-shadow: none;
 }
-.context-inspector button.context-mix-row:hover {
-  background: var(--mx-hover);
-}
-.context-inspector button.context-mix-row[aria-pressed="true"] {
-  background: var(--mx-hover);
-  outline: 0;
-  box-shadow: inset 2px 0 0 var(--ctx-color, var(--mx-text-accent));
-}
-.context-inspector button.context-mix-row[aria-pressed="true"] > span {
-  color: var(--mx-text);
-}
-.context-inspector button.context-mix-row:focus-visible {
-  outline: 0;
-  box-shadow: var(--mx-list-focus-ring);
-}
-/* Detail pane: a 48px bar in the dialog header's grammar (icon slot · title ·
-   meta · icon slot), then the scrolling list or preview under it. */
-.context-detail-empty {
-  min-height: 160px;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-minor);
-}
-.context-detail-empty p {
-  margin: 0;
-  max-width: 260px;
-}
-.context-detail-bar {
-  flex: 0 0 48px;
-  min-width: 0;
-  height: 48px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
-}
-.context-detail-bar > i {
+.context-inspector :is(.context-mix-row, .context-detail-bar) > i {
   width: 10px;
   height: 10px;
-  flex: 0 0 10px;
-  margin: 0 4px 0 6px;
   border-radius: var(--mx-radius-sm);
   background: var(--ctx-color, var(--mx-text-accent));
 }
-.context-detail-bar h3 {
-  flex: 0 1 auto;
+.context-inspector .context-mix-row > span {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  padding-inline-start: 8px;
+  color: var(--mx-row-title-ink);
+  overflow-wrap: anywhere;
+}
+.context-inspector .context-mix-row > :is(small, em, strong) {
+  padding-inline-start: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
   white-space: nowrap;
 }
-.context-detail-bar > span {
+.context-inspector .context-mix-row > :is(small, em) {
+  color: var(--mx-text-faint);
+  font-size: var(--mx-font-meta);
+  font-style: normal;
+}
+.context-inspector .context-mix-row > em {
+  grid-column: 4;
+}
+.context-inspector .context-mix-row > strong {
+  margin: 0;
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-medium);
+}
+.context-inspector :is(button.context-mix-row:hover, .context-mix-row[data-hot="true"]) {
+  background: var(--mx-hover);
+}
+.context-inspector button.context-mix-row[aria-pressed="true"] {
+  background: var(--mx-pressed);
+}
+.context-inspector button.context-mix-row:is(:hover, [aria-pressed="true"]) > span {
+  color: var(--mx-row-title-ink-active);
+}
+/* The detail pane's head is the total of the rows under it: their columns, on
+   the line of the categories' first row. */
+.context-detail-empty {
+  min-height: 160px;
+  margin: 0;
+  color: var(--mx-text-faint);
+  font-size: var(--mx-font-minor);
+}
+.context-detail-bar {
+  flex: 0 0 auto;
+  min-width: 0;
+  min-height: var(--context-row);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 var(--context-inset);
+}
+.context-detail-bar > i {
+  flex: none;
+  margin-inline-end: 4px;
+}
+.context-detail-bar h3 {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
+}
+.context-inspector-detail small {
+  flex: none;
+  color: var(--mx-text-faint);
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
 }
 .context-inspector .context-detail-icon {
@@ -384,6 +409,8 @@
   flex: 0 0 24px;
   display: grid;
   place-items: center;
+  /* The glyph, not its box, starts the rows' 14px mark column. */
+  margin-inline: -9px -1px;
   padding: 0;
   border: 0;
   border-radius: var(--mx-radius-sm);
@@ -400,54 +427,7 @@
 }
 .context-detail-note {
   flex: 0 0 auto;
-  padding: 8px 0 0;
-}
-.context-inspector .context-mix-row > span {
-  min-width: 0;
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.context-inspector .context-mix-row > span small {
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-minor);
-  font-variant-numeric: tabular-nums;
-}
-.context-inspector .context-mix-row em {
-  min-width: 44px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-.context-inspector .context-mix-row strong {
-  min-width: 72px;
-  margin-left: 0;
-  text-align: right;
-}
-.context-inspector .context-mix-row[data-empty="true"],
-.context-inspector .context-mix-row[data-empty="true"] strong {
-  color: var(--mx-text-faint);
-}
-.context-inspector .context-mix-row[data-empty="true"] i {
-  opacity: 0.35;
-}
-.context-block-map {
-  display: grid;
-  grid-template-columns: repeat(32, minmax(0, 1fr));
-  gap: 3px;
-}
-.context-block-map i {
-  min-height: 9px;
-  aspect-ratio: 1;
-  border-radius: var(--mx-radius-hair);
-  background: var(--ctx-color, var(--mx-text-accent));
-}
-.context-block-map [data-context-key="free"] {
-  opacity: 0.25;
+  padding: 8px var(--context-inset) 0;
 }
 /* Hovering a block names its share in a bubble; the map answers at the same
    time by dimming every OTHER category, so the colour run under the pointer
@@ -455,26 +435,40 @@
    Free space is already faint, so under a hover it brightens instead. */
 .context-block-map {
   position: relative;
+  display: grid;
+  grid-template-columns: repeat(32, minmax(0, 1fr));
+  gap: 3px;
 }
+.context-block-map i {
+  aspect-ratio: 1;
+  border-radius: var(--mx-radius-hair);
+  background: var(--ctx-color, var(--mx-text-accent));
+  transition: opacity var(--mx-motion-fast) linear;
+  cursor: pointer;
+}
+.context-block-map [data-context-key="free"] {
+  opacity: 0.25;
+}
+/* As far along its own width as the block is along the map's: it never leaves the map. */
 .context-block-bubble {
   position: absolute;
   z-index: 2;
-  transform: translate(-50%, calc(-100% - 8px));
+  left: var(--context-bubble-across);
+  transform: translate(calc(-1 * var(--context-bubble-across)), calc(-100% - 8px));
   padding: 5px 9px;
+  border: var(--mx-popup-border);
   border-radius: var(--mx-radius-md);
-  background: var(--mx-popup-action-bg);
-  box-shadow: var(--mx-popup-action-ring);
+  background: var(--mx-popup-bg);
+  box-shadow: var(--mx-popup-shadow);
   color: var(--mx-text);
-  font-size: var(--mx-font-minor);
+  font-size: var(--mx-font-meta);
+  font-variant-numeric: tabular-nums;
+  line-height: var(--mx-line-meta);
   white-space: nowrap;
   pointer-events: none;
 }
 .context-block-bubble[data-flip="true"] {
-  transform: translate(-50%, 8px);
-}
-.context-block-map i {
-  transition: opacity var(--mx-motion-fast) linear;
-  cursor: pointer;
+  transform: translate(calc(-1 * var(--context-bubble-across)), 8px);
 }
 .context-block-map i[data-context-key="free"],
 .context-block-map i[data-context-key="host"],
@@ -487,9 +481,6 @@
 .context-block-map[data-hover="true"] i[data-context-key="free"]:not([data-muted="true"]) {
   opacity: 0.6;
 }
-.context-inspector .context-mix-row[data-hot="true"] {
-  background: var(--mx-hover);
-}
 .context-inspector-note {
   margin: 0;
   color: var(--mx-text-muted);
@@ -499,17 +490,12 @@
 .context-inspector button {
   color: var(--mx-text);
   font: inherit;
-  text-align: left;
+  text-align: start;
   cursor: pointer;
-  border: var(--mx-hairline) solid transparent;
-  border-radius: var(--mx-radius-md);
-  padding: 6px 10px;
-  background: var(--mx-action-bg);
 }
-.context-inspector button[aria-pressed="true"],
 .context-inspector button:focus-visible {
-  outline: 2px solid var(--mx-text-accent);
-  outline-offset: -2px;
+  outline: 0;
+  box-shadow: var(--mx-list-focus-ring);
 }
 .context-entry-section {
   flex: 1 1 auto;
@@ -522,8 +508,10 @@
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  gap: 0;
+  /* A row of two lines keeps its height in a list that scrolls. */
+  grid-auto-rows: max-content;
   align-content: start;
+  padding: 0 calc(var(--context-inset) - var(--mx-scrollbar-gutter)) var(--context-list-pad) var(--context-inset);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
@@ -538,15 +526,16 @@
 }
 .context-entry-list button {
   min-width: 0;
+  min-height: 36px;
+  margin-inline: -8px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  min-height: 36px;
-  padding: 6px 12px 6px 20px;
+  /* A name stands under the head's, past the mark's column. */
+  padding: 6px 8px 6px 30px;
   border: 0;
-  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
-  border-radius: 0;
+  border-radius: var(--mx-radius-lg);
   background: transparent;
 }
 .context-entry-list button > span:first-child {
@@ -555,53 +544,40 @@
   flex-wrap: wrap;
   align-items: center;
   column-gap: 8px;
+  color: var(--mx-row-title-ink);
 }
-.context-entry-tools {
+.context-entry-list .context-entry-tools {
   flex-basis: 100%;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.context-entry-list button:hover {
+.context-entry-list button:not(:disabled):hover {
   background: var(--mx-hover);
 }
-.context-entry-list button:focus-visible {
-  outline: 0;
-  box-shadow: var(--mx-list-focus-ring);
-}
-.context-entry-list button[data-state="deferred"],
-.context-entry-list button[data-state="deferred"] strong {
+.context-entry-list button[data-state="deferred"] :is(span, strong) {
   color: var(--mx-text-faint);
 }
-.context-entry-badge {
-  margin-left: 8px;
+.context-entry-list .context-entry-badge {
   padding: 1px 6px;
   border-radius: var(--mx-radius-pill);
   background: var(--mx-hover);
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-  font-weight: var(--mx-weight-regular);
-  vertical-align: middle;
 }
 /* Group heads are the list's own section rows: chevron · name · count · sum,
-   in the same 36px rhythm as the rows they fold. */
+   in the same rhythm as the rows they fold. */
 .context-entry-group {
   display: grid;
 }
 .context-entry-list .context-entry-group-head {
-  display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto auto;
-  align-items: center;
-  column-gap: 8px;
-  padding: 6px 12px 6px 8px;
-  color: var(--mx-text);
-  font-weight: var(--mx-weight-semibold);
-  background: var(--mx-bg-layer-1);
+  min-height: var(--context-row);
+  justify-content: flex-start;
+  gap: 8px;
+  padding-block: 0;
+  padding-inline-start: 8px;
 }
 .context-entry-group-head svg {
+  flex: none;
+  margin-inline: -4px 4px;
   color: var(--mx-icon-muted);
   transition: transform var(--mx-motion-chrome, 120ms);
 }
@@ -609,25 +585,14 @@
   transform: rotate(90deg);
 }
 .context-entry-group-head > span {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
+  color: var(--mx-row-title-ink-active);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.context-entry-group-head small {
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-minor);
-  font-variant-numeric: tabular-nums;
-}
-.context-entry-group-head strong {
-  min-width: 72px;
-  text-align: right;
-}
-.context-entry-list p:not(.mx-empty-state) {
-  margin: 0;
-  padding: 10px 12px;
-}
-.context-entry-list p {
+.context-entry-list > p {
   color: var(--mx-text-faint);
   font-size: var(--mx-font-minor);
 }
@@ -635,42 +600,83 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.context-entry-list strong {
-  flex-shrink: 0;
+/* The tokens end the pane's every row, the head's included, in one column. */
+.context-inspector-detail strong {
+  flex: none;
+  min-width: 64px;
+  color: var(--mx-text);
+  font-weight: var(--mx-weight-regular);
   font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.context-detail-bar > strong {
+  font-weight: var(--mx-weight-semibold);
+}
+.context-inspector-detail .context-entry-group-head > strong {
+  font-weight: var(--mx-weight-medium);
 }
 .context-preview-content {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  margin: 12px 0 0;
+  margin: 0;
   overflow: auto;
   overscroll-behavior: contain;
   overflow-wrap: anywhere;
-  padding: 12px;
+  padding: 8px var(--context-inset) calc(var(--context-step) - 4px);
+}
+/* One pane (`data-one-pane`, ContextInspector.tsx: a narrow window, and a phone
+   at any width): the map, the categories and the figures are one page that
+   scrolls, and a category's entries take that page's place. */
+.command-surface[data-surface="context"] .context-card:not(:has(> .context-inspector:not([data-one-pane]))) {
+  /* No row is lit here: the step runs to the letters of the first and the last one, about 12px high amid their row. */
+  --context-list-pad: calc(var(--context-step) - (var(--context-row) - 12px) / 2);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.context-inspector[data-one-pane] {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+.context-inspector[data-one-pane][data-opened] {
+  flex: 1 1 0;
+}
+.context-inspector[data-one-pane] > .context-block-map {
+  margin-bottom: 0;
+}
+.context-inspector[data-one-pane] .context-inspector-nav {
+  flex: 1 0 auto;
+  min-width: 0;
+  overflow: visible;
+  padding-inline-end: var(--context-inset);
+  border-top: 0;
+}
+/* Nor does a name that wraps come any nearer to the map or the line. */
+.context-inspector[data-one-pane] .context-mix-row:is(:first-child, :last-child) {
+  padding-block: calc((var(--context-row) - var(--mx-line-ui)) / 2);
+}
+.context-inspector[data-one-pane] .context-inspector-detail {
+  flex: 1 1 auto;
+  border-inline-start: 0;
+}
+/* Here the pane ends at the dialog's own edge. */
+.context-inspector[data-one-pane] .context-entry-list {
+  padding-bottom: calc(var(--context-list-pad) + var(--context-inset) - var(--context-step));
+}
+.context-inspector[data-one-pane] .context-preview-content {
+  padding-bottom: calc(var(--context-inset) - 4px);
 }
 @media (max-width: 640px) {
-  .context-block-map {
+  .context-inspector > .context-block-map {
     grid-template-columns: repeat(16, minmax(0, 1fr));
   }
-  .context-inspector {
-    grid-template-columns: 1fr;
-  }
-  .context-inspector::after {
-    display: none;
-  }
-  .context-inspector-nav {
-    padding: 14px 16px;
-    border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
-  }
-  .context-inspector-detail {
-    grid-column: 1;
-    grid-row: 2;
-    padding: 0 16px 14px;
-    min-height: 240px;
-  }
-  .context-session-usage {
-    padding: 10px 16px 14px;
+}
+/* Too short for the map's eight rows, the categories and the figures at once: the map keeps its four. */
+@media (max-width: 640px) and (max-height: 899px) {
+  .context-inspector > .context-block-map {
+    grid-template-columns: repeat(32, minmax(0, 1fr));
+    gap: 2px;
   }
 }
 

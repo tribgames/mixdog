@@ -700,10 +700,25 @@
 }
 /* ONE header: the title, the reading
    (ContextReading) and the close box share the bar, which runs straight on
-   into the usage bar under it — no hairline between them. Text rides the
-   sections' 22px column. */
+   into the block map under it — no hairline between them. Its padding gives
+   way to what a line leaves empty over and under its letters and a glyph
+   within its box: what is drawn stands on --context-inset and one
+   --context-step over the map. */
+.command-surface[data-surface="context"] {
+  --context-inset: var(--mx-dialog-inset);
+  --context-step: 20px;
+}
+@media (max-width: 640px) {
+  .command-surface[data-surface="context"] {
+    --context-inset: 16px;
+  }
+}
 .command-surface[data-surface="context"] .mixdog-settings__header {
-  padding: 0 12px 0 22px;
+  height: auto;
+  min-height: 0;
+  flex-basis: auto;
+  padding: calc(var(--context-inset) - 5px) calc(var(--context-inset) - 8px) calc(var(--context-step) - 5px)
+    var(--context-inset);
   border-bottom: 0;
   background: transparent;
 }
@@ -712,20 +727,38 @@
   align-items: baseline;
   gap: 8px;
   margin-right: 4px;
-  color: var(--mx-text-muted);
+  color: var(--mx-text);
   font-size: var(--mx-font-minor);
   line-height: var(--mx-line-minor);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .context-reading > b {
-  color: var(--mx-text-soft);
+  color: var(--mx-text-muted);
+  font-weight: var(--mx-weight-regular);
+}
+.context-reading > span {
   font-weight: var(--mx-weight-medium);
 }
-/* With the reading in the title bar the overview is the bar alone, on the
-   same 22px column with an even band above and below it. */
-.command-surface[data-surface="context"] .context-usage-overview[data-reading="header"] {
-  padding: 2px 22px 18px;
+/* A narrow window: the title keeps its line and the reading takes the line under it. */
+@media (max-width: 640px) {
+  html:not([data-mixdog-mobile-tabs]) .command-surface[data-surface="context"] .mixdog-settings__header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-bottom: calc(var(--context-step) - 2px);
+  }
+  html:not([data-mixdog-mobile-tabs]) .command-surface[data-surface="context"] .command-surface-header-actions {
+    display: contents;
+  }
+  html:not([data-mixdog-mobile-tabs]) .command-surface[data-surface="context"] .context-reading {
+    grid-area: 2 / 1;
+    flex-wrap: wrap;
+    margin: 0;
+    white-space: normal;
+  }
+  html:not([data-mixdog-mobile-tabs]) .command-surface[data-surface="context"] .mixdog-settings__close {
+    grid-area: 1 / 2;
+  }
 }
 /* The body is a fixed frame; the inspector's two panes scroll inside it so the
    category list and the entry list never share one long page scroll. Every
@@ -741,6 +774,8 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+  /* The panes hold the scrollers: a gutter here would push every column off the dialog's centre. */
+  scrollbar-gutter: auto;
   padding: 0;
 }
 .command-surface[data-surface="context"] .mixdog-settings__body > .pane-surface-gate,
@@ -761,6 +796,10 @@
 }
 .command-surface[data-surface="context"] .context-usage-overview {
   flex: 0 0 auto;
+  padding: 0 var(--context-inset) var(--context-step);
+}
+.command-surface[data-surface="context"] .context-mix {
+  padding: calc(var(--context-step) - 4px) var(--context-inset) var(--context-step);
 }
 .command-surface .mixdog-settings__body {
   gap: 28px;
