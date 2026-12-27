@@ -2,23 +2,40 @@ import { ChevronRight } from 'lucide-react';
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef } from 'react';
 import { FoldedFindHint, toolItemsFindText } from './conversation-find-hint';
 import { t } from './i18n';
+import { lineCountsOf, ToolDiffCounts } from './tool-line-counts';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { BandDividerContext, isCompactionDivider } from './transcript-primitives';
 import { groupSteps, type TurnWorkRow } from './transcript-rows';
-import { chooseWork, slideAfterWords, thoughtWords, toolsUsedWords, type WorkingLine } from './working-line';
+import { toolWorkSummary } from './transcript-tool-core';
+import { ChangingSlot, ChangingWords } from './transcript-word-change';
+import { callsIn, chooseWork, thoughtWords, type WorkingLine } from './working-line';
 
-/** What the line says once its work is over: what woke its turn, how many tools it used. */
+/** What the line says once its work is over: what its calls did, or without any what woke its turn. */
 function turnWorkLabel(row: TurnWorkRow): string {
   if (row.thoughts) return thoughtWords();
-  const { tools = 0 } = row;
+  if (row.tools) return toolWorkSummary(callsIn(row.rows), { total: row.tools });
   const { agent = 0, shell = 0, other = 0 } = row.woke ?? {};
   const said = [
     agent > 0 ? t('{{count}} agent replies', { count: agent }) : '',
     shell > 0 ? t('{{count}} commands finished', { count: shell }) : '',
     other > 0 ? t('{{count}} background tasks', { count: other }) : '',
-    tools > 0 ? toolsUsedWords(tools) : '',
   ].filter(Boolean);
   return said.join(' · ') || t('Complete');
+}
+
+function DoneWork({ row }: { row: TurnWorkRow }) {
+  const label = turnWorkLabel(row);
+  const counts = useMemo(() => lineCountsOf(callsIn(row.rows)), [row.rows]);
+  return (
+    <span className="tool-title tool-activity-title" title={label}>
+      <ChangingWords as="b" said={[{ text: label }]} carries="in">
+        <span>{label}</span>
+      </ChangingWords>
+      <ChangingSlot of={counts ? 'end' : ''} carries="in">
+        <ToolDiffCounts counts={counts} total />
+      </ChangingSlot>
+    </span>
+  );
 }
 
 /** What stands behind the closed line alone. */
@@ -46,10 +63,6 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, line }: { row: Tur
   // biome-ignore lint/correctness/useExhaustiveDependencies: each change of `open` is a toggle landing
   useLayoutEffect(land, [row.open, land]);
   useEffect(() => land, [land]);
-  // The working line sees to it itself: its words change without this one drawn again.
-  useLayoutEffect(() => {
-    if (!line) slideAfterWords(button.current);
-  });
   const toggle = () => {
     land();
     landing.current = announceDisclosureToggle(button.current, !row.open, true);
@@ -64,9 +77,7 @@ export const TurnWorkLine = memo(function TurnWorkLine({ row, line }: { row: Tur
   const title = line ? (
     <BandDividerContext.Provider value={divider}>{line(said)}</BandDividerContext.Provider>
   ) : (
-    <span className="tool-title tool-activity-title">
-      <b>{turnWorkLabel(row)}</b>
-    </span>
+    <DoneWork row={row} />
   );
   return (
     <div className="live-activity-slot" data-busy="true">

@@ -139,44 +139,91 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .agent-room-dots > i {
-    animation: agent-room-blink calc(30s / 24) steps(3, end) infinite;
+    animation: agent-room-blink calc(75s / 60) steps(3, end) infinite;
   }
   .agent-room-dots > i:nth-child(2) {
-    animation-delay: calc(5s / 24);
+    animation-delay: calc(12s / 60);
   }
   .agent-room-dots > i:nth-child(3) {
-    animation-delay: calc(10s / 24);
+    animation-delay: calc(24s / 60);
   }
 }
-/* `ease` down to 0.25 and back, sampled at its fifths (steps() replaces the
-   easing). */
+/* `ease` down to 0.25 and back, sampled every 3 of the 75 frames (steps()
+   replaces the easing). */
 @keyframes agent-room-blink {
-  10% {
-    opacity: 0.779;
+  0%,
+  100% {
+    opacity: 1;
+  }
+  4% {
+    opacity: 0.95;
+  }
+  8% {
+    opacity: 0.845;
+  }
+  12% {
+    opacity: 0.71;
+  }
+  16% {
+    opacity: 0.586;
   }
   20% {
     opacity: 0.488;
   }
-  30% {
-    opacity: 0.336;
+  24% {
+    opacity: 0.414;
   }
-  40% {
+  28% {
+    opacity: 0.358;
+  }
+  32% {
+    opacity: 0.317;
+  }
+  36% {
+    opacity: 0.288;
+  }
+  40%,
+  52% {
     opacity: 0.268;
   }
-  50% {
-    opacity: 0.25;
+  44% {
+    opacity: 0.256;
+  }
+  48% {
+    opacity: 0.251;
+  }
+  56% {
+    opacity: 0.346;
   }
   60% {
     opacity: 0.471;
   }
-  70% {
-    opacity: 0.762;
+  64% {
+    opacity: 0.605;
+  }
+  68% {
+    opacity: 0.716;
+  }
+  72% {
+    opacity: 0.802;
+  }
+  76% {
+    opacity: 0.866;
   }
   80% {
     opacity: 0.914;
   }
-  90% {
-    opacity: 0.982;
+  84% {
+    opacity: 0.949;
+  }
+  88% {
+    opacity: 0.973;
+  }
+  92% {
+    opacity: 0.989;
+  }
+  96% {
+    opacity: 0.997;
   }
 }
 .agent-room-pass {

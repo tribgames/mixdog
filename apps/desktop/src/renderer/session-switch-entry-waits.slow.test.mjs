@@ -134,11 +134,20 @@ const failure = (p) =>
   });
 const retry = (p) => p.act(() => document.querySelector('.transcript-history-failed button').click());
 
-test('a visit whose read around its place goes unanswered: past the bound it is shown at its end with a Retry, and Retry opens the place', async (t) => {
+test('a visit whose read around its place goes unanswered, asked again too: past the bound it is shown at its end with a Retry, and Retry opens the place', async (t) => {
   const p = await placeReadHeld(t);
-  await wait(p, 300);
-  const waiting = await view(p);
-  assert.ok(waiting.session !== 'A' || waiting.shown === null, `A waits on the read (${describe(waiting)})`);
+  const waits = async () => {
+    await wait(p, 300);
+    const waiting = await view(p);
+    assert.ok(waiting.session !== 'A' || waiting.shown === null, `A waits on the read (${describe(waiting)})`);
+    assert.ok((await p.run(() => window.rig.core.pendingCount())) > 0, 'the read is out');
+  };
+  await waits();
+  await p.run(() => {
+    window.rig.core.expireMoves();
+    window.rig.core.hold();
+  });
+  await waits();
   await p.act(() => window.rig.core.expireMoves());
   const shown = await shownView(p, 'A');
   t.diagnostic(`A after the read failed: ${describe(shown)}`);

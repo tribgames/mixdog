@@ -13,7 +13,7 @@ export function useSendRise(spacer: RefObject<HTMLDivElement | null>) {
   }, []);
   useLayoutEffect(() => land, [land]);
 
-  /** `px`: how far the view was scrolled down for it. */
+  /** `px`: how far the rows in view went up for it. */
   const rise = useCallback(
     (px: number) => {
       const space = spacer.current;
@@ -39,5 +39,5 @@ export function useSendRise(spacer: RefObject<HTMLDivElement | null>) {
     },
     [land, spacer]
   );
-  return useMemo(() => ({ rise, land }), [rise, land]);
+  return useMemo(() => ({ rise, land, rising: () => running.current !== null }), [rise, land]);
 }

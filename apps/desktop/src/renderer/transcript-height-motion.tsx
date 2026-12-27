@@ -143,7 +143,17 @@ interface Motion {
   host: HeightMotionHost | null;
   /** Keeps the end height on the box: a collapse whose owner then takes the content away. */
   hold: boolean;
+  /** How open a body stands that a header opens and shuts. */
+  open: Openness | null;
   onLand?: () => void;
+}
+
+/** From 0, shut, to 1, open: its ink, and how far the arrow of its header has turned. */
+interface Openness {
+  from: number;
+  to: number;
+  shown: number;
+  arrow: SVGElement | null;
 }
 
 const MOTION_MARK = 'data-disclosure-animating';
@@ -165,9 +175,27 @@ export function heightMotionLeft(view: Window, start: number, now: number): numb
   return reducedMotion(view) ? 0 : 1 - ease((now - start) / HEIGHT_MOTION_MS);
 }
 
+/** Draws how open the body of `motion` stands with `share` of its way behind it. */
+function drawOpen({ box, open }: Motion, share: number): void {
+  if (!open) return;
+  open.shown = open.from + (open.to - open.from) * share;
+  box.style.opacity = String(open.shown);
+  if (open.arrow) open.arrow.style.transform = `rotate(${90 * open.shown}deg)`;
+}
+
+/** At rest the arrow stands as its header's own styles have it. */
+function restArrow(motion: Motion | undefined): void {
+  motion?.open?.arrow?.style.removeProperty('transform');
+}
+
+/** How open `box` is drawn: one that is shut keeps its ink at nothing until its owner takes it away. */
+const opennessOf = (box: HTMLElement): number =>
+  motions.get(box)?.open?.shown ?? (box.style.opacity === '' ? 1 : Number(box.style.opacity));
+
 function release(box: HTMLElement, hold: number | null): void {
   if (hold === null) {
     box.style.removeProperty('height');
+    box.style.removeProperty('opacity');
     box.removeAttribute(MOTION_MARK);
     if (!box.style.cssText) box.removeAttribute('style');
     return;
@@ -223,6 +251,7 @@ function step(now: number): void {
     const { box } = motion;
     if (!box.isConnected) {
       motions.delete(box);
+      restArrow(motion);
       motion.host?.drop(box);
       continue;
     }
@@ -231,10 +260,13 @@ function step(now: number): void {
     motion.from += grown;
     const before = motion.shown;
     const progress = Math.min(1, Math.max(0, (now - motion.start) / HEIGHT_MOTION_MS));
+    const share = ease(progress);
     const done = progress >= 1 || atOnce;
+    drawOpen(motion, done ? 1 : share);
     if (done) {
       motions.delete(box);
       readerMoved.delete(box);
+      restArrow(motion);
       release(box, motion.hold ? target : null);
       motion.shown = target;
       landed.push(motion);
@@ -243,7 +275,7 @@ function step(now: number): void {
       // what stands under the box keeps its place on every frame, the landing one too.
       // Rounding never takes it past where it started: it would first move away from where it lands.
       const { from } = motion;
-      const at = target - roundToDevicePixel((target - from) * (1 - ease(progress)));
+      const at = target - roundToDevicePixel((target - from) * (1 - share));
       motion.shown = target < from ? Math.min(from, at) : Math.max(from, at);
       box.style.height = `${laidOutLength(motion.shown)}px`;
       view = box.ownerDocument.defaultView;
@@ -277,6 +309,7 @@ export function easeHeight(
     hold = false,
     host = null,
     instant = false,
+    open = null,
     endLine = motions.get(box)?.endLine ?? footerSlot(box),
     onLand,
   }: {
@@ -285,6 +318,8 @@ export function easeHeight(
     hold?: boolean;
     host?: HeightMotionHost | null;
     instant?: boolean;
+    /** What of the body stands open now and in the end, and the arrow that turns with it. */
+    open?: Omit<Openness, 'shown'> | null;
     /** The end line `from` was painted with, where another has come since. */
     endLine?: number;
     onLand?: () => void;
@@ -294,6 +329,21 @@ export function easeHeight(
   // Held first, so the read below lays the page out with the row still at the height it painted.
   box.style.height = `${from}px`;
   const target = to ?? content.getBoundingClientRect().height;
+  // The motion taken over lets go of its arrow: the one that takes its place may turn none.
+  restArrow(motions.get(box));
+  const motion: Motion = {
+    box,
+    content,
+    from,
+    to,
+    shown: from,
+    endLine,
+    start: view?.performance.now() ?? 0,
+    host,
+    hold,
+    open: open && { ...open, shown: open.from },
+    onLand,
+  };
   if (
     instant ||
     !view ||
@@ -303,13 +353,16 @@ export function easeHeight(
   ) {
     motions.delete(box);
     readerMoved.delete(box);
+    drawOpen(motion, 1);
+    restArrow(motion);
     release(box, hold ? target : null);
     host?.frame([{ box, height: target, before: from, target, fixed: to !== null, landed: true }]);
     onLand?.();
     return;
   }
   box.setAttribute(MOTION_MARK, 'true');
-  motions.set(box, { box, content, from, to, shown: from, endLine, start: view.performance.now(), host, hold, onLand });
+  motions.set(box, motion);
+  drawOpen(motion, 0);
   schedule(view);
 }
 /** Drops `box`'s motion (its seat is leaving, or its change is only being measured), leaving no frame queued once
@@ -319,6 +372,7 @@ export function stopHeight(box: HTMLElement): void {
   if (!motion) return;
   motions.delete(box);
   readerMoved.delete(box);
+  restArrow(motion);
   motion.host?.drop(box);
   if (motions.size > 0 || !scheduled) return;
   scheduled.view.cancelAnimationFrame(scheduled.id);
@@ -332,6 +386,7 @@ export function landHostMotions(host: HeightMotionHost): void {
   for (const motion of motions.values()) {
     if (motion.host !== host) continue;
     if (!motion.box.isConnected) {
+      restArrow(motion);
       motions.delete(motion.box);
       readerMoved.delete(motion.box);
       host.drop(motion.box);
@@ -346,6 +401,8 @@ export function landHostMotions(host: HeightMotionHost): void {
     const before = motion.shown;
     motions.delete(motion.box);
     readerMoved.delete(motion.box);
+    drawOpen(motion, 1);
+    restArrow(motion);
     release(motion.box, motion.hold ? target : null);
     motion.shown = target;
     steps.push({ box: motion.box, height: target, before, target, fixed: motion.to !== null, landed: true });
@@ -484,6 +541,9 @@ export interface HeightSeatProps {
    *  in a row that has just arrived live does so without being told. One inside another seat that is new or moving
    *  comes with that one instead. */
   appear?: boolean;
+  /** A body its header opens and shuts: it fades and the arrow given turns as its height eases, all on the one clock. Null
+   *  where the header's arrow stays as it is. */
+  arrow?: () => SVGElement | null;
   /** A live row replacing the working band inherits the space already on screen. */
   initialHeight?: number;
   /** A virtual row already has a measuring box and a direct content child. */
@@ -563,7 +623,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
           ? laidOutLength(Math.max(0, initialHeight - takenAbove(box, this.context)))
           : initialHeight + (roomHanded.get(box) ?? 0);
       roomHanded.delete(box);
-      this.ease(from, Boolean(leads));
+      this.ease(from, Boolean(leads), 0);
     }
   }
 
@@ -692,11 +752,18 @@ export class HeightSeat extends Component<HeightSeatProps> {
     this.watchedView = null;
   }
 
-  private ease(from: number, atOnce = false): void {
+  /** `stood`: how open the box is drawn now. */
+  private ease(from: number, atOnce = false, stood = this.box.current ? opennessOf(this.box.current) : 1): void {
     const box = this.box.current;
     const content = this.content.current;
     if (!box || !content) return;
     const collapsed = Boolean(this.props.collapsed);
+    const opened = collapsed ? 0 : 1;
+    const { arrow } = this.props;
+    const open =
+      arrow && stood !== opened
+        ? { from: stood, to: opened, arrow: arrow() ?? motions.get(box)?.open?.arrow ?? null }
+        : null;
     const instant = atOnce || this.context?.landsAtOnce(box);
     if (this.context && (readerMoved.has(box) || setOffByReader(box)) && box.closest(`[${TURN_END_MARK}]`)) {
       const previous = this.releaseDisclosure;
@@ -709,6 +776,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
       hold: collapsed,
       host: this.context,
       instant,
+      open,
       endLine: this.beforeEndLine,
       onLand: this.landed,
     });

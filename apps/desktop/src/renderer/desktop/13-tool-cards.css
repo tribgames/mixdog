@@ -998,34 +998,73 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-activity[data-surface="desktop"] .tool-activity-title {
   gap: 6px;
 }
-.tool-summary-tail {
-  display: inline-flex;
+/* Words that change and what stands beside them (transcript-word-change.tsx). At rest a place holds its parts on the line
+   itself, so they shrink and stand as the line's own; while it changes it is a box of the width it has come to. What goes
+   and what comes share one cell, which is as tall as either where the other is nothing. */
+.changing-slot,
+.changing-slot > .changing-now {
+  display: contents;
+}
+.changing-slot[data-changing] {
   flex: none;
-  margin-left: -6px;
+  display: inline-grid;
+  align-items: center;
   overflow: hidden;
 }
-.tool-summary-tail > * {
-  margin-left: 6px;
+.changing-slot[data-changing] > span {
+  grid-area: 1 / 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
-@media (prefers-reduced-motion: no-preference) {
-  .tool-summary-arrival {
-    interpolate-size: allow-keywords;
-    overflow: hidden;
-    vertical-align: top;
-    animation: tool-summary-arrival var(--mx-motion-slow) var(--mx-ease-emphasized);
-  }
+/* The words themselves stand unseen under the ones drawn while they change, for whoever reads the page. */
+[data-changing] > .changing-words ~ :not(.changing-light) {
+  position: absolute;
+  opacity: 0;
 }
-@keyframes tool-summary-arrival {
-  from {
-    display: inline-block;
-    width: 0;
-    opacity: 0;
-  }
-  to {
-    display: inline-block;
-    width: max-content;
-    opacity: 1;
-  }
+[data-changing] {
+  position: relative;
+}
+.changing-words {
+  min-width: 0;
+  display: block;
+  overflow: hidden;
+  white-space: pre;
+}
+.changing-words i {
+  width: 6px;
+  display: inline-block;
+}
+.changing-words small {
+  color: var(--mx-text-soft);
+  font-size: inherit;
+}
+.changing-part {
+  display: inline-grid;
+  overflow: hidden;
+  vertical-align: top;
+}
+.changing-part > span {
+  grid-area: 1 / 1;
+  width: max-content;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-component="text-shimmer"].changing-light {
+  --text-shimmer-base: transparent;
+  position: absolute;
+  color: transparent;
+  pointer-events: none;
+}
+.turn-work .changing-words small {
+  color: inherit;
+}
+/* The words over a turn's work stand as they do once it is over: the lines changed right after them, whole. */
+.turn-work .live-activity-status {
+  gap: 6px;
+}
+.turn-work > .tool-activity-header .tool-activity-title b {
+  flex: 0 1 auto;
 }
 /* Level 1 of three (summary → call rows → call detail), in the weight and ink the working line has in its place. Its ink
    is muted: in full ink it read as transcript body text. */
@@ -1087,7 +1126,8 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-header.tool-activity-header[data-disclosure="false"] {
   cursor: default;
 }
-.tool-activity-item-header > :not(.tool-activity-item-toggle) {
+.tool-activity-item-header > :not(.tool-activity-item-toggle),
+.tool-activity-item-header > .changing-slot > .changing-now > * {
   position: relative;
 }
 /* The title box can be `display: contents` (it makes no stacking box then):
@@ -2174,8 +2214,12 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
   color: var(--mx-text-faint);
   border-radius: var(--mx-radius-sm);
 }
-.tool-chevron svg {
-  transition: transform var(--mx-motion-slow) var(--mx-ease-emphasized);
+/* The arrow over a body turns with the body's height (transcript-height-motion.tsx); the one over a turn's work, on the
+   clock of the rows it opens. */
+@media (prefers-reduced-motion: no-preference) {
+  .turn-work .tool-chevron svg {
+    transition: transform 200ms cubic-bezier(0.2, 0, 0, 1);
+  }
 }
 /* A collapsed row keeps its chevron hidden until the row is hovered or focused:
    a dozen stacked cards printed a permanent column of arrows down the right edge,
@@ -2199,8 +2243,7 @@ html[data-mixdog-mobile-tabs] .thought-more::after {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tool-chevron,
-  .tool-chevron svg {
+  .tool-chevron {
     transition: none;
   }
 }

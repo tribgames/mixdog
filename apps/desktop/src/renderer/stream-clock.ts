@@ -11,26 +11,27 @@ const SLOW_FRAMES = 2 * RATE_FRAMES;
 /** Two frames farther apart tell no rate: nothing streamed between them. */
 const FRAME_GAP_MS = 50;
 
-/** CSS ease-out (cubic-bezier(0, 0, 0.58, 1)), the fade's own easing, at `share` of its time. */
-function easeOut(share: number): number {
-  const curve = (t: number, second: number) => 3 * (1 - t) * t ** 2 * second + t ** 3;
+/** The fade's own easing (22-markdown.css), cubic-bezier(0.37, 0.55, 0.86, 0.88), at `share` of its time. */
+function fadeEase(share: number): number {
+  const curve = (t: number, first: number, second: number) =>
+    3 * (1 - t) ** 2 * t * first + 3 * (1 - t) * t ** 2 * second + t ** 3;
   let low = 0;
   let high = 1;
   for (let round = 0; round < 20; round += 1) {
     const middle = (low + high) / 2;
-    if (curve(middle, 0.58) < share) low = middle;
+    if (curve(middle, 0.37, 0.86) < share) low = middle;
     else high = middle;
   }
-  return curve(low, 1);
+  return curve(low, 0.55, 0.88);
 }
 
-/** Ease-out over `durationMs` as a CSS easing that holds each value for `stepMs`. */
-function steppedEaseOut(stepMs: number, durationMs: number): string {
+/** That curve over `durationMs` as a CSS easing that holds each value for `stepMs`. */
+function steppedFade(stepMs: number, durationMs: number): string {
   const stops: string[] = [];
   for (let step = 0; step * stepMs < durationMs; step += 1) {
     const share = (step * stepMs) / durationMs;
     const end = Math.min(1, share + stepMs / durationMs);
-    stops.push(`${easeOut(share).toFixed(3)} ${(share * 100).toFixed(2)}% ${(end * 100).toFixed(2)}%`);
+    stops.push(`${fadeEase(share).toFixed(3)} ${(share * 100).toFixed(2)}% ${(end * 100).toFixed(2)}%`);
   }
   return `linear(${stops.join(', ')})`;
 }
@@ -76,7 +77,7 @@ export function createStreamClock(stepsPerSecond = STREAM_STEPS_PER_SECOND) {
     fade(elapsed: number, durationMs: number): { delayMs: number; easing: string } | null {
       if (!fast) return null;
       const now = Number(document.timeline.currentTime);
-      const easing = easings.get(durationMs) ?? steppedEaseOut(stepMs, durationMs);
+      const easing = easings.get(durationMs) ?? steppedFade(stepMs, durationMs);
       easings.set(durationMs, easing);
       return { delayMs: -(Math.round(elapsed / stepMs) * stepMs + (now % stepMs)), easing };
     },

@@ -1,5 +1,6 @@
 import { FoldVertical, ListTree, X } from 'lucide-react';
 import {
+  type CSSProperties,
   createContext,
   type ReactNode,
   type RefObject,
@@ -44,7 +45,9 @@ import type { ConversationView, SessionWorkFacts } from './desktop-snapshot-stor
 import type { SessionWork } from './session-work';
 import type { ToolActivityRow, TurnWorkRow } from './transcript-rows';
 import { useReplyStyle } from './reply-style-store';
-import { type LineWords, slideAfterWords, useLineWords } from './working-line';
+import { lineCountsWords, ToolDiffCounts } from './tool-line-counts';
+import { ChangingSlot, ChangingWords } from './transcript-word-change';
+import { type LineWords, useLineWords } from './working-line';
 import {
   effectiveSessionCompactEpoch,
   type ObservedCompactMeasurement,
@@ -129,14 +132,15 @@ const LIVE_ACTIVITY_ARC_FLOW: ReadonlyArray<readonly [number, number]> = [
   [0.11, -118.6],
   [0, -119.36],
 ];
+/** Poses of the loop, one per 1/60 s step (14-live-activity.css), read between the design's keyframes. */
+const LIVE_ACTIVITY_ARC_STEPS = 120;
 const LIVE_ACTIVITY_ARC_FRAMES: ReadonlyArray<readonly [number, number]> = [
   [80, -20],
-  ...LIVE_ACTIVITY_ARC_FLOW.slice(0, -1).flatMap(([dash, offset], index) => {
-    const [nextDash, nextOffset] = LIVE_ACTIVITY_ARC_FLOW[index + 1];
-    return [
-      [dash, offset],
-      [(dash + nextDash) / 2, (offset + nextOffset) / 2],
-    ] as const;
+  ...Array.from({ length: LIVE_ACTIVITY_ARC_STEPS }, (_, step) => {
+    const at = (step * (LIVE_ACTIVITY_ARC_FLOW.length - 1)) / LIVE_ACTIVITY_ARC_STEPS;
+    const [dash, offset] = LIVE_ACTIVITY_ARC_FLOW[Math.floor(at)];
+    const [nextDash, nextOffset] = LIVE_ACTIVITY_ARC_FLOW[Math.floor(at) + 1];
+    return [dash + (nextDash - dash) * (at % 1), offset + (nextOffset - offset) * (at % 1)] as const;
   }),
 ];
 /** One frame's arcs as explicit circular arcs, not a dash on a ring path:
@@ -166,7 +170,11 @@ const LIVE_ACTIVITY_ARC_STRIP = (() => {
     `fill="none" stroke="#000" stroke-width="1.9" stroke-linecap="round">${frames}</svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 })();
-const LIVE_ACTIVITY_ARC_STRIP_STYLE = { maskImage: LIVE_ACTIVITY_ARC_STRIP, WebkitMaskImage: LIVE_ACTIVITY_ARC_STRIP };
+const LIVE_ACTIVITY_ARC_STRIP_STYLE = {
+  maskImage: LIVE_ACTIVITY_ARC_STRIP,
+  WebkitMaskImage: LIVE_ACTIVITY_ARC_STRIP,
+  '--live-activity-arc-steps': LIVE_ACTIVITY_ARC_STEPS,
+} as CSSProperties;
 type RememberedContextUsageEntry = {
   sessionId: string;
   usage: ReturnType<typeof resolveContextDisplayUsage>;
@@ -932,10 +940,39 @@ function LineLabel({ text, detail, after, tool, unseen, kind, still }: LineWords
   if (unseen) return <span className="sr-only">{text}</span>;
   return (
     <span className="live-activity-words" data-tool={tool ? '' : undefined}>
+      <LineParts text={text} detail={detail} after={after} kind={kind} still={still} />
+    </span>
+  );
+}
+
+function LineParts({ text, detail, after, kind, still }: LineWords) {
+  return (
+    <>
       {text ? <TextShimmer text={text} active={!still} kind={kind} /> : null}
       {detail ? <small>{detail}</small> : null}
       {after ? <TextShimmer text={after} active={!still} /> : null}
-    </span>
+    </>
+  );
+}
+
+/** The words of the line over a turn's work, which go over from one call to the next and to what was done. */
+function WorkLabel(words: LineWords) {
+  const { text, detail = '', after = '', tool, still, counts = null } = words;
+  return (
+    <>
+      <ChangingWords
+        className="live-activity-words"
+        said={[{ text }, { text: detail, detail: true }, { text: after }]}
+        carries="out"
+        tool={tool}
+        title={still ? text : undefined}
+      >
+        <LineParts {...words} />
+      </ChangingWords>
+      <ChangingSlot of={counts ? 'end' : ''} carries="out">
+        <ToolDiffCounts counts={counts} total />
+      </ChangingSlot>
+    </>
   );
 }
 
@@ -1088,9 +1125,6 @@ export function LiveActivity({
     const element = said?.current;
     if (element && element.textContent !== label.current) element.textContent = label.current;
   });
-  useLayoutEffect(() => {
-    if (fold && said) slideAfterWords(said.current?.parentElement);
-  });
   const fitted = useRef('');
   // Too narrow for the words, the line drops its tokens first.
   useLayoutEffect(() => {
@@ -1192,7 +1226,7 @@ export function LiveActivity({
   const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
   const persistent = persistentTurn ? '' : undefined;
   const parts = over ? (
-    words && <LineLabel {...words} />
+    words && <WorkLabel {...words} />
   ) : (
     <>
       {persistentTurn ? (
@@ -1227,7 +1261,9 @@ export function LiveActivity({
     </>
   );
   if (said) {
-    label.current = words ? [words.text, words.detail, words.after].filter(Boolean).join(' ') : t('Working');
+    label.current = words
+      ? [words.text, words.detail, words.after, words.counts && lineCountsWords(words.counts)].filter(Boolean).join(' ')
+      : t('Working');
     return (
       <span className="live-activity" data-persistent={persistent} data-moved={moved ? '' : undefined}>
         <span className="live-activity-status" ref={statusRef} data-animate={animateEnter ? 'true' : undefined}>

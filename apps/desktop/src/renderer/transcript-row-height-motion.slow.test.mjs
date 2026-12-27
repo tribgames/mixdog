@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from './test-support/browser-launch.mjs';
-import { easedAt } from './test-support/height-motion.mjs';
+import { easedAt, emphasized, MOTION_MS } from './test-support/height-motion.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
@@ -155,8 +155,10 @@ const HARNESS = `
       return row ? Math.round(row.getBoundingClientRect().top - view().getBoundingClientRect().top) : null;
     },
     following: () => Boolean(pane.follow.following && pane.follow.followingRef.current),
-    /** The reader clicks round \`key\`'s header: every frame after, its call list, the watched rows and the header. */
-    async toggle(key, keys, count = 30) {
+    /** The reader clicks round \`key\`'s header, and again after \`againAt\` frames, or before the first (\`twice\`): every
+     *  frame after, its call list with its ink, the watched rows, and the header with how far its arrow has turned, of a
+     *  quarter; \`held\`: the turn the arrow is left with of its own. */
+    async toggle(key, keys, { count = 30, againAt = 0, twice = false } = {}) {
       const before = sample(null, keys);
       const top = () => {
         const at = header(key);
@@ -164,13 +166,22 @@ const HARNESS = `
       };
       const headerBefore = top();
       const startedAt = performance.now();
+      if (twice) flushSync(() => header(key).click());
       header(key).click();
       const frames = [];
+      let pressedAt = startedAt;
       for (let at = 0; at < count; at += 1) {
         await frame();
-        frames.push({ ...sample(rowOf(key)?.querySelector('.tool-activity-reveal'), keys), header: top() });
+        const body = rowOf(key)?.querySelector('.tool-activity-reveal');
+        const { a, b } = new DOMMatrix(getComputedStyle(header(key).querySelector('.tool-chevron svg')).transform);
+        frames.push({
+          ...sample(body, keys), header: top(),
+          ink: body ? Number(getComputedStyle(body).opacity) : null, turned: Math.atan2(b, a) / (Math.PI / 2),
+        });
+        if (at + 1 === againAt) { pressedAt = performance.now(); header(key).click(); }
       }
-      return { before, headerBefore, startedAt, frames };
+      const held = header(key).querySelector('.tool-chevron svg').style.transform;
+      return { before, headerBefore, startedAt, pressedAt, frames, held };
     },
     /** The next state comes in: every frame after, the new round's row and how far the view is from its end. */
     async step(next, key, count = 30) {
@@ -358,5 +369,36 @@ test('a round the reader opens in view eases open: rows above stay, the header s
       `frame ${at}: the row below moves with the round (${frame.rows[below].top})`
     );
   }
+  for (const [at, { at: now, ink, turned }] of run.frames.entries()) {
+    const share = emphasized(Math.min(1, (now - run.startedAt) / MOTION_MS));
+    assert.ok(Math.abs(ink - share) < 0.01, `frame ${at}: the calls are as clear as they are open (${ink}, ${share})`);
+    assert.ok(Math.abs(turned - share) < 0.01, `frame ${at}: the arrow turns with them (${turned}, ${share})`);
+  }
+
+  const back = await page.evaluate((k) => window.fixture.toggle(k, [], { againAt: 3 }), key);
+  const pressed = back.frames[2];
+  assert.ok(pressed.ink > 0.05 && pressed.ink < 0.95, `pressed again on its way shut (${pressed.ink})`);
+  for (const [at, frame] of back.frames.slice(3).entries()) {
+    const share = emphasized(Math.min(1, (frame.at - back.pressedAt) / MOTION_MS));
+    const ink = pressed.ink + (1 - pressed.ink) * share;
+    assert.ok(Math.abs(frame.ink - ink) < 0.01, `frame ${at} after: from where it stood (${frame.ink}, ${ink})`);
+    assert.ok(Math.abs(frame.turned - ink) < 0.01, `frame ${at} after: the arrow with it (${frame.turned}, ${ink})`);
+    const box = easedAt(pressed.box, rest, frame.at - back.pressedAt);
+    assert.ok(Math.abs(frame.box - box) <= 1, `frame ${at} after: and its height (${frame.box}, ${box})`);
+    assert.ok(Math.abs(frame.header - run.headerBefore) < 1, `frame ${at} after: the header stays`);
+  }
+  assert.equal(back.frames.at(-1).box, rest);
+
+  const pressTwice = () => page.evaluate((k) => window.fixture.toggle(k, [], { twice: true }), key);
+  const stood = await pressTwice();
+  assert.deepEqual(
+    [stood.frames.at(-1).box, stood.held],
+    [rest, ''],
+    'pressed twice at once, it stands open as it did'
+  );
+  const shut = await page.evaluate((k) => window.fixture.toggle(k, []), key);
+  assert.deepEqual([shut.frames.at(-1).turned, shut.held], [0, '']);
+  const still = await pressTwice();
+  assert.deepEqual([still.frames.at(-1).turned, still.held], [0, ''], 'and shut as it did');
   assert.deepEqual(errors, []);
 });

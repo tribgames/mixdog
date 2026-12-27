@@ -56,12 +56,13 @@ export function useEndRoom({
   const heldRef = useRef(false);
   // What folded since the last layout, not weighed yet against what grew under it.
   const foldedRef = useRef(0);
-  // The rows as they were last laid out, the first of them in view (`at`) and the height from its top to their end: rows let
-  // go of or read above it, or whose text is parsed there, are no growth under the reader. With the size of the view they
-  // were laid out in.
+  // The rows as they were last laid out, the first of them in view (`at`), the height over it and from its top to their end:
+  // rows let go of or read above it, or whose text is parsed there, are no growth under the reader. With the size of the view
+  // they were laid out in.
   const markRef = useRef<{
     rows: readonly TranscriptRowModel[];
     at: number;
+    above: number;
     below: number;
     width: number;
     height: number;
@@ -157,8 +158,8 @@ export function useEndRoom({
     [followingRef, layOut, stopEase, viewport]
   );
   /** Takes what the rows grew by since the last layout out of the room; what folded meanwhile, and was not filled by that,
-   *  adds to it. */
-  const fillEndRoom = useCallback(() => {
+   *  adds to it. Returns how much more stands over the rows that were in view; null when none of them is left. */
+  const fillEndRoom = useCallback((): number | null => {
     const folded = foldedRef.current;
     foldedRef.current = 0;
     const total = model.totalRowsHeight();
@@ -168,9 +169,11 @@ export function useEndRoom({
     const rows = rowsRef.current;
     /** How far above the view's top the rows begin, followed to an end with no room under it. */
     const over = model.totalExtent(bottomInset.current) - height;
+    const own = mark ? model.indexOfKey(mark.rows[mark.at]?.key) : -1;
+    const stands = mark && own < 0 ? placeLeft(model, mark.rows, mark.at) : own;
+    const grownOver = mark && stands >= 0 ? model.rowStart(stands) - mark.above : null;
     if (roomRef.current > 0 || folded > 0) {
-      const own = mark ? model.indexOfKey(mark.rows[mark.at]?.key) : -1;
-      const at = mark && own < 0 && folded > 0 ? placeLeft(model, mark.rows, mark.at) : own;
+      const at = folded > 0 ? stands : own;
       const sameView = mark && Math.abs(width - mark.width) < 0.5 && Math.abs(height - mark.height) < 0.5;
       if (rows.length === 0) roomRef.current = 0;
       else if (reshownRef.current || at < 0 || !sameView) dropEndRoom();
@@ -188,12 +191,14 @@ export function useEndRoom({
     const start = followingRef.current
       ? model.findRowEndingAfter(over + roomRef.current)
       : Math.max(0, windowRef.current.visibleStart);
-    markRef.current = rows[start] ? { rows, at: start, below: total - model.rowStart(start), width, height } : null;
-    if (!followingRef.current || heldRef.current || roomRef.current === 0) return;
+    const above = model.rowStart(start);
+    markRef.current = rows[start] ? { rows, at: start, above, below: total - above, width, height } : null;
+    if (!followingRef.current || heldRef.current || roomRef.current === 0) return grownOver;
     // A reply being written goes on into the room; nothing else takes it up in time.
     const last = rows.findLast((row) => row._tag !== 'Thinking');
     if (last?._tag === 'AssistantPart' && last.live) stopEase();
     else if (!cancelEaseRef.current || roomRef.current > easedRef.current) easeRoom();
+    return grownOver;
   }, [
     aboveEnd,
     bottomInset,

@@ -1,6 +1,6 @@
-/** Loops that step at 24 fps (decorative-motion-steps.test.mjs holds their CSS to it). A CSS animation starts on the display frame
- *  that mounted or resumed it, so anchoring every loop's start time to the timeline origin puts them on one 1/24 s grid: loops
- *  stepping apart each add their own 24 window frames a second. */
+/** Loops that step 60 times a second. A CSS animation starts on the display frame
+ *  that mounted or resumed it, so anchoring every loop's start time to the timeline origin puts them on one 1/60 s grid: loops
+ *  stepping apart each add their own 60 window frames a second on a faster screen. */
 const DECORATIVE_LOOPS: ReadonlySet<string> = new Set([
   'live-activity-arc-flow',
   'live-activity-logo-spin',

@@ -2241,29 +2241,62 @@ html[data-mixdog-mobile-tabs] .agent-chat-status[data-kind="running"]::before {
   box-shadow:
     7px 0 #b9bfca,
     14px 0 #b9bfca;
-  animation: mx-list-typing calc(30s / 24) steps(3, end) infinite;
+  animation: mx-list-typing calc(75s / 60) steps(3, end) infinite;
 }
-/* An ease-in-out 1 -> 0.35 -> 1, sampled every tenth (steps() replaces the
-   easing). */
+/* An ease-in-out 1 -> 0.35 -> 1, sampled every 3 of the 75 frames (steps()
+   replaces the easing). */
 @keyframes mx-list-typing {
-  10%,
-  90% {
-    opacity: 0.947;
+  0%,
+  100% {
+    opacity: 1;
+  }
+  4%,
+  96% {
+    opacity: 0.992;
+  }
+  8%,
+  92% {
+    opacity: 0.966;
+  }
+  12%,
+  88% {
+    opacity: 0.923;
+  }
+  16%,
+  84% {
+    opacity: 0.861;
   }
   20%,
   80% {
     opacity: 0.784;
   }
-  30%,
-  70% {
-    opacity: 0.566;
+  24%,
+  76% {
+    opacity: 0.697;
+  }
+  28%,
+  72% {
+    opacity: 0.608;
+  }
+  32%,
+  68% {
+    opacity: 0.526;
+  }
+  36%,
+  64% {
+    opacity: 0.456;
   }
   40%,
   60% {
     opacity: 0.403;
   }
-  50% {
-    opacity: 0.35;
+  44%,
+  56% {
+    opacity: 0.369;
+  }
+  48%,
+  52% {
+    opacity: 0.352;
   }
 }
 @media (prefers-reduced-motion: reduce) {

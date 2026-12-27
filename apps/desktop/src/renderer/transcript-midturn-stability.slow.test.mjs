@@ -179,9 +179,12 @@ const HARNESS = `
   const sample = () => {
     const view = document.querySelector('.transcript');
     const box = view.getBoundingClientRect();
-    // A prompt sent is laid out where it rests and shown rising there: the rows are read where they are laid out.
+    // A prompt sent is laid out where it rests and shown rising there, and the rows of a followed end are shown gliding
+    // to where they are laid out: they are read where they are laid out.
     const space = view.querySelector('.transcript-virtual-space');
-    const rising = space.getAnimations().length > 0 ? new DOMMatrix(getComputedStyle(space).transform).m42 : 0;
+    const shift = (node) => new DOMMatrix(getComputedStyle(node).transform).m42;
+    const risen = space.getAnimations().length > 0 ? shift(space) : 0;
+    const placeOf = (node) => { const r = node.getBoundingClientRect(); const by = risen + shift(node); return { top: r.top - by, bottom: r.bottom - by, height: r.height }; };
     return {
       t: performance.now(),
       // A hidden frame paints nothing the user sees.
@@ -192,13 +195,14 @@ const HARNESS = `
       viewTop: box.top,
       viewBottom: box.bottom,
       // The room between the last row and the bottom of the pane.
-      under: box.bottom + rising - Math.max(...[...document.querySelectorAll('[data-timeline-key]')].map((node) => node.getBoundingClientRect().bottom)),
+      under: box.bottom - Math.max(...[...document.querySelectorAll('[data-timeline-key]')].map((node) => placeOf(node).bottom)),
       // The rows on screen: the list parks the far ones, which no user sees leave.
       rows: [...document.querySelectorAll('[data-timeline-key]')].flatMap((node) => {
-        const r = node.getBoundingClientRect();
-        if (r.bottom - rising <= box.top || r.top - rising >= box.bottom) return [];
+        const r = placeOf(node);
+        if (r.bottom <= box.top || r.top >= box.bottom) return [];
+        const rising = risen + shift(node);
         const header = node.querySelector('.tool-activity-header');
-        return [{ key: node.getAttribute('data-timeline-key'), top: r.top - rising, height: r.height,
+        return [{ key: node.getAttribute('data-timeline-key'), top: r.top, height: r.height,
           natural: node.firstElementChild.getBoundingClientRect().height,
           easing: node.dataset.disclosureAnimating === 'true',
           tag: node.firstElementChild?.getAttribute('data-tag') || 'TurnGap',

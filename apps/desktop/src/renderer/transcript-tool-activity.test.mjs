@@ -1,7 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { projectSettledTranscriptRows } from './transcript-rows.ts';
+import { lineCountsOf } from './tool-line-counts.tsx';
+import { toolWorkSummary } from './transcript-tool-core.ts';
 import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
+import { changedPart } from './transcript-word-change.tsx';
+
+const call = (name, args, extra) => ({
+  kind: 'tool',
+  id: `made-${name}`,
+  name,
+  args,
+  result: 'ok',
+  completedAt: 1,
+  ...extra,
+});
+const edit = (file, added, removed, extra) =>
+  call(
+    'edit',
+    { file_path: file, old_string: 'x', new_string: 'y' },
+    {
+      uiDiff: [
+        `diff --git a/${file} b/${file}`,
+        `--- a/${file}`,
+        `+++ b/${file}`,
+        `@@ -1,${removed + 1} +1,${added + 1} @@`,
+        ' kept',
+        ...Array(removed).fill('-old'),
+        ...Array(added).fill('+new'),
+      ].join('\n'),
+      ...extra,
+    }
+  );
 
 test('a failed turn with no completion marker shows its failure even when its last item shows nothing', () => {
   const notice = { kind: 'notice', id: 'notice', text: 'Provider retry', tone: 'warn' };
@@ -73,9 +103,56 @@ test('desktop activity keeps failures visible and suppresses image marker bodies
   assert.equal(image.hasDetails, false);
 });
 
+test('a group says what was done by kind, in a fixed order, three kinds and then the rest', () => {
+  const read = (...files) => call('read', { file_path: files.length > 1 ? files : files[0] });
+  const shell = () => call('shell', { command: 'npm test' });
+  const calls = [read('a.ts'), read('a.ts', 'b.ts'), shell(), edit('a.ts', 1, 1), edit('a.ts', 1, 0), read('c.ts')];
+  assert.equal(toolWorkSummary(calls), 'Edited 1 file, ran 1 command, read 3 files', 'a file counts once');
+  const more = [...calls, call('grep', { pattern: ['x', 'y'] }), call('web_search', { query: 'x' }), shell()];
+  assert.equal(
+    toolWorkSummary(more),
+    'Edited 1 file, ran 2 commands, read 3 files and made 2 more tool calls',
+    'what comes later joins its kind in its place'
+  );
+  const failed = call('shell', { command: 'x' }, { isError: true, result: 'Error: no' });
+  assert.equal(toolWorkSummary([failed, call('grep', { pattern: ['x', 'y'] })]), 'Ran 1 command, searched code once');
+  const connected = [call('mcp__gmail__search', { query: 'x' }), call('browser', { action: 'open' })];
+  assert.equal(toolWorkSummary(connected), 'Used MCP Gmail once, used the browser once', 'the others as they came');
+  const waits = call('task', { action: 'wait', task_id: 't1' });
+  assert.equal(toolWorkSummary([shell(), waits]), 'Ran 1 command and made 1 more tool call', 'a wait is not told of');
+  assert.equal(toolWorkSummary([waits, call('load_tool', { names: 'x' })]), '2 tools used');
+  assert.equal(toolWorkSummary([shell()], { total: 4 }), 'Ran 1 command and made 3 more tool calls');
+  const imported = (name, count) =>
+    call(name, undefined, { count, completedCount: count, imported: true, result: undefined });
+  const taken = [imported('read', 5), imported('edit', 3), imported('shell', 2), imported('grep', 4)];
+  assert.equal(
+    toolWorkSummary(taken),
+    'Edited 3 files, ran 2 commands, read 5 files and made 4 more tool calls',
+    'a row of an imported conversation stands for all its calls'
+  );
+  assert.equal(
+    toolWorkSummary([...taken, read('a.ts'), read('a.ts')], { total: 6 }).match(/read \d+ files/)[0],
+    'read 6 files'
+  );
+});
+
+test('the total of a group adds up each of its edits once, as their rows have them', () => {
+  const failed = edit('c.ts', 9, 9, { isError: true, result: 'Error: no' });
+  const running = edit('d.ts', 9, 9, { completedAt: undefined, result: undefined });
+  const calls = [edit('a.ts', 2, 1), edit('a.ts', 3, 0), edit('b.ts', 7, 2), failed, running];
+  assert.deepEqual(lineCountsOf(calls), { additions: 12, deletions: 3 });
+  assert.equal(lineCountsOf([call('read', { file_path: 'a.ts' }), failed]), null);
+});
+
+test('of words that change only what differs is changed, a number and a word whole', () => {
+  const parts = (was, now) => Object.values(changedPart(was, now));
+  assert.deepEqual(parts('Running 19 commands', 'Running 20 commands'), ['Running ', '19', '20', ' commands']);
+  assert.deepEqual(parts('파일 3개 읽는 중', '파일 4개 읽는 중'), ['파일 ', '3', '4', '개 읽는 중']);
+  assert.deepEqual(parts('Reading 3 files', 'Read 3 files'), ['', 'Reading', 'Read', ' 3 files']);
+});
+
 test("a restored turn whose core row carries its completions is cut by them even when a result quotes the next task's envelope", async () => {
   const { rowsOf, mergeToolRows } = await import('../../../../packages/protocol-client/src/rows.ts');
-  const { toolActivitySummaryParts } = await import('./transcript-tool-core.ts');
   const envelope = (id, status, summary, result = '') =>
     [
       '<task-notification>',
@@ -114,7 +191,7 @@ test("a restored turn whose core row carries its completions is cut by them even
   });
   const rows = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'], completions }));
   assert.equal(rows.length, 3, 'one card per completion');
-  assert.equal(toolActivitySummaryParts(mergeToolRows(rows)).label, '2 agent replies, 1 command finished');
+  assert.equal(toolWorkSummary(mergeToolRows(rows)), '2 agent replies, 1 command finished');
   // The same row without the data is cut at the quoted envelope: the first card ends early and the quoted one stands as t1's.
   const old = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'] }));
   assert.notDeepEqual(old, rows);

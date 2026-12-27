@@ -34,6 +34,7 @@ export interface PressedLine {
 export function bindDisclosureToggleAnchor(
   root: HTMLElement,
   {
+    still,
     rows,
     logicalTop,
     anchorRef,
@@ -44,6 +45,8 @@ export function bindDisclosureToggleAnchor(
     openedHeaderRef,
     pressedLineRef,
   }: {
+    /** Runs `read` with the rows drawn at their places (transcript-list-end-glide.ts). */
+    still: <T>(read: () => T) => T;
     rows: () => readonly TranscriptRowModel[];
     logicalTop: () => number;
     anchorRef: MutableRefObject<LiveAnchor[]>;
@@ -72,7 +75,8 @@ export function bindDisclosureToggleAnchor(
   // A disclosure the reader toggles changes its row under the toggled header: that row's top is the edge kept, ahead
   // of the rows below it. Heard on the document, after the follow hook on the viewport has taken the toggle in. One the
   // reader opens at the followed end is followed while its header stays in view (`pinEndNow`) until its change lands.
-  const onDisclosureToggle = (event: Event) => {
+  const onDisclosureToggle = (event: Event) => still(() => toggled(event));
+  const toggled = (event: Event) => {
     const target = event.target;
     if (!(target instanceof Element) || !root.contains(target)) return;
     const rowEl = target.closest<HTMLDivElement>('.transcript-virtual-row');

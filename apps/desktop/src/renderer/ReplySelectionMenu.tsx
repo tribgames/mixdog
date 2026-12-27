@@ -14,6 +14,7 @@ import {
   selectionMenuPosition,
   useReplyQuotesFull,
 } from './reply-quotes';
+import { glideOffset } from './transcript-list-end-glide';
 
 const REPLY_BODY = '.message.assistant .message-body';
 const HIGHLIGHT = 'reply-quote';
@@ -110,9 +111,12 @@ export function ReplySelectionMenu({
       };
       const size = { width: node.offsetWidth, height: node.offsetHeight };
       const frame = scroller.getBoundingClientRect();
-      const rects = [...picked.range.getClientRects()].filter(
-        (rect) => rect.width > 0 && rect.bottom > frame.top && rect.top < Math.min(frame.bottom, view.height)
-      );
+      // Rows still gliding to their places come to rest without a scroll that would tell of it.
+      const lower = glideOffset(picked.range.startContainer);
+      const drawn = [...picked.range.getClientRects()];
+      const rects = (
+        lower === 0 ? drawn : drawn.map(({ x, y, width, height }) => new DOMRect(x, y - lower, width, height))
+      ).filter((rect) => rect.width > 0 && rect.bottom > frame.top && rect.top < Math.min(frame.bottom, view.height));
       // The phone's keyboard may cover the passage while its question is typed: the field then rests on the keyboard.
       if (!rects.length && asking) {
         return setPlace({ left: Math.max(8, (view.width - size.width) / 2), top: view.height - size.height - 8 });

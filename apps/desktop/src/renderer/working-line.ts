@@ -13,12 +13,12 @@ import { thinkingLabel } from './activity-verbs';
 import { holdsAskUser } from './ask-user-record';
 import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { useToolOutcomeUnknown } from './connection-link-store';
-import { reducedMotion } from './markdown-stream-fade';
 import { connectorCardIds } from './connectors-model';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { defaultSessionLaneStore, useSessionLaneSelector } from './session-lane-store';
 import { formatTurnDuration } from './text-format';
+import { type LineCounts, lineCountsOf } from './tool-line-counts';
 import { thoughtReader, thoughtTitle } from './thought-text';
 import { type ToolActivityExpansion, toolActivityCallExpands } from './tool-activity-expansion';
 import { transcriptArtifacts } from './transcript-artifacts';
@@ -36,6 +36,7 @@ import {
   desktopToolActivityBrowserPage,
   desktopToolComputerReadinessNotice,
   runningCallWords,
+  toolWorkSummary,
 } from './transcript-tool-core';
 import {
   desktopToolActivityItemPresentation,
@@ -57,6 +58,8 @@ export interface LineWords {
   kind?: string;
   /** Nothing of it goes on now. */
   still?: true;
+  /** The lines the work that is over changed. */
+  counts?: LineCounts | null;
 }
 
 /** Draws the working line in the header of the group it stands in; `said` takes its words for the group's name and for a
@@ -75,11 +78,10 @@ export function callsMade(items: readonly TranscriptItem[]): readonly Transcript
   return calls;
 }
 
-/** How many calls the turn made in `rows`. */
-export const toolsUsed = (rows: readonly TranscriptRowModel[]): number =>
-  rows.reduce((sum, row) => sum + (row._tag === 'ToolActivity' ? callsMade(row.items).length : 0), 0);
+/** The calls the turn made in `rows`. */
+export const callsIn = (rows: readonly TranscriptRowModel[]): readonly TranscriptItem[] =>
+  rows.flatMap((row) => (row._tag === 'ToolActivity' ? callsMade(row.items) : []));
 
-export const toolsUsedWords = (count: number): string => t('{{count}} tools used', { count });
 export const thoughtWords = (): string => t('Thought (group)', { defaultValue: 'Thought' });
 
 /** How long thoughts took, where each states when it began and ended. */
@@ -368,23 +370,6 @@ export function paceFoldedWords(
   return Math.max(0, thinks);
 }
 
-/** Where what stands after the words of a line stood when it was last drawn. */
-const stood = new WeakMap<Element, number>();
-
-/** What stands after the words goes along with them as they change their width, in one short move. */
-export function slideAfterWords(line: Element | null | undefined): void {
-  for (const part of line?.querySelectorAll<HTMLElement>('.tool-chevron') ?? []) {
-    const left = part.offsetLeft;
-    const before = stood.get(part);
-    stood.set(part, left);
-    if (before === undefined || Math.abs(before - left) < 1 || reducedMotion()) continue;
-    part.animate?.([{ transform: `translateX(${before - left}px)` }, { transform: 'none' }], {
-      duration: 200,
-      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
-    });
-  }
-}
-
 /** The words the session's working line shows now (none: the mark alone), and whether it came here from another row
  *  (`moved`). Where work folds (`folds`) two lines tell of it: the one over the folded work (`fold`, with `said`) says what
  *  is at work there, and the band under it what the model does of itself. */
@@ -405,9 +390,10 @@ export function useLineWords(
     if (fold?.woke && calls.length === 0) return { ...wokenWords(fold.woke), tool: true };
     if (!fold || !work) return undefined;
     // Without how long a thought took: beside the turn's own time it would be a second one.
-    const count = toolsUsed(fold.rows);
-    if (count === 0) return { text: thoughtWords(), tool: true, still: true };
-    return { text: toolsUsedWords(count), kind: 'used', tool: true, still: true };
+    const made = callsIn(fold.rows);
+    if (made.length === 0) return { text: thoughtWords(), tool: true, still: true };
+    const counts = fold.over ? lineCountsOf(made) : null;
+    return { text: toolWorkSummary(made), kind: 'used', tool: true, still: true, counts };
   }, [work, fold]);
   const rest = fold?.over || used?.kind !== 'used' ? used : undefined;
   const last = work && !fold?.over ? groupSteps(work).at(-1) : undefined;
@@ -423,7 +409,8 @@ export function useLineWords(
   });
   const thinking = { text: thinkingLabel(), tool: true } as const;
   if (!folds) return { words: pace.shown ?? thinking, moved };
-  if (said) return { words: pace.shown ?? used ?? null, moved: false };
+  // What was done goes on being told as it is now: words that stood since before more was done tell of less.
+  if (said) return { words: (pace.shown?.kind === 'used' ? used : pace.shown) ?? used ?? null, moved: false };
   if (writing) return { words: null, moved };
   if (pace.shown === null) return { words: thinking, moved };
   return { words: fold ? null : (pace.shown ?? null), moved };

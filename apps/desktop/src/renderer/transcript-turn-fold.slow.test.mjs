@@ -114,3 +114,177 @@ test('the line opens and shuts in place in the middle of a conversation', async 
     assert.ok(new Set(frames.map(({ texts }) => texts.a2)).size > 5, `the work under it ${way}`);
   }
 });
+
+const edit = (id, by, added) => ({
+  ...read(id, by),
+  name: 'edit',
+  args: { file_path: `src/${id}.ts`, old_string: 'x', new_string: 'y' },
+  uiDiff: `diff --git a/${id} b/${id}\n--- a/${id}\n+++ b/${id}\n@@ -1 +1,${added + 1} @@\n x\n${'+new\n'.repeat(added)}`,
+});
+const command = (id, by, over = true) => ({ ...read(id, by, over), name: 'shell', args: { command: `make ${id}` } });
+
+/** The line over the last turn's work as it is drawn, frame by frame from before `changes` until its words stand. */
+async function lineThrough(page, changes) {
+  return page.evaluate(async (steps) => {
+    const { fixture } = window;
+    const line = () => [...document.querySelectorAll('.turn-work > button')].at(-1);
+    const clear = (node) => {
+      // The light over words that go is a copy of them with no ink of its own.
+      let ink = getComputedStyle(node.parentElement).color === 'rgba(0, 0, 0, 0)' ? 0 : 1;
+      for (let box = node.parentElement; box && box !== line(); box = box.parentElement)
+        ink *= Number(getComputedStyle(box).opacity);
+      return ink;
+    };
+    /** How much of the height between `top` and `bottom` the boxes around `node` leave. */
+    const seen = (node, { top, bottom }) => {
+      let [from, to] = [top, bottom];
+      for (let box = node.parentElement; box && box !== line(); box = box.parentElement) {
+        if (getComputedStyle(box).overflowY === 'visible') continue;
+        const around = box.getBoundingClientRect();
+        [from, to] = [Math.max(from, around.top), Math.min(to, around.bottom)];
+      }
+      return (to - from) / (bottom - top);
+    };
+    const look = () => {
+      const words = document.createTreeWalker(line(), NodeFilter.SHOW_TEXT);
+      const drawn = [];
+      const range = document.createRange();
+      for (let text = words.nextNode(); text; text = words.nextNode()) {
+        range.selectNode(text);
+        const place = range.getBoundingClientRect();
+        const { left, top } = place;
+        if (clear(text) > 0 && seen(text, place) > 0.5) drawn.push({ text: text.data, ink: clear(text), left, top });
+      }
+      return { drawn, arrow: line().querySelector('.tool-chevron').getBoundingClientRect().left };
+    };
+    const frames = [look()];
+    for (const step of steps) {
+      fixture.set(step);
+      for (let still = 0; still < 60; ) {
+        await fixture.frame();
+        frames.push(look());
+        still = JSON.stringify(frames.at(-1)) === JSON.stringify(frames.at(-2)) ? still + 1 : 0;
+      }
+    }
+    return { frames, name: line().getAttribute('aria-labelledby') };
+  }, changes);
+}
+const says = ({ drawn }) => drawn.map(({ text }) => text).join('');
+
+test('the line over the work goes from what runs to what was done, and keeps what stays in place', async (t) => {
+  const { page, turn } = await working(t, 'concise');
+  const held = [read('r1', 1000), edit('e1', 2000, 2), command('c1', 3000, false), command('c2', 3100, false)];
+  await page.evaluate((next) => window.fixture.set({ items: next, busy: true }), turn(...held));
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  await page.evaluate(() => window.fixture.settle());
+  assert.equal(await page.evaluate(() => document.querySelectorAll('.turn-work .tool-diff-counts').length), 0);
+
+  const third = await lineThrough(page, [{ items: turn(...held, command('c3', 3200, false)) }]);
+  assert.equal(says(third.frames[0]), 'Running 2 commands');
+  assert.equal(says(third.frames.at(-1)), 'Running 3 commands');
+  const [first] = third.frames[0].drawn;
+  const crossing = third.frames.filter(({ drawn }) => drawn.some(({ ink }) => ink < 1));
+  assert.ok(crossing.length > 2, 'the number crosses over');
+  for (const { drawn } of crossing) {
+    assert.deepEqual(
+      drawn
+        .filter(({ ink }) => ink < 1)
+        .map(({ text }) => text)
+        .sort(),
+      ['2', '3'],
+      'and nothing beside it dims'
+    );
+    assert.ok(
+      drawn.every(({ top }) => Math.abs(top - first.top) < 0.5),
+      'nor moves up or down'
+    );
+  }
+
+  const over = [read('r1', 1000), edit('e1', 2000, 2), command('c1', 3000), command('c2', 3100), command('c3', 3200)];
+  const answer = say('a1', 'It is done.', 5000);
+  const done1 = await lineThrough(page, [{ items: turn(...over), liveItem: { ...answer, streaming: true } }]);
+  const summary = 'Edited 1 file, ran 3 commands, read 1 file';
+  assert.equal(
+    says(done1.frames.at(-1)),
+    `${summary}+2`,
+    'the lines changed right after the words, an empty side left out'
+  );
+  assert.ok(
+    done1.frames.every((frame) => says(frame).includes('+2') === says(frame).includes('Edited')),
+    'with them'
+  );
+  const arrows = done1.frames.map(({ arrow }) => arrow);
+  assert.ok(new Set(arrows.map(Math.round)).size > 4, 'the arrow goes along');
+  assert.equal(
+    await page.evaluate((id) => document.getElementById(id).textContent, done1.name),
+    `${summary} Lines changed: +2 −0`
+  );
+
+  const ended = { ...done('a1'), toolCount: 5 };
+  const end = await lineThrough(page, [{ items: turn(...over, answer, ended), liveItem: null, busy: false }]);
+  assert.deepEqual(
+    new Set(end.frames.map(says)),
+    new Set([`${summary}+2`]),
+    'and nothing of it changes as the turn ends'
+  );
+  assert.ok(end.frames.every(({ arrow }) => Math.abs(arrow - arrows.at(-1)) < 0.5));
+
+  await page.setViewport({ width: 240, height: 700 });
+  await page.evaluate(() => window.fixture.settle());
+  const narrow = await page.evaluate(() => {
+    const line = [...document.querySelectorAll('.turn-work')].at(-1);
+    const words = line.querySelector('.tool-title b');
+    const total = line.querySelector('.tool-diff-counts');
+    const port = document.querySelector('.transcript').getBoundingClientRect();
+    return {
+      cut: words.scrollWidth > words.clientWidth,
+      whole: total.scrollWidth <= total.clientWidth && total.getBoundingClientRect().right <= port.right,
+      height: line.getBoundingClientRect().height,
+      title: line.querySelector('.tool-title').title,
+      name: total.getAttribute('aria-label'),
+    };
+  });
+  assert.deepEqual(narrow, { cut: true, whole: true, height: 24, title: summary, name: 'Lines changed: +2 −0' });
+});
+
+test('what leaves the line with nothing in its place fades out where it stood', async (t) => {
+  const { page, turn } = await working(t, 'concise');
+  const list = (id, by, args, over) => ({ ...read(id, by, over), name: 'list', args });
+  await page.evaluate(
+    (next) => window.fixture.set({ items: next, busy: true }),
+    turn(list('l1', 1000, { path: 'src' }, false))
+  );
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  await page.evaluate(() => window.fixture.settle());
+  const bare = await lineThrough(page, [
+    { items: turn(list('l1', 1000, { path: 'src' }, true), list('l2', 2000, {}, false)) },
+  ]);
+  assert.equal(says(bare.frames[0]), 'List directorysrc');
+  assert.equal(says(bare.frames.at(-1)), 'List directory');
+  const going = bare.frames.filter(({ drawn }) => drawn.some(({ ink }) => ink < 1));
+  assert.ok(going.length > 2, 'what it was about is seen as it goes');
+  for (const frame of going) {
+    assert.equal(says({ drawn: frame.drawn.filter(({ ink }) => ink < 1) }), 'src', 'and it alone');
+    assert.ok(
+      frame.drawn.every(({ top }) => Math.abs(top - bare.frames[0].drawn[0].top) < 0.5),
+      'neither up nor down'
+    );
+  }
+
+  const made = edit('e1', 3000, 2);
+  await page.evaluate((next) => window.fixture.set(next), {
+    items: turn(made),
+    liveItem: { ...say('a1', 'It is done.', 5000), streaming: true },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 900));
+  await page.evaluate(() => window.fixture.settle());
+  const on = await lineThrough(page, [
+    { items: turn(made, say('a1', 'It is done.', 5000), command('c1', 6000, false)), liveItem: null },
+  ]);
+  const total = ({ drawn }) => drawn.filter(({ text }) => text === '+' || text === '2');
+  const [stood] = total(on.frames[0]);
+  const leaving = on.frames.filter((frame) => total(frame).some(({ ink }) => ink < 1));
+  assert.ok(leaving.length > 2, 'the lines changed are seen as they go');
+  assert.ok(leaving.every((frame) => total(frame).length === 2 && Math.abs(total(frame)[0].top - stood.top) < 0.5));
+  assert.equal(says(on.frames.at(-1)), 'Runningmake c1');
+});

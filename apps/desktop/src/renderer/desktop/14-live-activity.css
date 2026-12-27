@@ -75,50 +75,48 @@
   stop-color: var(--logo-b);
 }
 /* Both loops of the running mark run on the compositor: no main-thread frame
-   while a turn runs. Both also STEP at 24 fps on one shared 1/24 s grid: each
-   duration is a whole number of 1/24 s frames and both start together. Chromium ticks the compositor at the shortest step interval of
-   the running animations, and a single interpolated loop pulled it up to the
-   display's refresh rate (165 compositor frames and GPU submissions a second
-   at 165 Hz) for the whole turn.
-   The arcs are a strip of 97 pre-drawn frames (frame 0 the static pose,
-   1..96 the 2000ms loop drawn at 48 fps, transcript-status.tsx) used as a
-   mask over the theme gradient, one 14px frame per gradient tile. The 135deg
-   tile puts --logo-a / --logo-b on the ring's bounding box corners
+   while a turn runs. Both also STEP 60 times a second on one shared 1/60 s
+   grid: each duration is a whole number of its frames and both start together.
+   Fewer steps read as ticking; Chromium ticks the compositor at the shortest
+   step interval of the running animations, and a single interpolated loop
+   pulls it up to the display's refresh rate (165 compositor frames and GPU
+   submissions a second at 165 Hz) for the whole turn.
+   The arcs are a strip of pre-drawn frames (frame 0 the static pose, then
+   --live-activity-arc-steps poses of the 2000ms loop, transcript-status.tsx)
+   used as a mask over the theme gradient, one 14px frame per gradient tile.
+   The 135deg tile puts --logo-a / --logo-b on the ring's bounding box corners
    (2.04px..11.96px of 14), as the former objectBoundingBox stroke did. A
-   stepped transform slides the strip behind the 14px window two frames per
-   step: 48 steps of 1/24 s show the odd frames 1..95 (the design's own
-   keyframes), then the loop restarts on frame 1. */
+   stepped transform slides the strip behind the 14px window one pose a step,
+   then the loop restarts on frame 1. */
 .live-activity-arcs {
   overflow: hidden;
 }
 .live-activity-arc-strip {
   display: block;
-  width: calc(14px * 97);
+  width: calc(14px * (var(--live-activity-arc-steps) + 1));
   height: 14px;
   background: linear-gradient(135deg, var(--logo-a) 14.58%, var(--logo-b) 85.42%) 0 0 / 14px 14px repeat-x;
   -webkit-mask-size: 100% 100%;
   mask-size: 100% 100%;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
-  animation: live-activity-arc-flow 2000ms steps(48, end) infinite;
+  animation: live-activity-arc-flow 2000ms steps(var(--live-activity-arc-steps), end) infinite;
 }
 @keyframes live-activity-arc-flow {
   from {
     transform: translateX(-14px);
   }
   to {
-    transform: translateX(-1358px);
+    transform: translateX(-100%);
   }
 }
 /* Each 2s loop may only advance the arcs 120deg, so where they gather into
    dots they nearly stop and then launch — a visible hitch every loop. A steady
    whole-window spin keeps the dots rolling through the seam. The arcs reach
    5.5px from the centre, inside the rotating 14px window's inscribed circle,
-   so the window's clip never cuts them. One turn is 101 frames of 1/24 s
-   (4208.33ms, the whole frame count nearest the former 4200ms), 360/101 deg a
-   step. */
+   so the window's clip never cuts them. */
 .live-activity-arcs {
-  animation: live-activity-logo-spin calc(101s / 24) steps(101, end) infinite;
+  animation: live-activity-logo-spin calc(252s / 60) steps(252, end) infinite;
 }
 @keyframes live-activity-logo-spin {
   from {
@@ -310,58 +308,80 @@ html[data-pet-over-transcript] .live-activity-tokens,
   height: 3px;
   border-radius: 50%;
   background: var(--mx-accent);
-  animation: turn-status-dot-hop calc(63s / 24) steps(3, end) infinite;
+  animation: turn-status-dot-hop calc(156s / 60) steps(6, end) infinite;
 }
 .turn-status-dots > span:nth-child(2) {
-  animation-delay: calc(5s / 24);
+  animation-delay: calc(13s / 60);
 }
 .turn-status-dots > span:nth-child(3) {
-  animation-delay: calc(10s / 24);
+  animation-delay: calc(26s / 60);
 }
-/* 63 frames, a stop every third of them while a dot moves: up over frames
-   6-15, down by 24, out over 45-57, each a cubic-bezier(0.4, 0, 0.2, 1)
-   sampled at the stops (steps() replaces the easing). */
+/* Up from 8% to 22%, down by 36%, out from 70% to 90%, each a
+   cubic-bezier(0.4, 0, 0.2, 1) sampled every 6 of the 156 frames (steps()
+   replaces the easing). */
 @keyframes turn-status-dot-hop {
   0%,
-  9.5238% {
+  7.6923% {
     opacity: 0;
     transform: translateY(2px);
   }
-  14.2857% {
-    opacity: 0.457;
-    transform: translateY(-0.058px);
+  11.5385% {
+    opacity: 0.243;
+    transform: translateY(0.906px);
   }
-  19.0476% {
-    opacity: 0.921;
-    transform: translateY(-2.143px);
+  15.3846% {
+    opacity: 0.808;
+    transform: translateY(-1.636px);
   }
-  23.8095% {
+  19.2308% {
+    opacity: 0.976;
+    transform: translateY(-2.391px);
+  }
+  23.0769% {
     opacity: 1;
-    transform: translateY(-2.5px);
+    transform: translateY(-2.464px);
   }
-  28.5714% {
-    transform: translateY(-1.357px);
-  }
-  33.3333% {
-    transform: translateY(-0.198px);
-  }
-  38.0952%,
-  71.4286% {
+  26.9231% {
     opacity: 1;
-    transform: none;
+    transform: translateY(-1.24px);
   }
-  76.1905% {
-    opacity: 0.763;
+  30.7692% {
+    opacity: 1;
+    transform: translateY(-0.261px);
   }
-  80.9524% {
-    opacity: 0.224;
+  34.6154% {
+    opacity: 1;
+    transform: translateY(-0.014px);
   }
-  85.7143% {
-    opacity: 0.041;
+  38.4615%,
+  69.2308% {
+    opacity: 1;
+    transform: translateY(0);
   }
-  90.4762%,
+  73.0769% {
+    opacity: 0.93;
+    transform: translateY(0);
+  }
+  76.9231% {
+    opacity: 0.51;
+    transform: translateY(0);
+  }
+  80.7692% {
+    opacity: 0.18;
+    transform: translateY(0);
+  }
+  84.6154% {
+    opacity: 0.048;
+    transform: translateY(0);
+  }
+  88.4615% {
+    opacity: 0.003;
+    transform: translateY(0);
+  }
+  92.3077%,
   100% {
     opacity: 0;
+    transform: translateY(0);
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -518,9 +538,9 @@ html[data-pet-over-transcript] .live-activity-tokens,
   .sidebar-resource-icon::before {
   animation-play-state: paused;
 }
-/* A Persistent turn's mark (persistent-effort.tsx): a light runs round the ∞ on the arcs' 24 fps grid and
-   holds on the same signals as they do; without motion the whole ∞ stays lit. The mark is a strip of 49
-   pre-drawn 16px frames, a mask over its ink: frame 0 the whole ∞, then the loop's 48 poses. */
+/* A Persistent turn's mark (persistent-effort.tsx): a light runs round the ∞ on the arcs' 1/60 s grid and
+   holds on the same signals as they do; without motion the whole ∞ stays lit. The mark is a strip of 121
+   pre-drawn 16px frames, a mask over its ink: frame 0 the whole ∞, then the loop's 120 poses. */
 .live-activity-persistent {
   color: var(--mx-persistent);
 }
@@ -532,21 +552,21 @@ html[data-pet-over-transcript] .live-activity-tokens,
 }
 .persistent-glyph-trace {
   display: block;
-  width: calc(16px * 49);
+  width: calc(16px * 121);
   height: 16px;
   background: linear-gradient(currentColor, currentColor);
   -webkit-mask-size: 100% 100%;
   mask-size: 100% 100%;
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
-  animation: live-activity-persistent-trace 2000ms steps(48, end) infinite;
+  animation: live-activity-persistent-trace 2000ms steps(120, end) infinite;
 }
 @keyframes live-activity-persistent-trace {
   from {
     transform: translateX(-16px);
   }
   to {
-    transform: translateX(-784px);
+    transform: translateX(-100%);
   }
 }
 :root[data-mixdog-motion="paused"] .persistent-glyph-trace {

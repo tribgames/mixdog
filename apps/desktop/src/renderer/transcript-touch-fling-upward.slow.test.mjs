@@ -237,7 +237,8 @@ async function openHarness(t) {
       const top = viewport.scrollTop;
       const height = viewport.scrollHeight;
       const atTail = top > 20_000 && height - viewport.clientHeight - top <= 2;
-      still = atTail && top === lastTop && height === lastHeight ? still + 1 : 0;
+      const glides = viewport.querySelector('.transcript-virtual-row[style*="transform"]') !== null;
+      still = atTail && !glides && top === lastTop && height === lastHeight ? still + 1 : 0;
       lastTop = top;
       lastHeight = height;
     }

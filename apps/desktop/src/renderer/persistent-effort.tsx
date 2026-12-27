@@ -21,7 +21,7 @@ export function persistentInEffect(state: RouteEffortState | null): boolean {
   return Boolean(state) && !state?.autoOn && isPersistentEffort(state?.effort);
 }
 
-const TRACE_STEPS = 48;
+const TRACE_STEPS = 120;
 
 /** The mark's poses as one mask image, 16px apart: the whole ∞ (its still pose), then the softer ∞ with one lit length
  *  per step round its path. The outline's edges stand on multiples of 4px (a 16 x 8 box): whole device pixels at 100, 125,
@@ -35,7 +35,7 @@ const TRACE_STRIP = (() => {
     { length: TRACE_STEPS },
     (_, step) =>
       `<g transform="translate(${(step + 1) * 16} 0)"><path ${path} opacity=".7"/>` +
-      `<path ${path} pathLength="${TRACE_STEPS}" stroke-dasharray="10 38" stroke-dashoffset="${-step}" stroke-linecap="round"/></g>`
+      `<path ${path} pathLength="${TRACE_STEPS}" stroke-dasharray="25 95" stroke-dashoffset="${-step}" stroke-linecap="round"/></g>`
   ).join('');
   const width = (TRACE_STEPS + 1) * 16;
   const svg =

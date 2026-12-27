@@ -524,7 +524,7 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
   height: 6px;
   border-radius: 50%;
   background: var(--mx-accent);
-  animation: composer-island-pulse calc(32s / 24) steps(4, end) infinite;
+  animation: composer-island-pulse calc(80s / 60) steps(4, end) infinite;
 }
 @media (prefers-reduced-motion: reduce) {
   .mx-bot-sent-dot {
@@ -854,16 +854,16 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
 }
 @media (prefers-reduced-motion: no-preference) {
   .mx-chat-dots > i {
-    animation: mx-chat-typing calc(30s / 24) steps(3, end) infinite;
+    animation: mx-chat-typing calc(75s / 60) steps(3, end) infinite;
   }
   .mx-chat-dots > i:nth-child(2) {
-    animation-delay: calc(4s / 24);
+    animation-delay: calc(10s / 60);
   }
   .mx-chat-dots > i:nth-child(3) {
-    animation-delay: calc(8s / 24);
+    animation-delay: calc(20s / 60);
   }
 }
-/* An ease-in-out hop, sampled at its thirds (steps() replaces the easing). */
+/* An ease-in-out hop, sampled every 3 of the 75 frames (steps() replaces the easing). */
 @keyframes mx-chat-typing {
   0%,
   60%,
@@ -871,19 +871,40 @@ html[data-mixdog-mobile-tabs] .mx-handoff-line > button {
     opacity: 0.35;
     transform: translateY(0);
   }
-  10%,
-  50% {
-    opacity: 0.501;
-    transform: translateY(-0.695px);
+  4%,
+  56% {
+    opacity: 0.373;
+    transform: translateY(-0.107px);
+  }
+  8%,
+  52% {
+    opacity: 0.446;
+    transform: translateY(-0.442px);
+  }
+  12%,
+  48% {
+    opacity: 0.566;
+    transform: translateY(-0.996px);
+  }
+  16%,
+  44% {
+    opacity: 0.712;
+    transform: translateY(-1.672px);
   }
   20%,
   40% {
     opacity: 0.849;
     transform: translateY(-2.305px);
   }
-  30% {
-    opacity: 1;
-    transform: translateY(-3px);
+  24%,
+  36% {
+    opacity: 0.947;
+    transform: translateY(-2.755px);
+  }
+  28%,
+  32% {
+    opacity: 0.994;
+    transform: translateY(-2.974px);
   }
 }
 /* The time sits under the bubble, so the reply's footer stays out. */

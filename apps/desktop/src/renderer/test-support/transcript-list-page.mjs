@@ -242,12 +242,13 @@ const HARNESS = `
     pause() { pane.follow.pause(); },
     /** Each scroll of \`by\` px, one a frame: what is blank as it is painted unheard, and once it was heard. */
     async blankAfter(steps, wheel = false, look = blank) {
-      pane.follow.pause();
       const unheard = [];
       const heard = [];
       for (const by of steps) {
         // As a reader's scroll reaches the page: before its frame, not from within one.
         await new Promise(resolve => setTimeout(resolve));
+        // A frame between the two would find the view at the end and take follow back.
+        pane.follow.pause();
         if (wheel) window.fixture.wheel(Math.sign(by));
         window.fixture.scroll(by);
         unheard.push(look());

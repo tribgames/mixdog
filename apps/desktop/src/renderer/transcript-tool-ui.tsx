@@ -33,11 +33,7 @@ import {
   terminalRunsVersion,
   type TerminalRunState,
 } from './terminal-run-status';
-import {
-  desktopToolActivityTerminalRuns,
-  toolActivitySummaryParts,
-  type ToolActivityTerminalRun,
-} from './transcript-tool-core';
+import { desktopToolActivityTerminalRuns, toolWorkSummary, type ToolActivityTerminalRun } from './transcript-tool-core';
 import { t } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
 import { preloadMarkdownBody } from './markdown-body-loader';
@@ -54,11 +50,13 @@ import { usePersistedThumbnail } from './persisted-thumbnail';
 import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-card-model';
 import { useToolOutcomeUnknown } from './connection-link-store';
 import { formatElapsed } from './text-format';
+import { type LineCounts, lineCountsOf, ToolDiffCounts } from './tool-line-counts';
 import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
 import { requestSessionDiffTurn } from './session-diff-focus';
 import { CopyControl, TextShimmer } from './transcript-primitives';
+import { ChangingSlot, ChangingWords } from './transcript-word-change';
 import { StreamingMarkdownFallbackContext } from './StreamingMarkdownBody';
 import {
   capPresentation,
@@ -311,6 +309,9 @@ interface ToolActivityGroupProps {
   bare?: boolean;
 }
 
+/** The arrow of a group's or a row's own header. */
+const HEADER_ARROW = ':scope > .tool-header > .tool-chevron > svg';
+
 const NO_OUTPUT: LiveShellOutput = { get: () => '', subscribe: () => () => undefined };
 
 function foldCarriageReturns(line: string): string {
@@ -357,111 +358,41 @@ function toolItemStartedAt(item: TranscriptItem): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function ToolSummaryTitle({ summary }: { summary: ReturnType<typeof toolActivitySummaryParts> }) {
-  const title = useRef<HTMLElement>(null);
-  const previous = useRef<Set<string> | null>(null);
-  useLayoutEffect(() => {
-    if (previous.current) {
-      for (const [index, { key }] of summary.phrases.entries()) {
-        if (!previous.current.has(key)) title.current?.children[index]?.classList.add('tool-summary-arrival');
-      }
-    }
-    previous.current = new Set(summary.phrases.map(({ key }) => key));
-  }, [summary.phrases]);
-  const label = summary.label || t('Tool use');
-  return (
-    <span className="tool-title tool-activity-title" title={label}>
-      <b ref={title}>
-        {summary.phrases.length ? summary.phrases.map(({ key, text }) => <span key={key}>{text}</span>) : label}
-      </b>
-    </span>
-  );
-}
-
-/** Elapsed (from 5s) while the work is pending, so the one-second tick stops
- *  with it. */
-function ToolWorkingStatus({ startedAt, counts }: { startedAt: number; counts?: LineCounts }) {
+/** How long work that began at `startedAt` has gone on, from 5s; '' for none (0), so the one-second tick stops with it. */
+function useElapsed(startedAt: number): string {
   const now = useClock(startedAt > 0);
   const elapsedMs = startedAt ? now - startedAt : 0;
-  const elapsed = elapsedMs >= 5_000 ? formatElapsed(elapsedMs) : '';
-  const timer = elapsed ? (
+  return elapsedMs >= 5_000 ? formatElapsed(elapsedMs) : '';
+}
+
+const workingTime = (elapsed: string): ReactNode =>
+  elapsed && (
     <span className="tool-working">
       <span className="tool-working-elapsed">{elapsed}</span>
     </span>
-  ) : null;
-  if (!counts) return timer;
+  );
+
+/** What stands after a group's words: how long it has run while a call of it does, the lines its edits changed once the
+ *  turn is at work in it no more (`counts`). */
+function ToolGroupTail({ startedAt, counts }: { startedAt: number; counts: LineCounts | null }) {
+  const elapsed = useElapsed(startedAt);
   return (
-    <ToolSummaryTail hasDiff={Boolean(counts.additions || counts.deletions)} hasTime={Boolean(elapsed)}>
-      <ToolDiffCounts counts={counts} />
-      {timer}
-    </ToolSummaryTail>
+    <ChangingSlot of={elapsed ? 'time' : counts ? 'end' : ''}>
+      <ToolDiffCounts counts={counts} total />
+      {workingTime(elapsed)}
+    </ChangingSlot>
   );
 }
 
-type ToolSummaryTailProps = { hasDiff: boolean; hasTime: boolean; children: ReactNode };
-
-/** The timer can leave in the same commit that the diff arrives. Ease their combined width once. */
-class ToolSummaryTail extends React.Component<ToolSummaryTailProps> {
-  private readonly box = React.createRef<HTMLSpanElement>();
-  private motion?: Animation;
-
-  override getSnapshotBeforeUpdate(before: ToolSummaryTailProps) {
-    if (before.hasDiff === this.props.hasDiff && before.hasTime === this.props.hasTime) return null;
-    return this.box.current?.getBoundingClientRect().width ?? null;
-  }
-
-  override componentDidUpdate(_before: ToolSummaryTailProps, _state: unknown, width: number | null) {
-    const box = this.box.current;
-    if (width === null || !box) return;
-    this.motion?.cancel();
-    const end = box.getBoundingClientRect().width;
-    if (width === end || box.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-      return;
-    this.motion = box.animate([{ width: `${width}px` }, { width: `${end}px` }], {
-      duration: 180,
-      easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
-    });
-  }
-
-  override render() {
-    return (
-      <span ref={this.box} className="tool-summary-tail">
-        {this.props.children}
-      </span>
-    );
-  }
-}
-
-type LineCounts = { additions: number; deletions: number };
-
-/** Lines a change adds and removes as one split pill ("+12 −3"). Both halves
- *  show once either is non-zero, so a row of pills lines up; nothing changed
- *  draws nothing. */
-function ToolDiffCounts({ counts }: { counts: LineCounts | null }) {
-  if (!counts || (counts.additions === 0 && counts.deletions === 0)) return null;
+/** What stands after a row's words: how long the call has run, then how it ended. */
+function ToolRowTail({ startedAt, children }: { startedAt: number; children: ReactNode }) {
+  const elapsed = useElapsed(startedAt);
   return (
-    <span
-      className="tool-diff-counts"
-      role="img"
-      aria-label={t('Lines changed: +{{additions}} −{{deletions}}', counts)}
-    >
-      <i aria-hidden="true">+{counts.additions}</i>
-      <em aria-hidden="true">−{counts.deletions}</em>
-    </span>
+    <ChangingSlot of={elapsed ? 'time' : startedAt ? '' : 'end'}>
+      {children}
+      {workingTime(elapsed)}
+    </ChangingSlot>
   );
-}
-
-/** The lines every file change of a group adds and removes. */
-function groupLineCounts(calls: readonly TranscriptItem[]): LineCounts {
-  const total: LineCounts = { additions: 0, deletions: 0 };
-  for (const item of calls) {
-    if (desktopToolActivityCategory(item.name, item.args) !== 'Patch') continue;
-    const counts = desktopToolActivityItemPresentation(item).diffCounts;
-    if (!counts) continue;
-    total.additions += counts.additions;
-    total.deletions += counts.deletions;
-  }
-  return total;
 }
 
 /** Memoized: every TranscriptList render re-invokes renderRow for each row. */
@@ -515,6 +446,15 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     announce();
     toggleOpen();
   };
+  // Of the two bodies the header opens, the one that changes its state turns its arrow.
+  const stoodOpen = useRef(open || workOpen);
+  const arrow = () =>
+    stoodOpen.current === (open || workOpen)
+      ? null
+      : (groupRef.current?.querySelector<SVGElement>(HEADER_ARROW) ?? null);
+  useLayoutEffect(() => {
+    stoodOpen.current = open || workOpen;
+  });
   const handleToggleWork = () => {
     work.announce();
     // Safari leaves the focus where it was as a button is pressed.
@@ -538,16 +478,15 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const summary = useMemo(
     () =>
       items.length > 0
-        ? toolActivitySummaryParts(items, (item) => startedTask(disclosureScope, item)?.kind)
-        : { label: thoughtSummary(steps), phrases: [] },
+        ? toolWorkSummary(items, { startedKindOf: (item) => startedTask(disclosureScope, item)?.kind })
+        : thoughtSummary(steps),
     [items, steps, disclosureScope, startedKinds]
   );
   const lineSaid = useRef<HTMLSpanElement | null>(null);
   const lineSaidId = useId();
   const lineState = useLineState(line);
-  // Settled changes count as soon as they land; a call still running (or
-  // failed) has no counts yet, and the running readout stays its own.
-  const lineCounts = useMemo(() => groupLineCounts(calls), [calls]);
+  const over = !pending && !running && line === undefined;
+  const lineCounts = useMemo(() => (over ? lineCountsOf(calls) : null), [over, calls]);
   const browserPage = useMemo(() => desktopToolActivityBrowserPage(items), [items]);
   const openedPage = useMemo(() => browserOpenedPage(items), [items]);
   // An older group on a phone holds cut outputs: read them while the reader
@@ -563,18 +502,22 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     />
   );
   const lastKey = lastShown && activityItemKey(lastShown, shown.length - 1);
-  // History can prepend calls without changing the row key. Only additions after the same first call animate.
+  // History can prepend calls without changing the row key: what those did joins the words at once.
   const title = line ? (
     line(lineSaid)
   ) : (
     <React.Fragment key={calls[0] && activityItemKey(calls[0], 0)}>
-      <ToolSummaryTitle summary={summary} />
+      <span className="tool-title tool-activity-title" title={summary}>
+        <ChangingWords as="b" said={[{ text: summary }]}>
+          <span>{summary}</span>
+        </ChangingWords>
+      </span>
       {pending && (
         <span className="sr-only" role="status">
           {t('Running')}
         </span>
       )}
-      <ToolWorkingStatus startedAt={startedAt} counts={lineCounts} />
+      <ToolGroupTail startedAt={startedAt} counts={lineCounts} />
     </React.Fragment>
   );
 
@@ -621,6 +564,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           motionKey={lastKey}
           collapsed={!workOpen}
           appear={work.appear}
+          arrow={arrow}
           onLanded={work.onLanded}
         >
           <div className="tool-activity-work-steps" id={workId} ref={workRef}>
@@ -659,6 +603,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           motionKey={lastKey}
           collapsed={!open}
           appear={appear}
+          arrow={arrow}
           lastPart=".tool-activity-details > .tool-activity-item:last-child"
           onLanded={onLanded}
         >
@@ -1060,8 +1005,7 @@ function renderToolActivityHeader({
   const metaLine = presentation.hasDetails ? toolActivityMetaLine(presentation) : '';
   let outcome: ReactNode;
   if (run?.state === 'finished') outcome = <span className="tool-activity-item-result">{t('Done')}</span>;
-  else if (run?.state === 'running') outcome = <ToolWorkingStatus startedAt={startedAt} />;
-  else {
+  else if (run?.state !== 'running') {
     outcome = (
       <ToolRowOutcome
         presentation={presentation}
@@ -1106,9 +1050,10 @@ function renderToolActivityHeader({
           </small>
         )}
       </span>
-      <ToolDiffCounts counts={presentation.diffCounts} />
-      {outcome}
-      {presentation.pending && <ToolWorkingStatus startedAt={startedAt} />}
+      <ToolRowTail startedAt={presentation.pending || run?.state === 'running' ? startedAt : 0}>
+        <ToolDiffCounts counts={presentation.diffCounts} />
+        {outcome}
+      </ToolRowTail>
       {presentation.pending && (
         <span className="sr-only" role="status">
           {t('Running')}
@@ -1318,7 +1263,7 @@ function renderToolActivityDetails(
   richOutput: boolean,
   liveTail: string,
   /** How the body's height eases: opened or closed in place, and as what it shows changes. */
-  seat: Pick<HeightSeatProps, 'motionKey' | 'collapsed' | 'appear' | 'onLanded'>
+  seat: Pick<HeightSeatProps, 'motionKey' | 'collapsed' | 'appear' | 'arrow' | 'onLanded'>
 ) {
   const capped = mode === 'height' ? capPresentation(full) : null;
   const presentation = capped ? capped.view : full;
@@ -1860,7 +1805,13 @@ function ToolActivityItemRow({
             resolvedPreview.mode,
             resolvedPreview.richOutput,
             liveTail,
-            { motionKey: bodyKey, collapsed: !panelOpen, appear, onLanded }
+            {
+              motionKey: bodyKey,
+              collapsed: !panelOpen,
+              appear,
+              arrow: () => itemRef.current?.querySelector<SVGElement>(HEADER_ARROW) ?? null,
+              onLanded,
+            }
           )}
       </ToolCopyGateContext.Provider>
     </article>

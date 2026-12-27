@@ -137,7 +137,10 @@ const HARNESS = `
   const markup = name => {
     const names = new Map();
     const space = document.querySelector('[data-pane="' + name + '"] .transcript-virtual-space');
+    // Where a row glides to its place (transcript-list-end-glide.ts) is told by the clock, not by how it was drawn.
     const rows = space.outerHTML.replaceAll(':' + name + ':', ':')
+      .replace(/(<div class="transcript-virtual-row"[^>]* style=")([^"]*)/g, (_, tag, style) =>
+        tag + style.replace(/ ?(will-change|transform|clip-path): [^;]*;/g, '').trim())
       .replace(/<svg class="mx-av"[^>]*data-look="([^"]*)"[^>]*>.*?<\\/svg>/g, '<face $1>');
     return rows.replace(/_r_[0-9a-z]+_|«r[0-9a-z]+»|:r[0-9a-z]+:/g, id => {
       if (!names.has(id)) names.set(id, 'id' + names.size);

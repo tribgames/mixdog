@@ -6,6 +6,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import i18n from './i18n';
+import { toolWorkSummary } from './transcript-tool-core.ts';
 import { toolActivityStripInstructions } from './transcript-tool-result.ts';
 import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 import { toolActivityMetaLine, toolActivityOutcomeText, ToolRowOutcome } from './transcript-tool-ui.tsx';
@@ -102,6 +103,35 @@ test('payload positions keep guidance-looking lines and only a trailing runtime 
   }
   const section = `[stdout]\nDocumented message:\n\n${retrieve}`;
   assert.equal(toolActivityStripInstructions(section), section);
+});
+
+test('what a group did is said in the order and with the comma of the language', async () => {
+  const calls = [
+    toolItem('grep', { pattern: 'x' }, 'ok'),
+    toolItem('edit', { file_path: 'a.ts' }, 'ok'),
+    toolItem('shell', { command: 'x' }, 'ok'),
+    toolItem('shell', { command: 'y' }, 'ok'),
+    toolItem('todo', { op: 'view' }, 'ok'),
+  ];
+  await inKorean(() => {
+    assert.equal(toolWorkSummary(calls), '파일 1개 편집, 커맨드 2개 실행, 코드 검색 1번 외 1개');
+  });
+  try {
+    i18n.addResourceBundle(
+      'ru',
+      'translation',
+      JSON.parse(readFileSync(new URL('./locales/ru.json', import.meta.url), 'utf8')),
+      true,
+      false
+    );
+    await i18n.changeLanguage('ru');
+    assert.equal(
+      toolWorkSummary(calls),
+      'Изменён 1 файл, выполнены 2 команды, 1 поиск в коде и ещё 1 вызов инструментов'
+    );
+  } finally {
+    await i18n.changeLanguage('en');
+  }
 });
 
 test('a failed task keeps its error detail, its signal and a single outcome', async () => {
