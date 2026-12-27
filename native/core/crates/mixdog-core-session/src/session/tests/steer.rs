@@ -2,6 +2,42 @@
 
 use super::*;
 
+/// The rows owed before a turn never land (`TurnStarts::before_turn`): a Stop ends the wait and the turn it was for, a Goal
+/// call of the thread does not wait behind it, and the next send runs.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_a_start_that_waits_for_a_post_that_hangs() {
+    use mixdog_core_api::thread::Stop;
+    #[derive(Default)]
+    struct Hangs(std::sync::atomic::AtomicUsize);
+    impl crate::session::TurnStarts for Hangs {
+        fn turn_started(&self, _: &ThreadId, _: &TurnId) {}
+        fn before_turn(&self, _: &ThreadId) -> Option<futures::future::BoxFuture<'static, ()>> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Some(Box::pin(std::future::pending()))
+        }
+    }
+    let rig = Rig::new();
+    rig.set_script(echo());
+    let hangs = Arc::new(Hangs::default());
+    assert!(rig.turn_starts.bind(hangs.clone()).is_ok());
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    let mut routine = request("turn/start", json!({ "threadId": handle.id, "opId": "op-1", "input": { "prompt": "from a routine" } }), "op-1");
+    routine.ctx = CallContext::internal("test");
+    let sender = handle.clone();
+    let asked = tokio::spawn(async move { sender.request(routine).await });
+    eventually_on!(&[&handle.cell.stepped], || (hangs.0.load(std::sync::atomic::Ordering::SeqCst) == 1).then_some(())).await;
+    let goal = request("thread/goal/clear", json!({ "threadId": handle.id, "opId": "op-goal" }), "op-goal");
+    let _ = mixdog_rt::time::timeout(Duration::from_secs(5), handle.request(goal)).await.expect("a Goal call is answered meanwhile");
+    let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, CancellationToken::new());
+    let stop = Stop { turn: None, restore_prompt: Some(false), submission_id: None, ctx };
+    mixdog_rt::time::timeout(Duration::from_secs(5), handle.stop(stop)).await.expect("the Stop is answered").expect("stop");
+    assert!(asked.await.expect("joined").is_err(), "the stopped start is refused");
+    turn(&handle, "typed", "op-2").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    assert_eq!(runs_started(&rig, &handle.id), 1, "only the send after the Stop ran");
+}
+
 /// A queued completion as the run takes it at a boundary: `SteerMode::TaskNotification`
 /// with its execution, after steered prompts; taken, it never starts a turn of its own.
 #[tokio::test(start_paused = true)]
