@@ -15,7 +15,7 @@ use mixdog_tools::exec::{ExecConfig, ExecRuntime, ExtSyntax, FixedShell, IoLanes
 use serde_json::{Value, json};
 
 use super::chain::{AgentTask, Owed};
-use super::follow::{FINAL_POLL, FINAL_SETTLE, FollowHost, RuntimeView, SessionRecord};
+use super::follow::{FINAL_POLL, FINAL_SETTLE, RuntimeView, SessionRecord};
 use super::host::{AgentRegistry, BotWork, HomeQueue, InFlight, LiveWatches, OwnReportError, SessionStore, TaskReportHost, TurnArtifacts};
 use super::rearm::{RearmHost, rearm_task_watch};
 use super::rows::ChainRows;
@@ -599,6 +599,30 @@ async fn an_explicit_report_racing_the_turn_s_own_end_goes_out_once() {
     assert_eq!(reports[0].1, if outcome.is_ok() { "explicit" } else { "automatic" });
     assert!(rig.bot_work.by_session().is_empty());
     assert!(rig.home.stored.lock().unwrap().is_empty());
+}
+
+/// Removing a send's stored watch ends its follow: the runtime subscription goes, the agent's work ends, and the build that held
+/// it reports nothing when it finishes.
+#[tokio::test(start_paused = true)]
+async fn removing_the_watch_ends_the_send_s_follow_and_its_work() {
+    let rig = SendRig::new(FINAL_SETTLE);
+    let end = rig.send("r1").await;
+    let [call, result] = background_shell("c1", "task-c1", "cargo build");
+    rig.store(json!([prompt("r1"), call, result, answer("Building.")]));
+    rig.hold(&["task-c1"]);
+    rig.idle();
+    end.send(completed("Building.")).unwrap();
+    rig.pass(Duration::from_secs(30)).await;
+    assert!(!rig.bot_work.by_session().is_empty());
+
+    rig.host.home().unwatch("r1").await.unwrap();
+    rig.pass(Duration::from_millis(10)).await;
+    assert!(rig.bot_work.by_session().is_empty(), "the work ends with its watch");
+    assert!(rig.runtime.is_closed(), "the runtime subscription ends with it");
+    rig.hold(&[]);
+    rig.append(completion_turn("task-c1", "Build passed."));
+    rig.pass(Duration::from_secs(60)).await;
+    assert!(rig.reports().is_empty());
 }
 
 /// Two sends to one session are reported each by its own chain: the one whose turn started nothing reports when it ends, the

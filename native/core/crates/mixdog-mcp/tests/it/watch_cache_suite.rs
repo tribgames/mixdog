@@ -1,22 +1,11 @@
 //! The plugin declaration digest cache and the push-based skills watcher on real directories.
 #![allow(clippy::disallowed_methods, reason = "test fixtures write and inspect directories directly")]
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mixdog_mcp::declaration_cache::DeclarationCache;
-use mixdog_mcp::plugins::PluginMcpDeclarations;
 use mixdog_mcp::skills_watch::SkillsWatch;
-use mixdog_rt::LaneToken;
 use mixdog_workspace::watcher::FolderWatcher;
-use tokio_util::sync::CancellationToken;
-
-async fn load(cache: &Arc<DeclarationCache>, root: &Path) -> PluginMcpDeclarations {
-    let tokens = mixdog_rt::testing::tokens();
-    let (cache, root) = (Arc::clone(cache), root.to_path_buf());
-    tokens.maintenance_io.submit(&CancellationToken::new(), move |lane| cache.load(lane, &root)).unwrap().await.unwrap()
-}
 
 struct NoGit;
 
@@ -31,14 +20,6 @@ struct NoSettings;
 impl mixdog_mcp::skill_catalog::SkillSettingsSource for NoSettings {
     fn current(&self) -> mixdog_mcp::skill_catalog::SkillSettings {
         mixdog_mcp::skill_catalog::SkillSettings::default()
-    }
-}
-
-struct Settings(mixdog_mcp::skills::SkillGate);
-
-impl mixdog_mcp::skill_catalog::SkillSettingsSource for Settings {
-    fn current(&self) -> mixdog_mcp::skill_catalog::SkillSettings {
-        mixdog_mcp::skill_catalog::SkillSettings { gate: self.0.clone(), ..Default::default() }
     }
 }
 
@@ -103,20 +84,4 @@ async fn alpha_becomes(catalog: &mixdog_mcp::skill_catalog::SkillCatalog, change
     })
     .await
     .expect("the catalog follows the change");
-}
-
-type Seen = tokio::sync::mpsc::UnboundedReceiver<(String, Vec<String>, mixdog_workspace::watcher::ChangeKind)>;
-
-/// The revision of the recursive watch covering `path`, once no change is waiting to be applied.
-async fn revision(watcher: &FolderWatcher, path: &Path) -> Arc<()> {
-    mixdog_rt::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(revision) = watcher.recursive_revision(path) {
-                return revision;
-            }
-            mixdog_rt::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("the folder is watched")
 }

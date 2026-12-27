@@ -1,7 +1,6 @@
 //! Pure rules of the agent: the tail reminder, the model family, and the native tool-search payload.
 
 use mixdog_agent::agent_tool::flow::preset::resolve_agent_spawn_preset;
-use mixdog_agent::env::TailReminder;
 use mixdog_agent::native_search::parse_native_tool_search;
 use mixdog_agent::tail_rules::TailRule;
 use serde_json::json;

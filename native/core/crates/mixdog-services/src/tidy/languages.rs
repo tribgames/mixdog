@@ -12,8 +12,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::lane::on_lane;
 
-#[cfg(test)]
-use super::process::which;
 use super::process::{Processes, RunOptions};
 
 pub const CODE_LANGUAGE_EXTENSIONS: &[(&str, &[&str])] = &[

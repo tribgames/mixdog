@@ -284,8 +284,6 @@ struct World {
     data: PathBuf,
     /// Each request the Mixdog provider was sent.
     provider_requests: Arc<Mutex<Vec<Sent>>>,
-    /// The core's log.
-    log: PathBuf,
 }
 
 impl World {
@@ -319,7 +317,7 @@ impl World {
         desktop.route(&thread, &preset.provider, FAKE_MODEL).await;
         // The session's approval cards are shown to this client.
         desktop.call("thread/resume", json!({ "threadId": thread, "window": { "lastItems": 10 } })).await;
-        Self { core, desktop, shutdown, preset, thread, data, provider_requests, log: dir.join("daemon.log") }
+        Self { core, desktop, shutdown, preset, thread, data, provider_requests }
     }
 
     /// One prompt of the agent, asked once every turn asked before it has ended, to the end of its own turn; the client answers
@@ -338,21 +336,6 @@ impl World {
 
     fn header(&self) -> mixdog_store::schema::record::Header {
         self.core.real.directory.handle(&self.thread()).expect("the session is loaded").live_header().header().as_ref().clone()
-    }
-
-    /// The lines of the core's log that hold `part`, once there are any.
-    async fn logged(&self, part: &str) -> Vec<String> {
-        let deadline = tokio::time::Instant::now() + LIMIT;
-        loop {
-            self.core.flush_log().await;
-            let text = std::fs::read_to_string(&self.log).unwrap_or_default();
-            let lines: Vec<String> = text.lines().filter(|line| line.contains(part)).map(str::to_owned).collect();
-            if !lines.is_empty() {
-                return lines;
-            }
-            assert!(tokio::time::Instant::now() < deadline, "the log never said {part:?}: {text}");
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
     }
 
     /// One turn of the session that its agent answers with how it was started.

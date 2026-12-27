@@ -34,12 +34,9 @@ fn cancelling(token: &CancellationToken) -> Box<dyn Fn() + Send + Sync> {
 }
 
 struct Fixture {
-    runtime: tokio::runtime::Runtime,
-    sections: Arc<Sections>,
+    _runtime: tokio::runtime::Runtime,
     cancel: Arc<CancelRegistry>,
-    data: Arc<AtomicU32>,
-    released: Arc<Mutex<Vec<u32>>>,
-    ext_host: Arc<mixdog_exthost::ExtHostPool>,
+    _ext_host: Arc<mixdog_exthost::ExtHostPool>,
     core: RuntimeCore,
 }
 
@@ -91,7 +88,7 @@ fn fixture() -> Fixture {
         flush_log: Arc::new(|| {}),
         drain_feed: Arc::new(|_| {}),
     });
-    Fixture { runtime, sections, cancel, data, released, ext_host, core }
+    Fixture { _runtime: runtime, cancel, _ext_host: ext_host, core }
 }
 #[test]
 fn cancel_running_cancels_only_the_named_work_and_a_finished_one_is_forgotten() {

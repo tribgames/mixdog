@@ -211,3 +211,16 @@ async fn cache_expiry_a_large_idle_lead_chat_is_compacted_by_idle_auto_clear_bef
     assert!(!text[2].contains(OLD_PAYLOAD), "large idle Lead chat was compacted before turn 2 started: {}", text[2]);
     assert!(text[2].contains("now wait"), "turn 2 runs on the compacted transcript: {}", text[2]);
 }
+
+/// A running Lead turn resuming after a long agent/tool wait past both `idleMs` and the cache tail is never compacted
+/// between tool rounds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_expiry_a_lead_turn_resuming_after_a_long_agent_wait_is_not_compacted() {
+    let lead = CacheTurns { owner: None, auto: true, auto_clear: Some(lead_auto_clear()), base_input_tokens: 20_000, payload_repeats: 4_000, logs_beside: 0 };
+    let (mut bodies, _) = tool_wait_turns(6 * 60_000, lead).await;
+    assert_eq!(bodies.pop(), Some(json!(0)), "no summary");
+    let text: Vec<String> = bodies.iter().map(|b| b["messages"].to_string()).collect();
+    assert_eq!(bodies.len(), 5, "{text:#?}");
+    assert!(text[2].contains(OLD_PAYLOAD), "request A carries the old tool output");
+    assert!(text[3].contains(OLD_PAYLOAD) && text[4].contains(OLD_PAYLOAD), "Lead turn resuming after a long wait is not compacted mid-turn: {text:#?}");
+}

@@ -12,7 +12,6 @@
 use std::cmp::Ordering;
 use std::fmt::Display;
 
-
 use crate::width_tables::WIDE;
 
 pub(crate) const ESC: char = '\u{1b}';

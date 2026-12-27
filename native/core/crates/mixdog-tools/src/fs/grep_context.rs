@@ -16,8 +16,6 @@ use super::common::guarded;
 
 mod source;
 
-#[cfg(test)]
-use source::Source;
 pub(super) use source::SourceCache;
 
 /// `GREP_AUTO_CONTEXT_BEFORE` / `GREP_AUTO_CONTEXT_AFTER` (path-utils.mjs); the automatic window's `maxContext` is the

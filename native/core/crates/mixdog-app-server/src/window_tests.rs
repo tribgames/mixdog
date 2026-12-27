@@ -3,17 +3,11 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use bytes::Bytes;
 use mixdog_app_protocol::boundary::validate;
 use mixdog_core_api::CoreError;
-use mixdog_core_api::ServerRequestSink;
 use mixdog_core_api::call::WindowRole;
 use mixdog_core_api::call::WindowScope;
 use mixdog_core_api::ids::ConnectionId;
-use mixdog_core_api::ids::Method;
-use mixdog_core_api::ids::ServerRequestId;
-use mixdog_core_api::ids::ThreadId;
-use mixdog_core_api::server_request::PendingServerRequest;
 use mixdog_protocol::Origin;
 use mixdog_rt::CancellationToken;
 use serde_json::Value;
@@ -60,18 +54,6 @@ async fn window_gate_refuses_host_roles_only() {
     window.request(10, "thread/list", json!({}));
     let response = window.response(10).await;
     assert_ne!(response["error"]["data"]["reason"], json!("permissionDenied"), "{response}");
-}
-
-fn pending(id: &str, thread: &str) -> PendingServerRequest {
-    let frame = json!({ "id": id, "method": "item/tool/requestApproval", "params": { "threadId": thread } });
-    PendingServerRequest {
-        id: ServerRequestId(id.to_owned()),
-        method: Method("item/tool/requestApproval"),
-        thread: ThreadId::from(thread),
-        surface: ThreadId::from(thread),
-        order: 1,
-        frame: Bytes::from(frame.to_string()),
-    }
 }
 
 /// Replaces the reference at `/input/prompt` by the text its digest names; the digest `missing` is not in the store.

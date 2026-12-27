@@ -46,9 +46,6 @@ impl ListRooms for TestRooms {
 struct Rig {
     publisher: ThreadEdgePublisher,
     deletions: Arc<ThreadDeletions>,
-    list: Arc<ThreadListService>,
-    section: Arc<SectionFeedState>,
-    store: Arc<SqliteStore>,
     app: MockConnection,
     gone: Arc<Mutex<Vec<String>>>,
     _data: crate::session::testing::DataDir,
@@ -79,16 +76,7 @@ async fn rig() -> Rig {
     let gone = Arc::new(Mutex::new(Vec::new()));
     let told = gone.clone();
     deletions.on_gone(Arc::new(move |id: &str| told.lock().unwrap().push(id.to_owned()))).expect("the hook is set once");
-    Rig {
-        publisher: ThreadEdgePublisher::new(list.clone(), section.clone(), deletions.clone(), workspace),
-        deletions,
-        list,
-        section,
-        store,
-        app,
-        gone,
-        _data: data,
-    }
+    Rig { publisher: ThreadEdgePublisher::new(list.clone(), section.clone(), deletions.clone(), workspace), deletions, app, gone, _data: data }
 }
 
 /// A running Lead's list row, listed.

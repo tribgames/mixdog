@@ -225,7 +225,6 @@ impl Drop for HttpTransport {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
 
     use tokio::io::AsyncReadExt;
     use tokio::io::AsyncWriteExt;
@@ -270,8 +269,6 @@ mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum Renewal {
         Renews,
-        Stays,
-        NeedsUser,
     }
 
     struct Recording {
@@ -292,8 +289,6 @@ mod tests {
                     *self.token.lock().unwrap() = "new".to_owned();
                     Ok(())
                 }
-                Renewal::Stays => Ok(()),
-                Renewal::NeedsUser => Err(TransportError::AuthRequired),
             }
         }
         fn answered(&self, sent: Option<&str>) {

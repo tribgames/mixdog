@@ -134,8 +134,6 @@ impl WsSocket for ScriptSocket {
 enum Dialed {
     Socket(Vec<Message>),
     Rejected(u16),
-    /// An upgrade refused with `status` and this body.
-    Refused(u16, &'static str),
 }
 
 struct ScriptedDial {
@@ -163,7 +161,6 @@ impl WsDial for ScriptedDial {
                 Response::builder().status(101).body(None).unwrap(),
             )),
             Dialed::Rejected(status) => Err(ConnectError::Rejected(Response::builder().status(status).body(Some(b"{}".to_vec())).unwrap())),
-            Dialed::Refused(status, body) => Err(ConnectError::Rejected(Response::builder().status(status).body(Some(body.as_bytes().to_vec())).unwrap())),
         }
     }
 }

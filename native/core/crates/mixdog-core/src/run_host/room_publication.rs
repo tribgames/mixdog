@@ -108,7 +108,6 @@ mod tests {
     use std::collections::HashMap;
 
     use async_trait::async_trait;
-    use mixdog_core_api::AfterAnswer;
     use mixdog_core_api::FeedSource;
     use mixdog_core_api::domain::mock::MockOwnership;
     use mixdog_core_api::ids::ConnectionId;
@@ -356,7 +355,6 @@ mod tests {
         list: Arc<ThreadListService>,
         agents: Arc<Agents>,
         app: MockConnection,
-        summaries: Arc<RoomSummaries>,
         edges: Arc<ThreadEdges>,
         /// The index writes acknowledged and not yet projected (the list's fence).
         projections: Arc<StoreThreads>,
@@ -425,33 +423,6 @@ mod tests {
             tokio::spawn(async move {
                 value(&*service, request("room/create", with_op(json!({ "input": { "name": "Release", "members": ["gh", "rel"] } }), 1), Some(1))).await
             })
-        }
-
-        /// One room call through the service, its `input` as given, as the server dispatches it: once it has answered, its reply is
-        /// queued and then the reply's mark set (`AppServer` `on_message`). Its answer or its error's text.
-        async fn call(&self, method: &'static str, input: Value, op: u64) -> Result<Value, String> {
-            let (answer, replied) = self.call_held(method, input, op).await;
-            replied.release();
-            answer
-        }
-
-        /// [`Self::call`] up to its answer, the reply's mark not yet set: the moment between the call's answer and its reply queued.
-        async fn call_held(&self, method: &'static str, input: Value, op: u64) -> (Result<Value, String>, AfterAnswer) {
-            let (answering, replied) = self.spawn_held(method, input, op);
-            let answer = mixdog_rt::time::timeout(DEADLINE, answering)
-                .await
-                .unwrap_or_else(|_| panic!("{method} answered within the deadline"))
-                .expect("the call's task");
-            (answer.map_err(|error| format!("{error:?}")), replied)
-        }
-
-        /// The room call running, and the mark of its reply, not yet set.
-        fn spawn_held(&self, method: &'static str, input: Value, op: u64) -> (tokio::task::JoinHandle<Result<Value, mixdog_core_api::CoreError>>, AfterAnswer) {
-            let service = self.service.clone();
-            let req = request(method, with_op(json!({ "input": input }), op), Some(op));
-            // The server's copy: the reply's mark is the test's to set, not the dropped request's.
-            let replied = req.ctx.after_answer.clone();
-            (tokio::spawn(async move { value(&*service, req).await }), replied)
         }
 
         /// A listing, as a window's first list loads Node's catalog.
@@ -676,6 +647,6 @@ mod tests {
         let host = publication.host;
         let (service, homes, ready, prepares) = rooms_over(&rooms, &host, &sessions, &agents, &ops, &logged, &live, &runner).await;
         drop((homes, ready, prepares));
-        Composed { service, list, agents, app, summaries: publication.summaries, edges: publication.edges, projections: store, _rig: rig, _data: data }
+        Composed { service, list, agents, app, edges: publication.edges, projections: store, _rig: rig, _data: data }
     }
 }

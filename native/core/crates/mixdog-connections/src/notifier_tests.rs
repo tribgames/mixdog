@@ -116,12 +116,11 @@ fn done(text: &str) -> FinalAnswer {
 struct Rig {
     sink: Arc<Sink>,
     prefs: Arc<Prefs>,
-    focus: Arc<Focus>,
     answers: Arc<Answers>,
     sessions: watch::Sender<Vec<SessionSummaryLite>>,
-    agent_pool: watch::Sender<Vec<AgentRowLite>>,
+    _agent_pool: watch::Sender<Vec<AgentRowLite>>,
     approvals: watch::Sender<Vec<PendingApproval>>,
-    view: watch::Sender<LinkViewState>,
+    _view: watch::Sender<LinkViewState>,
     _notifier: ServerNotifier,
 }
 
@@ -154,7 +153,7 @@ fn rig_holding(name: &str, held: Vec<PendingApproval>) -> Rig {
         env,
         NotifierSources { sessions: sessions_rx, agent_pool: pool_rx, approvals: approvals_rx, view: view_rx, answers: answers.clone() },
     );
-    Rig { sink, prefs, focus, answers, sessions, agent_pool, approvals, view, _notifier: notifier }
+    Rig { sink, prefs, answers, sessions, _agent_pool: agent_pool, approvals, _view: view, _notifier: notifier }
 }
 
 fn rig() -> Rig {
@@ -169,14 +168,6 @@ impl Rig {
 
 fn link(state: LinkState) -> LinkViewState {
     LinkViewState { connection_id: "srv".into(), state, rtt_ms: None, terminals_available: true, model_login: ModelLogin::Pc }
-}
-
-fn lost(terminal: bool) -> LinkState {
-    LinkState::Lost { terminal, code: "c".into(), message: "m".into(), settings_required: false }
-}
-
-fn reconnecting() -> LinkState {
-    LinkState::Reconnecting { attempt: 1, next_retry_at_ms: None, countdown_ms: None }
 }
 
 fn row_with(id: &str, title: &str, working: bool, extra: Value) -> SessionSummaryLite {

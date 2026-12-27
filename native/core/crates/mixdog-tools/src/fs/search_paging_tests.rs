@@ -338,14 +338,13 @@ async fn a_match_far_into_a_long_line_is_shown() {
 mod grep_audit_tests {
     use std::collections::BTreeMap;
 
-    use mixdog_core_api::domain::common::EventSource;
     use mixdog_core_api::domain::tool::Tool;
     use mixdog_protocol::JsonValue;
     use serde_json::json;
 
     use super::super::GrepTool;
     use super::super::tests::text_of;
-    use super::{cursor, follow, grep, rows, tree};
+    use super::{cursor, follow, grep, tree};
 
     /// Context paging drops a file-order suffix so following the cursor over ranked alternatives never skips or
     /// duplicates any match.

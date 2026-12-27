@@ -486,6 +486,27 @@ fn seed_refused_entry(dir: &std::path::Path, stem: &str) -> AbsPath {
 }
 
 #[tokio::test]
+async fn audit_f3_grep_files_mode_uses_non_following_lstat_without_following_stat() {
+    let (_dir, root) = small_dir();
+    let seeds: Vec<(String, Vec<u8>)> = (0..300).map(|i| (format!("d{:02}/f{i:03}.txt", i % 15), b"needle\n".to_vec())).collect();
+    let newest = root.join("d14/f299.txt");
+    let state = Arc::new(SpyState { newest_path: Some(newest.clone()), ..SpyState::default() });
+    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
+    let ctx = context_seeded_local(&root, service, seeds);
+
+    let (failed, text) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "needle", "mode": "files", "limit": 250 })).await);
+    assert!(!failed, "{text}");
+    assert!(text.starts_with("./d14/f299.txt\n") || text.starts_with("d14/f299.txt\n"), "newest file must rank first: {}", &text[..text.len().min(120)]);
+    assert!(text.contains("[250 of 300 shown; offset:250 for the rest]"), "{text}");
+    let txt_stats: Vec<_> = state.stat_paths.lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")).cloned().collect();
+    assert!(txt_stats.is_empty(), "grep files mode must not run following stat per file, got {}", txt_stats.len());
+    let txt_lstats: Vec<_> =
+        state.lstat_locator_paths.lock().unwrap().iter().filter(|p| p.as_path().extension().is_some_and(|e| e == "txt")).cloned().collect();
+    assert_eq!(txt_lstats.len(), 300, "expected non-following lstat_for_locator for each matching file");
+    assert!(state.stat_locator_paths.lock().unwrap().is_empty(), "regular files must not hit following stat_for_locator");
+}
+
+#[tokio::test]
 async fn reg1_read_glob_survey_lists_and_counts_refused_matches_without_following_stat() {
     let (_dir, root) = small_dir();
     let mixed = root.join("mixed");

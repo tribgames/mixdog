@@ -15,6 +15,7 @@ use tokio::process::ChildStdin;
 use tokio::process::Command;
 use windows::Win32::System::Com::IDispatch;
 use windows::core::IUnknown;
+use windows::core::Interface;
 
 const POWERSHELL: &str = "powershell.exe";
 

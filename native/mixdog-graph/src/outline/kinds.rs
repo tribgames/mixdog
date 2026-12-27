@@ -267,7 +267,7 @@ pub(super) fn kind_by_symbol_type(lang: &str, symbol_type: SymbolType) -> Option
 
 #[cfg(test)]
 mod tests {
-    use crate::outline::test_support::{kinds, named, record};
+    use crate::outline::test_support::{kinds, named};
 
     #[test]
     fn typescript_kinds_match_the_graph_vocabulary() {

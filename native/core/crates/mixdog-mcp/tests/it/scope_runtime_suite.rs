@@ -15,7 +15,6 @@ use mixdog_mcp::scope_runtime::Op;
 use mixdog_mcp::scope_runtime::Resolved;
 use mixdog_mcp::scope_runtime::ScopeConfigs;
 use mixdog_mcp::scope_runtime::ScopeRuntime;
-use mixdog_mcp::scope_runtime::request_scope;
 use mixdog_mcp::server::ServerState;
 use serde_json::json;
 use tokio::sync::oneshot;
@@ -107,10 +106,6 @@ impl Configs {
 
     fn resolves(&self) -> usize {
         *lock(&self.resolves)
-    }
-
-    fn made(&self) -> Vec<PathBuf> {
-        lock(&self.made).clone()
     }
 }
 fn rig() -> Rig {

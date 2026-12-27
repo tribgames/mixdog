@@ -80,8 +80,6 @@ enum Script {
     Finish { stdout: Vec<Vec<u8>>, stderr: Vec<u8>, exit: ChildExit },
     /// Prints nothing and runs until killed.
     Hang,
-    /// The start fails with this kind (reported by `wait`, as a failed start of the process manager is).
-    StartFails(io::ErrorKind),
 }
 
 struct ScriptedChild {
@@ -102,7 +100,6 @@ impl SshChild for ScriptedChild {
         match &self.script {
             Script::Finish { stdout, .. } => Some(Box::new(io::Cursor::new(stdout.concat()))),
             Script::Hang => self.peer.take().map(|stream| Box::new(stream) as Box<dyn AsyncRead + Send + Unpin>),
-            Script::StartFails(_) => None,
         }
     }
 
@@ -116,7 +113,6 @@ impl SshChild for ScriptedChild {
     async fn wait(&mut self) -> io::Result<ChildExit> {
         match &self.script {
             Script::Finish { exit, .. } => Ok(exit.clone()),
-            Script::StartFails(kind) => Err(io::Error::new(*kind, "scripted start failure")),
             Script::Hang => {
                 self.killed.notified().await;
                 Ok(ChildExit { code: None, signal: Some("SIGKILL".to_owned()) })
@@ -384,7 +380,3 @@ async fn private_dir_plain_path_rules() {
 }
 
 // ---- agent ----
-
-fn qc(start_type: &str) -> String {
-    format!("SERVICE_NAME: ssh-agent\n        START_TYPE         : {start_type}\n")
-}

@@ -2,7 +2,7 @@
 //! v22.20.0 run (ICU 77.1, CLDR 47, tzdata 2025b) of `new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName:
 //! 'longOffset' })` over the spelling at the six instants of `INSTANTS`; `None` is a spelling `Intl` refused (RangeError).
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Utc};
 
 use super::cron::CronExpr;
 use super::zone::resolve;

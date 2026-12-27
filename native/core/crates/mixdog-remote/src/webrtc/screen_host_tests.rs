@@ -509,13 +509,6 @@ fn input(control: Value) -> Value {
     json!({ "v": 1, "kind": "screen-input", "epoch": 1, "seq": 1, "geometryGeneration": 1, "sentAt": 0, "control": control })
 }
 
-fn control(message: ScreenMessage) -> Value {
-    match message {
-        ScreenMessage::Input { control, .. } => control,
-        other => panic!("not an input: {other:?}"),
-    }
-}
-
 #[test]
 fn a_malformed_screen_input_is_refused() {
     let refused = [

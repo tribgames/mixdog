@@ -72,7 +72,6 @@ impl AppStore for FakeStore {
 
 struct Harness {
     app: AppState,
-    clock: Clock,
     calls: Calls,
 }
 
@@ -97,7 +96,7 @@ fn harness(state: Value, answers: Vec<(&str, Result<Value, String>)>) -> Harness
     app.chrome.update(100, 30);
     app.mount();
     app.chrome.tick_after_mount();
-    Harness { app, clock, calls }
+    Harness { app, calls }
 }
 
 fn session_state(extra: Value) -> Value {

@@ -9,13 +9,8 @@ use mixdog_mcp::plugin_servers::resolve_mcp_server_catalog;
 use mixdog_mcp::plugin_servers::with_plugin_server_intent;
 use mixdog_mcp::plugin_servers::without_plugin_intents;
 use mixdog_mcp::plugins::DeclaredServer;
-use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
-
-fn object(value: Value) -> Map<String, Value> {
-    value.as_object().cloned().unwrap()
-}
 
 fn plugin(id: &str, name: &str, root: &str, enabled: bool) -> Value {
     json!({"id": id, "name": name, "root": root, "enabled": enabled})

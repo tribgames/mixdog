@@ -35,11 +35,6 @@ async fn a_listing_is_one_request_and_its_failure_is_the_typed_error() {
     assert!(adapter.models().is_some());
 }
 
-fn listed(ids: &[&str]) -> Vec<AnthropicModel> {
-    let rows: Vec<Value> = ids.iter().map(|id| json!({ "id": id })).collect();
-    parse_listing(&serde_json::to_vec(&json!({ "data": rows })).unwrap(), Flavor::OAuth, &empty_catalog()).expect("listing")
-}
-
 // Row normalization
 
 fn rows_of(flavor: Flavor, rows: Value, catalog: &CapsLookup) -> Vec<AnthropicModel> {

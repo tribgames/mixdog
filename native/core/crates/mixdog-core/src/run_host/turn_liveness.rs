@@ -21,6 +21,13 @@ pub struct TurnLiveness {
     _dispatched: Dispatched,
     /// Ends the follower when the guard drops: the progress sender it watches is the thread's, which outlives the run.
     _stop: DropGuard,
+    /// The follower task, for the tests to await.
+    #[cfg(any(test, feature = "test-support"))]
+    #[cfg_attr(
+        not(test),
+        allow(dead_code, reason = "used by this crate's unit tests; compiled for test-support so the hooks around it behave as in a test build")
+    )]
+    watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl Drop for TurnLiveness {
@@ -70,7 +77,55 @@ impl TurnLiveness {
                 publish(progress.borrow().stage(), &cancel);
             }
         });
+        #[cfg(not(any(test, feature = "test-support")))]
         drop(watcher);
-        Self { liveness: liveness.clone(), _dispatched: liveness.dispatched(&id), id, closed, _stop: stop.drop_guard() }
+        Self {
+            liveness: liveness.clone(),
+            _dispatched: liveness.dispatched(&id),
+            id,
+            closed,
+            _stop: stop.drop_guard(),
+            #[cfg(any(test, feature = "test-support"))]
+            watcher: Mutex::new(Some(watcher)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_agent::env::Clock;
+    use mixdog_core_run::run_host::progress::ProgressPublisher;
+
+    use super::*;
+
+    struct Fixed;
+    impl Clock for Fixed {
+        fn now_ms(&self) -> i64 {
+            1_000
+        }
+    }
+
+    /// The progress sender a run watches is the thread's (the actor's `ControlCell` holds it for the thread's life), so it
+    /// outlives every run: each run's follower ends with its guard and leaves no task, no copy of the session and no hold of
+    /// the map behind (Node's `whileTurnDispatched` keeps nothing of a settled turn).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn each_runs_follower_ends_with_its_guard_while_the_threads_progress_sender_lives_on() {
+        let _tokens = mixdog_rt::testing::tokens();
+        let liveness = RuntimeLiveness::new();
+        let (tx, _rx) = watch::channel(RunProgress::default());
+        let publisher = ProgressPublisher::new(tx.clone(), Arc::new(Fixed));
+        let thread = ThreadId::from("worker");
+        let header = serde_json::json!({ "owner": "agent", "ownerSessionId": "lead", "deferredToolCatalog": [{ "name": "shell" }] });
+        for run in 0..3 {
+            let guard = TurnLiveness::begin(&liveness, &thread, header.as_object().expect("a header"), tx.subscribe(), CancellationToken::new());
+            // The record fields the activity read looks at are carried.
+            assert!(liveness.in_flight_session_activity().agent_working.contains("lead"), "run {run}");
+            publisher.stage("streaming");
+            let watcher = guard.watcher.lock().unwrap_or_else(PoisonError::into_inner).take().expect("the follower");
+            drop(guard);
+            mixdog_core_session::session::testing::awaiting(|| format!("run {run}'s follower to end with its guard"), watcher).await.unwrap();
+            assert_eq!(Arc::strong_count(&liveness), 1, "run {run} left a hold of the map behind");
+            assert!(!liveness.in_flight_session_activity().working.contains("worker"), "run {run}");
+        }
     }
 }

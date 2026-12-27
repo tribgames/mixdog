@@ -142,16 +142,6 @@ impl Restarts {
     }
 }
 
-/// Empties the cell, retiring the host it held: the host's end is the owner's choice (Node excludes retiring workers from the restart count), and
-/// its later `Ended` is never read by a warmup, which only reads the cell's current host.
-#[cfg(test)]
-fn retire_cell(cell: &mut Loaded) {
-    if let Some(Ok(model)) = cell.get() {
-        model.retire();
-    }
-    *cell = Loaded::default();
-}
-
 pub struct EmbeddingProvider {
     config: EmbedConfig,
     hub: String,
@@ -265,14 +255,6 @@ impl EmbeddingProvider {
         self.loaded.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
-    /// The worker's `dispose`: the loaded model (or the remembered failure) is released, so the next
-    /// warmup loads again.
-    #[cfg(test)]
-    pub(crate) fn dispose(&self) {
-        retire_cell(&mut locked(&self.loaded));
-        self.tick.bump();
-    }
-
     /// Loads the model, once however many callers ask. `Ok(None)` when it is
     /// not installed; `Err` is this host's load failure.
     pub(crate) async fn warmup(&self) -> Result<Option<Embedder>, String> {
@@ -334,12 +316,6 @@ impl EmbeddingProvider {
     #[cfg(test)]
     pub(crate) fn set_restart_count(&self, count: u32) {
         locked(&self.restarts).count = count;
-    }
-
-    /// Host ends and failed loads accounted so far.
-    #[cfg(test)]
-    pub(crate) fn accountings(&self) -> u32 {
-        locked(&self.restarts).accountings
     }
 
     /// Pins the last launch far in the future so backoff checks do not race real wall time.

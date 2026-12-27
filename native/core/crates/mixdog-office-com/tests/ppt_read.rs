@@ -37,10 +37,6 @@ fn obj(id: u64) -> Json {
     json!({"t": "obj", "v": id})
 }
 
-fn null() -> Json {
-    json!({"t": "null"})
-}
-
 #[derive(Default)]
 struct Log {
     lines: Vec<Json>,

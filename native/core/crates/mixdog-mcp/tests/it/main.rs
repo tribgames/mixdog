@@ -17,6 +17,7 @@ mod oauth_suite;
 mod output_schema_suite;
 mod permissions_suite;
 mod plugin_catalog_suite;
+mod plugin_declarations_suite;
 mod plugin_registry_suite;
 mod scope_runtime_suite;
 mod setupmcp_suite;

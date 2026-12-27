@@ -67,14 +67,6 @@ impl ChunkReporting {
         self.0.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// A text or reasoning delta of the current stream: progress of `kind` unless the stream reports by its chunks.
-    #[cfg_attr(not(test), allow(dead_code, reason = "kept for existing unit test; live path uses delta_quiet"))]
-    pub(super) fn delta(&self, progress: &ProgressPublisher, kind: StreamKind) {
-        if !self.0.load(std::sync::atomic::Ordering::Relaxed) {
-            progress.stream_delta(kind);
-        }
-    }
-
     /// Like [`Self::delta`], updating `progress` via `send_if_modified` so pure streaming deltas do
     /// not wake `ToolHints` or `TurnLiveness` once the stage is already `streaming`.
     pub(super) fn delta_quiet(&self, progress: &watch::Sender<RunProgress>, clock: &dyn Clock, kind: StreamKind) {

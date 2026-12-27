@@ -310,14 +310,6 @@ impl Routed {
     async fn binary(&self, data: &[u8], droppable: bool) {
         send_binary(&self.handle, &self.client, data, droppable).await;
     }
-
-    async fn text(&self, data: &str, droppable: bool) {
-        send(&self.handle, &json!({ "type": "frame", "clientId": self.client, "data": data, "droppable": droppable })).await;
-    }
-
-    async fn broadcast(&self, data: &str, critical: bool) {
-        send(&self.handle, &json!({ "type": "broadcast", "data": data, "critical": critical })).await;
-    }
 }
 
 fn transport_bytes() -> Vec<u8> {
@@ -800,6 +792,35 @@ async fn a_claim_is_trusted_on_the_connection_that_made_it_and_on_no_other() {
     assert!(phone_socket.texts().iter().all(|text| !text.contains("frame-too-large")));
     assert_eq!(third.closed(), None);
 }
+#[tokio::test]
+async fn a_redialed_leg_carries_nothing_it_has_not_declared_on_that_connection() {
+    let rig = rig(patient(HubConfig { max_frame_bytes: MIB, uplink_capacity_ceiling: 4 * MIB, ..config() })).await;
+    let (first, first_handle) = desktop(&rig.hub, "dev");
+    send(&first_handle, &json!({ "type": "desktop-lanes", "media": false, "maxPayloadBytes": 128 * 1024 })).await;
+    let (phone_socket, phone) = phone(&rig.hub, "dev", Some("bbbbbbbb"));
+    assert_eq!(uplink_of(&phone, &first, 64 * 1024), [64 * 1024]);
+    first.set_open(false);
+    first_handle.closed();
+
+    // The replacement leg has declared NOTHING yet. Handing it the previous leg's roomy default is what killed a second connection
+    // with the very same frame; an undeclared connection is held to the floor instead, so the phone is answered and the leg survives.
+    let (second, _second_handle) = desktop(&rig.hub, "dev");
+    assert!(uplink_of(&phone, &second, 64 * 1024).is_empty());
+    let refusals = phone_socket.texts().into_iter().map(|text| parsed(&text)).filter(|v| v["error"] == "frame-too-large").collect::<Vec<_>>();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0]["bytes"], 64 * 1024);
+    assert_eq!(refusals[0]["limit"], 64 * 1024 - 42);
+    assert!(second.binaries().is_empty());
+    assert_eq!(second.closed(), None);
+    assert_eq!(phone_socket.closed(), None);
+
+    // The floor is where every connection starts, so losing state can never upgrade a peer's trust; the next leg to declare an honest
+    // number is believed on the spot.
+    let (third, third_handle) = desktop(&rig.hub, "dev");
+    send(&third_handle, &json!({ "type": "desktop-lanes", "media": false, "maxPayloadBytes": 256 * 1024 })).await;
+    assert_eq!(uplink_of(&phone, &third, 64 * 1024), [64 * 1024]);
+}
+
 #[tokio::test]
 async fn a_critical_fan_out_defers_what_the_box_cannot_carry_and_closes_no_healthy_leg() {
     // A box budget that cannot hold this broadcast for all 32 legs at once: the shape that used to close 30 of them with 4009.

@@ -4726,6 +4726,36 @@ async fn a_calls_result_is_read_from_its_turn_at_any_distance() {
     assert_eq!(call_results(&env, &levels, None, &[(*at.last().unwrap(), "far")]).await, Vec::<String>::new());
 }
 
+/// A fork reads the result of a call it inherited from its base when the base stored it before the fork point, from its
+/// own log when the fork stored it, and never from what the base wrote past the fork point.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fork_reads_a_calls_result_through_its_lineage() {
+    let env = Env::new();
+    let base = env.create("b0", None).await;
+    let (_base, at) = env
+        .commit(
+            base,
+            vec![
+                call_of("c1", Some("t1"), "kept"),
+                call_of("c2", Some("t1"), "split"),
+                call_of("c3", Some("t1"), "lost"),
+                result_of("r1", Some("t1"), "kept"),
+                // Past the fork point: the base's own continuation.
+                result_of("base-split", Some("t1"), "split"),
+                result_of("base-lost", Some("t1"), "lost"),
+            ],
+        )
+        .await;
+    let fork = env.create("c0", Some(("b0", at[4]))).await;
+    let (_fork, _) = env.commit(fork, vec![reply("x", "t9"), result_of("fork-split", Some("t1"), "split")]).await;
+    let asked = [(at[0], "kept"), (at[1], "split"), (at[2], "lost")];
+    let levels = lineage(&[("c0", None), ("b0", Some(at[4]))]);
+    assert_eq!(call_results(&env, &levels, None, &asked).await, ["r1", "fork-split"], "the base's rows, then the fork's");
+    assert_eq!(call_results(&env, &lineage(&[("b0", None)]), None, &asked).await, ["r1", "base-split", "base-lost"], "the base's own lineage");
+    // A fork rewound into its base, below the base's result, holds none of it.
+    assert_eq!(call_results(&env, &levels, Some(at[3]), &[(at[0], "kept")]).await, Vec::<String>::new());
+}
+
 /// A row holds where its turn stores its end: a turn whose `started` record names a display end marks its rows, the
 /// input row written before that record too, and a turn without the mark, earlier or later in the same log, marks none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

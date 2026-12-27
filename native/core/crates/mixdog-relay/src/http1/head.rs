@@ -304,13 +304,6 @@ fn build(request: &httparse::Request<'_, '_>, head_len: usize) -> Result<ParsedH
 mod tests {
     use super::*;
 
-    fn head(text: &str) -> ParsedHead {
-        match parse(text.as_bytes(), MAX_HEADER_BYTES) {
-            Parse::Head(head) => *head,
-            other => panic!("not a head: {other:?}"),
-        }
-    }
-
     #[test]
     fn what_llhttp_refuses_is_refused() {
         for text in [

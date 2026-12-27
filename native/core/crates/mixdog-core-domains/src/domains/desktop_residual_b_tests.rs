@@ -451,10 +451,6 @@ fn a_bare_version_is_what_the_first_form_of_the_record_wrote() {
 
 // model-bootstrap.test.mjs
 
-fn preset(id: &str, model: &str) -> Value {
-    json!({ "id": id, "name": id, "type": "agent", "provider": "anthropic-oauth", "model": model })
-}
-
 // linux-input-access.test.mjs
 
 struct FakeMachine {

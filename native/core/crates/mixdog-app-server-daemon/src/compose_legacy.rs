@@ -87,7 +87,6 @@ mod tests {
 
     use async_trait::async_trait;
     use mixdog_services::scheduler::legacy::{LegacyImport, LegacyRoutineSource, LegacyRows};
-    use mixdog_services::scheduler::{ScheduleRecords, ScheduleStore};
 
     use super::*;
 

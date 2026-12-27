@@ -440,9 +440,7 @@ fn roots_result(follow: bool, fixed: Option<&str>, scope_root: &Mutex<String>) -
 }
 
 #[cfg(test)]
-mod retire_tests {
-    use super::*;
-}
+mod retire_tests {}
 
 #[cfg(test)]
 mod catalog_tests {

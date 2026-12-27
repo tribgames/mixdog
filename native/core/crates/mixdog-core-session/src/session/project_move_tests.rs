@@ -110,7 +110,6 @@ struct Folders {
     b: String,
     c: String,
     link: String,
-    real: String,
     task: String,
 }
 
@@ -122,8 +121,8 @@ fn folders() -> Folders {
         path.to_string_lossy().into_owned()
     };
     let (b, c, task) = (text(dir.path().join("b")), text(dir.path().join("c")), text(dir.path().join("tasks")));
-    let (link, real) = (dir.path().join("link").to_string_lossy().into_owned(), text(dir.path().join("real")));
-    Folders { a: a.to_string_lossy().into_owned(), b, c, link, real, task, _dir: dir }
+    let link = dir.path().join("link").to_string_lossy().into_owned();
+    Folders { a: a.to_string_lossy().into_owned(), b, c, link, task, _dir: dir }
 }
 
 struct Served {

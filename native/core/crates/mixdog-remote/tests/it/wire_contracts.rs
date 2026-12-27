@@ -7,7 +7,6 @@ use mixdog_remote::leg::redial::{RETRY_MAX, RETRY_MIN, Redial};
 use mixdog_remote::transport::consts::CHUNK_BYTES;
 use mixdog_remote::transport::consts::{FRAGMENT_BYTES, MAX_RECORD_PLAINTEXT_BYTES};
 use mixdog_remote::transport::frame::{Message, decode_message, encode_control, encode_record};
-use mixdog_remote::transport::path::RttEstimate;
 use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, split_payload};
 use mixdog_remote::webrtc::signal::ClientSignal;
 use serde_json::{Value, json};

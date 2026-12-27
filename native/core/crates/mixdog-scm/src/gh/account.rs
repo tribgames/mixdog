@@ -87,53 +87,6 @@ mod tests {
     use mixdog_core_api::domain::process::SpawnedProcess;
     use mixdog_protocol::ProcessHandle;
 
-    /// How every start of a scripted run ends.
-    #[derive(Clone)]
-    enum Start {
-        Missing,
-        Refused,
-        Exits { code: i32, stderr: &'static str },
-    }
-
-    struct Scripted(Start);
-
-    #[async_trait]
-    impl ProcessManager for Scripted {
-        async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
-            match self.0 {
-                Start::Missing => Err(ProcessError::ProgramNotFound { program: format!("{:?}", request.command) }),
-                Start::Refused => Err(ProcessError::PermissionDenied { program: "gh".to_owned(), os_code: None }),
-                Start::Exits { .. } => Ok(SpawnedProcess { handle: request.handle, pid: 1 }),
-            }
-        }
-        fn subscribe_holding(&self, handle: &ProcessHandle, from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            self.subscribe(handle, from_seq)
-        }
-        fn subscribe(&self, _handle: &ProcessHandle, _from_seq: Option<u64>) -> Result<Box<dyn EventSource<ProcessEvent>>, ProcessError> {
-            let Start::Exits { code, stderr } = self.0 else { return Err(ProcessError::UnknownHandle) };
-            Ok(Box::new(VecSource::new([
-                ProcessEvent::Output { seq: 0, stream: OutputStream::Stdout, bytes: b"progress on stdout\n".to_vec() },
-                ProcessEvent::Output { seq: 1, stream: OutputStream::Stderr, bytes: stderr.as_bytes().to_vec() },
-                ProcessEvent::Exited { seq: 2, exit: ProcessExit { status: ExitStatus::Code(code), killed: None } },
-            ])))
-        }
-        async fn write_stdin(&self, _handle: &ProcessHandle, _bytes: Vec<u8>) -> Result<(), ProcessError> {
-            Ok(())
-        }
-        fn close_stdin(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            Ok(())
-        }
-        fn resize_pty(&self, _handle: &ProcessHandle, _size: PtySize) -> Result<(), ProcessError> {
-            Err(ProcessError::NotPty)
-        }
-        fn kill(&self, _handle: &ProcessHandle) -> Result<(), ProcessError> {
-            Ok(())
-        }
-        fn list(&self) -> Vec<ProcessInfo> {
-            Vec::new()
-        }
-    }
-
     /// Every start runs and ends with `exit`; the programs started are kept.
     struct Ends {
         exit: ProcessExit,
@@ -220,18 +173,6 @@ mod tests {
         };
         assert_eq!(install(0).await, (true, 1), "an installed Git is signalled once");
         assert_eq!(install(128).await, (false, 0), "a failed install has nothing to signal");
-    }
-
-    fn text(failure: ScmFailure) -> String {
-        match failure {
-            ScmFailure::Refused { message, .. } => message,
-            ScmFailure::Command { text, .. } => text,
-            other => panic!("not a worded failure: {other:?}"),
-        }
-    }
-
-    fn scm(start: Start) -> Arc<Scm> {
-        Scm::new(Arc::new(Scripted(start)), mixdog_rt::testing::tokens().maintenance_io, std::env::temp_dir())
     }
 }
 

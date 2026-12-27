@@ -1617,7 +1617,6 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use base64::Engine as _;
     use mixdog_fonts::registry::FaceId;
     use mixdog_fsio::Unlaned;
 

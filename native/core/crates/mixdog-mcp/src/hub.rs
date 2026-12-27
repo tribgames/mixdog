@@ -990,24 +990,6 @@ mod withdrawn_tests {
         assert!(!withdrawn_by("plugin-notes", &plugin, "mcp__plugin-notes__search"));
     }
 
-    fn reading(accounts: &[&str], servers: &[&str]) -> super::Published {
-        let prefixes = |name: &str| {
-            let mut all = vec![format!("mcp__{name}__")];
-            let part = crate::naming::server_part(name);
-            if part != name {
-                all.push(format!("mcp__{part}__"));
-            }
-            all
-        };
-        super::Published(
-            Vec::new(),
-            super::Accounts {
-                accounts: accounts.iter().map(|a| ((*a).to_owned(), prefixes(a))).collect(),
-                servers: servers.iter().flat_map(|s| prefixes(s)).collect(),
-            },
-        )
-    }
-
     /// The same server name in two scopes: one scope still listing the tool keeps it.
     #[test]
     fn a_tool_another_scope_still_lists_is_not_withdrawn() {

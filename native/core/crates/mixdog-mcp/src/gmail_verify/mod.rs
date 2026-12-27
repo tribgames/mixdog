@@ -140,12 +140,6 @@ pub(crate) fn describe_failure(failure: &Failure, password: &str) -> McpFailure 
     McpFailure::coded(mcp_code, message)
 }
 
-/// `gmailError(error, password)` rendered as the error's message.
-#[cfg(test)]
-pub(crate) fn describe(failure: &Failure, password: &str) -> String {
-    describe_failure(failure, password).message
-}
-
 /// [`describe_failure`], also written to the daemon log.
 pub(crate) fn report_failure(failure: &Failure, password: &str) -> McpFailure {
     let described = describe_failure(failure, password);

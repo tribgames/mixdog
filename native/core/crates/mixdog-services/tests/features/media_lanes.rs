@@ -14,11 +14,6 @@ use mixdog_services::media::lanes::{CatalogRows, LaneSources};
 use mixdog_services::media::probe::{AccountedProbe, AgentKeys, AgentSettings, FileAccountProbe, ProbeParts, ProviderAuth};
 use mixdog_services::media::tool::PinnedAccounts;
 use serde_json::{Value, json};
-use sha2::Digest;
-
-fn rows(list: Value) -> Result<CatalogRows, CatalogFailure> {
-    Ok(CatalogRows { rows: list.as_array().unwrap().clone(), warning: None })
-}
 
 // ---- whose credentials a run uses ----
 

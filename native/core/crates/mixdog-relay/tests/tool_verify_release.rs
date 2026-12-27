@@ -26,12 +26,6 @@ enum Ws {
     Gated,
     /// The route does not exist.
     MissingRoute,
-    /// Every origin is accepted and closed with 4005.
-    AcceptsAnyOrigin,
-    /// Same origin: accepted and closed with this code; foreign origin: 403.
-    ClosesWith(u16),
-    /// Same origin: accepted and never closed; foreign origin: 403.
-    Silent,
 }
 
 #[derive(Clone)]
@@ -115,7 +109,7 @@ async fn serve_ws<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, head: &str, 
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n").await;
         return;
     }
-    if origin == FOREIGN && !matches!(mode, Ws::AcceptsAnyOrigin) {
+    if origin == FOREIGN {
         let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n").await;
         return;
     }
@@ -127,11 +121,6 @@ async fn serve_ws<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, head: &str, 
     }
     let mut socket = WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
     let code = match mode {
-        Ws::ClosesWith(code) => *code,
-        Ws::Silent => {
-            sleep(Duration::from_secs(30)).await;
-            return;
-        }
         _ => 4005,
     };
     let frame = CloseFrame { code: CloseCode::from(code), reason: "pairing rescan required".into() };

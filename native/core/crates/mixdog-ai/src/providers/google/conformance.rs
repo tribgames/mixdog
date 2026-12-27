@@ -142,7 +142,6 @@ impl BodyStream for Chunks {
 
 enum Step {
     Respond { status: u16, body: String, fault: Option<TransportFault> },
-    Fail(ProviderError),
 }
 
 fn respond(status: u16, body: &str) -> Step {
@@ -170,7 +169,6 @@ impl HttpSend for Scripted {
     async fn send(&self, request: WireRequest, _exchange: crate::transport::Exchange) -> Result<HttpResponse, ProviderError> {
         self.seen.lock().unwrap().push(request);
         match self.steps.lock().unwrap().pop_front().expect("scripted step") {
-            Step::Fail(err) => Err(err),
             Step::Respond { status, body, fault } => {
                 // Two units, so decoding is incremental.
                 let cut = body.len() / 2;

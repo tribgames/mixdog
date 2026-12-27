@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use mixdog_fsio::Unlaned;
-use mixdog_relay::tools::coturn::reserved_ports::{format_ranges, parse_ranges, run};
+use mixdog_relay::tools::coturn::reserved_ports::run;
 use mixdog_relay::tools::coturn::stun_probe::{Mapped, parse_binding_response};
 
 // ---- reserved-ports ----
@@ -33,10 +33,6 @@ impl Sysctl {
 
     fn value(&self) -> String {
         mixdog_fsio::read_to_string(&Unlaned, &self.proc).expect("read proc").trim().to_owned()
-    }
-
-    fn set(&self, text: &str) {
-        mixdog_fsio::write(&Unlaned, &self.proc, format!("{text}\n")).expect("write proc");
     }
 
     fn run(&self, args: &[&str]) -> Result<String, String> {
@@ -76,10 +72,6 @@ impl Sysctl {
     fn state(&self) -> String {
         self.record_text().split(' ').next().unwrap_or_default().to_owned()
     }
-}
-
-fn fmt(text: &str) -> String {
-    format_ranges(&parse_ranges(text).expect("ranges"))
 }
 
 #[test]

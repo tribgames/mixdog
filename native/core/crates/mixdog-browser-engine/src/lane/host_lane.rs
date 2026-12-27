@@ -134,7 +134,6 @@ mod tests {
 
     enum Reply {
         Result(Value),
-        Rpc(i64),
         /// Never answers.
         Hang,
         /// Ends `claim` (the desktop going away) and refuses the request, with the detail of a capability that was unavailable.
@@ -181,7 +180,6 @@ mod tests {
             let reply = self.replies.lock().unwrap().get_mut(method.0).and_then(VecDeque::pop_front).expect("a scripted reply");
             match reply {
                 Reply::Result(value) => Ok(value),
-                Reply::Rpc(code) => Err(HostError::Rpc { code, message: String::new(), data: None }),
                 Reply::Hang => {
                     let _abandoned = Abandoned(self.abandoned.clone());
                     std::future::pending().await

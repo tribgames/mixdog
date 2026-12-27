@@ -771,23 +771,6 @@ mod tests {
         }
     }
 
-    fn settings(agent: Value, env: &'static [(&'static str, &'static str)], bridges: &'static [&'static str]) -> SkillSettings {
-        let Value::Object(map) = agent else { unreachable!() };
-        let reader: EnvReader = Arc::new(move |name| env.iter().find(|(k, _)| *k == name).map(|(_, v)| (*v).to_owned()));
-        ConfigSkillSettings::new(Arc::new(Doc(map)), reader, Arc::new(Bridges(bridges))).current()
-    }
-
-    struct Claim(bool, bool);
-
-    impl crate::computer_gate::HostPresence for Claim {
-        fn computer_claimed(&self) -> bool {
-            self.0
-        }
-        fn tui_helper_resolvable(&self) -> bool {
-            self.1
-        }
-    }
-
     struct Memory(std::sync::Mutex<std::collections::HashMap<String, String>>);
 
     #[async_trait]

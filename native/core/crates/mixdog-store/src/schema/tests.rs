@@ -374,6 +374,8 @@ fn new_ledger() -> Connection {
     conn
 }
 
+const ROUTE_OPENAI: &str = r#"'["openai","gpt-5","api","lead","catalog",null,"live",0]'"#;
+
 #[test]
 fn both_v2_ledger_shapes_upgrade_to_the_new_schema() {
     for dev in [false, true] {

@@ -320,6 +320,12 @@ mod tests {
     }
 
     #[test]
+    fn deleted_references_are_the_ref_error() {
+        assert_eq!(shaped("Data!#REF!"), "#REF!");
+        assert_eq!(shaped("#REF!B2:B4+1"), "(#REF! Add 1)");
+    }
+
+    #[test]
     fn deep_nesting_and_long_chains_use_heap_storage() {
         let deep = format!("{}1{}", "(".repeat(20_000), ")".repeat(20_000));
         assert!(parse(&deep).is_ok());

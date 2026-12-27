@@ -23,7 +23,6 @@ enum Reply {
         headers: Vec<(String, String)>,
         body: String,
     },
-    Throw(String),
     /// A POST that never answers.
     Hang,
     /// A 200 whose body stalls after its chunks.
@@ -42,11 +41,6 @@ impl HttpSend for WarmHttp {
         self.sent.lock().unwrap().push(request);
         let reply = self.script.lock().unwrap().pop_front().expect("scripted reply");
         Ok(match reply {
-            Reply::Throw(message) => {
-                let mut error = ProviderError::new(ErrorKind::Unknown, DeliveryState::NotSent);
-                error.message = message;
-                return Err(error);
-            }
             Reply::Hang => std::future::pending().await,
             Reply::Sse(chunks) => HttpResponse { status: 200, headers: Vec::new(), body: Box::new(ChunkBody { chunks: chunks.into(), then_hang: false }) },
             Reply::SseThenHang(chunks) => {

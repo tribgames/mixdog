@@ -190,10 +190,6 @@ impl ServerCleaner for FakeCleaner {
     }
 }
 
-fn auth_refused() -> ConnectError {
-    ConnectError::Ssh(SshError::new("Permission denied (publickey).", FailureClass::Terminal))
-}
-
 fn key(target: &str) -> String {
     diagnostics_key_for(&parse_ssh_target(target).expect("a target"))
 }
@@ -216,8 +212,7 @@ struct CleanupRig {
     hosts: Arc<SshHostStore>,
     links: Arc<FakeLinks>,
     cleaner: Arc<FakeCleaner>,
-    login: Arc<FakeLogin>,
-    questions: mpsc::UnboundedReceiver<(ConnectionId, SshAskpass)>,
+    _questions: mpsc::UnboundedReceiver<(ConnectionId, SshAskpass)>,
     progress: Arc<Mutex<Vec<(String, SshCleanupPhase, Option<String>)>>>,
     sink: CleanupProgressSink,
     _dir: tempfile::TempDir,
@@ -238,7 +233,7 @@ async fn cleanup_rig(outcomes: Vec<Result<CleanupReport, ConnectError>>) -> Clea
     let progress = Arc::new(Mutex::new(Vec::new()));
     let seen = progress.clone();
     let sink: CleanupProgressSink = Arc::new(move |step| locked(&seen).push((step.operation_id.clone(), step.phase, step.detail.clone())));
-    CleanupRig { cleanup, hosts, links, cleaner, login, questions, progress, sink, _dir: dir }
+    CleanupRig { cleanup, hosts, links, cleaner, _questions: questions, progress, sink, _dir: dir }
 }
 
 fn cleanup_request(forget: bool, remove_user_data: bool) -> SshCleanupRequest {

@@ -315,6 +315,16 @@ mod tests {
         assert!(registry.holds(&seen[2]), "the current one stays");
     }
 
+    #[tokio::test]
+    async fn a_failed_exchange_surfaces_even_when_the_key_looks_valid() {
+        let http = std::sync::Arc::new(Exchange { calls: AtomicUsize::new(0), status: 401 });
+        // The key is a JWT that has not expired: it is still not a fallback.
+        let key = jwt(4_300_000_000);
+        let access = ApiKeyAccess::new(http, key, "env CURSOR_API_KEY (failed-exchange test)".into());
+        let error = access.access_token().await.unwrap_err();
+        assert!(error.reauth_required);
+    }
+
     fn jwt(exp: u64) -> String {
         let payload = URL_SAFE_NO_PAD.encode(format!("{{\"exp\":{exp}}}"));
         format!("h.{payload}.s")

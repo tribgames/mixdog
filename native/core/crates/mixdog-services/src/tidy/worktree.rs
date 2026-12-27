@@ -11,8 +11,6 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use super::languages::normalize_rel;
-#[cfg(test)]
-use super::process::which;
 use super::process::{Processes, RunOptions};
 
 pub const NO_GIT_REASON: &str = "git is not installed";

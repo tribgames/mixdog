@@ -376,18 +376,8 @@ async fn thread_sections(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
 
     use super::*;
-
-    #[derive(Default)]
-    struct Recorder(Mutex<Vec<(SectionName, Option<String>, SectionChange)>>);
-
-    impl StatePublisher for Recorder {
-        fn publish(&self, section: SectionName, key: Option<String>, change: SectionChange) {
-            self.0.lock().unwrap().push((section, key, change));
-        }
-    }
 
     struct CaptureThreads(mpsc::UnboundedSender<serde_json::Value>);
     #[async_trait::async_trait]

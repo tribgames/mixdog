@@ -1227,10 +1227,6 @@ mod tests {
         ToolProgress::ProcessStarted(mixdog_protocol::ProcessHandle::from(handle))
     }
 
-    fn work(id: &str, handle: &str) -> ToolCall {
-        ToolCall { id: id.into(), name: "work".into(), arguments: json!({ "process": handle }), native_type: None }
-    }
-
     /// [`reporting`] whose calls new user input may move to the background through `background`.
     fn reporting_with(
         sink: Arc<MockExecutions>,

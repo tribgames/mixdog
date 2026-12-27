@@ -468,6 +468,13 @@ fn display_row(record: &Record, text: &str) -> bool {
     matches!(record, Record::Item(item) if !item.model && matches!(&item.body, Slot::Inline(body) if body["text"] == text))
 }
 
+/// The cut attempt's first script entry: progress, then a keepalive its stream holds until the test lets it, so the cut
+/// comes once the progress is drafted. A cut right after the progress would come before its throttled draft is written,
+/// and the settle at the cut leaves that write nothing to take.
+fn drafted_progress_then_a_cut() -> (Vec<StreamEvent>, Option<CutFault>) {
+    (vec![StreamEvent::ProgressDelta("thinking it over".into()), StreamEvent::ProviderKeepalive], Some(CutFault::stream_with_thinking()))
+}
+
 /// Waits until the run's draft file holds `text`.
 async fn until_drafted(turn: &CutTurn, text: &str) {
     let (rig, id) = (&turn.rig, &turn.id);
@@ -477,6 +484,28 @@ async fn until_drafted(turn: &CutTurn, text: &str) {
         || drafted(rig, id, text).then_some(()),
     )
     .await;
+}
+
+/// The settle's display row is written only once the draft no longer holds the settled text: a process that dies with
+/// the row's write under way recovers none of that text into the model's history.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_settle_clears_the_draft_before_its_display_row_is_written() {
+    let cut = Arc::new(tokio::sync::Notify::new());
+    let turn =
+        start_cut_turn(vec![drafted_progress_then_a_cut(), (vec![StreamEvent::TextDelta("the answer".into()), done()], None)], vec![(0, cut.clone())]).await;
+    until_drafted(&turn, "thinking it over").await;
+    let (rig, id) = (&turn.rig, &turn.id);
+    let (arrived, go) = rig.store.hold_record(|record| display_row(record, "thinking it over"));
+    cut.notify_one();
+    mixdog_core_session::session::testing::awaiting(|| "the display row's write".to_owned(), arrived.notified()).await;
+    let draft = recovered_draft(rig, id);
+    let written = rig.store.records(id).iter().any(|(_, record)| display_row(record, "thinking it over"));
+    go.send(()).expect("the held write waits");
+    assert!(!written, "the row's write is held");
+    assert!(!draft.text.contains("thinking it over"), "the draft gave up the settled text before its row's write: {draft:?}");
+    let outcome = settle_cut_turn(turn).await;
+    assert_eq!(outcome.handoff, json!("the answer"));
+    assert_eq!(outcome.rows.iter().filter(|text| text.as_str() == "thinking it over").count(), 1, "{:?}", outcome.rows);
 }
 
 /// An attempt that kept nothing settles as the loop decides so, before its backoff: in the wait its display row is stored, the

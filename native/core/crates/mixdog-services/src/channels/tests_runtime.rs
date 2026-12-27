@@ -31,8 +31,6 @@ use super::tools::{ACTIVATE_TOOL, ChannelLifecycle, ToolDispatch};
 use crate::bots::tests::{FakeHost, sched};
 use crate::bots::{HomeScheduleRunner, HomeWebhookDispatch, OwnerProblem, RoutineKind, RoutineRuntime, StoreRoutineRecords, TurnSettle};
 use crate::scheduler::{Clock, Schedule, ScheduleError, ScheduleRecords, ScheduleStatus, ScheduleStore, Scheduler, StateScheduleStore, SystemClock};
-use crate::webhooks::lifecycle::TunnelStarter;
-use crate::webhooks::relay::hook_public_base;
 use crate::webhooks::signature::{Headers, hmac_hex};
 use crate::webhooks::{EndpointRecord, EndpointRecords, StateWebhookStore, WebhookConfig, WebhookService, WebhookStore};
 

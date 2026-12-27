@@ -6,12 +6,10 @@ use std::sync::Mutex;
 use mixdog_app_server_client::api::{
     BlobRef, ClientEvent, ConnectionStatus, FoldStore, InitializeResponse, ResumeWindow, ServerRequest, ServerRequestAnswer, ThreadId, ThreadResumeResponse,
 };
-use mixdog_app_server_client::mock::MockConn;
 use serde_json::json;
 use tokio::sync::broadcast;
 
 use super::*;
-use crate::link::tests::within;
 
 struct Scripted {
     reply: Mutex<Option<Result<Json, ClientError>>>,
@@ -81,18 +79,3 @@ async fn read_range_asks_the_servers_transfer_read_with_the_offset_and_length() 
 }
 
 // the pool's reader over a link
-
-/// Waits for the call of `method` the client sends and answers it with `answer` (`result` or `error`).
-async fn answer(conn: &MockConn, method: &str, mut answer: Json) -> Json {
-    within(async {
-        loop {
-            let frame: Json = serde_json::from_str(&conn.next_sent().await).unwrap();
-            if frame["method"] == method {
-                answer["id"] = frame["id"].clone();
-                conn.server_send(&answer);
-                return frame;
-            }
-        }
-    })
-    .await
-}

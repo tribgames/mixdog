@@ -795,6 +795,13 @@ fn densities_and_masses_are_rebuilt_without_overflow_or_cancellation() {
 }
 
 #[test]
+fn z_test_tail_far_from_the_mean_is_not_negative() {
+    // z = 3 sqrt(5) / 0.1: the tail, about 4e-980, is below the double range and flushes to 0, where 1 - NORM.S.DIST
+    // would leave rounding noise of either sign
+    assert_eq!(num("=Z.TEST(A1:A5,0,0.1)"), 0.0);
+}
+
+#[test]
 fn gamma_domain_errors_are_num() {
     assert_eq!(error("=GAMMA(0)"), ErrorValue::Num);
     assert_eq!(error("=GAMMA(-3)"), ErrorValue::Num);

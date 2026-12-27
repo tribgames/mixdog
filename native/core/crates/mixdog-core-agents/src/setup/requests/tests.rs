@@ -65,6 +65,11 @@ impl Surface {
     fn with_windows(windows: &[u64]) -> Arc<Self> {
         Arc::new(Self { windows: Mutex::new(windows.iter().copied().map(ConnectionId).collect()), ..Self::default() })
     }
+
+    /// The windows following the app feed now (a closed one has left the connection table before the broker hears of it).
+    fn set_windows(&self, windows: &[u64]) {
+        *self.windows.lock().unwrap() = windows.iter().copied().map(ConnectionId).collect();
+    }
 }
 
 fn requests(attached: bool, claim: Duration) -> (Arc<SetupRequests>, Arc<Surface>) {
@@ -197,4 +202,38 @@ async fn asked(broker: &Arc<SetupRequests>, thread: &ThreadId, args: Value) -> t
     });
     tokio::task::yield_now().await;
     pending
+}
+
+fn last(seen: &Mutex<Vec<String>>) -> String {
+    seen.lock().unwrap().last().cloned().expect("a request was told")
+}
+
+/// Issue #418 review: a status read is bound to the window connection that claims it, so one whose claiming connection
+/// closed before its receipt waited out the 900 s execution window. It is offered again to the windows left, or answers at
+/// once when none is left.
+#[tokio::test(start_paused = true)]
+async fn a_status_read_whose_claiming_window_closes_is_offered_again_or_answers_at_once() {
+    let phone = ThreadId::from("sess_phone");
+    let surface = Surface::with_windows(&[2, 3]);
+    let broker = Arc::new(SetupRequests::new(surface.clone()));
+    let pending = asked(&broker, &phone, status()).await;
+    let id = last(&surface.desktop_seen);
+    broker.claim(window(2), &id, "w2").expect("a window claims it");
+    surface.set_windows(&[3]);
+    broker.connection_closed(ConnectionId(2));
+    assert_eq!(*surface.desktop_seen.lock().unwrap(), [id.clone(), id.clone()], "offered again to the windows left");
+    assert!(!broker.complete(window(2), &id, "w2", &json!({ "result": { "late": true } })).unwrap(), "the closed window's claim is gone");
+    broker.claim(window(3), &id, "w3").expect("a window left claims it");
+    assert!(broker.complete(window(3), &id, "w3", &json!({ "result": { "clients": [] } })).unwrap());
+    assert_eq!(pending.await.unwrap().unwrap(), DesktopAnswer::Done(json!({ "clients": [] })));
+
+    let surface = Surface::with_windows(&[2]);
+    let broker = Arc::new(SetupRequests::new(surface.clone()));
+    let started = Instant::now();
+    let pending = asked(&broker, &phone, status()).await;
+    broker.claim(window(2), &last(&surface.desktop_seen), "w2").unwrap();
+    surface.set_windows(&[]);
+    broker.connection_closed(ConnectionId(2));
+    assert_eq!(pending.await.unwrap().unwrap(), DesktopAnswer::Unclaimed(NO_DESKTOP.into()));
+    assert_eq!(started.elapsed(), Duration::ZERO, "the execution window is not waited out");
 }

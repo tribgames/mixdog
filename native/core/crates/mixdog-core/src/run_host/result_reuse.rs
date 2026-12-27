@@ -869,11 +869,6 @@ impl LiveReuses {
         self.clear_session(session_id);
     }
 
-    #[cfg(test)]
-    fn has_session(&self, session_id: &str) -> bool {
-        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session_id)
-    }
-
     /// `resetReadStateAfterCompaction(session_id)`, for a compaction that ran outside a turn.
     pub fn compacted(&self, session_id: &str) {
         reset_reads(&self.sessions, self.snapshots.get(), session_id);

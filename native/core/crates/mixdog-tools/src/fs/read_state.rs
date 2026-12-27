@@ -7,7 +7,7 @@ use sha2::Digest;
 mod persisted;
 
 #[cfg(test)]
-use persisted::{MAX_RANGES_PER_ENTRY, json_escaped_inner, may_contain_any_path};
+use persisted::MAX_RANGES_PER_ENTRY;
 use persisted::{files_from_json, files_to_json, sweep_persisted_paths};
 
 // Limits of Node's `cache-layers.mjs` (cache) and `snapshot-store.mjs` (snapshots).
@@ -307,6 +307,26 @@ mod tests {
         FileVersion { mtime_ms: mtime, size, ctime_ms: Some(mtime), ino: Some(7.0), dev: Some(3.0) }
     }
 
+    /// A store that keeps its files in memory.
+    #[derive(Default)]
+    struct Memory(Mutex<Vec<(String, String)>>);
+
+    impl SnapshotPersist for Memory {
+        fn load(&self, scope: &str) -> Option<String> {
+            self.0.lock().unwrap().iter().find(|(s, _)| s == scope).map(|(_, j)| j.clone())
+        }
+        fn scopes(&self) -> Vec<String> {
+            self.0.lock().unwrap().iter().map(|(s, _)| s.clone()).collect()
+        }
+        fn save(&self, scope: &str, json: Option<&str>) {
+            let mut files = self.0.lock().unwrap();
+            files.retain(|(s, _)| s != scope);
+            if let Some(json) = json {
+                files.push((scope.to_owned(), json.to_owned()));
+            }
+        }
+    }
+
     #[test]
     fn a_file_is_the_same_version_only_when_all_five_identity_fields_agree() {
         let base = version(5.0, 10);
@@ -360,6 +380,14 @@ mod tests {
         assert_eq!(files.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(), ["/a"]);
     }
 
+    const DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(30);
+
+    /// A state whose flush timer is short enough to wait out.
+    fn persistent(store: Arc<dyn SnapshotPersist>) -> ReadState {
+        let lane = mixdog_rt::testing::tokens().durability_io;
+        ReadState::build(Some(Persistence::new(store, lane)), Arc::new(now_ms), DEBOUNCE)
+    }
+
     #[test]
     fn cached_answers_expire_after_30_seconds_and_die_with_their_path() {
         let now = Arc::new(std::sync::atomic::AtomicU64::new(1_000));
@@ -382,6 +410,81 @@ mod tests {
         let text = files_to_json(&files).unwrap();
         assert!(text.contains(INFINITY_SENTINEL));
         assert_eq!(files_from_json(&text), files);
+    }
+
+    /// 33 sessions, the first one touched earliest: it is released when the 33rd arrives.
+    fn fill_past_the_scope_cap(state: &ReadState) {
+        state.record(Some("s0"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
+        for i in 1..=SCOPES_IN_MEMORY {
+            state.record(Some(&format!("s{i}")), "/y", Some(version(1.0, 1)), SnapshotMeta::new("read"));
+        }
+    }
+
+    /// A store whose every call asks the state a question: if the state made the call while
+    /// holding its mutex, the question would never be answered.
+    struct Asking {
+        state: std::sync::OnceLock<Arc<ReadState>>,
+        files: Mutex<Vec<(String, String)>>,
+        asked: std::sync::atomic::AtomicUsize,
+    }
+
+    impl Asking {
+        fn ask(&self) {
+            let state = self.state.get().expect("set before use");
+            let _ = state.snapshot(Some("probe"), "/p");
+            self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl SnapshotPersist for Asking {
+        fn load(&self, scope: &str) -> Option<String> {
+            self.ask();
+            self.files.lock().unwrap().iter().find(|(s, _)| s == scope).map(|(_, j)| j.clone())
+        }
+        fn scopes(&self) -> Vec<String> {
+            self.ask();
+            self.files.lock().unwrap().iter().map(|(s, _)| s.clone()).collect()
+        }
+        fn save(&self, scope: &str, json: Option<&str>) {
+            self.ask();
+            let mut files = self.files.lock().unwrap();
+            files.retain(|(s, _)| s != scope);
+            if let Some(json) = json {
+                files.push((scope.to_owned(), json.to_owned()));
+            }
+        }
+    }
+
+    /// The one thread of a current-thread runtime would hang if a store call ran under the mutex.
+    #[tokio::test]
+    async fn persistence_runs_outside_the_state_mutex() {
+        let store = Arc::new(Asking { state: std::sync::OnceLock::new(), files: Mutex::new(Vec::new()), asked: std::sync::atomic::AtomicUsize::new(0) });
+        let state = Arc::new(persistent(store.clone()));
+        store.state.set(Arc::clone(&state)).ok();
+        fill_past_the_scope_cap(&state);
+        state.ensure_scope("s0").await;
+        state.forget_path("/x");
+        state.forget_session("s1");
+        state.flush_all().await;
+        assert!(store.asked.load(std::sync::atomic::Ordering::SeqCst) >= 4);
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_path_rewrites_every_persisted_session_file_and_removes_an_emptied_one() {
+        let one = ReadState::default();
+        one.record(Some("a"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
+        one.record(Some("a"), "/y", Some(version(1.0, 1)), SnapshotMeta::new("read"));
+        one.record(Some("b"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
+        let files: Vec<(String, String)> = one.shared.lock().scopes.iter().map(|s| (s.key.clone(), files_to_json(&s.files).unwrap())).collect();
+        let disk = Arc::new(Memory(Mutex::new(files)));
+        // A fresh process: nothing in memory, both sessions on disk.
+        let state = persistent(disk.clone());
+        state.forget_path("/x");
+        state.settle().await;
+        let left = disk.0.lock().unwrap().clone();
+        assert_eq!(left.len(), 1, "session b had only /x and its file is gone");
+        assert_eq!(left[0].0, "a");
+        assert!(!left[0].1.contains("\"/x\"") && left[0].1.contains("\"/y\""));
     }
 }
 
@@ -819,6 +922,12 @@ impl ReadState {
         }
     }
 
+    /// The exit drain (`flushAllScopesSync`): every pending flush runs now, and the queue is emptied.
+    pub async fn flush_all(&self) {
+        self.flush_pending();
+        self.settle().await;
+    }
+
     /// `getReadSnapshot`.
     pub fn snapshot(&self, scope: Option<&str>, path: &str) -> Option<Snapshot> {
         let scope = scope?;
@@ -911,6 +1020,12 @@ impl ReadState {
             }
         }
         self.notify_released(scope);
+    }
+
+    /// `clearReadSnapshotForPath`: the path's cached answers and every session's snapshot of it,
+    /// in memory and in every persisted file.
+    pub fn forget_path(&self, path: &str) {
+        self.forget_paths(&[path]);
     }
 
     /// `clearReadSnapshotForPath`, batched: the paths' cached answers and every session's snapshot of them, in memory and,

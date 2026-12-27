@@ -559,12 +559,6 @@ async fn until_failed(server: &McpServer) {
     mixdog_rt::time::timeout(ten, server.wait_connect_idle()).await.unwrap();
 }
 
-async fn failed(hub: &McpHub, scope: &str) -> Arc<McpServer> {
-    let server = hub.server_in(scope, "acme").unwrap();
-    until_failed(&server).await;
-    server
-}
-
 async fn hub_refused_with_a_scope_challenge() -> (tempfile::TempDir, Arc<McpHub>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -731,17 +725,6 @@ impl Runtime {
         let opened = McpScopes::open(self.glue.as_ref(), scope, &owner, self.dir.path());
         mixdog_rt::time::timeout(std::time::Duration::from_secs(20), opened).await.expect("the scope's first connect in 20 s").expect("the scope opens");
         self.glue.hub().server_in(scope, name).expect("the scope holds the server")
-    }
-
-    /// `mcp.login.begin` of `name` as a request of `scope`: the authorization page it answers, and its flow, cancelled.
-    async fn begin(&self, scope: &str, name: &str) -> Url {
-        let options = json!({"openBrowser": false});
-        let began = with_request_scope(Some(scope.to_owned()), self.glue.begin_login(name, &options));
-        let began = mixdog_rt::time::timeout(std::time::Duration::from_secs(20), began).await.expect("the sign-in begins in 20 s").expect("the sign-in begins");
-        assert_eq!(began["state"], "pending", "{began}");
-        let url = Url::parse(began["url"].as_str().expect("the authorization page")).unwrap();
-        self.glue.cancel_login(began["flowId"].as_str().unwrap()).await.unwrap();
-        url
     }
 }
 
@@ -1241,6 +1224,41 @@ async fn an_accounts_error_echoing_its_token_reaches_the_connector_scrubbed() {
         other => panic!("{other:?}"),
     }
     hub.close_all().await;
+}
+
+/// An account's own server is still starting, its listing unanswered, on a connection opened as the account's
+/// sign-in, while another account keeps the connector ready. The account signs out and its connector reconnects, as a
+/// sign-out's reconnect does: the starting server is not left to become ready as the signed-out account.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accounts_server_still_starting_does_not_become_ready_as_a_signed_out_account() {
+    let _seams = crate::oauth_seams().await;
+    let runtime = Runtime::new(two_accounts).await;
+    let linear = work_signed_in(&runtime, two_accounts).await;
+    let home = linear.account_server("home").unwrap();
+    let signs_in = runtime.glue.hub().oauth_in("a", "home").unwrap();
+    let session = signs_in.login_flow("home", AccountMode::Connect).start().await.unwrap();
+    authorize(session.as_ref(), &runtime.shared, runtime.port).await;
+
+    let listing = Arc::new(RefreshPause::default());
+    runtime.shared.lock().unwrap().held_listing = Some(Arc::clone(&listing));
+    let connecting = {
+        let home = Arc::clone(&home);
+        tokio::spawn(async move { home.reconnect().await })
+    };
+    let ten = std::time::Duration::from_secs(10);
+    mixdog_rt::time::timeout(ten, listing.received.notified()).await.expect("the account's server asks for its tools");
+    assert!(matches!(*home.state(), ServerState::Starting), "{}", home.state().describe());
+
+    signs_in.sign_out(false).await.unwrap();
+    let reconnect = runtime.glue.scope_runtime().run("a", Op::Only("linear".to_owned(), true));
+    mixdog_rt::time::timeout(ten, reconnect).await.expect("the reconnect does not wait for the listing");
+    listing.release.notify_one();
+
+    let connected = mixdog_rt::time::timeout(ten, connecting).await.expect("the account's connect ends").unwrap();
+    connected.expect_err("the account is signed out");
+    let state = home.state().describe();
+    assert!(state.contains("reauthenticationRequired"), "{state}");
+    runtime.glue.hub().close_all().await;
 }
 
 const SHARED_URL: &str = "https://mcp.example.com/mcp";

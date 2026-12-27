@@ -14,7 +14,6 @@ use super::SessionDirectory;
 use super::seams::RunOutcome;
 use super::testing::Rig;
 use super::testing::awaiting;
-use super::testing::lock;
 use super::tests::idle;
 use super::tests::start_thread;
 use super::tests::turn;

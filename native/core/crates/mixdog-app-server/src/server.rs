@@ -849,7 +849,6 @@ impl Shared {
         let device = device_of(&client);
         let kind = client.kind;
         let session = Session {
-            opt_out_notification_methods: capabilities.opt_out_notification_methods.unwrap_or_default().into_iter().collect(),
             approvals_inbox: capabilities.approvals_inbox.unwrap_or(false),
             host: capabilities.host,
             model_proxy: capabilities.model_proxy.unwrap_or(false),

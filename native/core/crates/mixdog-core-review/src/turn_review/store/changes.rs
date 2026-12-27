@@ -350,11 +350,6 @@ impl ChangeCache {
     pub(super) fn cached_sessions(&self) -> usize {
         self.entries.len()
     }
-
-    #[cfg(test)]
-    pub(super) fn resident_bytes(&self) -> usize {
-        self.entries.values().map(|(_, b, _)| *b).sum()
-    }
 }
 
 pub(super) type ShadowRefs = Vec<(String, Vec<String>)>;

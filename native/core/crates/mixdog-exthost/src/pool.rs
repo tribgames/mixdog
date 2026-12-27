@@ -140,15 +140,7 @@ impl ExtHostPool {
             let dispatcher = Dispatcher::new(config, rt, dispatcher_events, dispatcher_browser, dispatcher_status, exits, grace);
             dispatcher.run(inbox).await;
         });
-        Ok(Self {
-            events,
-            status,
-            pending: Arc::new(AtomicUsize::new(0)),
-            pending_cap,
-            next_call: AtomicU32::new(1),
-            browser_launches,
-            browser,
-        })
+        Ok(Self { events, status, pending: Arc::new(AtomicUsize::new(0)), pending_cap, next_call: AtomicU32::new(1), browser_launches, browser })
     }
 
     /// The shared render browser, for in-process users (the web renderer): the same browser the

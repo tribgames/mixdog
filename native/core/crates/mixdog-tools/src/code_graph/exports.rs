@@ -88,11 +88,6 @@ impl ExposingCache {
         exposed.shrink_to_fit();
         self.bytes.store(0, Ordering::Relaxed);
     }
-
-    #[cfg(test)]
-    pub(super) fn cached_queries(&self) -> usize {
-        self.exposed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len()
-    }
 }
 
 static STAR: LazyLock<Regex> =

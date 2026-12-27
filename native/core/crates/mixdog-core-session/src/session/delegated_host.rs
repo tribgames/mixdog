@@ -210,12 +210,6 @@ impl DelegatedApprovalHost {
         self.lock().ended.retain(|(_, task)| task.as_deref() != Some(session_id));
     }
 
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    fn ended_held(&self) -> usize {
-        self.lock().ended.len()
-    }
-
     /// `registerApprovalQueue`: the returned handle's `unregister` is Node's returned function.
     pub fn register_queue(&self, queue: Arc<dyn ApprovalQueue>) -> QueueHandle {
         self.lock().queues.push(queue.clone());

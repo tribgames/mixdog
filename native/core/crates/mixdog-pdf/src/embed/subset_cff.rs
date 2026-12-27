@@ -739,6 +739,26 @@ mod tests {
         assert_eq!(used_globals.into_iter().collect::<Vec<_>>(), vec![0, 1]);
     }
 
+    #[test]
+    fn hintmask_skips_its_mask_bytes() {
+        let globals_bytes = write_index(&[]);
+        let globals = Index::read(&globals_bytes, 0).unwrap();
+        let (mut used_globals, mut used_locals) = (BTreeSet::new(), BTreeSet::new());
+        let mut scanner = Scanner {
+            data: &globals_bytes,
+            globals: &globals,
+            locals: None,
+            used_globals: &mut used_globals,
+            used_locals: &mut used_locals,
+            stack: Vec::new(),
+            transient: [0.0; 32],
+            stems: 0,
+        };
+        // two stems (four numbers, hstemhm), hintmask with a mask byte 0x1d that looks like callgsubr, then endchar
+        assert!(scanner.run(&[140, 141, 142, 143, 18, 19, 29, 14], 0));
+        assert!(used_globals.is_empty());
+    }
+
     /// A non-CID CFF with two glyphs (`.notdef` and one calling local subroutine 0 of two) and no global subroutines.
     fn cff_font() -> Vec<u8> {
         let name = write_index(&[b"T".to_vec()]);
@@ -799,5 +819,17 @@ mod tests {
         assert_eq!(char_strings.get(&out, 0), Some(&[32u8, 10, 14][..]));
         assert_eq!(char_strings.get(&out, 1), Some(&[14u8][..]));
         assert_eq!(char_strings.get(&out, 2), Some(&[14u8][..]));
+    }
+
+    #[test]
+    fn a_local_subroutine_no_glyph_calls_is_replaced_by_a_return() {
+        let (out, top) = subset_top(&[0, 1]);
+        let font_dicts = Index::read(&out, operand(&top, 1236)).unwrap();
+        let font_dict = read_dict(font_dicts.get(&out, 0).unwrap()).unwrap();
+        let private = read_private(&out, &font_dict).unwrap().unwrap();
+        let local = private.subrs.unwrap();
+        assert_eq!(local.len(), 2);
+        assert_eq!(local.get(&out, 0), Some(&[139u8, 139, 21, 11][..]));
+        assert_eq!(local.get(&out, 1), Some(&[11u8][..]));
     }
 }

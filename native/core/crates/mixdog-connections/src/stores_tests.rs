@@ -179,6 +179,21 @@ async fn unreadable_files_and_invalid_entries_load_as_an_empty_or_shorter_list()
     assert_eq!(ids(&SshHostStore::load(&paths(dir.path()), io()).await.list()), ["a"]);
 }
 #[tokio::test]
+async fn settings_are_saved_with_the_entry_and_survive_a_save_of_the_same_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SshHostStore::load(&paths(dir.path()), io()).await;
+    store.save(host("a", "vps", "root@vps.example.com", 1)).await.unwrap();
+    store.update_settings("a", &json!({ "remoteCwd": "~/work", "autoReconnect": false })).await.unwrap();
+    store.save(host("a", "renamed", "root@vps.example.com", 99)).await.unwrap();
+    let reloaded = SshHostStore::load(&paths(dir.path()), io()).await;
+    let settings = serde_json::to_value(reloaded.get("a").unwrap().settings).unwrap();
+    assert_eq!(settings, json!({ "remoteCwd": "~/work", "autoReconnect": false }));
+    assert_eq!(reloaded.get("a").unwrap().name, "renamed");
+    reloaded.update_settings("a", &json!({})).await.unwrap();
+    assert_eq!(reloaded.get("a").unwrap().settings, None);
+}
+
+#[tokio::test]
 async fn a_damaged_model_login_in_the_file_falls_back_to_this_pcs_logins() {
     let dir = tempfile::tempdir().unwrap();
     let rows = json!({ "version": 1, "hosts": [

@@ -10,9 +10,7 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use mixdog_fsio::Unlaned;
 use mixdog_term::clipboard::{ClipboardError, CopyOutcome, OSC52_MAX_BYTES, copy_to_clipboard_with};
 use mixdog_term::os::{HelperCommand, Outcome, Platform, Runner};
 
@@ -116,20 +114,22 @@ fn a_helper_failure_is_an_error_when_osc52_was_left_out() {
 
 // ---- attachments ------------------------------------------------------------------------------------------------------
 
-fn temp_folder() -> tempfile::TempDir {
-    tempfile::tempdir().expect("a temporary folder")
-}
-
 // ---- real child processes (Unix) ------------------------------------------------------------------------------------
 
 #[cfg(unix)]
 mod real_children {
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
+    use std::time::Duration;
 
+    use mixdog_fsio::Unlaned;
     use mixdog_term::os::SystemRunner;
 
     use super::*;
+
+    fn temp_folder() -> tempfile::TempDir {
+        tempfile::tempdir().expect("a temporary folder")
+    }
 
     /// Writes an executable shell script named `name` into `dir`.
     fn fake(dir: &Path, name: &str, body: &str) {

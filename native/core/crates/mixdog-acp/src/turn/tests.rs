@@ -2370,6 +2370,175 @@ async fn acp_stale_send_now_signal_does_not_cancel_current_prompt() {
     directory.shutdown().await;
 }
 
+/// Finding 2 regression: when send-now cancels an in-flight prompt (or races a successful reply)
+/// before any update arrived, the prompt's own `Ok` reply still proves it was read and acknowledges
+/// the carried entries (dequeued & committed, never held uncertain).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_send_now_cancelling_acknowledges_prompt_on_reply_and_updates() {
+    use mixdog_core_api::ThreadHandle;
+    use mixdog_core_api::call::CallContext;
+    use mixdog_core_api::call::CoreRequest;
+    use mixdog_core_api::ids::Method;
+    use mixdog_core_api::ids::OpId;
+    use mixdog_core_api::ids::ThreadId;
+    use mixdog_core_session::session::RunOutcome;
+    use mixdog_core_session::session::SessionDirectory;
+    use mixdog_core_session::session::run::DrainRequest;
+    use mixdog_core_session::session::run::DrainStage;
+    use mixdog_core_session::session::run::Priority;
+    use mixdog_core_session::session::testing::Rig;
+    use mixdog_store::schema::blob::Slot;
+    use mixdog_store::schema::record::QueueAction;
+    use mixdog_store::schema::record::Record;
+
+    let _ = mixdog_rt::testing::tokens();
+    for stop_reason in ["cancelled", "end_turn"] {
+        let rig = Rig::new();
+        let id = ThreadId::from(format!("sess-acp-sn-ack-{stop_reason}"));
+        let turn_ready = Arc::new(tokio::sync::Notify::new());
+        let q1_ready = Arc::new(tokio::sync::Notify::new());
+        let prompt_sent = Arc::new(tokio::sync::Notify::new());
+        let flushed_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed_send_now: Arc<std::sync::Mutex<Option<mixdog_core_api::ids::QueuedId>>> = Arc::default();
+
+        rig.set_script(Arc::new({
+            let (turn_ready, q1_ready, prompt_sent, flushed_called, observed_send_now) =
+                (turn_ready.clone(), q1_ready.clone(), prompt_sent.clone(), flushed_called.clone(), observed_send_now.clone());
+            move |start| {
+                let (turn_ready, q1_ready, prompt_sent, flushed_called, observed_send_now) =
+                    (turn_ready.clone(), q1_ready.clone(), prompt_sent.clone(), flushed_called.clone(), observed_send_now.clone());
+                Box::pin(async move {
+                    start.port.input_durable().await.expect("input durable");
+                    turn_ready.notify_one();
+                    q1_ready.notified().await;
+
+                    let drain = DrainRequest { stage: DrainStage::Terminal, max_priority: Priority::Next };
+                    let permit = start.port.reserve_steers(drain, None, 1_000, None, start.cancel.clone()).await.expect("reserve").expect("permit");
+
+                    let (session, mut written, _events, _incoming) = interactive_session().await;
+                    let surface: Arc<dyn TurnSurface> = Arc::new(start.port.clone());
+                    let send_now_slot: Arc<std::sync::Mutex<Option<mixdog_core_api::ids::QueuedId>>> = Arc::default();
+                    let mut ctx = test_context(start.cancel.clone());
+                    ctx.turn = start.turn.clone();
+                    ctx.steer_port = Some(start.port.clone());
+                    ctx.send_now = Some(send_now_slot.clone());
+                    let hook_flag = flushed_called.clone();
+                    ctx.prompt_permit = Some(PromptSteerHandoff::new(
+                        permit,
+                        Box::new(move |_| {
+                            Box::pin(async move {
+                                hook_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                            })
+                        }),
+                    ));
+
+                    let session_agent = session.clone();
+                    let prompt_sent_agent = prompt_sent.clone();
+                    let agent = tokio::spawn(async move {
+                        let first = written.recv().await.expect("session/prompt");
+                        assert_eq!(first["method"], "session/prompt");
+                        let prompt_id = first["id"].as_u64().expect("prompt id");
+                        prompt_sent_agent.notify_one();
+
+                        // Wait for send-now's `session/cancel` BEFORE emitting any update or reply,
+                        // then answer the prompt directly with `stop_reason`.
+                        let cancel_msg = written.recv().await.expect("session/cancel");
+                        assert_eq!(cancel_msg["method"], "session/cancel");
+                        session_agent.take(prompt_ends(prompt_id, stop_reason));
+                    });
+
+                    let end = run(&session, surface, hi(), ctx).await;
+                    agent.await.expect("agent");
+                    assert!(matches!(end, TurnEnd::Completed { .. }), "{stop_reason}: {end:?}");
+                    *observed_send_now.lock().unwrap() = send_now_slot.lock().unwrap().take();
+                    RunOutcome::Completed(Default::default())
+                })
+            }
+        }));
+
+        let directory = SessionDirectory::new(rig.deps());
+        let header = json!({ "cwd": "/ws", "provider": "custom-harness", "model": "harness-model" }).as_object().cloned().expect("header");
+        directory.create_with_id(id.clone(), header, json!({})).await.expect("create");
+        let handle = directory.open_handle(&id, &CallContext::internal("test")).await.expect("open");
+
+        handle
+            .request(CoreRequest {
+                method: Method("turn/start"),
+                params: json!({ "threadId": id, "opId": format!("op-ack-1-{stop_reason}"), "input": { "prompt": "turn-1" } }),
+                op: Some(OpId::from(format!("op-ack-1-{stop_reason}"))),
+                ctx: CallContext::internal("test"),
+            })
+            .await
+            .expect("turn 1");
+        turn_ready.notified().await;
+
+        handle
+            .request(CoreRequest {
+                method: Method("turn/start"),
+                params: json!({ "threadId": id, "opId": format!("op-ack-q1-{stop_reason}"), "input": { "prompt": "carried entry" } }),
+                op: Some(OpId::from(format!("op-ack-q1-{stop_reason}"))),
+                ctx: CallContext::internal("test"),
+            })
+            .await
+            .expect("queue q1");
+        wait_until_notified(&rig.store.committed, handle.stepped(), || handle.queue_durable_counts() == (1, 0)).await;
+        q1_ready.notify_one();
+        prompt_sent.notified().await;
+
+        // Enqueue q2 and trigger send-now while q1's prompt has had zero updates yet.
+        handle
+            .request(CoreRequest {
+                method: Method("turn/start"),
+                params: json!({ "threadId": id, "opId": format!("op-ack-q2-{stop_reason}"), "input": { "prompt": "urgent q2" } }),
+                op: Some(OpId::from(format!("op-ack-q2-{stop_reason}"))),
+                ctx: CallContext::internal("test"),
+            })
+            .await
+            .expect("queue q2");
+        wait_until_notified(&rig.store.committed, handle.stepped(), || {
+            rig.store.records(&id).into_iter().filter(|(_, r)| matches!(r, Record::Queue(q) if q.action == QueueAction::Enqueue)).count() == 2
+        })
+        .await;
+        let qids: Vec<String> = rig
+            .store
+            .records(&id)
+            .into_iter()
+            .filter_map(|(_, r)| match r {
+                Record::Queue(q) if q.action == QueueAction::Enqueue => Some(q.qid.as_str().to_owned()),
+                _ => None,
+            })
+            .collect();
+        let (q1_id, q2_id) = (&qids[0], &qids[1]);
+
+        mixdog_core_api::RunControl::steer(handle.as_ref(), None, json!({ "queuedId": q2_id }), OpId::from(format!("op-ack-prio-{stop_reason}")))
+            .expect("prioritize q2");
+
+        wait_until_notified(handle.stepped(), &rig.store.committed, || {
+            rig.feeds.frames(id.as_str()).iter().any(|(_, m, p)| m == "turn/completed" && p["turn"]["status"] == "completed")
+        })
+        .await;
+
+        assert!(flushed_called.load(std::sync::atomic::Ordering::SeqCst), "{stop_reason}: prompt reply must acknowledge carried q1");
+        assert_eq!(observed_send_now.lock().unwrap().as_ref().map(|q| q.as_str()), Some(q2_id.as_str()));
+        let q1_held = rig.store.records(&id).into_iter().any(|(_, r)| {
+            matches!(
+                r,
+                Record::Queue(q)
+                    if q.qid.as_str() == q1_id
+                        && q.action == QueueAction::Update
+                        && matches!(&q.entry, Some(Slot::Inline(v)) if v.get("heldByStop") == Some(&json!(true)))
+            )
+        });
+        assert!(!q1_held, "{stop_reason}: acknowledged prompt must never be held uncertain");
+        let q1_committed =
+            rig.store.records(&id).into_iter().any(
+                |(_, r)| matches!(r, Record::Item(item) if matches!(&item.body, Slot::Inline(b) if b["role"] == "user" && b["content"] == "carried entry")),
+            );
+        assert!(q1_committed, "{stop_reason}: carried entry must be committed to transcript");
+        directory.shutdown().await;
+    }
+}
+
 /// Finding 4 regression:
 /// (a) While `_session/steering` is pending, the turn's event loop keeps processing `session/update`
 ///     and permission requests without suspending;

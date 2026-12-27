@@ -404,7 +404,6 @@ pub fn load_catalog(_lane: &InLane<MaintenanceIo>, entries: &[HookConfigEntry]) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn matcher_forms() {

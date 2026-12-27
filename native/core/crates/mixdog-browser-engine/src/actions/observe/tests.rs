@@ -8,7 +8,6 @@ use super::*;
 use crate::fake::Expect;
 use crate::fake::FakeHost;
 use crate::fake::page_facts;
-use crate::refs::ref_set::tests::payload;
 use crate::types::FileFacts;
 
 #[derive(Default)]

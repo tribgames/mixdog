@@ -153,6 +153,24 @@ async fn standard_servers_answer_a_wrong_path_with_404_and_a_wrong_state_or_miss
 }
 
 #[tokio::test]
+async fn only_openai_ends_the_login_on_a_codeless_callback_that_carries_its_own_state() {
+    let served = serve(pages::OPENAI, account()).await;
+    let denied = request(served.port, "GET", &callback(&format!("error=access_denied&state={STATE}"))).await;
+    assert_eq!(denied.status, "HTTP/1.1 400 Bad Request");
+    assert_eq!(served.login.await.unwrap(), "Rejected(Denied)");
+
+    let served = serve(pages::OPENAI, account()).await;
+    request(served.port, "GET", &callback(&format!("state={STATE}"))).await;
+    assert_eq!(served.login.await.unwrap(), "Rejected(Malformed)");
+
+    // A codeless callback of another login's state ends nothing.
+    let served = serve(pages::OPENAI, account()).await;
+    request(served.port, "GET", &callback("error=access_denied&state=other")).await;
+    assert_eq!(request(served.port, "GET", &good()).await.status, "HTTP/1.1 200 OK");
+    assert_eq!(served.login.await.unwrap(), r#"Exchanged(Ok(Some("acct-1")))"#);
+}
+
+#[tokio::test]
 async fn devin_answers_each_way_a_callback_can_be_wrong_and_ends_only_on_a_denial_or_a_code() {
     let served = serve(pages::DEVIN, account()).await;
     assert_eq!(request(served.port, "POST", &good()).await.status, "HTTP/1.1 404 Not Found", "GET only");

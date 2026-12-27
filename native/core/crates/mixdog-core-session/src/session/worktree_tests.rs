@@ -1108,7 +1108,6 @@ mod raw_git_worktree_guard_tests {
         _dir: tempfile::TempDir,
         repo: PathBuf,
         state: Arc<Mutex<MultiSessionState>>,
-        worktrees: Arc<Worktrees>,
         tool: WorktreeTool,
         processes: Arc<LocalProcessManager>,
     }
@@ -1136,7 +1135,7 @@ mod raw_git_worktree_guard_tests {
             AdmissionGate::new(),
         );
         let services = Arc::new(WorktreeServices { worktrees: worktrees.clone(), stored, live, sessions: Arc::new(ws) });
-        MultiRig { _dir: dir, repo, state, worktrees, tool: WorktreeTool::new().with_worktrees(services), processes }
+        MultiRig { _dir: dir, repo, state, tool: WorktreeTool::new().with_worktrees(services), processes }
     }
 
     async fn call_worktree(rig: &MultiRig, session: &str, cwd: &Path, call: &str, input: Value) -> String {

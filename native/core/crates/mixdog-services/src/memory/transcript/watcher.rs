@@ -417,12 +417,6 @@ impl TranscriptWatcher {
         self.shared.work.idle().await;
         Ok(())
     }
-
-    /// The watcher's work still outstanding.
-    #[cfg(test)]
-    pub(crate) fn outstanding(&self) -> usize {
-        self.shared.work.running()
-    }
 }
 
 #[cfg(test)]

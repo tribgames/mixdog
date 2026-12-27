@@ -261,17 +261,6 @@ impl TakeoverPort for CoreTakeover {
 
 #[cfg(test)]
 mod tests {
-    use mixdog_core_api::domain::computer::ComputerBackend;
-    use mixdog_core_api::domain::computer::ComputerError;
-    use mixdog_core_api::domain::computer::ComputerRequest;
-    use mixdog_core_api::domain::computer::ComputerStatus;
-    use mixdog_core_api::domain::computer::DesktopIdentity;
-    use mixdog_core_api::domain::computer::DisplayId;
-    use mixdog_core_api::domain::computer::DisplayInfo;
-    use mixdog_core_api::domain::computer::InputOutcome;
-    use mixdog_core_api::domain::computer::ScreenInput;
-    use mixdog_core_api::domain::media::MediaFrameSource;
-    use mixdog_core_api::domain::tool::ToolPart;
     use mixdog_core_base::support::testing::request;
     use mixdog_core_base::support::testing::value;
 
@@ -324,35 +313,6 @@ mod tests {
         assert!(owner.begin("s3").unwrap_err().contains("(a step only the user can do)"));
         holds.end("s1");
         assert!(owner.begin("s1").is_ok());
-    }
-
-    /// A backend that runs one `computer` call until told to finish.
-    struct Running(Arc<tokio::sync::Notify>);
-
-    #[async_trait]
-    impl ComputerBackend for Running {
-        async fn run(&self, _: ComputerRequest, _: CancellationToken) -> Result<Vec<ToolPart>, ComputerError> {
-            self.0.notified().await;
-            Ok(Vec::new())
-        }
-        fn inject(&self, _: ScreenInput) -> Result<InputOutcome, ComputerError> {
-            Ok(InputOutcome::Applied)
-        }
-        fn release_input(&self) -> Result<u32, ComputerError> {
-            Ok(0)
-        }
-        fn input_desktop(&self) -> Option<DesktopIdentity> {
-            None
-        }
-        fn displays(&self) -> Result<Vec<DisplayInfo>, ComputerError> {
-            Ok(Vec::new())
-        }
-        fn screen_source(&self, _: DisplayId) -> Result<Box<dyn MediaFrameSource>, ComputerError> {
-            Err(ComputerError::Cancelled)
-        }
-        fn status(&self) -> ComputerStatus {
-            ComputerStatus::default()
-        }
     }
 
     #[tokio::test(start_paused = true)]

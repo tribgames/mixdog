@@ -190,14 +190,14 @@ without them, so run `npm ci` at the root before a run you want to count.
 
 The list at the top of `native/core/.config/nextest.toml` is the one place that says where every test runs. In short:
 
-| Profile                                                                   | Tests                                                                                | Where                    |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------ |
-| `default`                                                                 | every test that is not `#[ignore]`d                                                  | locally; the merge check |
-| `ci`                                                                      | `default` with no retries and a log that names slow and failing tests                | CI `core-tests-*`        |
-| `agent`                                                                   | the build gate's profile; runs what `default` runs                                   | locally                  |
-| `pg`                                                                      | `#[ignore]`d composed-core tests of `mixdog-app-server-daemon` (needs Postgres)      | CI `core-pg*`, locally   |
-| `services-pg`                                                             | `#[ignore]`d memory tests of `mixdog-services` (needs Postgres)                      | CI `core-pg*`, locally   |
-| `services-models`, `migration-corpus`, `office-throughput`, `pwsh-50-mib` | `#[ignore]`d tests that need models, a user's data, LibreOffice or a 414 MiB command | by hand only             |
+| Profile                                              | Tests                                                                           | Where                    |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------ |
+| `default`                                            | every test that is not `#[ignore]`d                                             | locally; the merge check |
+| `ci`                                                 | `default` with no retries and a log that names slow and failing tests           | CI `core-tests-*`        |
+| `agent`                                              | the build gate's profile; runs what `default` runs                              | locally                  |
+| `pg`                                                 | `#[ignore]`d composed-core tests of `mixdog-app-server-daemon` (needs Postgres) | CI `core-pg*`, locally   |
+| `services-pg`                                        | `#[ignore]`d memory tests of `mixdog-services` (needs Postgres)                 | CI `core-pg*`, locally   |
+| `services-models`, `migration-corpus`, `pwsh-50-mib` | `#[ignore]`d tests that need models, a user's data or a 414 MiB command         | by hand only             |
 
 ### The Postgres profiles
 
@@ -585,11 +585,10 @@ consumes it (the test runs the selection over a table of paths).
   -DevDrive` needs build 22621). A crate links one integration-test binary, `tests/it/main.rs` (or its `tests/features/main.rs`), with
   `autotests = false`: each `tests/<suite>.rs` is a `#[path]` module of it, because every test binary is one more link of
   the whole dependency graph, and nextest runs each test in a process of its own whatever binary holds it. A test's name
-  carries its suite (`perf_pty::first_frame_is_not_slower_than_node`), and a test that starts its own executable on
+  carries its suite (`app_screens::a_conversation_reads_top_down_and_the_caret_follows_the_last_line_of_the_draft`), and a test that starts its own executable on
   another test names that test with the path. A new suite file is a module of the root: the inventory fails a file no
-  target reaches. `mixdog-workspace`'s `tests/read_admission.rs` (it boots and fills the process-wide executors) and
-  `tests/no_polling.rs` (it counts every lane job of its process) stay binaries of their own, which
-  need a process of their own under a plain `cargo test` too. The development `mixdogd` (dev controls, with the `mixdog` terminal
+  target reaches. `mixdog-workspace`'s `tests/no_polling.rs` (it counts every lane job of its process) stays a binary of its own, which
+  needs a process of its own under a plain `cargo test` too. The development `mixdogd` (dev controls, with the `mixdog` terminal
   program and the ssh helper) is built by `mixdogd-linux` when a slow Node lane or the entry scenarios need it, and by
   `mixdogd-windows` for the app boot in `desktop-computer-boot`: runners of their own beside the archive builds, checking their
   checkout the same way, so `desktop-slow`, `runtime-slow` and `core-entry` start when the Linux daemon is done and

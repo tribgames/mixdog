@@ -10,7 +10,7 @@ use std::task::Poll;
 use std::thread::ThreadId;
 use std::time::Duration;
 
-use mixdog_agent::step_effort::{StepEffortJudge, StepInput};
+use mixdog_agent::step_effort::StepInput;
 use mixdog_rt::{CancellationToken, CpuBulk, InLane, LaneToken};
 
 use crate::effort_judge::error::JudgeError;
@@ -94,29 +94,6 @@ async fn a_judgment_answers_while_every_cpu_bulk_thread_is_held_and_its_queue_is
     let probs = mixdog_rt::time::timeout(HANG, judge.probs(step("s"))).await.expect("the step is judged while cpu-bulk is full").expect("judged");
     assert_eq!(probs, PROBS);
     drop(release_tx);
-}
-
-/// Holds each judgment until the test releases it, and logs when each starts and ends.
-struct Held {
-    log: Mutex<Vec<String>>,
-    started: tokio::sync::mpsc::UnboundedSender<String>,
-    release: Mutex<mpsc::Receiver<()>>,
-}
-
-impl Resident for Held {
-    fn probs(&self, input: &StepInput) -> Result<Vec<f64>, JudgeError> {
-        self.log.lock().unwrap().push(format!("start {}", input.request));
-        let _ = self.started.send(input.request.clone());
-        self.release.lock().unwrap().recv().expect("the test releases each judgment");
-        self.log.lock().unwrap().push(format!("end {}", input.request));
-        Ok(PROBS.to_vec())
-    }
-    fn turn_probs(&self, _: &TurnInput) -> Result<Vec<f64>, JudgeError> {
-        Err(JudgeError::Run("only steps are judged here".into()))
-    }
-    fn stopper(&self) -> Stopper {
-        Arc::new(|| ())
-    }
 }
 
 /// Polls once, so the future takes its place in the judge's queue: `None` while it waits.

@@ -103,7 +103,6 @@ impl ContextSwitch for Context {
 struct Rig {
     service: ThreadSettings,
     config: Config,
-    context: Arc<Context>,
     data: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
@@ -138,7 +137,7 @@ async fn rig_on(reach: bool, mode: Option<Value>, root: Option<std::path::PathBu
         context: context.clone(),
         ops: scopes(dir.path(), "thread").await,
     };
-    Rig { service, config, context, data, _dir: dir }
+    Rig { service, config, data, _dir: dir }
 }
 
 async fn call(rig: &Rig, method: &'static str, params: Value, n: u64) -> Result<Value, String> {

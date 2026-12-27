@@ -444,23 +444,4 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(wire.cancel_send_dropped.load(Ordering::SeqCst), "the send ended at its notice deadline");
     }
-
-    struct Recording {
-        sent: Mutex<Vec<String>>,
-        incoming: crate::transport::IncomingTx,
-    }
-
-    #[async_trait]
-    impl Transport for Recording {
-        async fn send(&self, message: Value, _liveness: Liveness) -> Result<(), TransportError> {
-            let method = message["method"].as_str().unwrap_or_default().to_owned();
-            self.sent.lock().unwrap().push(method.clone());
-            if method == "tools/call" && message["params"]["name"] == "second" {
-                let _ = self.incoming.send(Incoming::Message(json!({"jsonrpc": "2.0", "id": message["id"], "result": {"ok": true}})));
-            }
-            Ok(())
-        }
-
-        async fn close(&self) {}
-    }
 }

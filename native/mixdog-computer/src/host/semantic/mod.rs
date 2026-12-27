@@ -740,10 +740,6 @@ mod tests {
         reply["elements"].as_array().expect("elements")
     }
 
-    fn keys(element: &Value) -> Vec<&str> {
-        element.as_object().expect("element").keys().map(String::as_str).collect()
-    }
-
     #[test]
     fn an_element_without_an_identity_is_never_the_bound_one() {
         let (host, _) = host(vec![part_node(named("Edit", "one", "")), part_node(named("Edit", "two", ""))]);

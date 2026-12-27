@@ -629,6 +629,28 @@ async fn a_browser_paired_twice_is_posted_to_once_and_stays_subscribed_through_e
     }
 }
 
+/// A pairing prompt ends with the leg it came on: once remote access is switched off it is gone from the state and cannot be
+/// approved, since no leg could carry the answer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pairing_prompt_ends_with_its_leg() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut relay = Relay::start(true).await;
+    let runtime = runtime(dir.path(), relay.port).await;
+    let device = relay.leg().await;
+    let claim = json!({
+        "type": "client-claim", "claimId": "claim-1", "clientId": id_of(&SecretKey::generate()),
+        "publicKey": generate_claim_key_pair().public_key, "expiresAt": now_ms() + 60_000,
+    });
+    relay.send(&device, claim);
+    // The relay wrote the claim before its answer to this listing, and the leg is read in order.
+    runtime.list_clients().await.unwrap();
+    assert_eq!(runtime.section_value().claims.len(), 1, "the prompt is shown");
+    runtime.stop().await.unwrap();
+    assert!(runtime.section_value().claims.is_empty(), "the prompt went with its leg");
+    assert!(!runtime.resolve_claim("claim-1", true).await.unwrap(), "no prompt is left to approve");
+    runtime.close().await;
+}
+
 const OTHER_CRED: &str = "fedcba9876543210fedcba9876543210";
 
 /// The open the relay leg `leg` reaches now, its generation and its transport session.

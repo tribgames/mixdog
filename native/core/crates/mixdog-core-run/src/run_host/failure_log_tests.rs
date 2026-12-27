@@ -130,6 +130,25 @@ impl TraceRig {
     }
 }
 
+fn traced(id: &str, name: &str, kind: &'static str) -> mixdog_agent::env::TracedCall {
+    mixdog_agent::env::TracedCall {
+        iteration: 1,
+        tool_call_id: id.into(),
+        tool_name: name.into(),
+        tool_kind: "builtin",
+        tool_ms: 5,
+        tool_args: json!({ "path": "." }),
+        model: "m".into(),
+        result_kind: kind,
+        result: json!("Error: no"),
+        result_text: "Error: no".into(),
+        timing: None,
+        execution_intervals: Vec::new(),
+        result_telemetry: None,
+        local_search: None,
+    }
+}
+
 /// A cache hit's row keeps its batch and its (empty) execution, and nothing of what the call asked or answered.
 #[tokio::test]
 async fn a_cache_hit_row_keeps_nothing_of_what_the_call_asked_or_answered() {

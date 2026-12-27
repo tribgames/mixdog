@@ -777,12 +777,6 @@ impl TransportSession {
         lock(&self.coordinator).held_bytes()
     }
 
-    /// How many times the ticker has woken.
-    #[cfg(test)]
-    pub(crate) fn ticker_wakes(&self) -> u64 {
-        self.ticker_wakes.load(Ordering::Relaxed)
-    }
-
     /// Messages queued for the stream and not yet in it, and whether a record would be admitted now.
     #[cfg(test)]
     pub(crate) fn backlog(&self) -> (usize, bool) {

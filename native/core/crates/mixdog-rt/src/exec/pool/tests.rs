@@ -7,6 +7,14 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 
+fn refuse(_: Priority) -> io::Result<()> {
+    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+}
+
+fn take(_: Priority) -> io::Result<()> {
+    Ok(())
+}
+
 /// A job that reports `7` through the returned receiver whatever it is answered; dropped
 /// unanswered, the receiver disconnects.
 fn job(lane: LaneKind) -> (QueuedJob, mpsc::Receiver<i32>) {
@@ -1037,6 +1045,10 @@ fn start_rescue_gated(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<
 
 static FLOOR_GATE: std::sync::OnceLock<std::sync::Barrier> = std::sync::OnceLock::new();
 static FLOOR_REFUSE_REPLACEMENT: AtomicBool = AtomicBool::new(false);
+
+fn apply_floor_priority(_: Priority) -> io::Result<()> {
+    if FLOOR_REFUSE_REPLACEMENT.load(SeqCst) { Err(io::Error::from(io::ErrorKind::PermissionDenied)) } else { Ok(()) }
+}
 
 fn start_floor_gated(watch: &Arc<Watch>, id: usize, ready: Option<mpsc::Sender<io::Result<()>>>) -> io::Result<()> {
     if id == 1 {

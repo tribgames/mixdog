@@ -35,11 +35,6 @@ pub(super) struct ToolFlight {
 }
 
 impl ToolFlight {
-    #[cfg(test)]
-    pub(super) fn in_flight(&self) -> bool {
-        self.in_flight
-    }
-
     /// `pendingToolUse` / `toolInputPending`: a call is pending, active, or latched in flight.
     pub(super) fn pending_tool_use(&self) -> bool {
         !self.pending.is_empty() || !self.items.is_empty() || self.in_flight

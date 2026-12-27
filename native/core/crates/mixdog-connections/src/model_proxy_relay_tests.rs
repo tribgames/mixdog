@@ -19,9 +19,6 @@ struct PausedClock;
 
 /// One call the fake local core took up, and the way to answer it.
 struct Started {
-    call: ProxyCall,
-    allowed: Option<Vec<String>>,
-    events: Arc<dyn ProxyEventSink>,
     cancel: CancellationToken,
     answer: oneshot::Sender<Result<ProxyAnswer, String>>,
 }
@@ -30,15 +27,9 @@ struct FakeLocal(mpsc::UnboundedSender<Started>);
 
 #[async_trait]
 impl LocalModelProxy for FakeLocal {
-    async fn run(
-        &self,
-        call: ProxyCall,
-        allowed: Option<Vec<String>>,
-        events: Arc<dyn ProxyEventSink>,
-        cancel: CancellationToken,
-    ) -> Result<ProxyAnswer, String> {
+    async fn run(&self, _: ProxyCall, _: Option<Vec<String>>, _: Arc<dyn ProxyEventSink>, cancel: CancellationToken) -> Result<ProxyAnswer, String> {
         let (answer, wait) = oneshot::channel();
-        let _ = self.0.send(Started { call, allowed, events, cancel, answer });
+        let _ = self.0.send(Started { cancel, answer });
         wait.await.unwrap_or_else(|_| Err("never answered".into()))
     }
 }

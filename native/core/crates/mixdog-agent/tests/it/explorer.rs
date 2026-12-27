@@ -258,6 +258,27 @@ async fn deadline_returns_the_text_written_so_far_marked_late() {
     assert_eq!((answer.text.as_str(), answer.late), ("src/a.rs:1 foo", true));
 }
 
+/// The session-less explore loop keeps Node's `sharedPrefixProviderCacheOpts`: the shared scope on every provider, and on an
+/// explicit-breakpoint provider the 5m system prefix with no tier3 and no tools breakpoint, so the parallel explorers read
+/// what one wrote without a 1h write; a key-prefix provider is sent no breakpoint strategy.
+#[tokio::test(start_paused = true)]
+async fn the_explorer_sends_nodes_shared_prefix_cache_policy() {
+    let done =
+        || vec![StreamEvent::TextDelta("done".into()), StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }];
+    let anthropic = Provider::named("anthropic-oauth", vec![(done(), false)]);
+    explore(anthropic.clone(), Duration::from_secs(60)).await.unwrap();
+    assert_eq!(*anthropic.scopes.lock().unwrap(), [Some("shared".to_owned())]);
+    assert_eq!(
+        *anthropic.parameters.lock().unwrap(),
+        [Some(serde_json::json!({ "cacheStrategy": { "tools": "none", "system": "5m", "tier3": "none", "messages": "5m" } }))]
+    );
+    let keyed = Provider::named("openai-oauth", vec![(done(), false)]);
+    explore(keyed.clone(), Duration::from_secs(60)).await.unwrap();
+    assert_eq!(*keyed.scopes.lock().unwrap(), [Some("shared".to_owned())]);
+    assert_eq!(*keyed.parameters.lock().unwrap(), [None]);
+    assert_eq!(*keyed.transports.lock().unwrap(), [None]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn wrap_up_limit_yields_final_answer_before_deadline() {
     use std::sync::atomic::AtomicBool;

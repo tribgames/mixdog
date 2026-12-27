@@ -143,13 +143,6 @@ async fn rig(registry_url: String, installer: Arc<Installer>, current: &str) -> 
     Rig { service, host, _dir: dir, notices }
 }
 
-trait Pipe: Sized {
-    fn pipe<R>(self, f: impl FnOnce(Self) -> R) -> R {
-        f(self)
-    }
-}
-impl<T> Pipe for T {}
-
 async fn call(rig: &Rig, method: &'static str, params: Value, op: Option<u64>) -> Result<Value, CoreError> {
     let params = match op {
         Some(n) => with_op(params, n),

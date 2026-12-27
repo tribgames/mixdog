@@ -2,6 +2,8 @@
 //! cache prefix and where the cache breakpoints sit, reasoning/effort fields, server-side fallback and images.
 //! Every test builds a small request and reads the body the codec puts on the wire.
 
+use mixdog_core_api::domain::provider::ProviderReplay;
+use mixdog_protocol::ProviderId;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -315,6 +317,62 @@ fn the_breakpoints_are_capped_at_four_and_the_system_layer_comes_first() {
     assert_eq!(system_marked(&capped), [false, false, false, true, false, true]);
     assert_eq!(message_marked(&capped), [false, true, true]);
     assert_eq!(total_marks(&capped), 4);
+}
+
+#[test]
+fn a_longer_lifetime_never_follows_a_shorter_one_and_a_layer_can_be_switched_off() {
+    let with = |strategy: Value| {
+        let options = RequestOptions { model_parameters: Some(json!({ "cacheStrategy": strategy })), ..RequestOptions::default() };
+        let mut messages = conversation(&["q"]);
+        let mut tier3 = text(Role::System, "session");
+        tier3.cache_tier = Some(CacheTier::Tier3);
+        messages.insert(1, tier3);
+        body(&api(), &request("claude-sonnet-4-6", messages, Vec::new(), options))
+    };
+    // System at 5 minutes: the 1-hour tier3 and message layers after it are lowered to 5 minutes.
+    let ordered = with(json!({ "system": "5m", "tier3": "1h", "messages": "1h" }));
+    let ttl = |v: &Value| v["cache_control"].clone();
+    assert_eq!(ttl(&ordered["system"][0]), json!({ "type": "ephemeral" }));
+    assert_eq!(ttl(&ordered["system"][1]), json!({ "type": "ephemeral" }));
+    assert_eq!(ordered["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral" }));
+    let hour = with(json!({ "system": "1h", "tier3": "1h", "messages": "1h" }));
+    assert_eq!(ttl(&hour["system"][0]), json!({ "type": "ephemeral", "ttl": "1h" }));
+    assert_eq!(hour["messages"][0]["content"][0]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
+    let off = with(json!({ "system": "none", "messages": "none" }));
+    assert!(off["system"][0].get("cache_control").is_none());
+    assert!(!marked(&off["messages"][0]));
+    assert_eq!(ttl(&off["system"][1]), json!({ "type": "ephemeral", "ttl": "1h" }), "an unnamed layer keeps its default");
+}
+
+#[test]
+fn a_thinking_block_is_never_the_one_that_carries_the_breakpoint() {
+    let mut assistant = text(Role::Assistant, "answer");
+    assistant.tool_calls.push(ToolCall { id: "call_1".into(), name: "lookup".into(), arguments: json!({}), native_type: None });
+    let mut result = text(Role::Tool, "42");
+    result.tool_call_id = Some("call_1".into());
+    let messages = body(
+        &api(),
+        &request(
+            "claude-sonnet-4-6",
+            vec![text(Role::User, "q"), assistant, result],
+            vec![tool("lookup", json!({ "type": "object", "properties": {} }))],
+            RequestOptions::default(),
+        ),
+    )["messages"]
+        .clone();
+    // The last two markable messages carry the breakpoints: the tool_result and the preceding tool_use.
+    assert_eq!(messages[2]["content"][0]["type"], "tool_result");
+    assert!(messages[2]["content"][0].get("cache_control").is_some());
+    assert_eq!(messages[1]["content"][1]["type"], "tool_use");
+    assert!(messages[1]["content"][1].get("cache_control").is_some());
+    assert!(!marked(&messages[0]));
+
+    // A thinking-only assistant turn is skipped; the two message breakpoints land on the surrounding user turns.
+    let mut thinking_only = text(Role::Assistant, "");
+    thinking_only
+        .push_replay(ProviderReplay { owner: ProviderId::from("anthropic"), items: json!([{ "type": "thinking", "thinking": "hmm", "signature": "sig" }]) });
+    let with_thinking = messages_of(&api(), vec![text(Role::User, "q1"), thinking_only, text(Role::User, "q2")], RequestOptions::default());
+    assert_eq!(with_thinking.iter().map(marked).collect::<Vec<_>>(), [true, false, true]);
 }
 
 fn reminder(body: &str) -> Message {

@@ -4,7 +4,6 @@ use crate::memory::tests::fakes::{Fake, as_postgres_names, dead_pid, pid_file, p
 use crate::memory::tests::support::preferred_port;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// The port the start asks `healthcheckPg` through: a postmaster that answers once `up` is set. Every question is counted and announced on `seen`, so a test knows
 /// the step the start has reached (the two reuse checks, then the first question of the recovery wait) without any wait of its own.

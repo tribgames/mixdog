@@ -11,7 +11,7 @@ use mixdog_tui::app::AppCtx;
 use mixdog_tui::pickers::PickerKind;
 use mixdog_tui::pickers::settings::host::PickerHost;
 use mixdog_tui::pickers::settings::panel::Panel;
-use mixdog_tui::pickers::settings::{self, PickerController, SettingsState};
+use mixdog_tui::pickers::settings::{self, Opening, PickerController, SettingsState};
 use mixdog_tui::slash::host::{Opener, PromptSurface, SlashHost, SlashState, SubmitOptions, TextPrompt, Tone};
 use mixdog_tui::surface::owner::PanelSurface;
 use mixdog_tui::surface::{SurfaceClaim, SurfaceKind};
@@ -141,10 +141,6 @@ impl Fake {
 
     fn calls(&self, action: &str) -> Vec<Value> {
         self.log.iter().filter(|event| event[0] == "call" && event[1] == action).map(|event| event[2].clone()).collect()
-    }
-
-    fn opened(&self) -> Vec<(String, Value)> {
-        self.log.iter().filter(|event| event[0] == "open").map(|event| (event[1].as_str().unwrap_or_default().to_owned(), event[2].clone())).collect()
     }
 
     fn cleared(&self) -> Vec<String> {

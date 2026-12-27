@@ -1141,6 +1141,13 @@ mod tests {
         assert!(!secrets.contains(&"production".to_owned()), "{secrets:?}");
     }
 
+    #[test]
+    fn an_enabled_server_whose_accounts_are_all_disabled_does_not_connect() {
+        let entry = json!({"url": "https://x", "connector": "gmail", "accounts": [{"name": "a", "url": "https://a.example/mcp", "enabled": false}]});
+        let cfg = McpServerConfig::from_entry("hub", &entry, &env(&[])).unwrap();
+        assert_eq!(cfg.blocked.as_deref(), Some("Every account of \"hub\" is disabled"));
+    }
+
     /// A short credential is redacted wherever it stands as a value, and ordinary text that merely holds its characters
     /// (an error code, a version, a longer word) is left as it was; a long one is redacted inside any text.
     #[test]

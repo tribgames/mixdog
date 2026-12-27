@@ -150,7 +150,6 @@ struct Found {
     /// The route's own options (else the user's config as read).
     generated: bool,
     forwards: Vec<String>,
-    reviewed: ReviewedConfig,
 }
 
 /// Resolves the route once and writes the config from it, as an inspection that could read the server does.
@@ -160,17 +159,7 @@ async fn resolve(configs: &ResolvedConfigs, env: &SshEnv, target: &SshTarget) ->
     let user_config = env.files.read_text(&env.home.join(".ssh").join("config"));
     let (reviewed, forwards) = configs.write_reviewed(env, &ctx, target, &route, user_config.as_deref()).await.expect("written");
     let file = reviewed.file.as_ref().expect("a file").path().to_path_buf();
-    Found { generated: text(&file).starts_with(GENERATED_HEADER), file, forwards, reviewed }
-}
-
-/// The generated files of the ssh folder.
-fn generated(folder: &Path) -> Vec<String> {
-    mixdog_fsio::read_dir(&mixdog_fsio::Unlaned, folder.join("ssh"))
-        .expect("a folder")
-        .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("t-"))
-        .collect()
+    Found { generated: text(&file).starts_with(GENERATED_HEADER), file, forwards }
 }
 
 fn name_of(path: &Path) -> String {

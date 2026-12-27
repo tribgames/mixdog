@@ -1044,15 +1044,6 @@ impl AgentSession {
         listed.is_ok_and(|listed| listed.as_ref().is_some_and(|names| names.iter().any(|listed| listed == name)))
     }
 
-    /// Whether this session has no turn running, no active use guard, no unanswered cancelled prompt, nothing that
-    /// wakes a turn, no background tool call still running, and nothing kept for a turn to show but the agent's reports
-    /// of its context: what the agent said with no prompt open (the end of a background call, a reply it began) is the
-    /// conversation's until a turn shows it.
-    #[cfg(test)]
-    pub(crate) fn is_idle(&self) -> bool {
-        lock(&self.routing).idle()
-    }
-
     /// Atomically verifies [`Self::is_idle`] and closes this session to new [`Self::try_enter_use`] claims so an idle
     /// reap cannot race a turn adopting the same session.
     pub(crate) fn try_claim_idle(&self) -> bool {
@@ -2232,14 +2223,6 @@ mod tests {
             let claimed = session.upgrade().is_some_and(|session| session.claim_idle_release());
             let _ = claims.send(claimed);
         })
-    }
-
-    fn update(kind: &str) -> Incoming {
-        Incoming::Notification {
-            method: "session/update".into(),
-            params: json!({ "sessionId": "sess-test", "update": { "sessionUpdate": kind, "content": { "type": "text", "text": "done" } } }),
-            report: None,
-        }
     }
 
     /// A send that finds the session after it went idle, before its waiting release ran, adopts it; the release, run

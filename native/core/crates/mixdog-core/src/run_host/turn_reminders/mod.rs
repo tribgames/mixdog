@@ -14,6 +14,8 @@ use serde_json::Value;
 pub use self::clock::prompt_content_text;
 pub use self::listing::AgentEntry;
 pub use self::listing::agent_list_entries;
+pub use self::retained::is_retained;
+pub use self::retained::resubmit;
 
 /// The name of the todo tool (`TODO_TOOL.name`).
 const TODO_TOOL: &str = "todo";

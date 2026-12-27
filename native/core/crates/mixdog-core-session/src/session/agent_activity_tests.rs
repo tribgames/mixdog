@@ -1,7 +1,6 @@
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use mixdog_core_api::ThreadHandle;
 use mixdog_core_api::ids::ThreadId;
 use serde_json::json;
 

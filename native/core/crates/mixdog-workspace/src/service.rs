@@ -385,13 +385,6 @@ impl LspView {
             out.push(b'}');
         })
     }
-
-    #[cfg(test)]
-    fn snapshot_state(&self) -> Value {
-        let at = FeedPosition { epoch: mixdog_core_api::mock::epoch(1), seq: 0 };
-        let frame: Value = serde_json::from_slice(&self.encode_snapshot_bytes(&at)).expect("valid snapshot json");
-        frame["params"]["state"].clone()
-    }
 }
 
 impl FeedView for LspView {
@@ -654,16 +647,6 @@ impl LspProject {
         let empty = Arc::new(LspView::empty(inner.view.id.clone()));
         inner.view = Arc::clone(&empty);
         inner.publisher.close_with_view(empty);
-    }
-
-    #[cfg(test)]
-    fn current_view(&self) -> Arc<LspView> {
-        Arc::clone(&self.inner.lock().expect("lsp project feed").view)
-    }
-
-    #[cfg(test)]
-    fn snapshot_state(&self) -> Value {
-        self.current_view().snapshot_state()
     }
 }
 

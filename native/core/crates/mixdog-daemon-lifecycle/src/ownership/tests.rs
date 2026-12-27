@@ -194,20 +194,6 @@ fn one_core_per_data_dir() {
     assert!(temp.data().join(LOCK_FILE).is_file(), "the lock file is never deleted");
 }
 
-/// Once `before` is in the data folder: what this start tells, and what one tells after the core has worked there.
-fn told(temp: &TempData, before: &[&str]) -> [bool; 2] {
-    for name in before {
-        let path = temp.data().join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, "").unwrap();
-    }
-    drop(acquire(&temp.data()).unwrap());
-    let first = is_new_installation(&temp.data());
-    temp.write("mixdog-config.json", b"{}");
-    drop(acquire(&temp.data()).unwrap());
-    [first, is_new_installation(&temp.data())]
-}
-
 /// Holds the data dir with the barrier installed and pinned.
 #[cfg(unix)]
 fn installed(temp: &TempData) -> Arc<CoreOwnership> {

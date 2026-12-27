@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use mixdog_core_api::CoreError;
 use mixdog_core_api::HostError;
@@ -45,10 +44,6 @@ fn stop_counter() -> (Arc<dyn Fn() + Send + Sync>, Arc<AtomicU32>) {
         }),
         count,
     )
-}
-
-fn shown(screen_id: &str, on_stop: Arc<dyn Fn() + Send + Sync>) -> IndicatorState {
-    IndicatorState { client_label: "Phone".into(), controlling: false, screen_id: screen_id.into(), on_stop }
 }
 
 /// The pill's Stop ends the session of the display it names, only while that session is shown; a later session of the display keeps its
@@ -128,14 +123,5 @@ impl Desktop {
 
     fn seen(&self) -> Vec<(String, Value)> {
         lock(&self.seen).clone()
-    }
-
-    /// The requests are sent by a task of their own: waits until `count` have arrived.
-    #[allow(clippy::disallowed_methods, reason = "Test-only fixture clock; keep it independent of the product replay-time adapter.")]
-    async fn until(&self, count: usize) -> Vec<(String, Value)> {
-        while self.seen().len() < count {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
-        self.seen()
     }
 }

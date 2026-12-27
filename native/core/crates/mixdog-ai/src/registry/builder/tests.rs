@@ -116,6 +116,14 @@ mod adc {
             assert!(!text.contains(secret), "{text}");
         }
     }
+
+    #[tokio::test]
+    async fn an_impersonated_login_needs_a_valid_service_account_url() {
+        let (shown, _) =
+            described(&[(LOGIN_FILE, r#"{"type":"impersonated_service_account","service_account_impersonation_url":"https://x/y"}"#)], &[], "").await;
+        assert_eq!(shown["state"], "invalid");
+        assert!(shown["message"].as_str().unwrap().contains("have no valid service_account_impersonation_url"));
+    }
 }
 
 /// Providers of one kind built through the registry as separate configurations would be (one store each), each over a

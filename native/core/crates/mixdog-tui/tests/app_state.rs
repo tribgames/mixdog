@@ -82,7 +82,6 @@ struct Harness {
     app: AppState,
     clock: Clock,
     calls: Calls,
-    notices: Rc<RefCell<Vec<(String, String)>>>,
 }
 
 impl Harness {
@@ -110,7 +109,7 @@ fn harness_calling(items: usize, completed: bool, force: bool, answers: Vec<(&st
     };
     let options = AppOptions { cwd: "C:/work".to_owned(), version: "1.2.3".to_owned(), force_onboarding: force, onboarding_completed: Some(completed) };
     let app = AppState::new(Box::new(store), clock.clone(), options);
-    Harness { app, clock, calls, notices }
+    Harness { app, clock, calls }
 }
 
 #[test]

@@ -204,6 +204,10 @@ fn legacy_wire(offer: &WireOffer, model: &str, catalog: Option<Wire>, advertised
 mod tests {
     use super::*;
 
+    fn facts() -> WireFacts<'static> {
+        WireFacts { known: true, ..WireFacts::default() }
+    }
+
     #[test]
     fn the_catalog_package_decides_before_the_default() {
         let go = CompatProfile::opencode_go();

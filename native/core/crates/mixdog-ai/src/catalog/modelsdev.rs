@@ -646,19 +646,6 @@ impl ModelsDev {
         Some((Self { provider_npm, projected: ArcSwap::from_pointee(overlay), digest: word(2) }, word(3)))
     }
 
-    /// A projection file restamped as made from `source` by `build`, its checksum made again: a file another build left.
-    #[cfg(test)]
-    pub(crate) fn restamp(bytes: &mut [u8], source: Stamp, build: Stamp) {
-        for (at, stamp) in [(SOURCE_AT, source), (BUILD_AT, build)] {
-            for (i, word) in stamp.words().into_iter().enumerate() {
-                let at = PROJECTION_MAGIC.len() + (at + i) * 8;
-                bytes[at..at + 8].copy_from_slice(&word.to_le_bytes());
-            }
-        }
-        let sum = checksum(&bytes[..HEADER], &bytes[HEADER..]);
-        bytes[CHECKSUM_AT..HEADER].copy_from_slice(&sum.to_le_bytes());
-    }
-
     /// The stamps a projection file states: of the cache file it was made from, and of the build that made it.
     #[cfg(test)]
     pub(crate) fn stamps(bytes: &[u8]) -> (Stamp, Stamp) {

@@ -31,7 +31,6 @@ use mixdog_scm::service::ThreadWorktrees;
 use mixdog_scm::worktree::review_bases::CapturedBases;
 use mixdog_tools::fs::EditTool;
 use mixdog_tools::fs::ReadState;
-use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::disk::LaneDisk;
@@ -66,7 +65,6 @@ impl ThreadWorktrees for NoHeaders {
 /// publisher (`StateRuntime`: the feed state that numbers and encodes each section notification on the app feed).
 struct World {
     review: TurnReview,
-    shadow: Arc<ShadowRepos>,
     app: Arc<MockFeed>,
     state: Arc<ReadState>,
     processes: Arc<mixdog_spawn::LocalProcessManager>,
@@ -104,7 +102,7 @@ fn world(data: &Path) -> World {
         Arc::new(review.clone()),
         Arc::new(NoHeaders),
     );
-    World { review, shadow, app, state, processes, _service: service }
+    World { review, app, state, processes, _service: service }
 }
 
 fn context(world: &World, cwd: &Path, session: &str, call: usize) -> ToolContext {

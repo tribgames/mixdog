@@ -27,8 +27,6 @@ enum Step {
     Reply(String),
     /// Reads the command and never answers.
     Silent,
-    /// Closes the connection instead of answering.
-    Close,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -153,7 +151,6 @@ impl Conn {
 async fn answer(conn: &mut Conn, script: &Script, phase: &str, default: &str) -> Option<String> {
     match script.steps.get(phase) {
         Some(Step::Silent) => std::future::pending::<Option<String>>().await,
-        Some(Step::Close) => None,
         Some(Step::Reply(text)) => {
             conn.say(text).await;
             Some(text.clone())

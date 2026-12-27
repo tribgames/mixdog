@@ -1723,14 +1723,6 @@ mod tests {
         merge_tool_rows(&refs)
     }
 
-    fn call(id: &str, status: &str, output: Option<&str>) -> Value {
-        let mut item = json!({ "type": "toolCall", "id": id, "name": "read", "input": { "path": id }, "meta": { "status": status, "at": 1 } });
-        if let Some(output) = output {
-            item["output"] = json!(output);
-        }
-        item
-    }
-
     fn envelope(id: &str, status: &str, summary: &str, result: &str) -> String {
         let body = if result.is_empty() { String::new() } else { format!("<result>\n{result}\n</result>\n") };
         format!("<task-notification>\n<task-id>{id}</task-id>\n<status>{status}</status>\n<summary>{summary}</summary>\n{body}</task-notification>")

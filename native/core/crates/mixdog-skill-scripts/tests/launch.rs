@@ -136,7 +136,6 @@ fn command_for(_shell: Shell, launcher_file: &Path, args: &[String]) -> Command 
 
 /// What a launcher run printed: one file receives both streams, so their order is the order they were written in.
 struct Run {
-    merged: String,
     stdout: String,
     stderr: String,
     code: i32,
@@ -163,7 +162,7 @@ fn run_launcher(shell: Shell, args: &[String], envs: &[(&str, String)]) -> Run {
     let merged_code = run(&merged_path, None);
     assert_eq!(code, merged_code, "{shell:?}: the exit code is the same on both runs");
     let text = |path: &Path| String::from_utf8_lossy(&mixdog_testkit::read(path)).into_owned();
-    Run { merged: text(&merged_path), stdout: text(&out_path), stderr: text(&err_path), code }
+    Run { stdout: text(&out_path), stderr: text(&err_path), code }
 }
 
 /// A tree with one valid skill at `dir/<name>`.

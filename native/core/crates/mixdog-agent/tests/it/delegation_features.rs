@@ -88,10 +88,6 @@ fn register(board: &JobBoard, id: &str, caller: Option<&str>, pid: Option<u64>, 
         .unwrap();
 }
 
-fn done(board: &JobBoard, id: &str) {
-    board.complete(id, Completion { notify: false, ..Completion::new("completed") });
-}
-
 // ---- the job board ---------------------------------------------------------------------------------
 
 /// An owner that takes a completion only once it is let.
@@ -242,39 +238,14 @@ impl SessionNames for Names {
 
 struct Turns {
     probe: Arc<Probe>,
-    board: JobBoard,
     turns: WorkerTurns,
 }
 
 fn turns() -> Turns {
     let probe = Arc::new(Probe::default());
     let clock: Arc<dyn Clock> = Arc::new(TestClock(AtomicI64::new(START)));
-    let board = JobBoard::new(clock.clone(), None, None);
     let turns = WorkerTurns::new(Arc::new(Source(probe.clone())), Arc::new(Rows(probe.clone())), Arc::new(Names), clock, Arc::new(|| {}));
-    Turns { probe, board, turns }
-}
-
-impl Turns {
-    /// Runs one turn of the session for `job`: the turn starts, then settles as `outcome`.
-    fn run(&self, job: Option<Arc<JobHandle>>, outcome: TurnOutcome) -> Vec<RowUpdate> {
-        let claim = self.turns.claim("sess_w1", job);
-        let listener = lock(&self.probe.listener).clone().expect("the session is observed");
-        listener.turn_started(TurnStart {
-            turn_id: "turn-1".into(),
-            started_at_ms: START,
-            submission_ids: vec![claim.submission_id.clone()],
-            ..TurnStart::default()
-        });
-        let outcome = TurnOutcome { turn_id: "turn-1".into(), ..outcome };
-        listener.turn_ending(&outcome);
-        listener.turn_settled(outcome);
-        claim.release(FinalStatus::Idle);
-        std::mem::take(&mut *lock(&self.probe.rows))
-    }
-}
-
-fn ended(done: bool, stalled: bool, result: Option<TurnResult>) -> TurnOutcome {
-    TurnOutcome { turn_id: String::new(), done, result, stalled, compact_failed: false, queued: false, submissions: Vec::new() }
+    Turns { probe, turns }
 }
 
 /// A dispatch that opened no turn at all still settles the row itself, on the status it ends with.

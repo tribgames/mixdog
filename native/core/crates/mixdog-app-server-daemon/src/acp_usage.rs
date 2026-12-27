@@ -525,12 +525,6 @@ mod tests {
     /// The usage service's own dashboard: what it is set to answer now.
     struct Providers(Mutex<Value>);
 
-    impl Providers {
-        fn answer(&self, dashboard: Value) {
-            *self.0.lock().unwrap() = dashboard;
-        }
-    }
-
     #[async_trait]
     impl DomainService for Providers {
         fn methods(&self) -> &'static [&'static str] {
@@ -651,7 +645,6 @@ mod tests {
 
     struct Rig {
         usage: Arc<AgentUsage>,
-        providers: Arc<Providers>,
         cli: Arc<Cli>,
         history: Arc<History>,
         section: Arc<Section>,
@@ -673,7 +666,7 @@ mod tests {
         let section = Arc::new(Section(watch::channel(Vec::new()).0));
         let providers = Arc::new(Providers(Mutex::new(json!({ "rows": providers }))));
         let usage = AgentUsage::new(providers.clone(), cli.clone(), history.clone(), Arc::new(|| 42), section.clone());
-        Rig { usage, providers, cli, history, section }
+        Rig { usage, cli, history, section }
     }
 
     impl Rig {

@@ -2141,11 +2141,6 @@ mod idle_tests {
     }
 
     const CREATED: &str = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"m\"}}\n\n";
-    const TEXT: &str = concat!(
-        "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r\",\"model\":\"m\"}}\n\n",
-        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"content\":[]}}\n\n",
-        "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_1\",\"delta\":\"hi\"}\n\n",
-    );
 
     /// The head window this route declares (`PROVIDER_HTTP_RESPONSE_TIMEOUT_MS`, 60 s) is the driver's: a head that never comes
     /// expires at it, not at the fallback's 120 s, with the initial-response wording; and every submission is an attempt with a

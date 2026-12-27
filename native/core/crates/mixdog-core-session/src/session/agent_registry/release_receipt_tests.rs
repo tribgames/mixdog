@@ -36,8 +36,6 @@ enum Fault {
 enum Of {
     /// A release; `probe`: only the one whose map carries it.
     Release { probe: Option<String> },
-    /// A row write that is no release, of `session`, whose map carries `probe`.
-    Row { session: String, probe: String },
 }
 
 /// What the append of each named record does, once.
@@ -56,20 +54,12 @@ fn operation(probe: &str) -> String {
     format!("worker-release:{probe}:{}", uuid::Uuid::new_v4().simple())
 }
 
-/// Whether `record` is the header record `of` names. A release's record carries its operation; a row write that is no
-/// release carries none and, written over no map, states its map whole.
+/// Whether `record` is the header record `of` names: a release's record carries its operation.
 fn is_record(record: &Record, of: &Of) -> bool {
-    let Record::Meta(MetaRecord { op, change: Slot::Inline(change) }) = record else { return false };
-    match (of, op) {
-        (Of::Release { probe: None }, Some(op)) => op.id.as_str().starts_with("worker-release:"),
-        (Of::Release { probe: Some(wanted) }, Some(op)) => op.id.as_str().starts_with(&format!("worker-release:{wanted}:")),
-        (Of::Row { session, probe: wanted }, None) => {
-            let worker = change.set.get("worker").and_then(Value::as_object);
-            worker.is_some_and(|worker| {
-                worker.get("of").and_then(Value::as_str) == Some(session.as_str()) && worker.get("probe").and_then(Value::as_str) == Some(wanted.as_str())
-            })
-        }
-        _ => false,
+    let Record::Meta(MetaRecord { op: Some(op), change: Slot::Inline(_) }) = record else { return false };
+    match of {
+        Of::Release { probe: None } => op.id.as_str().starts_with("worker-release:"),
+        Of::Release { probe: Some(wanted) } => op.id.as_str().starts_with(&format!("worker-release:{wanted}:")),
     }
 }
 

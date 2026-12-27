@@ -227,6 +227,23 @@ fn a_background_word_document_opens_in_a_new_application_of_its_own_and_the_answ
 }
 
 #[test]
+fn a_window_that_stays_visible_fails_the_action_with_the_script_text() {
+    let (mut world, path) = word_world("word-stuck", "a.docx");
+    let mut log = Log::default();
+    word_background_open(&mut log, &path);
+    let fake = log.fake();
+    world.apps.queue_create_then("Word.Application", Ok(fake.object(1)), world.new_process(500, "WINWORD", 9001, "OpusApp", true));
+    let mut state = world.open(json!({"action": "open_session", "session": "s1", "format": "docx", "path": path, "mode": "background"})).expect("opened");
+    // The owned process owns the foreground and the user's window is not the one that has it.
+    world.platform.set_foreground(9001);
+    state.foreground_before_action = 1234;
+    let env = Env { platform: &*world.platform, applications: &world.apps };
+    let error = open_session_response(&mut state, &env).expect_err("the owned window kept the foreground");
+    assert_eq!(error, "Background Office isolation failed: 0 owned window(s) remain visible and ownedForeground=True.");
+    assert_eq!((state.background_isolation_checks, state.background_hidden_windows, state.background_focus_restorations), (1, 1, 0));
+}
+
+#[test]
 fn a_new_excel_workbook_is_created_saved_and_its_folder_made() {
     let mut world = World::new("excel-create");
     // Joined with the host's separator: a backslash separates only on Windows.

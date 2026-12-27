@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_ports::ports::route::{ChatRouteSetter, FollowOptions, Route};
-use mixdog_core_ports::ports::route_write::RouteWriter;
 use serde_json::{Value, json};
 
 use super::chat_routes::ChatRoutes;

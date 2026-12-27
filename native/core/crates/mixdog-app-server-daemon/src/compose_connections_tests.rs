@@ -2,7 +2,6 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use mixdog_app_protocol::v2::connections::HostClaimResources;
 use mixdog_core_api::mock::MockHostChannel;
 use mixdog_core_domains::notify::engine::ToastStyle;
 use mixdog_ssh::context::{ChildExit, SshChild};
@@ -102,14 +101,6 @@ async fn a_tool_reports_what_it_printed_and_its_exit_code() {
     assert_eq!((started[0].command.as_path(), started[0].args.as_slice(), started[0].env.is_none()), (Path::new("ssh"), &["-V".to_owned()][..], true));
 }
 
-fn focus(windows: Vec<WindowFocusEntry>) -> HostWindowFocus {
-    HostWindowFocus::new(Arc::new(move || Some(WindowFocusValue { windows: windows.clone() })))
-}
-
-fn entry(connection_id: &str, visible: bool, focused: bool, session_id: Option<&str>) -> WindowFocusEntry {
-    WindowFocusEntry { connection_id: connection_id.to_owned(), visible, focused, session_ids: session_id.map(str::to_owned).into_iter().collect() }
-}
-
 fn toasts(host: Arc<MockHostChannel>, percent: i64) -> HostToasts {
     HostToasts::new(host, Arc::new(move || ToastStyle::for_volume(percent)))
 }
@@ -169,8 +160,4 @@ async fn an_ssh_folder_that_cannot_be_prepared_leaves_the_machine_without_a_conf
     let parts = mixdog_ssh_files(data_env(spawner, &blocked)).await;
     assert_eq!(parts.env.config_files.generic(), None, "ssh reads the user's own files");
     assert_eq!(parts.configs.generic(), None);
-}
-
-fn claim(cores: &str) -> Option<HostClaimResources> {
-    Some(HostClaimResources { server_cores_dir: Some(cores.to_owned()), askpass_helper: None })
 }

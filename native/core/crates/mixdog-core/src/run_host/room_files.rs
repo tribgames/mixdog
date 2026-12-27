@@ -595,13 +595,6 @@ pub(crate) mod tests {
         }
     }
 
-    fn files() -> (Rig, SessionFiles) {
-        let rig = Rig::new();
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
-        let lane = mixdog_rt::testing::tokens().durability_io;
-        let files = SessionFiles::new(directory, lane, std::env::temp_dir(), Vec::new(), Arc::new(NoDocuments), Arc::new(|_: &str| {}));
-        (rig, files)
-    }
     /// The paths the image vault leaves in a fresh data dir when it takes in `image` alone: its original and verdict, which stay
     /// whether or not the rest of the message passes ([`Store::import_image`]).
     async fn vault_import_of(image: Vec<u8>) -> Vec<String> {

@@ -167,6 +167,29 @@ async fn an_image_the_provider_rejects_is_never_removed_and_replayed_the_failure
     assert!(matches!(&requests[0].messages[0].content, Content::Parts(p) if p.len() == 2 && matches!(p[1], ContentPart::Image(_))));
 }
 
+/// The turn's future is dropped where no Tokio runtime is entered: the group's hold on what other sends wait for is let go
+/// by the guard itself, which needs no runtime.
+#[test]
+fn a_turn_dropped_outside_a_runtime_lets_go_of_its_group() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let h = Harness::new(vec![turn(vec![text("a"), Step::Hang])]);
+    let mut run = Box::pin(h.run(config(), vec![], vec![AgentMessage::user("go")]).run());
+    runtime.block_on(async {
+        while h.provider.requests().is_empty() {
+            std::future::poll_fn(|cx| {
+                let _ = std::future::Future::poll(run.as_mut(), cx);
+                std::task::Poll::Ready(())
+            })
+            .await;
+            tokio::task::yield_now().await;
+        }
+    });
+    assert!(h.provider.released.lock().unwrap().is_empty(), "the send is still in flight");
+    drop(run);
+    let groups = h.provider.groups();
+    assert_eq!(*h.provider.released.lock().unwrap(), [groups[0].clone().unwrap()]);
+}
+
 #[tokio::test]
 async fn a_rejected_replay_is_dropped_from_the_newest_assistant_turn() {
     let h = Harness::new(vec![rejection(ErrorKind::ReplayRejected, None), turn(vec![text("ok"), done(StopReason::EndTurn)])]);

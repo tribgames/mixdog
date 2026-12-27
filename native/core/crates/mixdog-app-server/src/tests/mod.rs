@@ -349,9 +349,6 @@ impl ConnectionSink for HookedSink {
     }
 }
 
-/// The control frames of a [`Rig::connect_watched`] connection as its sink queues them, each with what the watch saw.
-pub(crate) struct Arrivals<T>(tokio::sync::mpsc::UnboundedReceiver<(Value, T)>);
-
 #[derive(Debug)]
 pub(crate) struct Wire {
     /// The subscription lane, `None` for the control lane.
@@ -477,15 +474,6 @@ impl Rig {
         let frames = client.drain();
         assert_eq!(frames.len(), 1, "initialize response only: {frames:?}");
         client
-    }
-}
-impl<T> Arrivals<T> {
-    /// The next frame queued to the connection; `awaited` names it in the failure when none comes within `deadline`.
-    pub(crate) async fn next(&mut self, deadline: std::time::Duration, awaited: &str) -> (Value, T) {
-        mixdog_rt::time::timeout(deadline, self.0.recv())
-            .await
-            .unwrap_or_else(|_| panic!("no frame within {deadline:?}: awaited {awaited}"))
-            .unwrap_or_else(|| panic!("the connection closed: awaited {awaited}"))
     }
 }
 impl Client {

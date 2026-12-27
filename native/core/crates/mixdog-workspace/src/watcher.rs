@@ -1224,8 +1224,54 @@ mod tests {
         FolderWatcher::without_backend(Arc::new(Collect(Mutex::new(mpsc::channel().0))))
     }
 
+    /// What a change of `changed`, named as the backend names it, gives each watch at the end of its window.
+    fn batch_of(watcher: &FolderWatcher, changed: &Path) -> Batch {
+        let (mut batcher, now) = (Batcher::default(), Instant::now());
+        let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(changed.to_path_buf());
+        batcher.event(&mut watcher.lock(), &event, now);
+        batcher.flush(now + Duration::from_millis(BATCH_WINDOW_MS))
+    }
+
     fn modified(id: &str, path: PathBuf) -> ((String, ChangeKind), BTreeSet<String>) {
         ((id.to_owned(), ChangeKind::Modified), BTreeSet::from([path.to_string_lossy().into_owned()]))
+    }
+
+    /// An install as a composed core watches it: `<base>/js/src` with `agents` in it, registered through `<base>/core/..`.
+    /// Answers `(the tempdir, base, src, the spelling through core)`.
+    fn install() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let base = crate::pathguard::canonical(dir.path()).unwrap();
+        let src = base.join("js").join("src");
+        std::fs::create_dir_all(src.join("agents")).unwrap();
+        std::fs::create_dir_all(base.join("core")).unwrap();
+        let through = base.join("core").join("..").join("js").join("src");
+        (dir, base, src, through)
+    }
+
+    /// What the backend is asked to open and to close never holds a `.` or a `..`, whatever a watch was registered through, and
+    /// also once its folder is gone: macOS' backend walks a path it cannot reach and never comes back from one
+    /// ([`crate::pathguard::dotless`]). A composed core watches `<install>/core/../js/src`; the close of that watch never ended
+    /// once the folder had been removed, and a test's runtime with it (release gate run 45099074939).
+    #[test]
+    fn the_backend_is_asked_no_path_with_a_dot_step_to_open_or_to_close() {
+        let (_dir, base, src, through) = install();
+        let watcher = recording();
+        watcher.watch("parent", &through, false).unwrap();
+        watcher.watch("root", &through.join(".").join("agents"), true).unwrap();
+        assert_eq!(batch_of(&watcher, &src.join("a.txt")), [modified("parent", through.join("a.txt"))], "in the spelling it was registered in");
+        std::fs::remove_dir_all(&base).unwrap();
+        watcher.watch("late", &through, true).expect_err("the folder is gone");
+        watcher.unwatch("root");
+        watcher.unwatch("parent");
+        let asked = watcher.asked();
+        for path in asked.iter().map(|asked| match asked {
+            Asked::Watch(path, _) | Asked::Unwatch(path) => path,
+        }) {
+            let stepped = path.components().any(|step| matches!(step, std::path::Component::CurDir | std::path::Component::ParentDir));
+            assert!(!stepped && !path.to_string_lossy().contains("/./"), "the backend was asked {}", path.display());
+        }
+        let agents = src.join("agents");
+        assert_eq!(asked, [Asked::Watch(src.clone(), false), Asked::Watch(agents.clone(), true), Asked::Unwatch(src), Asked::Unwatch(agents)]);
     }
 
     /// A hold closes the handles under its root before it returns (Windows renames the folder at once), keeps a watch registered

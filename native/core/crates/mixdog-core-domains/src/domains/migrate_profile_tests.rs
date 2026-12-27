@@ -108,10 +108,6 @@ impl Rig {
         std::fs::write(self.dir(dir).join(name), bytes).unwrap();
     }
 
-    async fn status(&self) -> Value {
-        value(&self.service, request("migrate/profile/status", json!({}), None)).await.unwrap()
-    }
-
     async fn adopt(&self, user_data: &str) -> Result<Value, CoreError> {
         value(&self.service, request("migrate/profile/adopt", json!({ "userData": user_data }), None)).await
     }

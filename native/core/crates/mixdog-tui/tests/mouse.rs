@@ -604,10 +604,6 @@ impl Rig {
     fn rect(&self) -> Option<(i32, i32, i32, i32)> {
         self.mouse.drag.rect.as_ref().map(|r| (r.x1, r.y1, r.x2, r.y2))
     }
-
-    fn prompt(&mut self) -> &mut ProbePrompt {
-        self.host.prompt.as_mut().expect("a prompt")
-    }
 }
 
 #[test]

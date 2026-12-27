@@ -228,11 +228,6 @@ struct Client {
     next: u64,
 }
 
-/// What a call answered, apart from the frame's id.
-fn answer(frame: &Value) -> (Option<&Value>, Option<&Value>) {
-    (frame.get("result"), frame.get("error"))
-}
-
 fn denied(frame: &Value, method: &str) -> bool {
     frame["error"]["data"]["reason"] == json!("permissionDenied") && frame["error"]["data"]["method"] == json!(method)
 }

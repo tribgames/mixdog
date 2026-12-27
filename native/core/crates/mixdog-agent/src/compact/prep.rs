@@ -859,22 +859,6 @@ mod tests {
         }
     }
 
-    /// The prompts among `prompts` a summary started at, each swapped in by a compaction before the next prompt.
-    async fn starts(prompts: &[u64], limits: PrepLimits) -> Vec<u64> {
-        let messages = conversation(3);
-        let prep = SummaryPrep::new();
-        let mut started = Vec::new();
-        for (i, prompt) in prompts.iter().enumerate() {
-            if prep.settled(&PrepPoint { limits, ..point(&messages, *prompt, WARM, SMALL) }, written("s")) {
-                started.push(*prompt);
-            }
-            if prompts.get(i + 1).is_some_and(|next| next < prompt) {
-                prep.take(&swap(&messages, "p", SMALL)).await.expect("held for the compaction");
-            }
-        }
-        started
-    }
-
     /// A cold cache (or a mode that does not fork) starts nothing; two failures stop the session's summaries.
     #[tokio::test]
     async fn a_cold_cache_skips_and_failures_cap() {

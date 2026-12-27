@@ -100,10 +100,6 @@ impl FakeLink {
             viewed: Mutex::new(Vec::new()),
         })
     }
-
-    fn set_state(&self, state: LinkState) {
-        self.view.send_modify(|view| view.state = state);
-    }
 }
 
 #[async_trait]
@@ -369,12 +365,6 @@ struct FakeNotifier {
     sent: Mutex<Vec<(ConnectionId, &'static str, Value)>>,
 }
 
-impl FakeNotifier {
-    fn of(&self, method: &str) -> Vec<(ConnectionId, Value)> {
-        locked(&self.sent).iter().filter(|(_, sent, _)| *sent == method).map(|(to, _, params)| (*to, params.clone())).collect()
-    }
-}
-
 impl ConnectionNotifier for FakeNotifier {
     fn notify(&self, to: ConnectionId, method: Method, params: Value) -> Result<(), CoreError> {
         locked(&self.sent).push((to, method.as_str(), params));
@@ -591,13 +581,10 @@ impl RelayPairing for FakeRelay {
 struct Rig {
     service: ConnectionsService,
     hosts: Arc<SshHostStore>,
-    remote_hosts: Arc<RemoteHostStore>,
     window_restore: Arc<WindowRestoreStore>,
     links: Arc<FakeLinks>,
     windows: Arc<FakeWindows>,
-    notifier: Arc<FakeNotifier>,
     logins: Arc<FakeLogins>,
-    relay: Arc<FakeRelay>,
     _dir: tempfile::TempDir,
 }
 
@@ -750,7 +737,7 @@ async fn rig() -> Rig {
         config_hosts: Arc::new(|| vec![SshConfigHost { alias: "build".to_owned(), detail: TARGET.to_owned() }]),
         client_version: Arc::new(|connection| (connection == MAIN).then(|| "9.9.9".to_owned())),
     });
-    Rig { service, hosts, remote_hosts, window_restore, links, windows, notifier, logins, relay, _dir: dir }
+    Rig { service, hosts, window_restore, links, windows, logins, _dir: dir }
 }
 async fn save_box(rig: &Rig) -> SshHostRecord {
     let record = rig.hosts.ensure_for_target(TARGET, "Build").expect("a target");

@@ -79,8 +79,6 @@ mod tests {
     use crate::testing::TestProcesses;
     use crate::worktree::manager::Worktrees;
 
-    use super::*;
-
     #[allow(clippy::disallowed_methods, reason = "git test fixture setup")]
     fn git(cwd: &Path, args: &[&str]) -> String {
         let out = crate::git_launch::std_command()

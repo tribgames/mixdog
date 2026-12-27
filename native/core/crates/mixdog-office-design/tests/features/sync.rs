@@ -101,7 +101,6 @@ impl TemplateIndexer<Unlaned> for NoIndex {
 struct Library {
     root: tempfile::TempDir,
     env: Environment,
-    clock: Arc<AtomicU64>,
 }
 
 impl Library {
@@ -124,7 +123,7 @@ impl Library {
             bundled_templates: root.path().join("bundled"),
             now_ms: Arc::new(move || read.load(Ordering::SeqCst) as f64),
         };
-        Self { root, env, clock }
+        Self { root, env }
     }
 
     fn data(&self) -> PathBuf {

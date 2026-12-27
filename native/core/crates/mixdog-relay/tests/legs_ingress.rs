@@ -54,15 +54,6 @@ fn frame(first: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// A frame whose header declares `declared` bytes and carries `payload`.
-fn frame_declaring(first: u8, declared: u64, payload: &[u8]) -> Vec<u8> {
-    let mut out = vec![first, 0x80 | 127];
-    out.extend_from_slice(&declared.to_be_bytes());
-    out.extend_from_slice(&MASK);
-    out.extend(masked(payload));
-    out
-}
-
 fn text(message: &str) -> Vec<u8> {
     frame(0x81, message.as_bytes())
 }
@@ -91,7 +82,6 @@ struct Peer {
     reader: JoinHandle<()>,
     frames: Frames,
     delivered: Arc<Mutex<Vec<Delivered>>>,
-    closed: Arc<Mutex<Option<u16>>>,
     ws: WebSocket,
     leg: IngressLeg,
 }
@@ -142,11 +132,6 @@ async fn read_client(mut read: OwnedReadHalf, frames: Frames) {
 impl Harness {
     fn new(max_payload: u64) -> Self {
         Self { server: Arc::new(WebSocketServer::new(ServerOptions::new(max_payload))), pool: IngressPool::new() }
-    }
-
-    async fn phone(&self, limits: IngressLimits) -> Peer {
-        let limit = limits.limit;
-        self.connect(LegKind::Phone { limit_for: Arc::new(move |_| limit) }, limits, None).await
     }
 
     async fn desktop(&self, limits: IngressLimits) -> Peer {
@@ -225,7 +210,7 @@ impl Harness {
                 }
             }
         });
-        Peer { out, reader, frames, delivered, closed, ws, leg }
+        Peer { out, reader, frames, delivered, ws, leg }
     }
 }
 

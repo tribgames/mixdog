@@ -504,14 +504,6 @@ mod tests {
         CoreRequest { method: Method(DEV_COMPUTER_RUN), params, op: None, ctx: CallContext::connection(ConnectionId(1), origin, CancellationToken::new()) }
     }
 
-    fn value(reply: Result<Reply, CoreError>) -> Value {
-        match reply {
-            Ok(Reply::Value(value)) => value,
-            Ok(_) => panic!("a subscribing reply"),
-            Err(error) => panic!("an error: {error:?}"),
-        }
-    }
-
     #[test]
     fn refused_without_the_env() {
         let dir = tempfile::tempdir().unwrap();

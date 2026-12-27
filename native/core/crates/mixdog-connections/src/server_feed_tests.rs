@@ -10,17 +10,12 @@ use mixdog_app_server_client::api::{
     SectionEntry, SectionName, ServerRequest, ServerRequestAnswer, StoreChange, ThreadFold, ThreadId, ThreadResumeResponse,
 };
 use serde_json::json;
-use tokio::sync::{Notify, broadcast};
+use tokio::sync::broadcast;
 
 use super::*;
 
 enum Reply {
     Value(Json),
-    Error(ClientError),
-    /// Never answers.
-    Never,
-    /// Answers once the gate opens.
-    Gate(Arc<Notify>, Json),
 }
 
 struct StubStore {
@@ -72,12 +67,6 @@ impl ProtocolClient for StubClient {
         let reply = self.replies.lock().unwrap().get_mut(method).and_then(VecDeque::pop_front);
         match reply {
             Some(Reply::Value(value)) => Ok(value),
-            Some(Reply::Error(error)) => Err(error),
-            Some(Reply::Gate(gate, value)) => {
-                gate.notified().await;
-                Ok(value)
-            }
-            Some(Reply::Never) => std::future::pending().await,
             None => Err(ClientError::ConnectionLost),
         }
     }

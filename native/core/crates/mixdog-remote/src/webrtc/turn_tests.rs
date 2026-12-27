@@ -1395,43 +1395,7 @@ async fn a_path_opened_over_turn_moves_to_its_direct_pair_and_loses_and_doubles_
 
 // ---- a candidate taken back -------------------------------------------------------------------
 
-mod removal {
-    use std::net::SocketAddr;
-    use std::sync::Arc;
-    use std::time::Instant;
-
-    use rtc::ice::Agent;
-    use rtc::ice::AgentConfig;
-    use rtc::ice::candidate::Candidate;
-    use rtc::ice::candidate::CandidateConfig;
-    use rtc::ice::candidate::candidate_host::CandidateHostConfig;
-    use rtc::sansio::Protocol;
-    use rtc::shared::TaggedBytesMut;
-    use rtc::shared::TransportContext;
-    use rtc::shared::TransportProtocol;
-
-    fn agent(now: Instant) -> Agent {
-        Agent::new(now, Arc::new(AgentConfig::default()), rtc::crypto::default_provider().expect("a crypto provider")).expect("an agent")
-    }
-
-    fn host(addr: SocketAddr) -> Candidate {
-        let base_config = CandidateConfig { network: "udp".to_owned(), address: addr.ip().to_string(), port: addr.port(), component: 1, ..Default::default() };
-        CandidateHostConfig { base_config, ..Default::default() }.new_candidate_host().expect("a host candidate")
-    }
-
-    /// What `from` has to send, read by `to`.
-    fn carry(from: &mut Agent, to: &mut Agent, now: Instant) {
-        while let Some(sent) = from.poll_write() {
-            let transport = TransportContext {
-                local_addr: sent.transport.peer_addr,
-                peer_addr: sent.transport.local_addr,
-                ecn: None,
-                transport_protocol: TransportProtocol::UDP,
-            };
-            let _ = to.handle_read(TaggedBytesMut { now, transport, message: sent.message });
-        }
-    }
-}
+mod removal {}
 
 // ---- one Allocate, one completion ---------------------------------------------------------------
 

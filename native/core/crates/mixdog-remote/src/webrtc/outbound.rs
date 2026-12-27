@@ -136,9 +136,7 @@ impl Drop for Outbound {
 }
 
 #[cfg(test)]
-pub(crate) mod fakes {
-    use super::*;
-}
+pub(crate) mod fakes {}
 
 #[cfg(test)]
 mod tests {

@@ -314,19 +314,6 @@ impl Rig {
         }
     }
 
-    /// The day and the body of each report that went out, and that each has a higher revision than the one before.
-    fn reports(&self) -> Vec<(String, Value)> {
-        let mut last = 0;
-        let read = |request: WireRequest| {
-            let body: Value = serde_json::from_slice(&request.body).unwrap();
-            let revision = body["rev"].as_u64().unwrap();
-            assert!(revision > last, "{revision} after {last}");
-            last = revision;
-            (request.url.rsplit('/').next().unwrap().to_owned(), body)
-        };
-        self.server.seen("PUT").into_iter().map(read).collect()
-    }
-
     async fn request(&self, id: &str) {
         self.record(record(id, self.now())).await;
     }
@@ -381,15 +368,6 @@ fn counted(change: impl FnOnce(&mut Counted)) -> Counted {
 
 fn end(turn: &str, ms: f64) -> Counted {
     Counted { turn: turn.to_owned(), ended: true, task_ms: Some(ms), ..Counted::default() }
-}
-
-struct Files(Option<&'static str>);
-
-#[async_trait]
-impl mixdog_core::run_host::native_tools::PathExists for Files {
-    async fn exists(&self, path: &Path) -> bool {
-        self.0.is_some_and(|only| Path::new(only) == path)
-    }
 }
 
 #[tokio::test]
@@ -692,9 +670,6 @@ fn a_report_holds_these_fields_and_only_names_of_the_app() {
     };
     assert_eq!(sorted(body), sorted(expected));
 }
-
-/// The tag that went out, and the status and the tag that came back.
-type Asked = (Option<String>, u16, Option<String>);
 
 /// The server itself, on this machine, with a clock of its own. `MIXDOG_STATS_REPO` names its folder:
 /// `nextest run -p mixdog-app-server-daemon --lib --run-ignored only -E 'test(/shared_stats.*the_real_server/)'`

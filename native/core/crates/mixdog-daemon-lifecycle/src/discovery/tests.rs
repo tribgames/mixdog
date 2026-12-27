@@ -62,28 +62,6 @@ fn denied() -> io::Error {
     io::Error::from_raw_os_error(code)
 }
 
-/// Node's retry decision for each raw OS error: `RETRY_CODES` (EPERM, EACCES, EBUSY, EEXIST) as libuv names the error
-/// (`src/win/error.c` `uv_translate_sys_error` on Windows, the errno itself on POSIX). `Some(true)` is EPERM/EACCES.
-#[cfg(windows)]
-const RETRY_TABLE: &[(i32, Option<bool>)] = &[
-    (5, Some(true)),     // ERROR_ACCESS_DENIED -> EPERM
-    (1314, Some(true)),  // ERROR_PRIVILEGE_NOT_HELD -> EPERM
-    (740, Some(true)),   // ERROR_ELEVATION_REQUIRED -> EACCES
-    (1920, Some(true)),  // ERROR_CANT_ACCESS_FILE -> EACCES
-    (10013, Some(true)), // WSAEACCES -> EACCES
-    (32, Some(false)),   // ERROR_SHARING_VIOLATION -> EBUSY
-    (33, Some(false)),   // ERROR_LOCK_VIOLATION -> EBUSY
-    (231, Some(false)),  // ERROR_PIPE_BUSY -> EBUSY
-    (183, Some(false)),  // ERROR_ALREADY_EXISTS -> EEXIST
-    (80, Some(false)),   // ERROR_FILE_EXISTS -> EEXIST
-    (170, None),         // ERROR_BUSY -> UNKNOWN: not retried
-    (2, None),           // ERROR_FILE_NOT_FOUND -> ENOENT
-    (3, None),           // ERROR_PATH_NOT_FOUND -> ENOENT
-    (19, None),          // ERROR_WRITE_PROTECT -> EROFS
-    (17, None),          // ERROR_NOT_SAME_DEVICE -> EXDEV
-    (112, None),         // ERROR_DISK_FULL -> ENOSPC
-];
-
 #[cfg(unix)]
 const RETRY_TABLE: &[(i32, Option<bool>)] = &[
     (libc::EPERM, Some(true)),

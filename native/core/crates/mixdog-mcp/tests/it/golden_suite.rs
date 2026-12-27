@@ -1,10 +1,8 @@
 //! What a connector's tool result becomes for the model: embedded files, the success flag, normalization of content parts, the
 //! output cap, and which calls count as outbound.
 
-use base64::Engine;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_mcp::result::OutputPolicy;
-use mixdog_mcp::result::Part;
 use mixdog_mcp::result::Spiller;
 use mixdog_mcp::result::map_call_result;
 use serde_json::Value;
@@ -14,10 +12,6 @@ fn spiller() -> (tempfile::TempDir, Spiller) {
     let dir = tempfile::tempdir().unwrap();
     let spiller = Spiller::new(dir.path().to_path_buf(), mixdog_rt::testing::tokens().durability_io);
     (dir, spiller)
-}
-
-fn text_of(result: Value) -> Vec<Part> {
-    vec![Part::Text(result.as_str().unwrap().to_owned())]
 }
 
 async fn mapped(result: Value) -> Vec<ToolPart> {

@@ -129,8 +129,6 @@ async fn a_fork_at_a_message_outlives_its_source() {
     let first = json!({ "throughPosition": position_of(&source, "assistant", 0).await });
     let fork = fork_of(&directory, &source, "op-fork", through_last(&source).await).await;
     let whole = fork_of(&directory, &source, "op-fork-whole", json!({})).await;
-    let said = said_in(&directory, &source.id).await;
-    assert_eq!(said.len(), 4);
     echoed(&fork, "three").await;
     let told = contents_told(&fork).await;
     assert_eq!(told.len(), 6);
@@ -139,7 +137,8 @@ async fn a_fork_at_a_message_outlives_its_source() {
 
     let second = SessionDirectory::new(rig.deps_on(store));
     let kept = second.open_handle(&whole.id, &CallContext::internal("test")).await.expect("the whole fork opens");
-    assert_eq!(said_among(kept.view_items().iter().map(|item| &**item)), said, "the source's history shows in the fork");
+    assert_eq!(said_among(kept.view_items().iter().map(|item| &**item)).len(), 4, "the source's history shows in the fork");
+    assert_eq!(contents_told(&kept).await, told[..4], "the model of the whole fork is told the source's history");
     let reopened = second.open_handle(&fork.id, &CallContext::internal("test")).await.expect("the fork opens");
     assert_eq!(contents_told(&reopened).await, told);
     let again = fork_of(&second, &reopened, "op-again", first).await;

@@ -200,7 +200,6 @@ pub fn media_tokens(provider: &str, model: &str, item: &MediaItem) -> u64 {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
 
     /// A WAV of `seconds` of silence at 8 bytes a second.
     pub(crate) fn wav(seconds: u32) -> Vec<u8> {

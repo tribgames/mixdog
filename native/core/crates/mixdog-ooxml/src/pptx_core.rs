@@ -768,4 +768,23 @@ mod tests {
         assert_eq!(done["rows"], json!(1));
         assert_eq!(texts(done["xml"].as_str().unwrap()), ["w", ""]);
     }
+
+    const SHAPE: &str = "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Box\"/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"100\" y=\"200\"/><a:ext cx=\"300\" cy=\"400\"/></a:xfrm><a:ln><a:solidFill><a:srgbClr val=\"00FF00\"/></a:solidFill></a:ln></p:spPr></p:sp>";
+
+    #[test]
+    fn update_shape_geometry_writes_a_graphic_frame_geometry_as_p_xfrm() {
+        let frame = "<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id=\"3\" name=\"Chart\"/></p:nvGraphicFramePr></p:graphicFrame>";
+        let placed = update_shape_geometry(frame, &json!({ "left": 1, "top": 2, "width": 3, "height": 4 }));
+        assert!(placed.contains("</p:nvGraphicFramePr><p:xfrm><a:off x=\"12700\" y=\"25400\"/><a:ext cx=\"38100\" cy=\"50800\"/></p:xfrm>"), "{placed}");
+    }
+
+    #[test]
+    fn update_shape_geometry_replaces_the_shape_fill_ahead_of_its_outline() {
+        let filled = update_shape_geometry(SHAPE, &json!({ "fillColor": "FF0000" }));
+        let fill = filled.find("<a:solidFill><a:srgbClr val=\"FF0000\"").expect("a fill");
+        assert!(fill < filled.find("<a:ln>").unwrap(), "{filled}");
+        assert!(filled.contains("<a:ln><a:solidFill><a:srgbClr val=\"00FF00\"/>"), "{filled}");
+        let cleared = update_shape_geometry(&filled, &json!({ "fillColor": null }));
+        assert!(cleared.contains("<a:noFill/><a:ln>") && !cleared.contains("FF0000"), "{cleared}");
+    }
 }

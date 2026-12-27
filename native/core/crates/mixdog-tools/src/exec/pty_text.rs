@@ -776,10 +776,6 @@ mod tests {
         text
     }
 
-    fn question(text: &PtyText) -> Option<String> {
-        text.last_line().map(|(line, _)| line.text)
-    }
-
     /// A line longer than the screen is wide, and one longer than the whole screen, are looked through as one.
     #[test]
     fn a_secret_that_wraps_is_hidden_whole_wherever_the_screen_is_read() {

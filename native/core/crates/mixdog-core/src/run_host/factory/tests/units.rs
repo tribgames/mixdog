@@ -1,5 +1,17 @@
 use super::*;
 
+/// A system row an earlier build stored at the head of the context is not read back: the header's prompt is the request's
+/// system set, so the next rewrite leaves the request's lead as it was.
+#[test]
+fn a_stored_leading_system_row_is_not_part_of_the_loaded_context() {
+    let header = mixdog_store::schema::record::Header::new();
+    let rows =
+        [json!({ "role": "system", "content": "old prompt" }), json!({ "role": "user", "content": "hello" }), json!({ "role": "system", "content": "later" })];
+    let loaded = session_messages(&header, &rows).expect("messages");
+    let roles: Vec<Role> = loaded.iter().skip(system_messages(&header).len()).map(|m| m.role()).collect();
+    assert_eq!(roles, [Role::User, Role::System]);
+}
+
 /// A turn the watchdog stopped: each call none of its messages answers gets one result, in call order, the one that
 /// settled early when there is one and else the stall; an answered call gets none, and no other row is added.
 #[test]

@@ -80,13 +80,6 @@ async fn upload(service: &FeedbackService, op: u64, input: Value) -> Result<Valu
     value(service, request("feedback/upload", with_op(json!({ "input": input }), op), Some(op))).await
 }
 
-fn message(error: CoreError) -> String {
-    match error {
-        CoreError::DomainError { message: Some(message), detail: None, .. } => message.to_string(),
-        other => panic!("unexpected error {other:?}"),
-    }
-}
-
 #[tokio::test]
 async fn the_normalized_feedback_is_posted_and_the_receipt_returned() {
     let dir = tempfile::tempdir().unwrap();

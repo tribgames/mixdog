@@ -8,7 +8,6 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Message;
-use mixdog_core_api::domain::provider::ModelListing;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::Provenance;
 use mixdog_core_api::domain::provider::ProviderAdapter;
@@ -276,6 +275,38 @@ async fn vertex_project_lists_anthropic_too_and_a_failed_listing_leaves_the_tabl
         let later = adapter.models().unwrap().list_roster().await.unwrap();
         assert_eq!((later.rows.len(), later.provenance), (54, Provenance::Seed));
     }
+}
+
+/// Issue #613: the publisher listing names no project, so a gcloud user login says which one to bill or Google refuses it
+/// for lacking a quota project; a service account and an express key send as before.
+#[tokio::test]
+async fn a_gcloud_user_login_names_its_project_on_the_publisher_listing() {
+    use super::super::serving::VertexPlace;
+    let google = json!({"publisherModels": [
+        {"name": "publishers/google/models/gemini-4-hydrogen", "launchStage": "GA"},
+        {"name": "publishers/google/models/gemini-4-neon", "launchStage": "GA"}
+    ]})
+    .to_string();
+    let user_project =
+        |request: &WireRequest| request.headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("x-goog-user-project")).map(|(_, value)| value.clone());
+
+    let http = Scripted::new(vec![(200, google.clone()), (200, json!({"publisherModels": []}).to_string())]);
+    let adapter = vertex_adapter(http.clone(), VertexPlace::project("p", None, None).with_user_project("quota-proj"), Arc::new(Bearer));
+    let ids: Vec<String> = adapter.models().unwrap().list_models().await.unwrap().into_iter().map(|r| r.id).collect();
+    assert!(ids.iter().any(|id| id == "gemini-4-hydrogen") && ids.iter().any(|id| id == "gemini-4-neon"), "{ids:?}");
+    let sent = http.sent();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|request| user_project(request).as_deref() == Some("quota-proj")));
+
+    let http = Scripted::new(vec![(200, google.clone()), (200, json!({"publisherModels": []}).to_string())]);
+    let adapter = vertex_adapter(http.clone(), VertexPlace::project("p", None, None), Arc::new(Bearer));
+    adapter.models().unwrap().list_models().await.unwrap();
+    assert!(http.sent().iter().all(|request| user_project(request).is_none()), "a service account names no billing project");
+
+    let http = Scripted::new(vec![(200, google)]);
+    let adapter = vertex_adapter(http.clone(), VertexPlace::express(), Arc::new(ApiKeyAuth::new("k")));
+    adapter.models().unwrap().list_models().await.unwrap();
+    assert!(http.sent().iter().all(|request| user_project(request).is_none()), "an express key names no billing project");
 }
 
 #[tokio::test]

@@ -349,9 +349,7 @@ mod tests {
         told: Arc<Told>,
         now: Arc<AtomicI64>,
         dismissed: Arc<Mutex<Option<Dismissal>>>,
-        worked: Arc<AtomicU64>,
         calls: Arc<Mutex<Vec<&'static str>>>,
-        reclaimers: Vec<Arc<Frees>>,
         watch: DiskWatch,
     }
 
@@ -379,7 +377,7 @@ mod tests {
             },
             reserve: None,
         });
-        Fixture { disks, told, now, dismissed, worked, calls, reclaimers, watch }
+        Fixture { disks, told, now, dismissed, calls, watch }
     }
 
     impl Fixture {

@@ -77,8 +77,6 @@ mod stream;
 mod tests;
 
 pub(crate) use self::budget::*;
-#[cfg(test)]
-use self::calls::*;
 pub use self::context::*;
 pub use self::finish::*;
 pub(crate) use self::launch::*;

@@ -15,7 +15,7 @@ use mixdog_ai::oauth::CredentialIo;
 use mixdog_ai::registry::keys::{Environment, MemoryVault};
 use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::transport::http::{HttpResponse, HttpSend};
-use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ModelRequest, ProviderAdapter, ProviderError, RequestOptions, WireRequest};
+use mixdog_core_api::domain::provider::{DeliveryState, ErrorKind, ModelRequest, ProviderError, RequestOptions, WireRequest};
 use mixdog_core_api::mock::MockStatePublisher;
 use mixdog_protocol::ProviderId;
 use mixdog_store::schema::record::Header;

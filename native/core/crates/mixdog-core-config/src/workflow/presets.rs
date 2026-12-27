@@ -307,3 +307,61 @@ pub(crate) fn summarize_workflow_routes(effective: &Effective) -> Result<Value, 
     }
     Ok(Value::Object(out))
 }
+
+#[cfg(test)]
+mod tests {
+    use mixdog_ai::effort::EffortAuto;
+
+    use super::*;
+
+    /// The user's case, persisted: slot 1 saved at Ultrafast with only slot 2's speed edited. The written,
+    /// stored and listed Lead keep slot 1's speed and slot 2's new one.
+    #[test]
+    fn a_slot_two_only_edit_persists_both_speeds() {
+        let route = json!({
+            "provider": "openai-oauth", "model": "gpt-5", "effort": "high", "fast": true,
+            "modelParameters": { "serviceTier": "ultrafast" },
+            "fallbacks": [{ "provider": "anthropic-oauth", "model": "claude-opus-4-5", "fast": true }],
+        });
+        let mut config = Obj::new();
+        mixdog_ai::service::admin_route::persist_lead_route(&mut config, &route).unwrap();
+        let agent: Doc = serde_json::from_value(Value::Object(config.into_iter().collect())).unwrap();
+        let stored = crate::config::patch::stored_form(&agent);
+        let listed = effective_presets(&agent);
+        for lead in [&stored["presets"][0], listed.iter().find(|preset| preset["id"] == "workflow-lead").unwrap()] {
+            assert_eq!((lead["fast"].clone(), lead["modelParameters"].clone()), (json!(true), json!({ "serviceTier": "ultrafast" })), "slot 1");
+            assert_eq!(lead["fallbacks"][0]["fast"], true, "slot 2");
+        }
+    }
+
+    #[test]
+    fn effort_auto_states_survive_preset_storage() {
+        for (label, state) in [("auto", EffortAuto::Auto), ("manual", EffortAuto::Manual)] {
+            let mut raw = json!({
+                "id": format!("p-{label}"),
+                "name": format!("P {label}"),
+                "provider": "openai",
+                "model": "gpt-5",
+                "effort": "high",
+                "fallbacks": [{ "provider": "anthropic", "model": "opus", "effort": "medium" }],
+            });
+            state.write_to(raw.as_object_mut().unwrap());
+            state.write_to(raw["fallbacks"][0].as_object_mut().unwrap());
+
+            let normalized = normalize_preset(&raw).expect("normalized preset");
+            assert_eq!(EffortAuto::read_explicit_value(&normalized), Some(state), "normalize_preset preserves {label}");
+            assert_eq!(EffortAuto::read_explicit_value(&normalized["fallbacks"][0]), Some(state), "preset fallback preserves {label}");
+
+            let mut doc = Obj::new();
+            doc.insert("presets".into(), json!([raw]));
+            let presets = effective_presets(&doc);
+            let stored = presets.iter().find(|p| p["id"] == json!(format!("p-{label}"))).expect("effective preset");
+            assert_eq!(EffortAuto::read_explicit_value(stored), Some(state), "effective_presets preserves {label}");
+
+            let mut maint = json!({ "webhook": { "provider": "openai", "model": "gpt-5", "effort": "low" } });
+            state.write_to(maint["webhook"].as_object_mut().unwrap());
+            let normalized_maint = normalize_maintenance_routes(maint.as_object().unwrap());
+            assert_eq!(EffortAuto::read_explicit_value(&normalized_maint["webhook"]), Some(state), "normalize_maintenance_routes preserves {label}");
+        }
+    }
+}

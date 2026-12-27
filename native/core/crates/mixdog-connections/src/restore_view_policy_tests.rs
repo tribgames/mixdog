@@ -5,33 +5,24 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use mixdog_app_protocol::v2::connections::ServerPortsView;
 use mixdog_core_api::CallContext;
 use mixdog_core_api::CoreError;
-use mixdog_core_api::FeedView;
-use mixdog_core_api::ScopedFeed;
-use mixdog_core_api::ScopedFeeds;
 use mixdog_core_api::call::{WindowRole, WindowScope};
 use mixdog_core_api::ids::ConnectionId;
-use mixdog_core_api::mock::{MockLimits, MockScopedFeeds};
-use mixdog_protocol::FeedId;
 use mixdog_protocol::Origin;
 use mixdog_rt::DurabilityIo;
 use mixdog_ssh::connect_failure::ConnectError;
 use mixdog_ssh::context::AttemptContext;
 use mixdog_ssh::install_wire::RemoteBootstrapError;
 use mixdog_ssh::session::{Progress, SessionPhase};
-use serde_json::Value;
-use tokio::sync::{Notify, broadcast, watch};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::host_store::{SshHostRecord, SshHostSettings, SshHostStore};
 use crate::link::{LinkOpen, LinkSpec};
-use crate::link_machine::{LinkState, LinkViewState, ModelLogin};
 use crate::paths::ConnectionsPaths;
 use crate::policy::{self, Callers};
 use crate::restore::{Restore, RestoreLinks, RestoreWindows};
-use crate::view::{ConnectionsFeed, FeedLink, FeedLinks};
 use crate::window_restore_store::WindowRestoreStore;
 
 // policy
@@ -209,131 +200,6 @@ fn sorted<T: Ord>(mut list: Vec<T>) -> Vec<T> {
 
 // the feed
 
-/// Creates mock feeds and keeps each one in the order it was made (every feed of the connections feed has the same id).
-struct Recording {
-    inner: MockScopedFeeds,
-    made: Mutex<Vec<Arc<dyn ScopedFeed>>>,
-}
-
-impl Recording {
-    fn new() -> Arc<Self> {
-        Arc::new(Self { inner: MockScopedFeeds::new(MockLimits::default()), made: Mutex::new(Vec::new()) })
-    }
-
-    fn made(&self, at: usize) -> Arc<dyn ScopedFeed> {
-        self.made.lock().unwrap()[at].clone()
-    }
-}
-
-impl ScopedFeeds for Recording {
-    fn create(&self, id: FeedId, view: Arc<dyn FeedView>) -> Arc<dyn ScopedFeed> {
-        let feed = self.inner.create(id, view);
-        self.made.lock().unwrap().push(feed.clone());
-        feed
-    }
-
-    fn create_watching_detach(&self, id: FeedId, view: Arc<dyn FeedView>, on_last_detach: Arc<dyn Fn() + Send + Sync>) -> Arc<dyn ScopedFeed> {
-        let feed = self.inner.create_watching_detach(id, view, on_last_detach);
-        self.made.lock().unwrap().push(feed.clone());
-        feed
-    }
-}
-
-struct FakeLink {
-    view: watch::Sender<LinkViewState>,
-    ports: watch::Sender<ServerPortsView>,
-}
-
-impl FakeLink {
-    fn new(id: &str) -> Arc<Self> {
-        let state = LinkViewState {
-            connection_id: id.to_owned(),
-            state: LinkState::Connected,
-            rtt_ms: Some(12),
-            terminals_available: true,
-            model_login: ModelLogin::Pc,
-        };
-        let ports = ServerPortsView { detected: None, scan_error: None, forwards: Vec::new(), suggested: Vec::new() };
-        Arc::new(Self { view: watch::channel(state).0, ports: watch::channel(ports).0 })
-    }
-}
-
-impl FeedLink for FakeLink {
-    fn link_view(&self) -> watch::Receiver<LinkViewState> {
-        self.view.subscribe()
-    }
-
-    fn ports_view(&self) -> watch::Receiver<ServerPortsView> {
-        self.ports.subscribe()
-    }
-}
-
-struct FakeLinks {
-    links: Mutex<HashMap<String, Arc<FakeLink>>>,
-    attached: broadcast::Sender<String>,
-}
-
-impl FakeLinks {
-    fn new(ids: &[&str]) -> Arc<Self> {
-        let links = ids.iter().map(|id| ((*id).to_owned(), FakeLink::new(id))).collect();
-        Arc::new(Self { links: Mutex::new(links), attached: broadcast::channel(8).0 })
-    }
-
-    fn link(&self, id: &str) -> Arc<FakeLink> {
-        self.links.lock().unwrap()[id].clone()
-    }
-}
-
-impl FeedLinks for FakeLinks {
-    fn get(&self, id: &str) -> Option<Arc<dyn FeedLink>> {
-        self.links.lock().unwrap().get(id).map(|link| link.clone() as Arc<dyn FeedLink>)
-    }
-
-    fn ids(&self) -> Vec<String> {
-        self.links.lock().unwrap().keys().cloned().collect()
-    }
-
-    fn on_attach(&self) -> broadcast::Receiver<String> {
-        self.attached.subscribe()
-    }
-}
-
-/// The keys a tap has heard of: the sections of a snapshot and the keys of the updates (a removed key is taken back).
-fn keys(notes: &[Value]) -> BTreeSet<String> {
-    let mut keys = BTreeSet::new();
-    for note in notes {
-        let params = &note["params"];
-        match note["method"].as_str() {
-            Some("feed/snapshot") => {
-                for section in params["state"]["sections"].as_array().into_iter().flatten() {
-                    keys.insert(section["key"].as_str().unwrap().to_owned());
-                }
-            }
-            Some("connections/updated") => {
-                let key = params["key"].as_str().unwrap().to_owned();
-                if params["removed"] == Value::Bool(true) {
-                    keys.remove(&key);
-                } else {
-                    keys.insert(key);
-                }
-            }
-            _ => {}
-        }
-    }
-    keys
-}
-
-fn set(keys: &[&str]) -> BTreeSet<String> {
-    keys.iter().map(|key| (*key).to_owned()).collect()
-}
-
-struct Rig {
-    _dir: tempfile::TempDir,
-    feeds: Arc<Recording>,
-    links: Arc<FakeLinks>,
-    feed: ConnectionsFeed,
-}
-
 fn io() -> DurabilityIo {
     mixdog_rt::testing::tokens().durability_io
 }
@@ -369,12 +235,4 @@ async fn restore_view_policy_reopens_remembered_saved_servers_in_batch_mode() {
     assert_eq!(sorted(windows.opened.lock().unwrap().clone()), [("a".to_owned(), "name-a".to_owned()), ("b".to_owned(), "name-b".to_owned())]);
     assert!(restore.progress().borrow().is_empty(), "a ready reopening leaves the list");
     assert_eq!(store.list().await.unwrap(), ["a", "b"], "a server no longer saved is forgotten");
-}
-async fn rig(link_ids: &[&str]) -> Rig {
-    let dir = tempfile::tempdir().unwrap();
-    let (hosts, store) = stores(dir.path(), vec![record("a", "one.example.com")], &[]).await;
-    let (feeds, links) = (Recording::new(), FakeLinks::new(link_ids));
-    let restore = Restore::new(store.clone(), hosts.clone());
-    let feed = ConnectionsFeed::start(feeds.clone(), links.clone(), hosts, store, &restore);
-    Rig { _dir: dir, feeds, links, feed }
 }

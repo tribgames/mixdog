@@ -16,7 +16,6 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
 
-use super::wire::Failure;
 use super::{GmailAppPassword, Target, Timeouts};
 
 pub(crate) const EMAIL: &str = "user@gmail.com";

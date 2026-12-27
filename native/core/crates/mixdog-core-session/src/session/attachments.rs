@@ -64,6 +64,7 @@ impl SessionAttachments for DesktopAttachmentHost {
 
 #[cfg(test)]
 mod tests {
+    use mixdog_core_domains::domains::desktop_residual::AttachmentHost;
     use mixdog_store::schema::record::Record;
     use serde_json::Value;
     use serde_json::json;

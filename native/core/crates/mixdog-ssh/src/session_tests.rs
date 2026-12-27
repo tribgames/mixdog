@@ -23,7 +23,6 @@ const INSTANCE: &str = "run-a";
 /// A core's `/health` on a loopback port; the body can be swapped while it runs.
 struct HealthServer {
     port: u16,
-    body: Arc<Mutex<String>>,
 }
 
 fn health_body(pid: u32, instance: &str, busy: u32) -> String {
@@ -47,13 +46,7 @@ async fn serve_health(body: String) -> HealthServer {
             });
         }
     });
-    HealthServer { port, body }
-}
-
-impl HealthServer {
-    fn answer(&self, body: String) {
-        *self.body.lock().unwrap_or_else(PoisonError::into_inner) = body;
-    }
+    HealthServer { port }
 }
 
 struct FakeTunnel {

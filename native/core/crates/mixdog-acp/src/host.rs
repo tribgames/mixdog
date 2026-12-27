@@ -1627,6 +1627,83 @@ mod tests {
         mixdog_rt::time::timeout(Duration::from_secs(5), ready).await.expect("standby initialized");
     }
 
+    /// Defect 1: reserving a standby before `turn/start` ACKs protects it from draft-promotion
+    /// `sync_standby(&[])`, allows `open_thread_own_server` to claim it without a cold spawn, and
+    /// releases/reaps it via RAII drop if the turn aborts before claiming.
+    #[tokio::test]
+    async fn standby_reservation_survives_draft_release_and_drops_cleanly_if_unclaimed() {
+        let _ = mixdog_rt::testing::tokens();
+        let files = Arc::new(MemFiles::default());
+        let processes = MockStandbyProcesses::new();
+        let (agents, preset, cwd) = test_agents(files.clone(), processes.clone());
+        let program = Program::at("fake-agent");
+
+        // 1. Draft warms standby -> accepted turn reserves it -> draft promotion clears demand -> turn claims it.
+        agents.sync_standby(std::slice::from_ref(&preset.provider));
+        wait_standby_ready(&agents).await;
+        assert_eq!(processes.spawns.load(Ordering::SeqCst), 1);
+
+        let thread_a = ThreadId::from("sess_reserved_claim");
+        let reservation = agents.reserve_standby(&preset, &thread_a).expect("standby reserved");
+        agents.sync_standby(&[]);
+        assert!(agents.has_own_server_of(&preset.id), "draft promotion release must not kill reserved standby");
+        assert_eq!(processes.stdin_closes.load(Ordering::SeqCst), 0);
+
+        let opening = agents.begin_opening(thread_a.clone());
+        let owned = agents
+            .open_thread_own_server(
+                &preset,
+                &program,
+                &thread_a,
+                opening.token(),
+                files.clone(),
+                || Open {
+                    preset: &preset,
+                    program: &program,
+                    cwd: cwd.clone(),
+                    definitions: &agents.parts.definitions,
+                    stored: None,
+                    rules: None,
+                    held: None,
+                    grants: Arc::default(),
+                    handed: None,
+                    temp: None,
+                },
+                Arc::new(|| {}),
+                || Box::new(|| {}),
+            )
+            .await
+            .expect("claimed reserved standby");
+        assert_eq!(processes.spawns.load(Ordering::SeqCst), 1, "must claim reserved standby without cold spawn");
+        drop(reservation);
+        assert_eq!(processes.stdin_closes.load(Ordering::SeqCst), 0, "dropping reservation after claim must not close thread host");
+        drop(owned);
+        drop(opening);
+        mixdog_rt::time::timeout(Duration::from_secs(5), agents.await_preset_stops(&preset.id)).await.expect("thread A stopped");
+
+        // 2. Unclaimed reservation dropped after draft demand cleared immediately reaps the standby.
+        agents.sync_standby(std::slice::from_ref(&preset.provider));
+        wait_standby_ready(&agents).await;
+        assert_eq!(processes.spawns.load(Ordering::SeqCst), 2);
+        let reservation_b = agents.reserve_standby(&preset, &ThreadId::from("sess_reserved_abort")).expect("standby reserved for B");
+        agents.sync_standby(&[]);
+        assert!(agents.has_own_server_of(&preset.id));
+        drop(reservation_b);
+        mixdog_rt::time::timeout(Duration::from_secs(5), agents.await_preset_stops(&preset.id)).await.expect("aborted reservation reaped");
+        assert!(!agents.has_own_server_of(&preset.id));
+
+        // 3. Unclaimed reservation dropped while another draft still demands the provider returns it to idle Standby.
+        agents.sync_standby(std::slice::from_ref(&preset.provider));
+        wait_standby_ready(&agents).await;
+        let reservation_c = agents.reserve_standby(&preset, &ThreadId::from("sess_reserved_keep")).expect("standby reserved for C");
+        drop(reservation_c);
+        assert!(agents.has_own_server_of(&preset.id), "still-demanded standby must return to idle Standby");
+        assert!(!agents.has_active_own_server_of(&preset.id), "returned standby must be idle Standby again");
+        agents.sync_standby(&[]);
+        mixdog_rt::time::timeout(Duration::from_secs(5), agents.await_preset_stops(&preset.id)).await.expect("returned standby reaped");
+        agents.shutdown().await;
+    }
+
     /// Defect 2: if the preset's account epoch changes while adopting an in-flight standby, `open_thread_own_server`
     /// must abort with `Fault::Start("its start was ended")` instead of falling through to cold start on the new account.
     #[tokio::test]
@@ -1738,6 +1815,48 @@ mod tests {
         assert_eq!(processes.spawns.load(Ordering::SeqCst), 1);
         // The stand-in check ends as a cancelled one does: shutdown waits each running check out.
         drop(done_tx);
+        agents.shutdown().await;
+    }
+
+    /// Defect 5: rapid standby toggle off -> on -> off -> on serializes the replacement spawn behind the prior
+    /// standby's teardown so concurrent live standby trees never exceed 1.
+    #[tokio::test]
+    async fn rapid_standby_toggle_serializes_behind_prior_stop_and_keeps_cap_one() {
+        let _ = mixdog_rt::testing::tokens();
+        let files = Arc::new(MemFiles::default());
+        let processes = MockStandbyProcesses::new();
+        processes.hold_exit.store(true, Ordering::SeqCst);
+        let (agents, preset, _) = test_agents(files, processes.clone());
+
+        agents.sync_standby(std::slice::from_ref(&preset.provider));
+        wait_standby_ready(&agents).await;
+        assert_eq!(processes.spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(processes.max_live.load(Ordering::SeqCst), 1);
+
+        // Toggle OFF: close_stdin fires, process exit is held in `self.stops`.
+        let exit_entered = processes.exit_entered.notified();
+        agents.sync_standby(&[]);
+        mixdog_rt::time::timeout(Duration::from_secs(5), exit_entered).await.expect("first standby closing");
+
+        // Rapidly toggle ON -> OFF -> ON while the first standby is still stopping.
+        agents.sync_standby(std::slice::from_ref(&preset.provider));
+        agents.sync_standby(&[]);
+        agents.sync_standby(std::slice::from_ref(&preset.provider));
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(processes.spawns.load(Ordering::SeqCst), 1, "replacement standby must wait for prior standby stop before spawning");
+        assert_eq!(processes.max_live.load(Ordering::SeqCst), 1);
+
+        // Now let the first standby exit; the queued replacement spawns and initializes without overlapping.
+        processes.hold_exit.store(false, Ordering::SeqCst);
+        let held_handles: Vec<ProcessHandle> = lock(&processes.events).keys().cloned().collect();
+        for handle in held_handles {
+            processes.finish_exit(&handle);
+        }
+        wait_standby_ready(&agents).await;
+        assert_eq!(processes.spawns.load(Ordering::SeqCst), 2);
+        assert_eq!(processes.max_live.load(Ordering::SeqCst), 1, "concurrent live standby trees must never exceed 1");
         agents.shutdown().await;
     }
 

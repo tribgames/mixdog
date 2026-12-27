@@ -53,27 +53,6 @@ pub(super) mod work {
         pub reloads: usize,
     }
 
-    impl Counts {
-        /// Every per-row, per-tombstone and per-tag operation counted.
-        #[cfg(test)]
-        pub fn total(&self) -> usize {
-            self.tombstones_normalized
-                + self.tombstones_keyed
-                + self.rows_normalized
-                + self.rows_tested
-                + self.rows_copied
-                + self.tombstones_copied
-                + self.rows_scoped
-                + self.rows_visited
-                + self.tags_visited
-                + self.sessions_visited
-                + self.maps_rebuilt
-                + self.maps_compared
-                + self.sessions_compared
-                + self.stamps_taken
-        }
-    }
-
     thread_local! {
         static COUNTS: Cell<Counts> = const {
             Cell::new(Counts {

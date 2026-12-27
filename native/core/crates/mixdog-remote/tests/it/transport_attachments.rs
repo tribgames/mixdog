@@ -22,7 +22,7 @@ use mixdog_remote::transport::coordinator::EndReason;
 use mixdog_remote::transport::frame::{Message, decode_message, encode_control, encode_record};
 use mixdog_remote::transport::receiver::Receiver;
 use mixdog_remote::transport::session::{SessionEnv, TransportSession};
-use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, PART_TAG, RecordFormat};
+use mixdog_remote::transport::split::{Assembly, AssemblyPool, MessageAssembler, PART_TAG};
 use mixdog_remote::webrtc::config::IceServer;
 use serde_json::json;
 

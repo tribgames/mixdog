@@ -105,10 +105,6 @@ mod tests {
             other => panic!("{other:?}"),
         }
     }
-    fn domain(failure: ScmFailure) -> (Option<String>, Option<String>) {
-        let CoreError::DomainError { code, message, .. } = CoreError::from(failure) else { panic!("not a domain error") };
-        (code.map(|code| code.to_string()), message.map(|message| message.to_string()))
-    }
 }
 
 fn format_io_error(os_code: Option<i32>, message: &str) -> String {

@@ -225,6 +225,16 @@ async fn a_created_child_is_held_only_until_its_row_is_durable() {
     assert_eq!(sorted(found), sorted(vec![C1.into(), C2.into()]));
 }
 
+/// A sub-agent session joining the tree after it was read voids the preparation: nobody judged it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_member_voids_the_preparation() {
+    let world = world().await;
+    let (task, go) = world.held().await;
+    world.child("sess_c3", ROOT).await;
+    assert_eq!(finish(task, go).await, TreeOutcome::Refused("changed".into()));
+    world.untouched();
+}
+
 /// A sub-agent session archived on its own keeps its stamp through the tree's archive and the tree's restore; the restore brings
 /// back exactly what carried the root's stamp, records the root's restore, and all of it survives a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -369,7 +379,7 @@ async fn a_release_with_a_pending_decision_answers_stays_and_the_sweep_moves_on(
         release_idle(&world, &ThreadId::from(id)).await;
     }
     let (arrived_tx, arrived) = tokio::sync::oneshot::channel();
-    let (go, go_rx) = tokio::sync::oneshot::channel::<crate::session::goal_lane::DecisionFault>();
+    let (go, go_rx) = tokio::sync::oneshot::channel::<()>();
     crate::session::goal_lane::DECISION_HOLDS.lock().unwrap().push((C1.to_owned(), arrived_tx, go_rx));
     let admit = admit();
     let prep = world.trees.prepare(ROOT, &admit).await;

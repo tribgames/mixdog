@@ -151,10 +151,6 @@ fn office_extensions_and_element_order_are_compatibility_warnings_and_real_error
     assert_eq!(classified.errors, vec![unknown_in_chart, body, wrong_xpath, Value::Null, json!("text")]);
 }
 
-fn runtime() -> ValidatorRuntime {
-    ValidatorRuntime { available: true, cached: Some(true), path: Some(PathBuf::from("validator")), version: Some("0.3.0".into()), ..Default::default() }
-}
-
 /// Runs `job` as a durability-lane job (the inline test backend runs it on this thread).
 fn on_lane<R: Send + 'static>(job: impl FnOnce(&InLane<DurabilityIo>) -> R + Send + 'static) -> R {
     let lanes = mixdog_rt::testing::tokens();

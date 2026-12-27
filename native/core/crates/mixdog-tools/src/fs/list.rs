@@ -35,7 +35,7 @@ mod tree;
 use find::find_files;
 pub(super) use find::uses_relative_time;
 #[cfg(test)]
-use find::{FindFilter, NameMatch, stat_candidates};
+use find::{FindFilter, stat_candidates};
 use tree::tree_list;
 
 const LIST_SPEC: &str = include_str!("specs/list.json");
@@ -742,7 +742,7 @@ mod list_audit_tests {
     use serde_json::json;
 
     use super::super::tests::{context_seeded, small_dir, text_of};
-    use super::{ListTool, iso_utc};
+    use super::ListTool;
 
     use std::collections::VecDeque;
     use std::sync::Mutex;

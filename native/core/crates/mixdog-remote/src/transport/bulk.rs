@@ -110,11 +110,6 @@ impl<V> OpenCalls<V> {
     pub(super) fn is_empty(&self) -> bool {
         self.open.is_empty()
     }
-
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.open.len()
-    }
 }
 
 /// The method index of a counted call; `None` for any other call.

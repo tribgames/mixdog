@@ -277,13 +277,6 @@ fn is_clipboard_read(action: &str, input: &Value) -> bool {
     action == "clipboard" && input.get("operation").and_then(Value::as_str) == Some("read")
 }
 
-/// `canonicalComputerResultText`: the reply text with the call's own action and mode, the act steps in the tool's names, the host's
-/// diagnostics left out, elements and OCR text one line each and a recovery for a failure that names a code.
-#[cfg_attr(not(test), expect(dead_code, reason = "unit tests cover default frame-pixel canonicalization through canonical_text"))]
-fn canonical_text(reply: &str, action: &str, input: &Value) -> String {
-    canonical_text_in_space(reply, action, input, CoordinateSpace::FramePixels, None, None, None, None)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn canonical_text_in_space(
     reply: &str,
@@ -979,7 +972,6 @@ mod tests {
     enum Answer {
         Reply(Value),
         Rpc(i64, &'static str),
-        Unavailable(&'static str),
         Hang,
     }
 
@@ -1008,9 +1000,6 @@ mod tests {
             match answer {
                 Some(Answer::Reply(value)) => Ok(value),
                 Some(Answer::Rpc(code, message)) => Err(HostError::Rpc { code, message: message.into(), data: None }),
-                Some(Answer::Unavailable(detail)) => {
-                    Err(HostError::Core(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: detail.into() }))
-                }
                 Some(Answer::Hang) => std::future::pending().await,
                 None => Err(HostError::Core(CoreError::CapabilityUnavailable { capability: "desktopHost".into(), detail: "noClaimant".into() })),
             }

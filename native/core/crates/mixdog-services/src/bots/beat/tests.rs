@@ -279,8 +279,6 @@ struct Rig {
     settings: Arc<Settings>,
     live: Arc<Live>,
     sessions: Arc<Sessions>,
-    activity: Arc<UserActivity>,
-    store: Arc<HeartbeatStore>,
     f: Fixture,
     path: PathBuf,
 }
@@ -357,7 +355,7 @@ async fn rig(model: Option<&str>, seed: Option<Value>) -> Rig {
         wake,
         live: live.clone(),
     });
-    Rig { hb, clock, world, model: model_fake, settings, live, sessions, activity, store, f, path }
+    Rig { hb, clock, world, model: model_fake, settings, live, sessions, f, path }
 }
 impl Rig {
     /// A wake's turn ends with `reply`.

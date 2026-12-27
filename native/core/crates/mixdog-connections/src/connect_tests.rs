@@ -343,7 +343,6 @@ struct Rig {
     connect: Arc<Connect>,
     machine: Arc<FakeMachine>,
     links: Arc<FakeLinks>,
-    push: Arc<FakePush>,
     login: Arc<FakeLogin>,
     windows: Arc<FakeWindows>,
     hosts: Arc<SshHostStore>,
@@ -377,7 +376,7 @@ async fn rig() -> Rig {
         }),
         clock: Arc::new(|| 1_700_000_000_000),
     }));
-    Rig { connect, machine, links, push, login, windows, hosts, askpass: askpass_rx, _dir: dir }
+    Rig { connect, machine, links, login, windows, hosts, askpass: askpass_rx, _dir: dir }
 }
 
 fn queue(rig: &Rig, inspection: HostKeyInspection) {

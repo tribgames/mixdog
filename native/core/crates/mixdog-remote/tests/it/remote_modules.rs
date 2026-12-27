@@ -124,19 +124,6 @@ impl Harness {
         let owner = self.owner(id);
         self.inner.want(fx, host, now, &owner).unwrap();
     }
-    fn renew(&mut self, fx: &mut Fx, host: &str, now: u64) {
-        fx.clock = now;
-        let owner = self.owner(1);
-        self.inner.renew(fx, host, now, &owner).unwrap();
-    }
-    fn release(&mut self, fx: &mut Fx, id: u64) {
-        self.inner.release(fx, id);
-    }
-    /// The connection ends: its token is cancelled, then the hook runs.
-    fn connection_closed(&mut self, fx: &mut Fx, id: u64) {
-        self.owner(id).alive.cancel();
-        self.inner.connection_closed(fx, id);
-    }
     fn on_issued(&mut self, fx: &mut Fx, envelope: &serde_json::Value, now: u64) {
         fx.clock = now;
         self.inner.on_issued(fx, envelope, now);
@@ -144,16 +131,9 @@ impl Harness {
     fn on_used(&mut self, fx: &mut Fx, envelope: &serde_json::Value) {
         self.inner.on_used(fx, envelope);
     }
-    fn on_connected(&mut self, fx: &mut Fx, host: &str, now: u64) {
-        fx.clock = now;
-        self.inner.on_connected(fx, host, now);
-    }
     fn on_tick(&mut self, fx: &mut Fx, now: u64) {
         fx.clock = now;
         self.inner.on_tick(fx, now);
-    }
-    fn unsupported(&self) -> bool {
-        self.inner.unsupported()
     }
 }
 

@@ -28,7 +28,6 @@ use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireCodec;
-use mixdog_core_api::domain::retry::RetryClass;
 use mixdog_protocol::ProviderId;
 use serde_json::Value;
 use serde_json::json;

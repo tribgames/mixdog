@@ -725,8 +725,6 @@ mod tests {
         assert_eq!(records[0].message, "one");
     }
 
-    const RUST_TODO_MARKER: &str = include_str!("../../core/crates/mixdog-services/data/tidy-rules/rust/todo-marker.yml");
-
     #[test]
     fn selected_files_stay_inside_the_root_and_respect_the_size_cap() {
         let base = unique_temp_dir("select");

@@ -409,21 +409,6 @@ mod tests {
             .unwrap()
     }
 
-    async fn dev(path: &Path) -> bool {
-        let path = path.to_owned();
-        on_lane(mixdog_rt::testing::tokens().maintenance_io, &CancellationToken::new(), move |lane| StagedInstaller::probe_dev_install(lane, &path))
-            .await
-            .unwrap()
-    }
-
-    async fn mkdir(path: &Path) {
-        let path = path.to_owned();
-        on_lane(mixdog_rt::testing::tokens().maintenance_io, &CancellationToken::new(), move |lane| mixdog_statefile::create_private_dir_all(lane, &path))
-            .await
-            .unwrap()
-            .unwrap();
-    }
-
     fn config(dir: &Path) -> StagedConfig {
         StagedConfig { data_dir: dir.join("data"), package_root: dir.join("pkg") }
     }
@@ -579,6 +564,37 @@ mod tests {
         // pid 0 names no process.
         put(&lock, "0 0").await;
         staged(&config, &npm, "9.9.9").await.unwrap();
+    }
+
+    /// A shell shim alone must not turn the original shell-less staging into a shell spawn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_npm_shim_without_node_is_not_executed() {
+        let dir = tempfile::tempdir().unwrap();
+        let _npm = fake_npm(dir.path()).await;
+        let found = resolved(blocking::NpmEnv { exec_path: None, path: dir.path().as_os_str().to_owned() }).await;
+        assert_eq!(found, None);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(resolved(blocking::NpmEnv { exec_path: None, path: empty.path().as_os_str().to_owned() }).await, None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn npm_execpath_precedes_adjacent_cli_and_no_shell_fallback_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = dir.path().join(if cfg!(windows) { "node.exe" } else { "node" });
+        put(&node, "").await;
+        let _shim = fake_npm(dir.path()).await;
+        let env = || blocking::NpmEnv { exec_path: None, path: dir.path().as_os_str().to_owned() };
+        assert_eq!(resolved(env()).await, None);
+        let adjacent = dir.path().join("node_modules").join("npm").join("bin").join("npm-cli.js");
+        let explicit = dir.path().join("explicit/npm-cli.js");
+        put(&adjacent, "").await;
+        put(&explicit, "").await;
+        let mut supplied = env();
+        supplied.exec_path = Some(explicit.clone());
+        assert_eq!(resolved(supplied).await, Some(blocking::NpmCommand { program: node.clone(), lead: vec![explicit.to_string_lossy().into_owned()] }));
+        let mut missing = env();
+        missing.exec_path = Some(dir.path().join("missing/npm-cli.js"));
+        assert_eq!(resolved(missing).await, Some(blocking::NpmCommand { program: node, lead: vec![adjacent.to_string_lossy().into_owned()] }));
     }
 }
 

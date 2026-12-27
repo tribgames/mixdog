@@ -424,6 +424,19 @@ async fn a_proxied_host_is_read_asking_for_the_key_types_the_user_trusts_so_an_u
 }
 
 #[tokio::test]
+async fn a_list_the_user_fixed_is_only_reordered_for_the_proxied_read_never_widened() {
+    let folder = temp();
+    let fixed = dump_with_algorithms("ssh-ed25519,rsa-sha2-512");
+    let tools = proxied_tools(fixed);
+    inspect("root@10.0.0.1", &proxied_env(folder.path(), &rsa("old"), tools.clone()), None).await;
+    let asked = |tools: &Tools| scan_calls(tools).concat().into_iter().find(|arg| arg.starts_with("HostKeyAlgorithms=")).expect("asked");
+    assert_eq!(asked(&tools), "HostKeyAlgorithms=rsa-sha2-512,ssh-ed25519");
+    let only_ed = proxied_tools(dump_with_algorithms("ssh-ed25519"));
+    inspect("root@10.0.0.1", &proxied_env(folder.path(), &rsa("old"), only_ed.clone()), None).await;
+    assert_eq!(asked(&only_ed), "HostKeyAlgorithms=ssh-ed25519", "a type the user's config excludes is not added");
+}
+
+#[tokio::test]
 async fn a_pin_mixdog_wrote_is_replaceable_in_the_app_by_a_key_of_another_type() {
     let (_folder, configured) = configured_own().await;
     let own_file = normalized(configured.known_hosts_file());

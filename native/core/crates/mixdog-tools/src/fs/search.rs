@@ -52,15 +52,11 @@ mod glob;
 mod grep;
 
 pub use find::FindTool;
+#[cfg(test)]
+pub(super) use glob::GLOB_ACCUM_CAP;
 pub use glob::GlobTool;
 pub(crate) use glob::glob_files;
 pub use glob::glob_result_roots;
-#[cfg(all(test, windows))]
-pub(super) use glob::parse_root_len;
-#[cfg(test)]
-pub(super) use glob::{GLOB_ACCUM_CAP, glob_patterns, glob_scope};
-#[cfg(test)]
-pub(super) use grep::oversize_notice;
 pub use grep::{GrepTool, SearchTimer};
 
 /// path-utils.mjs `canonicalizeGlobSlashes`: rg reads `/` only, so on Windows a glob's `\` is a separator.
@@ -736,7 +732,7 @@ mod search_audit_tests {
     use mixdog_core_api::domain::fs::{
         DirEntry, EntryKind, FileBytes, FileService, FileStat, FsError, LocatorStat, ReadRange, SearchMatch, SearchRequest, WalkRequest, WriteRequest,
     };
-    use mixdog_core_api::domain::tool::{Tool, ToolErrorCode};
+    use mixdog_core_api::domain::tool::Tool;
     use mixdog_rt::{DurabilityIo, InteractiveIo, MaintenanceIo};
     use mixdog_workspace::localfs::LocalFileService;
     use serde_json::json;

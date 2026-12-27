@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use bytes::Bytes;
-use mixdog_core_api::domain::media::{FrameSourceKind, MediaError, MediaFrameSource, PixelFormat, VideoFrame};
+use mixdog_core_api::domain::media::{FrameSourceKind, MediaError, MediaFrameSource, VideoFrame};
 use mixdog_remote::webrtc::capture::SharedSource;
 use tokio::sync::mpsc;
 
@@ -38,26 +37,14 @@ impl MediaFrameSource for Scripted {
 }
 
 struct Handle {
-    feed: mpsc::UnboundedSender<Result<Option<VideoFrame>, MediaError>>,
+    _feed: mpsc::UnboundedSender<Result<Option<VideoFrame>, MediaError>>,
     released: Arc<AtomicBool>,
 }
 
 fn scripted() -> (Scripted, Handle) {
     let (feed, frames) = mpsc::unbounded_channel();
     let released = Arc::new(AtomicBool::new(false));
-    (Scripted { frames, released: released.clone() }, Handle { feed, released })
-}
-
-fn picture(seq: u64) -> VideoFrame {
-    VideoFrame {
-        width: 2,
-        height: 2,
-        stride: 8,
-        format: PixelFormat::Bgra,
-        data: Bytes::from(vec![seq as u8; 16]),
-        seq,
-        captured_at: Duration::from_millis(seq),
-    }
+    (Scripted { frames, released: released.clone() }, Handle { _feed: feed, released })
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {

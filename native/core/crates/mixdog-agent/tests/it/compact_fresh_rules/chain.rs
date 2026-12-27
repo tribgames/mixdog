@@ -95,6 +95,60 @@ async fn forty_compactions_with_a_forgetful_summariser_keep_the_users_words_and_
     assert!(most(0..40, false) < 13_000 && most(0..40, true) < 36_000, "{sizes:?}");
 }
 
+/// Writes the summary it was given again, whole, with one more pass of finished work and one more decision's worth of facts.
+struct Hoards(Mutex<usize>);
+
+#[async_trait]
+impl SummarySender for Hoards {
+    async fn send(&self, _: &str, prompt: &str, _: &SummaryCall) -> Result<SummaryResponse, SummaryFailure> {
+        let pass = {
+            let mut passes = self.0.lock().unwrap();
+            *passes += 1;
+            *passes
+        };
+        let before = prompt.split_once("<previous-summary>\n").and_then(|(_, rest)| rest.split_once("\n</previous-summary>")).map(|(text, _)| text.to_owned());
+        let before = before.unwrap_or_else(|| valid_summary("start").replace("Preferences\n- (none)", "Preferences\n- user: \"never push\""));
+        let done: Vec<String> = (0..60).map(|n| format!("- pass {pass} finished part {n} of the migration and checked it")).collect();
+        Ok(SummaryResponse {
+            text: before.replace("\n\n### In Progress", &format!("\n{}\n\n### In Progress", done.join("\n"))),
+            tool_call: false,
+            stop: Some(StopReason::EndTurn),
+            usage: None,
+            input_excludes_cache: false,
+            model: None,
+        })
+    }
+}
+
+/// A summariser that drops nothing would swell with every pass: its oldest finished work goes, the user's rules stay.
+#[tokio::test]
+async fn forty_summaries_of_a_model_that_drops_nothing_stay_within_their_size() {
+    let route = RouteSpec {
+        step: summary_run::RouteStep::Maintainer,
+        provider: "openai",
+        model: "m",
+        context_window: 400_000,
+        calibration: 1.0,
+        sender: Arc::new(Hoards(Mutex::new(0))),
+    };
+    let compactor = planned_compactor(summary_run::SummaryMode::Maintainer, 1_000_000, 1, Arc::new(MapResolver(vec![route])));
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let mut messages = vec![system("rules")];
+    for pass in 1..=40 {
+        messages.push(AgentMessage::user(format!("request {pass}")));
+        messages.push(AgentMessage::assistant("work ".repeat(600), Vec::new()));
+        messages.extend(group(&format!("c{pass}"), "ok"));
+        let out = compactor.compact(request(&messages, false)).await.expect("compacts").messages;
+        let summary = out.iter().find(|m| m.source == Some(Source::CompactSummary)).expect("a summary");
+        assert!(meter.message(summary) < 8_000, "pass {pass}: {}", meter.message(summary));
+        let text = summary.text();
+        assert!(text.contains("- user: \"never push\"") && text.contains(&format!("- pass {pass} finished part 59 ")), "pass {pass}: {text}");
+        assert!(pass < 10 || text.contains(" earlier entries left out]"), "pass {pass}: {text}");
+        messages = stored(&out);
+    }
+}
+
 /// The items of `body` that make a call and answer one, as each wire names them, with the turn each stands in.
 fn wire_calls(provider: &str, body: &Value) -> (Vec<String>, Vec<String>) {
     let ids = |rows: &Value, field: &str, kind: &str, id: &str| -> Vec<String> {

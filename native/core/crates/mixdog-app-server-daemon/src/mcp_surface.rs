@@ -390,11 +390,6 @@ impl BridgeFiles {
         })
     }
 
-    #[cfg(test)]
-    fn applied(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.applied.subscribe()
-    }
-
     /// The sink the core's `FolderWatcher` must be built with (compose it with its other sinks).
     pub fn sink(self: &Arc<Self>) -> Arc<dyn ChangeSink> {
         Arc::new(BridgeSink(Arc::downgrade(self)))
@@ -643,35 +638,8 @@ impl McpSurface for DaemonMcpSurface {
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixtures are written straight to a temp dir")]
 mod tests {
-    use serde_json::Map;
-    use serde_json::json;
 
     use super::*;
-
-    struct Doc(Map<String, Value>);
-
-    #[async_trait]
-    impl mixdog_mcp::extension_service::ExtensionConfig for Doc {
-        fn agent(&self) -> Map<String, Value> {
-            self.0.clone()
-        }
-        async fn save_agent(&self, _: &Map<String, Value>, _: &Map<String, Value>) -> Result<(), String> {
-            Ok(())
-        }
-        fn set_disabled_skills(&self, _: &[String]) {}
-    }
-
-    /// A started copy over a real `FolderWatcher`.
-    async fn started(dir: PathBuf, io: MaintenanceIo) -> Arc<SharedBridgeFiles> {
-        let files = BridgeFiles::new(dir, io);
-        let watcher = Arc::new(FolderWatcher::new(files.sink()).unwrap());
-        files.start(watcher).await;
-        Arc::new(SharedBridgeFiles(files))
-    }
-
-    fn advert() -> String {
-        format!(r#"{{"version":1,"port":9,"token":"t","pid":{}}}"#, std::process::id())
-    }
 
     fn desktop(control: bool) -> DesktopSettings {
         let doc = serde_json::json!({ "desktop": { "computerControl": control, "browserControl": control } });

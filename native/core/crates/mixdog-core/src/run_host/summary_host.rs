@@ -410,11 +410,6 @@ impl SummarySender for RouteSummarySender {
 mod tests {
     use super::*;
 
-    /// The config file's agent section for a config built the way Node's recording builds it: its roster in memory form.
-    fn config(value: Value) -> Map<String, Value> {
-        mixdog_core_config::config::agent_routes::stored_file_of(&value)["agent"].as_object().cloned().unwrap()
-    }
-
     #[test]
     fn a_summary_is_attributed_to_its_session_and_a_sessionless_step_to_none() {
         let thread = ThreadId::from("sess_a");

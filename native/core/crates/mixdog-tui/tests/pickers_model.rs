@@ -12,7 +12,6 @@ use mixdog_tui::pickers::PickerKind;
 use mixdog_tui::pickers::common::{PanelItem, PickerFn, PickerHost, PickerPanel, ProviderSetupRequest, RouteState};
 use mixdog_tui::pickers::model::catalog::{CatalogKind, CatalogRefresh, ModelCatalogCaches};
 use mixdog_tui::pickers::model::open_model_picker;
-use mixdog_tui::pickers::model::options::{self};
 use mixdog_tui::pickers::model::picker::{ModelPickerOptions, SelectRoute};
 use mixdog_tui::slash::host::Tone;
 use mixdog_tui::surface::owner::PanelSurface;
@@ -213,12 +212,6 @@ impl Fake {
         }
     }
 
-    fn cancel(&mut self) {
-        if let Some(handler) = self.panel().and_then(|panel| panel.handler) {
-            handler.on_cancel(self);
-        }
-    }
-
     /// The footer texts of one model row (`footerText(id)`).
     fn footer_texts(&self, model_id: &str) -> Vec<String> {
         let panel = self.panel().expect("a panel is on screen");
@@ -241,9 +234,6 @@ fn log_fn(events: &Events, entry: Value) -> PickerFn {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- ported unit tests
-fn model(provider: &str, id: &str) -> Value {
-    json!({"provider": provider, "id": id})
-}
 
 // ---- the model picker
 

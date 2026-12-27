@@ -150,6 +150,29 @@ fn lines(config: &MixdogSshConfig) -> String {
     std::fs::read_to_string(config.known_hosts_file()).unwrap()
 }
 
+#[tokio::test]
+async fn opening_the_ssh_state_at_start_up_removes_every_generated_config_and_nothing_else() {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().join("ssh");
+    std::fs::create_dir_all(&dir).unwrap();
+    let header = "# Written by Mixdog from what ssh resolves for this server; forwards are left out.\nHost x\n";
+    let generated = ["t-0123456789ab.conf", "t-v2-abc.conf", "t-v2-abc-0123456789abcdef.conf", "t-v2-abc.0123456789abcdef.cand"];
+    for name in generated {
+        std::fs::write(dir.join(name), header).unwrap();
+    }
+    std::fs::write(dir.join("t-aaaaaaaaaaaa.conf"), "someone else's file").unwrap();
+    std::fs::write(dir.join("notes.txt"), header).unwrap();
+
+    MixdogSshConfig::configure(&env_in(folder.path())).await.expect("configured");
+
+    for gone in generated {
+        assert!(!dir.join(gone).exists(), "{gone}");
+    }
+    for kept in ["t-aaaaaaaaaaaa.conf", "notes.txt"] {
+        assert!(dir.join(kept).exists(), "{kept}");
+    }
+}
+
 /// The other process of the tests below: holds the state lock, says so, then waits for the file `release` (and publishes a claim)
 /// or is killed by the parent. A plain test that does nothing unless the parent started it.
 #[test]

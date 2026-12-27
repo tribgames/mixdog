@@ -545,4 +545,16 @@ mod tests {
         assert!(flushed.is_ok(), "the flush waited for the stuck topic write");
         assert!(mixdog_fsio::read_to_string(&mixdog_fsio::Unlaned, dir.path().join("daemon.log")).unwrap().contains("[daemon] daemon line"));
     }
+
+    /// A cancelled run leaves its drainer unstarted; flush returns instead of waiting on it.
+    #[tokio::test]
+    async fn flush_returns_when_the_lane_drops_the_drainer() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let log = DaemonLog::new(dir.path().join("daemon.log"), tokens().maintenance_io, cancel);
+        log.enable_file_logging();
+        log.log("never written");
+        mixdog_rt::time::timeout(Duration::from_secs(10), log.flush()).await.expect("flush must not hang");
+    }
 }

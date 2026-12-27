@@ -6,6 +6,8 @@ use super::*;
 use mixdog_agent::agent_tool::board::CancelAll;
 use mixdog_agent::agent_tool::board::CancelNotice;
 use mixdog_agent::agent_tool::board::JobBoard;
+use mixdog_agent::agent_tool::board::JobOwner;
+use mixdog_agent::agent_tool::board::NewJob;
 use mixdog_agent::agent_tool::scope::Scope;
 use mixdog_agent::cancel::Abort;
 use mixdog_agent::cancel::Cancel;
@@ -146,7 +148,6 @@ struct Rig {
     probe: Arc<Probe>,
     release: watch::Sender<Option<String>>,
     stored: Arc<Mutex<Vec<String>>>,
-    artifacts: Arc<Artifacts>,
 }
 
 /// A turn that calls `web_fetch` once and then answers, with a result cache and an artifact store.
@@ -166,7 +167,7 @@ fn rig_of(tool: &'static str, calls: Vec<JsonValue>) -> Rig {
     let delivered = Arc::new(Delivered::default());
     let calls = JobBoard::of_tool_calls(h.clock.clone(), Some(delivered.clone()));
     let signal = Cancel::from_token(&h.cancel);
-    Rig { h, tool, signal, wake: WakeHub::new(), calls, delivered, probe: Probe::new(), release: watch::channel(None).0, stored, artifacts }
+    Rig { h, tool, signal, wake: WakeHub::new(), calls, delivered, probe: Probe::new(), release: watch::channel(None).0, stored }
 }
 
 impl Rig {
@@ -414,6 +415,37 @@ async fn a_stop_of_the_turn_cancels_a_generation_in_the_foreground() {
         r.probe.until_ended().await;
         assert!(r.probe.token().is_cancelled(), "{reason:?}");
         assert!(r.calls.running_of("t").is_empty() && r.delivered.sent.lock().unwrap().is_empty(), "{reason:?}");
+    }
+}
+
+/// A `status` or a `cancel` may tell how a background call ends before its task's row says so: the task's end is then not
+/// announced beside it. A task that ended first was announced, once.
+#[tokio::test(start_paused = true)]
+async fn an_end_a_result_told_before_the_task_ended_is_not_announced_again() {
+    let _ = mixdog_rt::testing::tokens();
+    for told_first in [true, false] {
+        let r = rig_of("media", vec![json!({ "action": "cancel", "job": "j1" })]);
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let owner = JobOwner { caller_session_id: Some("t".to_owned()), ..JobOwner::default() };
+        let job = NewJob { operation: "media".to_owned(), owner, ..NewJob::default() };
+        let run = move |_| async move {
+            let _ = ended.await;
+            Err("generation canceled".to_owned())
+        };
+        let task_id = r.calls.start(job, run).unwrap();
+        *r.probe.meta.lock().unwrap() = Some(json!({ "code": "task-completion", "executionId": task_id, "status": "cancelled" }));
+        r.release.send_replace(Some("CANCELLED".to_owned()));
+        if told_first {
+            finish(r.run()).await;
+            end.send(()).unwrap();
+        } else {
+            end.send(()).unwrap();
+            r.delivered.first().await;
+            finish(r.run()).await;
+        }
+        r.calls.wait_terminal(&task_id).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert_eq!(r.delivered.sent.lock().unwrap().len(), usize::from(!told_first), "told first: {told_first}");
     }
 }
 

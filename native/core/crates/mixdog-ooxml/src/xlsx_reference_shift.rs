@@ -1507,6 +1507,20 @@ mod tests {
     }
 
     #[test]
+    fn a_deleted_sheet_leaves_ref_in_the_names_and_formulas_that_named_it() {
+        let mut zip = workbook();
+        let sheets = crate::cells::workbook_sheets(&zip);
+        let data = sheets[0].clone();
+        assert_eq!(rename_sheet_references(&mut zip, &sheets, &data, None, "delete_sheet"), Ok(2));
+        assert!(zip.text("xl/worksheets/sheet2.xml").contains("<f>SUM(#REF!)</f>"));
+        assert!(zip.text("xl/workbook.xml").contains(">#REF!</definedName>"));
+        let mut zip = workbook();
+        assert_eq!(rename_sheet_references(&mut zip, &sheets, &data, Some("자료 2026"), "rename_sheet"), Ok(2));
+        assert!(zip.text("xl/worksheets/sheet2.xml").contains("<f>SUM(&apos;자료 2026&apos;!D2:D6)</f>"));
+        assert!(zip.text("xl/workbook.xml").contains(">&apos;자료 2026&apos;!$D$2:$D$6</definedName>"));
+    }
+
+    #[test]
     fn a_copied_sheet_reads_its_own_cells_and_the_calculation_chain_goes() {
         let xml = "<worksheet><sheetData><row r=\"1\"><c r=\"A1\"><f>Report!B2+Other!B2</f></c></row></sheetData></worksheet>";
         assert_eq!(

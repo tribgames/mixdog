@@ -1329,16 +1329,6 @@ mod tests {
         assert_eq!(sent(&session), after);
     }
 
-    /// The entries of two stored arrays, in one list.
-    trait ConcatEntries {
-        fn concat_entries(self) -> Vec<Value>;
-    }
-    impl ConcatEntries for [Value; 2] {
-        fn concat_entries(self) -> Vec<Value> {
-            self.iter().flat_map(|list| list.as_array().expect("entries").clone()).collect()
-        }
-    }
-
     const GATED_LEAD_TOOLS: [&str; 5] = ["browser", "browser_devtools", "memory", "recall", "worktree"];
     const LEAD_PROVIDERS: [(&str, bool); 2] = [("custom-11111111-1111-4111-8111-111111111111", true), ("anthropic", false)];
 

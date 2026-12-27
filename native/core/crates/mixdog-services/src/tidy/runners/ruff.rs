@@ -143,29 +143,6 @@ mod tests {
         )
     }
 
-    fn files_of(args: &[String]) -> Vec<&str> {
-        args.iter().map(String::as_str).filter(|a| a.ends_with(".py")).collect()
-    }
-
-    /// A ruff whose project excludes `gen/`, that cannot parse `bad.py`, and would reformat `messy.py`.
-    fn ruff(args: &[String]) -> ProcessResult {
-        let files = files_of(args);
-        if args.contains(&"--show-files".to_owned()) {
-            return ProcessResult { stdout: files.iter().filter(|f| !f.starts_with("gen/")).map(|f| format!("/r/{f}\n")).collect(), ..Default::default() };
-        }
-        if args[0] == "check" {
-            let rows: Vec<Value> = files.iter().filter(|f| **f == "messy.py").map(|f| serde_json::json!({"filename": format!("/r/{f}"), "code": "F401", "message": "unused", "location": {"row": 1, "column": 8}, "fix": {"applicability": "safe"}})).collect();
-            return ProcessResult { code: i32::from(!rows.is_empty()), stdout: Value::Array(rows).to_string(), ..Default::default() };
-        }
-        let diff: String = files.iter().filter(|f| **f == "messy.py").map(|f| format!("--- {f}\n+++ {f}\n@@ -1 +1 @@\n-x=1\n+x = 1\n\n")).collect();
-        match files.iter().find(|f| **f == "bad.py") {
-            Some(bad) => {
-                ProcessResult { code: 2, stdout: diff, stderr: format!("error: Failed to parse {bad}:1:7: Expected a parameter"), ..Default::default() }
-            }
-            None => ProcessResult { code: i32::from(!diff.is_empty()), stdout: diff, ..Default::default() },
-        }
-    }
-
     #[tokio::test]
     async fn fix_applies_safe_fixes_only_and_fails_when_ruff_does() {
         let (spawn, req) = request(&["messy.py"], |_| ProcessResult::default());

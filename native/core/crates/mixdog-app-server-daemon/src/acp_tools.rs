@@ -1590,7 +1590,6 @@ mod tests {
     use std::sync::atomic::Ordering;
 
     use mixdog_acp::agents::AgentsParts;
-    use mixdog_acp::agents::Refusals;
     use mixdog_acp::registry::RegistryFetcher;
     use mixdog_core::run_host::dispatch_sessions::AgentRoutes;
     use mixdog_core_api::domain::common::AbsPath;

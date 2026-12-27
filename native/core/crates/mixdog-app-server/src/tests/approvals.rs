@@ -30,7 +30,6 @@ use super::VERSION;
 use super::Wire;
 use super::actor::ActorThread;
 use super::actor::ApprovalActor;
-use super::reason;
 use super::settle;
 
 fn thread(rig: &Rig, id: &str) -> Arc<MockThread> {

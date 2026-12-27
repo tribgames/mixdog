@@ -276,12 +276,6 @@ impl Tab {
         Some(Arc::new(move |at| tab.upgrade().and_then(|tab| tab.pumped(at))))
     }
 
-    /// The pump has taken `taken` bytes of output (tests name it so).
-    #[cfg(test)]
-    pub(super) fn taken(&self, taken: u64) {
-        let _ = self.pumped(PumpPoint::Taken(taken));
-    }
-
     /// Applies the tab's current size to its PTY, and names it the replay's grid from the next output admitted. Called without the state
     /// lock.
     pub(super) fn sync_size(&self) {

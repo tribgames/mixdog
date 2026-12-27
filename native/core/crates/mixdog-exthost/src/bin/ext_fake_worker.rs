@@ -3,8 +3,7 @@
 //! core re-grants, a cancel that only methods which look at it see. Like the process it stands in for, it handles
 //! frames on one thread, so a method that blocks (`spin`) hears nothing until it returns.
 //!
-//! Arguments: `overrun` ignores the core's chunk window; `g8` adds the methods of the throughput driver
-//! (`tests/it/g8.rs`): `test.fill`, `test.stamp`, `test.spin` and stand-ins for `office.run` and `pdf.render`.
+//! Argument: `overrun` ignores the core's chunk window.
 
 #![allow(
     clippy::disallowed_methods,
@@ -80,7 +79,6 @@ struct Request {
 struct Worker {
     frames: mpsc::Receiver<Frame>,
     window: u64,
-    g8: bool,
     /// The call being served: its id, the credit left for its chunks, whether the core cancelled it, and the browser
     /// answer once it came.
     id: u32,
@@ -304,64 +302,8 @@ impl Worker {
             }
             "browser" => self.request_browser().map(|ws| Outcome { value: ws, pin: false }),
             "approved" => answer(Value::Array(request.paths.clone())),
-            method if self.g8 => self.run_g8(method, params),
             method => Err(coded("unknown_method", format!("unknown ext-host method {method}"))),
         }
-    }
-
-    fn run_g8(&mut self, method: &str, params: &Value) -> Result<Outcome, Failure> {
-        match method {
-            // Exhausts the call's whole window, writes `params.marker` once those bytes are on the pipe, then asks for
-            // one more byte: it blocks there until the consumer takes chunks.
-            "test.fill" => {
-                self.emit(CALL_WINDOW_BYTES, 7)?;
-                if let Some(marker) = params["marker"].as_str()
-                    && let Err(error) = std::fs::write(marker, "")
-                {
-                    return Err(coded("failed", format!("{marker}: {error}")));
-                }
-                self.emit(1, 7)?;
-                answer(Value::Null)
-            }
-            // When the worker produced its result (wall clock, fractional ms), for the core to measure how long the
-            // result took to arrive.
-            "test.stamp" => {
-                let since_epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-                answer(json!({"wroteAtMs": since_epoch.as_secs_f64() * 1000.0}))
-            }
-            // Holds the slot with a call the cancel cannot interrupt.
-            "test.spin" => {
-                let end = Instant::now() + Duration::from_millis(params["ms"].as_u64().unwrap_or(0));
-                loop {
-                    let left = end.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break;
-                    }
-                    std::thread::park_timeout(left);
-                }
-                answer(json!(std::process::id()))
-            }
-            "office.run" => self.office(&params["args"]),
-            "pdf.render" => {
-                self.emit(MAX_CHUNK_BYTES, 1)?;
-                answer(json!({"pages": 1}))
-            }
-            other => Err(coded("unknown_method", format!("unknown ext-host method {other}"))),
-        }
-    }
-
-    /// An office action answered with the envelope the real method sends: `create` names a session, `author` lays out
-    /// HTML in the shared render browser (so asks for it), everything else is acknowledged.
-    fn office(&mut self, args: &Value) -> Result<Outcome, Failure> {
-        let text = match args["action"].as_str().unwrap_or_default() {
-            "create" => json!({"session": format!("{}-session", args["format"].as_str().unwrap_or("doc"))}),
-            "author" => {
-                self.request_browser()?;
-                json!({"ok": true})
-            }
-            _ => json!({"ok": true}),
-        };
-        answer(json!({"result": {"content": [{"type": "text", "text": text.to_string()}]}}))
     }
 }
 
@@ -393,15 +335,8 @@ fn main() {
     if mode == HELPER {
         block_for_ever();
     }
-    let mut worker = Worker {
-        frames: read_frames(),
-        window: if mode == "overrun" { 1 << 30 } else { CALL_WINDOW_BYTES },
-        g8: mode == "g8",
-        id: 0,
-        credit: 0,
-        aborted: false,
-        browser: None,
-    };
+    let mut worker =
+        Worker { frames: read_frames(), window: if mode == "overrun" { 1 << 30 } else { CALL_WINDOW_BYTES }, id: 0, credit: 0, aborted: false, browser: None };
     send(kind::READY, 0, &[]);
     loop {
         // Between calls the worker waits for the next frame.

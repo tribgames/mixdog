@@ -112,7 +112,6 @@ fn ids(rows: &[ShellJobRow]) -> Vec<&str> {
 }
 
 struct Strip {
-    clock: Arc<AtomicU64>,
     recorder: Arc<Recorder>,
     registry: TaskRegistry,
 }
@@ -123,7 +122,7 @@ impl Strip {
         let recorder = Arc::new(Recorder::default());
         let tick = Arc::clone(&clock);
         let registry = TaskRegistry::new(Arc::clone(&recorder) as Arc<dyn TaskPublisher>, move || tick.load(Ordering::SeqCst));
-        Self { clock, recorder, registry }
+        Self { recorder, registry }
     }
 
     fn last_state(&self) -> ShellJobsState {

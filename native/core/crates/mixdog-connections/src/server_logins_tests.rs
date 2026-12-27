@@ -38,8 +38,6 @@ enum Reply {
     Ok(Json),
     Rpc(&'static str),
     Lost,
-    /// Never answers.
-    Never,
 }
 
 type SectionKey = (&'static str, Option<String>);
@@ -139,7 +137,6 @@ impl ProtocolClient for StubClient {
             Reply::Ok(value) => Ok(value),
             Reply::Rpc(message) => Err(ClientError::Rpc(JsonRpcErrorBody { code: -32000, data: None, message: message.to_owned() })),
             Reply::Lost => Err(ClientError::ConnectionLost),
-            Reply::Never => std::future::pending().await,
         }
     }
     async fn notify(&self, _method: &str, _params: Json) -> Result<(), ClientError> {
@@ -311,6 +308,21 @@ async fn a_login_runs_on_the_server_returns_the_address_to_open_and_forwards_the
     let ended = rig.logins.status("h1", "f1").await.unwrap();
     assert_eq!((ended.state, ended.error.as_deref(), ended.forwarded), (SshServerLoginFlowState::Failed, Some("denied"), false));
     assert_eq!(rig.closes(), [1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_pasted_address_completes_a_forwarded_login_and_closes_its_forward() {
+    let rig = Rig::new(ModelLogin::Server).await;
+    rig.logins.begin("h1", "openai-oauth").await.unwrap();
+    let done = rig.logins.complete("h1", "f1", "http://localhost:1455/cb?code=abc").await.unwrap();
+    assert!(!done.forwarded);
+    assert_eq!(rig.closes(), [1]);
+    assert_eq!(message(rig.logins.complete("h1", "f1", "").await), "redirectUrl must be a non-empty string.");
+    for bad in ["   ", "http://x/\ncb"] {
+        assert_eq!(message(rig.logins.complete("h1", "f1", bad).await), "The pasted address is not valid.");
+    }
+    let long = format!("http://localhost/{}", "a".repeat(MAX_URL_LENGTH));
+    assert_eq!(message(rig.logins.complete("h1", "f1", &long).await), "The pasted address is not valid.");
 }
 
 #[tokio::test(start_paused = true)]

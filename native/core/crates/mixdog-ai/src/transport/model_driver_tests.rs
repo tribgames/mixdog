@@ -147,8 +147,6 @@ async fn a_recovery_survives_120_seconds_and_expires_at_its_total_even_if_the_he
 #[derive(Clone, Copy)]
 enum Step {
     Chunk(&'static str),
-    Fault,
-    Eof,
     Pending,
 }
 
@@ -164,8 +162,7 @@ impl super::link::BodyStream for Played {
         self.polls.fetch_add(1, Ordering::SeqCst);
         match self.steps.pop_front() {
             Some(Step::Chunk(chunk)) => Some(Ok(bytes::Bytes::from_static(chunk.as_bytes()))),
-            Some(Step::Fault) => Some(Err(mixdog_core_api::domain::provider::TransportFault::Reset)),
-            Some(Step::Eof) | None => None,
+            None => None,
             Some(Step::Pending) => std::future::pending().await,
         }
     }

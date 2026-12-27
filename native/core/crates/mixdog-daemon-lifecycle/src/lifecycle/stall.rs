@@ -525,23 +525,6 @@ impl StallReporter {
         self
     }
 
-    #[cfg(test)]
-    fn report(&self, stalled_ms: u64) {
-        let events = self.record_runtime_episodes(stalled_ms, 0);
-        self.enqueue_side_effects(stalled_ms, events);
-        self.wait_side_effects();
-    }
-
-    #[cfg(test)]
-    fn wait_side_effects(&self) {
-        let (lock, cvar) = &*self.side_effects;
-        let mut state = lock.lock().unwrap_or_else(PoisonError::into_inner);
-        let target = state.enqueued_seq;
-        while state.completed_seq != target {
-            state = cvar.wait(state).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
     /// `0` means that runtime answered. Writes the lock-free episode line to `stall.jsonl` and
     /// `daemon.log` when a runtime's stall episode starts or ends, and returns those transitions
     /// so the shared-lock description can be written separately afterwards without blocking the
@@ -841,14 +824,6 @@ mod tests {
     /// The daemon log's lines of `entry` (`runtime=RT-C stalled`). On a busy machine the other runtime may answer late and add its own.
     fn lines_of(log: &Mutex<Vec<String>>, entry: &str) -> Vec<String> {
         log.lock().unwrap().iter().filter(|line| line.contains(entry)).cloned().collect()
-    }
-
-    fn wait_until(what: &str, seen: impl Fn() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !seen() {
-            assert!(Instant::now() < deadline, "{what}");
-            std::thread::sleep(Duration::from_millis(10));
-        }
     }
 
     #[test]

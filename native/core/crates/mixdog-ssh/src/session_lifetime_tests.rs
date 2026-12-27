@@ -38,8 +38,6 @@ impl Gate {
 /// The core's `/health` on a loopback port; while `held`, each request waits at the gate before it is answered.
 struct HealthServer {
     port: u16,
-    held: Arc<AtomicBool>,
-    gate: Arc<Gate>,
 }
 
 async fn serve_health() -> HealthServer {
@@ -64,7 +62,7 @@ async fn serve_health() -> HealthServer {
             });
         }
     });
-    HealthServer { port, held, gate }
+    HealthServer { port }
 }
 
 struct FakeTunnel {

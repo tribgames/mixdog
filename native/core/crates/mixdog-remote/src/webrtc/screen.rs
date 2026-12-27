@@ -249,26 +249,6 @@ mod tests {
         VideoFrame { width, height, stride: width * 4, format: PixelFormat::Bgrx, data: Bytes::from(data), seq: 3, captured_at: Duration::from_millis(7) }
     }
 
-    fn pixel(frame: &VideoFrame, x: usize, y: usize) -> [u8; 3] {
-        let at = y * frame.stride as usize + x * 4;
-        [frame.data[at], frame.data[at + 1], frame.data[at + 2]]
-    }
-
-    struct Scripted {
-        frames: std::collections::VecDeque<Result<VideoFrame, MediaError>>,
-    }
-
-    #[async_trait]
-    impl MediaFrameSource for Scripted {
-        fn kind(&self) -> FrameSourceKind {
-            FrameSourceKind::Screen { display: 0 }
-        }
-
-        async fn next_frame(&mut self) -> Result<Option<VideoFrame>, MediaError> {
-            self.frames.pop_front().transpose()
-        }
-    }
-
     #[test]
     fn a_torn_picture_and_a_size_out_of_bounds_are_refused() {
         let torn =

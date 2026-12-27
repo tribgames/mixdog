@@ -227,14 +227,6 @@ mod unloading {
         }
     }
 
-    fn host(header: Header) -> Arc<LeadSurfaceHost> {
-        host_on(Arc::new(Store(Mutex::new(header))))
-    }
-
-    fn host_on(threads: Arc<dyn ThreadState>) -> Arc<LeadSurfaceHost> {
-        host_with(threads, Arc::new(NoPrompt), Arc::new(NoWorkflow))
-    }
-
     fn host_with(threads: Arc<dyn ThreadState>, prompt: Arc<dyn PromptRebuild>, workflow: Arc<dyn WorkflowSurface>) -> Arc<LeadSurfaceHost> {
         host_scoped(threads, prompt, workflow, Arc::new(Scopes))
     }
@@ -638,12 +630,6 @@ mod unloading {
         let after = with_change(header, change);
         assert_eq!(after["disallowedTools"], json!(["github"]), "the denial stays");
         assert!(names(&after, "tools").contains(&"shell".to_owned()), "and denies nothing else");
-    }
-
-    fn held(host: &LeadSurfaceHost, thread: &ThreadId) -> (bool, bool) {
-        let applied = host.applied.lock().expect("applied").contains_key(thread.as_str());
-        let mcp = host.mcp_state.lock().expect("mcp_state").contains_key(thread.as_str());
-        (applied, mcp)
     }
 
     /// A scope whose first connect settles when `.0` is set.
@@ -1323,7 +1309,6 @@ mod mcp_startup {
 
     use mixdog_core_api::CallContext;
     use mixdog_core_api::CoreRequest;
-    use mixdog_core_api::DomainService;
     use mixdog_core_api::Reply;
     use mixdog_core_api::ThreadDirectory;
     use mixdog_core_api::domain::provider::ToolDefinition;

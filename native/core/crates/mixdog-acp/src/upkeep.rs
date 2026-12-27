@@ -1785,7 +1785,6 @@ mod tests {
 
     #[derive(Clone, Debug)]
     struct RecordedSpawn {
-        program: String,
         args: Vec<String>,
         env_remove: Vec<String>,
         no_child_processes: bool,
@@ -1854,7 +1853,6 @@ mod tests {
         async fn spawn(&self, request: SpawnRequest) -> Result<SpawnedProcess, ProcessError> {
             let CommandSpec::Argv { program, args } = request.command else { panic!("argv expected") };
             self.spawns.lock().unwrap().push(RecordedSpawn {
-                program: program.clone(),
                 args: args.clone(),
                 env_remove: request.env.remove,
                 no_child_processes: request.no_child_processes,
@@ -2332,40 +2330,6 @@ mod tests {
         }
         for model in ["claude-opus-5-5", "claude-sonnet-5"] {
             assert_eq!(stop_ends(model), Some(others_reset), "{model}: on its own limit, not Gemini's");
-        }
-    }
-
-    /// What the agents keep, as a later start finds it.
-    struct Kept {
-        refused: HashMap<String, String>,
-        windows: Windows,
-    }
-
-    #[async_trait]
-    impl Refusals for Kept {
-        async fn read(&self) -> HashMap<String, String> {
-            self.refused.clone()
-        }
-        async fn keep(&self, _: HashMap<String, String>) {}
-        async fn read_windows(&self) -> Windows {
-            self.windows.clone()
-        }
-        async fn keep_windows(&self, _: Windows) {}
-    }
-
-    /// The files of the feature's folder, by path.
-    struct Held(HashMap<std::path::PathBuf, String>);
-
-    #[async_trait]
-    impl TextFiles for Held {
-        async fn read(&self, path: AbsPath) -> Result<String, String> {
-            self.0.get(path.as_path()).cloned().ok_or_else(|| "no file".to_owned())
-        }
-        async fn resolved(&self, path: AbsPath) -> Result<AbsPath, String> {
-            Ok(path)
-        }
-        async fn create(&self, _: AbsPath, _: String) -> Result<(), String> {
-            Ok(())
         }
     }
 

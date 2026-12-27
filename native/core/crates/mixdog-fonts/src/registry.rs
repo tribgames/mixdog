@@ -215,10 +215,6 @@ mod tests {
         fn new(data: Vec<u8>) -> Self {
             Self { inner: std::io::Cursor::new(data), bytes_read: 0, ranges: Vec::new() }
         }
-
-        fn touched(&self, span: std::ops::Range<u64>) -> bool {
-            self.ranges.iter().any(|read| read.start < span.end && span.start < read.end)
-        }
     }
 
     impl Read for CountedReader {

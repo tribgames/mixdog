@@ -92,6 +92,40 @@ async fn a_summary_call_runs_on_a_task_of_its_own_and_ends_with_its_caller() {
 
 // ---- the model fallback decision ---------------------------------------------------------------
 
+/// The isolated compaction summary sends kind `compaction`, effort `low`, disables all prompt-cache
+/// layers while keeping other model parameters, and retries an overload like any transient failure.
+#[tokio::test]
+async fn a_compaction_call_keeps_its_kind_effort_disables_cache_and_retries_an_overload() {
+    use mixdog_agent::one_shot::{CallShape, OneShot};
+    let mut parameters = serde_json::Map::new();
+    parameters.insert("temperature".into(), json!(0.2));
+    parameters.insert("cacheStrategy".into(), json!({ "messages": "1h" }));
+    let options = mixdog_core_api::domain::provider::RequestOptions { model_parameters: Some(JsonValue::Object(parameters)), ..Default::default() };
+    let h = Harness::new(vec![overloaded(), turn(vec![text("SUMMARY"), done(StopReason::EndTurn)])]);
+    let one = OneShot::new(&h.run_env(), h.tool_env(), h.provider.clone(), h.cancel.clone()).with_options(options);
+    let mut call = shaped("m", CallShape::compaction());
+    call.max_output_tokens = None;
+    call.max_output_tokens_at_most = Some(45_000);
+    let out = one.call_prompt(&call, "sys", "p").await.expect("retried");
+    assert_eq!(out.text, "SUMMARY");
+    let requests = h.provider.requests();
+    assert_eq!(requests.len(), 2, "the 529 is retried");
+    for r in &requests {
+        assert_eq!(r.options.request_kind.as_deref(), Some("compaction"));
+        assert_eq!(r.options.effort.as_deref(), Some("low"));
+        assert_eq!(r.options.max_output_tokens_override, None);
+        assert_eq!(r.options.max_output_tokens_at_most, Some(45_000));
+        assert_eq!(
+            r.options.model_parameters,
+            Some(json!({
+                "temperature": 0.2,
+                "cacheStrategy": { "tools": "none", "system": "none", "tier3": "none", "messages": "none" },
+            })),
+            "isolated compaction requests write no prompt cache"
+        );
+    }
+}
+
 /// A hop leaves the left model's continuation state and its spent one-shot recoveries behind (`route-fallback.mjs`).
 #[tokio::test]
 async fn a_switch_drops_the_left_providers_state_and_renews_its_one_shot_recoveries() {

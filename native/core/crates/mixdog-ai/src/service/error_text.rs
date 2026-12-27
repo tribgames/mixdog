@@ -1257,10 +1257,6 @@ fn typed_stream_failure_text(error: &ErrorView, text: &str, provider_label: Opti
 mod tests {
     use super::*;
 
-    fn shown(error: &ProviderError) -> String {
-        present_error_text(&ErrorView::from(error), &PresentOptions::default())
-    }
-
     /// Audio and video leave an error text as an image does, in the forms the wires send them.
     #[test]
     fn no_audio_or_video_bytes_stay_in_an_error_text() {

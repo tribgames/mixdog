@@ -1564,12 +1564,6 @@ mod tests {
         text_lines(text)
     }
 
-    fn record(store: &ViewStore, text: &str) -> Option<String> {
-        let lines = Arc::new(super::text_lines(text));
-        let shown = all_shown(&lines);
-        store.record("s", "a.txt", lines, digest_bytes(text.as_bytes()), &shown, Source::Read(None))
-    }
-
     #[test]
     fn a_line_is_whole_only_where_one_result_showed_it_whole_at_that_number() {
         let whole = Shown::of(vec![1, 2, 3], vec![1, 2, 3]);

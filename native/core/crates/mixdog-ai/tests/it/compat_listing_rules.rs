@@ -47,10 +47,6 @@ impl Answers {
         Arc::new(Self { script: Mutex::new(script), sent: Mutex::default() })
     }
 
-    fn raw(status: u16, body: &str) -> Arc<Self> {
-        Arc::new(Self { script: Mutex::new(vec![(status, body.as_bytes().to_vec())]), sent: Mutex::default() })
-    }
-
     fn requests(&self) -> Vec<WireRequest> {
         self.sent.lock().unwrap().clone()
     }

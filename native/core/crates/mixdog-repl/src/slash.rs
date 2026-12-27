@@ -281,10 +281,6 @@ mod tests {
         pub(crate) fn new(state: Value, answers: Vec<(&'static str, Result<Value, String>)>) -> Self {
             Self { state: Mutex::new(state), answers: answers.into_iter().collect(), calls: Mutex::new(Vec::new()), disposed: Mutex::new(Vec::new()) }
         }
-
-        fn calls(&self) -> Vec<String> {
-            self.calls.lock().expect("calls").iter().map(|(action, _)| action.clone()).collect()
-        }
     }
 
     #[async_trait::async_trait]

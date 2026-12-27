@@ -8,10 +8,8 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
-use mixdog_ai::catalog::CatalogSnapshot;
 use mixdog_ai::catalog::ModelSource;
 use mixdog_ai::catalog::OauthModelCache;
-use mixdog_ai::catalog::ProviderCatalog;
 use mixdog_ai::oauth::CredentialIo;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
@@ -93,11 +91,6 @@ impl Rig {
         let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
         let cache = OauthModelCache::new(self.dir.path().to_path_buf(), io).with_clock(Arc::new(move || now.load(Ordering::SeqCst)));
         ModelSource::new(ProviderId::from("acp-antigravity"), self.cli.clone()).with_oauth_cache(cache)
-    }
-
-    fn catalog(&self) -> ProviderCatalog {
-        let now = self.now.clone();
-        ProviderCatalog::new(CatalogSnapshot::default()).with_clock(Arc::new(move || now.load(Ordering::SeqCst) as u64))
     }
 
     fn reads(&self) -> usize {

@@ -23,17 +23,13 @@ use mixdog_ai::service::effort_configuration::UnsupportedEfforts;
 use mixdog_ai::transport::http::{BodyStream, HttpResponse, HttpSend};
 use mixdog_ai::transport::{Exchange, KeepaliveDialer, KeepaliveSchedule, ReqwestLink};
 use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, TransportFault, WireRequest};
-use mixdog_core_api::ids::ThreadId;
 use mixdog_core_api::mock::MockStatePublisher;
 use mixdog_core_config::config::{Config, ConfigLanes};
-use mixdog_core_ports::ports::route::{LiveRoute, Route};
 use serde_json::{Value, json};
 
 use super::model_list::{ListHost, ModelListService};
 use super::model_list_tests::Offline;
 use super::provider_sync::{LoadedConfig, load_config};
-use super::web_search_models::{WebSearchModelsService, WebSearchRoutes};
-use crate::domains::ai_account::collaborators::WebSearchModels;
 
 /// The catalogs a profile starts from: none.
 pub(super) fn seeds() -> Value {
@@ -226,14 +222,6 @@ impl ProviderBuilder for Builder {
     }
 }
 
-struct NoCells;
-impl LiveRoute for NoCells {
-    fn route(&self, _: &ThreadId) -> Route {
-        Route::new()
-    }
-    fn adopt_held(&self, _: &ThreadId, _: &Route) {}
-}
-
 /// A file written through the durability lane, as the tree's tests do.
 fn put(path: &Path, body: &str) {
     use futures::FutureExt as _;
@@ -254,8 +242,8 @@ fn put(path: &Path, body: &str) {
 pub(super) struct Rig {
     pub(super) config: Config,
     pub(super) catalog: Arc<CatalogService>,
-    pub(super) registry: Arc<ProviderRegistry>,
     pub(super) readiness: Arc<ProviderReadiness>,
+    pub(super) effective: Arc<EffectiveProviders>,
     pub(super) loaded: Arc<LoadedConfig>,
     pub(super) service: Arc<ModelListService>,
     pub(super) host: ListHost,
@@ -390,8 +378,8 @@ pub(super) async fn rig_on(scenario: &Value, seeds: &Value, fail: bool, clock: O
     Rig {
         config,
         catalog,
-        registry,
         readiness,
+        effective,
         loaded,
         service,
         host,
@@ -431,27 +419,6 @@ impl Rig {
             permit.forget();
         }
     }
-
-    /// From now on the endpoint answers `routes` (a recorded `serveCatalog` call): a provider's catalog moves on its own.
-    pub(super) fn serve(&self, routes: &Value) {
-        *self.endpoint.routes.lock().unwrap() = routes.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    }
-}
-
-pub(super) fn web_search(rig: &Rig) -> WebSearchModelsService {
-    let facts = Arc::new(super::chain::CatalogFacts {
-        catalog: rig.catalog.clone(),
-        readiness: rig.readiness.clone(),
-        registry: rig.registry.clone(),
-        config: rig.config.clone(),
-        unsupported: Arc::default(),
-    });
-    WebSearchModelsService::new(
-        rig.catalog.clone(),
-        rig.config.clone(),
-        rig.service.clone(),
-        WebSearchRoutes { cells: Arc::new(NoCells), main_route: Arc::new(|| json!({})), web_search_route: Arc::new(|| Value::Null), facts },
-    )
 }
 
 #[tokio::test]

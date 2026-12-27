@@ -145,13 +145,3 @@ pub mod server {
         ENSURE_ARGUMENTS = "ensure-arguments", "The server program was not given usable arguments: {detail}";
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    texts! {
-        GREETING = "greeting", "Hello {name}, you have {count} messages.";
-        QUIET = "quiet", "Nothing to say.";
-    }
-}

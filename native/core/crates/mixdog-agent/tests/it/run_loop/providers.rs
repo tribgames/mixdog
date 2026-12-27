@@ -103,11 +103,6 @@ impl Scripted {
         Self::with_policy(script, RetryPolicy::codex_default())
     }
 
-    /// The provider `id`.
-    pub(super) fn named(id: &str, script: Vec<Attempt>) -> Arc<Self> {
-        Arc::new(Self { id: ProviderId::from(id), ..Arc::into_inner(Self::new(script)).expect("one owner") })
-    }
-
     pub(super) fn with_policy(script: Vec<Attempt>, policy: RetryPolicy) -> Arc<Self> {
         Arc::new(Self {
             stages: Default::default(),
@@ -125,10 +120,6 @@ impl Scripted {
             order: None,
             released: Mutex::new(Vec::new()),
         })
-    }
-
-    pub(super) fn settled(&self) -> Vec<(String, mixdog_core_api::domain::provider::SendEnd)> {
-        self.settled.lock().unwrap().clone()
     }
 
     pub(super) fn groups(&self) -> Vec<Option<String>> {
@@ -236,20 +227,15 @@ pub(super) fn rejection(kind: ErrorKind, code: Option<&str>) -> Attempt {
     Attempt::Reject(error)
 }
 
-/// A stream step that moves the run's clock on by `ms`: the response took that long on the wire.
-pub(super) fn elapse(clock: &Arc<FixedClock>, ms: i64) -> Step {
-    let clock = Arc::clone(clock);
-    let wire: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> = Box::pin(async move {
-        clock.0.fetch_add(ms, Ordering::Relaxed);
-    });
-    Step::Wire(wire, "the clock")
-}
-
 pub(super) fn overloaded() -> Attempt {
     let mut error = ProviderError::new(ErrorKind::Overloaded, DeliveryState::NotSent);
     error.status = Some(529);
     error.message = "overloaded".into();
     Attempt::Reject(error)
+}
+
+pub(super) fn shaped(model: &str, shape: mixdog_agent::one_shot::CallShape) -> mixdog_agent::one_shot::OneShotCall {
+    mixdog_agent::one_shot::OneShotCall { model: model.into(), max_output_tokens: Some(400), max_output_tokens_at_most: None, fast: false, shape }
 }
 
 pub(super) fn refused() -> Attempt {

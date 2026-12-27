@@ -38,7 +38,6 @@ impl Drop for Taken {
 struct Host {
     /// `None` for a host that cannot start.
     taken: Option<mpsc::UnboundedSender<mpsc::UnboundedSender<ExtFrame>>>,
-    asked: mpsc::UnboundedSender<()>,
     dropped: mpsc::UnboundedSender<()>,
     count: AtomicUsize,
 }
@@ -46,7 +45,6 @@ struct Host {
 impl ExtPool for Host {
     fn call(&self, _: ExtCall) -> Result<Box<dyn EventSource<ExtFrame>>, ExtError> {
         self.count.fetch_add(1, Ordering::AcqRel);
-        let _ = self.asked.send(());
         let Some(taken) = &self.taken else {
             return Err(ExtError::Unavailable { reason: "no host on this machine".to_owned() });
         };
@@ -68,7 +66,6 @@ struct Rig {
     hooks: OfficeStartup,
     host: Arc<Host>,
     taken: mpsc::UnboundedReceiver<mpsc::UnboundedSender<ExtFrame>>,
-    asked: mpsc::UnboundedReceiver<()>,
     dropped: mpsc::UnboundedReceiver<()>,
     data: tempfile::TempDir,
 }
@@ -107,12 +104,11 @@ fn a_start_cannot_begin_between_a_sweeps_failure_and_its_end() {
 fn empty_rig(host_starts: bool) -> Rig {
     let lane = mixdog_rt::testing::tokens().maintenance_io;
     let (taken_tx, taken) = mpsc::unbounded_channel();
-    let (asked_tx, asked) = mpsc::unbounded_channel();
     let (dropped_tx, dropped) = mpsc::unbounded_channel();
-    let host = Arc::new(Host { taken: host_starts.then_some(taken_tx), asked: asked_tx, dropped: dropped_tx, count: AtomicUsize::new(0) });
+    let host = Arc::new(Host { taken: host_starts.then_some(taken_tx), dropped: dropped_tx, count: AtomicUsize::new(0) });
     let data = tempfile::tempdir().unwrap();
     let hooks = OfficeStartup::new(host.clone(), lane, data.path().to_owned());
-    Rig { hooks, host, taken, asked, dropped, data }
+    Rig { hooks, host, taken, dropped, data }
 }
 
 fn rig(host_starts: bool) -> Rig {

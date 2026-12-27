@@ -245,10 +245,6 @@ mod tests {
 
     use super::*;
 
-    fn kind(command: Value) -> Kind {
-        Kind::of(command.as_object().unwrap())
-    }
-
     #[test]
     fn only_the_last_session_restores_and_takes_the_windows_handed_on() {
         let lane = Lane::default();

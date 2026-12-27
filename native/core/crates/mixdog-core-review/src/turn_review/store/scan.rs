@@ -159,10 +159,6 @@ pub(super) enum ScanState {
 pub(super) struct ScanOutcome {
     pub(super) state: ScanState,
     pub(super) bytes_read: u64,
-    #[cfg(test)]
-    pub(super) peak_line_buf_bytes: usize,
-    #[cfg(test)]
-    pub(super) max_record_bytes: usize,
 }
 
 /// Result of a single-pass full parse fallback when an unlocked external mutator races even under
@@ -352,14 +348,7 @@ pub(super) fn scan_changes_file(file: &mut std::fs::File, session_id: &str, stor
     let mut bytes_read: u64 = 0;
     let mut max_record_bytes: usize = 0;
 
-    let outcome = |state: ScanState, bytes_read: u64, _line_buf: &Vec<u8>, _max_record_bytes: usize| ScanOutcome {
-        state,
-        bytes_read,
-        #[cfg(test)]
-        peak_line_buf_bytes: _line_buf.capacity(),
-        #[cfg(test)]
-        max_record_bytes: _max_record_bytes,
-    };
+    let outcome = |state: ScanState, bytes_read: u64, _line_buf: &Vec<u8>, _max_record_bytes: usize| ScanOutcome { state, bytes_read };
 
     let Some((n, had_nl)) = read_physical_line(&mut reader, &mut line_buf)? else {
         return Ok(outcome(ScanState::Uninterpretable(UninterpretableReason::Damaged), 0, &Vec::new(), 0));

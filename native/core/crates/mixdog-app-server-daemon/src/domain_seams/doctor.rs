@@ -535,67 +535,6 @@ impl DoctorHost for DaemonDoctorHost {
 #[allow(clippy::disallowed_methods, reason = "the test lays out its fixture files with blocking calls on the test thread")]
 mod tests {
     use super::*;
-    use serde_json::Value;
-
-    struct Sessions {
-        header: Option<Value>,
-        planned: Result<PlannedAccount, ProbeFailed>,
-        asked: std::sync::Mutex<Vec<(String, String, Option<String>)>>,
-        outlook: TurnOutlook,
-        decided: std::sync::atomic::AtomicBool,
-    }
-
-    #[async_trait]
-    impl DoctorSessions for Sessions {
-        fn header(&self, _: &ThreadId) -> Option<Value> {
-            self.header.clone()
-        }
-        async fn planned_account(&self, _: &ThreadId, provider: &str, model: &str, pin: Option<&str>) -> Result<PlannedAccount, ProbeFailed> {
-            self.asked.lock().unwrap().push((provider.to_owned(), model.to_owned(), pin.map(str::to_owned)));
-            self.planned.clone()
-        }
-        async fn outlook(&self, _: &ThreadId) -> TurnOutlook {
-            self.decided.store(true, std::sync::atomic::Ordering::Relaxed);
-            self.outlook.clone()
-        }
-    }
-
-    /// The quota evidence the hop asks, one answer for every route; it records what it was asked.
-    struct Quota(RouteEligibility, std::sync::Mutex<Vec<String>>);
-
-    #[async_trait]
-    impl RouteEligibilitySource for Quota {
-        async fn eligibility(&self, provider: &str, model: &str, _account: Option<&str>) -> RouteEligibility {
-            self.1.lock().unwrap().push(format!("{provider}/{model}"));
-            self.0
-        }
-    }
-
-    async fn route_deciding(
-        header: Option<Value>,
-        planned: Result<PlannedAccount, ProbeFailed>,
-        quota: RouteEligibility,
-        outlook: TurnOutlook,
-    ) -> (Option<Value>, Vec<(String, String, Option<String>)>, Vec<String>, bool) {
-        let sessions = Sessions { header, planned, asked: std::sync::Mutex::new(Vec::new()), outlook, decided: Default::default() };
-        let quota = Quota(quota, std::sync::Mutex::new(Vec::new()));
-        let route = session_route(&sessions, &quota, &ThreadId::from("th-1")).await.unwrap();
-        (route, sessions.asked.into_inner().unwrap(), quota.1.into_inner().unwrap(), sessions.decided.into_inner())
-    }
-
-    async fn route_with(
-        header: Option<Value>,
-        planned: Result<PlannedAccount, ProbeFailed>,
-        quota: RouteEligibility,
-    ) -> (Option<Value>, Vec<(String, String, Option<String>)>, Vec<String>) {
-        let (route, asked, quota_asked, _) = route_deciding(header, planned, quota, TurnOutlook::Stay).await;
-        (route, asked, quota_asked)
-    }
-
-    async fn route_of(header: Option<Value>, planned: Result<PlannedAccount, ProbeFailed>) -> (Option<Value>, Vec<(String, String, Option<String>)>) {
-        let (route, asked, _) = route_with(header, planned, RouteEligibility::Eligible).await;
-        (route, asked)
-    }
 
     #[cfg(windows)]
     #[allow(clippy::disallowed_types, reason = "a test asks for the file unshared to learn that the script's handle closed")]

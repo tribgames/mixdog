@@ -521,3 +521,7 @@ pub async fn bootstrap(env: &SshEnv, context: &AttemptContext, target: &SshTarge
     }
     ready(report)
 }
+
+#[cfg(test)]
+#[path = "bootstrap_ready_tests.rs"]
+mod bootstrap_ready_tests;

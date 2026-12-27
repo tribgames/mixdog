@@ -297,7 +297,6 @@ impl LocalModelProxy for FakeLocal {
 
 pub(crate) struct Rig {
     pub(crate) pool: LinkPool,
-    hosts: Arc<SshHostStore>,
     host: Arc<FakeHost>,
     diagnostics: Arc<Diagnostics>,
     contexts: Arc<Mutex<Vec<AttemptContext>>>,
@@ -354,7 +353,7 @@ pub(crate) async fn rig() -> Rig {
     let (started, local_calls) = mpsc::unbounded_channel();
     let host = Arc::new(FakeHost::default());
     let pool = LinkPool::with_dialer(dialer, Platform::Linux, None, hosts.clone(), store, Arc::new(FakeLocal(started)), host.clone());
-    Rig { pool, hosts, host, diagnostics, contexts, transport, net, seen, forwards, local_calls, _dir: dir }
+    Rig { pool, host, diagnostics, contexts, transport, net, seen, forwards, local_calls, _dir: dir }
 }
 /// The server's side of `initialize`: the request's params, and the open connection.
 async fn handshake(net: &MockNetwork, instance: &str) -> (MockConn, Value) {

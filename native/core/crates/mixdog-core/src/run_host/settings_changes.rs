@@ -49,7 +49,6 @@ type Followers = Arc<std::sync::Mutex<Vec<(String, watch::Receiver<u64>)>>>;
 
 #[cfg(test)]
 mod tests {
-    use mixdog_core_api::ThreadDirectory;
     use mixdog_core_api::ids::ThreadId;
     use mixdog_core_config::config::ConfigLanes;
     use serde_json::Value;

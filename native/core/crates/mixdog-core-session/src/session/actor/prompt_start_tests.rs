@@ -2,7 +2,6 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::SeqCst;
 
 use mixdog_core_api::RunControl;
-use mixdog_core_api::ThreadHandle;
 use mixdog_protocol::PromptContent;
 use mixdog_protocol::ThreadItem;
 use mixdog_rt::LaneKind;

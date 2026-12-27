@@ -8,6 +8,19 @@ use mixdog_tui::surface::layout::{PromptBoxRect, ShellLayoutInput, ShellRefs, Te
 use mixdog_tui::surface::owner::PanelSurface;
 use mixdog_tui_widgets::picker::IndexMode;
 
+fn base_input() -> ShellLayoutInput {
+    ShellLayoutInput {
+        panel_transition_epoch: 1,
+        tui_ready: true,
+        rows: 40,
+        frame_columns: 100,
+        prompt_hint_tone: "info".into(),
+        text_entry_layout_rows: 1,
+        prompt_content_columns: 96,
+        ..ShellLayoutInput::default()
+    }
+}
+
 fn base_refs() -> ShellRefs {
     ShellRefs { prompt_box_rect: Some(PromptBoxRect { x: 1, ..PromptBoxRect::default() }), ..ShellRefs::default() }
 }

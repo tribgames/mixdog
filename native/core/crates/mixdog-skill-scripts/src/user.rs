@@ -118,7 +118,6 @@ fn forward_signals(pid: u32) -> Option<(signal_hook::iterator::Handle, std::thre
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[cfg(unix)]
     #[test]

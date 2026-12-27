@@ -2,6 +2,7 @@
 //! unchanged `cudart` reuse, SHA-256 verification, `llama-server --version` smoke check,
 //! busy-request refusal, idle server stop, revert, two-runtime retention, and service RPC errors.
 
+use crate::local_provider::provider::ToolSettings;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
@@ -83,8 +84,19 @@ impl FakeFetcher {
         (entered, release)
     }
 
+    fn gate_after_first_bytes(&self, url_substring: impl Into<String>, first_bytes: usize) -> (Arc<Notify>, Arc<Notify>) {
+        let first_sent = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        *self.chunk_gate.lock().unwrap() = Some((url_substring.into(), first_bytes, first_sent.clone(), release.clone()));
+        (first_sent, release)
+    }
+
     fn requested_urls(&self) -> Vec<String> {
         self.requests.lock().unwrap().clone()
+    }
+
+    fn requested_offsets(&self) -> Vec<(String, i64)> {
+        self.request_offsets.lock().unwrap().clone()
     }
 
     fn clear_requests(&self) {
@@ -902,6 +914,179 @@ async fn startup_recovers_interrupted_replace_and_cleans_leftover_staging_archiv
     assert!(!entries.iter().any(|n| n.contains(".tmp.")), "no temp files after durable write: {entries:?}");
 }
 
+struct RecordingToolSettings {
+    epoch: u64,
+    activated: Mutex<Vec<u64>>,
+}
+
+impl RecordingToolSettings {
+    fn new(epoch: u64) -> Arc<Self> {
+        Arc::new(Self { epoch, activated: Mutex::default() })
+    }
+
+    fn activated_epochs(&self) -> Vec<u64> {
+        self.activated.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl ToolSettings for RecordingToolSettings {
+    async fn tool_module_settings(&self) -> Value {
+        json!({})
+    }
+
+    fn runtime_activation_epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    async fn runtime_installed(&self, epoch: u64) -> Result<(), String> {
+        self.activated.lock().unwrap().push(epoch);
+        Ok(())
+    }
+}
+
+/// Finding 4: the job id returned during a pin migration is the real tracked job id and can be cancelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn job_id_returned_during_pin_migration_is_tracked_and_cancellable() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_runtime_at(dir.path(), "b10621");
+    let zip_12977 = b"pinned-llama-12977";
+    let cudart_zip = b"cudart-12.4";
+    let manifest = synthetic_manifest("b12977", "v1.1.1", zip_12977, cudart_zip);
+    let fetcher = Arc::new(FakeFetcher::default());
+    let procs = FakeProcesses::new();
+    wire_release(&fetcher, &procs, "v1.1.1", "b12977", zip_12977, cudart_zip, None);
+    let (dl_entered, dl_release) = fetcher.gate_url("llama-b12977-bin-win-cuda-12.4-x64.zip");
+
+    let provider =
+        build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher.clone(), procs.clone(), Arc::new(FakeLauncher::default()), Some(manifest));
+    dl_entered.notified().await;
+
+    let settings_owner = RecordingToolSettings::new(7);
+    let owner_trait: Arc<dyn ToolSettings> = settings_owner.clone();
+    provider.attach_tool_settings(Arc::downgrade(&owner_trait));
+
+    let (job, enable_done) = provider.start_runtime_installation(Some(7));
+    assert_eq!(job["kind"], "pin_migration");
+    let job_id = job["jobId"].as_str().expect("tracked jobId").to_owned();
+
+    // Enable completes immediately with existing b10621 and activates epoch 7.
+    let enable_status = wait_install(enable_done).await.unwrap();
+    assert_eq!(enable_status["runtime"]["version"], "b10621");
+    assert_eq!(settings_owner.activated_epochs(), vec![7]);
+
+    // Cancelling by the returned jobId must find and cancel the pin_migration job (not NotFound).
+    let cancelled = provider.installs.cancel(&job_id).expect("jobId must be tracked");
+    assert_eq!(cancelled["state"], "cancelling");
+    dl_release.notify_one();
+
+    let mut ticks = provider.subscribe();
+    while !provider.installs.status().iter().any(|j| j["jobId"] == job_id && j["state"] == "paused") {
+        ticks.changed().await.expect("pin migration settles to paused");
+    }
+}
+
+/// Finding 5: `LocalInstallation` exposes `kind` (`pinned_install` | `pin_migration` | `user_update`)
+/// and `startLocalProviderInstallation("runtime")` resumes a paused `user_update` both in-process
+/// and after restart instead of completing immediately as a no-op pinned install.
+#[tokio::test(flavor = "multi_thread")]
+async fn paused_user_update_exposes_kind_and_resumes_same_job_across_pause_and_restart() {
+    const FIRST_BATCH: usize = 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let mut zip_12977 = vec![b'a'; FIRST_BATCH];
+    zip_12977.extend_from_slice(b"-tail-12977");
+    let mut zip_13000 = vec![b'b'; FIRST_BATCH];
+    zip_13000.extend_from_slice(b"-tail-13000");
+    let cudart_zip = b"cudart-12.4";
+    let manifest = synthetic_manifest("b10621", "v1.0.0", b"pin-10621", cudart_zip);
+    seed_runtime_at(dir.path(), "b10621");
+    let state = RuntimeInstallState {
+        schema: 1,
+        active: Some(RuntimeSlot { version: "b10621".into(), release: None, executable: "llama-server.exe".into() }),
+        previous: None,
+        applied_pin: Some("b10621".into()),
+    };
+    fs::write(dir.path().join("local-provider").join("runtime").join("state.json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+    // Part A: pause mid-download after a real WRITE_BATCH (1 MiB) flush to `.part`, confirm
+    // kind == "user_update", and resume via start_installation("runtime", None).
+    let fetcher = Arc::new(FakeFetcher::default());
+    let procs = FakeProcesses::new();
+    wire_release(&fetcher, &procs, "v1.1.1", "b12977", &zip_12977, cudart_zip, None);
+    let provider =
+        build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher.clone(), procs.clone(), Arc::new(FakeLauncher::default()), Some(manifest.clone()));
+    provider.wait_startup_ready().await;
+    provider.check_runtime_update().await.unwrap();
+
+    let (chunk_sent, chunk_release) = fetcher.gate_after_first_bytes("llama-b12977-bin-win-cuda-12.4-x64.zip", FIRST_BATCH);
+    let (job, mut done) = provider.start_runtime_update().unwrap();
+    assert_eq!(job["kind"], "user_update");
+    let job_id = job["jobId"].as_str().unwrap().to_owned();
+    tokio::select! {
+        () = chunk_sent.notified() => {}
+        _ = done.changed() => panic!("update ended before chunk gate: {:?}", done.borrow().as_ref()),
+    }
+    provider.installs.cancel(&job_id).unwrap();
+    chunk_release.notify_one();
+    assert_eq!(wait_install(done).await.unwrap_err().message, "aborted");
+
+    let paused_status = provider.status().await.unwrap();
+    let paused_row = paused_status["installations"].as_array().unwrap().iter().find(|i| i["phase"] == "runtime").unwrap();
+    assert_eq!(paused_row["state"], "paused");
+    assert_eq!(paused_row["kind"], "user_update");
+
+    fetcher.clear_requests();
+    let (resumed_job, resumed_done) = provider.start_installation("runtime", None).await.unwrap();
+    assert_eq!(resumed_job["kind"], "user_update");
+    let after_resume = wait_install(resumed_done).await.unwrap();
+    assert_eq!(after_resume["runtime"]["version"], "b12977");
+    assert!(
+        fetcher.requested_offsets().iter().any(|(u, from)| u.contains("llama-b12977") && *from == FIRST_BATCH as i64),
+        "expected Range resume from byte {FIRST_BATCH}, got {:?}",
+        fetcher.requested_offsets()
+    );
+
+    // Part B: pause a second update to b13000 after a real WRITE_BATCH flush, simulate restart
+    // (fresh provider), confirm paused kind & receivedBytes on disk, and resume.
+    wire_release(&fetcher, &procs, "v1.2.0", "b13000", &zip_13000, cudart_zip, None);
+    provider.check_runtime_update().await.unwrap();
+    let (chunk_sent2, chunk_release2) = fetcher.gate_after_first_bytes("llama-b13000-bin-win-cuda-12.4-x64.zip", FIRST_BATCH);
+    let (job2, mut done2) = provider.start_runtime_update().unwrap();
+    let job2_id = job2["jobId"].as_str().unwrap().to_owned();
+    tokio::select! {
+        () = chunk_sent2.notified() => {}
+        _ = done2.changed() => panic!("update2 ended before chunk gate: {:?}", done2.borrow().as_ref()),
+    }
+    provider.installs.cancel(&job2_id).unwrap();
+    chunk_release2.notify_one();
+    assert_eq!(wait_install(done2).await.unwrap_err().message, "aborted");
+    drop(provider);
+
+    let fetcher2 = Arc::new(FakeFetcher::default());
+    let procs2 = FakeProcesses::new();
+    wire_release(&fetcher2, &procs2, "v1.2.0", "b13000", &zip_13000, cudart_zip, None);
+    let provider2 =
+        build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher2.clone(), procs2.clone(), Arc::new(FakeLauncher::default()), Some(manifest));
+    provider2.wait_startup_ready().await;
+
+    let restarted_status = provider2.status().await.unwrap();
+    let disk_paused =
+        restarted_status["installations"].as_array().unwrap().iter().find(|i| i["phase"] == "runtime").expect("paused update must survive restart");
+    assert_eq!(disk_paused["state"], "paused");
+    assert_eq!(disk_paused["kind"], "user_update");
+    assert_eq!(disk_paused["receivedBytes"], FIRST_BATCH as i64);
+
+    let (resumed2, resumed2_done) = provider2.start_installation("runtime", None).await.unwrap();
+    assert_eq!(resumed2["kind"], "user_update");
+    let after_restart_resume = wait_install(resumed2_done).await.unwrap();
+    assert_eq!(after_restart_resume["runtime"]["version"], "b13000");
+    assert!(
+        fetcher2.requested_offsets().iter().any(|(u, from)| u.contains("llama-b13000") && *from == FIRST_BATCH as i64),
+        "expected Range resume from byte {FIRST_BATCH} after restart, got {:?}",
+        fetcher2.requested_offsets()
+    );
+}
+
 /// Finding 7: update availability compares version order so a newer pin is never offered a downgrade.
 #[tokio::test(flavor = "multi_thread")]
 async fn check_runtime_update_uses_version_order_and_never_offers_downgrade() {
@@ -943,6 +1128,71 @@ async fn check_runtime_update_uses_version_order_and_never_offers_downgrade() {
     let status_newer = provider.status().await.unwrap();
     assert_eq!(status_newer["runtime"]["update"]["available"], true);
     assert_eq!(status_newer["runtime"]["update"]["state"], "available");
+}
+
+/// Recheck item 4: a terminal failure (e.g. SHA-256 mismatch) clears `pending.json` so Retry
+/// does not repeat the failed candidate and restart does not show a phantom paused update.
+#[tokio::test(flavor = "multi_thread")]
+async fn failed_runtime_update_clears_pending_download_so_retry_does_not_repeat_stale_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let good_12977 = b"good-llama-12977";
+    let bad_12977 = b"bad!-llama-12977";
+    let cudart_zip = b"cudart-12.4";
+    let manifest = synthetic_manifest("b10621", "v1.0.0", b"pin-10621", cudart_zip);
+    seed_runtime_at(dir.path(), "b10621");
+    let state = RuntimeInstallState {
+        schema: 1,
+        active: Some(RuntimeSlot { version: "b10621".into(), release: None, executable: "llama-server.exe".into() }),
+        previous: None,
+        applied_pin: Some("b10621".into()),
+    };
+    fs::write(dir.path().join("local-provider").join("runtime").join("state.json"), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+    let fetcher = Arc::new(FakeFetcher::default());
+    let procs = FakeProcesses::new();
+    wire_release(&fetcher, &procs, "v1.1.1", "b12977", good_12977, cudart_zip, None);
+    let provider =
+        build_provider_with_manifest(dir.path(), "win32-x64-nvidia", fetcher.clone(), procs.clone(), Arc::new(FakeLauncher::default()), Some(manifest.clone()));
+    provider.wait_startup_ready().await;
+    provider.check_runtime_update().await.unwrap();
+
+    // Serve corrupted bytes (same size, wrong SHA-256) so staging fails terminally with hash_mismatch.
+    fetcher.set("https://github.com/ggml-org/llama.cpp/releases/download/b12977/llama-b12977-bin-win-cuda-12.4-x64.zip", 200, bad_12977.to_vec());
+    let (_job, done) = provider.start_runtime_update().unwrap();
+    assert!(wait_install(done).await.is_err());
+
+    let failed_status = provider.status().await.unwrap();
+    assert_eq!(failed_status["runtime"]["update"]["state"], "failed");
+    assert_eq!(failed_status["runtime"]["update"]["lastError"]["code"], "hash_mismatch");
+    assert_eq!(failed_status["runtime"]["update"]["lastError"]["operation"], "update");
+    assert!(!provider.catalog.runtime_pending_download_path().exists(), "pending.json must be cleared after terminal failure");
+    assert!(provider.catalog.read_pending_runtime_download_blocking().is_none());
+
+    // Calling start_installation("runtime", None) must not re-run the failed b12977 pending candidate.
+    fetcher.clear_requests();
+    let (_retry_job, retry_done) = provider.start_installation("runtime", None).await.unwrap();
+    wait_install(retry_done).await.unwrap();
+    assert!(
+        !fetcher.requested_urls().iter().any(|u| u.contains("llama-b12977")),
+        "Retry via start_installation must not repeat cleared failed candidate, got {:?}",
+        fetcher.requested_urls()
+    );
+    drop(provider);
+
+    // Fresh restart must also report no phantom paused runtime update.
+    let provider2 = build_provider_with_manifest(
+        dir.path(),
+        "win32-x64-nvidia",
+        Arc::new(FakeFetcher::default()),
+        FakeProcesses::new(),
+        Arc::new(FakeLauncher::default()),
+        Some(manifest),
+    );
+    provider2.wait_startup_ready().await;
+    assert!(
+        !provider2.status().await.unwrap()["installations"].as_array().unwrap().iter().any(|i| i["phase"] == "runtime"),
+        "restart after terminal failure must not resurrect a paused runtime job"
+    );
 }
 
 /// Recheck item 5: startup recovery must never prune any runtime version directory when

@@ -769,10 +769,6 @@ mod tests {
         fn ready_calls(&self) -> Vec<String> {
             self.ready_calls.lock().unwrap().clone()
         }
-
-        fn fallback_calls(&self) -> usize {
-            self.fallback_calls.load(Ordering::SeqCst)
-        }
     }
 
     #[async_trait]

@@ -127,6 +127,28 @@ fn installability_assets_are_the_only_pairing_gate_exemptions() {
 
 // ---- the preview frame ----
 
+#[test]
+fn no_relay_code_sets_a_cookie_except_through_the_cookie_builders() {
+    fn walk(dir: &Path, found: &mut Vec<String>) {
+        for entry in mixdog_fsio::read_dir(&Unlaned, dir).unwrap() {
+            let path = entry.unwrap().path();
+            if mixdog_fsio::is_dir(&Unlaned, &path) {
+                walk(&path, found);
+            } else if path.extension().is_some_and(|extension| extension == "rs")
+                && mixdog_fsio::read_to_string(&Unlaned, &path).unwrap().split("#[cfg(test)]").next().unwrap_or_default().contains("\"Set-Cookie\"")
+            {
+                found.push(path.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    walk(&src, &mut found);
+    let root = format!("{}/", src.to_string_lossy().replace('\\', "/"));
+    let relative: Vec<&str> = found.iter().map(|path| path.strip_prefix(root.as_str()).unwrap_or(path)).collect();
+    assert_eq!(relative, ["web/headers.rs"]);
+}
+
 fn request_headers(pairs: &[(&str, &str)]) -> mixdog_relay::http1::Headers {
     let mut headers = mixdog_relay::http1::Headers::default();
     for (name, value) in pairs {
@@ -357,7 +379,6 @@ struct RecoveryFixture {
     _dir: tempfile::TempDir,
     renderer_dir: std::path::PathBuf,
     releases: std::path::PathBuf,
-    hash: String,
     route: String,
 }
 
@@ -376,7 +397,7 @@ impl RecoveryFixture {
         for file in ["sw.js", "sw-shell.js", "sw-media.js", "ui-language.js", "boot.js"] {
             write(&renderer_dir.join(file), format!("// {file}"));
         }
-        Self { _dir: dir, renderer_dir, releases, hash, route: format!("/d/{DEVICE}/") }
+        Self { _dir: dir, renderer_dir, releases, route: format!("/d/{DEVICE}/") }
     }
 
     fn gate_reporting(&self, app_version: &str, renderer_release: &str) -> Arc<GateHandler> {

@@ -28,7 +28,9 @@ use mixdog_graph_host::TransportError;
 use mixdog_graph_host::clock::ManualClock;
 use mixdog_graph_host::testing;
 use mixdog_graph_host::wire::Answer;
+use mixdog_graph_host::wire::Changed;
 use mixdog_graph_host::wire::FailureKind;
+use mixdog_graph_host::wire::FileIdentity;
 use mixdog_graph_host::wire::ForgetRoot;
 use mixdog_graph_host::wire::Forgot;
 use mixdog_graph_host::wire::Prewarm;
@@ -242,6 +244,14 @@ fn reported(answer: &Answer) -> Value {
 
 fn pid_of(answer: &Answer) -> u32 {
     reported(answer)["pid"].as_u64().unwrap() as u32
+}
+
+fn changes_of(answer: &Answer) -> Vec<String> {
+    reported(answer)["changes"].as_array().unwrap().iter().map(|change| change.as_str().unwrap().to_owned()).collect()
+}
+
+fn known(identity: &str) -> FileIdentity {
+    FileIdentity::Known { identity: identity.to_owned() }
 }
 
 /// A removal of `root` whose disk routine must not run: only the helper may answer it.
@@ -505,6 +515,20 @@ async fn close_kills_a_helper_that_does_not_drain_within_the_budget() {
     assert_eq!(within(closing).await.unwrap(), CloseOutcome::Killed);
     assert_eq!(h.events.count(|event| matches!(event, HostEvent::Killed { generation: 1, why: KillReason::Close, .. })), 1);
     assert_eq!(h.events.count(reaped(1)), 1);
+}
+
+#[tokio::test]
+async fn write_notices_reach_the_helper_during_a_build_and_none_starts_one() {
+    let h = harness(&[], 4).await;
+    h.host.changed(Changed { files: vec![known("before")] });
+    let waiting = spawn_query(&h, json!({ "do": "wait-change" }), CancellationToken::new());
+    within(h.events.until(1, |event| matches!(event, HostEvent::Dispatched { .. }))).await;
+    h.host.changed(Changed { files: vec![known("a"), FileIdentity::Unknown] });
+    h.host.changed(Changed { files: vec![known("release")] });
+    assert_eq!(changes_of(&within(waiting).await.unwrap().unwrap()), ["a", "?", "release"]);
+    assert_eq!(changes_of(&ask(&h, json!({})).await.unwrap()), ["a", "?", "release"]);
+    assert!(matches!(h.events.all().first(), Some(HostEvent::Queued { .. })), "{:?}", h.events.all());
+    assert_eq!(h.events.count(spawned), 1);
 }
 
 #[tokio::test]

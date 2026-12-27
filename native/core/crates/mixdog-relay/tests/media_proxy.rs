@@ -351,6 +351,15 @@ async fn a_malformed_session_label_is_refused_before_the_desktop_is_asked() {
     assert!(rig.fake.frames_of("media-request").is_empty());
 }
 #[tokio::test]
+async fn an_older_desktop_that_announced_media_false_is_answered_503_without_a_request() {
+    let rig = rig(media_options(), false, 60).await;
+    rig.send(json!({ "type": "desktop-lanes", "media": false })).await;
+    let reply = rig.get(&rig.path(&format!("sid={SID}&"))).await;
+    assert_eq!((reply.status, reply.text().as_str()), (503, "Desktop media lane unsupported."));
+    assert!(rig.fake.frames_of("media-request").is_empty());
+}
+
+#[tokio::test]
 async fn a_vanished_desktop_closes_half_written_media_responses() {
     let rig = rig(media_options(), true, 60).await;
     let waiting = pending_call(rig.addr, "GET", rig.path(""), Vec::new());

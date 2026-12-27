@@ -80,3 +80,15 @@ fn a_full_window_keeps_the_models_headroom_free() {
     assert_eq!(policy(&on_model(200_000, limited)).trigger_tokens, 150_000, "a lower limit wins");
     assert_eq!(policy(&agent(200_000)).trigger_tokens, 200_000, "an unknown model window adds no headroom");
 }
+
+/// The headroom cap never sits below what a compaction leaves plus its gap (a lower trigger compacts on every send), never
+/// follows a stated window smaller than the session's own, and wins over the floor a small buffer keeps above the target.
+#[test]
+fn the_headroom_cap_stays_above_the_target_and_wins_over_the_buffer_floor() {
+    let on_model = |max: u64, settings: CompactSettings| CompactSettings { model_window: Some(max), ..settings };
+    let big_target = CompactSettings { target_tokens: Some(180_000), ..agent(200_000) };
+    assert_eq!(policy(&on_model(200_000, big_target)).trigger_tokens, 181_024, "the target plus the 1% gap, not 170k");
+    assert_eq!(policy(&on_model(128_000, agent(400_000))).trigger_tokens, 370_000, "a stated window below the session's is stale");
+    let floored = CompactSettings { target_tokens: Some(175_000), request_reserve_tokens: 5_000, ..main_session(200_000) };
+    assert_eq!(policy(&on_model(200_000, floored)).trigger_tokens, 176_024, "the cap wins over the target-plus-reserve floor");
+}

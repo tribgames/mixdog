@@ -147,16 +147,6 @@ impl ThreadStrips {
         self.strips.contains_key(thread)
     }
 
-    #[cfg(test)]
-    pub(crate) fn get(&self, thread: &str) -> Option<&ShellJobsState> {
-        self.strips.get(thread)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.strips.is_empty()
-    }
-
     pub(crate) fn into_entries(self) -> impl Iterator<Item = (String, ShellJobsState, u64)> {
         let generations = self.generations;
         self.strips.into_iter().map(move |(thread, state)| {
@@ -658,9 +648,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod forget_tests {
-    use super::*;
-}
+mod forget_tests {}
 
 #[cfg(test)]
 mod stall_tests {

@@ -11,7 +11,6 @@ use serde_json::Value;
 
 use super::model_list_rig::{Rig, custom_discovery, rig, seeds};
 use super::model_warmup::{ModelWarmup, WarmupConfig, WarmupGates, WarmupMarks};
-use mixdog_ai::admission::Admission;
 
 #[derive(Default)]
 struct Gates {

@@ -25,6 +25,8 @@ pub mod failure;
 pub mod flows;
 pub(crate) mod js;
 pub mod keychain_live;
+#[cfg(test)]
+mod keychain_live_tests;
 pub mod oauth_credentials;
 pub mod oauth_status;
 #[cfg(test)]

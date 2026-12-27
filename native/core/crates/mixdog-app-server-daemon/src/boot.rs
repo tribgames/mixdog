@@ -1006,15 +1006,6 @@ mod set_aside_tests {
             assert_eq!(failed.in_place_files, fallback);
         }
     }
-
-    struct Told(Mutex<Vec<serde_json::Value>>);
-
-    impl StatePublisher for Told {
-        fn publish(&self, _section: SectionName, _key: Option<String>, change: mixdog_core_api::state::SectionChange) {
-            let mixdog_core_api::state::SectionChange::Set(bytes) = change else { panic!("the migration section is inline") };
-            self.0.lock().unwrap().push(serde_json::from_slice(&bytes).unwrap());
-        }
-    }
 }
 
 #[cfg(test)]

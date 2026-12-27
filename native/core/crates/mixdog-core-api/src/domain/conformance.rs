@@ -25,7 +25,6 @@ use super::fs::WalkRequest;
 use super::fs::WritePrecondition;
 use super::fs::WriteRequest;
 use super::keepalive::KeepaliveSchedule;
-use super::keepalive::TransportKeepalive;
 use super::ownership::Ownership;
 use super::provider::DeliveryState;
 use super::provider::ModelRequest;

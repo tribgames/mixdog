@@ -209,7 +209,7 @@ fn language_tag(id: &str) -> String {
     result
 }
 
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn posix_id(raw: &str) -> String {
     let base = raw.split(['.', '@']).next().unwrap_or("");
     let mut out = if matches!(base, "C" | "POSIX") { "en_US_POSIX".into() } else { base.to_owned() };
@@ -220,7 +220,7 @@ fn posix_id(raw: &str) -> String {
     }
     out
 }
-#[cfg(any(unix, test))]
+#[cfg(unix)]
 fn posix_locale(current: Option<String>, var: impl Fn(&str) -> Option<String>) -> Option<String> {
     // ICU checks existence, not nonemptiness, of these variables (except Solaris).
     let raw = current.filter(|s| s != "C" && s != "POSIX").or_else(|| var("LC_ALL")).or_else(|| var("LC_MESSAGES")).or_else(|| var("LANG"))?;

@@ -9,14 +9,12 @@ use mixdog_core_api::domain::provider::{
     Content, DeliveryState, ErrorKind, Message, ModelRequest, ProviderReplay, RequestOptions, Role, StopReason, StreamEvent, ToolCall, ToolDefinition,
     WireCodec,
 };
-use mixdog_core_api::domain::retry::{RetryClass, RetryDecider, RetryState, Verdict};
 use mixdog_protocol::{JsonValue, ProviderId};
 use serde_json::json;
 
 use super::chat::{CompatChatCodec, CompatConfig};
 use super::models::{ModelTable, parse_models};
 use super::profile::{CompatProfile, CredentialKind};
-use crate::retry::StandardRetryDecider;
 
 fn lookup_tool() -> ToolDefinition {
     ToolDefinition {

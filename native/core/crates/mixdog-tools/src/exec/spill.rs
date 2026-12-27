@@ -323,13 +323,6 @@ pub(crate) mod sweep_gate {
 
     static HELD: Mutex<Option<(PathBuf, Arc<Notify>)>> = Mutex::new(None);
 
-    /// The sweep of `dir` waits at its start until the returned signal is notified.
-    pub(crate) fn hold(dir: &Path) -> Arc<Notify> {
-        let gate = Arc::new(Notify::new());
-        *HELD.lock().unwrap() = Some((dir.to_owned(), Arc::clone(&gate)));
-        gate
-    }
-
     pub(super) async fn pass(dir: &Path) {
         let gate = HELD.lock().unwrap().as_ref().filter(|(held, _)| held == dir).map(|(_, gate)| Arc::clone(gate));
         if let Some(gate) = gate {

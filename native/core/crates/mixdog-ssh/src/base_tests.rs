@@ -2,19 +2,15 @@
 //! host-key known-hosts, ssh-config and ssh-diagnostics tests).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
 
-use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 
 use crate::command::parse_ssh_target;
-use crate::context::{ConfigFiles, Platform, PreparedSpawn, SshChild, SshConfigFiles, SshEnv, SshSpawner, ToolOutput, ToolRunner};
+use crate::context::ConfigFiles;
 use crate::diagnostics::{DiagnosticKind, Diagnostics, DiagnosticsInput, diagnostics_key_for, redact_secrets, redact_server, server_names};
 use crate::known_hosts::{KnownHostMarker, entries_for, host_field_matches, known_hosts_spec, parse};
 use crate::user_config::{expand_includes, parse_config_hosts};
@@ -45,67 +41,6 @@ impl ConfigFiles for MemFiles {
 
     fn is_file(&self, path: &Path) -> bool {
         self.0.contains_key(&normalized(path))
-    }
-}
-
-/// Files that are matched by their exact text (Windows paths on any host).
-struct ExactFiles(Vec<String>);
-
-impl ConfigFiles for ExactFiles {
-    fn read_text(&self, _path: &Path) -> Option<String> {
-        None
-    }
-
-    fn list_names(&self, _directory: &Path) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn is_file(&self, path: &Path) -> bool {
-        self.0.contains(&path.to_string_lossy().into_owned())
-    }
-}
-
-struct NoTools;
-
-#[async_trait]
-impl ToolRunner for NoTools {
-    async fn run(&self, _command: &Path, _args: &[String], _timeout: Duration) -> io::Result<ToolOutput> {
-        Err(io::Error::other("not used"))
-    }
-}
-
-struct NoSpawn;
-
-impl SshSpawner for NoSpawn {
-    fn spawn(&self, _prepared: &PreparedSpawn) -> io::Result<Box<dyn SshChild>> {
-        Err(io::Error::other("not used"))
-    }
-}
-
-struct NoConfig;
-
-impl SshConfigFiles for NoConfig {
-    fn for_args(&self, _args: &[String]) -> Option<PathBuf> {
-        None
-    }
-
-    fn generic(&self) -> Option<PathBuf> {
-        None
-    }
-}
-
-fn env_with(platform: Platform, vars: &[(&str, &str)], files: &[&str]) -> SshEnv {
-    SshEnv {
-        platform,
-        env: vars.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
-        home: PathBuf::from("/home/tester"),
-        askpass_helper: None,
-        server_cores_dir: None,
-        files: Arc::new(ExactFiles(files.iter().map(|file| (*file).to_owned()).collect())),
-        config_files: Arc::new(NoConfig),
-        tools: Arc::new(NoTools),
-        spawner: Arc::new(NoSpawn),
-        diagnostics: Arc::new(Diagnostics::new()),
     }
 }
 

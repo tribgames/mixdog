@@ -867,10 +867,6 @@ mod tests {
         assert_eq!((inner.deltas.keys().collect::<Vec<_>>(), inner.baselines.len()), (vec![&"b".to_string()], 0));
     }
 
-    fn elements(rows: &[(&str, &str, &str)]) -> Vec<Value> {
-        rows.iter().enumerate().map(|(index, (role, name, value))| json!({"ref": format!("s1:e{index}"), "role": role, "name": name, "value": value})).collect()
-    }
-
     async fn reread(layouts: Vec<Option<&str>>, reads: &AtomicUsize) -> Result<bool, ()> {
         let layouts: Vec<Option<String>> = layouts.into_iter().map(|layout| layout.map(str::to_string)).collect();
         launch_layout_reread(

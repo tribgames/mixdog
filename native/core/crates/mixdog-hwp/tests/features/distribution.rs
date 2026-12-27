@@ -1,6 +1,10 @@
 //! Distribution documents (배포용 문서), written here from the published format: each section stands encrypted under
 //! `ViewText` behind the record that holds its key, and `BodyText` holds a notice for older programs.
 
+use mixdog_hwp::Limits;
+use mixdog_hwp::extract_hwp_text_from_buffer;
+use mixdog_hwp::try_extract_hwp_text_from_buffer;
+use mixdog_ooxml_text::ExtractOptions;
 use std::io::Write;
 
 use aes::Aes128;
@@ -104,6 +108,32 @@ fn a_distribution_document_is_never_opened_for_editing() {
     package.lock_for_distribution();
     assert!(read(&package.build()).distribution_locked);
     assert!(matches!(HwpEditor::open(&package.build()), Err(HwpError::DistributionLocked)));
+}
+
+#[test]
+fn the_notice_for_older_programs_is_never_the_text() {
+    let notice = notice();
+    let real = hwp(&p(&t("본문")));
+    let section = stream(&real, SECTION);
+    let no_key = with_stream(&notice, VIEW, &section);
+    let mut wrong_key = encrypted(&section);
+    wrong_key[24] ^= 0xff;
+    let wrong_key = with_stream(&notice, VIEW, &wrong_key);
+    for (name, bytes) in [
+        ("no ViewText", flagged(&notice, DISTRIBUTION)),
+        ("no key", flagged(&no_key, DISTRIBUTION)),
+        ("another key", flagged(&wrong_key, DISTRIBUTION)),
+        ("only the notice inside", locked(&notice)),
+        ("the notice in an unmarked file", notice.clone()),
+    ] {
+        assert!(matches!(refusal(&bytes), HwpError::DistributionUnreadable { .. }), "{name}");
+        assert!(matches!(HwpEditor::open(&bytes), Err(HwpError::DistributionLocked)), "{name}");
+        let shown = extract_hwp_text_from_buffer(&bytes, &ExtractOptions::default());
+        assert!(shown.starts_with("Error: ") && !shown.contains("상위 버전"), "{name}: {shown}");
+        assert_eq!(try_extract_hwp_text_from_buffer(&bytes, &Limits::default()), None, "{name}");
+    }
+    let about = format!("{NOTICE} {}", "이 문구를 설명하는 글이다. ".repeat(20));
+    assert!(read(&hwp(&p(&t(&about)))).text.starts_with("이 문서는"));
 }
 
 #[test]

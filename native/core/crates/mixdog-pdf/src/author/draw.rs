@@ -251,4 +251,19 @@ mod tests {
         let dict = dict_of(&store, image.reference);
         assert_eq!(dict.get_raw("Decode").and_then(Obj::as_array).map(|decode| decode.len()), Some(8));
     }
+
+    #[test]
+    fn pixels_split_into_colour_and_soft_mask_when_something_is_see_through() {
+        let opaque = Image::from_raw(2, 1, 4, &[1, 2, 3, 255, 4, 5, 6, 255]).unwrap();
+        let mut store = ObjectStore::new();
+        let image = embed_pixels(&mut store, &opaque);
+        assert_eq!((image.width, image.height), (2, 1));
+        assert!(!dict_of(&store, image.reference).has("SMask"));
+
+        let clear = Image::from_raw(2, 1, 4, &[1, 2, 3, 255, 4, 5, 6, 0]).unwrap();
+        let image = embed_pixels(&mut store, &clear);
+        let dict = dict_of(&store, image.reference);
+        let mask = dict.get_raw("SMask").and_then(Obj::as_ref_value).expect("a soft mask");
+        assert!(dict_of(&store, mask).get_raw("ColorSpace").is_some_and(|space| space.is_name("DeviceGray")));
+    }
 }

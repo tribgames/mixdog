@@ -738,6 +738,13 @@ mod tests {
     }
 
     #[test]
+    fn a_range_where_one_value_is_expected_is_refused() {
+        assert_eq!(refusal("=A1:A2+1"), "a range used where one value is expected");
+        assert_eq!(refusal("=A1:A2"), "a function that answers with an array");
+        assert_eq!(refusal("=ARRAY()"), "a function that answers with an array");
+    }
+
+    #[test]
     fn functions_read_ranges_and_error_tolerant_ones_keep_the_error() {
         assert_eq!(number("=SUM(A1:A2)"), 5.0);
         assert_eq!(number("=sum(A1:A2,10)"), 15.0);

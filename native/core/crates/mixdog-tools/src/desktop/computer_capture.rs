@@ -1075,10 +1075,6 @@ mod tests {
         value.as_object().cloned().unwrap_or_default()
     }
 
-    fn element(role: &str, x: f64, y: f64, width: f64, height: f64, value: &str, actions: &[&str]) -> Element {
-        Element { role: role.into(), value: value.into(), enabled: true, x, y, width, height, actionable: !actions.is_empty() }
-    }
-
     /// A helper that answers a window's reads: `snapshot` and the pixels as the test says, the rest as a quiet observer.
     fn window(snapshot: Value, capture: Value) -> Arc<Scripted> {
         Scripted::new(move |request| match request["action"].as_str() {

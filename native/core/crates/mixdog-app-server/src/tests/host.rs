@@ -297,14 +297,6 @@ async fn a_browser_command_given_up_is_ended_on_the_claimant_and_an_answered_one
 
 const CAPTURE: Method = Method("host/computer/capture");
 
-struct Guard(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-impl Drop for Guard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
 /// A connection that declared `declared` and sent `host/claim` listing `serves` (`None`: no list).
 async fn claimed_serving(rig: &Rig, id: u64, host_id: &str, declared: serde_json::Value, serves: Option<&[&str]>) -> super::Client {
     let mut params = json!({ "hostId": host_id });

@@ -556,8 +556,6 @@ mod tests {
         assert_eq!(opened(shown(), page).await, []);
     }
 
-    const URL: &str = "http://127.0.0.1:8765/index.html";
-
     #[tokio::test]
     async fn capture_injects_session_scratch_dir_and_decodes_bounded_inline_image() {
         let png = b"fake-png-bytes";

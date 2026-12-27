@@ -709,6 +709,35 @@ mod tests {
         (dir, manager, server, contract)
     }
 
+    /// `transcribe` dropped while it waits for the handle reply: the actor has already counted the
+    /// request, and the unreceived reply must give the count back so the idle release still runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_transcribe_cancelled_before_its_handle_reply_does_not_pin_the_child() {
+        use crate::paused_loopback::on_the_wire;
+
+        let (dir, manager, server, contract) = scripted_server(Some(Duration::from_millis(200)));
+        on_the_wire("the whisper-server start", server.ensure_ready(&contract)).await.unwrap();
+        assert_eq!(manager.servers.lock().unwrap().len(), 1);
+        let wav = dir.path().join("a.wav");
+        // One poll queues `Handle` behind the idle command in the mailbox; the future is then
+        // dropped, so the reply has no receiver.
+        let commands = server.shared.sender();
+        let (reply, answer) = oneshot::channel();
+        commands.send(Command::Handle(reply)).await.unwrap();
+        drop(answer);
+        let mut abandoned = Box::pin(server.transcribe(&wav, None, None));
+        let _ = futures::poll!(abandoned.as_mut());
+        drop(abandoned);
+        let started = tokio::time::Instant::now();
+        while started.elapsed() < Duration::from_secs(30) {
+            if manager.servers.lock().unwrap().is_empty() {
+                return;
+            }
+            mixdog_rt::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the cancelled request kept the child pinned");
+    }
+
     /// A transcription that is cancelled while it waits for the warm-up leaves the start, and the
     /// other transcription waiting on it, alone.
     #[tokio::test]

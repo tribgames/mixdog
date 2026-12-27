@@ -262,7 +262,6 @@ async fn a_host_that_dies_under_a_request_leaves_the_core_alive_and_the_next_req
 struct Live {
     judge: Arc<EffortJudgeModel>,
     listener: tokio::net::TcpListener,
-    changes: tokio::sync::watch::Receiver<u64>,
     _dir: tempfile::TempDir,
 }
 
@@ -276,9 +275,8 @@ async fn live(keep_warm: Duration) -> Option<Live> {
     let env = vec![(REPORT_ENV.to_owned(), listener.local_addr().unwrap().to_string()), (STALL_ENV.to_owned(), marker.display().to_string())];
     let clock = Arc::new(Clock::default());
     let tick = crate::tool_state::StateTick::default();
-    let changes = tick.subscribe();
     let judge = EffortJudgeModel::hosted_for(config, JudgeLanes::of(&mixdog_rt::testing::tokens()), host_launch(env), clock.clone(), keep_warm, tick);
-    Some(Live { judge, listener, changes, _dir: dir })
+    Some(Live { judge, listener, _dir: dir })
 }
 
 impl Live {
@@ -292,21 +290,6 @@ impl Live {
     /// No host has started that the test has not taken.
     fn no_host_pending(&self) -> bool {
         crate::effort_judge::worker_tests::poll_once(&mut Box::pin(self.listener.accept())).is_none()
-    }
-
-    /// Waits, on the judge's state changes, until its threads are `want`: a host that ended is counted until its
-    /// thread returned.
-    async fn threads_become(&mut self, want: (Option<u64>, usize)) {
-        let wait = async {
-            loop {
-                self.changes.borrow_and_update();
-                if self.judge.worker().threads() == want {
-                    return;
-                }
-                self.changes.changed().await.expect("the judge lives");
-            }
-        };
-        mixdog_rt::time::timeout(HANG, wait).await.unwrap_or_else(|_| panic!("waiting for threads {want:?}"));
     }
 
     /// A turn of a session with auto effort on.

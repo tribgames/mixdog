@@ -232,3 +232,18 @@ fn a_pdf_and_an_image_are_sent_as_before_whatever_the_model_hears() {
         assert_eq!(sent.get(2).cloned().unwrap_or_default(), document, "{name}");
     }
 }
+
+/// The next turn repeats the items of this one to the byte.
+#[test]
+fn the_next_turn_repeats_the_same_prefix() {
+    let first = vec![user(vec![text("hear this"), sound(), film()])];
+    let mut next = first.clone();
+    next.push(Message::new(Role::Assistant, Content::Text("Heard.".into())));
+    next.push(user(vec![text("and now?")]));
+    for (name, codec, ..) in wires() {
+        let (one, two) = (body(&codec, &request(first.clone(), BOTH)), body(&codec, &request(next.clone(), BOTH)));
+        let (one, two) = (items(&one), items(&two));
+        assert!(two.len() > one.len(), "{name}");
+        assert_eq!(serde_json::to_string(one).unwrap(), serde_json::to_string(&two[..one.len()]).unwrap(), "{name}");
+    }
+}

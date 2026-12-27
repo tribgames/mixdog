@@ -238,11 +238,6 @@ impl PathLocks {
         drop(held);
         Held { locks: self.clone(), keys: unique }
     }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.held.lock().unwrap_or_else(|e| e.into_inner()).len()
-    }
 }
 
 impl Drop for Held {
@@ -2741,18 +2736,6 @@ mod tests {
 
         fn kind(&self, entry: &tree::Asked<'_>) -> io::Result<EntryKind> {
             tree::Dirs::kind(&tree::RealDirs, entry)
-        }
-    }
-
-    /// A stream that never polls next, for the burst below: whether it was refused (its one item, at once) or holds or
-    /// waits for a slot (nothing yet).
-    fn refused(stream: &mut Box<dyn EventSource<Result<SearchMatch, FsError>>>) -> bool {
-        let next = stream.next();
-        let mut next = std::pin::pin!(next);
-        match next.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
-            std::task::Poll::Ready(Some(Err(FsError { kind: FsErrorKind::Saturated, .. }))) => true,
-            std::task::Poll::Pending => false,
-            other => panic!("unexpected {other:?}"),
         }
     }
 

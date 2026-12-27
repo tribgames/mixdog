@@ -135,8 +135,10 @@ impl ModelTraits for Traits {
 
 pub(super) struct World {
     pub(super) admin: Arc<CustomAdmin>,
+    pub(super) env: Arc<TestEnv>,
     pub(super) vault: Arc<TestVault>,
     pub(super) accounts: AccountStore,
+    pub(super) builder: Arc<DefaultProviderBuilder>,
     pub(super) config: Config,
     pub(super) refresh: Arc<CountingRefresh>,
     /// What the host wrote to its stderr.
@@ -165,7 +167,8 @@ pub(super) async fn world_over(env: HashMap<String, String>, http: Option<Arc<dy
         .await
         .unwrap();
     let vault = Arc::new(TestVault::default());
-    let env: Arc<dyn Environment> = Arc::new(TestEnv(Mutex::new(env)));
+    let test_env = Arc::new(TestEnv(Mutex::new(env)));
+    let env: Arc<dyn Environment> = test_env.clone();
     let keys = ApiKeyStore::new(vault.clone(), env.clone(), false);
     let accounts = AccountStore::new(dir.path().join("accounts"), io());
     let link = Arc::new(ReqwestLink::new(&KeepaliveSchedule::SPEC, false).unwrap());
@@ -206,7 +209,7 @@ pub(super) async fn world_over(env: HashMap<String, String>, http: Option<Arc<dy
     };
     let host = CustomHost::new(config.clone(), vault.clone(), keys.clone(), accounts.clone(), builder.clone(), env, seams);
     let refresh = Arc::new(CountingRefresh::default());
-    World { admin: CustomAdmin::new(host, refresh.clone()), vault, accounts, config, refresh, log, _dir: dir }
+    World { admin: CustomAdmin::new(host, refresh.clone()), env: test_env, vault, accounts, builder, config, refresh, log, _dir: dir }
 }
 
 /// What the scripted endpoint saw.

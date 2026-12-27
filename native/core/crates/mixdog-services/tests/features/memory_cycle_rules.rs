@@ -46,10 +46,6 @@ fn the_root_of_a_chunk_is_its_earliest_member_with_the_smallest_id_among_equals(
 
 // ---- windows ----
 
-fn session(name: &str, first: i64, count: i64) -> (String, Vec<Row>) {
-    (name.to_owned(), (first..first + count).map(|id| row(id, id, name, "x")).collect())
-}
-
 #[test]
 fn rows_are_cut_into_packets_by_count_and_by_the_source_budget() {
     let rows: Vec<Row> = (1..=5).map(|id| row(id, id, "s", "x")).collect();

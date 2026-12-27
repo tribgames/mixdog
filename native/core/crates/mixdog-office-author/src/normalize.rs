@@ -1078,6 +1078,19 @@ mod tests {
     }
 
     #[test]
+    fn a_paragraph_keeps_its_first_properties_with_hanging_punctuation_off_and_loses_the_others() {
+        let xml = "<a:p><a:pPr algn=\"l\"/><a:r><a:t>a</a:t></a:r><a:pPr algn=\"r\"/><a:r><a:t>b</a:t></a:r></a:p><a:p><a:r><a:t>c</a:t></a:r></a:p>";
+        let paragraphs = normalize_paragraph_properties(xml);
+        assert_eq!(paragraphs.removed, 1);
+        assert!(paragraphs.changed);
+        assert_eq!(
+            paragraphs.xml,
+            "<a:p><a:pPr hangingPunct=\"0\" algn=\"l\"/><a:r><a:t>a</a:t></a:r><a:r><a:t>b</a:t></a:r></a:p><a:p><a:pPr hangingPunct=\"0\"/><a:r><a:t>c</a:t></a:r></a:p>"
+        );
+        assert!(!normalize_paragraph_properties(&paragraphs.xml).changed);
+    }
+
+    #[test]
     fn the_sheet_and_the_table_of_a_merged_chart_lose_their_third_column() {
         let sheet =
             "<dimension ref=\"A1:C4\"/><row r=\"2\" spans=\"1:3\"><c r=\"A2\" t=\"s\"><v>4</v></c><c r=\"B2\"><v>0</v></c><c r=\"C2\"><v>31</v></c></row>";

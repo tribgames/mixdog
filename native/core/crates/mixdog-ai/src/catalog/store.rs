@@ -797,6 +797,10 @@ mod tests {
         assert_eq!(snapshot.status.get(&ProviderId::from("other")), Some(&ProviderStatus::Ok), "the rest of the older refresh lands");
     }
 
+    fn whole(rows: Vec<ModelRecord>, saved: bool) -> crate::catalog::SourceListing {
+        crate::catalog::SourceListing { rows, complete: true, reason: None, saved, saved_at: None, rest: None, on_published: None }
+    }
+
     /// Regression: what a listing's adapter takes on with a roster (its wires, the rows its readers describe) is taken on
     /// only when that roster is published: a result a later one overtook changes nothing, and neither does a snapshot
     /// written by v1.5.0 fail to read.

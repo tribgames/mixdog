@@ -378,7 +378,6 @@ pub async fn compose<R: Send + 'static>(
 #[cfg(test)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup builds a real repository")]
 mod tests {
-    use async_trait::async_trait;
     use mixdog_agent::env::Clock;
     use mixdog_spawn::LocalProcessManager;
 

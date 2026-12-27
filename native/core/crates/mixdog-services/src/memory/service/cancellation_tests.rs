@@ -47,6 +47,31 @@ fn memory(entered: Arc<Notify>, cancelled: Arc<AtomicUsize>, db_calls: Arc<Atomi
     LocalMemory::new(db, PathBuf::new(), recall, ingest, lane)
 }
 #[tokio::test]
+async fn action_search_cancellation_reaches_the_inflight_embedder_without_starting_sql() {
+    for query in [json!("restart"), json!(["restart", "snapshot"])] {
+        let entered = Arc::new(Notify::new());
+        let cancelled = Arc::new(AtomicUsize::new(0));
+        let db_calls = Arc::new(AtomicUsize::new(0));
+        let memory = memory(entered.clone(), cancelled.clone(), db_calls.clone());
+        let cancel = CancellationToken::new();
+        let args = json!({"action": "search", "query": query});
+        let work = async {
+            let (reply, ()) = tokio::join!(memory.memory_reply_cancellable(&args, &cancel), async {
+                entered.notified().await;
+                cancel.cancel();
+            },);
+            reply
+        };
+        let reply = tokio::time::timeout(std::time::Duration::from_secs(2), work)
+            .await
+            .expect("action search must settle on caller cancellation, without releasing the embedding otherwise");
+        assert!(reply.is_error && reply.text.contains("aborted"), "{reply:?}");
+        assert!(cancelled.load(Ordering::SeqCst) > 0, "the in-flight embedding did not observe cancellation");
+        assert_eq!(db_calls.load(Ordering::SeqCst), 0, "cancelled search must not start its hybrid SQL");
+    }
+}
+
+#[tokio::test]
 async fn an_already_cancelled_core_mutation_never_reaches_the_database() {
     let db_calls = Arc::new(AtomicUsize::new(0));
     let memory = memory(Arc::new(Notify::new()), Arc::new(AtomicUsize::new(0)), db_calls.clone());

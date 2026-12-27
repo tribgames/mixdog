@@ -2039,18 +2039,6 @@ impl StoreThreads {
         self.projector.hold(None)
     }
 
-    /// What is kept for the reads of `id`: whether its shape is, how many lists of header members, and whether its context
-    /// length entry is.
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    pub(super) fn kept_for(&self, id: &ThreadId) -> (bool, usize, bool) {
-        let cache = self.read_cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let shape = cache.shapes.contains_key(id.as_str());
-        let picked = cache.picked.get(id.as_str()).map_or(0, |by_fields| by_fields.len());
-        drop(cache);
-        (shape, picked, self.context_lens.holds(id.as_str()))
-    }
-
     /// `pick` of the folded header of a stored session's record, read without opening the thread: `threadNotFound` for an
     /// unknown or deleted one.
     fn with_header<T>(
@@ -4812,6 +4800,7 @@ fn sanitize_loaded_for_failed_cleanup(loaded: &mut super::mark_journal::Loaded, 
 #[cfg(test)]
 mod cold_window_tests {
     use super::*;
+    use mixdog_core_api::ThreadHandle;
     use serde_json::{Value, json};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

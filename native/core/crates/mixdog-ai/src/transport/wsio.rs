@@ -782,7 +782,6 @@ mod tests {
         assert_eq!(outcome.unwrap_err().code, 1009);
     }
 
-    const WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
     #[tokio::test]
     async fn a_send_stuck_on_a_full_socket_does_not_hold_up_a_receive_and_neither_shifts_a_deflate_context() {
         use futures::SinkExt;

@@ -349,14 +349,6 @@ fn a_page_input_or_its_envelope_that_is_malformed_is_refused_naming_what_is_wron
     }
 }
 
-fn stats() -> Value {
-    json!({
-        "connectionId": "abcdefghijklmnop", "generation": 2, "at": 5000, "framesReceived": 10, "framesDecoded": 9, "framesDropped": 1,
-        "totalDecodeTimeMs": 120, "codec": "video/VP8", "freezeCount": 0,
-        "candidatePair": { "localType": "host", "remoteType": "relay", "protocol": "udp", "relayProtocol": "tls", "currentRoundTripTimeMs": 30 }
-    })
-}
-
 // ---- a screen source's messages -------------------------------------------------------------------------------------------
 
 fn controller_key(first: u8) -> String {

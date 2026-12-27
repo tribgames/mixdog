@@ -195,8 +195,5 @@ async fn running_background_jobs_do_not_count_toward_shell_limit() {
     }
 }
 
-#[cfg(windows)]
-type PriorityRaw = Option<u32>;
-
 #[cfg(unix)]
 type PriorityRaw = Option<i32>;

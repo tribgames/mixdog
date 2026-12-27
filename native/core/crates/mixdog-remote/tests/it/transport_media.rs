@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -15,97 +13,11 @@ use mixdog_remote::transport::media::TransportMedia;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::Notify;
-use tokio::sync::oneshot;
 const KEY: [u8; 32] = [7; 32];
 const DEVICE: &str = "dev-1";
 
 fn pattern(offset: u64, length: usize) -> Vec<u8> {
     (0..length).map(|i| ((offset + i as u64) % 251) as u8).collect()
-}
-
-/// The leases the recorder served, by asset id: (size, mime, version, failure, fails after n reads, held).
-fn asset(id: &str) -> Option<(u64, &'static str, Option<&'static str>, Option<&'static str>, Option<u32>, bool)> {
-    Some(match id {
-        "aaaaaaaa-0001" => (200_000, "video/mp4", Some("v1"), None, None, false),
-        "aaaaaaaa-0002" => (70_000, "image/png", None, None, None, false),
-        "aaaaaaaa-0003" => (0, "text/plain", None, None, None, false),
-        "bbbbbbbb-0001" => (1000, "x/y", None, Some("file-download:changed"), None, false),
-        "bbbbbbbb-0002" => (1000, "x/y", None, Some("file-download:expired"), None, false),
-        "bbbbbbbb-0003" => (1000, "x/y", None, Some("plain"), None, false),
-        "bbbbbbbb-0004" => (200_000, "x/y", None, None, Some(1), false),
-        "dddddddd-0001" => (200_000, "video/mp4", None, None, None, true),
-        _ => return None,
-    })
-}
-
-/// The reads the leases keep pending, and the notice (shared with the link's held sends) that one more is.
-#[derive(Clone, Default)]
-struct Gate {
-    held: Arc<Mutex<VecDeque<oneshot::Sender<()>>>>,
-    changed: Arc<Notify>,
-}
-
-enum Send {
-    Value(bool),
-    Held,
-}
-
-struct LinkState {
-    room: HashMap<String, bool>,
-    default_room: bool,
-    held_mode: bool,
-    queue: VecDeque<Send>,
-    held: VecDeque<oneshot::Sender<Result<bool, ()>>>,
-    effects: Vec<Value>,
-    /// Notified when a send is kept pending: the gate's, so one wait covers sends and reads.
-    changed: Arc<Notify>,
-}
-
-struct LinkFake {
-    state: Arc<Mutex<LinkState>>,
-}
-
-#[async_trait]
-impl MediaLink for LinkFake {
-    fn can_admit(&self, stream: &str) -> bool {
-        let state = self.state.lock().unwrap();
-        state.room.get(stream).copied().unwrap_or(state.default_room)
-    }
-
-    async fn send(&self, message: Value, stream: Option<&str>, _permit: Option<Permit>, _gated: bool) -> Result<bool, ()> {
-        let next = {
-            let mut state = self.state.lock().unwrap();
-            state.effects.push(json!({ "e": "send", "stream": stream, "message": message }));
-            match state.queue.pop_front() {
-                Some(next) => next,
-                None if state.held_mode => Send::Held,
-                None => Send::Value(true),
-            }
-        };
-        match next {
-            Send::Value(sent) => Ok(sent),
-            Send::Held => {
-                let (tx, rx) = oneshot::channel();
-                let changed = {
-                    let mut state = self.state.lock().unwrap();
-                    state.held.push_back(tx);
-                    state.changed.clone()
-                };
-                changed.notify_waiters();
-                rx.await.unwrap_or(Err(()))
-            }
-        }
-    }
-
-    fn protocol_error(&self) {
-        self.state.lock().unwrap().effects.push(json!({ "e": "protocol-error", "detail": "media streams" }));
-    }
-}
-
-/// Returns once the adapter says every pump it runs has ended, is parked for room, or waits on a send or read this test keeps
-/// pending: the adapter's own resting-point events, not a clock or a count of yields.
-async fn settle(adapter: &TransportMedia<LinkFake>, state: &Arc<Mutex<LinkState>>, gate: &Gate) {
-    adapter.settled(|| state.lock().unwrap().held.len() + gate.held.lock().unwrap().len(), &gate.changed).await;
 }
 
 // ---- the permission to deliver is asked at the commit, not where the source was obtained ----

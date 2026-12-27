@@ -8,7 +8,6 @@ use std::sync::atomic::Ordering;
 use bytes::Bytes;
 use mixdog_core_api::ApprovalPresence;
 use mixdog_core_api::CoreError;
-use mixdog_core_api::DesktopPresence;
 use mixdog_core_api::FeedSource;
 use mixdog_core_api::Reply;
 use mixdog_core_api::ServerRequestSink;

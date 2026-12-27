@@ -2229,13 +2229,6 @@ impl SessionDirectory {
         lock(&self.inner.created_links).values().map(Vec::len).sum()
     }
 
-    /// Whether the work submitted under `submission` is latched as stopped in thread `id` ([`Self::latch_work`]).
-    #[cfg(any(test, feature = "test-support"))]
-    #[cfg_attr(not(test), allow(dead_code, reason = "used by this crate's unit tests"))]
-    pub(crate) fn work_latched(&self, id: &ThreadId, submission: &str) -> bool {
-        self.inner.stop_latches.latched(id, &mixdog_store::work_stops::submission(submission))
-    }
-
     /// The ids of every loaded thread (the threads this process hosts).
     pub fn loaded_ids(&self) -> Vec<ThreadId> {
         self.inner

@@ -518,3 +518,21 @@ pub fn hypgeom_cdf(k: f64, n: f64, kk: f64, pop: f64) -> R {
         }
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Exact rationals (Python fractions), p = 1/2 + 2^-53, alpha = 3/4 - 2^-53: P(X <= 1) = 1 - p^2 =
+    // alpha - 2^-106 (not reached; P(X > 1) is 2^-104 above 1 - alpha relatively, past the 2^-72 of 128 bits);
+    // p = 1/2 - 2^-54, alpha = 1/4 + 2^-54: P(X <= 0) = alpha + 2^-108 (reached).
+    #[test]
+    fn binom_reached_escalates_a_near_tie_and_never_assumes_it() {
+        let (p, a) = (0.5 + 2f64.powi(-53), 0.75 - 2f64.powi(-53));
+        let (k, n) = (int(1.0), int(2.0));
+        assert_eq!(binom_decide(&k, &n, p, a, 128), None);
+        assert_eq!(binom_decide(&k, &n, p, a, 256), Some(false));
+        assert_eq!(binom_inv(2.0, p, a, None), Ok(2.0));
+        assert_eq!(binom_decide(&int(0.0), &n, 0.5 - 2f64.powi(-54), 0.25 + 2f64.powi(-54), 256), Some(true));
+    }
+}

@@ -1029,9 +1029,6 @@ mod tests {
         fn new(now_ms: i64) -> Arc<Self> {
             Arc::new(Self(std::sync::atomic::AtomicI64::new(now_ms)))
         }
-        fn set(&self, now_ms: i64) {
-            self.0.store(now_ms, Ordering::SeqCst);
-        }
     }
     impl Clock for TestClock {
         fn now_ms(&self) -> i64 {

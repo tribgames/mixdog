@@ -48,7 +48,6 @@ fn request(method: &'static str, params: Value) -> CoreRequest {
 
 struct EditorRig {
     _dir: tempfile::TempDir,
-    root: std::path::PathBuf,
     tokens: mixdog_rt::LaneTokens,
     _service: Arc<WorkspaceService>,
     conn: MockConnection,
@@ -155,7 +154,7 @@ async fn setup_editor() -> EditorRig {
     }
     conn.drain_text();
 
-    EditorRig { _dir: dir, root, tokens, _service: service, conn }
+    EditorRig { _dir: dir, tokens, _service: service, conn }
 }
 
 #[tokio::test(flavor = "multi_thread")]

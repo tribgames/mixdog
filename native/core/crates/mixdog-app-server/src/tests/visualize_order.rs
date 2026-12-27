@@ -155,10 +155,6 @@ fn blob(client: &Client, id: i64, digest: &str) {
     client.request(id, "host/state/set", json!({ "key": "visualize", "value": { "$blobRef": digest, "as": "text" } }));
 }
 
-fn on_thread(client: &Client, id: i64, thread: &str, tag: &str) {
-    client.request(id, "host/state/set", json!({ "key": "visualize", "threadId": thread, "value": { "sessionId": "s", "reveal": true, "tab": tag } }));
-}
-
 fn tags(of: &[&str]) -> Vec<String> {
     of.iter().map(|tag| (*tag).to_owned()).collect()
 }

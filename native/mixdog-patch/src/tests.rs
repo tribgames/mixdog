@@ -373,6 +373,18 @@ fn edit2_overlapping_ambiguity_rejected() {
 }
 
 #[test]
+fn preserve_eol_matches_slice() {
+    // multiline slice with CRLF: LF replacement upgraded to CRLF
+    assert_eq!(preserve_eol(b"a\nb", b"x\r\ny", b"x\r\ny\r\n"), b"a\r\nb");
+    // LF slice: untouched
+    assert_eq!(preserve_eol(b"a\nb", b"x\ny", b"x\ny"), b"a\nb");
+    // single-line slice in pure-CRLF file: LF -> CRLF
+    assert_eq!(preserve_eol(b"a\nb", b"word", b"l1\r\nl2\r\n"), b"a\r\nb");
+    // single-line slice in LF file: untouched (no mixed-EOL synthesis)
+    assert_eq!(preserve_eol(b"a\nb", b"word", b"l1\nl2\n"), b"a\nb");
+}
+
+#[test]
 fn edit2_replace_all_collects_all() {
     let (tier, spans) = locate_invariant_safe_spans("x x x", "x", true).unwrap();
     assert_eq!(tier, EditTier::Exact);

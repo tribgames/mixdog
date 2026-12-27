@@ -1224,15 +1224,6 @@ mod tests {
         }
     }
 
-    struct Silent;
-
-    #[async_trait]
-    impl EventSource<ProcessEvent> for Silent {
-        async fn next(&mut self) -> Option<ProcessEvent> {
-            std::future::pending().await
-        }
-    }
-
     #[tokio::test]
     async fn dropped_request_and_forgotten_sent_ids_are_cleaned_up_without_breaking_on_late_answers() {
         let _ = mixdog_rt::testing::tokens();
@@ -1321,6 +1312,55 @@ mod tests {
         // Unissued ids (0 or past issued range) still break off the connection.
         connection.dispatch(json!({ "jsonrpc": "2.0", "id": 0, "result": {} }), &out_tx);
         assert!(killed.load(Ordering::SeqCst), "id 0 must still break off the connection");
+
+        drop(event_tx);
+        let _ = incoming.recv().await;
+    }
+
+    /// Removing an id from `sent` and inserting it into `abandoned` happen under one lock,
+    /// so a concurrent response dispatch can never fall between them and call `break_off`.
+    #[tokio::test]
+    async fn concurrent_forget_sent_and_dispatch_has_no_race_window() {
+        let _ = mixdog_rt::testing::tokens();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let processes: Arc<dyn ProcessManager> = Arc::new(ScriptedProcesses { events: Mutex::new(Some(event_rx)), killed: killed.clone() });
+        let cwd = AbsPath::new(std::env::current_dir().expect("cwd")).expect("abs cwd");
+        let (connection, mut incoming) = Connection::start(
+            processes,
+            Launch { program: "fake".into(), args: Vec::new(), env: Vec::new(), env_remove: Vec::new(), cwd, no_child_processes: false },
+        )
+        .await
+        .expect("connection");
+
+        let rounds = 400u64;
+        let mut ids = Vec::with_capacity(rounds as usize);
+        for _ in 0..rounds {
+            ids.push(connection.send("session/prompt", json!({})).await.expect("send"));
+        }
+
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let conn_forget = connection.clone();
+        let ids_forget = ids.clone();
+        let b1 = barrier.clone();
+        let t1 = std::thread::spawn(move || {
+            b1.wait();
+            for id in ids_forget {
+                conn_forget.forget_sent(id);
+            }
+        });
+        let conn_dispatch = connection.clone();
+        let b2 = barrier.clone();
+        let t2 = std::thread::spawn(move || {
+            b2.wait();
+            for id in ids {
+                conn_dispatch.dispatch(json!({ "jsonrpc": "2.0", "id": id, "result": {} }), &out_tx);
+            }
+        });
+        t1.join().expect("forget thread");
+        t2.join().expect("dispatch thread");
+        assert!(!killed.load(Ordering::SeqCst), "concurrent forget_sent and dispatch must never fall into a race window");
 
         drop(event_tx);
         let _ = incoming.recv().await;

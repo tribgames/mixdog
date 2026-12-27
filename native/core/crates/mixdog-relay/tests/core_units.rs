@@ -1,7 +1,5 @@
 //! The shared ground of the relay: JavaScript-compatible string and JSON rules, the rate limiter, routing ids, close codes, the configuration defaults and the log lines.
 
-use std::collections::BTreeMap;
-
 use mixdog_relay::close_codes as codes;
 use mixdog_relay::ids::is_routing_id;
 use mixdog_relay::rate_limit::RateLimiter;
@@ -66,10 +64,6 @@ fn every_close_a_peer_can_receive_has_its_published_code_and_reason() {
 }
 
 // ---- config.rs ----
-
-fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
-    pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect()
-}
 
 // ---- logline.rs ----
 

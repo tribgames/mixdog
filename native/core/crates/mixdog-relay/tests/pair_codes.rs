@@ -82,6 +82,14 @@ fn a_code_expires_after_five_minutes_and_a_new_lease_replaces_the_old_without_ex
 }
 
 #[test]
+fn clear_withdraws_the_live_code_of_a_device() {
+    let mut codes = PairCodes::new();
+    let code = issue(&mut codes, 1, T0);
+    codes.clear(&device(1));
+    assert_eq!(resolve(&mut codes, &code, "ip", T0), Resolve::Invalid);
+}
+
+#[test]
 fn callers_cannot_choose_codes_malformed_leases_are_refused_and_issued_codes_are_distinct() {
     let mut codes = PairCodes::new();
     for bad in [Some("short"), Some("has space!!"), Some("123456x"), None] {

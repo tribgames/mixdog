@@ -81,48 +81,6 @@ pub(super) fn int(value: Option<&Value>) -> Option<i64> {
 }
 
 impl Frame {
-    /// The frame a capture reply carries (snake_case `CaptureFrame` fields, `input_idle_state` as the helper reports it);
-    /// `None` when the reply has no usable geometry.
-    #[cfg_attr(not(test), expect(dead_code, reason = "core-capture-flow reads frames from capture replies"))]
-    pub(super) fn from_json(value: &Value) -> Option<Frame> {
-        let fields = value.as_object()?;
-        let id = fields.get("id").or_else(|| fields.get("frame_id")).and_then(Value::as_str).filter(|id| !id.is_empty())?;
-        let (physical_width, physical_height) = (int(fields.get("physical_width"))?, int(fields.get("physical_height"))?);
-        let (capture_width, capture_height) = (int(fields.get("capture_width"))?, int(fields.get("capture_height"))?);
-        if physical_width <= 0 || physical_height <= 0 || capture_width <= 0 || capture_height <= 0 {
-            return None;
-        }
-        let idle = fields.get("input_idle_state").and_then(Value::as_object).and_then(|idle| {
-            let monitor = idle.get("monitor").filter(|m| m.is_string() || m.is_number())?.clone();
-            Some(InputIdle {
-                ready: idle.get("ready").and_then(Value::as_bool).unwrap_or(false),
-                monitor,
-                sequence: int(idle.get("sequence"))?,
-                reason: idle.get("reason").and_then(Value::as_str).map(str::to_string),
-            })
-        });
-        let space = match fields.get("coordinate_space").and_then(Value::as_str) {
-            Some("normalized_1000") => CoordinateSpace::Normalized1000,
-            _ => CoordinateSpace::FramePixels,
-        };
-        Some(Frame {
-            id: id.to_string(),
-            window_id: fields.get("window_id").and_then(Value::as_str).filter(|w| !w.is_empty()).map(str::to_string),
-            related_window_ids: fields
-                .get("related_window_ids")
-                .and_then(Value::as_array)
-                .map(|ids| ids.iter().filter_map(Value::as_str).map(str::to_string).collect()),
-            origin_x: int(fields.get("origin_x")).unwrap_or(0),
-            origin_y: int(fields.get("origin_y")).unwrap_or(0),
-            physical_width,
-            physical_height,
-            capture_width,
-            capture_height,
-            space,
-            idle,
-        })
-    }
-
     /// `framePoint`: a frame-bound point in `space` as the physical screen pixel it covers.
     /// Frame-pixel coordinates round halves up (as `Math.round`); normalized `0..999` coordinates
     /// floor so `999` always lands inside `0..physical-1` on frames smaller than 1000 px.

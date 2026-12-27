@@ -2,6 +2,38 @@
 
 use super::*;
 
+/// The ports' header seam: `thread/header/patch` is one durable `meta` record and
+/// `thread/header/read` answers the acked header; a connection may do neither.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_header_is_patched_and_read_through_the_ports_seam_only() {
+    use crate::session::thread_state::SessionThreads;
+    use mixdog_core_ports::ports::threads::ThreadState;
+    let rig = Rig::new();
+    let directory = Arc::new(SessionDirectory::new(rig.deps()));
+    let handle = start_thread(&directory).await;
+    let threads = SessionThreads::new(directory.clone());
+    let mut set = serde_json::Map::new();
+    set.insert("pendingRoute".into(), json!({ "provider": "p", "model": "m" }));
+    set.insert("title".into(), json!("held"));
+    threads.patch_header(&handle.id, set, Vec::new()).await.expect("patch");
+    let header = threads.header(&handle.id).await.expect("read");
+    assert_eq!(header["pendingRoute"], json!({ "provider": "p", "model": "m" }));
+    assert!(rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(
+        record,
+        mixdog_store::schema::record::Record::Meta(meta)
+            if matches!(&meta.change, mixdog_store::schema::blob::Slot::Inline(c) if c.set.contains_key("pendingRoute"))
+    )));
+    threads.patch_header(&handle.id, serde_json::Map::new(), vec!["pendingRoute".into()]).await.expect("unset");
+    let header = threads.header(&handle.id).await.expect("read");
+    assert!(!header.contains_key("pendingRoute"));
+    assert_eq!(header["title"], "held");
+
+    for method in ["thread/header/patch", "thread/header/read"] {
+        let refused = handle.request(request(method, json!({ "threadId": handle.id, "set": { "x": 1 } }), "op-x")).await;
+        assert!(matches!(refused, Err(CoreError::InvalidParams { .. })), "{method}: {refused:?}");
+    }
+}
+
 /// `HeaderUpdates`: an update runs on the thread's actor, on the header as it stands, so
 /// concurrent updates and patches neither lose a write nor retry: twenty updates that each add one
 /// to a counter they read leave twenty more, beside a patch made in between.

@@ -8,7 +8,6 @@ use mixdog_core_api::CoreError;
 use mixdog_core_api::CoreRequest;
 use mixdog_core_api::DomainService;
 use mixdog_core_api::Reply;
-use mixdog_core_api::ThreadHandle;
 use mixdog_core_api::call::CallContext;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
@@ -87,9 +86,7 @@ struct World {
     rig: Rig,
     directory: Arc<SessionDirectory>,
     service: Arc<McpService>,
-    timeline: EventLog,
     park: Arc<Park>,
-    queued: Arc<Notify>,
     method: &'static str,
 }
 
@@ -126,7 +123,7 @@ impl World {
         let queued = Arc::new(Notify::new());
         let toasts = Arc::new(Watched { directory: directory.clone(), queued: queued.clone() });
         let service = Arc::new(scripted::service(script, timeline.clone(), Some(park.clone()), toasts));
-        Self { rig, directory, service, timeline, park, queued, method }
+        Self { rig, directory, service, park, method }
     }
 
     /// The call `/mcp ...` makes on `thread`: `{result}` or `{error}`.

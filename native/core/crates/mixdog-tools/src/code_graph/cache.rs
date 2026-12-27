@@ -370,12 +370,6 @@ impl Ledger {
         self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).latest.retain(|path, _| !path.starts_with(&prefix));
     }
 
-    /// How many paths have a revision.
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).latest.len()
-    }
-
     /// Latest published ledger revision, read lock-free so callers entering `single_flight`
     /// never block behind a write holding `state`.
     pub(super) fn revision(&self) -> u64 {
@@ -1601,15 +1595,6 @@ impl GraphCache {
         self.roots.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(key.to_owned()).or_insert_with(|| Arc::new(RootFlight::default())).clone()
     }
 
-    /// The warm of a project: loads its graph only when the same admission rule that would keep it says it is kept.
-    /// What the rule needs is a graph's weight, which only a built graph has: the note of the root's last build
-    /// (kept across restarts) gives it for the files the root has now, and no note for the current files means no
-    /// speculative work: the first foreground query builds and records.
-    #[cfg(test)]
-    pub(super) fn prewarm(&self, root: &Path) {
-        self.prewarm_with_cancel(root, None);
-    }
-
     pub(super) fn prewarm_with_cancel(&self, root: &Path, cancel: Option<&AtomicBool>) {
         if is_cancelled(cancel) {
             return;
@@ -1770,12 +1755,6 @@ impl GraphCache {
     #[cfg(test)]
     pub(super) fn hold_root(&self, root: &Path) -> Arc<Mutex<()>> {
         self.root_flight(&identity_key(root).unwrap()).turn.clone()
-    }
-
-    #[cfg(test)]
-    pub(super) fn with_clock(mut self, clock_ms: Arc<AtomicU64>) -> Self {
-        self.clock_ms = Some(clock_ms);
-        self
     }
 
     #[cfg(test)]

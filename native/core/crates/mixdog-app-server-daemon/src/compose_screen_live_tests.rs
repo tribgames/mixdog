@@ -135,10 +135,6 @@ impl Screens {
     fn capturing(frames: Vec<VideoFrame>) -> Arc<Self> {
         Arc::new(Self { capture: Mutex::new(Some(Ok(Box::new(Pictures(frames.into()))))) })
     }
-
-    fn refusing() -> Arc<Self> {
-        Arc::new(Self { capture: Mutex::new(Some(Err("the display cannot be captured".to_owned()))) })
-    }
 }
 
 #[async_trait]

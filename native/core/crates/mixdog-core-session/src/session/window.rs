@@ -244,11 +244,6 @@ impl Calls {
         self.by_id.len() + self.ahead.len()
     }
 
-    #[cfg(test)]
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
-    }
-
     fn held(&self, item: &ThreadItem) -> Option<&Call> {
         let ThreadItem::ToolCall { run, .. } = item else { return None };
         // A result the records store is the call's own, whatever was shown ahead of it.

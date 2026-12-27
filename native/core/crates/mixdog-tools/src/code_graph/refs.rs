@@ -259,13 +259,6 @@ fn sort_entries(entries: &mut [Entry], by_caller: bool) {
 }
 
 #[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct RefScanStats {
-    pub files_read: usize,
-    pub entries_built: usize,
-}
-
-#[cfg(test)]
 #[derive(Default)]
 struct RefScanCounters {
     files_read: std::sync::atomic::AtomicUsize,
@@ -480,24 +473,6 @@ pub(super) fn format_references(graph: &Graph, symbol: &str, language: Option<&s
         #[cfg(test)]
         None,
     )
-}
-
-#[cfg(test)]
-pub(super) fn format_references_with_stats(
-    graph: &Graph,
-    symbol: &str,
-    language: Option<&str>,
-    scope: Scope<'_>,
-    limit: usize,
-    page: usize,
-) -> (String, RefScanStats) {
-    let counters = RefScanCounters::default();
-    let out = format_references_impl(graph, symbol, language, scope, limit, page, Some(&counters));
-    let stats = RefScanStats {
-        files_read: counters.files_read.load(std::sync::atomic::Ordering::Relaxed),
-        entries_built: counters.entries_built.load(std::sync::atomic::Ordering::Relaxed),
-    };
-    (out, stats)
 }
 
 fn format_references_impl(

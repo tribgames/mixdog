@@ -351,3 +351,127 @@ async fn compaction_guard_resets_on_kept_retry_partial_text_only_when_standalone
         assert_eq!(compactor.requests.lock().unwrap().len(), 2, "retracted draft must not reset streak");
     }
 }
+
+/// Defect caught (item 2): `apply_patch` with `dry_run: true` previously reset `CompactionGuard` as an edit,
+/// while a committed-change signal (`uiDiff`) on a tool result was ignored.
+#[tokio::test]
+async fn compaction_guard_excludes_dry_run_apply_patch_and_counts_ui_diff() {
+    struct DiffTool(ToolSpec, Option<String>);
+    #[async_trait]
+    impl Tool for DiffTool {
+        fn spec(&self) -> &ToolSpec {
+            &self.0
+        }
+        async fn call(&self, _: &ToolContext, _: JsonValue) -> ToolOutcome {
+            Ok(ToolOutput { parts: vec![ToolPart::Text("ok".into())], meta: self.1.as_ref().map(|diff| json!({ "uiDiff": diff })), ..ToolOutput::default() })
+        }
+    }
+
+    // Part 1: `apply_patch` with `dry_run: true` does not count as progress (trips at limit = 2).
+    {
+        let mut h = Harness::new(vec![
+            turn(vec![call("c1", "apply_patch", json!({ "patch": "*** Begin Patch", "dry_run": true })), done(StopReason::ToolUse)]),
+            turn(vec![call("c2", "apply_patch", json!({ "patch": "*** Begin Patch", "dry_run": true })), done(StopReason::ToolUse)]),
+            turn(vec![call("c3", "apply_patch", json!({ "patch": "*** Begin Patch", "dry_run": true })), done(StopReason::ToolUse)]),
+            turn(vec![text("done"), done(StopReason::EndTurn)]),
+        ]);
+        let compactor = Arc::new(Compactor100::default());
+        h.compactor = Some(compactor.clone());
+        let mut cfg = config();
+        cfg.compact =
+            Some(CompactSettings { auto: true, context_window: Some(1_000), auto_limit: Some(400), token_calibration: 1.0, ..CompactSettings::default() });
+        let messages: Vec<AgentMessage> = (0..5).map(|i| AgentMessage::user(format!("m{i}"))).collect();
+        let patch_spec = Echo::named("apply_patch").spec().clone();
+
+        finish(h.run(cfg, vec![Arc::new(DiffTool(patch_spec, None))], messages).with_compaction_limit(2)).await;
+        assert_eq!(compactor.requests.lock().unwrap().len(), 2, "dry-run apply_patch must not reset the guard");
+        assert!(h.observer.events().iter().any(|event| matches!(
+            event,
+            RunEvent::Stage(Stage::CodedNotice { notice, .. }) if notice.code == "compaction-limit-reached"
+        )));
+    }
+
+    // Part 2: A tool result carrying a committed `uiDiff` counts as progress even when not in the name allowlist.
+    {
+        let mut h = Harness::new(vec![
+            turn(vec![call("c1", "custom_writer", json!({})), done(StopReason::ToolUse)]),
+            turn(vec![call("c2", "custom_writer", json!({})), done(StopReason::ToolUse)]),
+            turn(vec![call("c3", "custom_writer", json!({})), done(StopReason::ToolUse)]),
+            turn(vec![text("done"), done(StopReason::EndTurn)]),
+        ]);
+        let compactor = Arc::new(Compactor100::default());
+        h.compactor = Some(compactor.clone());
+        let mut cfg = config();
+        cfg.compact =
+            Some(CompactSettings { auto: true, context_window: Some(1_000), auto_limit: Some(400), token_calibration: 1.0, ..CompactSettings::default() });
+        let messages: Vec<AgentMessage> = (0..5).map(|i| AgentMessage::user(format!("m{i}"))).collect();
+        let writer_spec = Echo::named("custom_writer").spec().clone();
+
+        finish(h.run(cfg, vec![Arc::new(DiffTool(writer_spec, Some("@@ -1 +1 @@\n-old\n+new".into())))], messages).with_compaction_limit(2)).await;
+        assert_eq!(compactor.requests.lock().unwrap().len(), 3, "committed uiDiff must reset the guard past limit = 2 (sends 1, 2, 4 cross 400)");
+        assert!(!h.observer.events().iter().any(|event| matches!(
+            event,
+            RunEvent::Stage(Stage::CodedNotice { notice, .. }) if notice.code == "compaction-limit-reached"
+        )));
+    }
+}
+
+/// Defect caught (item 3): a completed compaction attempt that returns `skipped: true` escaped the guard,
+/// and a fold failure after charging skipped emitting the one-shot stop notice.
+#[tokio::test]
+async fn compaction_guard_charges_skipped_attempts_and_emits_notice_before_fold_error() {
+    // Part 1: A preview where `reduces` is false does not charge, while invoked `skipped: true` passes do charge and trip the guard.
+    {
+        let mut h = Harness::new(vec![
+            turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]),
+            turn(vec![call("c2", "echo", json!({})), done(StopReason::ToolUse)]),
+            turn(vec![call("c3", "echo", json!({})), done(StopReason::ToolUse)]),
+            turn(vec![text("done"), done(StopReason::EndTurn)]),
+        ]);
+        let compactor = Arc::new(Compactor100 { skip: true, ..Default::default() });
+        h.compactor = Some(compactor.clone());
+        let mut cfg = config();
+        cfg.compact =
+            Some(CompactSettings { auto: true, context_window: Some(1_000), auto_limit: Some(100), token_calibration: 1.0, ..CompactSettings::default() });
+        // Start with 2 messages: round 1 preview (`reduces: len > 2`) is false and must not charge.
+        // Rounds 2 and 3 have 4 and 6 messages: both invoke `compact()`, get `skipped: true`, charge, and trip at limit = 2.
+        // Round 4 sees the stopped guard and does not invoke `compact()`.
+        let messages = vec![AgentMessage::user("m0"), AgentMessage::user("m1")];
+
+        let output = finish(h.run(cfg, vec![Echo::tool()], messages).with_compaction_limit(2)).await;
+        assert_eq!(output.response.content, "done");
+        assert_eq!(compactor.requests.lock().unwrap().len(), 2, "preview must not charge; 2 skipped invocations must trip limit = 2");
+        let notices: Vec<_> = h
+            .observer
+            .events()
+            .into_iter()
+            .filter(|event| matches!(event, RunEvent::Stage(Stage::CodedNotice { notice, .. }) if notice.code == "compaction-limit-reached"))
+            .collect();
+        assert_eq!(notices.len(), 1, "stop notice must emit once when the 2nd skipped pass trips the guard");
+    }
+
+    // Part 2: When `fold_compacted` fails after the compaction that trips the guard, the one-shot notice still emits.
+    {
+        let mut h = Harness::new(vec![turn(vec![text("never reached"), done(StopReason::EndTurn)])]);
+        h.compactor = Some(Arc::new(Compactor100::default()));
+        h.mcp = Some(Arc::new(FailingFoldMcp));
+        let mut cfg = config();
+        cfg.compact =
+            Some(CompactSettings { auto: true, context_window: Some(1_000), auto_limit: Some(400), token_calibration: 1.0, ..CompactSettings::default() });
+        let messages: Vec<AgentMessage> = (0..5).map(|i| AgentMessage::user(format!("m{i}"))).collect();
+
+        let err = h.run(cfg, vec![Echo::tool()], messages).with_compaction_limit(1).run().await.expect_err("fold failure must surface");
+        assert!(format!("{}", err.error).contains("the prompt could not be composed"), "{:?}", err.error);
+        let notices: Vec<_> = h
+            .observer
+            .events()
+            .into_iter()
+            .filter(|event| matches!(event, RunEvent::Stage(Stage::CodedNotice { notice, .. }) if notice.code == "compaction-limit-reached"))
+            .collect();
+        assert_eq!(notices.len(), 1, "one-shot stop notice must emit at the charge point before fold failure returns");
+        assert!(
+            !err.transcript.iter().any(|m| m.text().contains(mixdog_agent::limits::COMPACTION_LIMIT_MODEL_NOTICE)),
+            "must not inject model notice when fold failure ends the turn with no further request"
+        );
+    }
+}

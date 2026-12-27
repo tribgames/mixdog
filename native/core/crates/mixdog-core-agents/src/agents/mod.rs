@@ -46,7 +46,7 @@ pub use connector_api::AgentConnectors;
 pub use connector_api::ConnectorCatalog;
 pub use connector_api::McpConnectors;
 pub use contact_ids::ContactIds;
-pub use greetings::{AgentGreetings, GreetAgent, GreetingDeps};
+pub use greetings::{AgentGreetings, GreetAgent, GreetingDeps, agent_greeting_kickoff};
 pub use home_api::{AgentHomeService, AgentHomeSessions, AgentMemoryHost, DepError, HOME_METHODS, HomeDeps, MemoryRuntime};
 pub use lead::LeadAppearance;
 pub use lead::PERSONA_FILE;

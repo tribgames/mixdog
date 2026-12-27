@@ -544,6 +544,15 @@ Loaded skill: alpha
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_cannot_call_skill_selects_nothing() {
+    let golden = golden();
+    let (selector, tool) = selector(&golden, Some("Skill is not available here"), false);
+    let mut transcript = Vec::new();
+    selector.select(&Content::Text("$alpha".to_owned().into()), false, true, &mut transcript).await;
+    assert!(transcript.is_empty() && tool.calls.lock().unwrap().is_empty());
+}
+
 /// A skill whose SKILL.md sets `disable-model-invocation: true` is missing from the model's skill list, its name and text with
 /// it; the model's own call and a message the person did not type (another agent's, the runtime's) naming it are refused with
 /// the reason, while the user's explicit selection in a message they typed loads it through the real `Skill` tool, after which

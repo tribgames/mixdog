@@ -461,10 +461,6 @@ fn preview_format(file: &Path) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn pages(value: Value) -> Result<Vec<u64>, String> {
-        requested_pages(Some(&value)).map_err(|e| e.message)
-    }
-
     #[test]
     fn a_password_is_text_of_at_most_255_characters() {
         let long = "x".repeat(256);

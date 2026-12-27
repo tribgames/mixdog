@@ -57,10 +57,6 @@ impl PushService {
         Arc::new(Self { requests: Mutex::new(Vec::new()), status: AtomicU16::new(201) })
     }
 
-    fn respond(&self, status: u16) {
-        self.status.store(status, Ordering::SeqCst);
-    }
-
     fn posted(&self) -> Vec<PushRequest> {
         self.requests.lock().unwrap().clone()
     }

@@ -71,6 +71,8 @@ impl ModelStream for GateStream {
     fn delivery(&self) -> DeliveryState {
         DeliveryState::Accepted
     }
+
+    fn on_wire_left(&mut self, _: Arc<dyn Fn() + Send + Sync>) {}
 }
 
 struct OneStream {

@@ -1078,6 +1078,10 @@ mod tests {
 
     use super::*;
 
+    fn known(name: &str) -> bool {
+        ["click", "fill", "press", "upload", "sequence", "navigate", "snapshot", "type", "read", "hover", "evaluate"].contains(&name)
+    }
+
     fn policy() -> ActionPolicy {
         ActionPolicy::from_env(None, None, None, known)
     }

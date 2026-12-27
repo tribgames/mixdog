@@ -107,6 +107,19 @@ fn after_a_carrier_fails_its_records_wait_out_the_hold_skip_what_a_selective_ack
 }
 
 #[test]
+fn a_repair_after_a_selective_ack_makes_the_record_due_again() {
+    let mut sender = sender_with(3);
+    for sequence in 1..=3 {
+        sender.mark_sent(sequence, "relay", 0);
+    }
+    assert_eq!(sender.acknowledge(&ack(0, &[(2, 2)], 1), 10), Ok(0));
+    assert_eq!(sender.carrier_failed("relay", 20, 0.0), 3);
+    assert_eq!(sequences(&sender.due(20, 1e9)), vec![1, 3]);
+    assert_eq!(sender.repair(&repair(&[2], 2)), 1);
+    assert_eq!(sequences(&sender.due(20, 1e9)), vec![1, 2, 3]);
+}
+
+#[test]
 fn a_session_with_records_unacknowledged_for_a_minute_is_expired_and_one_fully_acknowledged_is_not() {
     let mut sender = sender_with(1);
     sender.mark_sent(1, "relay", 0);
@@ -218,6 +231,18 @@ fn a_ping_naming_the_last_record_reveals_a_lost_final_record() {
     receiver.probe(2, 0);
     assert_eq!(receiver.repair_due(50, &Rtt), Vec::<u64>::new());
     assert_eq!(receiver.repair_due(100, &Rtt), vec![1, 2]);
+}
+
+#[test]
+fn a_stalled_assembly_is_evicted_and_asked_for_again() {
+    let mut receiver = Receiver::new();
+    let total = (CHUNK_BYTES + 50) as u32;
+    let half = RecordMessage::Chunk { sequence: 2, index: 0, count: 2, total, data: app_box(2, CHUNK_BYTES) };
+    assert_eq!(receiver.accept(&half, 0), AcceptResult::Buffered);
+    assert_eq!(receiver.sweep(5_999, 6_000.0), 0);
+    assert_eq!(receiver.sweep(6_000, 6_000.0), 1);
+    assert_eq!(receiver.stats().evicted, 1);
+    assert_eq!(receiver.repair_due(6_000, &Rtt), vec![1, 2], "the evicted record, and the one before it that never came");
 }
 
 #[test]

@@ -438,8 +438,6 @@ mod telemetry_work_tests {
     use std::sync::atomic::AtomicU64;
     use std::sync::atomic::Ordering;
 
-    use mixdog_core_session::session::CoreWork;
-
     use super::*;
     use crate::telemetry::WorkCounts;
 
@@ -1107,19 +1105,7 @@ fn register_stop_steps(
 
 /// Every scope the composition asks an op gate for must be in `OP_SCOPES`, or `compose` fails at startup with "the op gate of `<scope>` was not passed".
 #[cfg(test)]
-mod op_scope_tests {
-    fn asked(source: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut rest = source;
-        while let Some(at) = rest.find(".scopes(\"") {
-            rest = &rest[at + ".scopes(\"".len()..];
-            if let Some(end) = rest.find('"') {
-                out.push(rest[..end].to_owned());
-            }
-        }
-        out
-    }
-}
+mod op_scope_tests {}
 /// What Node's process `exit` hooks write before the process ends (`flushGatewayUsageEventsSync` in `route-meta.mjs`, `flushDaemonLogsSync`
 /// in `daemon.mjs`): the last gateway usage batch, then the queued log tail. The release procedure calls it on every path, a stuck step included.
 pub(crate) async fn flush_at_exit(log: &crate::daemon_log::DaemonLog, usage: &mixdog_core_session::session::gateway_usage::GatewayUsage) {

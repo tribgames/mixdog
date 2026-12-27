@@ -593,7 +593,6 @@ struct World {
     apps: ScriptedApplications,
     dir: PathBuf,
     out: Emitter,
-    stdout: Shared,
 }
 
 impl Drop for World {
@@ -877,8 +876,8 @@ fn a_workbook_render_fits_only_the_sheets_without_a_fit_of_their_own_and_puts_ea
 }
 impl World {
     fn new(name: &str) -> World {
-        let (out, stdout, _) = emitter();
-        World { platform: Rc::new(FakePlatform::new()), apps: ScriptedApplications::new(), dir: scratch(name), out, stdout }
+        let (out, _, _) = emitter();
+        World { platform: Rc::new(FakePlatform::new()), apps: ScriptedApplications::new(), dir: scratch(name), out }
     }
 
     fn word_session(&mut self, log: &Log, path: &str) -> (SessionState, Fake) {

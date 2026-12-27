@@ -344,9 +344,7 @@ async fn an_open_held_back_beside_a_working_turn(opener: Opener, traffic: bool) 
     assert_eq!(still, (true, false, 1), "{opener:?}: the silence ended the working turn's session or its server: {:?}", world.log());
     assert_eq!(completed_text(&ended), "working done", "{opener:?}");
     assert!(!opened.is_empty(), "{opener:?}");
-    if let Opener::Chat = opener {
-        assert!(opened.starts_with(&format!("session=sess-{held} resumed=false")), "{opened}");
-    }
+    assert!(opened.starts_with(&format!("session=sess-{held} resumed=false")), "{opened}");
     let asked = |line: &str| world.log().iter().filter(|logged| *logged == line).count();
     assert_eq!(asked("session/new"), held.parse::<usize>().expect("a number"), "{opener:?}: {:?}", world.log());
     assert_eq!(asked("session/prompt sess-1"), 1, "{opener:?}: {:?}", world.log());

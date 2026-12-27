@@ -523,7 +523,6 @@ mod model_proxy_tests {
 mod discovery_publication_tests {
     use std::sync::Arc;
     use std::sync::Mutex;
-    use std::sync::mpsc;
 
     use super::*;
     use crate::discovery::CoreSection;

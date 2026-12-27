@@ -76,10 +76,6 @@ impl Recorder {
     fn requests(&self) -> Vec<HttpRequest> {
         self.seen.lock().unwrap().clone()
     }
-
-    fn closes(&self) -> usize {
-        self.closes.load(Ordering::SeqCst)
-    }
 }
 
 impl HttpTransport for Recorder {

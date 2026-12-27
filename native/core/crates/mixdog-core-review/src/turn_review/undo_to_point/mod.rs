@@ -139,6 +139,31 @@ fn fs_check_error_refusal(err: FsCheckError) -> (UndoToPointRefusalReason, Strin
     }
 }
 
+#[cfg(test)]
+mod fs_refusal_tests {
+    use super::*;
+
+    /// Defect 4: a refused filesystem (overlayfs, WSL drvfs, network share, FAT) must map to
+    /// `UnsupportedFilesystem`, never `UnsafeReplacement`.
+    #[test]
+    fn refused_filesystem_maps_to_unsupported_filesystem_not_unsafe_replacement() {
+        let win_err = fs_ops::check_windows_volume_eligibility(r"C:\repo", fs_ops::WIN_DRIVE_REMOTE, "NTFS").unwrap_err();
+        assert_eq!(fs_check_error_refusal(win_err).0, UndoToPointRefusalReason::UnsupportedFilesystem);
+
+        let fat_err = fs_ops::check_windows_volume_eligibility(r"E:\repo", fs_ops::WIN_DRIVE_FIXED, "FAT32").unwrap_err();
+        assert_eq!(fs_check_error_refusal(fat_err).0, UndoToPointRefusalReason::UnsupportedFilesystem);
+
+        let drvfs_err = fs_ops::check_linux_fs_magic(0x0102_1997).unwrap_err();
+        assert_eq!(fs_check_error_refusal(drvfs_err).0, UndoToPointRefusalReason::UnsupportedFilesystem);
+
+        let path_err = FsCheckError::UnsafePath("target is a symlink".into());
+        assert_eq!(fs_check_error_refusal(path_err).0, UndoToPointRefusalReason::UnsafeReplacement);
+
+        let io_err = FsCheckError::Io("permission denied".into());
+        assert_eq!(fs_check_error_refusal(io_err).0, UndoToPointRefusalReason::RootUnavailable);
+    }
+}
+
 fn revision_u64(record: &Obj) -> u64 {
     let n = obj_f64(record, "revision");
     if n.is_finite() && n >= 0.0 { n as u64 } else { 0 }

@@ -18,7 +18,6 @@ use mixdog_agent::compact::pressure::Route;
 use mixdog_agent::compact::pressure::Settled;
 use mixdog_agent::compact::pressure::StatusInput;
 use mixdog_agent::compact::pressure::TerminalUsage;
-use mixdog_agent::compact::pressure::TextCounter;
 use mixdog_agent::compact::pressure::TranscriptSigner;
 use mixdog_agent::compact::pressure::check_change;
 use mixdog_agent::compact::pressure::compaction_plan;
@@ -417,10 +416,6 @@ fn annotations(_: &str) -> ToolAnnotations {
     ToolAnnotations::default()
 }
 
-fn inspected(input: &StatusInput<'_>, counter: Option<&TextCounter<'_>>) -> Value {
-    Inspections::new().attach(context_status(input), input, &annotations, Some(&json!({ "inspect": true })), counter, &[])
-}
-
 /// A session whose provider read 400 tokens for the first three of `messages`.
 fn read_at_400(signer: &TranscriptSigner<'_>, messages: &[AgentMessage]) -> Header {
     header(json!({
@@ -428,10 +423,6 @@ fn read_at_400(signer: &TranscriptSigner<'_>, messages: &[AgentMessage]) -> Head
         "contextPressureBaselineTokens": 400, "contextPressureBaselineMessageCount": 3, "contextPressureBaselinePrefixSignature": signer.exact(&messages[..3]),
         "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
     }))
-}
-
-fn row(id: &str, category: &str, group: &str, label: &str) -> (String, String, String, String) {
-    (id.into(), category.into(), group.into(), label.into())
 }
 
 const PROMPT: &str = "# Session\nCwd: /w\n\n# available-skills\nSelection triggers.\n<available_skills>\n- tidy: Clean up code.\n</available_skills>\n\n\
