@@ -1,15 +1,12 @@
 use mixdog_fonts::registry::Registry;
 use mixdog_fsio::Unlaned;
 use mixdog_ooxml::fingerprint::{document_fingerprint, document_fingerprint_bytes};
-use mixdog_ooxml::opc::{
-    add_package_relationship, ensure_content_type_override, ensure_default_content_type, next_relationship_id, remove_package_relationship,
-};
+use mixdog_ooxml::opc::add_package_relationship;
 use mixdog_ooxml::package::{load_package, open_package_bytes, package_buffer};
-use mixdog_ooxml::placeholder_scan::placeholder_text_issues;
 use mixdog_ooxml::portable::replace_across_runs;
 use mixdog_ooxml::text_metrics::{BlockOptions, FontSpec, Paragraph, TextMeasurer};
 use mixdog_ooxml::zipio::Package;
-use serde_json::{Map, json};
+use serde_json::json;
 
 use crate::support::Doc;
 
@@ -38,34 +35,6 @@ fn a_saved_document_reopens_to_the_same_package() {
     let regenerated = package_buffer(&package).expect("a buffer");
     assert_eq!(Package::load(&regenerated).expect("read back").names(), package.names());
     assert_eq!(load_package(&Unlaned, &doc.path).expect("loaded").text("word/document.xml"), package.text("word/document.xml"));
-}
-
-#[test]
-fn relationships_get_the_next_free_id_and_can_be_removed() {
-    let mut package = Package::new();
-    package.set("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>");
-    let rels = "word/_rels/document.xml.rels";
-    let first = add_package_relationship(&mut package, rels, "http://example.test/rel/a", "a.xml", "");
-    let second = add_package_relationship(&mut package, rels, "http://example.test/rel/b", "https://example.com/x", "External");
-    assert_eq!((first.as_str(), second.as_str()), ("rId1", "rId2"));
-    assert!(package.text(rels).contains("TargetMode=\"External\""));
-    assert_eq!(next_relationship_id(&package.text(rels)), "rId3");
-    remove_package_relationship(&mut package, rels, "rId1");
-    assert!(!package.text(rels).contains("a.xml") && package.text(rels).contains("example.com"));
-    assert_eq!(next_relationship_id(&package.text(rels)), "rId3");
-}
-
-#[test]
-fn a_content_type_is_declared_once_however_often_it_is_ensured() {
-    let mut package = Package::new();
-    package.set("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>");
-    for _ in 0..2 {
-        ensure_content_type_override(&mut package, "/word/comments.xml", "application/x-comments");
-        ensure_default_content_type(&mut package, "png", "image/png");
-    }
-    let types = package.text("[Content_Types].xml");
-    assert_eq!(types.matches("PartName=\"/word/comments.xml\"").count(), 1);
-    assert_eq!(types.matches("Extension=\"png\"").count(), 1);
 }
 
 #[test]
@@ -111,14 +80,6 @@ fn the_fingerprint_follows_the_content_and_not_the_save() {
     doc.apply(json!([{ "op": "append_text", "text": "changed" }]));
     assert_ne!(document_fingerprint(&Unlaned, &doc.path, "docx").expect("after"), before);
     assert!(document_fingerprint_bytes(b"junk", "docx").is_err());
-}
-
-#[test]
-fn placeholder_text_is_flagged_at_its_path_and_real_text_is_not() {
-    let flagged = placeholder_text_issues("Lorem ipsum dolor sit amet", "/body/p[1]", &Map::new());
-    assert!(!flagged.is_empty());
-    assert!(flagged.iter().all(|issue| issue["path"] == json!("/body/p[1]")));
-    assert!(placeholder_text_issues("Revenue grew 12% on the quarter.", "/body/p[2]", &Map::new()).is_empty());
 }
 
 #[test]

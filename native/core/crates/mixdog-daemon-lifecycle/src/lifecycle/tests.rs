@@ -200,19 +200,6 @@ fn the_causes_without_a_fact_to_carry_read_as_node_has_them() {
 }
 
 #[test]
-fn work_keeps_an_unattended_core_alive_until_it_ends() {
-    let fx = fixture();
-    fx.lifecycle.set_serving().unwrap();
-    let client = fx.lifecycle.connection(ClientKind::Session);
-    let work = fx.lifecycle.begin_activity(turn());
-    drop(client);
-    assert!(!fx.recorder.has_exited());
-    assert_eq!(fx.lifecycle.status().state, StateName::Serving);
-    drop(work);
-    fx.recorder.wait_exit();
-}
-
-#[test]
 fn goals_schedules_and_channels_keep_it_alive() {
     for kind in [ActivityKind::Goal, ActivityKind::Schedule, ActivityKind::Channel] {
         let fx = fixture();

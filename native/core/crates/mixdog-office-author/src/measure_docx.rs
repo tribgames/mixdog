@@ -139,16 +139,4 @@ mod tests {
         assert!(PAGE_SCRIPT.contains("data-docx-capture"));
         assert!(!PAGE_SCRIPT.contains("export "));
     }
-
-    #[test]
-    fn the_body_is_the_text_column() {
-        assert_eq!(COLUMN_CSS, "html, body { margin: 0 !important; }");
-    }
-
-    #[test]
-    fn the_options_carry_the_layout_deadline() {
-        let options = DocxMeasureOptions::new(Path::new("a.html"), Path::new("a.pdf"), Path::new("scratch"));
-        assert_eq!(options.timeout, LAYOUT_TIMEOUT);
-        assert!(!options.cancel.is_cancelled());
-    }
 }

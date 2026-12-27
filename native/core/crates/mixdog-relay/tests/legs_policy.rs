@@ -185,6 +185,9 @@ fn the_carrier_magic_and_the_phone_ping() {
     assert!(envelope::is_transport_frame(b"MXT\x01"));
     assert!(!envelope::is_transport_frame(b"MXT"));
     assert!(!envelope::is_transport_frame(b"MXR\x01rest"));
+    assert!(!envelope::is_transport_frame(b"MXT\x02"));
+    assert!(!envelope::is_transport_frame(b"MXE\x01rest"));
+    assert!(!envelope::is_transport_frame(b""));
     assert!(envelope::is_phone_ping(r#"{"ping":1}"#));
     assert!(envelope::is_phone_ping(r#"{"ping""#));
     assert!(!envelope::is_phone_ping(r#"{ "ping":1}"#));

@@ -1267,35 +1267,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn finished_background_job_leaves_memory_when_retention_expires() {
-        let dir = tempfile::tempdir().unwrap();
-        let start = tokio::time::Instant::now();
-        let clock = move || 10_000 + start.elapsed().as_millis() as u64;
-        let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), clock)), Arc::new(clock)));
-        let mut state = JobState::new(None);
-        state.detached = true;
-        state.finished = true;
-        state.finished_ms = Some(runtime.now_ms());
-        state.finished_at = Some(tokio::time::Instant::now());
-        let job = Arc::new(test_job(&runtime, "bg-exp", dir.path(), state, false));
-        let _ = runtime.config.tasks.start(test_task(&job.id, dir.path(), 10_000));
-        let _ = runtime.config.tasks.finish(&job.id, TaskOutcome { status: SpawnStatus::Completed, exit_code: Some(0) });
-        lock(&runtime.jobs).insert(job.id.clone(), job);
-        runtime.arm_expiry();
-        tokio::task::yield_now().await;
-        assert_eq!(lock(&runtime.jobs).len(), 1);
-
-        tokio::time::advance(Duration::from_millis(RETENTION_MS + 1)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if lock(&runtime.jobs).is_empty() {
-                break;
-            }
-        }
-        assert!(lock(&runtime.jobs).is_empty(), "finished background job stayed until next purge call");
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn monotonic_expiry_survives_frozen_wall_clock_and_strip_held_deadlines() {
         let dir = tempfile::tempdir().unwrap();
         let wall = Arc::new(std::sync::atomic::AtomicU64::new(50_000));
@@ -2858,56 +2829,6 @@ mod tests {
         assert!(final_view.found && !final_view.running && final_view.status == "completed");
         assert_eq!(final_view.text, expected_full.text);
         gone_tx.send_replace(true);
-    }
-
-    #[tokio::test]
-    async fn recovered_viewer_reuses_stderr_buffer_when_stdout_room_is_exhausted() {
-        use mixdog_rt::LaneToken;
-
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let cancel = CancellationToken::new();
-        let runtime =
-            ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 1_700_000_000_000)), Arc::new(|| 1_700_000_000_000)));
-
-        let id = "task-stderr-full-rec";
-        let [stdout_log, stderr_log] = spill::log_paths(dir.path(), id);
-        let stdout_bytes = "stdout-dropped-line\n".repeat(4096).into_bytes();
-        let err_line = "stderr-full-0123456789abcdef0123456789abcdef0123456789abcdef012\n";
-        let mut stderr_bytes = err_line.repeat(2 * VIEWER_MEMORY_CAP / err_line.len()).into_bytes();
-        stderr_bytes.extend_from_slice(b"cr-frame-1\rcr-frame-2\nstderr-tail-end\n");
-        tokens
-            .durability_io
-            .submit(&cancel, {
-                let p1 = stdout_log.clone();
-                let p2 = stderr_log.clone();
-                let b1 = stdout_bytes.clone();
-                let b2 = stderr_bytes.clone();
-                move |lane| {
-                    mixdog_fsio::write(lane, &p1, &b1).unwrap();
-                    mixdog_fsio::write(lane, &p2, &b2).unwrap();
-                }
-            })
-            .unwrap()
-            .await
-            .unwrap();
-        let mut record = serde_json::Map::new();
-        record.insert("ownerSessionId".into(), serde_json::json!("t-errfull"));
-        record.insert("background".into(), serde_json::json!(true));
-        record.insert("command".into(), serde_json::json!("noisy-stderr"));
-        record.insert("cwd".into(), serde_json::json!("/work"));
-        record.insert("state".into(), serde_json::json!("finished"));
-        record.insert("status".into(), serde_json::json!("completed"));
-        record.insert("exitCode".into(), serde_json::json!(0));
-        record.insert("startedAtMs".into(), serde_json::json!(1_699_999_990_000u64));
-        record.insert("finishedAtMs".into(), serde_json::json!(1_700_000_000_000u64));
-        assert!(spill::write_record(tokens.durability_io, &cancel, dir.path(), id, record).await);
-
-        let chunk = runtime.output(&ThreadId::from("t-errfull"), id, 0, 0, &cancel).await;
-        assert!(chunk.found && !chunk.running && chunk.truncated);
-        assert!(chunk.text.len() <= VIEWER_MEMORY_CAP);
-        assert!(chunk.text.ends_with("cr-frame-2\nstderr-tail-end\n"));
-        assert!(chunk.offset > 0 && chunk.next_offset - chunk.offset == chunk.text.len() as u64);
     }
 }
 

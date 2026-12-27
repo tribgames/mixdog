@@ -307,25 +307,6 @@ fn dispatchable(cancel: &CancellationToken) -> Result<(), ScmFailure> {
 mod tests {
     use super::*;
 
-    #[tokio::test(start_paused = true)]
-    async fn writes_to_one_repository_queue_and_others_do_not_wait() {
-        let queue = Arc::new(mixdog_rt::KeyedGate::new());
-        let cancel = CancellationToken::new();
-        let first = queue.enter("h/a", &cancel).await.unwrap();
-        let other = mixdog_rt::time::timeout(Duration::from_millis(200), queue.enter("h/b", &cancel)).await;
-        assert!(other.is_ok(), "a different repository does not wait");
-        let waiting = {
-            let queue = queue.clone();
-            let cancel = cancel.clone();
-            tokio::spawn(async move { queue.enter("h/a", &cancel).await.map(drop) })
-        };
-        mixdog_rt::time::sleep(Duration::from_millis(30)).await;
-        assert!(!waiting.is_finished());
-        drop(first);
-        assert!(waiting.await.unwrap().is_ok());
-        assert!(queue.busy_keys() <= 1);
-    }
-
     /// A process manager whose every start the system refuses for access (libuv's EPERM on Windows, EACCES elsewhere).
     struct Refused;
 

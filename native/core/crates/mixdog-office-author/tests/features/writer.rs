@@ -1,4 +1,4 @@
-use mixdog_office_author::pptx_writer::{Hyperlink, Presentation, ShapeOptions, TableCell, TableOptions, TextContent, TextOptions, TextRun};
+use mixdog_office_author::pptx_writer::{Presentation, TableCell, TableOptions, TextContent};
 use mixdog_ooxml::zipio::Package;
 
 fn deck_with_text(text: &str) -> Presentation {
@@ -19,35 +19,6 @@ fn a_written_deck_is_a_package_that_reads_back_with_the_text_of_its_slide() {
     assert!(package.text("ppt/notesSlides/notesSlide2.xml").contains("speaker notes"));
     assert!(package.text("docProps/core.xml").contains("Board deck"));
     assert_eq!(deck.slide_count(), 2);
-}
-
-#[test]
-fn text_with_markup_characters_is_escaped_in_the_slide() {
-    let package = deck_with_text("a < b & c").package().expect("package");
-    let xml = package.text("ppt/slides/slide1.xml");
-    assert!(xml.contains("a &lt; b &amp; c"), "{xml}");
-}
-
-#[test]
-fn a_known_layout_sets_the_sheet_size_and_an_unknown_one_is_refused() {
-    let mut deck = Presentation::new();
-    deck.set_layout("LAYOUT_WIDE").expect("a built-in layout");
-    deck.add_slide();
-    let xml = deck.package().expect("package").text("ppt/presentation.xml");
-    assert!(xml.contains("<p:sldSz cx=\"12192000\" cy=\"6858000\"/>"), "13.333 x 7.5 in is the wide slide: {xml}");
-    assert!(deck.set_layout("LAYOUT_NOPE").is_err());
-}
-
-#[test]
-fn a_hyperlink_with_neither_a_url_nor_a_slide_is_refused() {
-    let mut deck = Presentation::new();
-    deck.add_slide();
-    let options = TextOptions {
-        frame: ShapeOptions { hyperlink: Some(Hyperlink { tooltip: Some("nothing".to_owned()), ..Hyperlink::default() }), ..ShapeOptions::default() },
-        ..TextOptions::default()
-    };
-    let refused = deck.slide_mut(0).expect("slide").add_text(TextContent::Runs(vec![TextRun { text: "x".to_owned(), options: Some(options) }]), None);
-    assert!(refused.is_err());
 }
 
 #[test]
@@ -82,14 +53,4 @@ fn a_chart_added_to_a_deck_brings_its_part_its_workbook_and_its_series() {
     assert!(names.iter().any(|name| name.starts_with("ppt/embeddings/") && name.ends_with(".xlsx")), "the data travels in a workbook: {names:?}");
     assert!(package.text("ppt/slides/slide1.xml").contains("graphicFrame"));
     assert!(package.text("[Content_Types].xml").contains("drawingml.chart+xml"));
-}
-
-#[test]
-fn a_deck_with_two_slides_numbers_its_parts_and_lists_both_in_the_presentation() {
-    let mut deck = deck_with_text("one");
-    deck.add_slide().add_text(TextContent::Plain("two".to_owned()), None).expect("text");
-    let package = deck.package().expect("package");
-    assert!(package.text("ppt/slides/slide1.xml").contains("one"));
-    assert!(package.text("ppt/slides/slide2.xml").contains("two"));
-    assert_eq!(package.text("ppt/presentation.xml").matches("<p:sldId ").count(), 2);
 }

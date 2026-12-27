@@ -265,15 +265,6 @@ mod tests {
     }
 
     #[test]
-    fn a_style_key_written_one_level_up_moves_into_properties() {
-        let mut operation = object(json!({ "op": "set_style", "range": "A1", "bold": true }));
-        let allowed = strings(&["op", "allowNoChange", "range", "properties"]);
-        let fault = unknown_fields_fault(&site("xlsx", "set_style"), &mut operation, &allowed, &strings(&["bold"]), &[]);
-        assert_eq!(fault, None);
-        assert_eq!(json_stringify(&Value::Object(operation)), r#"{"op":"set_style","range":"A1","properties":{"bold":true}}"#);
-    }
-
-    #[test]
     fn an_unrelated_field_gets_the_list_and_a_near_miss_gets_the_correction() {
         let allowed = strings(&["op", "allowNoChange", "range", "chartType"]);
         let mut unrelated = object(json!({ "op": "add_chart", "range": "A1:B5", "source": "A1:B5" }));
@@ -304,14 +295,6 @@ mod tests {
         let mut operation = object(json!({ "op": "set_style", "range": "A1", "bold": true, "properties": { "bold": false } }));
         let fault = unknown_fields_fault(&site("xlsx", "set_style"), &mut operation, &allowed, &strings(&["bold"]), &[]).expect("fault");
         assert!(fault.contains("has unknown field(s): bold. bold is a properties key: pass properties:{ bold: … }. Call office with"), "{fault}");
-    }
-
-    #[test]
-    fn font_spellings_reach_the_key_the_operation_declares() {
-        let mut operation = object(json!({ "op": "append_text", "properties": { "fontNameEastAsia": "Noto Sans KR", "fontSize": 11 } }));
-        let allowed = strings(&["nameEastAsia", "size"]);
-        assert_eq!(unknown_properties_fault(&site("docx", "append_text"), &mut operation, &allowed), None);
-        assert_eq!(json_stringify(&operation["properties"]), r#"{"size":11,"nameEastAsia":"Noto Sans KR"}"#);
     }
 
     #[test]

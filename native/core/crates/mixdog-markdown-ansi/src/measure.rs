@@ -279,6 +279,7 @@ mod tests {
         assert_eq!(wrapped_line_rows("abcdefghijk", 5), 3);
         // Two-cell characters count by cells.
         assert_eq!(wrapped_line_rows("\u{65e5}\u{672c}\u{8a9e}", 4), 2);
+        assert_eq!(wrapped_line_rows("\x1b[31mred\x1b[39m", 3), 1, "escape sequences take no cells");
     }
 
     #[test]

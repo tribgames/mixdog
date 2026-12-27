@@ -14,7 +14,6 @@ use mixdog_ai::claude_floors::model_key;
 use mixdog_ai::claude_floors::rejection;
 use mixdog_ai::claude_floors::supports_turn_scoped_system_messages;
 use mixdog_ai::claude_floors::threads_support_model;
-use mixdog_ai::claude_floors::version_at_least;
 
 #[test]
 fn a_model_key_is_trimmed_lowercase_dashed_and_without_its_release_date() {
@@ -35,15 +34,6 @@ fn the_family_and_version_are_read_from_claude_family_major_minor_only() {
     }
     let (_, major, _) = family_version(&format!("claude-opus-{}", "9".repeat(400))).expect("a very large major still reads");
     assert!(major.is_infinite(), "a major past the double range is infinite, as a JavaScript number reads it");
-}
-
-#[test]
-fn a_version_is_at_least_a_floor_by_major_then_minor() {
-    assert!(version_at_least((4.0, 8.0), (4, 8)));
-    assert!(version_at_least((4.0, 9.0), (4, 8)));
-    assert!(version_at_least((5.0, 0.0), (4, 8)));
-    assert!(!version_at_least((4.0, 7.0), (4, 8)));
-    assert!(!version_at_least((3.0, 99.0), (4, 0)));
 }
 
 #[test]

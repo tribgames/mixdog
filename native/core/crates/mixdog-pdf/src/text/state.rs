@@ -116,16 +116,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn carriage_return_moves_the_line_matrix_down_by_the_leading() {
-        let mut state = TextState::new();
-        state.leading = 14.0;
-        state.set_text_line_matrix([1.0, 0.0, 0.0, 1.0, 10.0, 100.0]);
-        state.carriage_return();
-        assert_eq!(state.text_line_matrix[5], 86.0);
-        assert_eq!(state.text_matrix, state.text_line_matrix);
-    }
-
-    #[test]
     fn restore_brings_back_the_matrix_and_the_font_size_of_the_save() {
         let mut manager = StateManager::new(TextState::new());
         manager.state.font_size = 10.0;

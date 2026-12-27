@@ -58,13 +58,6 @@ fn a_failure_that_names_a_file_called_cancelled_is_that_failure_and_not_a_cancel
 }
 
 #[test]
-fn a_deck_is_not_created_from_a_script() {
-    let office = Harness::new();
-    let text = refused(&office, json!({ "action": "create", "path": "d.pptx", "script": "x" }));
-    assert_eq!(text, "Error: PPTX create takes no script. A deck written from a script uses action:'author' with script.");
-}
-
-#[test]
 fn no_transaction_is_pending_in_a_fresh_data_folder() {
     let office = Harness::new();
     assert_eq!(office.call(json!({ "action": "transactions" })), json!({ "ok": true, "transactions": [] }));

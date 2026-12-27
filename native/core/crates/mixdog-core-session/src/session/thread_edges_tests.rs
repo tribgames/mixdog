@@ -157,26 +157,19 @@ fn frame_of(method: &str, id: &str) -> (String, String) {
 }
 
 /// A row that stops being listed is told to the clients as `thread/unlisted`, so they drop its roster row, and never as
-/// `thread/deleted`: the session still exists.
+/// `thread/deleted`: the session still exists. It runs what ends with a conversation's presence in the catalog: the gone hook,
+/// which ends a paired phone's downloads (`workspace.session_removed`) and the notifier's state for the row (`row_gone`), is
+/// told before the notification leaves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_row_that_stops_being_listed_is_announced_unlisted_not_deleted() {
     let rig = rig().await;
     rig.unlist_the_lead().await;
+    assert_eq!(*rig.gone.lock().unwrap(), ["sess_lead"], "the gone hook is told");
     assert_eq!(
         rig.frames_through("sess_sentinel").await,
         [frame_of("thread/unlisted", "sess_lead"), frame_of("thread/deleted", "sess_sentinel")],
         "the unlisted row is announced unlisted; only the real delete is announced deleted"
     );
-}
-
-/// A row that stops being listed runs what ends with a conversation's presence in the catalog: the gone hook, which ends a paired
-/// phone's downloads (`workspace.session_removed`) and the notifier's state for the row (`row_gone`), is told before the
-/// notification leaves.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_row_that_stops_being_listed_tells_the_gone_hook() {
-    let rig = rig().await;
-    rig.unlist_the_lead().await;
-    assert_eq!(*rig.gone.lock().unwrap(), ["sess_lead"]);
 }
 
 /// The delete mark's own row write announces nothing: the delete itself publishes `thread/deleted` (`purge.rs`), once, never

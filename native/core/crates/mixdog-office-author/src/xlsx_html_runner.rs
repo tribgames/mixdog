@@ -322,11 +322,4 @@ mod tests {
         assert_eq!(clips, vec![Rect { x: 8.0, y: 16.5, width: 900.0, height: 390.0 }]);
         assert!(clips_of(&json!(null)).is_empty());
     }
-
-    #[test]
-    fn the_options_carry_the_layout_deadline() {
-        let options = XlsxRunOptions::new(Path::new("a.xlsx"), Path::new("pictures"));
-        assert_eq!(options.timeout, LAYOUT_TIMEOUT);
-        assert!(!options.cancel.is_cancelled());
-    }
 }

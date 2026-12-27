@@ -2,7 +2,7 @@
 
 use mixdog_term::frame::Grid;
 use mixdog_term::paint::Painter;
-use mixdog_tui_widgets::confirm_bar::{ConfirmButton, clamp_confirm_focus, confirm_bar_width, paint_confirm_bar};
+use mixdog_tui_widgets::confirm_bar::{ConfirmButton, confirm_bar_width, paint_confirm_bar};
 use mixdog_tui_widgets::palette::{PALETTE_ROWS, PaletteProps, SlashCommand, paint_palette};
 use mixdog_tui_widgets::picker::{PickerItem, PickerProps, paint_picker, picker_rows};
 use mixdog_tui_widgets::question::{CUSTOM_LABEL, Question, QuestionState, initial_cursor, paint_question, question_view_rows, questions_of};
@@ -33,14 +33,6 @@ fn the_confirm_bar_is_one_row_of_bracketed_buttons_one_cell_apart() {
     assert_eq!(rows, 1);
     assert_eq!(text[0], " [ A ]   [ B ]");
     assert_eq!(paint_confirm_bar(&mut Painter::new(&mut Grid::new(10, 2)), 0, 0, &[], -1), 0, "no buttons take no row");
-}
-
-#[test]
-fn the_focus_is_a_button_or_minus_one_for_the_list() {
-    assert_eq!(clamp_confirm_focus(-1, 2), -1);
-    assert_eq!(clamp_confirm_focus(5, 2), 1);
-    assert_eq!(clamp_confirm_focus(0, 0), -1);
-    assert_eq!(clamp_confirm_focus(0, 3), 0);
 }
 
 // ---- the command palette ------------------------------------------------------------------------------------------------
@@ -114,21 +106,6 @@ fn a_sign_in_address_is_drawn_whole_under_the_list_and_never_cut() {
 }
 
 // ---- the sign-in address block -----------------------------------------------------------------------------------------------
-
-#[test]
-fn the_url_block_degrades_until_it_fits_and_only_the_label_shrinks() {
-    let url = format!("https://example.test/{}", "p".repeat(100));
-    let full = sign_in_url_layout(&url, 40, i64::MAX);
-    assert!(!full.compact && full.hint && full.rows >= 3 && full.label == url);
-    let two = sign_in_url_layout(&url, 40, 2);
-    assert_eq!((two.compact, two.rows, two.hint), (true, 2, true));
-    assert!(two.label.chars().count() <= 40 && two.label.ends_with('\u{2026}'));
-    let one = sign_in_url_layout(&url, 40, 1);
-    assert_eq!((one.compact, one.rows, one.hint), (true, 1, false));
-    let none = sign_in_url_layout(&url, 40, 0);
-    assert_eq!((none.rows, none.label.as_str()), (0, ""));
-    assert_eq!(sign_in_url_layout("  ", 40, 5).rows, 0);
-}
 
 #[test]
 fn the_url_block_paints_the_wrapped_address_and_the_copy_note() {

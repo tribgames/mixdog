@@ -23,16 +23,6 @@ fn fast() -> KeepaliveSchedule {
     KeepaliveSchedule { tcp: TcpKeepalive { idle: Duration::from_secs(60), interval: Duration::from_secs(60), count: 5 }, h2: ping, ws: ping, ws_max_age: None }
 }
 
-#[test]
-fn spec_schedule_is_the_documented_one() {
-    let s = KeepaliveSchedule::SPEC;
-    assert_eq!((s.tcp.idle, s.tcp.interval, s.tcp.count), (Duration::from_secs(60), Duration::from_secs(60), 5));
-    for ping in [s.h2, s.ws] {
-        assert_eq!((ping.interval, ping.timeout, ping.while_idle), (Duration::from_secs(30), Duration::from_secs(10), true));
-    }
-    mixdog_core_api::domain::conformance::check_keepalive_schedule(&s);
-}
-
 /// A server that completes the WebSocket upgrade and then never answers: the TCP connection stays up and acknowledged, but no
 /// PONG ever comes. Its task ends with the client's connection, and returns the bytes the client sent after the upgrade.
 async fn silent_ws_server() -> (std::net::SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {

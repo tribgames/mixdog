@@ -128,34 +128,19 @@ async fn a_silent_gemini_api_head_times_out_in_285_seconds_in_the_headers_phase(
     assert!(!adapter.recovers_spent(&asked, &again), "and gets no non-streaming re-issue");
 }
 
-/// Node: a Pro-class model waits `ANTIGRAVITY_FIRST_BYTE_TIMEOUT_MS` (300 s, clamped to 285 s) for its head, one
-/// first-byte retry on a window doubled to the same ceiling, and the timeout past it ends the ladder.
 #[tokio::test(start_paused = true)]
-async fn an_antigravity_pro_head_waits_285_seconds_and_retries_one_first_byte_timeout() {
-    let adapter = antigravity(Arc::new(Silent));
-    let asked = request("gemini-4-argon");
-    let (first, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285));
-    assert_eq!(first.message, "Antigravity first byte timed out after 285000ms");
-    assert!(!first.recovery_exhausted && first.should_retry != Some(false));
-    let (second, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285), "the doubled window is held to the ceiling");
-    assert!(second.recovery_terminal && second.recovery_exhausted && second.should_retry == Some(false), "a first-byte timeout past the one retry is final");
-}
-
-/// A Flash-class model waits the same long window as Pro (Node gave it the shared 60 s, then 120 s), with the same one
-/// first-byte retry.
-#[tokio::test(start_paused = true)]
-async fn an_antigravity_flash_head_waits_the_same_285_seconds_as_pro() {
-    let adapter = antigravity(Arc::new(Silent));
-    let asked = request("gemini-3.8-flash");
-    let (first, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285));
-    assert_eq!(first.message, "Antigravity first byte timed out after 285000ms");
-    assert!(!first.recovery_exhausted);
-    let (second, waited) = timed_out(&adapter, &asked).await;
-    assert_eq!(waited, Duration::from_secs(285));
-    assert!(second.recovery_exhausted && second.should_retry == Some(false));
+async fn an_antigravity_head_waits_285_seconds_and_retries_one_first_byte_timeout_on_pro_and_flash() {
+    for model in ["gemini-4-argon", "gemini-3.8-flash"] {
+        let adapter = antigravity(Arc::new(Silent));
+        let asked = request(model);
+        let (first, waited) = timed_out(&adapter, &asked).await;
+        assert_eq!(waited, Duration::from_secs(285), "{model}");
+        assert_eq!(first.message, "Antigravity first byte timed out after 285000ms", "{model}");
+        assert!(!first.recovery_exhausted && first.should_retry != Some(false), "{model}");
+        let (second, waited) = timed_out(&adapter, &asked).await;
+        assert_eq!(waited, Duration::from_secs(285), "{model}");
+        assert!(second.recovery_terminal && second.recovery_exhausted && second.should_retry == Some(false), "{model}");
+    }
 }
 
 /// A model without a Gemini family (Claude, GPT-OSS on Antigravity) is not a Gemini route: it keeps the shared 60 s on the
@@ -183,6 +168,8 @@ fn every_gemini_route_declares_its_long_window_to_the_watchdog() {
     for model in ["gemini-4-argon", "gemini-3.8-flash", ""] {
         assert_eq!(budget(antigravity.first_response_budget(model, None)), Some((285_000, 285_000)), "{model}");
     }
+    let mimo = compat(CompatProfile::mimo_oauth(), Arc::new(Silent));
+    assert_eq!(budget(mimo.first_response_budget("", None)), Some((285_000, 285_000)));
     let vertex = super::vertex_express("k", Arc::new(Silent), traits());
     assert_eq!(budget(vertex.first_response_budget("gemini-3.6-flash", None)), Some((885_000, 885_000)));
     assert_eq!(budget(vertex.first_response_budget("gemini-3.6-flash", Some(&serde_json::json!({ "serviceTier": "flex" })))), Some((1_140_000, 1_140_000)));

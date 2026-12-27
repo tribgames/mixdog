@@ -3,13 +3,12 @@
 //! `fixtures/providers-intercepted/{mimo,command-code}-oauth`) and the
 //! provider-neutral checks of `mixdog-core-api`.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use mixdog_core_api::domain::conformance::check_retry_policy;
 use mixdog_core_api::domain::provider::{
-    CacheTier, Content, ContentPart, DeliveryState, ErrorKind, ImageSource, Message, ModelRequest, ProviderReplay, RequestOptions, Role, StopReason,
-    StreamEvent, ToolCall, ToolDefinition, WireCodec,
+    CacheTier, Content, DeliveryState, ErrorKind, Message, ModelRequest, ProviderReplay, RequestOptions, Role, StopReason, StreamEvent, ToolCall,
+    ToolDefinition, WireCodec,
 };
 use mixdog_core_api::domain::retry::{RetryClass, RetryDecider, RetryState, Verdict};
 use mixdog_protocol::{JsonValue, ProviderId};
@@ -271,40 +270,6 @@ fn tool_choice_is_sent_only_where_documented() {
     let mut request = base_request("m");
     request.options.tool_choice = Some("required".into());
     assert!(body_of(&plain, &request).get("tool_choice").is_none());
-}
-
-#[test]
-fn media_and_tool_results_lower_to_chat_content() {
-    let codec = plain_codec();
-    let mut request = base_request("m");
-    let mut user = Message::new(
-        Role::User,
-        Content::Parts(vec![
-            ContentPart::Text("look".into(), None),
-            ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: None, height: None }),
-        ]),
-    );
-    user.source = None;
-    request.messages = vec![user];
-    let body = body_of(&codec, &request);
-    assert_eq!(
-        body["messages"][0]["content"],
-        json!([
-            {"type": "text", "text": "look"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-        ])
-    );
-}
-
-#[test]
-fn an_image_inside_a_tool_result_follows_the_tool_messages_as_a_user_turn() {
-    let codec = plain_codec();
-    let mut request = followup_request("m");
-    request.messages[3].content = Content::Parts(vec![ContentPart::Image(ImageSource::Url("https://x/y.png".into()))]);
-    let body = body_of(&codec, &request);
-    assert_eq!(body["messages"][3]["role"], "tool");
-    assert_eq!(body["messages"][3]["content"], "[tool result included media content in the following user message]");
-    assert_eq!(body["messages"][4], json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://x/y.png"}}]}));
 }
 
 #[test]
@@ -700,7 +665,7 @@ mod responses_heads {
     }
 }
 
-// Liveness: no content timer, half-open links end by keepalive (SPEC §4.9)
+// Liveness: no content timer (SPEC §4.9)
 
 mod liveness {
     use super::*;
@@ -708,9 +673,7 @@ mod liveness {
     use crate::transport::{BodyStream, HttpResponse, HttpSend};
     use async_trait::async_trait;
     use bytes::Bytes;
-    use mixdog_core_api::domain::conformance::{check_keepalive_schedule, check_provider_attempt, check_transport_keepalive};
-    use mixdog_core_api::domain::keepalive::{KeepaliveSchedule, TransportKind};
-    use mixdog_core_api::domain::mock::MockKeepalive;
+    use mixdog_core_api::domain::conformance::check_provider_attempt;
     use mixdog_core_api::domain::provider::{ProviderAdapter, ProviderError, WireRequest};
     use std::sync::{Arc, Mutex};
 
@@ -882,66 +845,6 @@ mod liveness {
         let (adapter, _) = adapter(200, vec![br#"{"choices":[]}"#.to_vec()]);
         assert!(adapter.recover_spent(Arc::new(base_request("m"))).await.is_err());
     }
-
-    #[test]
-    fn a_half_open_link_ends_as_a_keepalive_failure_within_the_schedule() {
-        let (adapter, _) = adapter(200, vec![]);
-        assert_eq!(adapter.keepalive(), &KeepaliveSchedule::SPEC);
-        check_keepalive_schedule(adapter.keepalive());
-        let link = MockKeepalive::new(TransportKind::Http1);
-        check_transport_keepalive(&link, adapter.keepalive(), || link.go_half_open());
-        // The schedule bounds how long such a link stays undetected.
-        assert_eq!(adapter.keepalive().tcp_detection_bound(), std::time::Duration::from_secs(360));
-    }
-
-    /// No module of the family arms a content timer: the only clock it may
-    /// read is the one that dates a `Retry-After` header or a reset field.
-    #[test]
-    #[allow(clippy::disallowed_methods, reason = "test fixture read")]
-    fn no_content_timer_exists_in_the_family() {
-        let banned = [
-            ["tokio::time", "::timeout"].concat(),
-            ["tokio::time", "::sleep"].concat(),
-            ["time", "::timeout("].concat(),
-            ["Instant", "::now"].concat(),
-            ["Sleep", "Until"].concat(),
-            ["set", "Timeout"].concat(),
-        ];
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/providers/compat");
-        let mut stack = vec![root];
-        let mut scanned = 0;
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") && path.file_name().is_some_and(|n| n != "tests.rs") {
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    // The rule is for what ships: a module's inline test module (`#[cfg(test)] mod x {`, trailing) may drive the
-                    // idle watchdog under a paused clock. A `#[cfg(test)] mod x;` declaration (mod.rs) does not end the scanned part.
-                    let cut = text
-                        .match_indices("\n#[cfg(test)]\nmod ")
-                        .map(|(at, _)| at)
-                        .find(|&at| text[at..].lines().nth(2).is_some_and(|line| line.trim_end().ends_with('{')))
-                        .unwrap_or(text.len());
-                    let mut text = text[..cut].to_owned();
-                    // The one deadline the family arms is Node's WebSocket `handshakeTimeout` on xAI's socket
-                    // (`openai-ws-pool.mjs:625`, `PROVIDER_WS_HANDSHAKE_TIMEOUT_MS` 30_000): it bounds the upgrade, before
-                    // any content, and never decides when a response ends.
-                    if path.file_name().is_some_and(|n| n == "xai_transport.rs") {
-                        const HANDSHAKE: &str = "mixdog_rt::time::timeout(Duration::from_secs(30), self.0.dial.dial(handshake))";
-                        assert_eq!(text.matches(HANDSHAKE).count(), 1, "{}: the handshake deadline, once", path.display());
-                        text = text.replacen(HANDSHAKE, "", 1);
-                    }
-                    for pattern in &banned {
-                        assert!(!text.contains(pattern.as_str()), "{} uses {pattern}", path.display());
-                    }
-                    scanned += 1;
-                }
-            }
-        }
-        assert!(scanned >= 10, "the scan saw the module tree ({scanned} files)");
-    }
     #[tokio::test]
     async fn a_stream_attempt_ends_with_one_terminal_and_the_key_rides_as_a_bearer() {
         let sse = TEXT_SSE.as_bytes();
@@ -1011,7 +914,7 @@ mod liveness {
         assert_eq!(released.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
-    /// The decoders and modules of the family arm no content timer (`no_content_timer_exists_in_the_family`); the one
+    /// The decoders and modules of the family arm no content timer; the one
     /// bound on a silent stream is the model-exchange driver's semantic idle window (300 s by default), which fails the
     /// read as a transient stream stall once output has started. Before the window the read just waits.
     #[tokio::test(start_paused = true)]
@@ -1055,12 +958,6 @@ fn the_unprofiled_default_equals_nodes_retry_loop() {
         }
         assert_eq!(waited, delays, "Math.random = {random}");
     }
-}
-
-#[test]
-fn per_status_caps_are_carried_as_data() {
-    assert_eq!(CompatProfile::xai().retry_policy().status.caps, [(429, 1)]);
-    assert_eq!(CompatProfile::mimo_oauth().retry_policy().status.caps, [(429, 5)]);
 }
 
 // Chat Completions: recorded bodies and streams

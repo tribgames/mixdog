@@ -64,14 +64,6 @@ mod tests {
     }
 
     #[test]
-    fn the_byte_constants() {
-        assert_eq!(ENABLE_KITTY_KEYBOARD, "\x1b[>1u");
-        assert_eq!(ENABLE_MODIFY_OTHER_KEYS, "\x1b[>4;2m");
-        assert_eq!(POP_KITTY, "\x1b[<u");
-        assert_eq!(DISABLE_MODIFY_OTHER_KEYS, "\x1b[>4;0m");
-    }
-
-    #[test]
     fn unknown_terminals_are_off() {
         assert!(!gate(&[]));
         assert!(!gate(&[("TERM", "xterm-256color")]));

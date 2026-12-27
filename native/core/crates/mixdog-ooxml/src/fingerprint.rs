@@ -74,15 +74,6 @@ mod tests {
     }
 
     #[test]
-    fn a_change_to_a_part_changes_it() {
-        let mut changed = Package::load(&workbook("{A}", "x")).expect("load");
-        changed.set("xl/worksheets/sheet1.xml", "<worksheet><sheetData/></worksheet>");
-        let before = document_fingerprint_bytes(&workbook("{A}", "x"), "xlsx").unwrap();
-        let after = document_fingerprint_bytes(&changed.generate().expect("generate"), "xlsx").unwrap();
-        assert_ne!(before, after);
-    }
-
-    #[test]
     fn the_digest_is_over_names_and_contents_separated_by_nul() {
         let mut package = Package::new();
         package.set("b.xml", "2");

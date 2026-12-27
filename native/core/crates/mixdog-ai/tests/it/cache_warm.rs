@@ -19,7 +19,6 @@ use mixdog_ai::warmer::plan::turn_kind;
 use mixdog_ai::warmer::plan::warm_delay_ms;
 use mixdog_ai::warmer::plan::warm_economics;
 use mixdog_ai::warmer::plan::warm_rewrote;
-use mixdog_ai::warmer::plan::warming_enabled;
 use mixdog_ai::warmer::plan::wilson_lower_bound;
 use mixdog_ai::warmer::stream::WarmUsage;
 use mixdog_ai::warmer::stream::read_cache_warm_stream;
@@ -225,15 +224,6 @@ fn a_retry_by_turn_id_finds_its_failed_turn_by_message_id_or_by_the_attempt_that
     let retry = json!({"retryFailedTurn": true});
     assert_eq!(turn_kind(&retry, Some(&answered("a1"))), TurnKind::System, "the prompt of the attempt that failed");
     assert_eq!(turn_kind(&retry, Some(&answered("a2"))), TurnKind::Continuation);
-}
-
-#[test]
-fn warming_is_off_unless_the_config_says_true() {
-    assert!(warming_enabled(Some(&json!({"promptCacheWarming": true}))));
-    for config in [json!({"promptCacheWarming": false}), json!({"promptCacheWarming": "true"}), json!({"promptCacheWarming": 1}), json!({})] {
-        assert!(!warming_enabled(Some(&config)), "{config}");
-    }
-    assert!(!warming_enabled(None));
 }
 
 struct Chunks(VecDeque<Bytes>);

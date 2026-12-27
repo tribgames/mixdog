@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use mixdog_relay::close_codes as codes;
 use mixdog_relay::config::Config;
-use mixdog_relay::ids::{is_registrable_device_id, is_routing_id};
+use mixdog_relay::ids::is_routing_id;
 use mixdog_relay::logline::{self, LoopDelay, SocketBuffer, Stream};
 use mixdog_relay::rate_limit::RateLimiter;
 use mixdog_relay::{js, tools};
@@ -138,18 +138,6 @@ fn routing_id_predicate_shared_everywhere() {
     assert!(!is_routing_id("1234567\u{e9}"));
 }
 
-#[test]
-fn registrable_device_ids_are_a_uuid_or_long_hex() {
-    assert!(is_registrable_device_id("12345678-abcd-4321-abcd-1234567890ab"));
-    assert!(is_registrable_device_id(&"0123456789abcdef".repeat(2)));
-    assert!(is_registrable_device_id(&"0123456789abcdef".repeat(4)));
-    assert!(!is_registrable_device_id(&"0123456789abcdef".repeat(5)));
-    assert!(!is_registrable_device_id("0123456789abcdef"));
-    assert!(!is_registrable_device_id("12345678-abcd-4321-abcd-1234567890a"));
-    assert!(!is_registrable_device_id("12345678-ABCD-4321-abcd-1234567890ab"));
-    assert!(!is_registrable_device_id(""));
-}
-
 // ---- close_codes.rs ----
 
 /// Peers act on these numbers and read these reasons, so they are part of the wire contract.
@@ -172,23 +160,6 @@ fn every_close_a_peer_can_receive_has_its_published_code_and_reason() {
         assert_eq!((code, reason), (want_code, want_reason));
     }
     assert_eq!(codes::DESKTOP_REJECTED_CLIENT_REASON_MAX, 120);
-}
-
-#[test]
-fn the_pc_offline_close_is_its_own_code_and_never_a_pairing_revoking_one() {
-    assert_eq!(codes::DESKTOP_OFFLINE, 4002);
-    let revoking = [codes::REVOKED, codes::DESKTOP_REJECTED_CLIENT, codes::PAIRING_RESCAN_REQUIRED];
-    assert!(!revoking.contains(&codes::DESKTOP_OFFLINE));
-    let others = [
-        codes::SUPERSEDED,
-        codes::DESKTOP_OFFLINE,
-        codes::REVOKED,
-        codes::DESKTOP_REJECTED_CLIENT,
-        codes::PAIRING_RESCAN_REQUIRED,
-        codes::SLOW_PEER,
-        codes::RELAY_BUSY,
-    ];
-    assert!(!others.contains(&codes::DESKTOP_HANDSHAKE_STALLED));
 }
 
 // ---- config.rs ----

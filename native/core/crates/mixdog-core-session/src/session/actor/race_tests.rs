@@ -106,8 +106,8 @@ async fn one_compaction_runs_at_a_time_and_only_a_changed_history_marks_the_goal
     assert_eq!((pending["reason"].clone(), pending["revision"].clone()), (json!("compaction"), json!(1)), "the unchanged compaction marked nothing");
 }
 
-/// The compaction the session tool scheduled runs once the turn ends and is nobody's own request: when it changes nothing, nobody
-/// is told so.
+/// The compaction the session tool scheduled (`workspace-tools.mjs:268`, `turn-settle.mjs:118`) only marks the thread while its
+/// turn runs, runs once the turn ends and is nobody's own request: when it changes nothing, nobody is told so.
 #[tokio::test(start_paused = true)]
 async fn a_scheduled_compaction_that_changed_nothing_tells_nobody() {
     let rig = Rig::new();
@@ -130,6 +130,7 @@ async fn a_scheduled_compaction_that_changed_nothing_tells_nobody() {
     eventually_on!(&[&handle.cell.stepped], || handle.cell.run.load().is_some().then_some(())).await;
     let scheduled = call(&handle, "thread/compact/start", json!({ "options": { "afterTurn": true } }), "k-1").await.expect("answered");
     assert_eq!(scheduled, Value::Null);
+    assert!(lock(&rig.compaction.calls).is_empty(), "nothing runs while the turn does");
     gate.notify_one();
     eventually_on!(&[&handle.cell.stepped], || (lock(&rig.compaction.calls).len() >= 4 && settled_idle(&handle)).then_some(())).await;
     assert_eq!(*lock(&rig.compaction.calls), ["compact manual false", "post manual", "rearm", "invalidate"]);

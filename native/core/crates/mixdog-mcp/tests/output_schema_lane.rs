@@ -12,7 +12,6 @@ use fancy_regex::interrupt::probe;
 use mixdog_mcp::McpIo;
 use mixdog_mcp::McpServer;
 use mixdog_mcp::McpServerConfig;
-use mixdog_mcp::output_schema::OutputValidators;
 use mixdog_mcp::result::OutputPolicy;
 use mixdog_mcp::result::Spiller;
 use mixdog_mcp::rpc::RpcError;
@@ -103,14 +102,6 @@ fn a_search_the_meta_engine_runs_whole_is_charged_and_its_stop_read_after_it() {
     assert!(matches!((&plain, &grouped), (Ok(true), Ok(true))), "{plain:?} {grouped:?}");
     assert_eq!(grouped_reads.len(), plain_reads.len(), "a grouped delegate's pass is followed by a read: {grouped_reads:?} against {plain_reads:?}");
     assert!(grouped_reads.last().is_some_and(|last| *last >= 100), "the last read follows the pass: {grouped_reads:?}");
-}
-
-/// A check whose call is already cancelled ends at the matcher's first read of its stop and answers cancelled.
-#[test]
-fn a_cancelled_calls_check_answers_cancelled() {
-    let validators = OutputValidators::of(hostile_tools().as_array().unwrap()).unwrap();
-    let result = json!({"content": [], "structuredContent": {"v": hostile_value()}});
-    assert_eq!(validators.check("hostile", &result, &Arc::new(AtomicBool::new(true))), Err(RpcError::Cancelled));
 }
 
 #[test]

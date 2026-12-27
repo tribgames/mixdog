@@ -82,12 +82,18 @@ fn a_basic_header_is_split_at_the_first_colon_of_the_decoded_text() {
 
 #[test]
 fn registrable_ids_are_uuids_or_long_hex_and_the_leg_checks_count_utf16_units() {
+    assert!(!registrable_device_id(""));
     assert!(!registrable_device_id("00000001"));
+    assert!(!registrable_device_id("0123456789abcdef"));
     assert!(registrable_device_id(&uuid()));
+    assert!(!registrable_device_id("12345678-abcd-4321-abcd-1234567890a"));
+    assert!(!registrable_device_id("12345678-ABCD-4321-abcd-1234567890ab"));
     assert!(registrable_device_id(&hex64()));
     assert!(!registrable_device_id(&hex64().to_uppercase()));
     assert!(!registrable_device_id(&"a".repeat(31)));
+    assert!(registrable_device_id(&"a".repeat(32)));
     assert!(!registrable_device_id(&"a".repeat(65)));
+    assert!(!registrable_device_id(&"a".repeat(80)));
     assert!(leg_credentials_usable("abcdef12", SECRET));
     assert!(!leg_credentials_usable("nope", SECRET));
     assert!(!leg_credentials_usable("abcdef12", "short"));

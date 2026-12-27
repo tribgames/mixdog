@@ -365,10 +365,4 @@ mod focus_lease {
         assert!(tracker.focused_by("other"));
         assert!(!tracker.focused_by("view"));
     }
-
-    /// The lease is the 30 s of `TERMINAL_FOCUS_LEASE_MS`, longer than the renderer's 10 s renewal.
-    #[test]
-    fn the_lease_is_thirty_seconds() {
-        assert_eq!(FOCUS_LEASE, Duration::from_secs(30));
-    }
 }

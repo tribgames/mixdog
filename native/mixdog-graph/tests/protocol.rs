@@ -213,7 +213,7 @@ fn manifest_lists_fingerprinted_files_as_jsonl() {
 }
 
 #[test]
-fn walk_links_resolved_imports_and_importers() {
+fn walk_links_imports_and_keeps_the_v2_symbol_shape() {
     let root = fixture();
 
     let walk = run(&root, &[], None);
@@ -222,15 +222,6 @@ fn walk_links_resolved_imports_and_importers() {
     assert_eq!(main["resolvedImports"], serde_json::json!(["src/dep.ts"]));
     assert_eq!(dep["importedBy"], serde_json::json!(["src/main.ts"]));
 
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn walk_symbol_records_keep_the_v2_shape() {
-    let root = fixture();
-
-    let walk = run(&root, &[], None);
-    let main = walk.iter().find(|v| v["rel"] == "src/main.ts").unwrap();
     let symbols = main["symbols"].as_array().unwrap();
     assert!(symbols.iter().any(|s| s["name"] == "main"));
     for symbol in symbols {
@@ -390,16 +381,6 @@ fn read_ready<R: BufRead>(stdout: &mut R) {
     assert_eq!(serde_json::from_str::<serde_json::Value>(ready.trim()).unwrap()["ready"], true);
 }
 
-fn serve_search(root: &std::path::Path, request: serde_json::Value) -> serde_json::Value {
-    let (mut child, mut stdout, mut stdin) = spawn_serve_search(root, &[]);
-    read_ready(&mut stdout);
-    writeln!(stdin, "{request}").unwrap();
-    let response = read_search_response(&mut stdout, request["id"].as_u64().unwrap());
-    drop(stdin);
-    let _ = child.wait();
-    response
-}
-
 #[test]
 fn a_panicking_handler_is_isolated_and_the_server_keeps_serving() {
     let root = fixture();
@@ -456,274 +437,138 @@ fn read_search_response<R: BufRead>(stdout: &mut R, id: u64) -> serde_json::Valu
 }
 
 #[test]
-fn serve_search_limited_grep_returns_window_without_full_scan() {
+fn one_search_server_answers_every_kind_of_request() {
     let root = fixture();
+    let write = |rel: &str, text: &str| fs::write(root.join(rel), text).unwrap();
     for index in 0..8 {
-        fs::write(root.join("src").join(format!("hit-{index}.ts")), "export const needle = true;\n").unwrap();
+        write(&format!("src/hit-{index}.ts"), "export const needle = true;\nexport const other = false;\n");
     }
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 7,
-            "cwd": root,
-            "args": [
-                "--color", "never",
-                "--hidden",
-                "--no-heading",
-                "-H",
-                "--line-number",
-                "-e", "needle",
-                "--",
-                "."
-            ],
-            "offset": 0,
-            "limit": 3
-        }),
-    );
-    assert_eq!(response["id"], 7);
-    let lines = response["lines"].as_array().unwrap();
-    assert_eq!(lines.len(), 3);
-    assert!(lines.iter().all(|line| line.as_str().unwrap().contains("needle")));
-    assert_eq!(response["complete"], false);
-    assert!(response["totalSeen"].as_u64().unwrap() >= 3);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_inventory_can_include_directories() {
-    let root = fixture();
+    write("src/filter-hit.rs", "const needle: bool = true;\n");
+    write("src/filter-hit.ts", "export const needle = true;\n");
+    write("src/engine.ts", "first needle value\nsecond needle value\nmulti start\nmulti end\n");
+    write("src/engine.rs", "needle rust\n");
+    write("src/engine-target.ts", "export const needle = true;\n");
+    write("src/other.ts", "export const other = true;\n");
+    write("src/parallel-runtime.rs", "fn main() {}\n");
+    write("src/search-native-client.rs", "fn main() {}\n");
+    write("src/search-only.rs", "fn main() {}\n");
     fs::create_dir_all(root.join("src/nested")).unwrap();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 10,
-            "cwd": root,
-            "args": [
-                "--files",
-                "--directories",
-                "--no-ignore",
-                "--",
-                "."
-            ],
-            "offset": 0,
-            "limit": 0
-        }),
-    );
-    let lines = response["lines"].as_array().unwrap();
-    assert!(lines.iter().any(|line| { line.as_str().is_some_and(|line| line.ends_with("src") || line.ends_with("src/")) }));
-    assert!(lines.iter().any(|line| { line.as_str().is_some_and(|line| line.ends_with("src/nested") || line.ends_with(r"src\nested")) }));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_reuses_file_list_across_requests() {
-    let root = fixture();
-    for index in 0..6 {
-        fs::write(root.join("src").join(format!("hit-{index}.ts")), "export const needle = true;\nexport const other = false;\n").unwrap();
+    let file = root.join("src/metadata.txt");
+    let directory = root.join("src/nested-metadata");
+    fs::write(&file, "metadata\n").unwrap();
+    fs::create_dir_all(&directory).unwrap();
+    for (name, seconds) in [("src/old.rank", 10), ("src/new.rank", 20)] {
+        write(name, "rank\n");
+        let time = UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        fs::OpenOptions::new().write(true).open(root.join(name)).unwrap().set_times(fs::FileTimes::new().set_modified(time)).unwrap();
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mixdog-graph"))
-        .arg(&root)
-        .arg("--serve-search")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
-    let mut stdin = child.stdin.take().unwrap();
-    let mut ready = String::new();
-    stdout.read_line(&mut ready).unwrap();
-    let request = |id: u64, pattern: &str| {
-        serde_json::json!({
-            "id": id,
-            "cwd": root,
-            "args": [
-                "--color", "never",
-                "--hidden",
-                "--no-heading",
-                "-H",
-                "--line-number",
-                "-e", pattern,
-                "--",
-                "."
-            ],
-            "offset": 0,
-            "limit": if id == 1 { 0 } else { 2 }
-        })
+
+    let (mut child, mut stdout, mut stdin) = spawn_serve_search(&root, &[]);
+    read_ready(&mut stdout);
+    let mut id = 0u64;
+    let mut ask = |mut request: serde_json::Value| {
+        id += 1;
+        request["id"] = id.into();
+        request["cwd"] = serde_json::json!(root);
+        writeln!(stdin, "{request}").unwrap();
+        read_search_response(&mut stdout, id)
     };
-    writeln!(stdin, "{}", request(1, "needle")).unwrap();
-    let first_json = read_search_response(&mut stdout, 1);
-    writeln!(stdin, "{}", request(2, "other")).unwrap();
-    let second_json = read_search_response(&mut stdout, 2);
+    let grep = |extra: &[&str], pattern: &str, path: &str, limit: u64| {
+        let mut args = vec!["--color", "never", "--hidden", "--no-heading", "-H", "--line-number"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&["-e", pattern, "--", path]);
+        serde_json::json!({ "args": args, "offset": 0, "limit": limit })
+    };
+    let lines = |response: &serde_json::Value| -> Vec<String> {
+        let lines = response["lines"].as_array().unwrap_or_else(|| panic!("no lines in {response}"));
+        lines.iter().map(|line| line.as_str().unwrap().replace('\\', "/")).collect()
+    };
+
+    let ranked = ask(serde_json::json!({ "args": ["--files", "--glob", "*.rank", "."], "offset": 0, "limit": 2, "mtimeTopK": true }));
+    assert_eq!(ranked["complete"], true, "mtime top k: {ranked}");
+    assert_eq!(ranked["totalSeen"], 2, "mtime top k: {ranked}");
+    let found = lines(&ranked);
+    assert!(found[0].ends_with("new.rank") && found[1].ends_with("old.rank"), "mtime top k is globally ordered: {ranked}");
+
+    let limited = ask(grep(&[], "needle", ".", 3));
+    let found = lines(&limited);
+    assert_eq!(found.len(), 3, "limited grep: {limited}");
+    assert!(found.iter().all(|line| line.contains("needle")), "limited grep: {limited}");
+    assert_eq!(limited["complete"], false, "limited grep: {limited}");
+    assert!(limited["totalSeen"].as_u64().unwrap() >= 3, "limited grep: {limited}");
+
+    let unlimited = ask(grep(&[], "needle", ".", 0));
+    let found = lines(&unlimited);
+    assert!(found.len() >= 6 && found.iter().all(|line| line.contains("needle")), "unlimited grep: {unlimited}");
+    let second = ask(grep(&[], "other", ".", 2));
+    let found = lines(&second);
+    assert!(found.len() == 2 && found.iter().all(|line| line.contains("other")), "another pattern over the same files: {second}");
+
+    let globbed = ask(grep(&["--glob", "*.ts"], "needle", ".", 20));
+    let found = lines(&globbed);
+    assert!(!found.is_empty(), "request glob: {globbed}");
+    assert!(found.iter().all(|line| line.contains(".ts:") && !line.contains("filter-hit.rs")), "request glob: {globbed}");
+
+    let target = root.join("src/dep.ts");
+    let exact = ask(grep(&["--glob", "*.ts"], "answer", target.to_str().unwrap(), 20));
+    let found = lines(&exact);
+    assert!(!found.is_empty() && found.iter().all(|line| line.contains("dep.ts:")), "an exact file takes its parent as glob root: {exact}");
+
+    let mode = |extra: &[&str], pattern: &str| grep(&[&["--max-columns=500", "--max-columns-preview"][..], extra].concat(), pattern, ".", 20);
+    let only = ask(mode(&["--only-matching"], "needle"));
+    assert!(lines(&only).iter().all(|line| line.ends_with(":needle")), "--only-matching: {only}");
+    let count = ask(mode(&["--count"], "needle"));
+    assert!(lines(&count).iter().any(|line| line.ends_with("engine.ts:2")), "--count: {count}");
+    let typed = ask(mode(&["--type", "typescript"], "needle"));
+    assert!(lines(&typed).iter().all(|line| line.contains(".ts:") && !line.contains("engine.rs")), "--type: {typed}");
+    let multiline = ask(mode(&["-U", "--multiline-dotall"], "multi start.*multi end"));
+    assert!(lines(&multiline).iter().any(|line| line.contains("multi start")), "--multiline-dotall: {multiline}");
+    let pcre = ask(mode(&["-P"], "(?<=needle )value"));
+    assert!(lines(&pcre).iter().any(|line| line.contains("needle value")), "-P: {pcre}");
+
+    let malformed = ask(grep(&[], "except (", ".", 20));
+    assert!(malformed["unsupported"].as_str().is_some_and(|message| message.contains("regex parse error")), "malformed regex: {malformed}");
+
+    let directories = ask(serde_json::json!({ "args": ["--files", "--directories", "--no-ignore", "--", "."], "offset": 0, "limit": 0 }));
+    let found = lines(&directories);
+    assert!(found.iter().any(|line| line.ends_with("src") || line.ends_with("src/")), "--directories: {directories}");
+    assert!(found.iter().any(|line| line.ends_with("src/nested")), "--directories: {directories}");
+
+    let find_files = ask(serde_json::json!({
+        "args": ["--files", "--directories", "--no-ignore", "--hidden", "--glob", "!**/.git/**", "--iglob", "*engine*", "."],
+        "offset": 0,
+        "limit": 0
+    }));
+    assert!(find_files.get("unsupported").is_none(), "find files glob order: {find_files}");
+    let found = lines(&find_files);
+    assert!(found.iter().any(|line| line.ends_with("src/engine-target.ts")), "find files glob order: {find_files}");
+    assert!(!found.iter().any(|line| line.ends_with("src/other.ts")), "find files glob order: {find_files}");
+
+    let metadata = ask(serde_json::json!({ "listMetadata": [file, directory] }));
+    let entries = metadata["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "list metadata: {metadata}");
+    assert_eq!(entries[0]["type"], "file", "list metadata: {metadata}");
+    assert_eq!(entries[0]["size"], 9, "list metadata: {metadata}");
+    assert!(entries[0]["mtimeMs"].as_u64().unwrap() > 0, "list metadata: {metadata}");
+    assert!(entries[0]["mode"].as_u64().unwrap() > 0, "list metadata: {metadata}");
+    assert_eq!(entries[1]["type"], "dir", "list metadata: {metadata}");
+
+    let has = |response: &serde_json::Value, name: &str| {
+        response["matches"].as_array().unwrap().iter().any(|path| path.as_str().is_some_and(|path| path.ends_with(name)))
+    };
+    let fuzzy = ask(serde_json::json!({ "fuzzy": "parallel.rs", "hidden": true, "includeNoise": false, "exclude": ["!.git/**"], "limit": 3 }));
+    assert_eq!(fuzzy["class"], "fuzzy", "fuzzy: {fuzzy}");
+    assert!(fuzzy["complete"].as_bool().unwrap(), "fuzzy: {fuzzy}");
+    assert!(fuzzy["inventoryMs"].as_f64().unwrap() >= 0.0, "fuzzy: {fuzzy}");
+    assert!(fuzzy["rankMs"].as_f64().unwrap() >= 0.0, "fuzzy: {fuzzy}");
+    assert!(has(&fuzzy, "parallel-runtime.rs"), "fuzzy: {fuzzy}");
+    let fragments = ask(serde_json::json!({ "fuzzy": "search client", "hidden": true, "includeNoise": false, "limit": 5 }));
+    assert!(fragments["complete"].as_bool().unwrap(), "every fragment: {fragments}");
+    assert!(has(&fragments, "search-native-client.rs"), "every fragment: {fragments}");
+    assert!(!has(&fragments, "search-only.rs"), "every fragment: {fragments}");
+
     drop(stdin);
     let _ = child.wait();
-    assert_eq!(first_json["id"], 1);
-    assert_eq!(second_json["id"], 2);
-    assert!(first_json["lines"].as_array().unwrap().len() >= 6);
-    assert_eq!(second_json["lines"].as_array().unwrap().len(), 2);
-    assert!(first_json["lines"].as_array().unwrap().iter().all(|line| line.as_str().unwrap().contains("needle")));
-    assert!(second_json["lines"].as_array().unwrap().iter().all(|line| line.as_str().unwrap().contains("other")));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_shared_inventory_preserves_request_globs() {
-    let root = fixture();
-    fs::write(root.join("src/filter-hit.rs"), "const needle: bool = true;\n").unwrap();
-    fs::write(root.join("src/filter-hit.ts"), "export const needle = true;\n").unwrap();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 8,
-            "cwd": root,
-            "args": [
-                "--color", "never",
-                "--hidden",
-                "--no-heading",
-                "-H",
-                "--line-number",
-                "--glob", "*.ts",
-                "-e", "needle",
-                "--",
-                "."
-            ],
-            "offset": 0,
-            "limit": 20
-        }),
-    );
-    let lines = response["lines"].as_array().unwrap();
-    assert!(!lines.is_empty());
-    assert!(lines.iter().all(|line| {
-        let line = line.as_str().unwrap();
-        line.contains(".ts:") && !line.contains("filter-hit.rs")
-    }));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_exact_file_uses_parent_as_glob_root() {
-    let root = fixture();
-    let target = root.join("src/dep.ts");
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 9,
-            "cwd": root,
-            "args": [
-                "--color", "never",
-                "--hidden",
-                "--no-heading",
-                "-H",
-                "--line-number",
-                "--glob", "*.ts",
-                "-e", "answer",
-                "--",
-                target
-            ],
-            "offset": 0,
-            "limit": 20
-        }),
-    );
-    let lines = response["lines"].as_array().unwrap();
-    assert!(!lines.is_empty());
-    assert!(lines.iter().all(|line| line.as_str().is_some_and(|line| line.contains("dep.ts:"))));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_embedded_ripgrep_modes_preserve_contracts() {
-    let root = fixture();
-    fs::write(root.join("src/engine.ts"), "first needle value\nsecond needle value\nmulti start\nmulti end\n").unwrap();
-    fs::write(root.join("src/engine.rs"), "needle rust\n").unwrap();
-    let request = |id: u64, extra: &[&str], pattern: &str| {
-        let mut args = vec!["--color", "never", "--hidden", "--no-heading", "-H", "--line-number", "--max-columns=500", "--max-columns-preview"];
-        args.extend_from_slice(extra);
-        args.extend_from_slice(&["-e", pattern, "--", "."]);
-        serve_search(
-            &root,
-            serde_json::json!({
-                "id": id,
-                "cwd": root,
-                "args": args,
-                "offset": 0,
-                "limit": 20
-            }),
-        )
-    };
-
-    let only = request(20, &["--only-matching"], "needle");
-    assert!(only["lines"].as_array().unwrap().iter().all(|line| { line.as_str().unwrap().ends_with(":needle") }));
-
-    let count = request(21, &["--count"], "needle");
-    assert!(count["lines"].as_array().unwrap().iter().any(|line| { line.as_str().is_some_and(|line| line.ends_with("engine.ts:2")) }));
-
-    let typed = request(22, &["--type", "typescript"], "needle");
-    assert!(typed["lines"].as_array().unwrap().iter().all(|line| {
-        let line = line.as_str().unwrap();
-        line.contains(".ts:") && !line.contains("engine.rs")
-    }));
-
-    let multiline = request(23, &["-U", "--multiline-dotall"], "multi start.*multi end");
-    assert!(multiline["lines"].as_array().unwrap().iter().any(|line| { line.as_str().is_some_and(|line| line.contains("multi start")) }));
-
-    let pcre = request(24, &["-P"], "(?<=needle )value");
-    assert!(pcre["lines"].as_array().unwrap().iter().any(|line| { line.as_str().is_some_and(|line| line.contains("needle value")) }));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_preserves_regex_parse_errors_for_native_recovery() {
-    let root = fixture();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 26,
-            "cwd": root,
-            "args": [
-                "--color", "never",
-                "--hidden",
-                "--no-heading",
-                "-H",
-                "--line-number",
-                "-e", "except (",
-                "--",
-                "."
-            ],
-            "offset": 0,
-            "limit": 20
-        }),
-    );
-    assert!(response["unsupported"].as_str().is_some_and(|message| message.contains("regex parse error")));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_accepts_internal_find_files_glob_order() {
-    let root = fixture();
-    fs::write(root.join("src/engine-target.ts"), "export const needle = true;\n").unwrap();
-    fs::write(root.join("src/other.ts"), "export const other = true;\n").unwrap();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 25,
-            "cwd": root,
-            "args": [
-                "--files",
-                "--directories",
-                "--no-ignore",
-                "--hidden",
-                "--glob", "!**/.git/**",
-                "--iglob", "*engine*",
-                "."
-            ],
-            "offset": 0,
-            "limit": 0
-        }),
-    );
-    assert!(response.get("unsupported").is_none());
-    let lines = response["lines"].as_array().unwrap();
-    assert!(lines.iter().any(|line| { line.as_str().is_some_and(|line| line.replace('\\', "/").ends_with("src/engine-target.ts")) }));
-    assert!(!lines.iter().any(|line| { line.as_str().is_some_and(|line| line.replace('\\', "/").ends_with("src/other.ts")) }));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -771,111 +616,6 @@ fn serve_search_accepts_hundreds_of_parallel_requests() {
     let status = child.wait().unwrap();
     assert!(status.success());
     assert_eq!(ids.len(), REQUESTS as usize);
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_inventory_mtime_top_k_is_globally_ordered() {
-    let root = fixture();
-    let old = root.join("src/old.rank");
-    let new = root.join("src/new.rank");
-    fs::write(&old, "old\n").unwrap();
-    fs::write(&new, "new\n").unwrap();
-    let old_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(10);
-    let new_time = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(20);
-    fs::OpenOptions::new().write(true).open(&old).unwrap().set_times(std::fs::FileTimes::new().set_modified(old_time)).unwrap();
-    fs::OpenOptions::new().write(true).open(&new).unwrap().set_times(std::fs::FileTimes::new().set_modified(new_time)).unwrap();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 11,
-            "cwd": root,
-            "args": ["--files", "--glob", "*.rank", "."],
-            "offset": 0,
-            "limit": 2,
-            "mtimeTopK": true
-        }),
-    );
-    assert_eq!(response["complete"], true);
-    assert_eq!(response["totalSeen"], 2);
-    let lines = response["lines"].as_array().unwrap();
-    assert!(lines[0].as_str().unwrap().ends_with("new.rank"));
-    assert!(lines[1].as_str().unwrap().ends_with("old.rank"));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_returns_batched_list_metadata() {
-    let root = fixture();
-    let file = root.join("src/metadata.txt");
-    let directory = root.join("src/nested-metadata");
-    fs::write(&file, "metadata\n").unwrap();
-    fs::create_dir_all(&directory).unwrap();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 13,
-            "cwd": root,
-            "listMetadata": [file, directory]
-        }),
-    );
-    let entries = response["entries"].as_array().unwrap();
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0]["type"], "file");
-    assert_eq!(entries[0]["size"], 9);
-    assert!(entries[0]["mtimeMs"].as_u64().unwrap() > 0);
-    assert!(entries[0]["mode"].as_u64().unwrap() > 0);
-    assert_eq!(entries[1]["type"], "dir");
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_fuzzy_returns_native_top_k() {
-    let root = fixture();
-    fs::write(root.join("src").join("parallel-runtime.rs"), "fn main() {}\n").unwrap();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 9,
-            "cwd": root,
-            "fuzzy": "parallel.rs",
-            "hidden": true,
-            "includeNoise": false,
-            "exclude": ["!.git/**"],
-            "limit": 3
-        }),
-    );
-    assert_eq!(response["id"], 9);
-    assert_eq!(response["class"], "fuzzy");
-    assert!(response["complete"].as_bool().unwrap());
-    assert!(response["inventoryMs"].as_f64().unwrap() >= 0.0);
-    assert!(response["rankMs"].as_f64().unwrap() >= 0.0);
-    let matches = response["matches"].as_array().unwrap();
-    assert!(!matches.is_empty());
-    assert!(matches.iter().any(|path| { path.as_str().is_some_and(|path| path.ends_with("parallel-runtime.rs")) }));
-    fs::remove_dir_all(root).unwrap();
-}
-
-#[test]
-fn serve_search_fuzzy_multi_token_and_matches_every_fragment() {
-    let root = fixture();
-    fs::write(root.join("src").join("search-native-client.rs"), "fn main() {}\n").unwrap();
-    fs::write(root.join("src").join("search-only.rs"), "fn main() {}\n").unwrap();
-    let response = serve_search(
-        &root,
-        serde_json::json!({
-            "id": 12,
-            "cwd": root,
-            "fuzzy": "search client",
-            "hidden": true,
-            "includeNoise": false,
-            "limit": 5
-        }),
-    );
-    assert!(response["complete"].as_bool().unwrap());
-    let matches = response["matches"].as_array().unwrap();
-    assert!(matches.iter().any(|path| { path.as_str().is_some_and(|path| path.ends_with("search-native-client.rs")) }));
-    assert!(!matches.iter().any(|path| { path.as_str().is_some_and(|path| path.ends_with("search-only.rs")) }));
     fs::remove_dir_all(root).unwrap();
 }
 

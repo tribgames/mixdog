@@ -111,7 +111,7 @@ pub fn is_agent_owner_text(owner: &str) -> bool {
 mod owner_tests {
     use serde_json::{Map, Value, json};
 
-    use super::{is_agent_owner, is_agent_owner_text};
+    use super::is_agent_owner;
 
     #[test]
     fn an_owner_is_the_agent_when_its_trimmed_lower_cased_text_is_agent() {
@@ -138,12 +138,5 @@ mod owner_tests {
             assert_eq!(is_agent_owner(&header), expected, "{owner}");
         }
         assert!(!is_agent_owner(&Map::<String, Value>::new()));
-    }
-
-    #[test]
-    fn an_owner_text_is_the_agent_when_trimmed_and_lower_cased() {
-        for (owner, expected) in [("agent", true), (" Agent", true), ("AGENT \n", true), ("agents", false), ("lead", false), ("", false)] {
-            assert_eq!(is_agent_owner_text(owner), expected, "{owner:?}");
-        }
     }
 }

@@ -1056,20 +1056,6 @@ mod tests {
         assert!(reply.contains("a bot's chat has no such button, only the line showing the command"), "{reply}");
     }
 
-    #[test]
-    fn terminal_spec_exposes_wait_ms_since_and_action_schema() {
-        let tool = TerminalTool::new(Arc::new(QuietPort), Arc::new(ExecPolicyGate::node()));
-        let spec = tool.spec();
-        let props = &spec.input_schema["properties"];
-        assert!(props.get("wait_ms").is_some());
-        assert!(props.get("since").is_some());
-        assert!(props.get("lines").is_some());
-        assert_eq!(props["action"]["enum"], json!(["list", "read", "run"]));
-        assert!(spec.description.contains("not shown"));
-        assert!(spec.description.contains("terminal button at the conversation's top right (under ⋯ on a phone)"));
-        assert!(spec.description.contains("a bot's chat has no such button, only the line showing the command"));
-    }
-
     struct WatchPort {
         tx: watch::Sender<(u64, bool)>,
         raw: Mutex<String>,

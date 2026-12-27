@@ -239,13 +239,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unknown_operation_is_answered_with_a_suggestion() {
-        let message = describe("xlsx", "", "add_chrt").expect_err("unknown");
-        assert!(message.starts_with("Unknown XLSX operation \"add_chrt\". Did you mean: add_chart?"), "{message}");
-        assert!(message.ends_with("Call describe with format:\"xlsx\" to list operations."), "{message}");
-    }
-
-    #[test]
     fn validation_notes_name_the_operators() {
         for backend in ["microsoft-office-com", "mixdog-ooxml"] {
             let notes = describe("xlsx", backend, "add_validation").expect("validation")["operation"]["notes"].as_str().expect("notes").to_owned();

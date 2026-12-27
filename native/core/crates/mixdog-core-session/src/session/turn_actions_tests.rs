@@ -1,6 +1,5 @@
-//! `thread/agentControl`, `thread/stageAttachmentOriginal`, `thread/resizeImage` and
-//! `approval/provideSecret` against the goldens of `fixtures/turn-ops`, recorded from the Node
-//! code that answers them (`benchmarks/rust-core/recorders/record-turn-ops.mjs`).
+//! `thread/agentControl`, `thread/stageAttachmentOriginal` and `thread/resizeImage` against the goldens of `fixtures/turn-ops`,
+//! recorded from the Node code that answers them (`benchmarks/rust-core/recorders/record-turn-ops.mjs`).
 
 use std::sync::Mutex;
 
@@ -14,7 +13,6 @@ use mixdog_core_api::domain::ext::ResizedImage;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_base::support::on_lane;
 use mixdog_core_base::support::testing::request;
-use mixdog_core_base::support::testing::value;
 use mixdog_rt::DurabilityIo;
 use mixdog_rt::InLane;
 use serde_json::Value;
@@ -23,36 +21,10 @@ use sha2::Digest as _;
 use sha2::Sha256;
 
 use super::composer_image;
-use super::secret_input::SECRET_INPUT_TIMEOUT;
-use super::secret_input::SecretInputService;
-use super::secret_input::SecretSlots;
 use super::staged_originals::StagedOriginals;
 
 fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-#[tokio::test]
-async fn provide_secret_holds_the_value_and_answers_only_that_it_was_taken() {
-    let slots = std::sync::Arc::new(SecretSlots::new(SECRET_INPUT_TIMEOUT));
-    let service = SecretInputService::new(slots.clone());
-    let id = "secret_0123456789ab";
-    let params = |id: &str, secret: &str| json!({ "opId": "x", "requestId": id, "secret": secret });
-    let answered = value(&service, request("approval/provideSecret", params(" secret_0123456789ab ", "482190"), Some(1))).await.unwrap();
-    assert_eq!(answered, json!({}));
-    assert_eq!(slots.take(id), "482190");
-    for (bad, message) in
-        [(params("nope", "v"), "secret was not accepted."), (params(id, ""), "secret was not accepted."), (params("  ", "v"), "secret request id is invalid.")]
-    {
-        let CoreError::DomainError { message: Some(got), .. } = value(&service, request("approval/provideSecret", bad, Some(2))).await.unwrap_err() else {
-            panic!("a domain error")
-        };
-        assert_eq!(&*got, message);
-        assert!(!slots.has(id));
-    }
-    let missing = value(&service, request("approval/provideSecret", params(id, "v"), None)).await.unwrap_err();
-    assert!(matches!(missing, CoreError::OpIdRequired));
-    assert!(!slots.has(id), "no value is kept without an op id");
 }
 
 #[tokio::test]

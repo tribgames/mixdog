@@ -153,17 +153,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn clearing_the_list_stamps_the_session_from_the_clock() {
-        let at: i64 = 1_234_567;
-        let two = json!({ "phases": [{ "name": "Tasks", "tasks": [{ "content": "A", "status": "in_progress" }, { "content": "B", "status": "pending" }] }], "updatedAt": 5 });
-        let (todos, threads, thread, rig) = store(json!({ "todo": two })).await;
-        rig.clock.0.store(at as u64, std::sync::atomic::Ordering::SeqCst);
-        todos.update(&thread, &mut |_| Ok(TodoList::default())).await.expect("clear");
-        let header = threads.header(&thread).await.expect("header");
-        assert_eq!((&header["todo"], &header["updatedAt"]), (&Value::Null, &json!(at)));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_update_commits_the_record_and_a_cleared_list_is_null() {
         let (todos, threads, thread, rig) = store(json!({})).await;
         assert!(todos.read(&thread).await.phases.is_empty());

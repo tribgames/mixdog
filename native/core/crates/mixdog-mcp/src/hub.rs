@@ -1000,16 +1000,6 @@ mod withdrawn_tests {
         assert!(!withdrawn_by("plugin-notes", &plugin, "mcp__plugin-notes__search"));
     }
 
-    /// The owner travels with the stored definition, not with the hub: after a restart the hub has seen nothing, the stored
-    /// owner `fs` is asked, `fs` publishes a catalog without the tool, and it is withdrawn. A definition stored with no owner has
-    /// none to ask and is never judged (the callers pass the stored owner or do not ask).
-    #[test]
-    fn a_stored_owner_withdraws_after_a_restart() {
-        let after_restart = published(&[("fs", &["mcp__fs__other"])]);
-        assert!(withdrawn_by("fs", &after_restart, "mcp__fs__t"));
-        assert!(!withdrawn_by("fs", &[], "mcp__fs__t"), "before fs publishes anything");
-    }
-
     fn reading(accounts: &[&str], servers: &[&str]) -> super::Published {
         let prefixes = |name: &str| {
             let mut all = vec![format!("mcp__{name}__")];

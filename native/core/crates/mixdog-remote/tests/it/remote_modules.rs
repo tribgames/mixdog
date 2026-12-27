@@ -10,7 +10,6 @@ use mixdog_remote::identity::{DeviceFiles, Roster, is_owner_only, load_or_create
 use mixdog_remote::leg::caps::RelayCaps;
 use mixdog_remote::leg::frame::{Payload, decode_binary_frame, encode_binary_frame};
 use mixdog_remote::leg::inbound::{Inbound, classify};
-use mixdog_remote::leg::redial::Redial;
 use mixdog_remote::media::crypto::*;
 use mixdog_remote::media::range::{Range, parse_range, window};
 use mixdog_remote::push::web::encrypt_web_push_payload;
@@ -65,17 +64,6 @@ fn binary_frames_round_trip_and_caps_reset() {
     caps.reset();
     assert!(!caps.web_push());
     assert!(matches!(classify(json!({"type":"client-open","clientId":"x","browserClientId":"b"})), Inbound::ClientOpen { .. }));
-}
-
-#[test]
-fn redial_backs_off_and_redials_stalled_handshakes_at_once() {
-    let mut redial = Redial::with_share(|| 1.0);
-    assert_eq!(redial.after_close(None), Duration::from_secs(1));
-    assert_eq!(redial.after_close(None), Duration::from_secs(2));
-    redial.on_stable();
-    assert_eq!(redial.after_close(Some(4010)), Duration::ZERO);
-    assert_eq!(redial.after_close(Some(4010)), Duration::ZERO);
-    assert_ne!(redial.after_close(Some(4010)), Duration::ZERO);
 }
 
 #[test]

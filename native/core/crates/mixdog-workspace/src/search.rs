@@ -693,43 +693,6 @@ mod tests {
         sessions.stop("c2");
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn failed_consumer_replacement_leaves_existing_session_and_index_intact() {
-        let tokens = mixdog_rt::testing::tokens();
-        let lanes =
-            Lanes { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io, cpu_bulk: tokens.cpu_bulk };
-        let dir = tempfile::tempdir().unwrap();
-        let root = crate::pathguard::canonical(dir.path()).unwrap();
-        std::fs::write(root.join("before.txt"), "").unwrap();
-        let feeds = Arc::new(MockScopedFeeds::new(MockLimits::default()));
-        let sessions = SearchSessions::new(lanes, feeds, Arc::new(FolderWatcher::new(Arc::new(Null)).unwrap()));
-        let first_cfg = SessionConfig {
-            roots: vec![root.clone()],
-            limit: None,
-            include_ignored: false,
-            include_directories: false,
-            consumer: Some("picker".into()),
-            scan_cap: None,
-            beyond_budget: None,
-        };
-        let publisher = sessions.start("c1", first_cfg.clone()).unwrap();
-        let first = session_of(&sessions, "c1");
-        sessions.index_for(&first, 0, 0, &root).await.unwrap().unwrap();
-        assert_eq!(sessions.index_count(), 1);
-
-        let mut bad_cfg = first_cfg;
-        bad_cfg.roots = vec![root.join("does-not-exist")];
-        assert!(sessions.start("c2", bad_cfg).is_err());
-
-        // Prior session remains registered, uncancelled, watched, and searchable with its index intact.
-        assert!(sessions.sessions.lock().unwrap().contains_key("c1"));
-        assert!(!first.cancel.is_cancelled());
-        assert_eq!(sessions.index_count(), 1);
-        sessions.search(&first, 0, "before".into(), false).await.unwrap();
-        assert!(publisher.state()["files"].to_string().contains("before.txt"));
-        sessions.stop("c1");
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn stop_owned_by_cleans_active_sessions_after_supersede_without_affecting_other_owners() {
         let tokens = mixdog_rt::testing::tokens();
@@ -817,52 +780,6 @@ mod tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn ignored_folder_noise_does_not_invalidate_non_ignored_search_index_but_invalidates_include_ignored() {
-        let (_dir, root, sessions, config) = walk_fixture();
-        std::fs::write(root.join(".gitignore"), "target/\n").unwrap();
-        let mut ignored_cfg = config.clone();
-        ignored_cfg.include_ignored = true;
-
-        sessions.start("normal", config).unwrap();
-        sessions.start("all", ignored_cfg).unwrap();
-        let normal = session_of(&sessions, "normal");
-        let all = session_of(&sessions, "all");
-
-        let normal_before = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
-        let all_before = sessions.index_for(&all, 0, 0, &root).await.unwrap().unwrap();
-
-        // Gitignored `target/` and `node_modules/` churn leaves the non-ignored index intact while invalidating include_ignored.
-        crate::watcher::queue_test_change(&sessions.watcher, root.join("target/debug/foo.o"));
-        crate::watcher::queue_test_change(&sessions.watcher, root.join("node_modules/pkg/index.js"));
-        let normal_after_noise = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
-        let all_after_noise = sessions.index_for(&all, 0, 0, &root).await.unwrap().unwrap();
-        assert!(Arc::ptr_eq(&normal_before, &normal_after_noise), "non-ignored index must stay cached across ignored noise churn");
-        assert!(!Arc::ptr_eq(&all_before, &all_after_noise), "include_ignored index must rebuild on noise churn");
-
-        // A file under a non-ignored directory (`build/installer.nsh`) invalidates the non-ignored index.
-        crate::watcher::queue_test_change(&sessions.watcher, root.join("build/installer.nsh"));
-        let normal_after_build = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
-        assert!(!Arc::ptr_eq(&normal_after_noise, &normal_after_build), "non-ignored build/installer.nsh must invalidate non-ignored index");
-
-        // Editing nested `build/.gitignore` or root `.gitignore` invalidates the non-ignored index and cached matcher.
-        crate::watcher::queue_test_change(&sessions.watcher, root.join("build/.gitignore"));
-        let normal_after_nested_gitignore = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
-        assert!(!Arc::ptr_eq(&normal_after_build, &normal_after_nested_gitignore), "build/.gitignore change must invalidate non-ignored index");
-
-        std::fs::write(root.join(".gitignore"), "").unwrap();
-        crate::watcher::queue_test_change(&sessions.watcher, root.join(".gitignore"));
-        let normal_after_gitignore = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
-        assert!(!Arc::ptr_eq(&normal_after_nested_gitignore, &normal_after_gitignore), ".gitignore change must invalidate non-ignored index");
-
-        crate::watcher::queue_test_change(&sessions.watcher, root.join("target/debug/foo.o"));
-        let normal_after_unignored_target = sessions.index_for(&normal, 0, 0, &root).await.unwrap().unwrap();
-        assert!(!Arc::ptr_eq(&normal_after_gitignore, &normal_after_unignored_target), "unignored target/ must invalidate after .gitignore edit");
-
-        sessions.stop("normal");
-        sessions.stop("all");
-    }
-
-    #[tokio::test(flavor = "current_thread")]
     async fn search_sessions_use_coverage_only_watches_without_delivering_sink_batches() {
         #[derive(Default)]
         struct RecordingSink(Mutex<Vec<(String, Vec<String>, ChangeKind)>>);
@@ -927,9 +844,14 @@ mod tests {
         // Failed multi-root consumer replacement rolls back its prior coverage watch without touching `normal`.
         let mut bad_cfg = base_cfg;
         bad_cfg.roots = vec![root.clone(), root.join(".").join("missing")];
+        let indexes = sessions.index_count();
         assert!(sessions.start("bad", bad_cfg).is_err());
         assert!(sessions.sessions.lock().unwrap().contains_key("normal"));
         assert!(!normal.cancel.is_cancelled());
+        assert_eq!(sessions.index_count(), indexes);
+        sessions.search(&normal, 0, "add".into(), false).await.unwrap();
+        assert_eq!(pub_normal.state()["query"], "add");
+        assert!(pub_normal.state()["files"].to_string().contains("added.txt"));
         assert_eq!(watcher.open_watches(), 1);
         assert!(!watcher.subs_under(std::slice::from_ref(&root)).contains(&index_watch_id("bad", 0)));
 

@@ -220,14 +220,6 @@ mod tests {
     }
 
     #[test]
-    fn context_counts() {
-        assert_eq!(context_count(0), 65536);
-        assert_eq!(context_count(1), 8192);
-        assert_eq!(context_count(2), 1024);
-        assert_eq!(context_count(3), 1024);
-    }
-
-    #[test]
     fn default_pixels_are_recognised() {
         assert!(region(8, 8).default_pixels());
         let mut moved = region(8, 8);

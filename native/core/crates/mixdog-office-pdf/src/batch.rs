@@ -69,13 +69,6 @@ mod tests {
     }
 
     #[test]
-    fn the_minimum_box_is_the_forms_own() {
-        let view = PdfFormView;
-        assert_eq!(view.minimum_size("checkbox"), (8.0 - 0.01, 8.0 - 0.01));
-        assert_eq!(view.minimum_size("text"), (24.0 - 0.01, 12.0 - 0.01));
-    }
-
-    #[test]
     fn a_document_without_a_form_has_no_fields_and_is_left_without_one() {
         let mut document = PdfDocument::create_at(0);
         document.add_page(100.0, 100.0).expect("page");

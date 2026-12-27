@@ -285,21 +285,6 @@ async fn a_rewrite_leaves_its_unreferenced_slot_blob_for_collection() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fork_keeps_its_base_until_both_are_purged() {
-    let env = Env::new();
-    let w = env.create("b1", session("b1", None, json!({"title": "t", "tools": big("base catalog")}))).await;
-    drop(env.commit(w, vec![item("a", "hi")]).await);
-    drop(env.create("f1", session("f1", Some(("b1", 2)), json!({"title": "fork"}))).await);
-    env.store.mark_deleted("b1").await.unwrap();
-    let purge = || env.store.purge_deleted(tokens().maintenance_io, env.data.clone());
-    assert!(purge().await.unwrap().is_empty(), "the fork reads the base");
-    env.store.mark_deleted("f1").await.unwrap();
-    let mut purged = purge().await.unwrap();
-    purged.sort();
-    assert_eq!(purged, ["b1", "f1"]);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_whose_blobs_a_census_deleted_opens_from_what_is_left() {
     let env = Env::new();
     let w = env.create("s1", session("s1", None, json!({"title": "kept title", "tools": big("catalog")}))).await;

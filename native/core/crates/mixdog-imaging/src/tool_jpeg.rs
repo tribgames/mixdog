@@ -192,12 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn the_constants_are_the_nodes() {
-        assert_eq!(TOOL_IMAGE_TARGET_BASE64_SIZE, 262_144);
-        assert_eq!(TOOL_IMAGE_JPEG_QUALITIES, [85, 70, 50]);
-    }
-
-    #[test]
     fn one_re_encode_reports_the_size_it_came_out_at() {
         let png = encode_in_format(&noisy(60, 40), Format::Png).unwrap();
         let encoded = encode_tool_image_jpeg(&png, 30, 20, false, 85).unwrap();

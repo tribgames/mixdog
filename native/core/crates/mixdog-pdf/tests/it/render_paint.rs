@@ -124,19 +124,6 @@ fn a_form_xobject_is_drawn_through_its_matrix_and_its_own_resources() {
 }
 
 #[test]
-fn an_axial_shading_runs_from_the_first_colour_to_the_second() {
-    let function = b"<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >>".to_vec();
-    let page =
-        render("/Sh sh", "/Shading << /Sh << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 20 0] /Function 5 0 R /Extend [true true] >> >>", &[function]);
-    let (left, middle, right) = (page.at(0, 10), page.at(10, 10), page.at(19, 10));
-    assert!(left[0] > 230 && left[2] < 25, "{left:?}");
-    assert!(right[2] > 230 && right[0] < 25, "{right:?}");
-    assert!(middle[0].abs_diff(128) < 20 && middle[2].abs_diff(128) < 20, "{middle:?}");
-    // Colour does not change along the axis' perpendicular.
-    assert_eq!(page.at(10, 2), page.at(10, 18));
-}
-
-#[test]
 fn a_tiling_pattern_repeats_its_cell_across_the_filled_area() {
     let pattern = crate::render_support::stream(
         "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>",

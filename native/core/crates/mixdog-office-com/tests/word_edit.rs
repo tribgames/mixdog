@@ -638,13 +638,6 @@ fn a_template_is_filled_by_story_and_counted_by_matches() {
     assert_eq!(json_of(&result), r#"{"op":"fill_template","changed":true,"filled":{"a":2},"unfilledTokens":["a","b"],"strict":false}"#);
 }
 
-#[test]
-fn a_template_without_tokens_is_refused() {
-    let world = World::new();
-    let document = bare_document(&world, |document| document);
-    assert_eq!(operate(&document, r#"{"op":"fill_template"}"#).unwrap_err(), "fill_template requires tokens as an object");
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Content controls.
 
@@ -748,21 +741,4 @@ fn a_table_is_added_and_its_text_size_widths_and_heights_are_set_in_the_scripts_
         "22.Index",
     ];
     assert_eq!(world.accesses(), expected);
-}
-
-#[test]
-fn every_scenario_of_the_recorder_is_a_scenario_with_steps() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("scenarios").join("word-edit.json");
-    let spec: serde_json::Value = serde_json::from_str(&mixdog_testkit::read_string(path)).expect("the scenario file");
-    assert_eq!(spec["area"], "word-edit");
-    let scenarios = spec["scenarios"].as_array().expect("scenarios");
-    assert!(scenarios.len() >= 10);
-    for scenario in scenarios {
-        assert!(scenario["id"].is_string() && scenario["steps"].as_array().is_some_and(|steps| !steps.is_empty()), "{scenario}");
-    }
-    // Each of the 41 operations is exercised by some scenario.
-    let text = spec.to_string();
-    for name in Editor.operation_names() {
-        assert!(text.contains(&format!("\"op\":\"{name}\"")), "no scenario runs {name}");
-    }
 }

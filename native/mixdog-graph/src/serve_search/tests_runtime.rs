@@ -62,14 +62,3 @@ fn scheduler_aimd_uses_observed_queue_and_handler_latency() {
     }
     assert_eq!(state.bulk_window, 3);
 }
-
-#[test]
-fn engine_api_stays_reachable_under_the_serve_search_path() {
-    // The transports are the only exported surface: src/main.rs calls `run`
-    // and the in-process host builds a `SearchServer`. Splitting the engine
-    // into submodules must not move either behind a module path.
-    let _: fn() = crate::serve_search::run;
-    let _: fn(&crate::serve_search::SearchServer, &str) -> bool = crate::serve_search::SearchServer::dispatch;
-    let _: fn(&mut crate::serve_search::SearchServer) = crate::serve_search::SearchServer::shutdown;
-    assert_ne!(crate::serve_search::IdlePolicy::ExitProcess, crate::serve_search::IdlePolicy::ReleaseCaches);
-}

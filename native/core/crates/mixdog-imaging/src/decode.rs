@@ -1900,24 +1900,13 @@ mod tests {
         assert_eq!(Format::sniff(b"RIFF\x10\0\0\0WAVEfmt "), None);
         assert_eq!(Format::sniff(b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Format::Svg));
         assert_eq!(Format::sniff(b"<?xml version=\"1.0\"?>\n<!-- c --><SVG/>"), Some(Format::Svg));
+        assert_eq!(Format::sniff(b"  <?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Format::Svg));
         assert_eq!(Format::sniff(b"<!doctype html><html><body>not an image</body></html>"), None);
         assert_eq!(Format::sniff(b"<?xml version=\"1.0\"?><note/>"), None);
         assert_eq!(Format::sniff(b"\0\0\0\x1cftypavif\0\0\0\0mif1avif"), Some(Format::Avif));
         assert_eq!(Format::sniff(b"\0\0\0\x18ftypheic\0\0\0\0mif1heic"), Some(Format::Avif));
         assert_eq!(Format::sniff(b"\0\0\0\x14ftypisom\0\0\0\0isom"), None);
         assert_eq!(Format::sniff(b""), None);
-    }
-
-    #[test]
-    fn an_empty_buffer_is_sharps_empty_buffer_error() {
-        assert_eq!(decode(b"", DECODE_PIXEL_LIMIT).unwrap_err().sentence(), EMPTY_BUFFER);
-    }
-
-    #[test]
-    fn bytes_that_are_no_image_are_unsupported() {
-        let error = decode(b"hello world this is not an image", DECODE_PIXEL_LIMIT).unwrap_err();
-        assert_eq!(error.sentence(), UNSUPPORTED_FORMAT);
-        assert!(!error.is_environment());
     }
 
     #[test]

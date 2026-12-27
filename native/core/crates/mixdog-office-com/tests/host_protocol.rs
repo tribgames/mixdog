@@ -93,6 +93,7 @@ async fn a_one_shot_call_writes_exactly_one_line_and_exits_zero() {
     assert_eq!(run.stdout, "{\"ok\":true,\"backend\":\"microsoft-office-com\",\"action\":\"snapshot\"}\r\n");
     assert_eq!(run.code, Some(0));
     assert_eq!(run.cleanup_lines(), Vec::<&str>::new());
+    assert!(run.events().contains(&"Finish"), "the handler's finally ran");
     run.assert_exit_discipline(2);
 }
 
@@ -108,6 +109,7 @@ async fn a_failed_one_shot_call_is_an_error_line_exit_one_and_every_handle_relea
     let run = host(&["office-com-host"], "{\"action\":\"x\",\"scenario\":{\"hold\":3,\"fail\":\"Range failed\"}}").await;
     assert_eq!(run.stdout, format!("{ERROR_PREFIX}\"Range failed\"}}\r\n"));
     assert_eq!(run.code, Some(1));
+    assert!(run.events().contains(&"Finish"), "the handler's finally ran");
     run.assert_exit_discipline(3);
 }
 
@@ -139,6 +141,7 @@ async fn a_one_shot_that_is_not_json_is_an_error_line() {
     assert!(run.stdout.starts_with(ERROR_PREFIX), "{:?}", run.stdout);
     assert_eq!(run.lines().len(), 1);
     assert_eq!(run.code, Some(1));
+    assert!(run.events().contains(&"Finish"), "the handler's finally ran");
 }
 
 const OPEN: &str = "{\"action\":\"open_session\",\"session\":\"s1\",\"requestId\":\"r1\",\"scenario\":{\"hold\":2,\"identity\":true}}";

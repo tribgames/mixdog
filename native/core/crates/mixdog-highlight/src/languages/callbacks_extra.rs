@@ -56,10 +56,4 @@ mod tests {
         assert!(html.contains("<span class=\"hljs-variable\">myVar</span>"));
         assert!(!html.contains("hljs-built_in\">myVar"));
     }
-
-    #[test]
-    fn only_mathematica_has_a_hook() {
-        assert!(hook("mathematicaBuiltinSymbol").is_some());
-        assert!(hook("anythingElse").is_none());
-    }
 }

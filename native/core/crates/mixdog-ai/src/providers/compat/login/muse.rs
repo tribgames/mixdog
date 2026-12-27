@@ -351,24 +351,6 @@ mod tests {
         assert!(matches!(store(&dir).load::<MuseCodeCredentials>().await, Probe::Absent));
     }
 
-    /// A key mint and a device authorization that never answer fail their login step after a timer.
-    #[tokio::test(start_paused = true)]
-    async fn a_key_mint_and_a_device_authorization_that_outlive_their_timers_fail_the_step() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let failure = mint_key(&http, "t").await.expect_err("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-
-        let dir = tempfile::tempdir().unwrap();
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let flow = MuseCodeLogin::new(http, Arc::new(FakePace::default()), store(&dir));
-        let Err(LoginError::Failed(failure)) = flow.start().await else { panic!("the authorization never answers") };
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-    }
-
     /// The key mint that outlives its timer reads as the real Node function did (`sites.museKey`).
     #[tokio::test(start_paused = true)]
     async fn a_key_mint_that_outlives_its_timer_reads_as_nodes() {

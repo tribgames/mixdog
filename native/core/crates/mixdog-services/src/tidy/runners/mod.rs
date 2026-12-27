@@ -71,7 +71,9 @@ mod tests {
     fn every_runnable_catalog_engine_has_a_runner_and_the_rest_are_report_only() {
         let without: Vec<&str> = crate::tidy::catalog::engines().iter().filter(|e| runner_for(&e.id).is_none()).map(|e| e.id.as_str()).collect();
         assert_eq!(without, ["swift-format", "mix"]);
-        assert_eq!(runner_for("prettier").unwrap().id(), "prettier");
+        for id in ["biome", "ruff", "shfmt", "prettier", "eslint", "rustfmt", "dotnet-format"] {
+            assert_eq!(runner_for(id).unwrap().id(), id);
+        }
         assert!(runner_for("").is_none());
     }
 }

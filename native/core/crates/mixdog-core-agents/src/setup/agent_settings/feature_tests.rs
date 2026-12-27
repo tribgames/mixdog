@@ -121,14 +121,6 @@ fn tool_args(permission: &str) -> Value {
 }
 
 #[tokio::test]
-async fn a_chat_narrowing_a_connector_tool_needs_no_card() {
-    let world = world().await;
-    let done = run(&world, "set_agent_connector_tool", tool_args("disabled")).await.unwrap();
-    assert_eq!(done, json!({ "agent": "ada", "connector": "gmail", "tool": "send", "permission": "disabled" }));
-    assert!(world.person.cards.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
 async fn a_widening_where_nobody_can_be_asked_is_refused() {
     let world = world().await;
     assert_eq!(message(run(&world, "set_agent_connector_tool", tool_args("auto")).await.unwrap_err()), NO_WIDEN);

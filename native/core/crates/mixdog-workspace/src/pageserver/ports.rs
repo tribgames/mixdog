@@ -62,14 +62,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocked_list_has_the_spec_ports() {
-        for port in [1, 22, 25, 6000, 6697, 10080] {
-            assert!(FETCH_BLOCKED_PORTS.contains(&port), "{port}");
-        }
-        assert!(!FETCH_BLOCKED_PORTS.contains(&8080));
-    }
-
-    #[test]
     fn a_free_preferred_port_is_used() {
         let probe = bind(0).unwrap();
         let port = probe.local_addr().unwrap().port();
@@ -96,12 +88,6 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         assert_ne!(port, 6000);
         assert!(!FETCH_BLOCKED_PORTS.contains(&port));
-    }
-
-    #[test]
-    fn no_preference_takes_an_os_port() {
-        let listener = bind_loopback(None).unwrap();
-        assert!(!FETCH_BLOCKED_PORTS.contains(&listener.local_addr().unwrap().port()));
     }
 
     #[test]

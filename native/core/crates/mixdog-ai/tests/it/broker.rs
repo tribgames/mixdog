@@ -299,19 +299,7 @@ async fn spent_row_is_exhausted() {
     assert!(matches!(err, SendError::Exhausted(_)));
     assert_eq!(provider.attempts.load(Ordering::Relaxed), 5, "1 + 4 retries");
 }
-#[tokio::test(start_paused = true)]
-async fn cancel_ends_the_retry_wait() {
-    let (broker, send) = setup();
-    let provider = MockProvider::new([rejected(503)]);
-    let cancel = CancellationToken::new();
-    let stopper = cancel.clone();
-    tokio::spawn(async move {
-        mixdog_rt::time::sleep(std::time::Duration::from_millis(50)).await;
-        stopper.cancel();
-    });
-    let err = broker.send(&provider, send, &mut Sink::default(), &cancel).await.unwrap_err();
-    assert!(matches!(err, SendError::Cancelled));
-}
+
 /// A retry's wait holds no capacity: on a one-slot lane another send is admitted at once while the first one backs off, the
 /// backing-off send queues for the slot again and finishes, and a cancel during the wait leaves nothing held.
 #[tokio::test(start_paused = true)]

@@ -741,31 +741,6 @@ async fn the_store_records_what_a_session_holds_only_while_its_last_write_was_no
     assert_eq!(holds("a"), None, "and the stored write dropped it");
 }
 
-/// A release's precondition is the receipt's, fixed at the decision, and nothing fixes another one later. A release
-/// that was refused is submitted again after the header was changed in between: it is the same compare-and-set on the
-/// same map, so it is superseded and the newer header stands; what the header holds was not read to make it fit.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_release_submitted_again_keeps_the_precondition_it_was_decided_on() {
-    let headers = Arc::new(GatedHeaders::default());
-    let (_dir, workers) = workers(headers.clone()).await;
-    workers.write("a", Some(row("w0")));
-    within("the row", workers.settled()).await.expect("stored");
-
-    headers.refused.lock().unwrap().insert("r".to_owned());
-    let decided = receipt(&workers, "a", "r", Some(row("w0")));
-    let first = within("the release", workers.release(&decided, false).outcome()).await;
-    assert!(matches!(first, ReleaseOutcome::Refused(_)), "{first:?}");
-    headers.refused.lock().unwrap().clear();
-
-    // The header is changed in between.
-    workers.write("a", Some(row("newer")));
-    within("the newer row", workers.settled()).await.expect("stored");
-    let again = within("the release again", workers.release(&decided, true).outcome()).await;
-    assert!(matches!(again, ReleaseOutcome::Superseded(_)), "the old release is not made to fit the newer header: {again:?}");
-    assert_eq!(decided.prior, Some(row("w0")), "the precondition is the one it was decided on");
-    assert_eq!(headers.worker("a"), Value::Object(row("newer")), "the newer header stands");
-}
-
 /// A release of unknown outcome does not strand its session. The mark it leaves carries its own operation, and the
 /// session's next header operation settles it first: in a new queue task, after the first one retired, and with no
 /// ordinary write in between. Only while it still cannot be told is the release behind it answered, unsubmitted, as

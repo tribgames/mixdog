@@ -1,10 +1,8 @@
 //! The format vectors (`vectors/*.json`, written by `vectors/generate.py`, an independent
-//! encoder) checked against the frozen types, constants and DDL. `scan` below is the
-//! reference statement of the FORMAT.md §3.2 rules; the store's frame reader must give the
-//! same result on every vector.
+//! encoder) checked against the frozen types, constants and DDL. The frame vectors run
+//! through the store's own codec in `framing.rs`.
 
 use std::collections::BTreeSet;
-use std::ops::Range;
 
 use mixdog_protocol::INLINE_MAX;
 use rusqlite::Connection;
@@ -21,13 +19,12 @@ use super::migration::QuarantineCode;
 use super::migration::QuarantineReason;
 use super::record::Record;
 use super::sql::*;
+use crate::crc32c::crc32c;
 const RECORDS: &str = include_str!("vectors/records.json");
 
 #[derive(Deserialize)]
 struct FramesDoc {
     constants: Constants,
-    single: Vec<Single>,
-    classification: Vec<Case>,
 }
 
 #[derive(Deserialize)]
@@ -39,29 +36,6 @@ struct Constants {
     max_frame_payload: usize,
     crc32c_check_input: String,
     crc32c_check: String,
-}
-
-#[derive(Deserialize)]
-struct Single {
-    ordinal: u64,
-    payload: String,
-    hex: String,
-}
-
-#[derive(Deserialize)]
-struct Case {
-    name: String,
-    rule: String,
-    start_ordinal: u64,
-    record_layer: bool,
-    hex: String,
-    expect: Expect,
-}
-
-#[derive(Deserialize)]
-struct Expect {
-    committed: usize,
-    end: ScanEnd,
 }
 
 #[derive(Deserialize)]
@@ -83,123 +57,6 @@ fn records_doc() -> RecordsDoc {
     serde_json::from_str(RECORDS).expect("records.json")
 }
 
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex")).collect()
-}
-
-fn crc32c(data: &[u8]) -> u32 {
-    let mut crc = u32::MAX;
-    for &byte in data {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ CRC32C_POLY_REFLECTED } else { crc >> 1 };
-        }
-    }
-    !crc
-}
-
-fn encode(ordinal: u64, payload: &[u8]) -> Vec<u8> {
-    let covered = format!("{ordinal:016x} {:08x} {:08x} ", payload.len(), crc32c(payload));
-    let mut out = format!("{covered}{:08x} ", crc32c(covered.as_bytes())).into_bytes();
-    out.extend_from_slice(payload);
-    out.push(TERMINATOR);
-    out
-}
-
-fn is_hex(byte: u8) -> bool {
-    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-}
-
-/// FORMAT.md §3.2 rule 3: the present header bytes `h` (1..=`HEADER_LEN`), complete or
-/// not, through one procedure. Each field gets its check on the bytes of it that are
-/// present: a complete field the exact check, a cut-off field "is a prefix of a value the
-/// writer can put there". `Ok(Some(len))` for a complete valid header, `Ok(None)` for a
-/// prefix of a header the writer can produce for `expected` (rule 4, torn).
-fn check_header(h: &[u8], expected: u64) -> Result<Option<usize>, CorruptCause> {
-    let field = |at: usize, digits: usize| &h[at.min(h.len())..(at + digits).min(h.len())];
-    let prefix_of = |present: &[u8], whole: &[u8]| whole.starts_with(present);
-    // 1. hcrc and the final SP (any byte of them present implies bytes 0..35 are).
-    let hcrc = format!("{:08x} ", crc32c(&h[..HCRC_COVERED.min(h.len())]));
-    if !prefix_of(field(HCRC_AT, HCRC_DIGITS + 1), hcrc.as_bytes()) {
-        return Err(CorruptCause::Header);
-    }
-    // 2. ordinal.
-    if !prefix_of(field(ORDINAL_AT, ORDINAL_DIGITS), format!("{expected:016x}").as_bytes()) {
-        return Err(CorruptCause::Ordinal);
-    }
-    // 3. separators 16, 25, 34 (43 belongs to step 1).
-    if SEPARATORS[..3].iter().any(|&at| h.get(at).is_some_and(|&b| b != SEPARATOR)) {
-        return Err(CorruptCause::Header);
-    }
-    // 4. len: hex digits whose smallest completion (trailing `0`s) is in range.
-    let len_digits = field(LEN_AT, LEN_DIGITS);
-    if !len_digits.iter().all(|&b| is_hex(b)) {
-        return Err(CorruptCause::Length);
-    }
-    let smallest = len_digits
-        .iter()
-        .chain(std::iter::repeat(&b'0'))
-        .take(LEN_DIGITS)
-        .fold(0usize, |value, &b| value * 16 + (b as char).to_digit(16).expect("hex") as usize);
-    if smallest > MAX_FRAME_PAYLOAD {
-        return Err(CorruptCause::Length);
-    }
-    // 5. crc: hex digits (the value is checked against the payload in rule 6).
-    if !field(CRC_AT, CRC_DIGITS).iter().all(|&b| is_hex(b)) {
-        return Err(CorruptCause::Crc);
-    }
-    Ok((h.len() == HEADER_LEN).then_some(smallest))
-}
-
-/// Forward scan from a frame start at offset 0 (FORMAT.md §3.2, rules in order). Returns
-/// the payload ranges of the committed frames and how the scan ended.
-fn scan(buf: &[u8], start_ordinal: u64) -> (Vec<Range<usize>>, ScanEnd) {
-    // The written end: past it the file holds only zeros (writer bytes never contain 0x00
-    // in a header or terminator, so the last non-zero byte bounds what was written).
-    let written = buf.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-    let mut committed = Vec::new();
-    let mut p = 0;
-    let mut expected = start_ordinal;
-    loop {
-        let torn = ScanEnd::Torn { offset: p as u64 };
-        let corrupt = |cause| ScanEnd::Corrupt { offset: p as u64, ordinal: expected, cause };
-        // 1–2: end, zeros only.
-        if p == buf.len() {
-            return (committed, ScanEnd::Clean);
-        }
-        if written <= p {
-            return (committed, torn);
-        }
-        // 3–4: one check of the present header bytes, complete or not.
-        let h = &buf[p..written.min(p + HEADER_LEN)];
-        let len = match check_header(h, expected) {
-            Err(cause) => return (committed, corrupt(cause)),
-            Ok(None) => return (committed, torn),
-            Ok(Some(len)) => len,
-        };
-        // 5: payload not fully written.
-        let payload_end = p + HEADER_LEN + len;
-        if payload_end > written {
-            return (committed, torn);
-        }
-        // 6: payload CRC.
-        if &h[CRC_AT..CRC_AT + CRC_DIGITS] != format!("{:08x}", crc32c(&buf[p + HEADER_LEN..payload_end])).as_bytes() {
-            return (committed, corrupt(CorruptCause::Crc));
-        }
-        // 7–8: terminator.
-        if payload_end == written {
-            return (committed, torn);
-        }
-        if buf[payload_end] != TERMINATOR {
-            return (committed, corrupt(CorruptCause::Framing));
-        }
-        // 9: committed.
-        committed.push(p + HEADER_LEN..payload_end);
-        p = payload_end + 1;
-        expected += 1;
-    }
-}
-
 /// Parses `text` as `T` and checks the writer reproduces the vector bytes.
 fn round_trip<T>(name: &str, text: &str) -> T
 where
@@ -213,17 +70,6 @@ where
 fn kind_of(payload: &str) -> String {
     let value: serde_json::Value = serde_json::from_str(payload).expect("json");
     value["k"].as_str().expect("k").to_string()
-}
-
-/// Every prefix of a valid header is torn and the whole header is accepted, by the same
-/// procedure: the short-tail and full-header paths cannot disagree.
-#[test]
-fn every_header_prefix_is_a_prefix() {
-    let frame = encode(7, br#"{"k":"rewind","to_ordinal":1,"reason":"edit"}"#);
-    for n in 1..HEADER_LEN {
-        assert_eq!(check_header(&frame[..n], 7), Ok(None), "{n} bytes");
-    }
-    assert_eq!(check_header(&frame[..HEADER_LEN], 7), Ok(Some(frame.len() - FRAME_OVERHEAD)));
 }
 
 #[test]
@@ -448,13 +294,6 @@ fn plan(conn: &Connection, sql: &str) -> String {
     let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).expect(sql);
     let rows: Vec<String> = stmt.query_map([], |row| row.get::<_, String>(3)).expect("plan").map(|row| row.expect("row")).collect();
     rows.join(" | ")
-}
-
-#[test]
-fn ddl_has_no_carriage_returns() {
-    for ddl in [INDEX_DDL, STATE_DDL, LEDGER_V2_BASE, LEDGER_V2_DEV, LEDGER_DROP_DEV, LEDGER_V3_DELTA] {
-        assert!(!ddl.contains('\r'));
-    }
 }
 
 fn index_conn() -> Connection {
@@ -783,37 +622,4 @@ fn constants_match_the_independent_generator() {
     assert_eq!(SEPARATORS.map(|at| at + 1)[..3], [LEN_AT, CRC_AT, HCRC_AT]);
     assert_eq!((HCRC_COVERED, HCRC_AT + HCRC_DIGITS + 1), (HCRC_AT, HEADER_LEN));
     assert_eq!(REVERSE_SCAN_MAX, 9 * 1024 * 1024);
-}
-#[test]
-fn single_frames_encode_identically() {
-    for single in frames_doc().single {
-        let bytes = encode(single.ordinal, single.payload.as_bytes());
-        assert_eq!(bytes, unhex(&single.hex), "ordinal {}", single.ordinal);
-        let (committed, end) = scan(&bytes, single.ordinal);
-        assert_eq!((committed.len(), end), (1, ScanEnd::Clean));
-    }
-}
-#[test]
-fn classification_table_matches_every_vector() {
-    let doc = frames_doc();
-    let mut seen = BTreeSet::new();
-    for case in &doc.classification {
-        let bytes = unhex(&case.hex);
-        let (committed, end) = scan(&bytes, case.start_ordinal);
-        assert_eq!((committed.len(), end), (case.expect.committed, case.expect.end), "{} (rule {})", case.name, case.rule);
-        assert!((1..=9).map(|n| n.to_string()).any(|n| n == case.rule), "{}", case.name);
-        if case.record_layer {
-            for range in committed {
-                let payload = std::str::from_utf8(&bytes[range]).expect("utf-8 payload");
-                round_trip::<Record>(&case.name, payload);
-            }
-        }
-        seen.insert(match end {
-            ScanEnd::Clean => "clean".to_string(),
-            ScanEnd::Torn { .. } => "torn".to_string(),
-            ScanEnd::Corrupt { cause, .. } => format!("{cause:?}"),
-        });
-    }
-    let all: BTreeSet<String> = ["clean", "torn", "Header", "Length", "Framing", "Crc", "Ordinal"].iter().map(|s| s.to_string()).collect();
-    assert_eq!(seen, all, "every scan outcome has a vector");
 }

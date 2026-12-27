@@ -109,6 +109,7 @@ mod tests {
         let keys: Vec<&str> = found[0].as_object().map(|issue| issue.keys().map(String::as_str).collect()).unwrap_or_default();
         assert_eq!(keys, ["severity", "code", "path", "slide", "message", "source"]);
         assert_eq!(found[0]["severity"], "warning");
+        assert_eq!(found[0]["path"], "/slide[3]");
         assert_eq!(found[0]["source"], "placeholder-scan");
     }
 

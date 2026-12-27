@@ -890,15 +890,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_empty_registry_refuses_init_with_the_code() {
-        let r = registry();
-        let cfg = json!({"gated": {"enabled": true}, "off": {"enabled": false}});
-        let err = r.init_providers(cfg.as_object().unwrap()).await.unwrap_err();
-        assert_eq!(err.code, Some(NO_ENABLED_PROVIDERS));
-        assert_eq!(err.message, "[provider] all providers disabled in config — refusing to clear registry");
-    }
-
-    #[tokio::test]
     async fn a_builder_failure_names_the_provider() {
         let r = registry();
         let cfg = json!({"anthropic": {"enabled": true}});

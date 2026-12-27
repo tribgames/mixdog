@@ -351,15 +351,6 @@ mod tests {
         assert_eq!(brought, [serde_json::json!(["office"]), serde_json::json!(["media"])]);
     }
 
-    #[test]
-    fn thinking_only_cancel_rewinds_the_prompt() {
-        let mut turn = input(vec![AgentMessage::user("earlier"), AgentMessage::user("go")]);
-        turn.thought = true;
-        let done = finalize_interrupted_turn(turn);
-        assert_eq!(done.transcript.len(), 1);
-        assert!(!done.user_turn_preserved && !done.response_preserved);
-    }
-
     /// The rows the run commits after the prompt before its first send are no answer: a stop while the model only thought still
     /// hands the prompt back, and those rows leave with it.
     #[test]

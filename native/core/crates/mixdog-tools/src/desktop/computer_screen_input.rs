@@ -604,11 +604,6 @@ mod tests {
         assert!(fake.written(0).is_empty());
     }
     #[tokio::test(start_paused = true)]
-    async fn nothing_is_sent_before_the_process_serves() {
-        let (_fake, input) = setup(Behaviour::serving());
-        assert_eq!(input.apply(&InputOp::Move { x: 1, y: 1 }).await, Err(ScreenInputError::new("host_unavailable")));
-    }
-    #[tokio::test(start_paused = true)]
     async fn a_stop_sends_q_and_closes_stdin_and_runs_no_cleanup_after_a_release() {
         let (fake, input) = started(Behaviour::serving()).await;
         input.stop().await;

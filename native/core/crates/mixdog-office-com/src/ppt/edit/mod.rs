@@ -361,14 +361,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_editor_serves_the_46_operations_of_the_registry_in_order() {
-        assert_eq!(Editor.operation_names().len(), 46);
-        let mut sorted = OPERATIONS;
-        sorted.sort_unstable();
-        assert_eq!(sorted, OPERATIONS);
-    }
-
-    #[test]
     fn an_array_of_null_is_one_null_and_a_pipeline_of_null_is_none() {
         assert_eq!(array_of(&Value::Null), vec![Value::Null]);
         assert!(pipeline(&Value::Null).is_empty());

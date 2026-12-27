@@ -569,15 +569,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_bot_chain_may_go_three_hops_and_no_further_by_default() {
+    fn a_bot_chain_stops_past_its_limit_which_is_three_hops_by_default() {
         let refused = Err("session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned());
         assert_eq!(chained_hop(0, 3), Ok(0));
         assert_eq!(chained_hop(3, 3), Ok(3));
         assert_eq!(chained_hop(4, 3), refused);
-    }
 
-    #[test]
-    fn a_changed_limit_moves_where_the_chain_stops() {
         let refused = Err("session: Bot-to-bot chain limit reached; ask the user before continuing.".to_owned());
         assert_eq!(chained_hop(7, 7), Ok(7));
         assert_eq!(chained_hop(8, 7), refused);

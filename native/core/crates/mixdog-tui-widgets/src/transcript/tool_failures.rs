@@ -151,16 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn a_not_approved_call_stays_a_visible_denial_and_its_model_instruction_is_not_shown() {
-        let result = "Error: tool \"github\" was not approved: denied by user. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it.";
-        assert!(is_hook_approval_denial_tool_item(&json!({ "kind": "tool", "isError": true, "result": result })));
-        assert_eq!(format_hook_denial_detail(result), "was not approved: denied by user.");
-        let hook = "Error: tool \"shell\" denied by hook: blocked";
-        assert!(is_hook_approval_denial_tool_item(&json!({ "kind": "tool", "isError": true, "result": hook })));
-        assert_eq!(format_hook_denial_detail(hook), "denied by hook: blocked");
-    }
-
-    #[test]
     fn a_successful_result_that_contains_the_phrase_is_not_a_denial() {
         let read_of_source = tool(json!({ "result": "Error: tool \"read\" denied by hook" }));
         assert!(!is_hook_approval_denial_tool_item(&read_of_source));
@@ -177,6 +167,12 @@ mod tests {
         assert_eq!(
             format_hook_denial_detail("Error: tool \"x\" was not approved: reason. Do not retry it or reach the same result another way; report it.  "),
             "was not approved: reason."
+        );
+        assert_eq!(
+            format_hook_denial_detail(
+                "Error: tool \"github\" was not approved: denied by user. Do not retry it or reach the same result another way unless the user asks for it again after this refusal; report it."
+            ),
+            "was not approved: denied by user."
         );
         assert_eq!(format_hook_denial_detail("  plain  "), "plain");
         assert_eq!(format_hook_denial_detail(""), "");

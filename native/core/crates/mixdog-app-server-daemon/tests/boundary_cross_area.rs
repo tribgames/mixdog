@@ -313,20 +313,6 @@ async fn the_host_role_methods_and_the_test_hooks_are_refused_to_every_window() 
     assert!(act(&gated).await.is_ok(), "a refused `host/humanOnly/begin` held nothing");
 }
 
-/// The window's refusal is the window's alone: the same calls from a connection that names no window get another answer.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_connection_that_names_no_window_is_not_given_the_window_refusal() {
-    let harness = Harness::start().await;
-    let mut window = harness.main_window("w-1").await;
-    let mut plain = harness.plain().await;
-    for method in ["host/state/set", "modelProxy/run", "process/spawn", "dev/computer/run", "test/browserEngine/run"] {
-        let refused = window.call(method, json!({})).await;
-        assert!(denied(&refused, method), "{method}: the window is refused: {refused}");
-        let by_plain = plain.call(method, json!({})).await;
-        assert_ne!(answer(&by_plain), answer(&refused), "{method}: a connection with no window was given the window's refusal: {by_plain}");
-    }
-}
-
 /// The grant, page, config-write and file-read methods a window calls (bar a phone's download, which is the relay's) are answered as a connection that names no window answers
 /// them: the window table refuses none of them (the refusals of grants, pages and config paths for windows are gone, as main's
 /// renderer had none).

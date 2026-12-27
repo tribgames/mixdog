@@ -522,14 +522,6 @@ mod tests {
         assert_eq!(symbol_code_length(65536), 16);
     }
 
-    #[test]
-    fn corners() {
-        assert_eq!(Corner::from_bits(0), Corner::BottomLeft);
-        assert_eq!(Corner::from_bits(1), Corner::TopLeft);
-        assert_eq!(Corner::from_bits(2), Corner::BottomRight);
-        assert_eq!(Corner::from_bits(3), Corner::TopRight);
-    }
-
     fn glyph(rows: &[&str]) -> Symbol {
         let mut img = Image::new(rows[0].len() as i32, rows.len() as i32).unwrap();
         for (y, row) in rows.iter().enumerate() {

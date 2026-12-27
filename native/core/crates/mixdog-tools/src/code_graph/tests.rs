@@ -1995,35 +1995,6 @@ fn background_persistence_emits_its_own_event_for_the_generation_a_call_reported
     assert!(persisted[0]["root"].contains("proj"), "{:?}", persisted[0]);
     assert!(rows.iter().all(|r| !r.contains_key("persist_ms") || r.get("event").is_some_and(|e| e == "persist")), "no per-call persist time");
 }
-/// A call that is refused still emits its row, with a request id and its outcome, and the row's stages sum to its total.
-#[test]
-fn a_refused_call_still_emits_its_row() {
-    let (_tmp, root) = project_with_sentinel();
-    let dir = tempfile::tempdir().unwrap();
-    let tool = tool_over(&dir, NoTrust);
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    let (outcome, rows) =
-        capturing(|| runtime.block_on(async { tool.answer(root.clone(), &serde_json::json!({ "mode": "nope" }), &mixdog_rt::CancellationToken::new()).await }));
-    assert!(outcome.is_err());
-    let calls: Vec<_> = rows.iter().filter(|r| r.get("event").is_some_and(|e| e == "call")).collect();
-    assert_eq!(calls.len(), 1, "{rows:?}");
-    assert_eq!(calls[0]["outcome"], "refused");
-    assert!(calls[0]["request"].parse::<u64>().unwrap() >= 1);
-    let ms = |key: &str| calls[0][key].parse::<u64>().unwrap();
-    let staged = ms("queue_ms")
-        + ms("query_ms")
-        + ms("root_wait_ms")
-        + ms("inventory_ms")
-        + ms("cache_load_ms")
-        + ms("parse_ms")
-        + ms("link_ms")
-        + ms("assemble_ms")
-        + ms("admission_ms")
-        + ms("prune_ms")
-        + ms("wrap_ms")
-        + ms("other_ms");
-    assert_eq!(staged, ms("total_ms"), "every millisecond is in a stage or labelled other: {:?}", calls[0]);
-}
 
 /// The `code_graph` tool over a host that answers in this process, its cache in `dir`.
 fn tool_over(dir: &tempfile::TempDir, trust: impl super::TrustedRoots + 'static) -> super::CodeGraphTool {
@@ -2254,6 +2225,16 @@ fn every_public_call_emits_one_row_refusals_included() {
         let ms = |key: &str| calls[0][key].parse::<u64>().unwrap();
         if refused || mode == "prewarm" {
             assert_eq!(ms("other_ms"), ms("total_ms"), "a refusal before the lane is all unattributed time: {:?}", calls[0]);
+        }
+        if refused {
+            let staged: u64 = [
+                "queue_ms", "query_ms", "root_wait_ms", "inventory_ms", "cache_load_ms", "parse_ms", "link_ms", "assemble_ms", "admission_ms", "prune_ms",
+                "wrap_ms", "other_ms",
+            ]
+            .into_iter()
+            .map(ms)
+            .sum();
+            assert_eq!(staged, ms("total_ms"), "every millisecond is in a stage or labelled other: {:?}", calls[0]);
         }
     }
 }

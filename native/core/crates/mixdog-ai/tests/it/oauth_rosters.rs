@@ -114,28 +114,16 @@ async fn lives_by_its_options(provider: &str, file: &str, version: i64, ttl_hour
 }
 
 #[tokio::test]
-async fn the_grok_roster_is_version_2_for_24_hours() {
-    lives_by_its_options("grok-oauth", "grok-oauth-models.json", 2, 24, false).await;
-}
-
-#[tokio::test]
-async fn the_mimo_roster_is_version_1_for_24_hours() {
-    lives_by_its_options("mimo-oauth", "mimo-oauth-models.json", 1, 24, true).await;
-}
-
-#[tokio::test]
-async fn the_command_code_roster_is_version_1_for_24_hours() {
-    lives_by_its_options("command-code-oauth", "command-code-oauth-models.json", 1, 24, true).await;
-}
-
-#[tokio::test]
-async fn the_opencode_go_roster_is_version_1_for_24_hours() {
-    lives_by_its_options("opencode-go-oauth", "opencode-go-oauth-models.json", 1, 24, true).await;
-}
-
-#[tokio::test]
-async fn the_muse_code_roster_is_version_1_for_24_hours() {
-    lives_by_its_options("muse-code-oauth", "muse-code-oauth-models.json", 1, 24, true).await;
+async fn each_sign_ins_roster_lives_24_hours_under_its_own_file_version() {
+    for (provider, file, version, keeps) in [
+        ("grok-oauth", "grok-oauth-models.json", 2, false),
+        ("mimo-oauth", "mimo-oauth-models.json", 1, true),
+        ("command-code-oauth", "command-code-oauth-models.json", 1, true),
+        ("opencode-go-oauth", "opencode-go-oauth-models.json", 1, true),
+        ("muse-code-oauth", "muse-code-oauth-models.json", 1, true),
+    ] {
+        lives_by_its_options(provider, file, version, 24, keeps).await;
+    }
 }
 
 #[tokio::test]

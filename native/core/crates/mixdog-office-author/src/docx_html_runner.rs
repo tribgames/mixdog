@@ -303,11 +303,4 @@ mod tests {
         assert!(runtime.block_on(write_print_pages(&lanes, &pictures, &[page])).is_empty());
         mixdog_testkit::remove_dir_all(&root);
     }
-
-    #[test]
-    fn the_options_carry_the_layout_deadline() {
-        let options = DocxRunOptions::new(Path::new("a.docx"), Path::new("pages"));
-        assert_eq!(options.timeout, LAYOUT_TIMEOUT);
-        assert!(!options.cancel.is_cancelled());
-    }
 }

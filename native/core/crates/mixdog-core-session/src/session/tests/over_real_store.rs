@@ -205,30 +205,8 @@ async fn a_completion_on_an_idle_thread_wakes_it_with_the_completion_as_the_turn
     assert!(prompt_list(&handle).is_empty(), "a completion is no prompt");
 }
 
-/// The fork carries the source's conversation as `inheritFrom` does (a copy, not a shared lineage), so it still opens with
-/// that history once the source is deleted.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_deleted_base_stays_readable_by_its_fork() {
-    let data = tempfile::tempdir().expect("data dir");
-    let store = real_store(data.path()).await;
-    let rig = Rig::new();
-    rig.set_script(echo());
-    let directory = SessionDirectory::new(rig.deps_on(store.clone()));
-    let base = start_thread(&directory).await;
-    turn(&base, "first", "op-1").await;
-    eventually_on!(&[&base.cell.stepped], || (settled_idle(&base) && rows(&base).len() == 2).then_some(())).await;
-    let reply = base.request(request("thread/fork", json!({ "threadId": base.id, "opId": "op-fork" }), "op-fork")).await.expect("thread/fork");
-    let Reply::Value(value) = reply else { panic!("thread/fork answers a value") };
-    let fork = ThreadId::from(value["thread"]["id"].as_str().expect("fork id"));
-    let reply = base.request(request("thread/delete", json!({ "threadId": base.id, "opId": "op-del" }), "op-del")).await.expect("thread/delete");
-    assert!(matches!(reply, Reply::Value(Value::Bool(true))), "{reply:?}");
-    let second = SessionDirectory::new(rig.deps_on(store));
-    let reopened = second.open_handle(&fork, &CallContext::internal("test")).await.expect("the fork opens");
-    assert_eq!(rows(&reopened).len(), 2, "the base's history shows in the fork");
-}
-
-/// A fork made at a message continues its source's stored history, and keeps it when the source is deleted; the fork can be
-/// forked again into that history then.
+/// A fork, of the whole source or made at a message, carries its source's stored history (a copy, not a shared lineage) and keeps
+/// it when the source is deleted; the fork can be forked again into that history then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fork_at_a_message_outlives_its_source() {
     let data = tempfile::tempdir().expect("data dir");
@@ -241,12 +219,18 @@ async fn a_fork_at_a_message_outlives_its_source() {
     echoed(&source, "two").await;
     let first = json!({ "throughPosition": position_of(&source, "assistant", 0).await });
     let fork = fork_of(&directory, &source, "op-fork", through_last(&source).await).await;
+    let whole = fork_of(&directory, &source, "op-fork-whole", json!({})).await;
+    let said = said_in(&directory, &source.id).await;
+    assert_eq!(said.len(), 4);
     echoed(&fork, "three").await;
     let told = contents_told(&fork).await;
     assert_eq!(told.len(), 6);
-    source.request(request("thread/delete", json!({ "threadId": source.id, "opId": "op-del" }), "op-del")).await.expect("thread/delete");
+    let reply = source.request(request("thread/delete", json!({ "threadId": source.id, "opId": "op-del" }), "op-del")).await.expect("thread/delete");
+    assert!(matches!(reply, Reply::Value(Value::Bool(true))), "{reply:?}");
 
     let second = SessionDirectory::new(rig.deps_on(store));
+    let kept = second.open_handle(&whole.id, &CallContext::internal("test")).await.expect("the whole fork opens");
+    assert_eq!(said_among(kept.view_items().iter().map(|item| &**item)), said, "the source's history shows in the fork");
     let reopened = second.open_handle(&fork.id, &CallContext::internal("test")).await.expect("the fork opens");
     assert_eq!(contents_told(&reopened).await, told);
     let again = fork_of(&second, &reopened, "op-again", first).await;

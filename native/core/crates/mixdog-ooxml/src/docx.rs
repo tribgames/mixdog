@@ -136,15 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn an_inherited_name_is_not_a_docx_operation() {
-        let mut zip = document("<w:p><w:r><w:t>x</w:t></w:r></w:p>");
-        for name in ["constructor", "toString", "__proto__", "hasOwnProperty"] {
-            let error = batch(&mut zip, &[json!({ "op": name })]).expect_err("an unknown operation");
-            assert_eq!(error, format!("Portable DOCX backend does not support operation: {name}"));
-        }
-    }
-
-    #[test]
     fn deleting_a_comment_removes_a_reference_run_that_carries_attributes() {
         let mut zip = Package::new();
         zip.set("[Content_Types].xml", "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"></Types>");

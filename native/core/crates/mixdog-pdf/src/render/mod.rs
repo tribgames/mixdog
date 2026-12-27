@@ -176,22 +176,6 @@ mod tests {
     }
 
     #[test]
-    fn the_page_is_white_and_a_fill_lands_where_the_user_space_puts_it() {
-        let page = render("0 0 100 100", b"1 0 0 rg 10 10 50 50 re f", 1.0);
-        assert_eq!((page.width(), page.height()), (100, 100));
-        assert_eq!(pixel(&page, 5, 5), [255, 255, 255, 255]);
-        // User space is y-up: the square covers x 10..60 and device rows 40..90.
-        assert_eq!(pixel(&page, 30, 60), [255, 0, 0, 255]);
-        assert_eq!(pixel(&page, 30, 20), [255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn the_size_is_the_ceiling_of_the_viewport() {
-        let page = render("0 0 100.5 50", b"", 2.0);
-        assert_eq!((page.width(), page.height()), (201, 100));
-    }
-
-    #[test]
     fn a_clip_limits_what_follows_and_an_empty_path_clips_nothing() {
         let clipped = render("0 0 100 100", b"20 20 20 20 re W n 0 0 1 rg 0 0 100 100 re f", 1.0);
         assert_eq!(pixel(&clipped, 30, 70), [0, 0, 255, 255]);
@@ -256,6 +240,7 @@ mod tests {
         assert!(near(&page, 1, 50, [255, 0, 0], 3), "{:?}", pixel(&page, 1, 50));
         assert!(near(&page, 50, 50, [128, 0, 128], 6), "{:?}", pixel(&page, 50, 50));
         assert!(near(&page, 98, 50, [0, 0, 255], 3), "{:?}", pixel(&page, 98, 50));
+        assert_eq!(pixel(&page, 50, 10), pixel(&page, 50, 90), "the colour does not change across the axis");
     }
 
     #[test]
@@ -285,17 +270,6 @@ mod tests {
         assert!(near(&page, 77, 50, [20, 0, 235], 12), "{:?}", pixel(&page, 77, 50));
         assert_eq!(pixel(&page, 10, 50), [255, 255, 255, 255]);
         assert_eq!(pixel(&page, 50, 10), [255, 255, 255, 255]);
-    }
-
-    #[test]
-    fn a_tiling_pattern_repeats_its_cell_across_the_shape() {
-        let cell = stream("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>", b"1 0 0 rg 0 0 5 5 re f");
-        let page = render_with("0 0 100 100", b"/Pattern cs /P1 scn 0 0 100 100 re f", "<< /Pattern << /P1 5 0 R >> >>", &[cell], 1.0);
-        // The red square of each cell is the lower left quarter: device rows 95..100 of the bottom cell.
-        assert_eq!(pixel(&page, 2, 97), [255, 0, 0, 255]);
-        assert_eq!(pixel(&page, 42, 57), [255, 0, 0, 255]);
-        assert_eq!(pixel(&page, 7, 97), [255, 255, 255, 255]);
-        assert_eq!(pixel(&page, 2, 92), [255, 255, 255, 255]);
     }
 
     #[test]

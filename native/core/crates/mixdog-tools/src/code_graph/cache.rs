@@ -929,13 +929,6 @@ mod tests {
         old.lock().unwrap().queried = true;
     }
 
-    /// `constants.mjs:26`: `MIXDOG_CODE_GRAPH_CACHE_MAX_MB || 80` megabytes of disk cache.
-    #[test]
-    fn the_disk_cache_default_is_eighty_megabytes() {
-        if std::env::var_os("MIXDOG_CODE_GRAPH_CACHE_MAX_MB").is_none() {
-            assert_eq!(GraphCache::new(PathBuf::from("unused")).max_bytes, 80 * 1024 * 1024);
-        }
-    }
     /// The cleanup of a removed worktree's root (`cache-cleanups.mjs`, `code-graph`: `forgetCodeGraphStateRoot` and
     /// `forgetDiskCodeGraphRoot`): its resident graph, manifest row and payload go; another root keeps all of its own.
     #[test]

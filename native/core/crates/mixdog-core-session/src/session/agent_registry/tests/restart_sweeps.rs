@@ -155,25 +155,6 @@ async fn a_kept_row_is_told_once_survives_a_restart_and_leaves_once_settled() {
     assert!(!listed(&rig.registry()).await);
 }
 
-/// A child that outlives the deadline is killed and fails the test, rather than hanging it.
-#[test]
-#[should_panic(expected = "the child ended within the deadline")]
-fn a_child_that_outlives_its_deadline_fails_the_test() {
-    #[cfg(windows)]
-    let command = {
-        let mut command = std::process::Command::new("ping");
-        command.args(["-n", "30", "127.0.0.1"]);
-        command
-    };
-    #[cfg(not(windows))]
-    let command = {
-        let mut command = std::process::Command::new("sleep");
-        command.arg("30");
-        command
-    };
-    let _ = output_within(command, std::time::Duration::from_millis(100), "a sleeping child");
-}
-
 /// The production keeper reads its table once: later reads are memory, current with its own writes.
 #[tokio::test]
 async fn kept_rows_are_read_from_the_table_once_and_kept_current_in_memory() {

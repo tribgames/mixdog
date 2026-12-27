@@ -748,21 +748,6 @@ mod tests {
     }
 
     #[test]
-    fn quoted_prose_and_non_elevated_launches_stay_allowed() {
-        for cmd in [
-            "Write-Output \"Start-Process -Verb RunAs\"",
-            "Start-Process notepad",
-            "Start-Process notepad -Verb Open",
-            "npm start -v RunAs",
-            "echo \"run sudo later\"",
-            "echo 'sudo apt install x'",
-            "echo hi",
-        ] {
-            assert_eq!(verdict(cmd), ExecVerdict::Allow, "{cmd}");
-        }
-    }
-
-    #[test]
     fn privilege_wrappers_ask_at_any_command_position() {
         for cmd in [
             "sudo ls",
@@ -935,6 +920,7 @@ mod tests {
             "npm start -v RunAs",
             "echo \"run sudo later\"",
             "echo 'sudo apt install x'",
+            "echo hi",
         ] {
             assert!(matches!(verdict(command), ExecVerdict::Allow), "{command:?}");
         }

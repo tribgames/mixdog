@@ -191,6 +191,8 @@ mod tests {
     fn details_merge_status_and_time() {
         assert_eq!(merge_terminal_detail("failed", "boom"), "Failed \u{b7} boom");
         assert_eq!(merge_terminal_detail("failed", "Failed"), "Failed");
+        assert_eq!(merge_terminal_detail("failed", "failed: boom"), "failed: boom");
+        assert_eq!(merge_terminal_detail("completed", ""), "Finished");
         assert_eq!(merge_terminal_detail("cancelled", "Failed"), "Cancelled");
         assert_eq!(merge_terminal_detail("outcome-unknown", ""), "Interrupted");
         assert_eq!(merge_terminal_detail("outcome-unknown", "Interrupted"), "Interrupted");
@@ -208,6 +210,7 @@ mod tests {
     fn failure_counts_clamp() {
         assert_eq!(clamp_failure_count(Some(&json!(5)), 3.0, false), 3.0);
         assert_eq!(clamp_failure_count(Some(&json!(-2)), 3.0, true), 0.0);
+        assert_eq!(clamp_failure_count(Some(&json!(2.7)), 5.0, false), 2.0);
         assert_eq!(clamp_failure_count(None, 3.0, true), 3.0);
         assert_eq!(clamp_failure_count(None, 3.0, false), 0.0);
         assert_eq!(clamp_failure_count(Some(&json!("x")), 2.0, true), 2.0);
@@ -218,10 +221,13 @@ mod tests {
         assert_eq!(strip_leading_status_marker_from_text("[status: done]\nbody"), "body");
         assert_eq!(strip_leading_status_marker_from_text("body\n[status: done]"), "body\n[status: done]");
         assert_eq!(shell_result_status("status: Failed\n\nstatus: running"), "failed");
+        assert_eq!(shell_result_status("status: Running\nmore"), "running");
+        assert_eq!(shell_result_status("header\n\nstatus: failed"), "");
         assert_eq!(shell_result_status("[status: outcome-unknown]\nNo result was saved."), "outcome-unknown");
         assert_eq!(shell_result_status("Service status: outcome unknown\nexit 0"), "");
         assert_eq!(shell_result_elapsed("[elapsed: 12000 ms]\nx"), "12s");
         assert_eq!(shell_result_elapsed("[elapsed: 900 ms]"), "");
+        assert_eq!(shell_result_elapsed("[elapsed: 2500 ms]\nout"), "2s");
         let tone = |status: &'static str, call: f64, exit: f64, count: f64| {
             derive_tool_outcome_tone(&OutcomeToneInput {
                 terminal_status: status,

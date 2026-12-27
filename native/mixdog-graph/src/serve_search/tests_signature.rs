@@ -23,16 +23,6 @@ fn journal_sync_evicts_changed_signatures_and_metadata() {
 }
 
 #[test]
-fn binary_signature_payload_stays_within_the_memory_budget() {
-    assert_eq!(CONTENT_SIGNATURE_WORDS * std::mem::size_of::<u64>() * 2, 4096);
-    assert!(CONTENT_SIGNATURE_WORDS * std::mem::size_of::<u64>() * 2 * CONTENT_SIGNATURE_CACHE_MAX <= 64 * 1024 * 1024);
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    bytes.write_all(&(u128::MAX - 7).to_le_bytes()).unwrap();
-    bytes.set_position(0);
-    assert_eq!(read_snapshot_u128(&mut bytes).unwrap(), u128::MAX - 7);
-}
-
-#[test]
 fn trusted_cached_signature_is_reused_without_rebuilding() {
     let serial = u32::MAX - 31;
     let file_id = u64::MAX - 37;

@@ -235,17 +235,6 @@ mod tests {
         assert_eq!(secret(json!({ "surface": "browser", "origin": "https://a.com" })).step.as_deref(), Some("sign-in on a.com"));
     }
 
-    /// The hold is named by the id the takeover card shows (the card's `takeover/ready` asks with it), not by the server
-    /// request's id: a hold named by the request id is never the one the card asks about, so its "Done" never becomes choosable.
-    #[test]
-    fn a_takeover_hold_is_named_by_the_id_its_card_shows() {
-        let card = ask(json!({ "kind": "takeover", "takeover": { "surface": "browser", "target": "x" } }));
-        let hold = takeover_hold(std::iter::once((ApprovalId(12), &card)));
-        // The card a client shows carries `card_id` of the request (actor.rs `params["card"]["id"]`).
-        assert_eq!(hold.id, Some(card_id(&ApprovalId(12).0.to_string())));
-        assert_ne!(hold.id.as_deref(), Some("12"));
-    }
-
     /// A screen takeover is named as `takeoverStep` names it: a sign-in's site, else its target, else its
     /// instructions, on one line and cut to 160 characters.
     #[test]

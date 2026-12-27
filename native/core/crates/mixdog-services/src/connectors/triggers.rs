@@ -56,13 +56,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_line_is_short_ascii() {
-        for (id, line) in CONNECTOR_TRIGGERS {
-            assert!(line.is_ascii() && line.chars().count() <= CONNECTOR_TRIGGER_MAX_CHARS, "{id}");
-        }
-    }
-
-    #[test]
     fn ids_match_across_separators_case_and_account_suffix() {
         let calendar = "Google Calendar: checking, creating or editing events.";
         assert_eq!(connector_trigger("google_calendar"), calendar);

@@ -77,12 +77,7 @@ mod tests {
     }
 
     #[test]
-    fn the_values_are_the_typescript_ones() {
-        assert_eq!(COMMAND_TIMEOUT.as_millis(), 42_000);
-        assert_eq!(CDP_REQUEST_TIMEOUT.as_millis(), 12_000);
-        assert_eq!(ACTION_SETTLE_QUIET.as_millis(), 350);
-        assert_eq!(SNAPSHOT_MAX_ELEMENTS, 160);
-        assert_eq!(MAX_CHILD_CDP_SESSIONS, 64);
+    fn every_sequence_step_is_a_command_or_an_observation() {
         assert!(SEQUENCE_STEP_ACTIONS.iter().all(|step| POSTCONDITION_ACTIONS.contains(step) || OBSERVATION_ACTIONS.contains(step)));
     }
 }

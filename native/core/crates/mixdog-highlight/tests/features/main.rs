@@ -23,12 +23,6 @@ fn visible_text(html: &str) -> String {
 }
 
 #[test]
-fn keywords_numbers_and_strings_get_their_classes() {
-    assert_eq!(html("const n = 42;", "javascript"), "<span class=\"hljs-keyword\">const</span> n = <span class=\"hljs-number\">42</span>;");
-    assert_eq!(html("let s = 'a';", "javascript"), "<span class=\"hljs-keyword\">let</span> s = <span class=\"hljs-string\">&#x27;a&#x27;</span>;");
-}
-
-#[test]
 fn comments_and_python_definitions_are_marked() {
     let python = html("def f(x):\n    return x  # done", "python");
     assert!(python.contains("<span class=\"hljs-keyword\">def</span>"), "{python}");
@@ -49,10 +43,11 @@ fn highlighting_never_changes_the_text_in_any_carried_language() {
 
 #[test]
 fn a_name_an_alias_or_a_different_case_finds_the_language() {
-    for name in ["javascript", "JavaScript", "js", "python", "py", "json", "xml", "html", "sh"] {
+    for name in ["javascript", "JavaScript", "js", "python", "py", "json", "xml", "html", "sh", "tsx"] {
         assert!(supports_language(name), "{name}");
     }
     assert!(!supports_language("no-such-language"));
+    assert!(!supports_language("graphql"));
     assert!(!supports_language(""));
 }
 
@@ -80,6 +75,7 @@ fn illegal_text_is_reported_unless_illegals_are_ignored() {
     let strict = highlight("{ x }", "json", false).expect("runs");
     assert!(strict.illegal);
     assert_eq!(strict.value, "{ x }", "the text comes back escaped but unmarked");
+    assert_eq!(strict.relevance, 0);
     assert!(!highlight("{ x }", "json", true).expect("runs").illegal);
 }
 
@@ -90,12 +86,9 @@ fn detection_prefers_the_candidate_with_the_most_relevance() {
     let python = highlight_auto("def f(x):\n    return x\n\nprint(f(1))\n", Some(&["python", "json", "css"])).expect("runs");
     assert_eq!(python.language.as_deref(), Some("python"));
     assert!(python.relevance > 0);
-}
-
-#[test]
-fn markup_embeds_a_script_in_a_wrapper_without_the_class_prefix() {
-    let page = html("<script>var x = 1;</script>", "xml");
-    assert!(page.contains("<span class=\"javascript\"><span class=\"hljs-keyword\">var</span>"), "{page}");
+    let plain = highlight_auto("hello", Some(&["json"])).expect("runs");
+    assert_eq!(plain.language, None);
+    assert_eq!(plain.value, "hello");
 }
 
 fn red_keywords() -> HighlightTheme {

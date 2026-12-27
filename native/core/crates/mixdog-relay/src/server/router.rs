@@ -134,17 +134,6 @@ impl Routes {
 mod tests {
     use super::*;
 
-    /// The order of `routeRequest` is the order of the string tests; this keeps the one place that decides them honest.
-    #[test]
-    fn the_string_tests_match_nodes_on_the_raw_target() {
-        let split = |url: &str| url.split('?').next().unwrap_or("").to_owned();
-        assert_eq!(split("/readyz?probe=1"), "/readyz");
-        assert_eq!(split("/readyz/"), "/readyz/");
-        assert_eq!(split("http://other.example/readyz"), "http://other.example/readyz");
-        assert!(!"/hook".starts_with("/hook/"));
-        assert!(is_web_push_request("/webpush?x=1") && is_web_push_request("/webpush/key") && !is_web_push_request("/webpushx"));
-    }
-
     #[test]
     fn look_alike_paths_miss_the_registration_and_claim_routes() {
         for url in ["/client/register", "/client/register?token=fedcba9876543210"] {

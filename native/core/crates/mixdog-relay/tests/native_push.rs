@@ -646,34 +646,6 @@ fn capabilities_follow_the_credentials() {
 }
 
 #[tokio::test]
-async fn only_the_desktop_that_bound_a_token_to_its_own_paired_client_can_send_to_it() {
-    let paired = Paired::of(vec![("dev-a", vec!["client-1"]), ("dev-b", vec!["client-9"])]);
-    let push = FakePush::new(&["apns", "fcm"], delivered());
-    let service = service(&push);
-
-    assert_eq!(sent_error(&service, "dev-a", &paired, &send_frame(&json!({}))).await, "unbound-token");
-
-    // A client the desktop does not own cannot be bound.
-    service.bind("dev-a", &paired, &bind_frame(&json!({ "clientId": "client-9" })));
-    assert_eq!(sent_error(&service, "dev-a", &paired, &send_frame(&json!({}))).await, "unbound-token");
-
-    service.bind("dev-a", &paired, &bind_frame(&json!({})));
-    let frame = service.send("dev-a", &paired, &send_frame(&json!({}))).await.unwrap();
-    assert_eq!(push.sent(), 1);
-    assert_eq!(frame, json!({ "type": "native-push-result", "platform": "apns", "token": APNS_TOKEN, "collapseKey": "c1", "ok": true, "status": 200 }));
-    assert_eq!(
-        js::wire(&frame),
-        format!(r#"{{"type":"native-push-result","platform":"apns","token":"{APNS_TOKEN}","collapseKey":"c1","ok":true,"status":200}}"#)
-    );
-
-    // Another device cannot send through A's association, nor bind a client it does not own.
-    assert_eq!(sent_error(&service, "dev-b", &paired, &send_frame(&json!({}))).await, "unbound-token");
-    service.bind("dev-b", &paired, &bind_frame(&json!({ "clientId": "client-1" })));
-    assert_eq!(sent_error(&service, "dev-b", &paired, &send_frame(&json!({}))).await, "unbound-token");
-    assert_eq!(push.sent(), 1);
-}
-
-#[tokio::test]
 async fn one_phone_token_paired_with_two_desktops_both_deliver_and_revoking_one_leaves_the_other() {
     let paired = Paired::of(vec![("dev-a", vec!["client-1"]), ("dev-b", vec!["client-9"])]);
     let push = FakePush::new(&["apns", "fcm"], delivered());
@@ -683,6 +655,7 @@ async fn one_phone_token_paired_with_two_desktops_both_deliver_and_revoking_one_
     let a = service.send("dev-a", &paired, &send_frame(&json!({}))).await.unwrap();
     let b = service.send("dev-b", &paired, &send_frame(&json!({}))).await.unwrap();
     assert_eq!((push.sent(), a["ok"].clone(), b["ok"].clone()), (2, json!(true), json!(true)));
+    assert_eq!(js::wire(&a), format!(r#"{{"type":"native-push-result","platform":"apns","token":"{APNS_TOKEN}","collapseKey":"c1","ok":true,"status":200}}"#));
 
     // A re-binding does not take B's association over (no last-writer-wins).
     service.bind("dev-a", &paired, &bind_frame(&json!({})));

@@ -232,24 +232,6 @@ fn search_request() -> NativeSearchRequest {
 }
 
 #[tokio::test]
-async fn unwired_acp_backend_reports_unavailable() {
-    let host = Arc::new(MixedHost {
-        main: json!({ "provider": "acp-antigravity", "model": "gemini-3-flash" }),
-        stored: json!({ "provider": "default", "model": "default" }),
-        hosted_replies: Arc::default(),
-        hosted_seen: Arc::default(),
-        acp_ready_error: None,
-    });
-    let ledger = Arc::new(Ledger::default());
-    let sinks = NativeSearchUsageSinks::new();
-    let search = HostedWebSearch::new(ConfiguredSearchRoutes::new(host.clone()), ProviderSearchSender::new(host, sender_deps(ledger.clone(), sinks)));
-
-    let err = search.search(search_request(), CancellationToken::new()).await.unwrap_err();
-    assert!(matches!(err, NativeSearchError::Unavailable(ref msg) if msg.contains("acp-antigravity")), "{err:?}");
-    assert!(ledger.0.lock().unwrap().is_empty(), "an unwired backend writes no ledger row");
-}
-
-#[tokio::test]
 async fn unavailable_acp_candidate_falls_through_to_next_candidate_and_fails_unavailable_only_when_none_ran() {
     let hosted_ok = |text: &str| {
         vec![
@@ -342,12 +324,14 @@ async fn unavailable_acp_candidate_falls_through_to_next_candidate_and_fails_una
         hosted_seen: Arc::default(),
         acp_ready_error: None,
     });
+    let ledger = Arc::new(Ledger::default());
     let search = HostedWebSearch::new(
         ConfiguredSearchRoutes::new(host.clone()),
-        ProviderSearchSender::new(host, sender_deps(Arc::new(Ledger::default()), NativeSearchUsageSinks::new())),
+        ProviderSearchSender::new(host, sender_deps(ledger.clone(), NativeSearchUsageSinks::new())),
     );
     let err = search.search(search_request(), CancellationToken::new()).await.unwrap_err();
     assert!(matches!(err, NativeSearchError::Unavailable(ref msg) if msg.matches("acp-antigravity").count() == 2), "{err:?}");
+    assert!(ledger.0.lock().unwrap().is_empty(), "an unwired backend writes no ledger row");
 }
 
 #[tokio::test]

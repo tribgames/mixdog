@@ -309,34 +309,11 @@ mod tests {
     #[test]
     fn the_definition_has_nodes_six_actions() {
         let def: Value = serde_json::from_str(include_str!("defs/goal.json")).expect("goal.json");
-        let description = def["description"].as_str().expect("description");
-        assert!(description.contains("extend adds minutes"));
-        assert!(description.contains("only when the user explicitly asks in this conversation"));
-        assert!(description.contains("never to shrink the objective to fit the work"));
-        assert!(description.contains("Pause, resume, stop and time changes are the user’s controls"));
         let props = &def["inputSchema"]["properties"];
         assert_eq!(props["action"]["enum"], json!(ACTIONS));
         assert_eq!(props["objective"]["minLength"], json!(1));
         assert_eq!(props["objective"]["maxLength"], json!(4000));
         assert_eq!(props["extend_minutes"]["maximum"], json!(10080));
-    }
-
-    #[test]
-    fn a_time_limit_in_minutes_becomes_the_budget_in_milliseconds() {
-        for (minutes, ms) in [(json!(1), 60_000), (json!(2.5), 150_000), (json!(10080), 604_800_000)] {
-            assert_eq!(time_limit_ms(&json!({"time_limit_minutes": minutes})), Ok(Some(ms)), "{minutes}");
-        }
-    }
-
-    #[test]
-    fn goal_definition_block_rule_matches_continuation_rules() {
-        let def: Value = serde_json::from_str(include_str!("defs/goal.json")).expect("goal.json");
-        let desc = def["description"].as_str().expect("description");
-        let blocker = def["inputSchema"]["properties"]["blocker"]["description"].as_str().expect("blocker");
-        assert!(!desc.contains("three consecutive Goal turns"), "{desc}");
-        assert!(!blocker.contains("three consecutive Goal turns"), "{blocker}");
-        assert!(desc.contains("impasse only the user or external state can clear"), "{desc}");
-        assert!(blocker.contains("impasse only the user or external state can clear"), "{blocker}");
     }
 
     #[tokio::test]

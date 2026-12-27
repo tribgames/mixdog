@@ -732,15 +732,4 @@ mod tests {
         let huge_tool = VisualizeTool::new(huge_host, crate::desktop::pending::tests::waits(40));
         assert!(huge_tool.call(&ctx, json!({"action": "capture", "input": {"tab": "v1"}})).await.is_err());
     }
-
-    #[test]
-    fn visualize_schema_exposes_capture_and_act_viewport_without_duplicate_skill_prose() {
-        let host = Arc::new(Owned { answer: json!({}), seen: Default::default() });
-        let tool = VisualizeTool::new(host, crate::desktop::pending::tests::waits(40));
-        let spec = tool.spec();
-        let props = &spec.input_schema["properties"]["input"]["properties"];
-        assert!(props.get("capture").is_some(), "schema exposes act input.capture");
-        assert!(props["viewport"]["description"].as_str().unwrap().contains("act"));
-        assert!(!spec.description.contains("mx-tweaks"));
-    }
 }

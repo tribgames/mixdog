@@ -73,16 +73,10 @@ fn started(name: &str) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sign_in_waiting_for_the_browser_posts_a_started_notice_after_the_runtime_answers() {
     let pending = json!({"result": {"flowId": "f1", "state": "pending", "url": "https://auth.example/authorize"}});
-    let (reply, events) = call("mcp/beginMcpOAuthLogin", json!({"name": "linear"}), pending.clone()).await;
+    // The notice shows the name as it was given.
+    let (reply, events) = call("mcp/beginMcpOAuthLogin", json!({"name": " linear "}), pending.clone()).await;
     assert_eq!(reply.unwrap(), pending["result"]);
-    assert_eq!(events, [json!({"runtime": "beginMcpOAuthLogin"}), started("linear"), json!("return")]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_started_notice_shows_the_name_as_it_was_given() {
-    let pending = json!({"result": {"flowId": "f1", "state": "pending", "url": "https://auth.example/authorize"}});
-    let (_, events) = call("mcp/beginMcpOAuthLogin", json!({"name": " linear "}), pending).await;
-    assert_eq!(events[1], started(" linear "));
+    assert_eq!(events, [json!({"runtime": "beginMcpOAuthLogin"}), started(" linear "), json!("return")]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

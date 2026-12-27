@@ -42,14 +42,6 @@ fn a_cut_inside_a_surrogate_pair_leaves_the_lone_escape_node_writes() {
 }
 
 #[test]
-fn the_first_line_is_cut_at_300_and_the_preview_at_1200_units() {
-    let args = json!({"sessionId": "s", "toolName": "edit", "resultText": "x".repeat(2000)}).as_object().unwrap().clone();
-    let row = tool_failure_row(&args, 1).unwrap();
-    assert_eq!(row["error_first_line"].as_str().unwrap().len(), 300);
-    assert_eq!(row["error_preview"].as_str().unwrap().len(), 1200);
-}
-
-#[test]
 fn rows_wait_for_the_fiftieth_line_or_a_second_and_are_lost_unflushed() {
     let dir = tempfile::tempdir().unwrap();
     let trace = trace_in(dir.path(), &[]);

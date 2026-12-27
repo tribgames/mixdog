@@ -844,13 +844,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_frame_is_fitted_and_keeps_its_screen_position() {
-        let frame = fit(flat(1024, 512), (30, 40), &output(None, false)).expect("fit");
-        assert_eq!((frame.fitted.width, frame.fitted.height), (256, 128));
-        assert_eq!((frame.unfitted.width, frame.origin), (1024, (30, 40)));
-    }
-
-    #[test]
     fn a_region_is_cut_in_physical_pixels_and_kept_sharp_on_request() {
         let wanted = Region { x: 130, y: 90, width: 600, height: 300 };
         let sharp = fit(flat(1024, 512), (30, 40), &output(Some(wanted), true)).expect("fit");

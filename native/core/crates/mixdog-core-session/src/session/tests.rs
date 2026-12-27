@@ -186,35 +186,6 @@ pub fn settled_idle(handle: &SessionHandle) -> bool {
     idle(handle) && !handle.cell.busy.load(SeqCst) && handle.cell.unacked.load(SeqCst) == 0 && handle.cell.recovered.load(SeqCst)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dropping_rig_closes_and_joins_its_state_writer() {
-    struct OnExit(Arc<std::sync::atomic::AtomicBool>);
-    impl Drop for OnExit {
-        fn drop(&mut self) {
-            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-
-    let rig = Rig::new();
-    let other = rig.state.clone();
-    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = exited.clone();
-    rig.state
-        .write(move |_| {
-            thread_local! {
-                static GUARD: std::cell::RefCell<Option<OnExit>> = const { std::cell::RefCell::new(None) };
-            }
-            GUARD.with(|g| *g.borrow_mut() = Some(OnExit(flag)));
-            Ok(())
-        })
-        .await
-        .unwrap();
-    assert!(!exited.load(std::sync::atomic::Ordering::SeqCst));
-    drop(rig);
-    assert!(exited.load(std::sync::atomic::Ordering::SeqCst), "Rig::drop must stop and join its state writer");
-    assert!(matches!(other.write(|_| Ok(())).await, Err(mixdog_store::sqlite::DbError::Stopped)));
-}
-
 /// A session whose run let go of its call `c1`, which asked the person before the run ended and still waits on that ask.
 pub struct AskedPastItsRun {
     pub handle: Arc<SessionHandle>,

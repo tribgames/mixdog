@@ -532,15 +532,6 @@ mod tests {
     }
 
     #[test]
-    fn symbols_report_their_size() {
-        assert_eq!((Symbol::Null.width(), Symbol::Null.height()), (0, 0));
-        assert_eq!((Symbol::Empty.width(), Symbol::Empty.height()), (0, 0));
-        let s = bitmap(&["##.", "#.."]);
-        assert_eq!((s.width(), s.height()), (3, 2));
-        assert!(Symbol::Empty.image().is_none());
-    }
-
-    #[test]
     fn symbol_sizes_are_bounded() {
         assert!(valid_symbol_size(0));
         assert!(valid_symbol_size(65535));

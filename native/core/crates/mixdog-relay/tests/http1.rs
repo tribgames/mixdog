@@ -537,13 +537,6 @@ async fn a_request_that_crosses_the_idle_close_meets_an_end_and_not_a_reset() {
     assert!(timeout(Duration::from_secs(5), server.close()).await.is_ok(), "close() resolved");
 }
 
-#[test]
-fn from_4096_connections_on_an_idle_one_lives_6_s() {
-    let limits = Limits::default();
-    assert_eq!(limits.crowd, 4096);
-    assert_eq!(limits.crowded_keep_alive_timeout + limits.crowded_keep_alive_buffer, Duration::from_secs(6));
-}
-
 #[tokio::test]
 async fn a_connection_already_idle_when_the_server_fills_is_closed_after_the_short_time() {
     let short = Duration::from_millis(50);

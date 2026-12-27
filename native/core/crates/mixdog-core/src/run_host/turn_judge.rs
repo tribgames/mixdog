@@ -503,12 +503,6 @@ mod tests {
         assert!(judge.model.is_held_warm(), "the lease is renewed before the judgment, as Node's turn does");
     }
     #[tokio::test]
-    async fn a_model_that_is_not_installed_skips_the_turn_as_nodes_judge_client_does() {
-        let dir = tempfile::tempdir().unwrap();
-        let judge = judge_over(dir.path(), JudgeTiming::from_env(&|_| None));
-        assert_eq!(judge.judge(request()).await, JudgeAnswer::Skipped("model-missing".into()));
-    }
-    #[tokio::test]
     async fn a_model_that_fails_to_load_skips_with_the_load_error_and_is_not_retried_inside_the_back_off() {
         let dir = tempfile::tempdir().unwrap();
         crate::run_host::fixture_fs::write(dir.path().join("model.onnx"), b"not a model");

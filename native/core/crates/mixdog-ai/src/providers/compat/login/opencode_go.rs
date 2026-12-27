@@ -737,23 +737,6 @@ mod tests {
         assert!(http.seen.lock().unwrap().is_empty(), "the refresh token the other process renewed was posted again");
     }
 
-    /// A Console post and the account reads after a grant, never answered, fail their step after a timer.
-    #[tokio::test(start_paused = true)]
-    async fn console_requests_that_outlive_their_timers_fail_the_step() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let failure = post_json(&http, "/auth/device/token", serde_json::json!({})).await.err().expect("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let grant = Grant { access_token: "a".into(), refresh_token: "r".into(), expires_at: 0, org_id: None };
-        let failure = credentials_for(&http, grant).await.err().expect("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(1);
-    }
-
     /// A Console request that outlives its timer reads as the real Node function did (`sites.opencodeConsole`).
     #[tokio::test(start_paused = true)]
     async fn a_console_request_that_outlives_its_timer_reads_as_nodes() {

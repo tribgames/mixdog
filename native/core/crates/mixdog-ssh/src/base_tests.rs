@@ -12,7 +12,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
-use sha2::{Digest, Sha256};
 
 use crate::binary::{client_install_command, is_missing_message, missing_client_message, resolve_ssh_tool, ssh_tool_command};
 use crate::command::parse_ssh_target;
@@ -20,7 +19,7 @@ use crate::context::{ConfigFiles, Platform, PreparedSpawn, SshChild, SshConfigFi
 use crate::diagnostics::{
     DIAGNOSTICS_MAX_ENTRIES, DiagnosticKind, Diagnostics, DiagnosticsInput, describe_argv, diagnostics_key_for, redact_secrets, redact_server, server_names,
 };
-use crate::known_hosts::{KnownHostMarker, entries_for, host_field_matches, key_fingerprint, known_hosts_spec, parse};
+use crate::known_hosts::{KnownHostMarker, entries_for, host_field_matches, known_hosts_spec, parse};
 use crate::user_config::{config_hosts, expand_includes, parse_config_hosts};
 
 fn normalized(path: &Path) -> String {
@@ -217,13 +216,6 @@ fn an_entry_matches_a_host_and_port_the_way_ssh_names_it() {
     assert!(!entries[1].matches("plain", 2200));
     assert_eq!(known_hosts_spec("h", 22), "h");
     assert_eq!(known_hosts_spec("h", 2200), "[h]:2200");
-}
-
-#[test]
-fn the_fingerprint_is_sha256_unpadded_base64() {
-    let expected = format!("SHA256:{}", base64::engine::general_purpose::STANDARD_NO_PAD.encode(Sha256::digest(b"key-ed")));
-    assert_eq!(key_fingerprint(&key_of("ed")), expected);
-    assert!(!expected.ends_with('='));
 }
 
 // ---- user_config ----

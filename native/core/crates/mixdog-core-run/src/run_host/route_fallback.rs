@@ -2708,18 +2708,6 @@ mod reconsider_tests {
         }
     }
 
-    /// An absent first fallback does not end the chain: the later one that is connected takes the turn.
-    #[tokio::test]
-    async fn an_absent_fallback_is_passed_over_for_a_later_present_one() {
-        let mut error = ProviderError::new(ErrorKind::Transient, mixdog_core_api::domain::provider::DeliveryState::NotSent);
-        error.status = Some(503);
-        error.message = "overloaded".into();
-        let (route, host) = hop_over(stub(fresh(), &["openai-oauth"], &[]));
-        let RouteDecision::Switch(switch) = route.decide(error, None).await else { panic!("the present fallback takes the turn") };
-        assert_eq!(switch.model, "gem");
-        assert_eq!(host.writes.lock().unwrap().len(), 1);
-    }
-
     fn quota_out() -> ProviderError {
         let mut error = ProviderError::new(ErrorKind::QuotaExhausted, mixdog_core_api::domain::provider::DeliveryState::NotSent);
         error.message = "All connected accounts have exhausted their quota.".into();

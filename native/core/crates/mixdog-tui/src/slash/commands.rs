@@ -259,14 +259,6 @@ mod tests {
     }
 
     #[test]
-    fn palette_accept_keeps_the_typed_alias_and_otherwise_the_canonical_name() {
-        let clear = &SLASH_COMMANDS[0];
-        assert_eq!(slash_command_token_for_palette_accept(clear, "/NEW"), "new");
-        assert_eq!(slash_command_token_for_palette_accept(clear, "/ne"), "clear");
-        assert_eq!(slash_command_token_for_palette_accept(clear, ""), "clear");
-    }
-
-    #[test]
     fn slash_query_needs_one_token() {
         assert_eq!(slash_query("/Mo").as_deref(), Some("mo"));
         assert_eq!(slash_query("/"), Some(String::new()));

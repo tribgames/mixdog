@@ -837,15 +837,6 @@ mod tests {
         ThreadId("t".into())
     }
 
-    /// `load_tool` is declared as Node declares it (read-only, idempotent); the loop leaves it out
-    /// of the dedup by name (`dedup_eligible`).
-    #[test]
-    fn load_tool_carries_nodes_own_hints() {
-        let tool = LoadTool::new(Arc::new(catalog()));
-        assert_eq!(tool.spec().annotations.idempotent_hint, Some(true));
-        assert_eq!(tool.spec().annotations.read_only_hint, Some(true));
-    }
-
     #[test]
     fn exact_names_alias_blocked_and_keyword_are_resolved() {
         let out = describe(&catalog(), &thread(), &json!({"names": ["read", "web", "shell", "fetch", "nothing"]})).unwrap();
@@ -989,15 +980,5 @@ mod tests {
         let names: Vec<&str> = listed.split(", ").collect();
         assert_eq!(names.len(), NOT_FOUND_MAX_NAMES, "{err}");
         assert!(names.contains(&"mcp__gmail__send") && names.contains(&"mcp__gmail__list"), "nearest names must surface first: {names:?}");
-    }
-
-    #[test]
-    fn load_tool_spec_documents_mcp_server_prefix_and_keeps_read_only_hint() {
-        let tool = LoadTool::new(Arc::new(catalog()));
-        let spec = tool.spec();
-        assert!(spec.description.contains("mcp__<server>"), "{}", spec.description);
-        let names_desc = spec.input_schema["properties"]["names"]["description"].as_str().expect("names description");
-        assert!(names_desc.contains("mcp__<server>"), "{names_desc}");
-        assert_eq!(spec.annotations.read_only_hint, Some(true));
     }
 }

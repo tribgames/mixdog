@@ -396,10 +396,12 @@ async fn glob_bounds_depth_for_patterns_without_globstar() {
     }
 }
 
+/// A bounded glob ranks and counts every match and find scores every file (Node's native inventory has no entry cap);
+/// an unbounded walk keeps 50 000 and says so.
 /// On a paused clock: the search's budget runs on the runtime's clock, and no step of this scenario takes modelled
 /// time, so how long 50 001 entries take on a busy machine is not part of what is asserted.
 #[tokio::test(start_paused = true)]
-async fn glob_bounded_mtime_and_natural_see_entries_past_accum_cap() {
+async fn globs_and_find_see_entries_past_the_accum_cap() {
     let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-past-accum-cap").join("ws")).unwrap();
     let mut seeds: Vec<(String, Vec<u8>)> = (0..50_000).map(|i| (format!("f/{i:05}.txt"), Vec::new())).collect();
     seeds.push(("zz/newest.txt".to_owned(), Vec::new()));
@@ -414,6 +416,13 @@ async fn glob_bounded_mtime_and_natural_see_entries_past_accum_cap() {
     let (failed, natural_text) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*.txt", "sort": "natural", "offset": 50_000, "limit": 1 })).await);
     assert!(!failed, "{natural_text}");
     assert_eq!(natural_text, "zz/newest.txt");
+
+    let (_, page) = text_of(GlobTool::new().call(&ctx, json!({ "pattern": "**/*.txt" })).await);
+    assert!(page.ends_with("[entries 1-250 of 50001; offset:250 for more]"), "{}", &page[page.len().saturating_sub(200)..]);
+    let (_, found) = text_of(FindTool::new().call(&ctx, json!({ "query": "newest" })).await);
+    assert_eq!(found, "zz/newest.txt");
+    let walked = super::search::walk_entries_pruned(&ctx, &root, false, |_| true, Vec::new(), Some(super::search::GLOB_ACCUM_CAP), None).await.unwrap();
+    assert!(walked.capped && walked.entries.len() == 50_000);
 }
 
 /// A walked regular file is stamped from directory find data on Windows (zero stats) or through the stat that follows
@@ -871,127 +880,6 @@ async fn reg4_find_hidden_false_excludes_gitignore_whitelisted_dot_entries_over_
     let (failed, text) = text_of(FindTool::new().call(&ctx, json!({ "query": "env", "hidden": true })).await);
     assert!(!failed, "{text}");
     assert!(text.contains(".env.example"), "find with hidden:true must still include whitelisted dot files: {text}");
-}
-
-#[tokio::test]
-async fn audit_synthetic_large_tree_metrics() {
-    let (_dir, root) = small_dir();
-    let mut seeds: Vec<(String, Vec<u8>)> =
-        (0..1_000).map(|i| (format!("pkg{:02}/mod{:02}/file_{i:04}.txt", i / 100, (i / 10) % 10), b"alpha\nbeta\n".to_vec())).collect();
-    let mut big = String::with_capacity(1_600_000);
-    for i in 0..22_000 {
-        big.push_str(&format!("filler line {i:05} padding_for_large_context_file_benchmark_0123456789\n"));
-    }
-    big.push_str("ctx_before\nneedle_bench_target\nctx_after\n");
-    seeds.push(("big_context.txt".to_owned(), big.into_bytes()));
-
-    let state = Arc::new(SpyState { newest_path: Some(root.join("pkg09/mod09/file_0999.txt")), ..SpyState::default() });
-    let service = Arc::new(SpyFileService { inner: Arc::new(LocalFileService::new()), state: state.clone() });
-    let ctx = context_seeded_local(&root, service, seeds);
-
-    let reset = |state: &SpyState| {
-        state.stat_paths.lock().unwrap().clear();
-        state.stat_locator_paths.lock().unwrap().clear();
-        state.lstat_locator_paths.lock().unwrap().clear();
-        state.read_versioned_calls.lock().unwrap().clear();
-        state.open_read_versioned_calls.lock().unwrap().clear();
-        state.search_text_requests.lock().unwrap().clear();
-        state.search_summary_requests.lock().unwrap().clear();
-        state.search_text_emitted.store(0, Ordering::Relaxed);
-        state.search_summary_emitted.store(0, Ordering::Relaxed);
-    };
-
-    // 1a. Multi-pattern grep (combined hits cap)
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta"], "limit": 5, "context": 0 })).await);
-    assert!(!failed);
-    let f1a_summary_reqs = state.search_summary_requests.lock().unwrap().len();
-    let f1a_summary_emitted = state.search_summary_emitted.load(Ordering::Relaxed);
-    let f1a_text_reqs = state.search_text_requests.lock().unwrap().len();
-    let f1a_text_emitted = state.search_text_emitted.load(Ordering::Relaxed);
-    eprintln!(
-        "METRIC f1_combined_cap: wall={:?} summary_reqs={f1a_summary_reqs} summary_emitted={f1a_summary_emitted} text_reqs={f1a_text_reqs} text_emitted={f1a_text_emitted}",
-        t0.elapsed(),
-    );
-    assert_eq!(f1a_summary_reqs, 0);
-    assert_eq!(f1a_summary_emitted, 0);
-    assert_eq!(f1a_text_reqs, 3);
-
-    // 1b. Multi-pattern grep (multiline prefilter)
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": ["alpha", "beta"], "multiline": true, "limit": 5, "context": 0 })).await);
-    assert!(!failed);
-    let f1b_summary_reqs = state.search_summary_requests.lock().unwrap().len();
-    let f1b_summary_emitted = state.search_summary_emitted.load(Ordering::Relaxed);
-    let f1b_text_reqs = state.search_text_requests.lock().unwrap().len();
-    let f1b_text_emitted = state.search_text_emitted.load(Ordering::Relaxed);
-    eprintln!(
-        "METRIC f1_multiline_prefilter: wall={:?} summary_reqs={f1b_summary_reqs} summary_emitted={f1b_summary_emitted} text_reqs={f1b_text_reqs} text_emitted={f1b_text_emitted}",
-        t0.elapsed(),
-    );
-    assert_eq!(f1b_summary_reqs, 0);
-    assert_eq!(f1b_summary_emitted, 0);
-    assert_eq!(f1b_text_reqs, 3);
-    assert!(f1b_text_emitted <= 20, "bounded prefilter + limit-5 fanout should emit <=20 hits, got {f1b_text_emitted}");
-
-    // 2. Read glob survey
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(ReadTool::new(None, None).call(&ctx, json!({ "file_path": "pkg*/**/*.txt" })).await);
-    assert!(!failed);
-    let f2_stat = state.stat_paths.lock().unwrap().len();
-    let f2_stat_locator = state.stat_locator_paths.lock().unwrap().len();
-    let f2_lstat_locator = state.lstat_locator_paths.lock().unwrap().len();
-    eprintln!("METRIC f2_read_glob_survey: wall={:?} stat={f2_stat} stat_locator={f2_stat_locator} lstat_locator={f2_lstat_locator}", t0.elapsed(),);
-    assert!(f2_stat <= 11, "read glob survey must stat only the glob probe + <=10 delivered files, got {f2_stat}");
-    assert_eq!(f2_stat_locator, 0);
-    if cfg!(windows) {
-        assert_eq!(f2_lstat_locator, 0);
-    } else {
-        assert_eq!(f2_lstat_locator, 1_000);
-    }
-
-    // 3. Grep files mode
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "alpha", "mode": "files", "limit": 250 })).await);
-    assert!(!failed);
-    let f3_stat = state.stat_paths.lock().unwrap().len();
-    let f3_stat_locator = state.stat_locator_paths.lock().unwrap().len();
-    let f3_lstat_locator = state.lstat_locator_paths.lock().unwrap().len();
-    eprintln!("METRIC f3_grep_files: wall={:?} stat={f3_stat} stat_locator={f3_stat_locator} lstat_locator={f3_lstat_locator}", t0.elapsed(),);
-    assert!(f3_stat <= 1, "grep files mode must not call following stat per match, got {f3_stat}");
-    assert_eq!(f3_stat_locator, 0);
-    assert_eq!(f3_lstat_locator, 1_000);
-
-    // 4. Grep context on 1.6 MiB file
-    reset(&state);
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(GrepTool::new().call(&ctx, json!({ "pattern": "needle_bench_target", "path": "big_context.txt" })).await);
-    assert!(!failed);
-    let f4_opens = state.open_read_versioned_calls.lock().unwrap().len();
-    let f4_reads = state.read_versioned_calls.lock().unwrap().len();
-    eprintln!("METRIC f4_grep_context: wall={:?} open_read_versioned_calls={f4_opens} read_versioned_calls={f4_reads}", t0.elapsed(),);
-    assert_eq!(f4_opens, 1);
-    assert_eq!(f4_reads, 0);
-
-    // 5. Fuzzy find on 1000 files
-    reset(&state);
-    let _ = FindTool::new().call(&ctx, json!({ "query": "file_0000", "limit": 10 })).await;
-    let allocs_before_one = super::grep_context::thread_alloc_count();
-    let (failed_one, _) = text_of(FindTool::new().call(&ctx, json!({ "query": "file_0000", "limit": 10 })).await);
-    let allocs_one = super::grep_context::thread_alloc_count() - allocs_before_one;
-    assert!(!failed_one);
-    let allocs_before_many = super::grep_context::thread_alloc_count();
-    let t0 = std::time::Instant::now();
-    let (failed, _) = text_of(FindTool::new().call(&ctx, json!({ "query": "file", "limit": 10 })).await);
-    let allocs_many = super::grep_context::thread_alloc_count() - allocs_before_many;
-    assert!(!failed);
-    let extra_allocs = allocs_many.saturating_sub(allocs_one);
-    eprintln!("METRIC f5_fuzzy_find: wall={:?} allocs_one={allocs_one} allocs_many={allocs_many} extra_allocs={extra_allocs}", t0.elapsed());
-    assert!(extra_allocs <= 60, "990 dropped fuzzy matches must not allocate per dropped match (extra_allocs={extra_allocs})");
 }
 
 /// A search past its hard deadline is answered at that deadline, not after its close: the close of a producer stuck in a

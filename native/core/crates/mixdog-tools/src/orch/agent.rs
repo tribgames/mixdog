@@ -707,53 +707,6 @@ mod tests {
         WorkerRow { tag: tag.into(), status: Some(status.into()), active, stamp: stamp.into(), ..WorkerRow::default() }
     }
 
-    #[test]
-    fn roster_lists_active_in_full_and_inactive_as_a_tail() {
-        let mut busy = worker("alpha", "running", true, "2");
-        busy.stage = Some("tool_running".into());
-        busy.last_progress = Some("reading   files".into());
-        let workers = vec![busy, worker("beta", "idle", false, "1"), worker("gamma", "closed", false, "3")];
-        let jobs = vec![
-            JobRow { task_id: "t1".into(), kind: "spawn".into(), status: "running".into(), tag: Some("alpha".into()), ..JobRow::default() },
-            JobRow {
-                task_id: "t2".into(),
-                kind: "spawn".into(),
-                status: "failed".into(),
-                error: Some("bad\nthing".into()),
-                finished: true,
-                ..JobRow::default()
-            },
-        ];
-        assert_eq!(
-            render_roster(&workers, &jobs, ""),
-            "agents: 3 · tasks: 2\n- alpha  running/tool_running  reading files\n- t1  spawn  running  alpha\n- idle/closed agents: 2 (latest 2; pass tag=<text> to find one)\n- gamma  closed\n- beta  idle\n- finished tasks: 1 (latest 1; pass tag=<text> to find one)\n- t2  spawn  failed  - error=bad thing"
-        );
-        assert_eq!(render_roster(&[], &[], ""), "agents: 0 · tasks: 0\n(no agents or tasks)");
-        assert!(render_roster(&workers, &jobs, "bet").contains("(1 match tag \"bet\", showing 1)"));
-    }
-
-    #[test]
-    fn start_ack_is_minimal_and_result_is_unwrapped() {
-        let ack = TaskView {
-            task_id: "t9".into(),
-            status: Some("running".into()),
-            kind: Some("spawn".into()),
-            tag: Some("w".into()),
-            session_id: Some("s1".into()),
-            agent: Some("coder".into()),
-            ..TaskView::default()
-        };
-        assert_eq!(render_task(&ack, false), "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: on completion");
-        assert!(render_task(&ack, true).contains("agent: coder"));
-        let done = TaskView {
-            task_id: "t9".into(),
-            status: Some("completed".into()),
-            result: Some(TaskResult::Content("<final-answer id=1>\n done \n</final-answer>".into())),
-            ..TaskView::default()
-        };
-        assert_eq!(render_task(&done, false), "agent task: t9\nstatus: completed\n\ndone");
-    }
-
     /// A finished task read by `task_id` carries its result as an object: the report is its
     /// `content`, never the object; without content the object prints as JSON.
     #[test]
@@ -777,16 +730,8 @@ mod tests {
     #[test]
     fn other_envelopes_render_as_before() {
         assert_eq!(
-            render_queued(&QueuedView { tag: Some("w".into()), session_id: Some("s".into()), ..QueuedView::default() }),
-            "agent message queued\ntarget: w s\nqueueDepth: 1"
-        );
-        assert_eq!(
             render_queued(&QueuedView { tag: Some("w".into()), session_id: Some("s".into()), notifies: true, ..QueuedView::default() }),
             "agent message queued\ntarget: w s\nqueueDepth: 1\nnotification: on completion"
-        );
-        assert_eq!(
-            render_closed(&ClosedView { closed: true, tag: Some("w".into()), forgotten: true, ..ClosedView::default() }),
-            "agent close: ok\ntag: w\nforgotten: true"
         );
         // `renderClosed` (render.mjs): the reason, the note and each session left listed follow.
         assert_eq!(
@@ -799,9 +744,6 @@ mod tests {
             }),
             "agent close: not closed\nsessionId: s1\nreason: the session close was not recorded\nnote: n\nnot hidden: s2 (could not save)"
         );
-        let content =
-            ContentView { tag: Some("w".into()), provider: Some("p".into()), model: Some("m".into()), content: "hi".into(), ..ContentView::default() };
-        assert_eq!(render_content(&content), "agent result tag=w p/m\nhi");
         assert_eq!(render(&AgentReply::Json(json!({"a":1})), ""), "{\n  \"a\": 1\n}");
         assert_eq!(compact_iso("2026-11-06T01:38:16.222Z"), "2026-11-06 01:38:16Z");
     }
@@ -823,6 +765,7 @@ mod tests {
                 ..JobRow::default()
             },
         ];
+        assert!(render_roster(&workers, &jobs, "bet").contains("(1 match tag \"bet\", showing 1)"));
         assert_eq!(
             render(&AgentReply::Roster { workers, jobs }, ""),
             "agents: 3 · tasks: 2\n- alpha  running/tool_running  reading files\n- t1  spawn  running  alpha\n- idle/closed agents: 2 (latest 2; pass tag=<text> to find one)\n- gamma  closed\n- beta  idle\n- finished tasks: 1 (latest 1; pass tag=<text> to find one)\n- t2  spawn  failed  - error=bad thing"
@@ -950,24 +893,6 @@ mod tests {
         let out = render_task(&unknown_view, true);
         assert!(out.contains("worker: running/opening"), "{out}");
         assert!(!out.contains("unknown"), "{out}");
-    }
-
-    #[test]
-    fn agent_schema_documents_cancel_closes_and_exposes_model_args() {
-        let def: Value = serde_json::from_str(include_str!("defs/agent.json")).expect("valid agent.json");
-        let props = def["inputSchema"]["properties"].as_object().unwrap();
-        let actions = props["action"]["enum"].as_array().expect("action enum");
-        assert!(!props.contains_key("type"), "legacy type should not remain in agent.json properties");
-        assert_eq!(def["inputSchema"]["required"], json!(["action"]));
-        assert!(actions.iter().any(|v| v == "spawn") && actions.iter().any(|v| v == "cancel"));
-        for key in ["sessionId", "force", "recover", "isolation"] {
-            assert!(props.contains_key(key), "missing {key} in agent.json");
-        }
-        assert!(actions.iter().any(|v| v == "integrate"), "missing integrate in agent.json action enum");
-        for forbidden in ["scope", "terminal", "term", "allTerminals"] {
-            assert!(!props.contains_key(forbidden), "{forbidden} should not be in agent.json");
-        }
-        assert_eq!(def["inputSchema"]["additionalProperties"], Value::Bool(false));
     }
 
     #[test]

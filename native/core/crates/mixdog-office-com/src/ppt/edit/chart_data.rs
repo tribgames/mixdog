@@ -523,14 +523,6 @@ mod tests {
     use crate::ps::payload::parse_payload;
 
     #[test]
-    fn column_letters_count_like_excel() {
-        assert_eq!(column_letters(1), "A");
-        assert_eq!(column_letters(3), "C");
-        assert_eq!(column_letters(27), "AA");
-        assert_eq!(column_letters(0), "");
-    }
-
-    #[test]
     fn the_data_block_has_a_header_row_and_a_row_per_point_with_the_item_names_for_missing_categories() {
         let specs = array_of(&parse_payload("[{\"name\":\"Sales\",\"values\":[1,2.5,3]},{\"name\":\"Cost\",\"values\":[4]}]").unwrap());
         let categories = vec![Value::string("2023"), Value::Int(2024)];

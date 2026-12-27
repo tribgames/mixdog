@@ -477,29 +477,9 @@ mod tests {
         eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     }
 
-    /// Bob's send starts the turn and the person types new work into it: the person is back between the bots, so the turn
-    /// goes on at no hop and no chain and may hand the person's work to bob.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_persons_message_joining_a_turn_a_bot_started_lets_it_hand_their_work_to_that_bot() {
-        let rig = Rig::new();
-        let (open, took) = take_at_each_boundary(&rig);
-        let directory = SessionDirectory::new(rig.deps());
-        let handle = start_thread(&directory).await;
-        assert!(directory.submit_session_message(&handle.id, &json!("From bob"), "send_1", 1, &["bob".to_owned()], Some("bob")).await);
-        took.notified().await;
-        assert!(hand_back_refused(&handle, "bob"));
-        assert_eq!(turn(&handle, "Give bob the new report to write", "op-2").await["kind"], "queued");
-        eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
-        open.add_permits(1);
-        took.notified().await;
-        assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (0, Vec::<String>::new()));
-        assert!(!hand_back_refused(&handle, "bob"));
-        open.add_permits(1);
-        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    }
-
-    /// Bob's send starts the turn, the person types into it, then cid's message joins: the person's message took bob out of
-    /// the turn, so bob is no hand-back at all, while cid, whose message came after, is.
+    /// Bob's send starts the turn and the person types new work into it: the person is back between the bots, so the turn goes on
+    /// at no hop and no chain and may hand the person's work to bob. Then cid's message joins: bob is still no hand-back at all,
+    /// while cid, whose message came after the person's, is.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_bots_message_after_a_persons_reset_keeps_only_that_bot_from_a_hand_back() {
         let rig = Rig::new();
@@ -514,6 +494,7 @@ mod tests {
         open.add_permits(1);
         took.notified().await;
         assert_eq!((handle.cell.turn_chain.hop(), handle.cell.turn_chain.bots()), (0, Vec::<String>::new()));
+        assert!(!hand_back_refused(&handle, "bob"), "the person's work may go to bob");
         assert!(directory.submit_session_message(&handle.id, &json!("From cid"), "send_3", 2, &["cid".to_owned()], Some("cid")).await);
         eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queued.load().is_empty() && handle.cell.unacked.load(SeqCst) == 0).then_some(())).await;
         open.add_permits(1);

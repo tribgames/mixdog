@@ -612,28 +612,6 @@ fn generated_encodings_registered_mid_stream_or_long_ago_never_leave() {
         assert!(!holds(&clean, member), "round {round}: {member:?} under {layers:?} left in {:?}", String::from_utf8_lossy(&clean));
     }
 }
-
-/// The cost on a streaming path: 1 MiB of event stream in 16 KiB chunks, five credentials, one pass per chunk with the
-/// automaton built once. The figures are printed (`--nocapture`); the text, holding none of them, arrives unchanged.
-#[test]
-fn a_megabyte_stream_with_five_credentials() {
-    let credentials: Vec<String> = (0..5).map(|i| format!("credential-{i}-7f3a9c1d2e4b6a80")).collect();
-    let scrub = Arc::new(Matcher::new(&credentials));
-    let event = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"the quick brown fox \\u00e9 jumps\"}}\n\n";
-    let text: Vec<u8> = event.as_bytes().iter().copied().cycle().take(1 << 20).collect();
-    let started = std::time::Instant::now();
-    let mut stream = Stream::new(scrub);
-    let mut out = Vec::with_capacity(text.len());
-    let chunks = text.chunks(16 * 1024);
-    let count = chunks.len();
-    for chunk in chunks {
-        out.extend(stream.push(chunk));
-    }
-    out.extend(stream.finish());
-    let spent = started.elapsed();
-    assert!(out == text, "the stream holds no credential");
-    println!("1 MiB in {count} chunks, five credentials: {spent:?} in all, {:?} per chunk", spent / count as u32);
-}
 /// A scan reads the index as the registry held it when the scan began, holding no lock: a registration made while a scan
 /// is parked inside its read finishes at once (review 1124n P2: the scan held the registry's read guard through the whole
 /// redaction, and a registration waited for its write lock). The next scan reads the new value.

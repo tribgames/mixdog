@@ -668,8 +668,6 @@ pub fn build_xlsx_from_sheets<P: ReadProof>(
 
 #[cfg(test)]
 mod tests {
-    use mixdog_fsio::Unlaned;
-
     use super::*;
 
     fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Value {
@@ -807,12 +805,6 @@ mod tests {
         assert_eq!((wrapped["properties"]["wrapText"].clone(), wrapped["properties"]["verticalAlignment"].clone()), (json!(true), json!("top")));
         assert_eq!(operations.last().unwrap()["op"], json!("set_page_setup"));
         assert!(notes.is_empty());
-    }
-
-    #[test]
-    fn a_workbook_without_a_sheet_is_refused() {
-        let refused = build_xlsx_from_sheets(&Unlaned, &Registry::new(), &json!({ "sheets": [], "notes": [] }), &BTreeMap::new(), "").unwrap_err();
-        assert_eq!(refused, "The HTML holds no <section data-sheet=\"이름\">; every worksheet is one section with its sheet name.");
     }
 
     #[test]

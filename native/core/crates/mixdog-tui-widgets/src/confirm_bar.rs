@@ -74,6 +74,7 @@ mod tests {
         assert_eq!(clamp_confirm_focus(-1, 2), -1);
         assert_eq!(clamp_confirm_focus(0, 0), -1);
         assert_eq!(clamp_confirm_focus(1, 2), 1);
+        assert_eq!(clamp_confirm_focus(0, 3), 0);
     }
 
     #[test]

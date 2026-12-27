@@ -40,6 +40,15 @@ fn the_oauth_catalog_answer_for_a_model_decides_over_its_version_when_it_has_one
     assert_eq!(ask(Some(false)), None, "the catalog says no to a model the version would allow");
     assert_eq!(ask(Some(true)), Some(UpdateMode::Responses));
     assert_eq!(ask(None), Some(UpdateMode::Responses), "no answer: the version decides");
+    let older = |id: &str| {
+        assert_eq!(id, "gpt-5.4");
+        Some(true)
+    };
+    assert_eq!(
+        effort_configuration_mode("openai-oauth", &json!("gpt-5.4"), &json!({}), &UnsupportedEfforts::default(), &older),
+        Some(UpdateMode::Responses),
+        "the catalog says yes to a model the version would refuse"
+    );
     let key =
         |declared: &dyn Fn(&str) -> Option<bool>| effort_configuration_mode("openai", &json!("gpt-5"), &json!({}), &UnsupportedEfforts::default(), declared);
     assert_eq!(key(&|_| Some(true)), None, "only the OAuth route asks the catalog");

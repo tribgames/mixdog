@@ -44,33 +44,10 @@ async fn a_queued_slash_command_is_handed_back_to_the_composer_not_sent_to_the_m
 
 /// Two queued slash commands go back in the one hand-back the session state holds: a composer that renders it only once both
 /// have left the queue (or mounts later) recovers both, each named by the submission it was sent with; nothing overwrote the first.
+/// The turn that leaves only them queued tells its observers that no turn starts after it unasked, so a worker's follow-up that
+/// the turn took as steering lets go of its caller's loop.
 #[tokio::test(start_paused = true)]
 async fn two_queued_slash_commands_are_handed_back_together() {
-    let rig = Rig::new();
-    let (gate, log) = logged(&rig);
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "work", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
-    for (text, op, submission) in [("/compact now", "op-2", "sub-compact"), ("/usage", "op-3", "sub-usage")] {
-        call(&handle, "turn/start", json!({ "input": { "prompt": text, "options": { "clientSubmissionId": submission } } }), op).await.expect("queued");
-    }
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queued.load().len() == 2).then_some(())).await;
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.queued.load().is_empty()).then_some(())).await;
-    assert_eq!(super::super::testing::lock(&log).len(), 1, "no command reached the model");
-    let restores: Vec<Value> =
-        rig.feeds.frames(handle.id.as_str()).into_iter().filter(|(_, method, _)| method == "thread/promptRestore").map(|(_, _, value)| value).collect();
-    assert_eq!(restores.len(), 1, "one hand-back, none overwritten: {restores:?}");
-    let restored = handle.cell.view.load_full().state.prompt_restore.clone().expect("the commands are handed back");
-    assert_eq!(restored.text, "/compact now\n/usage");
-    assert_eq!(restored.ids, ["sub-compact", "sub-usage"]);
-}
-
-/// A turn that leaves only a slash command queued tells its observers that no turn starts after it unasked: the command goes
-/// back to the composer, so a worker's follow-up that the turn took as steering lets go of its caller's loop.
-#[tokio::test(start_paused = true)]
-async fn a_turn_followed_only_by_a_queued_slash_command_starts_nothing_unasked() {
     use mixdog_agent::agent_tool::flow::seams::TurnListener;
     use mixdog_agent::agent_tool::flow::seams::TurnOutcome;
     use mixdog_agent::agent_tool::flow::seams::TurnStart;
@@ -92,12 +69,20 @@ async fn a_turn_followed_only_by_a_queued_slash_command_starts_nothing_unasked()
     super::super::testing::lock(&handle.cell.turn_listeners).push((0, listener));
     turn(&handle, "work", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
-    turn(&handle, "/compact now", "op-2").await;
-    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queued.load().len() == 1).then_some(())).await;
+    for (text, op, submission) in [("/compact now", "op-2", "sub-compact"), ("/usage", "op-3", "sub-usage")] {
+        call(&handle, "turn/start", json!({ "input": { "prompt": text, "options": { "clientSubmissionId": submission } } }), op).await.expect("queued");
+    }
+    eventually_on!(&[&handle.cell.stepped], || (handle.cell.queued.load().len() == 2).then_some(())).await;
     gate.notify_one();
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && handle.cell.queued.load().is_empty()).then_some(())).await;
-    assert_eq!(super::super::testing::lock(&log).len(), 1, "the command started no turn");
+    assert_eq!(super::super::testing::lock(&log).len(), 1, "no command reached the model");
     assert_eq!(*super::super::testing::lock(&heard.0), [false], "nothing queued runs unasked after the turn");
+    let restores: Vec<Value> =
+        rig.feeds.frames(handle.id.as_str()).into_iter().filter(|(_, method, _)| method == "thread/promptRestore").map(|(_, _, value)| value).collect();
+    assert_eq!(restores.len(), 1, "one hand-back, none overwritten: {restores:?}");
+    let restored = handle.cell.view.load_full().state.prompt_restore.clone().expect("the commands are handed back");
+    assert_eq!(restored.text, "/compact now\n/usage");
+    assert_eq!(restored.ids, ["sub-compact", "sub-usage"]);
 }
 
 /// A queued prompt the drain starts names its submission to the turn's observers, as a claimed turn does: a worker's queued
@@ -335,7 +320,8 @@ async fn a_prompt_sent_during_a_manual_compaction_waits_for_it() {
 }
 
 /// `pushNotice(text, tone)` of a hosted runtime: the polished text is a muted notice row of no
-/// turn, shown live and published; the answer is the row id, `null` for a text with nothing left.
+/// turn, shown live and published; the answer is the row id, `null` for a text with nothing left. A coded one keeps its code,
+/// params and detail on the row.
 #[tokio::test(start_paused = true)]
 async fn a_pushed_notice_shows_its_polished_text_as_a_row_of_no_turn() {
     let rig = Rig::new();
@@ -370,15 +356,8 @@ async fn a_pushed_notice_shows_its_polished_text_as_a_row_of_no_turn() {
     let before = rig.feeds.frames(handle.id.as_str()).len();
     assert_eq!(call(&handle, "thread/pushNotice", json!({ "text": "   " }), "n-3").await.expect("pushed"), Value::Null);
     assert_eq!(rig.feeds.frames(handle.id.as_str()).len(), before);
-}
 
-#[tokio::test(start_paused = true)]
-async fn a_pushed_coded_notice_preserves_code_params_and_detail_on_the_row() {
-    let rig = Rig::new();
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-
-    let id = call(
+    let coded = call(
         &handle,
         "thread/pushNotice",
         json!({
@@ -392,14 +371,7 @@ async fn a_pushed_coded_notice_preserves_code_params_and_detail_on_the_row() {
     )
     .await
     .expect("pushed coded notice");
-    let shown = eventually_on!(&[&rig.feeds.published], || {
-        rig.feeds
-            .frames(handle.id.as_str())
-            .into_iter()
-            .find(|(_, method, params)| method == "item/completed" && params["item"]["id"] == id)
-            .map(|(_, _, params)| params)
-    })
-    .await;
+    let shown = eventually_on!(&[&rig.feeds.published], || shown_of(coded.clone())).await;
     assert_eq!(shown["item"].pointer("/meta/ext/code"), Some(&json!("heartbeat-breaker-tripped")));
     assert_eq!(shown["item"].pointer("/meta/ext/params"), Some(&json!({ "kind": "provider", "count": "5" })));
     assert_eq!(shown["item"].pointer("/meta/detail"), Some(&json!("503 upstream unavailable")));

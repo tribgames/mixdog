@@ -305,65 +305,6 @@ async fn a_fork_knows_its_prefixs_last_send_and_a_rewind_has_the_tool_list_told_
     assert_eq!(held(&handle, TOOL_LIST_OWED), Some(json!({ "changed": { "grep": "h" }, "off": ["shell"], "untold": true })));
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_tool_result_completes_its_call_in_place() {
-    let rig = Rig::new();
-    rig.set_script(Arc::new(|run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            let call = json!({ "id": "c1", "name": "shell", "arguments": { "command": "ls" } });
-            run.port
-                .commit_item(ItemCommit {
-                    iid: ItemId::from(format!("a-{}", run.turn)),
-                    role: Some("assistant".into()),
-                    model: true,
-                    visible: true,
-                    body: json!({ "text": "listing", "toolCalls": [call] }),
-                    prompt: None,
-                })
-                .await
-                .expect("call");
-            run.port
-                .commit_item(ItemCommit {
-                    iid: ItemId::from(format!("t-{}", run.turn)),
-                    role: Some("tool".into()),
-                    model: true,
-                    visible: true,
-                    body: json!({ "toolCallId": "c1", "text": "a.txt" }),
-                    prompt: None,
-                })
-                .await
-                .expect("result");
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "ls", "op-1").await;
-    // A turn that opened a tool card is not a no-op, so it ends with its live turn end (`turnDoneItem`,
-    // `isNoOpTurn`): the user row, the reply, the call, then the end.
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
-    assert!(matches!(handle.cell.view.load_full().items.last().map(|item| item.as_ref()), Some(ThreadItem::TurnEnd { .. })), "the turn ends with its live end");
-
-    let call = handle.cell.view.load_full().items.iter().find(|item| item.id().as_str() == "call:c1").cloned().expect("call item");
-    let ThreadItem::ToolCall { name, input, run, .. } = call.as_ref() else {
-        panic!("tool call");
-    };
-    assert_eq!(name, "shell");
-    assert_eq!(input["command"], "ls");
-    assert_eq!(run.result, Some(mixdog_protocol::MaybeBlob::Inline("a.txt".into())));
-    // Both the call and its merged result were published as `item/completed`.
-    let completed: Vec<Value> = rig
-        .feeds
-        .frames(handle.id.as_str())
-        .into_iter()
-        .filter(|(_, method, params)| method == "item/completed" && params["item"]["id"] == "call:c1")
-        .map(|(_, _, params)| params["item"]["run"]["result"].clone())
-        .collect();
-    assert_eq!(completed.len(), 2);
-    assert_eq!(completed[1], "a.txt");
-}
-
 /// A live card starts when its call is recorded and completes when its result lands (Node stamps `completedAt: Date.now()` as the
 /// result is applied, `tool-card-results/aggregate-result.mjs:30-46`): the result's time, not the call's again.
 #[tokio::test(start_paused = true)]
@@ -406,21 +347,30 @@ async fn a_live_tool_card_completes_at_its_result() {
     let directory = SessionDirectory::new(rig.deps());
     let handle = start_thread(&directory).await;
     turn(&handle, "ls", "op-1").await;
+    // A turn that opened a tool card is not a no-op, so it ends with its live turn end (`turnDoneItem`,
+    // `isNoOpTurn`): the user row, the reply, the call, then the end.
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && rows(&handle).len() == 4).then_some(())).await;
     let view = handle.cell.view.load_full();
+    assert!(matches!(view.items.last().map(|item| item.as_ref()), Some(ThreadItem::TurnEnd { .. })), "the turn ends with its live end");
     let call = view.items.iter().find(|item| item.id().as_str() == "call:c1").expect("call item");
-    let ThreadItem::ToolCall { run, .. } = call.as_ref() else {
+    let ThreadItem::ToolCall { name, input, run, .. } = call.as_ref() else {
         panic!("tool call");
     };
+    assert_eq!(name, "shell");
+    assert_eq!(input["command"], "ls");
+    assert_eq!(run.result, Some(mixdog_protocol::MaybeBlob::Inline("a.txt".into())));
     assert_eq!(run.completed_at, Some(2_015), "completed at the result");
+    // Both the call and its merged result were published as `item/completed`.
     let completed: Vec<Value> = rig
         .feeds
         .frames(handle.id.as_str())
         .into_iter()
         .filter(|(_, method, params)| method == "item/completed" && params["item"]["id"] == "call:c1")
-        .map(|(_, _, params)| params["item"]["run"]["completedAt"].clone())
+        .map(|(_, _, params)| params["item"]["run"].clone())
         .collect();
-    assert_eq!(completed, vec![Value::Null, json!(2_015)], "the call's frame is open, the result's carries the card's completion");
+    let completed_at: Vec<&Value> = completed.iter().map(|run| &run["completedAt"]).collect();
+    assert_eq!(completed_at, [&Value::Null, &json!(2_015)], "the call's frame is open, the result's carries the card's completion");
+    assert_eq!(completed[1]["result"], "a.txt");
 }
 
 #[tokio::test(start_paused = true)]

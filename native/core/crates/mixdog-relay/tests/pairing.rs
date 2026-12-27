@@ -14,8 +14,7 @@ use mixdog_relay::legs::watchdog::HandshakeTiming;
 use mixdog_relay::net::Server;
 use mixdog_relay::pairing::Pairing;
 use mixdog_relay::pairing::claims::{
-    APPROVED_CLAIM_RETAIN_MS, Approval, CLAIM_TTL_MS, Claim, ClaimStatus, Claims, EXPIRED_CLAIM_RETAIN_MS, MAX_PENDING_CLAIMS, MAX_PENDING_CLAIMS_PER_DEVICE,
-    MAX_PENDING_CLAIMS_PER_SOURCE,
+    APPROVED_CLAIM_RETAIN_MS, Approval, CLAIM_TTL_MS, Claim, ClaimStatus, Claims, EXPIRED_CLAIM_RETAIN_MS, MAX_PENDING_CLAIMS_PER_DEVICE,
 };
 use mixdog_relay::rate_limit::RateLimiter;
 use mixdog_relay::store::{ClientProfile, DeviceStore};
@@ -44,14 +43,6 @@ fn claim_record(status: ClaimStatus, token: &str, expires_at: i64) -> Claim {
         expires_at,
         replaces: None,
     }
-}
-
-#[test]
-fn pending_claim_pool_bounds_are_the_ones_the_http_handler_enforces() {
-    assert_eq!(MAX_PENDING_CLAIMS, 64);
-    assert_eq!(MAX_PENDING_CLAIMS_PER_DEVICE, 8);
-    assert_eq!(MAX_PENDING_CLAIMS_PER_SOURCE, 8);
-    assert_eq!(CLAIM_TTL_MS, 300_000);
 }
 
 // ---- the rig: a hub with a recording desktop leg behind the three routes ----

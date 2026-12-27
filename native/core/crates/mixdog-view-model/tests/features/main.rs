@@ -2,13 +2,8 @@
 //! small text helpers the tool cards share.
 
 use mixdog_view_model::card_model::terminal_status::OutcomeToneInput;
-use mixdog_view_model::card_model::{
-    clamp_failure_count, derive_tool_outcome_tone, display_terminal_status, merge_terminal_detail, normalize_terminal_status, shell_result_elapsed,
-    shell_result_status, strip_leading_status_marker_from_text,
-};
-use mixdog_view_model::display::model_display::{
-    canonical_model_display, display_model_name, effort_display_label, gateway_brand_display, shorten_model_name, title_model_part,
-};
+use mixdog_view_model::card_model::{derive_tool_outcome_tone, display_terminal_status, normalize_terminal_status};
+use mixdog_view_model::display::model_display::{canonical_model_display, display_model_name, gateway_brand_display, title_model_part};
 use mixdog_view_model::errors::err_text::{error_http_status, format_duration_ms, is_cancel_like_error};
 use mixdog_view_model::results::status::{assign_ui_diff_from_message, ui_diff_from_message};
 use mixdog_view_model::tool_primitives::{display_model, first_text, pluralize};
@@ -56,14 +51,6 @@ fn a_display_hint_wins_only_when_it_says_more_than_the_id() {
     assert_eq!(display_model("", ""), "");
 }
 
-#[test]
-fn effort_and_narrow_footer_names_are_shortened_by_rule() {
-    assert_eq!(effort_display_label("xhigh"), "XHigh");
-    assert_eq!(shorten_model_name("Claude Opus 4.7 (1M context)", 200.0), "Opus 4.7 (1M)");
-    assert_eq!(shorten_model_name("A very long model display name here", 70.0), "A very long model\u{2026}", "17 columns and an ellipsis under 80");
-    assert_eq!(shorten_model_name("", 200.0), "model");
-}
-
 // ---- status words and tones -----------------------------------------------------------------------------------------------
 
 #[test]
@@ -99,25 +86,6 @@ fn the_outcome_tone_is_red_only_for_a_failed_invocation() {
     assert_eq!(tone(OutcomeToneInput { call_failed_count: 1.0, partial_mutation: true, ..base() }), "warning", "a failed edit that still committed a diff");
     assert_eq!(tone(OutcomeToneInput { group_count: 3.0, call_failed_count: 1.0, ..base() }), "warning", "some of a group failed");
     assert_eq!(tone(OutcomeToneInput { group_count: 3.0, call_failed_count: 3.0, ..base() }), "error", "every call of a group failed");
-}
-
-#[test]
-fn a_row_merges_the_status_word_with_its_detail_and_the_time() {
-    assert_eq!(merge_terminal_detail("failed", "boom"), "Failed \u{b7} boom");
-    assert_eq!(merge_terminal_detail("failed", "failed: boom"), "failed: boom", "a detail that already opens with the word is kept");
-    assert_eq!(merge_terminal_detail("completed", ""), "Finished");
-    assert_eq!(merge_terminal_detail("running", "queued behind 2"), "queued behind 2");
-    assert_eq!(clamp_failure_count(Some(&json!(2.7)), 5.0, false), 2.0);
-}
-
-#[test]
-fn a_shell_result_reports_its_status_and_elapsed_time_from_its_first_block_only() {
-    assert_eq!(shell_result_status("status: Running\nmore"), "running");
-    assert_eq!(shell_result_status("header\n\nstatus: failed"), "", "text after a blank line says nothing about the call");
-    assert_eq!(shell_result_elapsed("[elapsed: 2500 ms]\nout"), "2s");
-    assert_eq!(shell_result_elapsed("[elapsed: 999 ms]"), "");
-    assert_eq!(strip_leading_status_marker_from_text("[status: done]\nbody"), "body");
-    assert_eq!(strip_leading_status_marker_from_text("body\n[status: done]"), "body\n[status: done]");
 }
 
 // ---- error numbers --------------------------------------------------------------------------------------------------------

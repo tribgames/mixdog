@@ -487,17 +487,12 @@ fn a_retired_endpoint_is_dropped_for_every_pc_and_the_holders_are_named() {
 }
 
 #[test]
-fn a_file_that_is_not_json_starts_an_empty_registry() {
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join(SUBSCRIPTIONS_FILE), "{not json");
-    assert!(Registry::open(dir.path()).list_for("pc-a").is_empty());
-}
-
-#[test]
-fn a_file_that_is_not_a_registry_object_starts_an_empty_registry() {
-    let dir = tempfile::tempdir().unwrap();
-    write(&dir.path().join(SUBSCRIPTIONS_FILE), "[1,2]");
-    assert!(Registry::open(dir.path()).list_for("pc-a").is_empty());
+fn a_file_that_is_not_json_or_not_a_registry_object_starts_an_empty_registry() {
+    for text in ["{not json", "[1,2]"] {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join(SUBSCRIPTIONS_FILE), text);
+        assert!(Registry::open(dir.path()).list_for("pc-a").is_empty(), "{text}");
+    }
 }
 
 #[test]

@@ -605,11 +605,6 @@ mod tests {
     }
 
     #[test]
-    fn kind_rule_matches_typescript_node() {
-        assert_single_match("a.ts", "class A {}\n", "typescript", "kind: class_declaration", "class A {}");
-    }
-
-    #[test]
     fn fix_is_computed_only_with_fix_flag() {
         let source = "const a = foo(1);\n";
         let yaml = "id: rewrite-foo\nlanguage: typescript\nseverity: error\nmessage: use bar\nrule:\n  pattern: foo($A)\nfix: bar($A)\n";

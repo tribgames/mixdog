@@ -345,6 +345,8 @@ mod tests {
         assert_eq!(error(&["exec", "--bogus", "hi"]), ("unknown option --bogus".to_owned(), true));
         assert!(error(&["--provider", "p", "exec", "--bogus"]).1);
         assert!(!error(&["--bogus", "--react"]).1);
+        assert_eq!(error(&["exec", "--tool-mode", "readonly", "hi"]), ("unknown option --tool-mode".to_owned(), true));
+        assert_eq!(error(&["--bogus", "exec", "hi"]), ("unknown option --bogus".to_owned(), true));
         // After `--` everything is a word.
         assert_eq!(line(&["exec", "--", "--bogus"]).kind, exec(&["--bogus"]));
     }
@@ -394,12 +396,6 @@ mod tests {
         assert_eq!(line(&["exec", "--", "--json", "-x"]).kind, exec(&["--json", "-x"]), "after `--` every word is text");
         assert_eq!(error(&["exec", "  ", ""]), ("usage: mixdog exec [options] <message...>".to_owned(), true), "words that join to blank are no message");
         assert_eq!(line(&["--", "-x"]).kind, Kind::General, "a word after `--` that looks like an option is text, not an unknown option");
-    }
-
-    #[test]
-    fn an_option_the_exec_does_not_have_is_refused_before_the_host_with_its_name() {
-        assert_eq!(error(&["exec", "--tool-mode", "readonly", "hi"]), ("unknown option --tool-mode".to_owned(), true));
-        assert_eq!(error(&["--bogus", "exec", "hi"]), ("unknown option --bogus".to_owned(), true));
     }
 
     #[test]

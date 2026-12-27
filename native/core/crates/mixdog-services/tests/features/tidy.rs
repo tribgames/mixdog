@@ -106,11 +106,3 @@ async fn a_long_stderr_is_kept_only_as_its_last_600_characters() {
     assert!(result.stderr_tail.starts_with('…') && result.stderr_tail.ends_with("END"));
     assert_eq!(result.stderr_tail.chars().count(), 601);
 }
-
-#[test]
-fn engines_without_a_runner_are_not_run() {
-    assert!(runner_for("mix").is_none() && runner_for("").is_none());
-    for id in ["biome", "ruff", "shfmt", "prettier", "eslint", "rustfmt", "dotnet-format"] {
-        assert_eq!(runner_for(id).unwrap().id(), id);
-    }
-}

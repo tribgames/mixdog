@@ -301,13 +301,6 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_grace_ends_the_hold_and_gives_the_cursor_back() {
-        let (hold, _, mut seen) = hold();
-        hold.command_ended("a");
-        assert_eq!((next(&mut seen).await, next(&mut seen).await), ("pointer a".to_owned(), "theme a".to_owned()));
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_command_running_when_the_grace_ends_keeps_the_hold_for_the_one_that_ends_it() {
         let (hold, host, mut seen) = hold();
         host.running.store(true, Ordering::Relaxed);

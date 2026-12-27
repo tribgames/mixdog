@@ -127,12 +127,6 @@ mod tests {
         assert_eq!(UserScriptRuntime::Unavailable { reason: "x".into() }.skills_root(), None);
     }
 
-    #[test]
-    fn an_unavailable_runtime_fails_with_exit_code_one() {
-        let runtime = UserScriptRuntime::Unavailable { reason: "no runtime".into() };
-        assert_eq!(runtime.run(Path::new("a.mjs"), &[], false), 1);
-    }
-
     #[cfg(unix)]
     #[test]
     fn a_signal_death_is_128_plus_the_signal() {

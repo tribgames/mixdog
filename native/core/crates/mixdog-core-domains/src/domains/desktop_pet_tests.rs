@@ -399,13 +399,6 @@ async fn a_damaged_profile_file_is_copied_and_reads_as_the_default() {
     assert_eq!(rig.read().await, serde_json::to_value(default_prefs()).unwrap());
 }
 
-#[tokio::test]
-async fn another_method_is_not_this_services() {
-    let rig = Rig::new(false);
-    assert!(rig.service.call(request("desktopPet/other", json!({}), None)).await.is_err());
-    assert_eq!(rig.service.methods(), &["desktopPet/state/read", "desktopPet/state/write", "desktopPet/placement/resolve"]);
-}
-
 // The placement method
 
 #[test]

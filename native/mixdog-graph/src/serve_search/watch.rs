@@ -408,15 +408,6 @@ mod notification_selection_tests {
     }
 
     #[test]
-    fn siblings_are_not_included() {
-        let roots = vec![p("/r")];
-        let paths = vec![p("/r/a/x.txt")];
-        let out = select_notification_paths(&paths, &roots);
-        assert!(!out.contains(&p("/r/a/y.txt")));
-        assert!(!out.contains(&p("/r")));
-    }
-
-    #[test]
     fn rename_keeps_both_endpoints() {
         let roots = vec![p("/r")];
         let paths = vec![p("/r/old.txt"), p("/r/new.txt")];

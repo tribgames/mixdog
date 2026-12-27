@@ -8,9 +8,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use super::decision::{
-    Conversation, DESKTOP_HOLD_MS, Decision, DecisionInput, Event, LocalClock, Origin, PreferencesView, SkipReason, allows_device_notice, decide,
-};
+use super::decision::{Conversation, DESKTOP_HOLD_MS, Decision, DecisionInput, Event, LocalClock, Origin, PreferencesView, SkipReason, decide};
 use super::held::{HELD_PUSH_TITLE, HeldRequestEvent, held_request_push_text};
 use super::preview::notification_preview;
 
@@ -116,12 +114,6 @@ pub struct PushRequest {
     /// Set only for an approval wait; the sink puts it inside the encrypted native content
     /// (the relay never learns whether Allow is offered). The id is already clipped.
     pub approval: Option<PushApproval>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Notice {
-    pub title: String,
-    pub body: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -334,12 +326,6 @@ fn device_pushes(event: &ThreadEvent, body: &str, audience: &Audience) -> Vec<Pu
     pushes
 }
 
-/// An in-app notice that belongs to no conversation (a server window's link dropping or coming
-/// back): the device's scope and quiet hours decide.
-pub fn device_notice(view: &PreferencesView, title: &str, body: &str, now_ms: i64) -> Option<Notice> {
-    allows_device_notice(&view.preferences, LocalClock::at(now_ms)).then(|| Notice { title: title.to_owned(), body: body.to_owned() })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -483,11 +469,5 @@ mod tests {
         assert!(approval.allow_once);
         let finished = ThreadEvent { approval: Some(PushApproval { id: "x".into(), allow_once: true }), ..event() };
         assert_eq!(plan_of(&engine(), &finished, &a).pushes[0].approval, None);
-    }
-
-    #[test]
-    fn device_notice_follows_scope() {
-        assert!(device_notice(&view(DevicePreferences::default()), "t", "b", 0).is_some());
-        assert!(device_notice(&view(DevicePreferences { scope: Scope::Off, ..Default::default() }), "t", "b", 0).is_none());
     }
 }

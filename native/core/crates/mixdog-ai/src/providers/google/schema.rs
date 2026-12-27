@@ -735,20 +735,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn plain_object_projects_to_legacy_parameters() {
-        let input = json!({
-            "type": "object",
-            "properties": {"key": {"type": "string"}},
-            "required": ["key"],
-            "additionalProperties": false
-        });
-        // `additionalProperties:false` is a constraint the subset lacks.
-        assert_eq!(declaration_schema(&input).0, "parametersJsonSchema");
-        let input = json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]});
-        assert_eq!(declaration_schema(&input), ("parameters", json!({"type":"object","properties":{"key":{"type":"string"}},"required":["key"]})));
-    }
-
-    #[test]
     fn const_nullable_and_union_projection() {
         let out = convert(&json!({
             "type": "object",

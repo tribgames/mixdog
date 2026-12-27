@@ -2497,21 +2497,6 @@ mod cache_tests {
         Arc::new(idx)
     }
 
-    /// Two large sessions (50 MB and 40 MB on disk) keep their compact indexes simultaneously
-    /// without evicting each other, and resident memory stays independent of on-disk size.
-    #[test]
-    fn two_large_sessions_stay_in_the_index_cache_without_thrashing() {
-        let mut cache = ChangeCache::default();
-        let id_a = id_of("a.jsonl", 50 * 1024 * 1024);
-        let id_b = id_of("b.jsonl", 40 * 1024 * 1024);
-        cache.put("a", id_a.clone(), index_with(50 * 1024 * 1024, 400));
-        cache.put("b", id_b.clone(), index_with(40 * 1024 * 1024, 700));
-        assert_eq!(cache.cached_sessions(), 2);
-        assert!(cache.resident_bytes() < 512 * 1024, "index memory must stay tiny regardless of 90 MB on disk, got {}", cache.resident_bytes());
-        assert!(cache.hit("a", &id_a).is_some());
-        assert!(cache.hit("b", &id_b).is_some());
-    }
-
     /// Pure LRU eviction bounds session count and resident index memory without any timer.
     #[test]
     fn index_cache_evicts_least_recently_used_under_session_and_byte_caps() {

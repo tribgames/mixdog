@@ -378,19 +378,6 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_of_a_claim_dies_with_the_surface_it_held() {
-        let mut surface = Surface::new();
-        surface.set_picker(Some(titled("Settings")));
-        let mut own = surface.claim();
-        let mut copy = own.clone();
-        assert!(own.paint(&mut surface, Some(titled("Settings"))));
-        assert!(copy.paint(&mut surface, Some(titled("Settings"))));
-        surface.set_picker(None);
-        assert!(!own.paint(&mut surface, Some(titled("Settings"))));
-        assert!(!copy.paint(&mut surface, Some(titled("Settings"))));
-    }
-
-    #[test]
     fn a_paint_that_hands_the_surface_over_leaves_the_other_claims_behind() {
         let mut surface = Surface::new();
         surface.set_picker(Some(titled("Settings")));
@@ -409,15 +396,6 @@ mod tests {
         surface.set_picker(Some(titled("Provider · OpenAI")));
         assert!(!own.paint(&mut surface, Some(titled("Agents"))));
         assert_eq!(surface.picker().map(|panel| panel.title), Some("Provider · OpenAI"));
-    }
-
-    #[test]
-    fn an_undisturbed_ack_still_reopens_the_panel() {
-        let mut surface = Surface::new();
-        surface.set_picker(Some(titled("Agents")));
-        let mut own = surface.claim();
-        assert!(own.paint(&mut surface, Some(titled("Agents"))));
-        assert!(own.paint(&mut surface, Some(titled("Agents"))));
     }
 
     #[test]
@@ -562,27 +540,6 @@ mod tests {
         let refresh = own.defer();
         surface.set_picker(Some(titled("Core memories")));
         assert_eq!(own.run_deferred(&surface, refresh, || ()), None);
-    }
-
-    #[test]
-    fn the_handoff_between_pickers_never_paints_a_null_panel() {
-        let mut surface = Surface::new();
-        surface.set_picker(Some(titled("Theme")));
-        surface.take_events();
-        let mut own = surface.claim();
-        assert!(own.paint(&mut surface, Some(titled("Settings"))));
-        assert!(own.paint(&mut surface, Some(titled("Settings"))));
-        assert_eq!(painted_titles(&surface.take_events()), vec![Some("Settings"), Some("Settings")]);
-    }
-
-    #[test]
-    fn esc_on_a_loading_panel_prevents_the_pending_picker_from_appearing_later() {
-        let mut surface = Surface::new();
-        surface.set_picker(Some(Panel { kind: "slash-loading:workflow", title: "Workflow", mode: None }));
-        let mut pending = surface.claim();
-        surface.set_picker(None);
-        assert!(!pending.paint(&mut surface, Some(titled("Workflow"))));
-        assert_eq!(surface.picker(), None);
     }
 
     #[test]

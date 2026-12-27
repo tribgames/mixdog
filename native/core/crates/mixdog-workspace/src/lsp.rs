@@ -3493,84 +3493,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn obsolete_deferred_close_does_not_close_reopened_document() {
-        let pm = Arc::new(ScriptedPm::default());
-        let sink = Arc::new(Sink::default());
-        let lsp = LspManager::new(pm.clone(), sink.clone(), mixdog_rt::testing::tokens().maintenance_io);
-
-        let bin_dir = tempfile::tempdir().unwrap();
-        let program = bin_dir.path().join("fake-lsp.bin");
-        std::fs::write(&program, b"").unwrap();
-        let (_dir, root) = write_project(&program.to_string_lossy());
-        let project = root.to_string_lossy().into_owned();
-
-        let open_v1 = DocumentInput {
-            kind: "open".into(),
-            language_id: "scriptlang".into(),
-            rel_path: "a.script".into(),
-            content: "v1".into(),
-            version: 1,
-            attachment_id: Some("att-1".into()),
-        };
-        let open_v2 = DocumentInput {
-            kind: "open".into(),
-            language_id: "scriptlang".into(),
-            rel_path: "a.script".into(),
-            content: "v2".into(),
-            version: 2,
-            attachment_id: Some("att-2".into()),
-        };
-        let close_v1 = DocumentInput {
-            kind: "close".into(),
-            language_id: "scriptlang".into(),
-            rel_path: "a.script".into(),
-            content: String::new(),
-            version: 1,
-            attachment_id: Some("att-1".into()),
-        };
-        let close_v2 = DocumentInput {
-            kind: "close".into(),
-            language_id: "scriptlang".into(),
-            rel_path: "a.script".into(),
-            content: String::new(),
-            version: 2,
-            attachment_id: Some("att-2".into()),
-        };
-
-        assert_eq!(lsp.document(&project, &root, open_v1).await.unwrap()["status"], "ready");
-        assert_eq!(lsp.document(&project, &root, open_v2).await.unwrap()["status"], "ready");
-
-        // Obsolete deferred close from the first open arrives after reopen.
-        assert_eq!(lsp.document(&project, &root, close_v1).await.unwrap()["status"], "ready");
-
-        let session = lsp.state.lock().unwrap().sessions.values().next().unwrap().clone();
-        {
-            let docs = session.documents.lock().unwrap();
-            assert_eq!(docs.len(), 1, "reopened document must stay open after obsolete close");
-            assert_eq!(docs.values().next().unwrap().owners, HashSet::from([DocOwner::new(None, Some("att-2"), "scriptlang")]));
-        }
-        assert!(session.idle_task.lock().unwrap().is_none(), "idle timer must not arm while reopened document is open");
-        assert!(sink.cleared.lock().unwrap().is_empty(), "obsolete close must not clear reopened document feeds");
-        // Flush writer task notifications before asserting on ScriptedPm.
-        session.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
-        {
-            let notes = pm.notifications.lock().unwrap();
-            assert_eq!(notes.iter().filter(|(m, _)| m == "textDocument/didOpen").count(), 1);
-            assert_eq!(notes.iter().filter(|(m, _)| m == "textDocument/didClose").count(), 0);
-        }
-
-        // Final close balances the reopen, sends didClose, clears feeds, and arms idle.
-        assert_eq!(lsp.document(&project, &root, close_v2).await.unwrap()["status"], "ready");
-        assert!(session.documents.lock().unwrap().is_empty());
-        assert!(session.idle_task.lock().unwrap().is_some(), "final close must arm idle shutdown");
-        assert_eq!(sink.cleared.lock().unwrap().len(), 1);
-        session.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
-        assert_eq!(pm.notifications.lock().unwrap().iter().filter(|(m, _)| m == "textDocument/didClose").count(), 1);
-
-        lsp.dispose().await;
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
     async fn releasing_last_pending_root_open_on_stale_session_rearms_sibling_idle() {
         let pm = Arc::new(ScriptedPm::default());
         let sink = Arc::new(Sink::default());
@@ -3937,7 +3859,29 @@ pub(crate) mod tests {
         assert_eq!(changes[1]["params"]["contentChanges"][0]["text"], json!("fresh reopened text"));
         assert_eq!(closes.len(), 0, "deferred close of att-old must not close att-new");
 
-        assert_eq!(session.documents.lock().unwrap().values().next().unwrap().owners, HashSet::from([DocOwner::new(None, Some("att-new"), "scriptlang")]));
+        {
+            let docs = session.documents.lock().unwrap();
+            assert_eq!(docs.len(), 1, "reopened document must stay open after obsolete close");
+            assert_eq!(docs.values().next().unwrap().owners, HashSet::from([DocOwner::new(None, Some("att-new"), "scriptlang")]));
+        }
+        assert!(session.idle_task.lock().unwrap().is_none(), "idle timer must not arm while reopened document is open");
+        assert!(sink.cleared.lock().unwrap().is_empty(), "obsolete close must not clear reopened document feeds");
+
+        // Final close balances the reopen, sends didClose, clears feeds, and arms idle.
+        let close_new = DocumentInput {
+            kind: "close".into(),
+            language_id: "scriptlang".into(),
+            rel_path: "a.script".into(),
+            content: String::new(),
+            version: 1,
+            attachment_id: Some("att-new".into()),
+        };
+        assert_eq!(lsp.document(&project, &root, close_new).await.unwrap()["status"], "ready");
+        assert!(session.documents.lock().unwrap().is_empty());
+        assert!(session.idle_task.lock().unwrap().is_some(), "final close must arm idle shutdown");
+        assert_eq!(sink.cleared.lock().unwrap().len(), 1);
+        session.conn.request("$/testFlush", Value::Null, Duration::from_secs(2), "flush").await.unwrap();
+        assert_eq!(pm.notifications.lock().unwrap().iter().filter(|(m, _)| m == "textDocument/didClose").count(), 1);
 
         lsp.dispose().await;
     }

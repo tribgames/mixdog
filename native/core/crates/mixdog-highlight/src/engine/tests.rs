@@ -22,26 +22,6 @@ fn every_carried_language_compiles_and_every_matcher_builds() {
 }
 
 #[test]
-fn names_and_aliases_resolve_case_insensitively() {
-    let engine = Engine::new();
-    assert!(engine.supports_language("JavaScript"));
-    assert!(engine.supports_language("js"));
-    assert!(engine.supports_language("html"));
-    assert!(engine.supports_language("sh"));
-    // highlight.js 10.7.3's alias table maps `tsx` to typescript; graphql is not a language of it.
-    assert!(engine.supports_language("tsx"));
-    assert!(!engine.supports_language("graphql"));
-    assert!(!engine.supports_language(""));
-    assert!(!engine.supports_language("no-such-language"));
-}
-
-#[test]
-fn an_unknown_language_is_an_error() {
-    let engine = Engine::new();
-    assert_eq!(engine.highlight("x", "no-such-language", true).unwrap_err(), HighlightError::UnknownLanguage("no-such-language".to_string()));
-}
-
-#[test]
 fn javascript_keywords_numbers_and_strings() {
     assert_eq!(
         html("const a = 1; // hi\nlet s = \"x\";", "javascript"),
@@ -74,24 +54,6 @@ fn a_shebang_is_a_meta_only_at_the_start() {
 #[test]
 fn text_with_no_match_is_escaped_whole() {
     assert_eq!(html("a < b && c > d", "json"), "a &lt; b &amp;&amp; c &gt; d");
-}
-
-#[test]
-fn illegal_text_is_returned_escaped_when_illegals_are_not_ignored() {
-    let result = Engine::new().highlight("{ x }", "json", false).expect("runs");
-    assert!(result.illegal);
-    assert_eq!(result.value, "{ x }");
-    assert_eq!(result.relevance, 0);
-}
-
-#[test]
-fn highlight_auto_picks_the_language_with_the_most_relevance() {
-    let engine = Engine::new();
-    let result = engine.highlight_auto("{\"a\": 1}", Some(&["json", "javascript"])).expect("runs");
-    assert_eq!(result.language.as_deref(), Some("json"));
-    let plain = engine.highlight_auto("hello", Some(&["json"])).expect("runs");
-    assert_eq!(plain.language, None);
-    assert_eq!(plain.value, "hello");
 }
 
 #[test]

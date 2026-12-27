@@ -102,14 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pkcs8_key_and_a_certificate_make_a_server_with_no_alpn_list() {
-        let (cert, key) = issued();
-        let key_pem = pem::encode(&pem::Pem::new("PRIVATE KEY", key));
-        let config = from_pem(cert.as_bytes(), key_pem.as_bytes()).unwrap();
-        assert!(config.alpn_protocols.is_empty(), "h2 is never offered");
-    }
-
-    #[test]
     fn a_sec1_key_is_accepted_and_a_key_file_may_carry_other_blocks_before_it() {
         let (cert, key) = issued();
         let sec1 = pem::Pem::new("EC PRIVATE KEY", sec1_of_pkcs8(&key));

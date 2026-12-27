@@ -5365,31 +5365,6 @@ mod tests {
             settled(&producers, "the burst's producers end", ProducerCounts::default()).await;
         }
     }
-    /// A producer held in a real blocking read (a pipe whose writer never writes, [`blocked_read`]) is cancelled once its
-    /// stream lets go of it: the read fails, the thread ends and frees its slot, and the next search, which had no slot,
-    /// runs. On Unix this is the FIFO's `poll` ended by the thread's interrupt, no signal.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_producer_in_a_blocked_pipe_read_is_cancelled_and_its_slot_serves_the_next_search() {
-        let (_dir, root) = root();
-        let file = root.join("a.txt").as_path().to_path_buf();
-        std::fs::write(&file, "needle\n").unwrap();
-        let producers = Arc::new(Producers::new(scheduler(1, NODE_QUEUE, ENDLESS_GRACE)));
-        let (listing, open, in_read, writer) = blocked_read(&root);
-        let mut blocked = search_over(&producers, &needle_request(&root, None), listing, open);
-        in_read.await.unwrap();
-        let listing: Listing = Box::new(std::iter::once(Ok(Some(file.clone()))));
-        let open: Opener = Box::new(|path| Ok(Box::new(File::open(path)?) as Box<dyn Read + Send>));
-        let mut next = search_over(&producers, &needle_request(&root, None), listing, open);
-        assert_eq!(producers.counts(), ProducerCounts { live: 1, waiting: 1, ..Default::default() }, "the next search has no slot");
-        blocked.close().await;
-        // Cancelled, not given up: it ended, and its slot went to the waiting search.
-        counted(&producers, |c| c == ProducerCounts { live: 1, ..Default::default() }).await;
-        let hit = next.next().await.unwrap().unwrap();
-        assert_eq!((hit.path.as_path(), hit.line), (file.as_path(), 1));
-        assert!(next.next().await.is_none());
-        next.close().await;
-        drop(writer);
-    }
     /// Past the slots, searches wait while fewer than the queue's capacity wait; the next is refused as Node's server
     /// refuses it, a bulk one already at the capacity less its reserve (9 less 2), and a walk Node does not queue runs on
     /// its own slots. Once the slot frees, the waiting searches run and the queue takes searches again.

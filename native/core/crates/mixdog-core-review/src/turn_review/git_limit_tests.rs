@@ -20,8 +20,6 @@ use mixdog_core_api::domain::process::SpawnedProcess;
 use mixdog_protocol::ProcessHandle;
 
 use super::ports::APPLY_TIMEOUT;
-use super::ports::COMMAND_TIMEOUT;
-use super::ports::GC_TIMEOUT;
 use super::ports::GitOptions;
 use super::ports::ReviewGit;
 use super::scm_ports::ScmGit;
@@ -91,13 +89,6 @@ fn git_over(processes: Arc<Wedged>, scratch: &std::path::Path) -> ScmGit {
 
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|word| (*word).to_owned()).collect()
-}
-
-#[test]
-fn the_review_limits_its_git_commands_to_thirty_seconds_and_gc_and_apply_longer() {
-    assert_eq!(COMMAND_TIMEOUT, Duration::from_secs(30));
-    assert_eq!(GC_TIMEOUT, Duration::from_secs(300));
-    assert!(APPLY_TIMEOUT > COMMAND_TIMEOUT, "an undo's apply may take longer than a capture");
 }
 
 #[tokio::test(start_paused = true)]

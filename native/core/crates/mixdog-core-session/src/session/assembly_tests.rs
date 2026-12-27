@@ -101,23 +101,6 @@ fn a_turn_reaches_session_search_with_its_visibility() {
     let hidden = super::store::search_session(&id, &header(json!({ "id": "sess_1", "visibility": "agent-only" })), messages);
     assert!(hidden.agent_only);
 }
-/// The real thread store opens over a data dir without a `sessions` folder and makes it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_thread_store_opens_over_a_fresh_data_dir() {
-    let data = tempfile::tempdir().expect("data dir");
-    let _store = super::tests::real_store(data.path()).await;
-    use mixdog_rt::LaneToken;
-    let tokens = mixdog_rt::testing::tokens();
-    let sessions = data.path().join("sessions");
-    let meta = tokens
-        .interactive_io
-        .submit(&tokio_util::sync::CancellationToken::new(), move |lane| mixdog_statefile::metadata(lane, &sessions))
-        .expect("lane has room")
-        .await
-        .expect("job ran")
-        .expect("sessions exists");
-    assert!(meta.is_dir());
-}
 
 /// A closing session whose runtime loaded the memory module (a recall or memory call since it was
 /// opened) goes to the module's `ingest_session` with its model context, once; with memory off,

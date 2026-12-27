@@ -198,31 +198,6 @@ async fn a_thread_review_needs_its_thread_and_a_session_review_a_known_one() {
     ));
 }
 
-/// The repository form (`scope: repo`, `gitReview`) over a real repository answers Node's `GitReviewResult` and nothing more:
-/// the harness recorded `{repository, root, base, files, untrackedOmitted}` for `gitReview` (no `key`, which only the thread review
-/// carries for `known`, and no `totals`), and each row is `GitReviewFile`: `path`, `status`, `additions`, `deletions`,
-/// `untracked`, `revision`.
-#[tokio::test]
-async fn a_repository_review_has_the_fields_of_nodes_git_review_and_no_key() {
-    let (_guard, repo, _head) = crate::golden_tests::fixture_repo();
-    let handle = service(Log::default());
-    let reply = get(&handle, json!({ "scope": "repo", "cwd": repo.to_string_lossy() })).await.unwrap();
-    let keys = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
-    let expected = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(keys(&reply), expected(&["repository", "root", "base", "files", "untrackedOmitted"]), "{reply}");
-    assert_eq!((reply["repository"].clone(), reply["base"].clone(), reply["untrackedOmitted"].clone()), (json!(true), json!("main"), json!(0)));
-    let rows = reply["files"].as_array().unwrap();
-    assert!(!rows.is_empty(), "the fixture has edits");
-    for row in rows {
-        assert_eq!(keys(row), expected(&["path", "status", "additions", "deletions", "untracked", "revision"]), "{row}");
-    }
-    let untracked = rows.iter().find(|row| row["path"] == "new.txt").expect("the untracked file is listed");
-    assert_eq!(
-        (untracked["status"].clone(), untracked["additions"].clone(), untracked["deletions"].clone(), untracked["untracked"].clone()),
-        (json!("A"), json!(1), json!(0), json!(true))
-    );
-}
-
 /// A repository with `base` committed and the worktree left to the test.
 fn review_repo(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
     use crate::golden_tests::cached_template;
@@ -255,7 +230,8 @@ fn review_repo(files: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf
 
 /// A review over a dirty repository lists a modified, a staged-added, a deleted and a renamed file (the review reads without
 /// renames: a delete and an add), a changed file in a folder, and untracked files, each with its line counts; a deleted file's
-/// revision is `deleted` and any other's is `size:mtimeNs:ctimeNs:ino`.
+/// revision is `deleted` and any other's is `size:mtimeNs:ctimeNs:ino`. The reply is Node's `GitReviewResult` and nothing more: no
+/// `key`, which only the thread review carries for `known`, and no `totals`.
 #[tokio::test]
 async fn a_dirty_repository_review_lists_every_kind_of_change_with_its_counts() {
     use crate::golden_tests::git;
@@ -304,7 +280,11 @@ async fn a_dirty_repository_review_lists_every_kind_of_change_with_its_counts() 
             row("ren.txt", "D", 0, 4, false),
         ]
     );
+    let keys = |value: &Value| value.as_object().unwrap().keys().cloned().collect::<std::collections::BTreeSet<_>>();
+    let expected = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(keys(&reply), expected(&["repository", "root", "base", "files", "untrackedOmitted"]), "{reply}");
     for file in reply["files"].as_array().unwrap() {
+        assert_eq!(keys(file), expected(&["path", "status", "additions", "deletions", "untracked", "revision"]), "{file}");
         let revision = file["revision"].as_str().unwrap();
         if file["status"] == "D" {
             assert_eq!(revision, "deleted");

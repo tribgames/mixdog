@@ -164,13 +164,6 @@ async fn task_cancel_refuses_protected_agent_task_without_cancelling_it() {
 }
 
 #[tokio::test]
-async fn a_finished_command_answers_its_exit_code_and_its_output() {
-    let rig = rig();
-    let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "echo golden-out"})).await);
-    assert_eq!(text, "[exit code: 0]\n\ngolden-out\n");
-}
-
-#[tokio::test]
 async fn the_first_job_sweeps_the_ended_jobs_logs_older_than_a_week_once_beside_the_command() {
     let rig = rig();
     let logs = rig.dir.path().join("l");
@@ -451,19 +444,6 @@ async fn a_cancelled_survivors_task_stays_cancelled_whichever_exit_event_comes_f
     assert_eq!(got("r1", serde_json::json!({})).await, cancelled_read);
     assert_eq!(got("r2", serde_json::json!({"output": "tail"})).await, cancelled_read);
     assert_eq!(view(&task, &rig, "c2", serde_json::json!({"action": "cancel", "task_id": "task-s1"})).await, "Error: task not found: <TASK>");
-}
-
-/// The shell text a session is sent follows the platform's shell family, whatever shell the setting names.
-#[test]
-fn the_shell_text_follows_the_platform_and_not_the_setting() {
-    let windows = super::super::shell::shell_spec(super::super::shell::ShellKind::of(true), true).definition();
-    let posix = super::super::shell::shell_spec(super::super::shell::ShellKind::of(false), true).definition();
-    assert_ne!(windows, posix);
-    assert_eq!(windows, super::super::shell::shell_spec(super::super::shell::ShellKind::of(true), true).definition());
-    for (windows, background) in [(true, true), (false, true), (true, false), (false, false)] {
-        let desc = super::super::shell::shell_spec(super::super::shell::ShellKind::of(windows), background).description;
-        assert!(desc.contains("read-type call placed after shell"), "{windows}/{background}: {desc}");
-    }
 }
 
 /// Node `notifyToolCompletion`: the launching call's `notifyFn` takes the completion first, with

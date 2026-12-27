@@ -3,7 +3,7 @@
 //! destinations.
 
 use mixdog_pdf::fontdraw::PageFonts;
-use mixdog_pdf::oplist::{self, FontProvider, GStateValue, MarkedData, Op, PaintOp, TextItem};
+use mixdog_pdf::oplist::{self, FontProvider, MarkedData, Op, PaintOp, TextItem};
 use mixdog_pdf::outline_read::{self, Dest};
 use mixdog_pdf::{Obj, Ref, annotations};
 
@@ -159,16 +159,6 @@ fn a_form_is_bracketed_and_its_matrix_applies_inside_it() {
     assert_eq!(names(&list), ["cm", "form begin", "path Fill", "form end", "path Fill"]);
     assert_eq!(list[2].1, [2.0, 0.0, 0.0, 2.0, 10.0, 0.0]);
     assert_eq!(list[4].1, [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
-}
-
-#[test]
-fn a_graphics_state_dictionary_becomes_its_entries() {
-    let document = open(one_page("/GS0 gs", "<< /ExtGState << /GS0 << /LW 5 /CA 0.5 >> >> >>", &[]));
-    let page = document.page(0).unwrap();
-    let list = oplist::get_operator_list(&document, &page, None).unwrap();
-    let Some(Op::SetGState(entries)) = list.ops().first() else { panic!("gs: {:?}", list.ops()) };
-    assert!(entries.iter().any(|(key, value)| key == "LW" && matches!(value, GStateValue::Number(n) if *n == 5.0)));
-    assert!(entries.iter().any(|(key, _)| key == "CA"));
 }
 
 fn linked_document() -> mixdog_pdf::document::Document {

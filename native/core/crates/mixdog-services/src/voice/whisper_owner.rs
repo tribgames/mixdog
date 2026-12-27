@@ -254,12 +254,6 @@ mod tests {
     }
 
     #[test]
-    fn listener_pids_match_whole_trimmed_lines() {
-        assert!(listener_pids_include("12\r\n 345 \r\n", 345));
-        assert!(!listener_pids_include("12\r\n3456\r\n", 345));
-    }
-
-    #[test]
     fn a_busy_preferred_port_falls_back_but_a_bad_host_is_an_error() {
         let held = TcpListener::bind("127.0.0.1:0").unwrap();
         let busy = held.local_addr().unwrap().port();

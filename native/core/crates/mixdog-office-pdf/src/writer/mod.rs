@@ -496,6 +496,9 @@ mod tests {
         let text = pages_text(&path);
         assert_eq!(text.len(), 2);
         assert!(text[0].contains("Quarterly report") && text[0].contains("Summary") && text[0].contains("Pens"));
+        for cell in ["Item", "Cost", "Pens", "1,200", "Ink", "300"] {
+            assert!(text[0].contains(cell), "{cell} is missing from {}", text[0]);
+        }
         assert!(text[0].contains("1 / 2") && text[1].contains("2 / 2") && text[1].contains("Footer text"));
         assert!(text[1].contains("\u{2014} Someone") && text[1].contains("answers") && text[1].contains("Mind the gap."));
         mixdog_testkit::remove_dir_all(&directory);

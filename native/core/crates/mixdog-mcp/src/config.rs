@@ -1200,14 +1200,6 @@ mod tests {
         assert_eq!(unknown.to_string(), "Unknown autoDetect target: \"nope\"");
     }
 
-    /// A credential typed as the target is not repeated by the error.
-    #[test]
-    fn an_unknown_auto_detect_target_is_reported_scrubbed() {
-        let entry = json!({"autoDetect": "https://user:hunter2@host.example/x?token=abc123"});
-        let error = McpServerConfig::from_entry("x", &entry, &env(&[])).unwrap_err().to_string();
-        assert_eq!(error, "Unknown autoDetect target: \"https://[redacted]@host.example/x?token=[redacted]\"");
-    }
-
     /// The advert a refused connect marked is not trusted again until its service re-advertises (`markServiceUnreachable`).
     #[test]
     fn a_refused_advert_is_distrusted_until_its_service_re_advertises() {

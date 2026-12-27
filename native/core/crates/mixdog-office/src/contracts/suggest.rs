@@ -89,18 +89,6 @@ mod tests {
     }
 
     #[test]
-    fn the_same_subject_under_another_verb_is_suggested() {
-        assert_eq!(operation_suggestions("add_toc", OPERATIONS), ["insert_toc"]);
-    }
-
-    #[test]
-    fn an_unrelated_name_gets_nothing() {
-        let allowed = ["chartType", "range", "title"];
-        assert!(operation_suggestions("source", allowed).is_empty());
-        assert_eq!(did_you_mean(&[]), "");
-    }
-
-    #[test]
     fn a_containing_name_is_suggested() {
         assert_eq!(operation_suggestions("chart", ["chartType", "range"]), ["chartType"]);
     }

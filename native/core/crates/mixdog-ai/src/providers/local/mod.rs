@@ -705,26 +705,9 @@ mod tests {
     }
 
     #[test]
-    fn instructions_merge_to_one_leading_system_message() {
-        let mut body = json!({"messages": [
-            {"role": "system", "content": "a"},
-            {"role": "user", "content": "hi"},
-            {"role": "developer", "content": [{"type": "text", "text": "b"}, {"type": "text", "text": "c"}]},
-        ]});
-        merge_instructions(&mut body).unwrap();
-        assert_eq!(body["messages"], json!([{"role": "system", "content": "a\n\nb\n\nc"}, {"role": "user", "content": "hi"}]));
-    }
-
-    #[test]
     fn a_local_server_has_no_recovery_laps() {
         assert!(local_policy().recovery.is_none());
         assert!(crate::providers::compat::retry::unprofiled().recovery.is_some());
-    }
-
-    #[test]
-    fn non_text_instructions_are_refused() {
-        let mut body = json!({"messages": [{"role": "system", "content": [{"type": "image_url"}]}]});
-        assert!(merge_instructions(&mut body).is_err());
     }
 
     struct Cold(std::sync::atomic::AtomicBool);

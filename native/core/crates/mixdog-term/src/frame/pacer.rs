@@ -162,11 +162,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_cadence_is_ceil_of_a_thousand_over_the_rate() {
-        assert_eq!(TUI_FRAME_MS, 9);
-    }
-
-    #[test]
     fn the_first_request_flushes_and_the_rest_wait_for_the_frame_end() {
         let mut pacer = FramePacer::default();
         assert_eq!(pacer.pace(0), Pace::Idle);

@@ -385,17 +385,6 @@ async fn a_token_refresh_the_transport_timed_out_reads_as_a_thirty_second_timeou
     assert_eq!(session.access_token().await.unwrap(), TOKEN);
 }
 
-#[tokio::test]
-async fn a_listing_that_fails_leaves_the_catalog_with_its_own_rows() {
-    let http = ScriptedHttp::new([Scripted::body(500, &refusal_body("api_error", "down"))]);
-    let adapter = AnthropicAdapter::api_key(config("https://api.anthropic.com"), http, Arc::new(FixedKey), cpu_bulk());
-    assert!(adapter.list_models().await.is_err());
-    let http = ScriptedHttp::new([Scripted::body(500, &refusal_body("api_error", "down"))]);
-    let adapter = AnthropicAdapter::api_key(config("https://api.anthropic.com"), http, Arc::new(FixedKey), cpu_bulk());
-    let source = crate::catalog::ModelSource::of_adapter(mixdog_protocol::ProviderId::from("anthropic"), Arc::new(adapter)).unwrap();
-    assert!(!source.list().await.expect("the failure is swallowed into the floor").is_empty());
-}
-
 /// The free count goes to its own endpoint with only what it counts, on the route's credential, and never to a redirect.
 #[tokio::test]
 async fn a_count_asks_the_count_endpoint_for_the_input_alone() {

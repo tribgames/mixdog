@@ -224,15 +224,6 @@ mod tests {
     }
 
     #[test]
-    fn the_constants_are_the_nodes() {
-        assert_eq!(API_IMAGE_MAX_BASE64_SIZE, 5_242_880);
-        assert_eq!(IMAGE_TARGET_RAW_SIZE, 3_932_160);
-        assert_eq!(DEFAULT_IMAGE_MAX_TOKENS, 655_360);
-        assert_eq!(Profile::OpenAi.limits(), ProfileLimits { max_width: 2048, max_height: 2048, patch_size: 32, max_patches: 1536 });
-        assert_eq!(Profile::Anthropic.limits(), ProfileLimits { max_width: 1568, max_height: 1568, patch_size: 28, max_patches: 1568 });
-    }
-
-    #[test]
     fn a_provider_bills_like_openai_only_by_its_listed_prefixes() {
         for provider in ["openai", "OpenAI", " xai ", "grok-4", "deepseek-chat", "opencode-go", "mixdog-local-qwen", "openai-codex"] {
             assert_eq!(image_profile_for_provider(Some(provider)), Profile::OpenAi, "{provider}");

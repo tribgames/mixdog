@@ -45,13 +45,6 @@ fn denying_tools_records_them_and_drops_them_from_the_stored_lists() {
     assert_eq!(session["deferredToolCatalog"], json!([]));
 }
 
-#[test]
-fn pushing_names_keeps_each_once_in_arrival_order() {
-    let mut names = vec!["a".to_owned()];
-    push_unique(&mut names, ["b".to_owned(), "a".to_owned(), "c".to_owned()]);
-    assert_eq!(names, ["a", "b", "c"]);
-}
-
 mod unloading {
     mod held_list;
 

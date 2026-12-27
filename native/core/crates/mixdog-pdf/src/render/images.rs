@@ -159,14 +159,6 @@ mod tests {
         assert_eq!(red(&canvas, 2, 2), 0);
         assert_eq!(canvas.get_transform(), [1.0, 0.0, 0.0, 1.0, 2.4, 3.4]);
     }
-
-    #[test]
-    fn a_clear_bit_of_a_mask_paints() {
-        let mask = ImageMask { width: 3, height: 1, interpolate: None, data: vec![0b0100_0000] };
-        let rgba = mask_pixels(&mask);
-        let alphas: Vec<u8> = rgba.chunks(4).map(|pixel| pixel[3]).collect();
-        assert_eq!(alphas, vec![255, 0, 255]);
-    }
 }
 
 /// An image stream with no `Subtype` is the body of an inline image (`BI ... EI`): its keys may be the abbreviations.

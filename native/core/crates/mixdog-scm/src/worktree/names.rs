@@ -122,17 +122,6 @@ pub fn unique_slug(base: &str, is_taken: impl Fn(&str) -> bool) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn slugs_come_from_the_first_words_and_stay_unique() {
-        assert_eq!(slug_from_hint("Fix the Login bug!"), "fix-the-login-bug");
-        assert_eq!(slug_from_hint("!!!"), "task");
-        assert_eq!(slug_from_hint("con"), "con-task");
-        let taken = ["task".to_owned(), "task-2".to_owned()];
-        assert_eq!(unique_slug("task", |c| taken.iter().any(|t| t == c)), "task-3");
-        assert!(name_error("a..b").is_some());
-        assert!(name_error("ok-name_1.2").is_none());
-    }
-
     /// `<prefix>-` and exactly eight lowercase hex digits.
     fn is_random_suffixed(candidate: &str, prefix: &str) -> bool {
         candidate
@@ -180,6 +169,7 @@ mod tests {
         assert_eq!(name_error(""), Some("a name is required"));
         assert_eq!(name_error(&"a".repeat(65)), Some("at most 64 characters"));
         assert!(name_error(&"a".repeat(64)).is_none());
+        assert!(name_error("ok-name_1.2").is_none());
         for bad in ["-lead", ".lead", "a b", "a/b", "é"] {
             assert_eq!(name_error(bad), Some("use letters, digits, \".\", \"_\" or \"-\", starting with a letter or digit"), "{bad}");
         }

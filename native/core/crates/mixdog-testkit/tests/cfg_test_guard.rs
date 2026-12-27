@@ -103,7 +103,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "mixdog-core-session/src/session/secret_input/human_only.rs",
         "struct NoTakeovers;",
-        "constructed only by the private free_lock fixture below, whose callers are the inline human_only/computer tests and the cfg(test) card_holds_tests/human_only_merge_tests modules",
+        "constructed only by the private free_lock fixture below, whose callers are the inline human_only/computer tests and the cfg(test) card_holds_tests module",
     ),
     (
         "mixdog-core-session/src/session/secret_input/human_only.rs",
@@ -113,7 +113,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     (
         "mixdog-core-session/src/session/secret_input/human_only.rs",
         "pub(super) fn free_lock() -> Arc<HumanOnlyLock> {",
-        "called only by the inline human_only.rs and computer.rs tests plus card_holds_tests.rs and human_only_merge_tests.rs, both cfg(test) modules in secret_input.rs; moved replays do not call this parent-private fixture",
+        "called only by the inline human_only.rs and computer.rs tests plus card_holds_tests.rs, a cfg(test) module in secret_input.rs; moved replays do not call this parent-private fixture",
     ),
     (
         "mixdog-core/src/run_host/mod.rs",

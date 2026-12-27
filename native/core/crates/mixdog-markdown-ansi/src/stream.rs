@@ -724,8 +724,10 @@ mod tests {
         assert!(bare.stable_prefix.is_empty());
         assert_eq!(streaming_stable_chunks(&bare).len(), 0);
         assert_eq!(streaming_stable_chunks(&open).len(), 1);
+        assert!(!parts("intro\n\n```js\nlet a = 1;\n```\n", "fence-3").open_fence);
         reset_streaming_markdown_stable_prefix("fence-1");
         reset_streaming_markdown_stable_prefix("fence-2");
+        reset_streaming_markdown_stable_prefix("fence-3");
     }
 
     #[test]
@@ -761,6 +763,7 @@ mod tests {
         assert_eq!(window_plain_streaming_text(text, 10, 3, None), "日本語日本語\nlast");
         assert_eq!(window_plain_streaming_text(text, 10, 1, None), "last");
         assert_eq!(window_plain_streaming_text(text, 10, 0, None), text);
+        assert!(window_plain_streaming_text("short", 20, 5, None).contains("short"));
         assert_eq!(window_plain_streaming_text("# heading\nx", 10, 1, None), "# heading\nx");
         assert_eq!(window_plain_streaming_text("\n\n", 10, 2, None), "");
         assert_eq!(window_plain_streaming_text("a\nb", 0, 5, Some("win-1")), "a\nb");

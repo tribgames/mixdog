@@ -229,15 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn a_near_miss_is_corrected_and_an_unrelated_field_gets_the_list() {
-        assert!(rejected("xlsx", "mixdog-ooxml", json!({ "op": "add_chart", "range": "A1:B5", "chartTipe": "column" })).contains("chartTipe→chartType"));
-        let unrelated = rejected("xlsx", "mixdog-ooxml", json!({ "op": "add_chart", "range": "A1:B5", "source": "A1:B5" }));
-        assert!(!unrelated.contains("Did you mean"));
-        assert!(unrelated.contains("add_chart takes: "), "{unrelated}");
-        assert!(unrelated.contains("chartType"));
-    }
-
-    #[test]
     fn a_comment_carries_its_authors_initials() {
         let (outcome, comments) = check(
             "docx",

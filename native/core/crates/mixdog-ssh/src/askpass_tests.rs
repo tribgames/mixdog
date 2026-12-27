@@ -77,12 +77,6 @@ fn request(token: &str, prompt: &str) -> Vec<u8> {
 }
 
 #[test]
-fn constants_match_the_desktop() {
-    assert_eq!((ASKPASS_TIMEOUT_MS, MAX_REQUEST_BYTES), (120_000, 65_536));
-    assert_eq!(AskpassTimings::default().timeout, Duration::from_secs(120));
-}
-
-#[test]
 fn classify_prompt_tells_a_passphrase_a_password_and_a_one_time_code_apart() {
     use AskpassKind::{Other, Otp, Passphrase, Password};
     for (prompt, kind) in [

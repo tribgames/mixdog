@@ -2,46 +2,6 @@
 
 use super::*;
 
-/// A queued completion as the run takes it at a boundary: `SteerMode::TaskNotification`
-/// with its execution, after steered prompts; taken, it never starts a turn of its own.
-#[tokio::test(start_paused = true)]
-async fn a_running_turn_takes_a_completion_at_its_next_boundary() {
-    use mixdog_tools::exec::TaskNotifier;
-    let rig = Rig::new();
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let taken: Arc<Mutex<Vec<SteerInput>>> = Arc::default();
-    let (open, out) = (gate.clone(), taken.clone());
-    rig.set_script(Arc::new(move |run| {
-        let (open, out) = (open.clone(), out.clone());
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            open.notified().await;
-            let steers = run.port.take_steers(drain(DrainStage::PreSend)).await.expect("take");
-            lock(&out).extend(steers);
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "build", "op-1").await;
-    directory.finished(&handle.id, "shell", "job-7", "completed", "job-7 finished.".into()).await;
-    // Durable before the boundary looks.
-    eventually_on!(&[&handle.cell.stepped], || {
-        rig.store.records(&handle.id).into_iter().any(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_))).then_some(())
-    })
-    .await;
-    mixdog_rt::time::sleep(Duration::from_millis(50)).await;
-    gate.notify_one();
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let taken = lock(&taken).clone();
-    assert_eq!(taken.len(), 1);
-    assert_eq!(taken[0].mode, SteerMode::TaskNotification);
-    assert_eq!(taken[0].execution, Some(json!({ "surface": "shell", "id": "job-7", "status": "completed" })));
-    assert_eq!(taken[0].content, "job-7 finished.");
-    mixdog_rt::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(runs_started(&rig, &handle.id), 1, "a taken completion starts no turn");
-}
-
 /// A completion queued while the run goes on, then consumed by the run's own `task wait` (its `task-completion` row):
 /// neither the run's next boundaries nor a turn of its own deliver it again.
 #[tokio::test(start_paused = true)]
@@ -150,6 +110,7 @@ async fn queued_prompts_are_taken_one_by_one_at_the_next_boundary() {
         assert_eq!(ids, [queued["queuedId"].as_str().unwrap()]);
     }
     assert_eq!(next[2].mode, SteerMode::TaskNotification);
+    assert_eq!(next[2].execution, Some(json!({ "surface": "shell", "id": "job-7", "status": "completed" })));
     assert_eq!(next[2].content, "job-7 finished.");
     assert!(taken[1].is_empty(), "the terminal boundary finds the queue empty");
     mixdog_rt::time::sleep(Duration::from_millis(100)).await;

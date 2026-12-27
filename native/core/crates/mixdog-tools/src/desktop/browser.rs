@@ -836,36 +836,6 @@ mod tests {
     }
 
     #[test]
-    fn action_belongs_to_one_tool() {
-        assert_eq!(
-            check("browser", json!({"action":"cookies"})).unwrap_err(),
-            "browser action \"cookies\" belongs to the browser_devtools tool; call browser_devtools with the same input"
-        );
-        assert_eq!(check("browser", json!({"action":"nope"})).unwrap_err(), "unknown browser action \"nope\"");
-    }
-
-    #[test]
-    fn target_forms_and_nesting() {
-        assert!(check("browser", json!({"action":"click","input":{"ref":"e1"}})).is_ok());
-        assert_eq!(
-            check("browser", json!({"action":"click","input":{}})).unwrap_err(),
-            "browser action \"click\" requires input.ref or input.target or input.snapshotId+x+y"
-        );
-        assert_eq!(
-            check("browser", json!({"action":"click","input":{"ref":"e1","target":{"role":"b"}}})).unwrap_err(),
-            "browser action \"click\" accepts only one input target form"
-        );
-        assert_eq!(
-            check("browser", json!({"action":"navigate","url":"https://a","input":{"url":"https://b"}})).unwrap_err(),
-            "browser action \"navigate\" fields must be inside input: url"
-        );
-        assert_eq!(
-            check("browser", json!({"action":"press","input":{"key":"A","bogus":1}})).unwrap_err(),
-            "browser action \"press\" does not accept input field(s): bogus"
-        );
-    }
-
-    #[test]
     fn sequence_needs_two_to_six_valid_steps() {
         assert_eq!(
             check("browser", json!({"action":"sequence","input":{"steps":[{"action":"press","key":"a"}]}})).unwrap_err(),

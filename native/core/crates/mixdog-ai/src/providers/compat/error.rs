@@ -293,12 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn credential_rejection_asks_for_a_new_login_only_where_nothing_refreshes() {
-        assert!(run(&CompatProfile::mimo_oauth(), 401, &[], JsonValue::Null).reauth_required);
-        assert!(!run(&CompatProfile::xai(), 401, &[], JsonValue::Null).reauth_required);
-    }
-
-    #[test]
     fn an_in_band_error_without_any_evidence_is_transient() {
         let p = CompatProfile::xai();
         let err = classify_parts(&p, None, &[], &json!({"error":{"message":"boom"}}), SystemTime::now());

@@ -88,23 +88,10 @@ mod tests {
             if let Some(hidden) = hidden {
                 assert_eq!(Some(hidden), spec.annotations.agent_hidden, "{} agentHidden", spec.name);
             }
+            if let "load_tool" | "ask_user" = spec.name.as_str() {
+                assert_eq!(spec.annotations.idempotent_hint, Some(spec.name == "load_tool"), "{} idempotentHint", spec.name);
+            }
         }
-    }
-
-    /// `ask_user` reads read-only but not idempotent, and is hidden from the agent.
-    #[test]
-    fn ask_user_is_read_only_not_idempotent_and_hidden_from_agents() {
-        let ask = super::spec_from_def(include_str!("../state/defs/ask_user.json"), false, &[]);
-        assert_eq!((ask.annotations.read_only_hint, ask.annotations.idempotent_hint, ask.annotations.agent_hidden), (Some(true), Some(false), Some(true)));
-    }
-
-    #[test]
-    fn media_schema_matches_updated_tool_contract() {
-        let spec = super::spec_from_def(include_str!("defs/media.json"), true, &[]);
-        assert!(!spec.description.contains("Returns final results in this call"));
-        let props = spec.input_schema["properties"].as_object().unwrap();
-        assert!(props.contains_key("overwrite"));
-        assert!(props.contains_key("assetId"));
     }
 
     #[test]

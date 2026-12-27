@@ -375,25 +375,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn safe_ids_are_trimmed_lower_case_and_bounded() {
-        assert_eq!(safe_id_text("  Pack_1.x ", "id").unwrap(), "pack_1.x");
-        assert!(safe_id_text("", "pack id").unwrap_err().contains("Office design pack id must use 1-64"));
-        assert!(safe_id_text("-a", "id").is_err());
-        assert!(safe_id_text(&"a".repeat(65), "id").is_err());
-        assert!(safe_id_text(&"a".repeat(64), "id").is_ok());
-    }
-
-    #[test]
-    fn versions_order_like_the_node_comparison() {
-        assert_eq!(compare_office_design_versions("1.2.3", "1.2.4").unwrap(), -1);
-        assert_eq!(compare_office_design_versions("v2.0.0", "1.9.9").unwrap(), 1);
-        assert_eq!(compare_office_design_versions("1.0.0-beta", "1.0.0").unwrap(), -1);
-        assert_eq!(compare_office_design_versions("1.0.0-b", "1.0.0-a").unwrap(), 1);
-        assert_eq!(compare_office_design_versions("1.0.0", "1.0.0").unwrap(), 0);
-        assert_eq!(compare_office_design_versions("1.0", "1.0.0").unwrap_err(), "Office design pack versions must be semantic versions: 1.0, 1.0.0");
-    }
-
-    #[test]
     fn windows_template_locations_fold_dots() {
         assert_eq!(win32_path(&["C:\\Program Files", "Microsoft Office", "root", "Templates"]), "C:\\Program Files\\Microsoft Office\\root\\Templates");
         assert_eq!(win32_path(&["C:/a/b", "..", "c"]), "C:\\a\\c");

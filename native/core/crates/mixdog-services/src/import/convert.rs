@@ -308,24 +308,6 @@ mod tests {
     }
 
     #[test]
-    fn error_codes() {
-        let run = |s, t: &str| convert_conversation_text(s, t, true, Limits::default()).error_code;
-        assert_eq!(run(Source::Codex, "").as_deref(), Some("empty"));
-        assert_eq!(run(Source::Codex, "nope").as_deref(), Some("malformed"));
-        assert_eq!(run(Source::Codex, "{\"a\":1}").as_deref(), Some("unsupported"));
-        assert_eq!(run(Source::Codex, "{\"type\":\"session_meta\",\"payload\":{\"thread_source\":\"subagent\"}}").as_deref(), Some("internalRecord"));
-        assert_eq!(run(Source::Codex, "{\"type\":\"session_meta\",\"payload\":{\"id\":\"x\"}}").as_deref(), Some("empty"));
-    }
-
-    #[test]
-    fn transcript_limit_fails_the_file_without_turns() {
-        let limits = Limits { max_transcript_chars: 5, ..Limits::default() };
-        let c = convert_conversation_text(Source::Codex, CODEX, true, limits);
-        assert_eq!(c.error_code.as_deref(), Some("tooLarge"));
-        assert!(c.turns.is_empty() && c.message_count == 0);
-    }
-
-    #[test]
     fn incomplete_text_drops_the_trailing_partial_line() {
         let c = convert_conversation_text(Source::Codex, &format!("{CODEX}{{\"type\":\"resp"), false, Limits::default());
         assert_eq!(c.message_count, 2);

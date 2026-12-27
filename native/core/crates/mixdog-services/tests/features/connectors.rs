@@ -10,6 +10,7 @@ fn every_curated_trigger_is_found_by_its_own_id_and_fits_the_manifest_line() {
     assert_eq!(CONNECTOR_TRIGGER_MAX_CHARS, 100);
     for (id, line) in CONNECTOR_TRIGGERS {
         assert_eq!(connector_trigger(id), line, "{id}");
+        assert!(line.is_ascii() && line.chars().count() <= CONNECTOR_TRIGGER_MAX_CHARS, "{id}");
     }
 }
 

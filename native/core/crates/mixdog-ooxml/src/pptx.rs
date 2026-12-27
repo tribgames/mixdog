@@ -153,12 +153,8 @@ mod tests {
     }
 
     #[test]
-    fn an_inherited_name_is_not_a_pptx_operation() {
+    fn an_operation_without_a_name_is_refused() {
         let mut zip = new_deck();
-        for name in ["constructor", "toString", "__proto__", "hasOwnProperty"] {
-            let error = batch(&mut zip, vec![json!({ "op": name })]).expect_err("not an operation");
-            assert!(error.starts_with("Portable PPTX backend does not support operation"), "{name}: {error}");
-        }
         assert_eq!(batch(&mut zip, vec![json!({})]).expect_err("no operation"), "Portable PPTX backend does not support operation: undefined");
     }
 

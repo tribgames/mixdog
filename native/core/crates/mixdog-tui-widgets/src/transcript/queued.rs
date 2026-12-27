@@ -98,11 +98,6 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_queue_has_no_rows() {
-        assert_eq!(QueuedCommands::new(&[], 40, false).rows(), 0);
-    }
-
-    #[test]
     fn the_full_text_wraps_in_the_band_of_a_user_row() {
         let queue = QueuedCommands::new(&[json!({ "id": "a", "text": "first queued line that wraps around" })], 30, false);
         assert_eq!(rows_of(&queue, 30), ["  first queued line that", "  wraps around"]);

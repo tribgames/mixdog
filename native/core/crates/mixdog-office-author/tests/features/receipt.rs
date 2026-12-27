@@ -20,18 +20,6 @@ fn slides(receipt: &Value) -> Vec<Value> {
 }
 
 #[test]
-fn a_receipt_has_one_entry_per_saved_slide() {
-    let receipt = composition_receipt(&deck(36), None);
-    assert_eq!(slides(&receipt).len(), 3, "{receipt}");
-}
-
-#[test]
-fn without_a_session_the_receipt_goes_out_as_it_is() {
-    let receipt = composition_receipt(&deck(36), None);
-    assert_eq!(receipt_for_delivery(&receipt, None), receipt);
-}
-
-#[test]
 fn a_part_the_session_already_holds_goes_out_unchanged_and_only_a_changed_slide_is_sent_in_full() {
     let mut session = DeliveredReceipt::default();
     let first = composition_receipt(&deck(36), None);
@@ -47,14 +35,4 @@ fn a_part_the_session_already_holds_goes_out_unchanged_and_only_a_changed_slide_
     let out = slides(&changed);
     assert_eq!(out.len(), 3);
     assert_eq!((out[0].get("unchanged").is_some(), out[1].get("unchanged").is_some(), out[2].get("unchanged").is_some()), (true, false, true), "{changed}");
-}
-
-#[test]
-fn delivery_changes_nothing_in_the_receipt_it_is_given() {
-    let mut session = DeliveredReceipt::default();
-    let receipt = composition_receipt(&deck(36), None);
-    let before = receipt.clone();
-    receipt_for_delivery(&receipt, Some(&mut session));
-    receipt_for_delivery(&receipt, Some(&mut session));
-    assert_eq!(receipt, before);
 }

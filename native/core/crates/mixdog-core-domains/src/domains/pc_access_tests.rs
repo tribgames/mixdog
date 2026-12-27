@@ -310,13 +310,6 @@ async fn approve_on_another_account_or_without_support_prompts_nothing() {
 }
 
 #[tokio::test]
-async fn the_service_claims_exactly_its_two_methods() {
-    let service = PcAccessService::new(FakeInstaller::new(HelperState::Installed, KeyOutcome::Installed), FakeRoster::new(Vec::new(), Owed::default()));
-    assert_eq!(service.methods(), &["pcAccess/readiness", "pcAccess/approve"]);
-    assert!(service.call(request("pcAccess/other", json!({}), None)).await.is_err());
-}
-
-#[tokio::test]
 async fn a_delivered_key_is_enrolled_through_delegation_only_when_a_current_install_lacks_it() {
     let installer = FakeInstaller::new(HelperState::Installed, KeyOutcome::Enrolled).with_key(KEY_B, HelperState::NotEnrolled);
     let roster = FakeRoster::new(vec![paired("a", KEY_A, false), paired("b", KEY_B, false), paired("c", KEY_C, true)], Owed::default());

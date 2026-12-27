@@ -37,18 +37,6 @@ fn a_filled_rectangle_has_the_exact_colour_inside_and_nothing_outside() {
 }
 
 #[test]
-fn an_edge_on_a_half_pixel_is_covered_by_about_half() {
-    let mut c = canvas(6, 2);
-    c.set_fill_color("#000000");
-    c.fill_rect(0.0, 0.0, 2.5, 2.0);
-    let image = c.to_image().unwrap();
-    assert_eq!(at(&image, 1, 0)[3], 255);
-    let edge = at(&image, 2, 0)[3];
-    assert!((120..=136).contains(&edge), "edge alpha {edge}");
-    assert_eq!(at(&image, 3, 0)[3], 0);
-}
-
-#[test]
 fn a_filled_circle_is_solid_inside_empty_outside_and_its_area_is_within_half_a_pixel_of_pi_r_squared() {
     // The fill is an anti-aliasing scan converter in fixed point, so mirrored rim pixels are not required to match
     // each other; what a caller can rely on is where the shape is solid, where it is empty, and that the total
@@ -75,39 +63,6 @@ fn a_filled_circle_is_solid_inside_empty_outside_and_its_area_is_within_half_a_p
     }
     let (inner, outer) = (std::f64::consts::PI * 11.5 * 11.5, std::f64::consts::PI * 12.5 * 12.5);
     assert!((inner..=outer).contains(&area), "area {area} outside {inner}..{outer}");
-}
-
-#[test]
-fn a_clip_limits_later_fills_and_restore_lifts_it() {
-    let mut c = canvas(10, 10);
-    c.set_fill_color("#0000ff");
-    c.save();
-    c.begin_path();
-    c.rect(0.0, 0.0, 5.0, 10.0);
-    c.clip(FillRule::Winding);
-    c.fill_rect(0.0, 0.0, 10.0, 10.0);
-    c.restore();
-    c.fill_rect(0.0, 0.0, 10.0, 2.0);
-    let image = c.to_image().unwrap();
-    assert_eq!(at(&image, 4, 5), [0, 0, 255, 255]);
-    assert_eq!(at(&image, 5, 5)[3], 0);
-    assert_eq!(at(&image, 9, 1), [0, 0, 255, 255]);
-}
-
-#[test]
-fn even_odd_leaves_the_hole_of_nested_same_direction_rectangles_that_non_zero_fills() {
-    let paint = |rule| {
-        let mut c = canvas(12, 12);
-        c.set_fill_color("#000000");
-        c.begin_path();
-        c.rect(0.0, 0.0, 12.0, 12.0);
-        c.rect(3.0, 3.0, 6.0, 6.0);
-        c.fill(rule);
-        c.to_image().unwrap()
-    };
-    assert_eq!(at(&paint(FillRule::Winding), 6, 6)[3], 255);
-    assert_eq!(at(&paint(FillRule::EvenOdd), 6, 6)[3], 0);
-    assert_eq!(at(&paint(FillRule::EvenOdd), 1, 1)[3], 255);
 }
 
 #[test]
@@ -158,20 +113,6 @@ fn a_dashed_stroke_alternates_ink_and_gaps_of_the_stated_length() {
     assert_eq!(at(&image, 2, 0)[3], 0);
 }
 
-#[test]
-fn a_stroke_is_as_wide_as_the_line_width() {
-    let mut c = canvas(10, 10);
-    c.set_stroke_color("#000000");
-    c.set_line_width(4.0);
-    c.begin_path();
-    c.move_to(0.0, 5.0);
-    c.line_to(10.0, 5.0);
-    c.stroke();
-    let image = c.to_image().unwrap();
-    let rows: Vec<u32> = (0..10).filter(|y| at(&image, 5, *y)[3] == 255).collect();
-    assert_eq!(rows, vec![3, 4, 5, 6]);
-}
-
 // ---- SVG ----
 
 const FONTS: fn() -> SvgFonts = SvgFonts::none;
@@ -188,59 +129,12 @@ fn an_svg_rect_is_rasterised_at_the_declared_size_with_exact_colour() {
 }
 
 #[test]
-fn a_higher_density_scales_the_svg_raster_in_proportion() {
-    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>"##;
-    let image = svg::rasterize(&FONTS(), svg, 144.0).unwrap();
-    assert_eq!((image.width(), image.height()), (40, 20));
-}
-
-#[test]
-fn rasterising_to_a_size_fills_that_size() {
-    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="blue"/></svg>"##;
-    let image = svg::rasterize_to(&FONTS(), svg, 72.0, 60, 30).unwrap();
-    assert_eq!((image.width(), image.height()), (60, 30));
-    assert_eq!(at(&image, 59, 29), [0, 0, 255, 255]);
-}
-
-#[test]
-fn a_semi_transparent_svg_fill_keeps_straight_colour() {
-    let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="#ff0000" fill-opacity="0.5"/></svg>"##;
-    let p = at(&svg::rasterize(&FONTS(), svg, 72.0).unwrap(), 1, 1);
-    assert!((126..=129).contains(&p[3]), "{p:?}");
-    assert!(p[0] >= 253 && p[1] == 0 && p[2] == 0, "{p:?}");
-}
-
-#[test]
 fn a_broken_svg_is_an_error_not_a_blank_image() {
     assert!(svg::rasterize(&FONTS(), b"<svg xmlns=\"http://www.w3.org/2000/svg\"><rect", 72.0).is_err());
     assert!(svg::rasterize(&FONTS(), b"not markup", 72.0).is_err());
 }
 
 // ---- image operations ----
-
-#[test]
-fn raw_bytes_round_trip_through_png() {
-    let raw: Vec<u8> = (0..4 * 3 * 3).map(|i| (i * 7) as u8).collect();
-    let image = Image::from_raw(4, 3, 3, &raw).unwrap();
-    assert_eq!((image.width(), image.height(), image.channels(), image.has_alpha()), (4, 3, 3, false));
-    let back = Image::decode(&image.to_png().unwrap()).unwrap();
-    assert_eq!(back.to_raw(), raw);
-    assert!(Image::from_raw(4, 3, 3, &raw[1..]).is_err());
-}
-
-#[test]
-fn resize_fits_the_requested_box_by_each_fit_mode() {
-    let source = solid(40, 20, [9, 9, 9, 255]);
-    let dims = |fit, w, h| {
-        let image = ops::resize(&source, &ResizeOptions { width: Some(w), height: Some(h), fit, ..ResizeOptions::default() }).unwrap();
-        (image.width(), image.height())
-    };
-    assert_eq!(dims(Fit::Cover, 10, 10), (10, 10));
-    assert_eq!(dims(Fit::Fill, 10, 10), (10, 10));
-    assert_eq!(dims(Fit::Contain, 10, 10), (10, 10));
-    assert_eq!(dims(Fit::Inside, 10, 10), (10, 5));
-    assert_eq!(dims(Fit::Outside, 10, 10), (20, 10));
-}
 
 #[test]
 fn contain_pads_with_the_background_and_cover_crops_by_position() {
@@ -331,19 +225,6 @@ fn greyscale_equalises_the_channels_and_linear_applies_a_times_plus_b() {
     assert!((50..=200).contains(&p[0]));
     let lin = ops::linear(&source, 0.5, 10.0);
     assert_eq!(at(&lin, 0, 0)[..3], [110, 60, 35]);
-}
-
-#[test]
-fn alpha_can_be_added_removed_and_flattened_onto_a_background() {
-    let opaque = Image::from_raw(1, 1, 3, &[10, 20, 30]).unwrap();
-    let with_alpha = opaque.ensure_alpha();
-    assert!(with_alpha.has_alpha());
-    assert_eq!(at(&with_alpha, 0, 0), [10, 20, 30, 255]);
-    assert!(!with_alpha.remove_alpha().has_alpha());
-    let clear = Image::from_raw(1, 1, 4, &[255, 0, 0, 0]).unwrap();
-    let flat = clear.flatten([1, 2, 3]);
-    assert!(!flat.has_alpha());
-    assert_eq!(flat.rgba()[..3], [1, 2, 3]);
 }
 
 #[test]

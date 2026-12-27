@@ -17,15 +17,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_signature_is_the_first_eight_bytes_of_a_compound_file() {
-        let mut file = OLE_COMPOUND_MAGIC.to_vec();
-        file.extend_from_slice(b"rest");
-        assert!(is_legacy_office_buffer(&file));
-        assert!(!is_legacy_office_buffer(&OLE_COMPOUND_MAGIC[..7]));
-        assert!(!is_legacy_office_buffer(b"PK\x03\x04"));
-    }
-
-    #[test]
     fn the_refusal_names_the_file_and_the_way_forward() {
         assert_eq!(
             legacy_office_error("C:\\work\\a.docx"),

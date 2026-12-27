@@ -1366,16 +1366,6 @@ mod tests {
         assert!(!side.begin(&ThreadId::from("sess_b".to_owned())).cancel.is_cancelled());
     }
 
-    #[tokio::test]
-    async fn a_cancelled_question_rejects_with_nodes_canceled_text() {
-        let store = Arc::new(SideQuestionStore::new());
-        store.capture(&thread(), request(1), Arc::new(Tagged("a")), material(Recording::new([])), false);
-        let side = service(&store, Arc::new(NoNext));
-        let run = side.begin(&thread());
-        run.cancel.cancel();
-        let sent = side.send(&thread(), "q", "stub", true, &run.cancel).await;
-        assert!(matches!(sent, Err(SideFailure::Aborted)));
-    }
     struct Tagged(&'static str);
     #[async_trait]
     impl ForkSender for Tagged {

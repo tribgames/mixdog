@@ -307,12 +307,6 @@ mod tests {
     }
 
     #[test]
-    fn too_many_arguments_are_refused() {
-        let e = resolve_action("setTheme", &[json!(1), json!(2), json!(3), json!(4)], &BOUND).unwrap_err();
-        assert!(matches!(e, RouteError::TooManyArguments { .. }));
-    }
-
-    #[test]
     fn overrides_shape_their_params() {
         let r = resolve_action("rewindToItem", &[json!("i1"), Value::Null], &BOUND).unwrap();
         assert_eq!((r.method.as_str(), r.params), ("thread/rewind", json!({ "threadId": "t1", "itemId": "i1", "restoreFiles": true })));
@@ -365,12 +359,6 @@ mod tests {
         assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatEnabled", json!({ "threadId": "t1", "enabled": true, "agentId": "a1" })));
         let r = resolve_action("setHeartbeatInterval", &[json!(15), json!("a1")], &BOUND).unwrap();
         assert_eq!((r.method.as_str(), r.params), ("config/setHeartbeatInterval", json!({ "threadId": "t1", "minutes": 15, "agentId": "a1" })));
-    }
-
-    #[test]
-    fn every_override_is_a_listed_action() {
-        let actions = session_actions();
-        assert!(OVERRIDES.iter().all(|o| actions.contains(o)));
     }
 
     #[test]

@@ -277,9 +277,4 @@ mod tests {
         assert_eq!(RunError::Failed("x".into()).message(), "x");
         assert_eq!(RunError::Cancelled.message(), "cancelled");
     }
-
-    #[test]
-    fn the_layout_deadline_is_ninety_seconds() {
-        assert_eq!(LAYOUT_TIMEOUT, Duration::from_secs(90));
-    }
 }

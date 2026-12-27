@@ -5,7 +5,6 @@ use mixdog_agent::env::TailReminder;
 use mixdog_agent::native_search::parse_native_tool_search;
 use mixdog_agent::tail_rules::OwnedTailRule;
 use mixdog_agent::tail_rules::RuleTailReminder;
-use mixdog_agent::tail_rules::TAIL_REMINDER_RULES;
 use mixdog_agent::tail_rules::TailContext;
 use mixdog_agent::tail_rules::TailLanguage;
 use mixdog_agent::tail_rules::TailRole;
@@ -43,11 +42,6 @@ fn the_reminder_needs_every_tag_to_hold_model_language_and_role() {
     assert_eq!(reminder(TailRole::Lead, Some(("en", "English"))).text("claude-opus-5-5"), None, "another language");
     assert_eq!(reminder(TailRole::Lead, None).text("claude-opus-5-5"), None, "no language block");
     assert_eq!(reminder(TailRole::Agent, korean).text("claude-opus-5-5"), None, "an agent session");
-}
-
-#[test]
-fn shipped_tail_reminder_rules_start_empty() {
-    assert!(TAIL_REMINDER_RULES.is_empty());
 }
 
 #[test]

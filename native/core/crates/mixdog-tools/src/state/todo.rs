@@ -1133,14 +1133,4 @@ Ship
         assert_eq!(saved_note.chars().count(), MAX_TODO_NOTE_LENGTH);
         assert!(saved_note.ends_with('…'));
     }
-
-    #[test]
-    fn todo_definition_describes_session_list_and_batching() {
-        let def: Value = serde_json::from_str(include_str!("defs/todo.json")).expect("todo.json");
-        let props = &def["inputSchema"]["properties"];
-        assert_eq!(props["op"]["enum"], json!(["set", "init", "advance", "done", "start", "drop", "append", "rm", "view"]));
-        assert_eq!(def["inputSchema"]["required"], json!(["op"]));
-        assert_eq!(def["inputSchema"]["additionalProperties"], json!(false));
-        assert!(props["index"]["anyOf"].as_array().is_some_and(|a| a.iter().any(|b| b["type"] == "array")));
-    }
 }

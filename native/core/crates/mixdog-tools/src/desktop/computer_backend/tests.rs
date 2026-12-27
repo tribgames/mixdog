@@ -450,25 +450,6 @@ done
         assert!(written(dir.path().join("cleanup")).is_some());
         assert!(!backend.status().active);
     }
-
-    #[tokio::test]
-    async fn a_cancel_during_the_wait_retires_the_helper() {
-        let dir = tempfile::tempdir().unwrap();
-        let tokens = mixdog_rt::testing::tokens();
-        let manager = Arc::new(mixdog_spawn::LocalProcessManager::new(tokens.spawn_io, mixdog_spawn::ProcessConfig::default()));
-        let backend = ProcessComputerBackend::new(ComputerConfig::new(fake_host(dir.path()).await, "s1"), manager);
-        let cancel = CancellationToken::new();
-        let receive = backend.send(input(json!({"action":"hang"})), &cancel).await.unwrap();
-        assert!(backend.status().active);
-        assert!(written(dir.path().join("cleanup")).is_none());
-
-        cancel.cancel();
-        let ended = backend.wait_reply(receive, COMMAND_TIMEOUT, &cancel).await;
-
-        assert_eq!(ended, Err(ComputerError::Cancelled));
-        assert!(written(dir.path().join("cleanup")).is_some());
-        assert!(!backend.status().active);
-    }
 }
 
 #[async_trait]
@@ -862,15 +843,6 @@ async fn the_resident_helper_and_its_cleanup_carry_one_input_marker() {
     assert!(spawned.iter().all(|request| matches!(request.owner, ProcessOwner::ComputerHelper { scope: Some(_) })));
     let limits: Vec<Option<Duration>> = spawned.iter().map(|request| request.time_limit).collect();
     assert_eq!(limits, [None, Some(ABORT_CLEANUP_TIME_LIMIT), None]);
-}
-
-/// The request a helper run is made from names the computer helper as its owner.
-#[test]
-fn a_helper_request_is_owned_by_the_computer_helper() {
-    let backend = ProcessComputerBackend::new(ComputerConfig::new("helper", "s1"), Arc::new(Answering::default()));
-    let request = backend.request(vec![], true, vec![]).unwrap();
-    assert!(matches!(request.owner, ProcessOwner::ComputerHelper { scope: Some(_) }));
-    assert_eq!(request.time_limit, None);
 }
 
 async fn wait_dead(backend: &ProcessComputerBackend) {

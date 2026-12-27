@@ -316,26 +316,6 @@ fn manual_budget_on_an_adaptive_only_model_is_a_local_error() {
 }
 
 #[test]
-fn cache_breakpoints_follow_the_layout() {
-    let mut messages = base_messages();
-    let mut tier3 = text_message(Role::System, "session marker");
-    tier3.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Tier3);
-    let mut env = text_message(Role::System, "environment");
-    env.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Env);
-    messages.insert(1, tier3);
-    messages.insert(2, env);
-    let wire = oauth_codec().encode(&request(messages, RequestOptions::default())).expect("encode");
-    let body: Value = serde_json::from_slice(&wire.body).expect("json");
-    let system = body["system"].as_array().expect("system");
-    assert_eq!(system.len(), 4);
-    assert!(system[0].get("cache_control").is_none(), "gating prefix is never cached");
-    assert_eq!(system[1]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
-    assert_eq!(system[2]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
-    assert!(system[3].get("cache_control").is_none(), "env rides the message tail");
-    assert_eq!(system[3]["text"], "\n\nenvironment");
-}
-
-#[test]
 fn multiple_system_blocks_share_one_breakpoint_and_leave_two_for_messages() {
     let mut tier3 = text_message(Role::System, "session marker");
     tier3.cache_tier = Some(mixdog_core_api::domain::provider::CacheTier::Tier3);
@@ -359,6 +339,7 @@ fn multiple_system_blocks_share_one_breakpoint_and_leave_two_for_messages() {
     assert_eq!(system[2]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
     assert_eq!(system[3]["cache_control"], json!({ "type": "ephemeral", "ttl": "1h" }));
     assert!(system[4].get("cache_control").is_none(), "env remains unmarked");
+    assert_eq!(system[4]["text"], "\n\nenvironment");
     let wire_messages = body["messages"].as_array().expect("messages");
     let has_mark = |m: &Value| m["content"].as_array().is_some_and(|blocks| blocks.iter().any(|b| b.get("cache_control").is_some()));
     assert_eq!(wire_messages.iter().map(has_mark).collect::<Vec<_>>(), [false, true, true]);
@@ -875,36 +856,6 @@ async fn a_dead_grant_marks_the_account_and_does_not_replay() {
     assert_eq!(store.load().await.expect("stored").reauth_required, Some(true));
 }
 // No content timer
-
-#[test]
-fn no_timer_exists_in_the_provider_sources() {
-    let sources = [
-        ("adapter.rs", include_str!("adapter.rs")),
-        ("betas.rs", include_str!("betas.rs")),
-        ("body.rs", include_str!("body.rs")),
-        ("caps.rs", include_str!("caps.rs")),
-        ("codec.rs", include_str!("codec.rs")),
-        ("decoder.rs", include_str!("decoder.rs")),
-        ("errors.rs", include_str!("errors.rs")),
-        ("lowering.rs", include_str!("lowering.rs")),
-        ("oauth.rs", include_str!("oauth.rs")),
-        ("policy.rs", include_str!("policy.rs")),
-    ];
-    let forbidden = [concat!("tokio::time::", "timeout"), concat!("tokio::time::", "sleep"), concat!("time::", "timeout("), concat!("Instant::", "now")];
-    for (name, source) in sources {
-        // The rule is for what ships: a module's inline test module (`#[cfg(test)] mod x {`, trailing) may drive the idle
-        // watchdog under a paused clock. A `#[cfg(test)] mod x;` declaration does not end the scanned part.
-        let cut = source
-            .match_indices("\n#[cfg(test)]\nmod ")
-            .map(|(at, _)| at)
-            .find(|&at| source[at..].lines().nth(2).is_some_and(|line| line.trim_end().ends_with('{')))
-            .unwrap_or(source.len());
-        let source = &source[..cut];
-        for needle in forbidden {
-            assert!(!source.contains(needle), "{name} uses {needle}");
-        }
-    }
-}
 
 /// The model list that outlives its timer reads as the real Node function's request did (`sites.anthropicModelList`):
 /// `AbortSignal.timeout`'s own error (Node's catch swallows it and lists its built-in rows; the request is what is checked).

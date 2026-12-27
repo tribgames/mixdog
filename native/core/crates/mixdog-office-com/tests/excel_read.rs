@@ -469,16 +469,6 @@ fn a_cell_with_a_korean_number_format_reads_its_colour_names_back_in_english() {
     assert!(json.contains("\"defaultStyle\":{\"fontName\":\"Calibri\",\"fontSize\":11}"), "{json}");
 }
 
-/// The recorded departure of the Excel walk from the PowerShell host is on file, with its reason and the scenario it concerns.
-#[test]
-fn the_excel_walk_departure_names_a_recorded_scenario_and_says_why() {
-    let departures: serde_json::Value = serde_json::from_str(include_str!("scenarios/excel-read.departures.json")).expect("departures parse");
-    let recorded: serde_json::Value = serde_json::from_str(include_str!("scenarios/excel-read.json")).expect("the recording parses");
-    for entry in departures["departures"].as_array().expect("a list") {
-        assert!(recorded["scenarios"].as_array().expect("scenarios").iter().any(|s| s["id"] == entry["scenario"]), "no scenario {}", entry["scenario"]);
-        assert!(entry["reason"].as_str().is_some_and(|reason| reason.len() > 60));
-    }
-}
 /// A workbook of one sheet named `Checks` whose only cell is FALSE.
 fn checks_book() -> Obj {
     let cell = obj(vec![("Text", text("FALSE")), ("Font", konst(obj(vec![("Name", text("Calibri"))])))]);

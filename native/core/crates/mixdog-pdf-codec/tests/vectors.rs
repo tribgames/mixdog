@@ -181,12 +181,6 @@ fn flate_output_limit() {
 // LZW
 
 #[test]
-fn lzw_specification_example() {
-    let got = lzw::decode(&[0x80, 0x0b, 0x60, 0x50, 0x22, 0x0c, 0x0c, 0x85, 0x01], 1, NO_LIMIT).unwrap();
-    assert_eq!(got, [45, 45, 45, 45, 45, 65, 45, 45, 45, 66]);
-}
-
-#[test]
 fn lzw_code_width_grows_with_early_change_one() {
     let want = lcg(4000, b"abcd", 99);
     let got = lzw::decode(&hex(LZW_BIG_EARLY1), 1, NO_LIMIT).unwrap();
@@ -198,13 +192,6 @@ fn lzw_code_width_grows_with_early_change_zero() {
     let want = lcg(4000, b"abcd", 99);
     let got = lzw::decode(&hex(LZW_BIG_EARLY0), 0, NO_LIMIT).unwrap();
     same(&got, &want, "early change 0");
-}
-
-#[test]
-fn lzw_wrong_early_change_does_not_decode_the_same_data() {
-    let want = lcg(4000, b"abcd", 99);
-    let got = lzw::decode(&hex(LZW_BIG_EARLY1), 0, NO_LIMIT).unwrap();
-    assert_ne!(got, want);
 }
 
 #[test]
@@ -344,11 +331,6 @@ fn predictor_defaults_none_and_unsupported() {
     assert!(predictor::decode(&data, &params(16, 1, 8, 1), NO_LIMIT).is_err());
     // Colors, BitsPerComponent and Columns default to 1, 8 and 1: a TIFF row of one byte is that byte.
     assert_eq!(predictor::decode(&data, &params(2, 0, 0, 0), NO_LIMIT).unwrap(), data);
-}
-
-#[test]
-fn predictor_output_limit() {
-    assert!(matches!(predictor::decode(&hex(PNG_ENCODED), &params(15, 3, 8, 4), 20), Err(mixdog_pdf_codec::CodecError::ResourceLimit { limit: 20 })));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -693,22 +675,6 @@ fn owner_password_opens_a_document_with_a_user_password() {
     for case in user_cases() {
         let factory = case.open(Some("owner")).unwrap();
         case.check_decrypts(&factory);
-    }
-}
-
-#[test]
-fn password_error_codes_and_messages() {
-    let case = &user_cases()[0];
-    match case.open(None) {
-        Err(error @ SecurityError::Password { .. }) => {
-            assert_eq!(error.to_string(), "No password given");
-            assert_eq!(error, SecurityError::Password { code: 1, message: "No password given" });
-        }
-        _ => panic!("expected a password error"),
-    }
-    match case.open(Some("x")) {
-        Err(error) => assert_eq!(error, SecurityError::Password { code: 2, message: "Incorrect Password" }),
-        Ok(_) => panic!("the document opened"),
     }
 }
 

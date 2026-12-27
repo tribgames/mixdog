@@ -41,6 +41,12 @@ fn records_the_importer_does_not_know_are_unsupported() {
 }
 
 #[test]
+fn a_subagents_session_is_an_internal_record() {
+    let c = convert(Source::Codex, "{\"type\":\"session_meta\",\"payload\":{\"thread_source\":\"subagent\"}}\n");
+    assert_eq!(c.error_code.as_deref(), Some("internalRecord"));
+}
+
+#[test]
 fn a_session_that_only_has_metadata_has_no_turns_to_import() {
     let c = convert(Source::Codex, CODEX_META);
     assert_eq!(c.error_code.as_deref(), Some("empty"));

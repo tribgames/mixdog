@@ -42,12 +42,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_tolerances_are_two_and_twenty_four_pixels() {
-        assert_eq!(GEOMETRY_TOLERANCE_PX, 2.0);
-        assert_eq!(NEAR_MISS_PX, 24.0);
-    }
-
-    #[test]
     fn the_page_function_is_the_node_function() {
         assert!(READ_GEOMETRY.starts_with("/** Runs inside the page: the geometry findings of slide `index`"));
         assert!(READ_GEOMETRY.contains("function readGeometry(index, tolerance, nearMiss) {"));

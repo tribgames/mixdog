@@ -127,21 +127,9 @@ fn manifest_value(files: &[(&str, u64, &str)]) -> Value {
 }
 
 #[test]
-fn renderer_manifests_reject_traversal_paths() {
-    let zeros = "0".repeat(64);
-    let value = json!({
-        "schemaVersion": 1,
-        "treeHash": zeros,
-        "files": [{"path": "../escape.js", "size": 1, "sha256": zeros}],
-    });
-    let error = validate_manifest(&value).expect_err("a traversal path is refused");
-    assert!(error.to_string().contains("Unsafe renderer manifest path"), "{error}");
-}
-
-#[test]
 fn renderer_manifests_reject_every_unsafe_path_shape() {
     let zeros = "0".repeat(64);
-    for path in ["", "/abs.js", "a\\b.js", "a/../b.js", "a//b.js", "./a.js", "a/.", "a/"] {
+    for path in ["", "/abs.js", "../escape.js", "a\\b.js", "a/../b.js", "a//b.js", "./a.js", "a/.", "a/"] {
         let value = json!({"schemaVersion": 1, "treeHash": zeros, "files": [{"path": path, "size": 1, "sha256": zeros}]});
         let error = validate_manifest(&value).expect_err(path);
         assert!(error.to_string().contains("Unsafe renderer manifest path"), "{path}: {error}");

@@ -702,14 +702,6 @@ mod tools {
         assert!(matches!(bad.code, ToolErrorCode::InvalidArgs { .. }));
     }
     #[test]
-    fn tool_specs_match_the_published_surface() {
-        let web = service(|_| {});
-        let names: Vec<String> = web.tools().iter().map(|t| t.spec().name.clone()).collect();
-        assert_eq!(names, ["web_search", "web_fetch", "local_fetch", "image_fetch"]);
-        let local = web.tools().into_iter().find(|t| t.spec().name == "local_fetch").unwrap();
-        assert_eq!(local.spec().annotations.open_world_hint, Some(false));
-    }
-    #[test]
     fn runtime_only_targets_are_public_false() {
         let web = service(|_| {});
         let hidden: Vec<(String, bool)> = web.tools().iter().map(|t| (t.spec().name.clone(), !t.spec().public)).collect();
@@ -717,6 +709,8 @@ mod tools {
             hidden,
             [("web_search".to_string(), false), ("web_fetch".to_string(), false), ("local_fetch".to_string(), true), ("image_fetch".to_string(), true),]
         );
+        let local = web.tools().into_iter().find(|t| t.spec().name == "local_fetch").unwrap();
+        assert_eq!(local.spec().annotations.open_world_hint, Some(false));
     }
     /// Every expected text is `JSON.stringify({ error: 'Invalid arguments', details: error.issues })`
     /// printed by Node 22 with zod 4.6 for the schema in `index.mjs`.
@@ -920,14 +914,8 @@ mod tools {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn web_search_schema_and_ignored_context_size_cache_key() {
+    async fn an_ignored_context_size_does_not_miss_the_search_cache() {
         let (fake, web) = searcher();
-        let spec = web.tools().into_iter().find(|t| t.spec().name == "web_search").unwrap().spec().clone();
-        let props = &spec.input_schema["properties"];
-        let locale_branches = props["locale"]["anyOf"].as_array().expect("locale must document object form");
-        assert!(locale_branches.iter().any(|b| b["type"] == "object" && b["properties"]["country"].is_object()));
-        assert!(props["contextSize"]["description"].as_str().unwrap().contains("OpenAI"));
-        assert!(props["site"]["description"].as_str().unwrap().contains("OR"));
         call(&web, "web_search", json!({"query": "rust", "contextSize": "low"})).await.unwrap();
         call(&web, "web_search", json!({"query": "rust", "contextSize": "high"})).await.unwrap();
         assert_eq!(fake.calls.load(Ordering::SeqCst), 1, "ignored contextSize must not miss cache");

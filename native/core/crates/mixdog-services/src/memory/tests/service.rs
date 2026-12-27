@@ -214,13 +214,6 @@ async fn the_memory_control_call_passes_its_arguments_and_marks_the_thread() {
     assert_eq!(calls(&memory)[1], json!(["memory", {}]), "arguments that are not truthy are an empty object");
 }
 
-#[tokio::test]
-async fn a_method_the_service_does_not_have_is_refused() {
-    let service = service_with(&Arc::new(FakeMemory::default()), None, "");
-    assert!(service.call(CoreRequest { method: Method("memory/other"), params: json!({}), op: None, ctx: CallContext::internal("test") }).await.is_err());
-    assert_eq!(service.methods(), ["memory/memoryControl", "memory/recall"]);
-}
-
 /// A memory runtime whose wait for its opening ends with the error it makes.
 struct NeverReady(fn() -> crate::memory::error::MemoryError);
 

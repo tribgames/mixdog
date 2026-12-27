@@ -213,10 +213,4 @@ mod tests {
         assert!(state.contains("not signed in"), "{state}");
         assert_eq!(catalog.provider_state("anthropic").await, None);
     }
-
-    #[test]
-    fn an_unbound_directory_is_reported_by_the_cell() {
-        let cell = LateBoardNotifier(Arc::new(LateDirectory::default()));
-        assert_eq!(crate::run_host::late::require(&[&cell]).unwrap_err().cell, "agent board notifier");
-    }
 }

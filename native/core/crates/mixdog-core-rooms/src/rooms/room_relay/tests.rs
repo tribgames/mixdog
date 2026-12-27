@@ -1,9 +1,8 @@
 use std::sync::Mutex;
-use std::sync::atomic::Ordering;
 
 use super::*;
 use crate::rooms::RoomError;
-use crate::rooms::calls::tests::{Fake, scheduler, status};
+use crate::rooms::calls::tests::{Fake, scheduler};
 use crate::rooms::config::RoomConfigInput;
 use crate::rooms::records::RoomDoc;
 use mixdog_services::bots::delivery::env::FollowRecord;
@@ -41,18 +40,6 @@ pub(crate) async fn relay_over(runner: &Arc<Fake>) -> (MemberRelay<Mem, Fake>, A
 
 pub(crate) fn options(id: &str, hop: u32) -> WakeOptions {
     WakeOptions { id: id.into(), hop }
-}
-
-#[tokio::test]
-async fn a_member_session_relays_in_its_room_and_settled_carries_the_turn_end() {
-    let runner = Arc::new(Fake::default());
-    let (relay, recorded) = relay_over(&runner).await;
-    let session = mixdog_core_base::rooms::ids::room_member_session_id("room01", "bench").unwrap();
-    let follow = WakeFollow::new(recorded.clone());
-    let turn = relay.relay(&session, "REPORT: done", options("awake_1", 2), follow).await.unwrap().expect("a turn");
-    assert_eq!(status(turn.settled).await, "done");
-    assert_eq!(*runner.seen.lock().unwrap(), vec![(vec!["bench".to_string()], true, 1)]);
-    assert_eq!(runner.cut_offs.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

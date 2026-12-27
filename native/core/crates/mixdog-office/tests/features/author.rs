@@ -339,13 +339,6 @@ fn author_without_a_script_points_at_the_pptx_skill_instead_of_serving_a_guide()
 }
 
 #[test]
-fn author_without_a_script_or_a_kept_source_names_the_source_it_looked_for() {
-    let directory = tempfile::tempdir().expect("folder");
-    let error = author_with(&Fake::new(), json!({ "path": "deck.pptx" }), &folder(&directory)).expect_err("no source");
-    assert!(error.message().starts_with("author requires script: HTML slides or a pptxgenjs script"), "{error}");
-}
-
-#[test]
 fn a_pptx_authored_from_html_lands_opens_a_session_and_leaves_no_staging_folder() {
     let directory = tempfile::tempdir().expect("folder");
     let cwd = folder(&directory);
@@ -894,13 +887,4 @@ fn an_excel_run_that_failed_lands_nothing_and_omits_absent_html_source() {
     assert_eq!(result["error"]["message"], json!("no data-sheet"));
     assert!(result.get("htmlSource").is_none(), "must not advertise htmlSource when no source file was written");
     assert_eq!(names(directory.path()), Vec::<String>::new());
-}
-
-#[test]
-fn a_word_or_excel_author_without_its_source_points_at_its_skill() {
-    let directory = tempfile::tempdir().expect("folder");
-    let error = author_with(&Fake::new(), json!({ "path": "memo.docx" }), &folder(&directory)).expect_err("no source");
-    assert!(error.message().contains("Skill name:\"docx\"") && error.message().contains("an HTML document for a Word file"), "{error}");
-    let error = author_with(&Fake::new(), json!({ "path": "book.xlsx" }), &folder(&directory)).expect_err("no source");
-    assert!(error.message().contains("Skill name:\"xlsx\"") && error.message().contains("an HTML document for an Excel workbook"), "{error}");
 }

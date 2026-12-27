@@ -7,7 +7,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use mixdog_browser_engine::actions::registry::Action;
 use mixdog_browser_engine::actions::registry::is_action;
-use mixdog_browser_engine::limits::TABLESS_ACTIONS;
 use mixdog_core_api::domain::tool::Tool;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ThreadId;
@@ -70,14 +69,8 @@ fn every_registered_name_parses_ignoring_case_and_surrounding_space_and_an_unkno
         assert_eq!(Action::parse(&format!("  {}\n", action.name().to_uppercase())), Some(*action), "{}", action.name());
         assert!(is_action(action.name()));
     }
-    assert_eq!(Action::parse("definitely_not_an_action"), None);
-    assert!(!is_action("definitely_not_an_action"));
-}
-
-#[test]
-fn the_actions_that_address_the_session_and_never_a_page_are_exactly_the_marked_ones() {
-    for name in TABLESS_ACTIONS {
-        assert!(Action::parse(name).is_some_and(Action::is_tabless), "{name}");
+    for other in ["definitely_not_an_action", "", "click now"] {
+        assert_eq!(Action::parse(other), None, "{other:?}");
+        assert!(!is_action(other), "{other:?}");
     }
-    assert_eq!(Action::ALL.iter().filter(|action| action.is_tabless()).count(), TABLESS_ACTIONS.len());
 }

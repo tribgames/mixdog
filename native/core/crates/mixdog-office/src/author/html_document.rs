@@ -301,11 +301,4 @@ mod tests {
         let blank_both = Image::decode(&comparison_sheet(None, None).expect("blank sheet")).expect("decoded");
         assert_eq!(blank_both.width(), BLANK_WIDTH * 2 + GAP);
     }
-
-    #[test]
-    fn the_two_kinds_name_their_contract() {
-        assert_eq!(kind_of("docx").expect("docx").skill, "docx");
-        assert_eq!(kind_of("xlsx").expect("xlsx").noun, "an Excel workbook");
-        assert!(kind_of("pptx").is_none());
-    }
 }

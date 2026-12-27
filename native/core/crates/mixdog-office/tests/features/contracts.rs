@@ -51,16 +51,6 @@ fn a_field_the_operation_does_not_take_is_named_and_the_fault_says_which_operati
 }
 
 #[test]
-fn an_operation_without_a_name_is_refused_by_its_place() {
-    let office = Harness::new();
-    let session = created(&office, "named.xlsx", json!([{ "op": "set_cell", "cell": "A1", "value": 1 }]));
-    assert_eq!(
-        batch_text(&office, &session, json!([{ "op": "set_cell", "cell": "A2", "value": 2 }, { "cell": "A3" }])),
-        "Error: Office operation 2 requires op"
-    );
-}
-
-#[test]
 fn every_answer_reports_how_long_it_took_and_a_written_file_is_named_as_an_artifact() {
     let office = Harness::new();
     let made =

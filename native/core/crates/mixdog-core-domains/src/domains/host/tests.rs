@@ -325,6 +325,7 @@ async fn no_host_path_reaches_a_phone_in_a_visualize_event() {
         let text = serde_json::to_string(payloads).unwrap();
         assert!(!text.contains(&cwd) && !text.contains(&pdf), "a host path reached a phone: {text}");
     }
+    assert_eq!((pushed[0].1, pushed[2].1), (false, true), "only a url to open goes to every phone");
 }
 
 #[tokio::test]
@@ -341,12 +342,6 @@ async fn a_visualize_event_carries_its_state_and_effects_exactly_as_the_producer
     assert!(released.get("held").is_none() && released.get("reveal").is_none(), "no effect is invented: held stays absent, as published");
 }
 
-#[tokio::test]
-async fn only_a_url_to_open_goes_to_every_phone() {
-    let (_, pushed, _, _) = publish_visualize_sequence().await;
-    let pushed = pushed.0.lock().unwrap();
-    assert_eq!((pushed[0].1, pushed[2].1), (false, true));
-}
 /// The state a snapshot read returns says whether its session is held now and since when, exactly as the producer last published it: held
 /// while its events carry `held`, released by the state-bearing event without it; a producer snapshot carries none.
 #[tokio::test]

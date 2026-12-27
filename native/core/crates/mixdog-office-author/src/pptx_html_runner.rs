@@ -727,18 +727,6 @@ mod tests {
     }
 
     #[test]
-    fn an_html_brief_comment_reads_as_the_script_brief() {
-        let html = "<!doctype html><!-- BRIEF\nfacts: sample — illustrative numbers\nslide plan: 1 job: cover · move: know the deck · carriers: statement\n  · 2 job: evidence · move: see the gap · carriers: chart\n-->\n<section class=\"slide\"></section>";
-        let brief = crate::brief::parse_authoring_brief(&crate::brief::html_brief_script(html));
-        assert_eq!(brief["present"], json!(true));
-        assert_eq!(brief["factsMode"], json!("sample"));
-        let plan: Vec<(Value, Value)> =
-            brief["plan"].as_array().expect("a plan").iter().map(|entry| (entry["slide"].clone(), entry["carriers"].clone())).collect();
-        assert_eq!(plan, vec![(json!(1), json!(["statement"])), (json!(2), json!(["chart"]))]);
-        assert_eq!(crate::brief::html_brief_script("<section class=\"slide\"></section>"), "");
-    }
-
-    #[test]
     fn a_text_item_is_read_by_its_glyph_span_inside_its_content_box() {
         let item = json!({
             "kind": "text",

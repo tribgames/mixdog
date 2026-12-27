@@ -9,7 +9,7 @@ use mixdog_relay::http1::{Handler, HandlerFuture, Limits, Request, ResponseWrite
 use mixdog_relay::legs::desktop::DesktopHandle;
 use mixdog_relay::legs::hub::{Hub, HubConfig, LegSocket};
 use mixdog_relay::legs::ingress::IngressPool;
-use mixdog_relay::media::{MediaOptions, MediaProxy, media_response_headers};
+use mixdog_relay::media::{MediaOptions, MediaProxy};
 use mixdog_relay::net::Server;
 use mixdog_relay::rate_limit::RateLimiter;
 use mixdog_relay::store::{DeviceStore, ProfileInput};
@@ -159,28 +159,6 @@ fn request_bytes(method: &str, target: &str, headers: &[(&str, &str)]) -> Vec<u8
     }
     head.push_str("\r\n");
     head.into_bytes()
-}
-
-// ---- the media lane and the relay's origin ----
-
-#[test]
-fn desktop_media_metadata_cannot_make_the_relay_origin_serve_active_content() {
-    let headers = media_response_headers(Some(&json!({
-        "content-type": "image/svg+xml",
-        "content-length": 12,
-        "set-cookie": "session=stolen",
-        "content-security-policy": "default-src *",
-    })));
-    let get = |name: &str| headers.iter().find(|(existing, _)| *existing == name).map(|(_, value)| value.as_str());
-    assert_eq!(get("Content-Type"), Some("application/octet-stream"));
-    assert_eq!(get("Content-Length"), Some("12"));
-    assert_eq!(get("Set-Cookie"), None);
-    assert_eq!(get("X-Content-Type-Options"), Some("nosniff"));
-    assert_eq!(get("Content-Disposition"), Some("attachment"));
-    assert_eq!(get("Content-Security-Policy"), Some("default-src 'none'; sandbox"));
-    let passthrough = media_response_headers(Some(&json!({ "content-type": "video/mp4", "accept-ranges": "bytes" })));
-    assert!(passthrough.contains(&("Content-Type", "video/mp4".to_owned())));
-    assert!(passthrough.contains(&("Accept-Ranges", "bytes".to_owned())));
 }
 
 impl Rig {

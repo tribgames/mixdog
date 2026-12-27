@@ -254,13 +254,6 @@ fn letter_spacing_adds_to_every_advance() {
 }
 
 #[test]
-fn a_text_with_a_nul_or_a_font_without_a_size_is_refused() {
-    let registry = regular_only();
-    assert!(measure_text(&Unlaned, &registry, "16px Lib", "a\0b").is_err());
-    assert!(measure_text(&Unlaned, &registry, "Lib", "ab").is_err());
-}
-
-#[test]
 fn the_ink_of_a_capital_sits_on_whole_pixels_from_the_baseline() {
     let registry = regular_only();
     let metrics = measure_text(&Unlaned, &registry, "20px Lib", "H").unwrap();

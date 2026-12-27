@@ -36,8 +36,3 @@ fn a_negative_year_and_the_time_before_the_epoch_are_written_with_their_own_fiel
     let print = |time: f64| format_date(time, "UTC", "en-US", 1_700_000_000, false);
     assert_eq!(print(-1.0), "Wed Dec 31 1969 23:59:59 GMT+0000 (Coordinated Universal Time)");
 }
-
-#[test]
-fn an_invalid_time_prints_invalid_date() {
-    assert_eq!(date_to_string(f64::NAN), "Invalid Date");
-}

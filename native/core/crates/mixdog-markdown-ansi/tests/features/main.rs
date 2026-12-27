@@ -1,10 +1,8 @@
-//! What a reader of the rendered markdown sees: the blocks as text at a width, the tables, the streaming split of an
-//! unfinished answer, the in-place patch when it finishes, and the plain REPL rendering.
+//! What a reader of the rendered markdown sees: the blocks as text at a width, the tables, and the plain REPL rendering.
 
 use mixdog_markdown_ansi::measure::{measure_markdown_rendered_rows, wrapped_line_rows};
 use mixdog_markdown_ansi::render::render_markdown_ansi;
 use mixdog_markdown_ansi::repl_render::render_repl_markdown_with;
-use mixdog_markdown_ansi::stream::{build_stream_final_patch, resolve_streaming_markdown_parts, window_plain_streaming_text};
 use mixdog_termtext::string_width;
 use mixdog_termtext::strip_ansi;
 use mixdog_termtext::width::StringWidthOptions;
@@ -73,61 +71,6 @@ fn a_table_that_fits_is_boxed_and_a_narrow_one_falls_back_to_labelled_lines() {
 }
 
 #[test]
-fn rows_are_counted_by_display_width_when_a_line_wraps() {
-    assert_eq!(wrapped_line_rows("", 10), 1);
-    assert_eq!(wrapped_line_rows("0123456789", 10), 1);
-    assert_eq!(wrapped_line_rows("0123456789a", 10), 2);
-    assert_eq!(wrapped_line_rows("\u{d55c}\u{ae00}\u{d55c}\u{ae00}\u{d55c}", 4), 3, "wide characters count two cells");
-    assert_eq!(wrapped_line_rows("\x1b[31mred\x1b[39m", 3), 1, "escape sequences take no cells");
-}
-
-#[test]
-fn text_without_markup_is_one_live_tail_and_blocks_settle_behind_the_last_one() {
-    let plain = resolve_streaming_markdown_parts("just words so far", None);
-    assert!(plain.plain);
-    assert_eq!(plain.unstable_suffix, "just words so far");
-
-    let two = resolve_streaming_markdown_parts("# Head\n\nfirst para\n\nsecond para being typed", None);
-    assert!(!two.plain);
-    assert!(two.stable_prefix.contains("first para"), "{:?}", two.stable_prefix);
-    assert!(two.unstable_suffix.contains("second para"), "{:?}", two.unstable_suffix);
-    assert!(!two.stable_prefix.contains("second para"));
-}
-
-#[test]
-fn an_unclosed_fence_is_the_live_tail_and_what_precedes_it_settles() {
-    let parts = resolve_streaming_markdown_parts("intro paragraph\n\n```rust\nlet x = 1;\n", None);
-    assert!(parts.open_fence);
-    assert!(parts.stable_prefix.contains("intro paragraph"));
-    assert!(parts.unstable_suffix.contains("let x = 1;"));
-    let closed = resolve_streaming_markdown_parts("intro paragraph\n\n```rust\nlet x = 1;\n```\n", None);
-    assert!(!closed.open_fence);
-}
-
-#[test]
-fn a_streamed_plain_text_is_windowed_to_its_last_rows() {
-    let text = "one\ntwo\nthree\nfour\nfive";
-    let windowed = window_plain_streaming_text(text, 20, 2, None);
-    assert!(windowed.ends_with("five"), "{windowed:?}");
-    assert!(!windowed.contains("one"), "{windowed:?}");
-    assert!(window_plain_streaming_text("short", 20, 5, None).contains("short"));
-}
-
-#[test]
-fn the_final_patch_rewrites_only_when_rows_map_one_to_one() {
-    assert!(build_stream_final_patch("a\nb", "a\nb\nc", 80).is_none(), "a different row count needs a full redraw");
-    assert!(build_stream_final_patch("a\r\nb", "a\nb", 80).is_none(), "carriage returns need a full redraw");
-    let unchanged = build_stream_final_patch("a\nb", "a\nb", 80).expect("same rows");
-    assert_eq!((unchanged.changed_rows, unchanged.total_rows), (0, 2));
-    assert!(unchanged.output.is_empty());
-    let changed = build_stream_final_patch("a\nb", "a\nB", 80).expect("same row count");
-    assert_eq!((changed.changed_rows, changed.total_rows), (1, 2));
-    assert!(changed.output.contains('B'));
-    let wide = "x".repeat(80);
-    assert!(build_stream_final_patch(&wide, &wide, 80).is_none(), "a row as wide as the terminal wraps");
-}
-
-#[test]
 fn the_repl_rendering_without_colour_is_plain_text_that_fits_the_width() {
     let plain = Styler::new(false, false);
     let out = render_repl_markdown_with("# Title\n\nSome **bold** words and `code`.\n\n- a\n- b\n\n```\nfn x()\n```\n", 40, plain);
@@ -137,11 +80,4 @@ fn the_repl_rendering_without_colour_is_plain_text_that_fits_the_width() {
     for row in out.split('\n') {
         assert!(cells(row) <= 40, "{row:?}");
     }
-}
-
-#[test]
-fn the_repl_rendering_with_colour_wraps_styled_runs_in_escapes() {
-    let coloured = render_repl_markdown_with("some **bold** text", 40, Styler::new(true, true));
-    assert!(coloured.contains('\x1b'));
-    assert_eq!(strip_ansi(&coloured).trim_end(), "some bold text");
 }

@@ -282,33 +282,6 @@ mod tests {
         (outcome, worker)
     }
 
-    /// The password comes to the core for the one write and is not kept: the desktop is asked
-    /// admit -> value -> release with no value in any request, the only copy left in the core is the
-    /// registry's redaction spellings, and those go with the turn.
-    #[tokio::test]
-    async fn the_password_is_fetched_for_the_write_and_kept_only_as_redaction_spellings() {
-        let desktop = Desktop::new();
-        let registry = SavedLoginRegistry::new();
-        let (outcome, worker) = fill(&desktop, &registry).await;
-        let reply = outcome.unwrap();
-        assert!(reply["result"]["text"].as_str().unwrap().starts_with("filled the saved password of j•••e@example.com"));
-        assert_eq!(desktop.actions(), ["saved_login_admit", "saved_login_value", "saved_login_release"]);
-        let calls = desktop.calls.lock().unwrap().clone();
-        assert_eq!(calls[0].1, json!({ "turn_id": 7 }));
-        assert_eq!(calls[1].1, json!({ "turn_id": 7, "origin": "https://login.example.com", "account": "j•••e@example.com", "field": "password" }));
-        assert!(calls.iter().all(|(_, input)| !input.to_string().contains(PASSWORD)), "no request to the desktop carries the value");
-        // The one write carried it, and nothing else of the worker's traffic did.
-        let sent = worker.0.lock().unwrap().clone();
-        assert_eq!(sent.iter().filter(|request| request["text"] == PASSWORD).count(), 1);
-        // What the core still holds is the redaction: the registry's spellings, nothing else.
-        assert_eq!(registry.redact(&format!("x {PASSWORD} y")), "x [saved login] y");
-        assert_eq!(registry.spellings(), [PASSWORD.to_owned(), serde_json::to_string(PASSWORD).unwrap().trim_matches('"').to_owned()]);
-        // The turn settles: not even the spellings are left.
-        registry.settle(&SavedLoginTurn { session: SESSION.to_owned(), turn: 7 }).await;
-        assert!(registry.spellings().is_empty());
-        assert_eq!(registry.redact(&format!("x {PASSWORD} y")), format!("x {PASSWORD} y"));
-    }
-
     #[tokio::test]
     async fn auto_login_off_at_the_desktop_stops_the_fill_before_any_lookup() {
         let desktop = Desktop::new();
@@ -396,7 +369,8 @@ mod tests {
 
     /// The whole fill: the desktop is asked admit -> value -> release, and both worker steps go to the
     /// computer helper with the exact request, never to `host.browser`. The value is in the lookup's
-    /// answer and the write's request, nowhere else.
+    /// answer and the write's request, nowhere else; the only copy left in the core is the registry's
+    /// redaction spellings, and those go with the turn.
     #[tokio::test]
     async fn a_fill_sends_its_worker_steps_to_the_computer_helper() {
         let desktop = Desktop::new();
@@ -413,6 +387,7 @@ mod tests {
         drop(admitted);
         logins.release().await;
         assert_eq!(reply["result"]["saved_login"], json!({ "account": "j•••e@example.com", "origin": "https://login.example.com", "field": "password" }));
+        assert!(reply["result"]["text"].as_str().unwrap().starts_with("filled the saved password of j•••e@example.com"));
         assert_eq!(desktop.actions(), ["saved_login_admit", "saved_login_value", "saved_login_release"]);
         assert_eq!(helper.actions(), ["saved_login_check", "saved_login_type"]);
         let sent = helper.sent.lock().unwrap().clone();
@@ -425,9 +400,16 @@ mod tests {
         let escaped = serde_json::to_string(PASSWORD).unwrap();
         let spelled = &escaped[1..escaped.len() - 1];
         let desktop_calls = desktop.calls.lock().unwrap().clone();
+        assert_eq!(desktop_calls[0].1, json!({ "turn_id": 7 }));
+        assert_eq!(desktop_calls[1].1, json!({ "turn_id": 7, "origin": "https://login.example.com", "account": "j•••e@example.com", "field": "password" }));
         assert!(desktop_calls.iter().all(|(_, input)| !input.to_string().contains(spelled)), "no request to the desktop carries the value");
         assert_eq!(sent.iter().filter(|command| command.to_string().contains(spelled)).count(), 1, "only the write carries the value");
         assert!(!reply.to_string().contains(spelled), "no reply carries the value");
+        assert_eq!(registry.redact(&format!("x {PASSWORD} y")), "x [saved login] y");
+        assert_eq!(registry.spellings(), [PASSWORD.to_owned(), spelled.to_owned()]);
+        registry.settle(&SavedLoginTurn { session: SESSION.to_owned(), turn: 7 }).await;
+        assert!(registry.spellings().is_empty(), "the turn settled: not even the spellings are left");
+        assert_eq!(registry.redact(&format!("x {PASSWORD} y")), format!("x {PASSWORD} y"));
     }
 
     #[tokio::test]

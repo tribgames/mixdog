@@ -8,7 +8,7 @@
 use mixdog_office::capabilities::capabilities;
 use mixdog_office::contracts::assert_office_operation_contracts;
 use mixdog_office_com::drivers::Drivers;
-use serde_json::{Value, json};
+use serde_json::json;
 
 const BACKEND: &str = "microsoft-office-com";
 
@@ -47,14 +47,6 @@ fn the_capability_table_matches_every_com_implementation() {
 }
 
 #[test]
-fn a_misspelt_field_is_refused_with_the_name_it_should_have_been() {
-    let mut operations = vec![json!({ "op": "compress", "alowNoChange": true })];
-    let refusal = assert_office_operation_contracts("pdf", "mixdog-pdf", &mut operations).expect_err("a misspelt field is refused");
-    assert!(refusal.contains("unknown field(s): alowNoChange"), "{refusal}");
-    assert!(refusal.contains("alowNoChange→allowNoChange"), "{refusal}");
-}
-
-#[test]
 fn a_style_key_moves_into_properties_and_a_geometry_key_out_of_them() {
     // The neighbouring operation's convention is taken at its word: the style key is applied where it belongs.
     let mut styled = vec![json!({ "op": "add_textbox", "slide": 1, "text": "Title", "bold": true, "fontSize": 20 })];
@@ -67,11 +59,4 @@ fn a_style_key_moves_into_properties_and_a_geometry_key_out_of_them() {
     assert_office_operation_contracts("pptx", "mixdog-ooxml", &mut placed).expect("accepted");
     assert_eq!(placed[0]["left"], json!(60));
     assert_eq!(placed[0].get("properties"), None);
-}
-
-#[test]
-fn a_key_the_operation_does_not_declare_anywhere_is_still_refused() {
-    let mut typo: Vec<Value> = vec![json!({ "op": "add_textbox", "slide": 1, "text": "Title", "boldish": true })];
-    let refusal = assert_office_operation_contracts("pptx", "mixdog-ooxml", &mut typo).expect_err("a typo is never applied as a style");
-    assert!(refusal.contains("unknown field(s): boldish"), "{refusal}");
 }

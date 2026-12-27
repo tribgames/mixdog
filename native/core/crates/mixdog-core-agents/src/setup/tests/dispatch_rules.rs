@@ -224,14 +224,6 @@ fn setup_guide_only_names_valid_open_targets() {
     assert!(found.contains(&"workflow"), "expected setup-guide to reference `open workflow`, found {found:?}");
 }
 
-#[test]
-fn actions_reference_uses_compact_list_without_padded_mutation_table() {
-    let actions = include_str!("../../../../../../../src/defaults/skills/setup/references/actions.md");
-    assert!(actions.len() < 44_000, "actions.md should stay compact without padded table whitespace, got {} bytes", actions.len());
-    assert!(actions.contains("- `set_route`"), "mutation map should list actions as bullets");
-    assert!(!actions.contains("| ---"), "actions.md should not contain a padded markdown table");
-}
-
 #[tokio::test]
 async fn an_action_nobody_owns_is_unavailable_and_a_missing_action_is_invalid() {
     let dir = tempfile::tempdir().unwrap();

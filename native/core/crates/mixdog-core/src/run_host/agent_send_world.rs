@@ -850,15 +850,6 @@ pub(super) mod tests {
         assert_eq!((kept["messageCount"].clone(), kept["updatedAt"].clone()), (json!(0), json!(5)));
     }
 
-    #[tokio::test]
-    async fn a_set_route_is_session_only() {
-        let rig = rig(vec![child("sess_c")], Live::default(), true, vec![]);
-        rig.world.set_route(&json!({ "id": "sess_c" }), &json!({ "provider": "p", "model": "m" })).await.unwrap();
-        let calls = rig.routes.0.lock().unwrap();
-        assert_eq!(calls[0].0, "sess_c");
-        assert_eq!(Value::Object(calls[0].1.clone()), json!({ "provider": "p", "model": "m", "sessionOnly": true }));
-    }
-
     /// A route set on an idle agent is held for its next turn, as on a running one: the session admits it when a turn
     /// starts, so no turn starting between a busy check and the write has its route switched under it. A preset named with
     /// the route is the session's from now on.
@@ -867,7 +858,7 @@ pub(super) mod tests {
         let rig = rig(vec![child("sess_c")], Live::default(), true, vec![]);
         rig.world.set_route(&json!({ "id": "sess_c" }), &json!({ "provider": "p", "model": "m", "presetName": "__direct__" })).await.unwrap();
         let calls = rig.routes.0.lock().unwrap();
-        assert_eq!(calls.len(), 1);
+        assert_eq!((calls.len(), calls[0].0.as_str()), (1, "sess_c"));
         assert!(calls[0].2.switch_established && calls[0].2.defer_until_next_turn, "{:?}", calls[0].2);
         assert_eq!(Value::Object(calls[0].1.clone()), json!({ "provider": "p", "model": "m", "sessionOnly": true }));
         let written = rig.written.0.lock().unwrap();

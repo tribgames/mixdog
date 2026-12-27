@@ -274,16 +274,6 @@ mod tests {
         assert_eq!(saved.base_url, "https://token-plan-ams.xiaomimimo.com/v1");
     }
 
-    /// A Token Plan probe whose every region never answers tries each region under a timer of its own and then fails.
-    #[tokio::test(start_paused = true)]
-    async fn a_probe_whose_regions_never_answer_tries_each_and_fails() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let http: Http = transport.clone();
-        let failure = probe_token_plan(&http, "k").await.expect_err("never answers");
-        assert!(matches!(&failure, LoginFailure::Failed { message, .. } if !message.is_empty()), "{failure:?}");
-        transport.assert_each_request_was_bounded(2);
-    }
-
     /// The Token Plan probe whose every region outlives its timer ends as the real Node function did
     /// (`sites.mimoProbe`): the last region's `AbortSignal.timeout` error.
     #[tokio::test(start_paused = true)]

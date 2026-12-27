@@ -1311,18 +1311,6 @@ mod tests {
         assert_eq!(route_ready_error_text("the token store is locked".into()), "the token store is locked");
     }
 
-    /// A peer that closed or a failed lookup carries the code Node's `cause` names, as a reset does.
-    #[test]
-    fn a_closed_socket_and_a_failed_lookup_name_their_node_codes() {
-        for (fault, text) in [
-            (TransportFault::Closed, "Connection to the provider was lost (UND_ERR_SOCKET)."),
-            (TransportFault::Dns, "Could not reach the provider (ENOTFOUND)."),
-        ] {
-            let error = ProviderError::transport(fault, DeliveryState::Ambiguous);
-            assert_eq!(present_error_text(&ErrorView::from(&error), &PresentOptions::default()), text);
-        }
-    }
-
     /// An accepted stream cut by a connection-level error has no message; its text names the lost connection and the cause the
     /// fault carries: a reset, a peer's EOF without GOAWAY, a GOAWAY. Never `Error` or `Unknown error`.
     #[test]

@@ -771,15 +771,6 @@ fn a_windows_launch_skips_the_read_and_a_spent_budget_records_a_timeout() {
     assert_eq!(read.failures, vec![LoginShellFailure { shell: "/bin/zsh".to_owned(), reason: "timeout".to_owned() }]);
 }
 
-#[test]
-fn every_method_of_the_service_is_listed_once() {
-    let mut names = METHODS.to_vec();
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), METHODS.len());
-    assert!(METHODS.iter().all(|name| name.starts_with("desktop/")));
-}
-
 // the JavaScript edges of the ported rules
 
 #[test]

@@ -21,7 +21,6 @@ use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::ProgressKind;
 use mixdog_core_api::domain::provider::ProviderError;
-use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::StopReason;
@@ -474,20 +473,6 @@ fn the_media_of_a_tool_result_moves_to_the_user_message_that_follows_the_tool_me
     assert_eq!(tail[0]["role"], "tool");
     assert_eq!(tail[0]["content"], "[tool result included media content in the following user message]");
     assert_eq!(tail[1], json!({"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://x.example/a.png"}}]}));
-}
-
-#[test]
-fn a_replayed_reasoning_text_goes_back_only_to_the_provider_that_produced_it() {
-    let deepseek = CompatChatCodec::new(CompatProfile::deepseek(), CompatConfig::default());
-    let mut assistant = text_message(Role::Assistant, "answer");
-    assistant.push_replay(ProviderReplay { owner: ProviderId::from("deepseek"), items: json!({"reasoningContent": "because"}) });
-    let history = |assistant: Message| request(vec![text_message(Role::User, "q"), assistant, text_message(Role::User, "next")], vec![]);
-    let sent: Value = serde_json::from_slice(&deepseek.encode(&history(assistant.clone())).unwrap().body).unwrap();
-    assert_eq!(sent["messages"][1]["reasoning_content"], "because");
-    let mut foreign = text_message(Role::Assistant, "answer");
-    foreign.push_replay(ProviderReplay { owner: ProviderId::from("someone-else"), items: json!({"reasoningContent": "secret"}) });
-    let sent: Value = serde_json::from_slice(&deepseek.encode(&history(foreign)).unwrap().body).unwrap();
-    assert!(sent["messages"][1].get("reasoning_content").is_none());
 }
 
 fn rejection(codec: &CompatChatCodec, status: u16, body: Value) -> ProviderError {

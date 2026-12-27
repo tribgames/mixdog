@@ -720,11 +720,13 @@ async fn disposing_a_tab_forgets_its_claims_without_an_owner_event() {
 
 /// Node forgets a disposed tab's claims synchronously (terminal-manager.ts:549) and announces nothing. Here the announcement that the
 /// claims are forgotten is made under the claims lock, so a claim that arrives meanwhile is queued behind it and its owner event follows
-/// the forgetting; made after the lock, the claim's event came first and the forgetting wiped the owner it had just announced.
+/// the forgetting; made after the lock, the claim's event came first and the forgetting wiped the owner it had just announced. The gate is
+/// per id: an announcement held for one tab does not hold back the claims of another.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_claim_made_while_a_disposal_is_announced_is_not_undone_by_it() {
     let rig = rig("forget-gate").await;
     rig.tabs.ensure(Some("term_gate"), rig.request()).await.unwrap();
+    rig.tabs.ensure(Some("term_free"), rig.request()).await.unwrap();
     rig.tabs.resize("term_gate", 50, 20, "A");
     let (held, open) = rig.events.hold_next_forgotten();
     let tabs = Arc::clone(&rig.tabs);
@@ -739,6 +741,14 @@ async fn a_claim_made_while_a_disposal_is_announced_is_not_undone_by_it() {
     // The claim reaches the gate the held disposal holds and waits there (the product's signal, given just before it blocks).
     rig.events.wait_gate("term_gate", "the claim made while the disposal's announcement is held");
     assert!(claim_done.try_recv().is_err(), "a claim was applied while the disposal's announcement was held: it is not ordered behind it");
+    let tabs = Arc::clone(&rig.tabs);
+    let (other_claimed, other_done) = std::sync::mpsc::channel();
+    let other = std::thread::spawn(move || {
+        tabs.resize("term_free", 60, 25, "B");
+        other_claimed.send(()).unwrap();
+    });
+    other_done.recv_timeout(EVENT_DEADLINE).expect("a claim on another tab waited for the announcement held for this one");
+    other.join().unwrap();
     open.send(()).unwrap();
     disposing.join().unwrap();
     claim_done.recv_timeout(EVENT_DEADLINE).expect("the claim was never applied after the announcement was let go");
@@ -1293,29 +1303,4 @@ fn the_replay_window_holds_200000_units_at_its_boundary() {
         assert_eq!(&units[..4], head.as_slice(), "{name}: first units");
         assert_eq!(&units[units.len() - 4..], tail.as_slice(), "{name}: last units");
     }
-}
-
-/// Node is one thread, so a claim's change, its PTY fit and its announcement are one step. Here they are one step per id (a gate), and the claims
-/// map's own lock is held only to change the map: an announcement held for one tab does not hold back the claims of another.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_held_announcement_does_not_hold_back_another_tabs_claims() {
-    let rig = rig("gate-other").await;
-    rig.tabs.ensure(Some("term_held"), rig.request()).await.unwrap();
-    rig.tabs.ensure(Some("term_free"), rig.request()).await.unwrap();
-    rig.tabs.resize("term_held", 50, 20, "A");
-    let (held, open) = rig.events.hold_next_forgotten();
-    let tabs = Arc::clone(&rig.tabs);
-    let disposing = std::thread::spawn(move || tabs.dispose("term_held"));
-    held.recv_timeout(EVENT_DEADLINE).expect("the disposal never announced the forgetting of the claims");
-    let tabs = Arc::clone(&rig.tabs);
-    let (claimed, claim_done) = std::sync::mpsc::channel();
-    let claiming = std::thread::spawn(move || {
-        tabs.resize("term_free", 60, 25, "B");
-        claimed.send(()).unwrap();
-    });
-    claim_done.recv_timeout(EVENT_DEADLINE).expect("a claim on another tab waited for the announcement held for this one");
-    open.send(()).unwrap();
-    disposing.join().unwrap();
-    claiming.join().unwrap();
-    rig.tabs.dispose_all();
 }

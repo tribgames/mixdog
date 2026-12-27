@@ -2200,32 +2200,19 @@ mod idle_tests {
         assert_eq!(err.message, "OpenAI HTTP fallback initial response timed out after 60000ms");
     }
 
-    /// Silence after the head is the first-payload wait, declared as `PROVIDER_FIRST_OUTPUT_TIMEOUT_MS`: longer than the fallback
-    /// head window it must survive, and it expires at its own value.
+    /// Metadata received 100 s into the response does not buy another first-output window.
     #[tokio::test(start_paused = true)]
-    async fn a_declared_window_longer_than_the_fallback_survives_it_and_expires_at_its_own_value() {
+    async fn payload_then_silence_expires_at_the_original_first_output_deadline() {
         let (adapter, identity) = (adapter(), SendIdentity::default());
         let window = adapter.http_first_output_ms as u64;
-        assert!(window > PhaseWindows::FALLBACK_HEAD.as_millis() as u64, "the declared window outlasts the fallback head");
-        let mut stream = open(&adapter, Script::of(&[0], &[&[]]), &identity).await.expect("the head");
+        assert!(window > PhaseWindows::FALLBACK_HEAD.as_millis() as u64, "longer than the fallback, which must not cut it");
+        let mut stream = open(&adapter, Script::of(&[0], &[&[(100, CREATED)]]), &identity).await.expect("the head");
         let began = tokio::time::Instant::now();
         let err = failure(&mut stream).await;
         assert_eq!(began.elapsed(), Duration::from_millis(window));
         assert_eq!(err.code.as_deref(), Some("ESTREAMSTALL"));
         assert_eq!(err.message, format!("OpenAI HTTP fallback stream timed out after {window}ms of inactivity"));
         assert!(stream.next().await.is_none());
-    }
-
-    /// Metadata received 100 s into the response does not buy another first-output window.
-    #[tokio::test(start_paused = true)]
-    async fn payload_then_silence_expires_at_the_original_first_output_deadline() {
-        let (adapter, identity) = (adapter(), SendIdentity::default());
-        let window = adapter.http_first_output_ms as u64;
-        let mut stream = open(&adapter, Script::of(&[0], &[&[(100, CREATED)]]), &identity).await.expect("the head");
-        let began = tokio::time::Instant::now();
-        let err = failure(&mut stream).await;
-        assert_eq!(began.elapsed(), Duration::from_millis(window));
-        assert_eq!(err.message, format!("OpenAI HTTP fallback stream timed out after {window}ms of inactivity"));
     }
 
     /// Output starts the idle window, which is the declared semantic idle one.

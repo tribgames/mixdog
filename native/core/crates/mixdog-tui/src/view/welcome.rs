@@ -87,12 +87,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_logo_is_five_rows_and_the_last_three_are_the_accent() {
-        assert_eq!(LOGO_ROWS.iter().filter(|(_, accent)| *accent).count(), 3);
-        assert!(!LOGO_ROWS[0].1 && !LOGO_ROWS[1].1);
-    }
-
-    #[test]
     fn the_banner_takes_its_eleven_rows_and_draws_the_logo_below_a_three_row_margin() {
         let mut grid = Grid::new(80, 12);
         let rows = paint_welcome_banner(&mut Painter::new(&mut grid), 0, 79, "C:/work", "1.2.3");

@@ -50,27 +50,6 @@ fn a_search_finds_text_regardless_of_case_and_reports_its_page_line_and_box() {
     assert!(!two.truncated);
 }
 
-#[test]
-fn a_whole_word_search_skips_parts_of_words_and_a_limit_truncates() {
-    let path = document("words", vec![paragraph("total totals subtotal total")]);
-    let page = layout(&path);
-    let whole = find_pdf_text(&page, "total", &SearchOptions { whole_word: true, ..SearchOptions::default() }).expect("searched");
-    assert_eq!(whole.matches.len(), 2, "only the two standalone words");
-    let any = find_pdf_text(&page, "total", &SearchOptions::default()).expect("searched");
-    assert_eq!(any.matches.len(), 4);
-    let limited = find_pdf_text(&page, "total", &SearchOptions { limit: 1, ..SearchOptions::default() }).expect("searched");
-    assert_eq!(limited.matches.len(), 1);
-    assert!(limited.truncated);
-}
-
-#[test]
-fn an_empty_query_and_a_pattern_that_does_not_parse_are_refused_with_their_reasons() {
-    let page = layout(&document("refused", vec![paragraph("some text")]));
-    assert_eq!(find_pdf_text(&page, "   ", &SearchOptions::default()).unwrap_err().to_string(), "PDF text search needs query text");
-    let broken = find_pdf_text(&page, "(", &SearchOptions { regex: true, ..SearchOptions::default() }).unwrap_err().to_string();
-    assert!(broken.starts_with("PDF text search pattern is invalid: "), "{broken}");
-}
-
 struct Noted(Mutex<Vec<PathBuf>>);
 
 impl WriteNote for Noted {

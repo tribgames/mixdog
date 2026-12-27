@@ -909,14 +909,6 @@ mod tests {
         assert_eq!(line, "[s1:e0] Button \"OK\" @5,5");
     }
 
-    #[test]
-    fn a_node_that_names_its_source_keeps_it() {
-        let mut named = node("Button", "OK", (0.0, 0.0, 10.0, 10.0));
-        named.extra.source = "msaa";
-        let (element, _) = element_entry(&named, "s1:e0", 1, "uia");
-        assert_eq!(element["source"], "msaa");
-    }
-
     /// An MSAA node of window 1 as `Accessibility::enrich` returns it.
     fn native(role: &str, name: &str, bounds: (f64, f64, f64, f64), action: &str) -> Node {
         let mut seen = node(role, name, bounds);

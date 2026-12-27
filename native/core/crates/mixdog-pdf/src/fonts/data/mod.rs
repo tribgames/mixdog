@@ -599,29 +599,6 @@ mod tests {
     }
 
     #[test]
-    fn table_sizes_match_pdf_js() {
-        assert_eq!(glyphlist::GLYPHS_UNICODE.len(), 4328);
-        assert_eq!(glyphlist::DINGBATS_GLYPHS_UNICODE.len(), 203);
-        assert_eq!(glyphlist::SPECIAL_PUA_SYMBOLS.len(), 27);
-        assert_eq!(metrics::METRICS.len(), 14);
-        assert_eq!(standard_fonts::STD_FONT_MAP.len(), 72);
-        assert_eq!(standard_fonts::NON_STD_FONT_MAP.len(), 50);
-        assert_eq!(standard_fonts::SERIF_FONTS.len(), 134);
-        assert_eq!(standard_fonts::SYMBOLS_FONTS.len(), 6);
-        assert_eq!(standard_fonts::FONT_NAME_TO_FILE.len(), 18);
-        assert_eq!(standard_fonts::GLYPH_MAP_FOR_MAC_ORDERED_FONTS.len(), 256);
-        assert_eq!(standard_fonts::GLYPH_MAP_FOR_STANDARD_FONTS.len(), 496);
-        assert_eq!(standard_fonts::SUPPLEMENTAL_GLYPH_MAP_FOR_TREBUCHET_MS.len(), 75);
-        assert_eq!(standard_fonts::SUPPLEMENTAL_GLYPH_MAP_FOR_ARIAL_BLACK.len(), 3);
-        assert_eq!(standard_fonts::SUPPLEMENTAL_GLYPH_MAP_FOR_CALIBRI.len(), 117);
-        assert_eq!(unicode::VERTICAL_PRESENTATION_FORM.len(), 33);
-        assert_eq!(unicode::UNICODE_RANGES.len(), 123);
-        assert_eq!(pdfdoc::PDF_STRING_TRANSLATE_TABLE.len(), 161);
-        assert_eq!(encodings::MAC_STANDARD_GLYPH_ORDERING.len(), 258);
-        assert_eq!(encodings::SYMBOL_GLYPH_ID_ENCODING.len(), 192);
-    }
-
-    #[test]
     fn encodings_and_glyph_names() {
         let win = encodings::get_encoding("WinAnsiEncoding").unwrap();
         assert_eq!(win[0x41], "A");

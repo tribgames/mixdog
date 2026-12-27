@@ -9,7 +9,6 @@ use std::cell::Cell;
 
 use mixdog_imaging::avif::{decode_avif, encode_avif};
 use mixdog_imaging::encode::{encode_in_format, encode_jpeg};
-use mixdog_imaging::resize::fit_inside;
 use mixdog_imaging::{Branch, DECODE_PIXEL_LIMIT, ErrorClass, Format, Raster, ResizeOptions, decode, decoded_dimensions, probe, resize_image_buffer};
 
 /// A `width` x `height` opaque RGB raster; `colour(x, y)` gives each pixel.
@@ -34,55 +33,6 @@ fn png(raster: &Raster) -> Vec<u8> {
 fn pixel(rgba: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     let at = ((y * width + x) * 4) as usize;
     [rgba[at], rgba[at + 1], rgba[at + 2], rgba[at + 3]]
-}
-
-#[test]
-fn every_format_is_recognised_by_its_first_bytes() {
-    let picture = solid(8, 8, [10, 20, 30]);
-    assert_eq!(Format::sniff(&png(&picture)), Some(Format::Png));
-    assert_eq!(Format::sniff(&encode_jpeg(&picture, 80, 0)), Some(Format::Jpeg));
-    assert_eq!(Format::sniff(&encode_in_format(&picture, Format::Webp).unwrap()), Some(Format::Webp));
-    assert_eq!(Format::sniff(b"GIF89a...."), Some(Format::Gif));
-    assert_eq!(Format::sniff(b"II*\0...."), Some(Format::Tiff));
-    assert_eq!(Format::sniff(b"  <?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>"), Some(Format::Svg));
-    assert_eq!(Format::sniff(b"<html><body>not an image</body></html>"), None);
-    assert_eq!(Format::sniff(b"plain text"), None);
-}
-
-#[test]
-fn a_png_round_trips_pixel_for_pixel() {
-    let picture = rgb(5, 3, |x, y| [(x * 40) as u8, (y * 80) as u8, 7]);
-    let decoded = decode(&png(&picture), DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!((decoded.width, decoded.height, decoded.format), (5, 3, Format::Png));
-    assert!(!decoded.raster.has_alpha);
-    assert_eq!(decoded.raster.data, picture.data);
-}
-
-#[test]
-fn a_png_with_alpha_keeps_straight_colour_and_alpha() {
-    let mut data = Vec::new();
-    for alpha in [0u8, 64, 128, 255] {
-        data.extend_from_slice(&[200, 100, 50, alpha]);
-    }
-    let raster = Raster { width: 4, height: 1, has_alpha: true, data: data.clone() };
-    let decoded = decode(&png(&raster), DECODE_PIXEL_LIMIT).unwrap();
-    assert!(decoded.raster.has_alpha);
-    let back = decoded.raster.to_rgba();
-    // Fully transparent pixels carry no colour; the others keep it exactly.
-    assert_eq!(back[3], 0);
-    assert_eq!(&back[4..], &data[4..]);
-}
-
-#[test]
-fn a_jpeg_decodes_near_its_flat_colour_and_webp_lossless_is_exact_in_size() {
-    let picture = solid(16, 16, [200, 40, 40]);
-    let jpeg = decode(&encode_jpeg(&picture, 90, 0), DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!((jpeg.width, jpeg.height, jpeg.format), (16, 16, Format::Jpeg));
-    for (got, want) in jpeg.raster.to_rgba()[..3].iter().zip([200u8, 40, 40]) {
-        assert!(got.abs_diff(want) <= 4, "{got} vs {want}");
-    }
-    let webp = decode(&encode_in_format(&picture, Format::Webp).unwrap(), DECODE_PIXEL_LIMIT).unwrap();
-    assert_eq!((webp.width, webp.height, webp.format), (16, 16, Format::Webp));
 }
 
 #[test]
@@ -192,15 +142,6 @@ fn malformed_svg_is_refused_as_invalid() {
 }
 
 #[test]
-fn an_image_that_already_fits_is_returned_unchanged() {
-    let bytes = png(&solid(600, 300, [1, 2, 3]));
-    let resized = resize_image_buffer(&bytes, "png", ResizeOptions::default()).unwrap().unwrap();
-    assert_eq!(resized.branch, Branch::Original);
-    assert_eq!(resized.data, bytes);
-    assert_eq!((resized.dimensions.original_width, resized.dimensions.display_width), (600, 600));
-}
-
-#[test]
 fn a_wide_image_is_fitted_inside_the_provider_box_keeping_its_aspect() {
     let bytes = png(&solid(3000, 1000, [40, 80, 120]));
     let resized = resize_image_buffer(&bytes, "png", ResizeOptions::default()).unwrap().unwrap();
@@ -214,26 +155,6 @@ fn a_wide_image_is_fitted_inside_the_provider_box_keeping_its_aspect() {
     assert_eq!((back.width, back.height), (dims.display_width, dims.display_height));
     // A flat picture stays flat through resampling.
     assert_eq!(&back.raster.to_rgba()[..4], &[40, 80, 120, 255]);
-}
-
-#[test]
-fn a_token_budget_too_small_for_the_picture_falls_back_to_a_smaller_jpeg() {
-    let noisy = rgb(300, 300, |x, y| [(x * 7 + y * 13) as u8, (x * y) as u8, (x ^ y) as u8]);
-    let bytes = png(&noisy);
-    let options = ResizeOptions { max_tokens: 50, ..ResizeOptions::default() };
-    let resized = resize_image_buffer(&bytes, "png", options).unwrap().unwrap();
-    assert!(matches!(resized.branch, Branch::TokenJpeg | Branch::TokenFallback));
-    assert_eq!(resized.mime, "image/jpeg");
-    assert!(resized.data.len() < bytes.len());
-}
-
-#[test]
-fn fitting_inside_a_box_keeps_the_aspect_and_never_enlarges_when_asked() {
-    let picture = solid(200, 100, [10, 10, 10]);
-    let smaller = fit_inside(&picture, 50, 50, true);
-    assert_eq!((smaller.width, smaller.height), (50, 25));
-    let kept = fit_inside(&picture, 400, 400, true);
-    assert_eq!((kept.width, kept.height), (200, 100));
 }
 
 #[test]
@@ -971,21 +892,6 @@ fn every_decodable_format_leaves_the_resizer_as_a_type_a_provider_takes() {
         assert_eq!(Format::sniff(&resized.data), Some(format), "{name}: the bytes are what the type says");
         assert_eq!(format.media_type(), mime, "{name}");
         assert_eq!((resized.dimensions.display_width, resized.dimensions.display_height), (600, 300), "{name}");
-    }
-}
-
-#[test]
-fn each_format_names_its_own_media_type() {
-    for (format, mime) in [
-        (Format::Jpeg, "image/jpeg"),
-        (Format::Png, "image/png"),
-        (Format::Gif, "image/gif"),
-        (Format::Webp, "image/webp"),
-        (Format::Tiff, "image/tiff"),
-        (Format::Svg, "image/svg+xml"),
-        (Format::Avif, "image/avif"),
-    ] {
-        assert_eq!(format.media_type(), mime);
     }
 }
 

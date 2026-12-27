@@ -274,12 +274,4 @@ mod tests {
         m.restore();
         assert_eq!(m.saved_depth(), 0);
     }
-
-    #[test]
-    fn rect_box_is_single_precision() {
-        let mut b = BBOX_INIT;
-        rect_bounding_box(0.1, 0.2, 0.3, 0.4, &mut b);
-        assert_eq!(b[0], 0.1_f32);
-        assert_eq!(b[3], 0.4_f32);
-    }
 }

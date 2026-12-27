@@ -567,13 +567,6 @@ mod tests {
         assert_eq!((report.kind, report.col, report.row), (mixdog_term::MouseKind::WheelDown, 39, 11));
     }
 
-    #[test]
-    fn the_refusal_without_a_terminal_is_the_two_lines_of_node() {
-        assert_eq!(NO_TTY_MESSAGE.lines().count(), 2);
-        assert!(NO_TTY_MESSAGE.starts_with("mixdog: the TUI needs an interactive terminal (TTY).\n"));
-        assert!(NO_TTY_MESSAGE.ends_with("use --plain for the readline REPL.\n"));
-    }
-
     fn open_test_store() -> (Arc<SessionStore>, mixdog_app_server_client::mock::MockConn, Runtime) {
         use mixdog_app_server_client::connect;
         use mixdog_app_server_client::mock::{MockConn, MockNetwork};

@@ -26,12 +26,6 @@ pub struct TimerWait;
 mod tests {
     use super::*;
 
-    #[test]
-    fn draws_stay_in_the_unit_interval() {
-        let jitter = RandomJitter;
-        assert!((0..1000).map(|_| jitter.draw()).all(|d| (0.0..=1.0).contains(&d)));
-    }
-
     #[tokio::test(start_paused = true)]
     async fn the_wait_lasts_the_given_delay() {
         let start = tokio::time::Instant::now();

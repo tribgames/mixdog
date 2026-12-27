@@ -4,7 +4,6 @@ use mixdog_core_api::ids::ConnectionId;
 use serde_json::json;
 
 use super::*;
-use mixdog_core_base::support::testing::request;
 
 #[derive(Default)]
 struct Recorder {
@@ -62,12 +61,6 @@ fn a_time_that_is_not_positive_and_params_that_do_not_decode_are_dropped() {
     assert!(matches!(send(&service, "client/perfLog", json!({ "line": 5 })), Admit::Accepted));
     assert!(recorder.inputs.lock().unwrap().is_empty());
     assert!(recorder.lines.lock().unwrap().is_empty());
-}
-
-#[tokio::test]
-async fn the_namespace_has_no_requests() {
-    let (service, _) = rig();
-    assert!(matches!(service.call(request("client/activity", json!({ "at": 1 }), None)).await, Err(CoreError::InvalidParams { .. })));
 }
 
 #[test]

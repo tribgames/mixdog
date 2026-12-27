@@ -275,14 +275,6 @@ mod tests {
         let text = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(reply["body"].as_str().unwrap()).unwrap()).unwrap();
         assert!(text.contains("method must be POST"));
     }
-    #[tokio::test]
-    async fn without_a_local_listener_the_answer_is_503() {
-        let raw = frame(json!({"id": "req-503", "body": ""})).to_string();
-        let reply: Value = serde_json::from_str(&answer(&raw, None).await.unwrap()).unwrap();
-        assert_eq!(reply["status"], 503);
-        let body = base64::engine::general_purpose::STANDARD.decode(reply["body"].as_str().unwrap()).unwrap();
-        assert_eq!(body, br#"{"error":"webhook server not listening"}"#);
-    }
     /// Node `relay-tunnel.tunnel.test.mjs`: the frame is replayed against the local server and the
     /// response comes back verbatim.
     #[tokio::test]

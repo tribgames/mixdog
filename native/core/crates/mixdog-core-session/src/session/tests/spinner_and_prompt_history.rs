@@ -2,39 +2,6 @@
 
 use super::*;
 
-/// The Rig's Goal timers fire at their time on the test runtime's clock (here paused, so exactly),
-/// and a cancelled one never fires.
-#[tokio::test(start_paused = true)]
-async fn the_rigs_goal_timers_follow_the_test_clock_and_cancel() {
-    use std::sync::atomic::Ordering::SeqCst;
-
-    use mixdog_core_goal::goal::GoalTimers;
-    use mixdog_core_goal::goal::TimerKind;
-
-    let fired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let (due, never) = (fired.clone(), fired.clone());
-    let timers = super::super::testing::RigGoalTimers;
-    let _due = timers.after(
-        TimerKind::Deadline,
-        60_000.0,
-        Box::new(move || {
-            due.fetch_add(1, SeqCst);
-        }),
-    );
-    let cancelled = timers.after(
-        TimerKind::Warning,
-        30_000.0,
-        Box::new(move || {
-            never.fetch_add(10, SeqCst);
-        }),
-    );
-    cancelled.cancel();
-    mixdog_rt::time::sleep(Duration::from_secs(59)).await;
-    assert_eq!(fired.load(SeqCst), 0, "not before its time");
-    mixdog_rt::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(fired.load(SeqCst), 1, "the due one fired once; the cancelled one never");
-}
-
 #[tokio::test(start_paused = true)]
 async fn prompt_history_follows_todays_derivation_and_updates_incrementally() {
     let rig = Rig::new();
@@ -173,68 +140,40 @@ async fn a_kickoff_stays_out_of_the_prompt_history() {
 /// The spinner follows a tool batch as Node's turn sets it: `tool-use` as the batch opens (`openToolCalls`,
 /// `closeThinkingForToolBatch`), `tool-approval` while a call waits for the person (`approveToolRequest`), `requesting` once the
 /// batch is over (`onToolPhaseCompleted`; recorded: `running-approval-pending`'s states show `tool-approval`, then `tool-use`).
+/// A batch holding a `task wait` (no card of its own) shows as `task-wait` until the wait settles, then `tool-use` again
+/// (`taskWaitSpinnerMode`, `refreshTaskWaitSpinner`): the turn reads as waiting, not thinking.
 #[tokio::test(start_paused = true)]
 async fn the_spinner_follows_a_tool_batch() {
     use super::super::run::CallMark;
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            for mark in [CallMark::Streaming, CallMark::ToolCall, CallMark::ToolApproval, CallMark::ToolPhaseCompleted] {
-                run.port.call_mark(mark).await.expect("shown");
-            }
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "use a tool", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let mut modes: Vec<String> = Vec::new();
-    for (_, method, params) in rig.feeds.frames(handle.id.as_str()) {
-        if method != "thread/runtime/updated" {
-            continue;
-        }
-        if let Some(mode) = params["value"]["spinner"]["mode"].as_str()
-            && modes.last().map(String::as_str) != Some(mode)
-        {
-            modes.push(mode.to_owned());
-        }
+    for (case, marks, want) in [
+        (
+            "use a tool",
+            [CallMark::Streaming, CallMark::ToolCall, CallMark::ToolApproval, CallMark::ToolPhaseCompleted],
+            ["requesting", "responding", "tool-use", "tool-approval", "requesting"],
+        ),
+        (
+            "wait on a task",
+            [CallMark::ToolCall, CallMark::TaskWait(true), CallMark::TaskWait(false), CallMark::ToolPhaseCompleted],
+            ["requesting", "tool-use", "task-wait", "tool-use", "requesting"],
+        ),
+    ] {
+        let rig = Rig::new();
+        rig.set_script(Arc::new(move |run| {
+            let marks = marks.clone();
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                for mark in marks {
+                    run.port.call_mark(mark).await.expect("shown");
+                }
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        turn(&handle, case, "op-1").await;
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        assert_eq!(spinner_values(&rig, handle.id.as_str(), "mode"), want.map(Value::from), "{case}");
     }
-    assert_eq!(modes, ["requesting", "responding", "tool-use", "tool-approval", "requesting"]);
-}
-
-/// A batch holding a `task wait` (no card of its own) shows as the spinner's `task-wait` until the wait settles, then `tool-use`
-/// again (`taskWaitSpinnerMode`, `refreshTaskWaitSpinner`): the turn reads as waiting, not thinking.
-#[tokio::test(start_paused = true)]
-async fn the_spinner_shows_a_task_wait_until_it_settles() {
-    use super::super::run::CallMark;
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            for mark in [CallMark::ToolCall, CallMark::TaskWait(true), CallMark::TaskWait(false), CallMark::ToolPhaseCompleted] {
-                run.port.call_mark(mark).await.expect("shown");
-            }
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "wait on a task", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let mut modes: Vec<String> = Vec::new();
-    for (_, method, params) in rig.feeds.frames(handle.id.as_str()) {
-        if method != "thread/runtime/updated" {
-            continue;
-        }
-        if let Some(mode) = params["value"]["spinner"]["mode"].as_str()
-            && modes.last().map(String::as_str) != Some(mode)
-        {
-            modes.push(mode.to_owned());
-        }
-    }
-    assert_eq!(modes, ["requesting", "tool-use", "task-wait", "tool-use", "requesting"]);
 }
 
 /// The live speed is the turn's billed output over its calls' request time (`spinner.turnSpeed`): every token a call was
@@ -302,34 +241,6 @@ fn spinner_values(rig: &Rig, thread: &str, key: &str) -> Vec<Value> {
             }
             seen
         })
-}
-
-/// A thinking block that shows no text opens the spinner's thinking clock from the call's request, and output that follows
-/// closes it; the live output count estimates a tool call's streamed arguments and keeps its estimate when the call's bill
-/// comes in below it.
-#[tokio::test(start_paused = true)]
-async fn hidden_thinking_runs_the_clock_and_the_live_count_keeps_its_estimate() {
-    use super::super::run::CallMark;
-    let rig = Rig::new();
-    rig.set_script(Arc::new(move |run| {
-        Box::pin(async move {
-            run.port.input_durable().await.expect("input durable");
-            run.port.call_mark(CallMark::Thinking).await.expect("shown");
-            run.port.call_mark(CallMark::ToolArgs(ascii(400))).await.expect("shown");
-            run.port.usage(billed_output(1, 60)).await.expect("the call's usage");
-            RunOutcome::Completed(Default::default())
-        })
-    }));
-    let directory = SessionDirectory::new(rig.deps());
-    let handle = start_thread(&directory).await;
-    turn(&handle, "think, then call a tool", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    let segments = spinner_values(&rig, handle.id.as_str(), "thinkingSegmentStartedAt");
-    assert!(segments.len() == 1 && segments[0].is_number(), "the hidden block opened one segment: {segments:?}");
-    let totals = spinner_values(&rig, handle.id.as_str(), "thinkingAccumulatedMs");
-    assert!(!totals.is_empty() && totals.iter().all(Value::is_number), "the clock's total is published: {totals:?}");
-    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100)], "a bill below the estimate lowers nothing");
-    assert_eq!(spinner_values(&rig, handle.id.as_str(), "outputTokens").last(), Some(&json!(60)), "the turn's billed output is still told");
 }
 
 /// What `chars` ASCII characters of streamed output count.

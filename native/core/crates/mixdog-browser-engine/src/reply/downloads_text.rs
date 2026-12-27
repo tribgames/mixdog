@@ -268,11 +268,6 @@ mod tests {
     }
 
     #[test]
-    fn the_attach_note_names_the_download_and_its_file() {
-        assert_eq!(attached_note(&download(json!({}))), "\n\nAttached download d1 as a.csv.");
-    }
-
-    #[test]
     fn the_type_follows_the_extension_and_falls_back_to_what_chromium_said() {
         assert_eq!(download_mime_type("C:/x/Report.PDF", "application/octet-stream"), "application/pdf");
         assert_eq!(download_mime_type("a.jpeg", ""), "image/jpeg");

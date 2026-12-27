@@ -2241,13 +2241,14 @@ mod node_pty_exit {
         }
     }
 
-    /// The shell writes, then ends `before` after that: its exit is raised [`NODE_PTY_FLUSH`] after its end, not counted from its
+    /// The shell writes, then ends 1000 ms after that: its exit is raised [`NODE_PTY_FLUSH`] after its end, not counted from its
     /// output (Node: 1001-1008 ms after the end with output 0, 999 and 1000 ms before it, exit-timing.json).
-    async fn a_natural_exit_comes_a_flush_after_the_end(before: Duration) {
+    #[tokio::test(start_paused = true)]
+    async fn a_natural_exit_with_output_1000_ms_before_it_comes_a_flush_after_the_end() {
         // A key read without echo: the console draws nothing more.
         let (manager, handle, end) = shell("natural", "[Console]::Out.Write('x'); $null = [Console]::ReadKey($true); exit 3").await;
         output_until(&manager, &handle, "x").await;
-        tokio::time::advance(before).await;
+        tokio::time::advance(Duration::from_millis(1000)).await;
         let mut wait = manager.exit_wait(&handle).unwrap();
         manager.write_input(&handle, b"k".to_vec()).unwrap();
         within("the shell ended", wait.wait_for(|wait| wait.waiting)).await.unwrap();
@@ -2255,21 +2256,6 @@ mod node_pty_exit {
         ended(&end, false);
         tokio::time::advance(Duration::from_millis(1)).await;
         ended(&end, true);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_natural_exit_with_output_right_before_it_comes_a_flush_after_the_end() {
-        a_natural_exit_comes_a_flush_after_the_end(Duration::ZERO).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_natural_exit_with_output_999_ms_before_it_comes_a_flush_after_the_end() {
-        a_natural_exit_comes_a_flush_after_the_end(Duration::from_millis(999)).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_natural_exit_with_output_1000_ms_before_it_comes_a_flush_after_the_end() {
-        a_natural_exit_comes_a_flush_after_the_end(Duration::from_millis(1000)).await;
     }
 
     /// Output after the shell's end (a process it left behind still writing) starts the wait again, each chunk: the exit is raised

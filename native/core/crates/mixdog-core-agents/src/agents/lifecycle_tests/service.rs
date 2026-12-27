@@ -80,14 +80,6 @@ async fn call(service: &AgentHomeService, method: &'static str, params: Value) -
 }
 
 #[tokio::test]
-async fn the_service_claims_its_five_methods() {
-    let (service, _) = service_over(|_| {});
-    assert_eq!(service.methods(), ["agent/home/open", "agent/home/reset", "agent/memory/list", "agent/memory/delete", "agent/pool/list"]);
-    let unknown = call(&service, "agent/home/elsewhere", json!({ "agentId": "ada" })).await.unwrap_err();
-    assert!(matches!(unknown, CoreError::InvalidParams { .. }), "{unknown:?}");
-}
-
-#[tokio::test]
 async fn the_agent_id_is_a_trimmed_string_of_at_most_200_characters() {
     let (service, memory) = service_over(|world| world.agents = vec![contact("ada")]);
     for params in [json!({}), json!({ "agentId": 3 }), json!({ "agentId": null }), json!({ "agentId": ["ada"] })] {

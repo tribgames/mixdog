@@ -4,28 +4,6 @@ use mixdog_js::json_number;
 use serde_json::Map;
 use serde_json::Value;
 
-/// One category of the context: its key and the label a surface shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ContextCategory {
-    pub key: &'static str,
-    pub label: &'static str,
-}
-
-/// The context map's categories, in the order it shows them.
-pub const CONTEXT_CATEGORIES: [ContextCategory; 11] = [
-    ContextCategory { key: "system", label: "System messages" },
-    ContextCategory { key: "user", label: "User messages" },
-    ContextCategory { key: "assistant", label: "Assistant messages" },
-    ContextCategory { key: "reasoning", label: "Reasoning tokens" },
-    ContextCategory { key: "toolResults", label: "Tool results" },
-    ContextCategory { key: "attachments", label: "Attachments" },
-    ContextCategory { key: "tools", label: "System tools" },
-    ContextCategory { key: "mcp", label: "MCP tools" },
-    ContextCategory { key: "agents", label: "Custom agents" },
-    ContextCategory { key: "memory", label: "Memory files" },
-    ContextCategory { key: "skills", label: "Skills" },
-];
-
 /// `contextShares(weights, total)`: `total` split by the weights into whole numbers that add up to it (the largest
 /// remainders take the units the floors leave), so no category is counted twice.
 pub fn context_shares(weights: &[f64], total: f64) -> Vec<f64> {
@@ -120,13 +98,6 @@ mod tests {
 
     fn tokens(key: &str, tokens: f64) -> CategoryTokens {
         CategoryTokens { key: key.to_owned(), tokens }
-    }
-
-    #[test]
-    fn the_categories_are_the_eleven_rows() {
-        assert_eq!(CONTEXT_CATEGORIES.len(), 11);
-        assert_eq!(CONTEXT_CATEGORIES[0], ContextCategory { key: "system", label: "System messages" });
-        assert_eq!(CONTEXT_CATEGORIES[10].key, "skills");
     }
 
     #[test]

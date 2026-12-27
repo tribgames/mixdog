@@ -472,6 +472,7 @@ async fn a_failed_turn_is_an_error_notification_when_errors_are_on() {
     let shown = rig.shown();
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0].body, "The turn stopped with an error.");
+    assert_eq!(shown[0].sound.as_deref(), Some(ToastStyle::SOUND));
 }
 #[tokio::test(start_paused = true)]
 async fn a_session_that_resumes_before_the_answer_is_read_tells_nothing() {
@@ -631,17 +632,6 @@ async fn only_a_final_answer_carries_the_sound() {
     assert_eq!(shown.len(), 4);
     assert!(shown[..3].iter().all(|toast| toast.sound.is_none()));
     assert_eq!(shown[3].sound.as_deref(), Some(ToastStyle::SOUND));
-}
-#[tokio::test(start_paused = true)]
-async fn a_failed_turn_sounds_too() {
-    let rig = rig();
-    rig.prefs.view.lock().unwrap().preferences.events.error = true;
-    let mut failed = done("");
-    failed.status = FinalAnswerStatus::Failed;
-    rig.answers.by_session.lock().unwrap().insert("a".into(), Ok(Some(failed)));
-    finish_turn(&rig, "a", "Broken").await;
-    advance(LEAD_FINISHED_MS + 50).await;
-    assert_eq!(rig.shown()[0].sound.as_deref(), Some(ToastStyle::SOUND));
 }
 #[tokio::test(start_paused = true)]
 async fn a_final_answer_whose_preferences_cannot_be_read_is_offered_again_at_the_next_roster_event() {

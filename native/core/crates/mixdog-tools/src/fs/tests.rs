@@ -2784,23 +2784,6 @@ async fn a_scan_of_the_filesystem_root_skips_the_kernel_trees() {
         super::search::walk_entries_pruned(&ctx, &proc_root, false, |_| true, super::search::root_scan_prunes(&proc_root, true), None, None).await.unwrap();
     assert_eq!(walked.entries.len(), 1);
 }
-/// Past 50 000 files a bounded glob still ranks and counts every match (Node's windowed pass
-/// reports its total over the whole scope) and find still scores every file (Node's native
-/// inventory has no entry cap); an unbounded glob keeps 50 000 and says the list is incomplete.
-/// On a paused clock, as `glob_bounded_mtime_and_natural_see_entries_past_accum_cap`.
-#[tokio::test(start_paused = true)]
-async fn glob_and_find_see_files_past_fifty_thousand_entries() {
-    let root = AbsPath::new(std::env::temp_dir().join("mixdog-fs-cap").join("ws")).unwrap();
-    let mut seeds: Vec<(String, Vec<u8>)> = (0..50_000).map(|i| (format!("f/{i:05}.txt"), Vec::new())).collect();
-    seeds.push(("zz/last-one.txt".to_owned(), Vec::new()));
-    let ctx = context_seeded(&root, Arc::new(MockFileService::default()), seeds).await;
-    let (_, glob) = text_of(GlobTool::new().call(&ctx, serde_json::json!({ "pattern": "**/*.txt" })).await);
-    assert!(glob.ends_with("[entries 1-250 of 50001; offset:250 for more]"), "{}", &glob[glob.len().saturating_sub(200)..]);
-    let (_, find) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "last-one" })).await);
-    assert_eq!(find, "zz/last-one.txt");
-    let walked = super::search::walk_entries_pruned(&ctx, &root, false, |_| true, Vec::new(), Some(super::search::GLOB_ACCUM_CAP), None).await.unwrap();
-    assert!(walked.capped && walked.entries.len() == 50_000);
-}
 /// find ranks with the matcher of Node's native search server (nucleo): an equal score is ordered by path,
 /// not by length, and every whitespace-separated fragment has to match the path.
 #[tokio::test]
@@ -2820,22 +2803,6 @@ b/zz.rs"
     assert_eq!(top, "aaa/zz.rs\n[top 1 of 2 matches; narrow query or raise limit]");
     let (_, best_late) = text_of(FindTool::new().call(&ctx, serde_json::json!({ "query": "needle", "limit": 1 })).await);
     assert_eq!(best_late, "late/needle\n[top 1 of 2 matches; narrow query or raise limit]");
-}
-/// `tool-output-limit.mjs`: each cap is its default unless its `MIXDOG_*_OUTPUT_MAX_BYTES` names a positive integer.
-#[test]
-fn the_output_caps_default_to_the_documented_sizes() {
-    for (name, got, default) in [
-        ("MIXDOG_TOOL_OUTPUT_MAX_BYTES", super::common::output_max_bytes(), 50 * 1024),
-        ("MIXDOG_LOCATOR_OUTPUT_MAX_BYTES", super::common::locator_max_bytes(), 20 * 1024),
-        ("MIXDOG_GREP_OUTPUT_MAX_BYTES", super::common::grep_max_bytes(), 48 * 1024),
-    ] {
-        if std::env::var(name).is_err() {
-            assert_eq!(got, default, "{name}");
-        }
-    }
-    assert_eq!(crate::env_int::positive_env_int(Some(" 4096kb"), 1), 4096);
-    assert_eq!(crate::env_int::positive_env_int(Some("0"), 7), 7);
-    assert_eq!(crate::env_int::positive_env_int(None, 7), 7);
 }
 #[tokio::test]
 async fn a_named_find_that_skips_folders_it_keeps_nothing_under_lists_what_a_full_walk_lists() {

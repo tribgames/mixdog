@@ -264,6 +264,7 @@ fn palette_acceptance_preserves_the_full_new_alias_while_partial_matches_use_cle
     let new_token = slash_command_token_for_palette_accept(command, "/NEW");
     let clear_token = slash_command_token_for_palette_accept(command, "/ne");
     assert_eq!((new_token.as_str(), clear_token.as_str()), ("new", "clear"));
+    assert_eq!(slash_command_token_for_palette_accept(command, ""), "clear");
     assert!(run_slash_command(&mut fake, &new_token, ""));
     assert!(run_slash_command(&mut fake, &clear_token, ""));
     assert_eq!(names(&fake), ["newSession", "clear"]);

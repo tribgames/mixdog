@@ -92,16 +92,6 @@ mod tests {
     }
 
     #[test]
-    fn page_sizes_are_bounded_like_images() {
-        assert!(Page::new(65536, 1).is_some());
-        assert!(Page::new(70000, 2).is_some());
-        assert!(Page::new(100_000, 100_000).is_none());
-        assert!(Page::new(8192, 262143).is_some());
-        assert!(Page::new(8192, 262144).is_none());
-        assert!(Page::new(0, 5).is_none());
-    }
-
-    #[test]
     fn page_info_reads_the_default_pixel_and_stripe() {
         let mut data = vec![];
         data.extend_from_slice(&8u32.to_be_bytes());

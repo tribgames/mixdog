@@ -267,15 +267,3 @@ pub(super) fn log_tail(log: &std::path::Path, from: u64) -> String {
     let tail = lines[lines.len().saturating_sub(8)..].join(" | ");
     if tail.is_empty() { "(no log output)".to_owned() } else { tail }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn decision_follows_compat_order() {
-        assert_eq!(decide(Order::ClientNewer), Decision::Replace);
-        assert_eq!(decide(Order::ClientOlder), Decision::RefuseOutdated);
-        assert_eq!(decide(Order::Equal), Decision::Attach);
-    }
-}

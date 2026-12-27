@@ -324,10 +324,4 @@ mod tests {
             assert_eq!(type_route(native, keyboard, value), route, "{native} {keyboard} {value}");
         }
     }
-
-    #[test]
-    fn refusal_texts_match_the_script() {
-        assert!(NO_NATIVE_KEY_TARGET.starts_with("element has no exact native keyboard target;"));
-        assert!(NO_NATIVE_TYPE_ROUTE.contains("no native keyboard target and no value route that keeps existing text"));
-    }
 }

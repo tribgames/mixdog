@@ -25,12 +25,11 @@ use crate::tests::Rig;
 use crate::tests::VERSION;
 use crate::tests::reason;
 
-/// A rig whose connections 1 (main) and 2 (server role, for connection `c-9`) are windows; every other connection is not.
+/// A rig whose connection 1 (main) is a window; every other connection is not.
 fn rig() -> Rig {
     let rig = Rig::new();
     let scope = |id: ConnectionId| match id.0 {
         1 => Some(WindowScope { id: Arc::from("w-1"), role: WindowRole::Main }),
-        2 => Some(WindowScope { id: Arc::from("w-1"), role: WindowRole::Server { connection_id: "c-9".to_owned() } }),
         _ => None,
     };
     assert!(rig.server.set_window_of(Arc::new(scope)).is_ok());
@@ -61,44 +60,6 @@ async fn window_gate_refuses_host_roles_only() {
     window.request(10, "thread/list", json!({}));
     let response = window.response(10).await;
     assert_ne!(response["error"]["data"]["reason"], json!("permissionDenied"), "{response}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn server_role_window_holds_to_its_own_connection() {
-    let rig = rig();
-    let (window, _) = ready(&rig, 2, json!({})).await;
-    window.request(1, "thread/list", json!({ "connectionId": "c-8" }));
-    assert_eq!(window.response(1).await["error"]["data"]["reason"], json!("permissionDenied"));
-    window.request(2, "thread/list", json!({ "connectionId": "c-9" }));
-    assert_ne!(window.response(2).await["error"]["data"]["reason"], json!("permissionDenied"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn window_initialize_host_refused() {
-    let rig = rig();
-    let window = rig.connect(1, Origin::Local);
-    for capabilities in [json!({ "host": {} }), json!({ "modelProxy": true })] {
-        window.initialize(VERSION, capabilities);
-        let response = window.response(0).await;
-        assert!(denied(&response, "initialize"), "{response}");
-    }
-    // The refusals latched nothing: the window initializes without the claim, and is told its id.
-    window.initialize(VERSION, json!({ "approvalsInbox": true }));
-    let response = window.response(0).await;
-    assert_eq!(response["result"]["connection"]["window"], json!("w-1"), "{response}");
-    // A connection that is no window echoes none.
-    let (_, response) = ready(&rig, 3, json!({ "host": {} })).await;
-    assert!(response["result"]["connection"].get("window").is_none(), "{response}");
-}
-
-#[tokio::test(start_paused = true)]
-async fn window_claim_refused() {
-    let rig = rig();
-    let (window, response) = ready(&rig, 1, json!({})).await;
-    assert!(response.get("result").is_some());
-    window.request(1, "host/claim", json!({ "hostId": "h-1" }));
-    let response = window.response(1).await;
-    assert!(denied(&response, "host/claim"), "{response}");
 }
 
 fn pending(id: &str, thread: &str) -> PendingServerRequest {

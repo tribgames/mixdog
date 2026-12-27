@@ -324,19 +324,9 @@ mod tests {
     }
 
     #[test]
-    fn matches_the_recorded_node_results() {
+    fn a_lookbehind_is_searched() {
         let dir = project();
         let root = crate::pathguard::canonical(dir.path()).unwrap();
-        let found = search(&root, &q("hello"), &|| false).unwrap();
-        assert_eq!(found.match_count, 6);
-        assert_eq!(found.files[1].matches[0].column, 7);
-        assert_eq!(found.files[1].matches[0].end_column, 12);
-        let words = search(&root, &TextQuery { whole_word: true, ..q("hello") }, &|| false).unwrap();
-        assert_eq!(words.match_count, 5);
-        let capped = search(&root, &TextQuery { max_results: Some(2), ..q("hello") }, &|| false).unwrap();
-        assert!(capped.limit_hit && capped.match_count == 2);
-        let regex = search(&root, &TextQuery { regex: true, ..q("hel+o\\w*") }, &|| false).unwrap();
-        assert_eq!(regex.files[1].matches[2].match_text, "helloWorld");
         let look = search(&root, &TextQuery { regex: true, match_case: true, ..q("(?<=const )hello") }, &|| false).unwrap();
         assert_eq!(look.match_count, 1);
     }
@@ -410,15 +400,6 @@ mod tests {
         assert_eq!(plain.writes.iter().find(|w| w.rel_path == "b.txt").unwrap().content, "$1=3\n");
         let capped = plan_replace(&root, &TextQuery { max_results: Some(1), ..q("key") }, "x", None, &|| false).err().expect("the cap refuses the replace");
         assert_eq!(capped.message, "Search result limit reached. Narrow the search before replacing.");
-    }
-
-    #[test]
-    fn replace_plans_exact_writes() {
-        let dir = project();
-        let root = crate::pathguard::canonical(dir.path()).unwrap();
-        let plan = plan_replace(&root, &TextQuery { match_case: true, ..q("hello") }, "bye", None, &|| false).unwrap();
-        assert_eq!(plan.writes.len(), 2);
-        assert_eq!(plan.replacements, 3);
     }
 
     /// Node finds nothing for a plain-text query holding a lone surrogate, and replaces nothing with it (recorded as

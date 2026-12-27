@@ -301,19 +301,6 @@ async fn a_401_reloads_the_credential_once_and_replays() {
     assert_eq!(*credentials.asked.lock().unwrap(), 1);
 }
 
-#[tokio::test]
-async fn a_401_that_survives_the_reload_asks_for_a_new_login() {
-    let http = ScriptedHttp::with(vec![
-        (401, vec![], vec![Bytes::from_static(br#"{"error":{"code":"invalid_api_key"}}"#)]),
-        (401, vec![], vec![Bytes::from_static(br#"{"error":{"code":"invalid_api_key"}}"#)]),
-    ]);
-    let adapter = adapter(TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), Credentials::new("a", Some("b")));
-    let err = adapter.attempt(request(None)).await.err().expect("rejected");
-    assert_eq!(err.kind, ErrorKind::Auth);
-    assert!(err.reauth_required);
-    assert_eq!(http.seen.lock().unwrap().len(), 2, "one replay, never more");
-}
-
 struct Refreshing(Arc<std::sync::atomic::AtomicUsize>);
 impl ModelFactsSource for Refreshing {
     fn facts(&self, _: &str) -> ModelFacts {
@@ -691,6 +678,7 @@ async fn an_oauth_http_401_ends_the_turn_when_the_renewed_credential_is_refused_
     let adapter = adapter(TransportKind::Http1, http.clone(), ScriptedDial::with(vec![]), credentials.clone());
     let err = adapter.attempt(request(None)).await.err().expect("rejected twice");
     assert_eq!((err.status, err.reauth_required), (Some(401), true));
+    assert_eq!(err.kind, ErrorKind::Auth);
     let seen = http.seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
     assert_eq!((header(&seen[0].headers, "authorization"), header(&seen[1].headers, "authorization")), (Some("Bearer old"), Some("Bearer new")));

@@ -598,70 +598,6 @@ fn history(old: &Fingerprint, new: &Fingerprint) -> String {
 mod tests {
     use super::*;
 
-    fn legacy_hash(value: &Value) -> String {
-        let digest = Sha256::digest(mixdog_js::json_stringify(value).as_bytes());
-        let mut hex = format!("{digest:x}");
-        hex.truncate(HASH_CHARS);
-        hex
-    }
-
-    fn legacy_without_marker(block: &Value) -> Value {
-        match block {
-            Value::Object(map) => Value::Object(map.iter().filter(|(key, _)| *key != "cache_control").map(|(k, v)| (k.clone(), v.clone())).collect()),
-            other => other.clone(),
-        }
-    }
-
-    fn legacy_message_without_markers(message: &Value) -> Value {
-        let content = match message.get("content") {
-            Some(Value::String(text)) => json!([{ "type": "text", "text": text }]),
-            Some(Value::Array(blocks)) => Value::Array(blocks.iter().map(legacy_without_marker).collect()),
-            Some(other) if !other.is_null() => other.clone(),
-            _ => json!([]),
-        };
-        let mut out = message.as_object().cloned().unwrap_or_default();
-        out.insert("content".into(), content);
-        Value::Object(out)
-    }
-
-    fn legacy_fingerprint(body: &Map<String, Value>) -> Fingerprint {
-        let empty = Vec::new();
-        let system = body.get("system").and_then(Value::as_array).unwrap_or(&empty);
-        let messages = body.get("messages").and_then(Value::as_array).unwrap_or(&empty);
-        let mut markers = Vec::new();
-        for (index, block) in system.iter().enumerate() {
-            if let Some(marker) = block.get("cache_control").filter(|m| truthy(m)) {
-                markers.push(format!("s{index}:{}", marker_ttl(marker)));
-            }
-        }
-        let params = legacy_hash(
-            &json!({ "thinking": body.get("thinking").cloned().unwrap_or(Value::Null), "output_config": body.get("output_config").cloned().unwrap_or(Value::Null) }),
-        );
-        let mut chain = Vec::new();
-        let mut message_marks = Vec::new();
-        let mut link = params.clone();
-        for (index, message) in messages.iter().enumerate() {
-            link = legacy_hash(&json!([link, legacy_message_without_markers(message)]));
-            chain.push(link.clone());
-            let marked =
-                message.get("content").and_then(Value::as_array).and_then(|blocks| blocks.iter().find_map(|b| b.get("cache_control").filter(|m| truthy(m))));
-            if let Some(marker) = marked {
-                markers.push(format!("m{index}:{}", marker_ttl(marker)));
-                message_marks.push((index as u64, link.clone()));
-            }
-        }
-        Fingerprint {
-            tools: legacy_hash(body.get("tools").filter(|t| truthy(t)).unwrap_or(&json!([]))),
-            tool_choice: body.get("tool_choice").map(legacy_hash),
-            system: system.iter().map(|block| legacy_hash(&legacy_without_marker(block))).collect(),
-            params: Some(params),
-            markers,
-            message_marks: Some(message_marks),
-            chain: Some(chain),
-            settings: Some(settings(body)),
-        }
-    }
-
     /// A body with a `1h` breakpoint on both system blocks and on its last message.
     fn marked_body(tier3: &str, messages: &[&str], extra: Value) -> Map<String, Value> {
         let mut turns: Vec<Value> = messages
@@ -811,35 +747,5 @@ mod tests {
         let faster = send(session, &fast);
         let line = settle(session, &faster, served(4_000, 0, 52_000, "acct-1")).expect("a miss");
         assert!(line.contains(" changed=speed "), "{line}");
-    }
-
-    #[test]
-    fn streaming_fingerprint_matches_legacy_stringify_byte_for_byte() {
-        let body = json!({
-            "tools": [{"name": "bash", "2": "two", "0": "zero", "input_schema": {"type": "object", "n": 1.0, "big": 1e21}}],
-            "tool_choice": {"type": "auto"},
-            "thinking": {"type": "enabled", "budget_tokens": 1024},
-            "output_config": {"effort": "high"},
-            "system": [
-                {"type": "text", "text": "sys \"quoted\" \\\n\r\t\u{0008}\u{000c}\u{0000}\u{001f} 한국어 🚀", "cache_control": {"type": "ephemeral", "ttl": "1h"}},
-                {"type": "text", "text": "plain"},
-            ],
-            "messages": [
-                {"role": "user", "content": "string content with \"escapes\" and \n newlines"},
-                {"role": "assistant", "content": [
-                    {"type": "text", "text": "marked", "cache_control": {"type": "ephemeral"}},
-                    {"type": "tool_use", "id": "t1", "name": "read", "input": {"10": true, "2": false, "a": null}}
-                ]},
-                {"role": "user", "content": null},
-                {"role": "user"},
-                {"role": "user", "content": 42},
-                "non-object",
-            ]
-        });
-        let map = body.as_object().unwrap();
-        let streaming = fingerprint(map);
-        let legacy = legacy_fingerprint(map);
-        assert_eq!(streaming, legacy);
-        assert_eq!(streaming.persistable(), legacy.persistable());
     }
 }

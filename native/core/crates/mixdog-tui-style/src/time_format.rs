@@ -105,13 +105,4 @@ mod tests {
         assert_eq!(format_duration(86_400_000.0, trimmed), "1d");
         assert_eq!(format_duration(7_500_000.0, leading), "2h");
     }
-
-    #[test]
-    fn nothing_to_show_is_empty() {
-        assert_eq!(format_duration(999.0, DurationOptions::default()), "");
-        assert_eq!(format_duration(f64::NAN, DurationOptions::default()), "");
-        assert_eq!(format_elapsed(-5.0), "");
-        assert_eq!(format_elapsed(f64::INFINITY), "");
-        assert_eq!(format_elapsed(61_000.0), "1m 1s");
-    }
 }

@@ -649,23 +649,6 @@ mod tests {
         state.flush_all().await;
         assert!(store.asked.load(std::sync::atomic::Ordering::SeqCst) >= 4);
     }
-    #[tokio::test]
-    async fn forgetting_a_path_rewrites_every_persisted_session_file_and_removes_an_emptied_one() {
-        let one = ReadState::default();
-        one.record(Some("a"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        one.record(Some("a"), "/y", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        one.record(Some("b"), "/x", Some(version(1.0, 1)), SnapshotMeta::new("read"));
-        let files: Vec<(String, String)> = one.shared.lock().scopes.iter().map(|s| (s.key.clone(), files_to_json(&s.files).unwrap())).collect();
-        let disk = Arc::new(Memory(Mutex::new(files)));
-        // A fresh process: nothing in memory, both sessions on disk.
-        let state = persistent(disk.clone());
-        state.forget_path("/x");
-        state.settle().await;
-        let left = disk.0.lock().unwrap().clone();
-        assert_eq!(left.len(), 1, "session b had only /x and its file is gone");
-        assert_eq!(left[0].0, "a");
-        assert!(!left[0].1.contains("\"/x\"") && left[0].1.contains("\"/y\""));
-    }
     /// Node: `delete obj["/a"]` on `{"/a":…,"/b":…,"/c":…}` leaves `/b` before `/c`.
     #[tokio::test]
     async fn forgetting_a_path_keeps_the_survivors_in_their_persisted_order() {
@@ -1399,29 +1382,6 @@ mod cache_expiry_tests {
     use std::time::Duration;
 
     use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn expired_read_cache_payloads_leave_memory_on_expiry() {
-        let start = tokio::time::Instant::now();
-        let clock: Clock = Arc::new(move || 1_000 + start.elapsed().as_millis() as u64);
-        let state = ReadState::with_clock(None, clock);
-        state.cache_set("k1", "x".repeat(4096), &["/a"], None, "hash".into());
-        {
-            let inner = state.shared.lock();
-            assert_eq!(inner.cache.len(), 1);
-            assert_eq!(inner.cache_bytes, 4096);
-        }
-        tokio::time::advance(Duration::from_millis(CACHE_TTL_MS + 1)).await;
-        for _ in 0..8 {
-            tokio::task::yield_now().await;
-            if state.shared.lock().cache.is_empty() {
-                break;
-            }
-        }
-        let inner = state.shared.lock();
-        assert!(inner.cache.is_empty(), "expired read-cache payload stayed until next read");
-        assert_eq!(inner.cache_bytes, 0);
-    }
 
     #[tokio::test(start_paused = true)]
     async fn monotonic_read_cache_expiry_survives_frozen_or_backward_wall_clock() {

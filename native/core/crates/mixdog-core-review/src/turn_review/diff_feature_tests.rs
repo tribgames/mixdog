@@ -41,6 +41,11 @@ fn a_spent_budget_gives_the_whole_replacement_hunk_and_says_it_is_not_exact() {
         set.hunks.iter().map(hunk_json).collect::<Vec<_>>(),
         [json!({ "oldStart": 1, "oldLines": 7, "newStart": 1, "newLines": 7, "lines": [" a", " b", " c", "-d", "+X", " e", " f", " g"] })]
     );
+    let nothing_common = differ.hunks("a\nb\nc\n", "c\nb\na\n", &mut budget, [None, None]);
+    assert_eq!(
+        (nothing_common.exact, nothing_common.hunks.iter().map(hunk_json).collect::<Vec<_>>()),
+        (false, vec![json!({ "oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 3, "lines": ["-a", "-b", "-c", "+c", "+b", "+a"] })])
+    );
     let created = differ.hunks("", "new\n", &mut budget, [None, None]);
     assert_eq!(
         (created.exact, created.hunks.iter().map(hunk_json).collect::<Vec<_>>()),
@@ -248,4 +253,10 @@ fn node_path_functions_resolve_and_relate_paths_by_platform_rules() {
     assert!(nodepath::is_absolute(Style::Posix, "/a/b") && nodepath::is_absolute(Style::Win32, "c:\\A\\B"));
     assert_eq!(nodepath::resolve(Style::Posix, &["/a/b"]), "/a/b");
     assert_eq!(nodepath::resolve(Style::Win32, &["c:\\A\\B"]), "c:\\A\\B");
+    assert_eq!(nodepath::resolve(Style::Posix, &["/a/b", "../c"]), "/a/c");
+    assert_eq!(nodepath::resolve(Style::Posix, &["/a", "/b", "c"]), "/b/c", "an absolute part restarts");
+    assert_eq!(nodepath::resolve(Style::Win32, &["C:\\a", "..\\b"]), "C:\\b");
+    assert!(!nodepath::is_absolute(Style::Posix, "x"));
+    assert!(nodepath::is_absolute(Style::Win32, "\\\\server\\share\\x"));
+    assert!(!nodepath::is_absolute(Style::Win32, "C:x") && !nodepath::is_absolute(Style::Win32, "x\\y"));
 }

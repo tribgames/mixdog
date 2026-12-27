@@ -131,15 +131,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_internal_agents_are_hidden() {
-        let hidden = hidden_agents();
-        for name in ["explore-agent", "cycle1-agent", "title-agent"] {
-            assert!(hidden.contains(name), "{name}");
-        }
-        assert!(!hidden.contains("worker"));
-    }
-
-    #[test]
     fn every_system_file_of_the_asset_is_embedded() {
         let raw: serde_json::Value = serde_json::from_str(super::AGENTS).unwrap();
         for entry in raw["agents"].as_array().unwrap() {
@@ -176,5 +167,6 @@ mod tests {
         assert!(super::hidden_agent("").is_none());
         let names = hidden_agents();
         assert!(["explore-agent", "cycle1-agent", "title-agent"].iter().all(|name| names.contains(*name)));
+        assert!(!names.contains("worker"));
     }
 }

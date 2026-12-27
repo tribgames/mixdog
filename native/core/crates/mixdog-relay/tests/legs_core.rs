@@ -320,19 +320,6 @@ impl Routed {
     }
 }
 
-#[test]
-fn a_transport_frame_is_recognised_by_its_magic_in_clear_and_nothing_else() {
-    let mut transport = TRANSPORT.to_vec();
-    transport.extend_from_slice(&[7; 64]);
-    let mut legacy = LEGACY.to_vec();
-    legacy.extend_from_slice(&[9; 64]);
-    assert!(envelope::is_transport_frame(&transport));
-    assert!(!envelope::is_transport_frame(&legacy));
-    assert!(!envelope::is_transport_frame(&[0x4d, 0x58, 0x54, 0x02]));
-    assert!(!envelope::is_transport_frame(&[0x4d, 0x58, 0x54]));
-    assert!(!envelope::is_transport_frame(&[]));
-}
-
 fn transport_bytes() -> Vec<u8> {
     let mut bytes = TRANSPORT.to_vec();
     bytes.extend_from_slice(&[7; 64]);

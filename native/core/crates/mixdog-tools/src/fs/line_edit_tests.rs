@@ -383,24 +383,6 @@ async fn a_long_run_of_written_lines_shows_its_ends_and_only_they_count_as_shown
 }
 
 #[tokio::test]
-async fn a_line_shown_truncated_is_refused_once_shown_whole_and_the_same_call_under_the_refusals_tag_applies() {
-    let long = "z".repeat(2_500);
-    let s = session(&[("a.txt", format!("l1\n{long}\nl3\n").as_str())], true);
-    let read = s.read("a.txt").await;
-    assert!(read.contains("[line truncated:"), "{read}");
-    let view = tag(&read);
-    let edits = json!([{ "lines": [1, 2], "text": "short" }]);
-    let (failed, out) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && out.contains("line 2 of #") && out.contains("shown truncated") && out.contains(&format!("\n2\t{long}\n")), "{out}");
-    assert_eq!(s.disk("a.txt"), format!("l1\n{long}\nl3\n"));
-    let (failed, again) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && again.contains("shown truncated"), "what the refusal showed is not added to the view the call named: {again}");
-    let (failed, out) = s.lines("a.txt", &tag(&out), edits).await;
-    assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "short\nl3\n");
-}
-
-#[tokio::test]
 async fn a_line_shown_whole_at_another_number_and_truncated_at_its_own_is_not_taken_as_shown_whole() {
     let long = "z".repeat(2_500);
     let s = session(&[("a.txt", format!("l1\n{long}\nl3\nl4\n").as_str())], true);
@@ -837,10 +819,14 @@ async fn a_caller_that_does_not_number_its_responses_gets_no_edit_without_a_view
 async fn a_long_results_tag_stands_below_its_rows_where_no_preview_holds_it_and_only_that_tag_takes_them() {
     let long = "z".repeat(50_500);
     let s = session(&[("a.txt", format!("l1\n{long}\nl3\n").as_str())], true);
-    let view = tag(&s.read("a.txt").await);
-    let edits = json!([{ "lines": [2, 2], "text": "two" }]);
+    let read = s.read("a.txt").await;
+    assert!(read.contains("[line truncated:"), "{}", read.len());
+    let view = tag(&read);
+    let edits = json!([{ "lines": [1, 2], "text": "two" }]);
     let (failed, refused) = s.lines("a.txt", &view, edits.clone()).await;
-    assert!(failed && refused.contains(&format!("\n2\t{long}\n")), "the row fits the refusal's budget: {}", refused.len());
+    assert!(failed && refused.contains("line 2 of #") && refused.contains("shown truncated"), "{}", refused.len());
+    assert!(refused.contains(&format!("\n2\t{long}\n")), "the row fits the refusal's budget: {}", refused.len());
+    assert_eq!(s.disk("a.txt"), format!("l1\n{long}\nl3\n"), "nothing was applied");
     let shown = tag(&refused);
     assert!(refused.find(&format!("[a.txt#{shown}]")) > refused.find(&format!("\n2\t{long}")), "the tag stands below the rows");
     assert!(!in_preview(&refused, &shown), "a preview of the refusal names no view");
@@ -850,7 +836,7 @@ async fn a_long_results_tag_stands_below_its_rows_where_no_preview_holds_it_and_
     assert!(failed && !again.contains("Updated"), "nor does an edit without a view");
     let (failed, out) = s.lines("a.txt", &shown, edits).await;
     assert!(!failed, "{out}");
-    assert_eq!(s.disk("a.txt"), "l1\ntwo\nl3\n");
+    assert_eq!(s.disk("a.txt"), "two\nl3\n");
     let (failed, out) = s.lines("a.txt", &tag(&out), json!([{ "lines": [1, 1], "text": format!("{long}\none") }])).await;
     assert!(!failed && !in_preview(&out, &tag(&out)), "an edit's result too: {out}");
 }

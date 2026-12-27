@@ -136,7 +136,7 @@ mod tests {
         assert!(!full.compact && full.hint && full.label == URL && full.rows == wrapped_detail_rows(URL, 40) + 1);
         let hinted = sign_in_url_layout(URL, 40, 2);
         assert_eq!((hinted.compact, hinted.rows, hinted.hint), (true, 2, true));
-        assert!(hinted.label.ends_with('\u{2026}'));
+        assert!(hinted.label.chars().count() <= 40 && hinted.label.ends_with('\u{2026}'));
         let bare = sign_in_url_layout(URL, 40, 1);
         assert_eq!((bare.compact, bare.rows, bare.hint), (true, 1, false));
         let none = sign_in_url_layout(URL, 40, 0);

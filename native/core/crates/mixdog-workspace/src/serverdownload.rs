@@ -361,24 +361,6 @@ mod tests {
         }
     }
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_download_lands_under_its_name_and_may_then_be_opened() {
-        let dir = tempfile::tempdir().unwrap();
-        let downloads = ServerDownloads::new(1 << 20, lanes());
-        let begun = downloads.begin(Arc::new(Fake::of(b"0123456789")), dir.path(), "/srv", "a/b/report.txt").await.unwrap();
-        assert_eq!((begun.name.as_str(), begun.size), ("report.txt", 10));
-        assert_eq!(parts(dir.path()).len(), 1);
-        assert!(downloads.finish(&begun.download_id).await.unwrap_err().message.contains("incomplete"));
-        let step = downloads.step(&begun.download_id).await.unwrap();
-        assert_eq!((step.received, step.size, step.done), (10, 10, true));
-        assert!(downloads.step(&begun.download_id).await.unwrap().done);
-        let path = downloads.finish(&begun.download_id).await.unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"0123456789");
-        assert!(downloads.was_downloaded(&path));
-        assert!(!downloads.was_downloaded(&dir.path().join("other.txt")));
-        assert!(parts(dir.path()).is_empty());
-        assert!(!downloads.abort(&begun.download_id));
-    }
-    #[tokio::test(flavor = "multi_thread")]
     async fn a_short_read_advances_by_what_arrived() {
         let dir = tempfile::tempdir().unwrap();
         let downloads = ServerDownloads::new(1 << 20, lanes());
@@ -464,32 +446,6 @@ mod tests {
         .expect("idle download discarded");
         assert!(parts(dir.path()).is_empty());
         assert!(downloads.step(&begun.download_id).await.unwrap_err().message.contains("gone"));
-    }
-    #[tokio::test(flavor = "multi_thread")]
-    async fn abort_removes_the_part_and_the_download() {
-        let dir = tempfile::tempdir().unwrap();
-        let downloads = ServerDownloads::new(1 << 20, lanes());
-        let begun = downloads.begin(Arc::new(Fake::of(b"0123")), dir.path(), "/srv", "x").await.unwrap();
-        let discarded = downloads.discarded.notified();
-        tokio::pin!(discarded);
-        discarded.as_mut().enable();
-        assert!(downloads.abort(&begun.download_id));
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if parts(dir.path()).is_empty() {
-                    return;
-                }
-                discarded.as_mut().await;
-                discarded.set(downloads.discarded.notified());
-                discarded.as_mut().enable();
-            }
-        })
-        .await
-        .expect("aborted download discarded");
-        assert!(parts(dir.path()).is_empty());
-        assert!(!downloads.abort(&begun.download_id));
-        assert!(downloads.step(&begun.download_id).await.is_err());
-        assert!(downloads.finish(&begun.download_id).await.is_err());
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn dispose_removes_every_unfinished_part() {

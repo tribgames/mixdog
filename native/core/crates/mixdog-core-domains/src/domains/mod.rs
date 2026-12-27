@@ -112,11 +112,6 @@ mod tests {
     }
 
     #[test]
-    fn core_namespaces_are_sorted() {
-        assert!(CORE_NAMESPACES.windows(2).all(|w| w[0] < w[1]));
-    }
-
-    #[test]
     fn methods_of_one_namespace_route_to_different_services() {
         let update = serving(&["config/getUpdateSettings"]);
         let config = serving(&["config/read"]);

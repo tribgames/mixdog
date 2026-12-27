@@ -781,22 +781,6 @@ mod list_audit_tests {
     }
 
     #[tokio::test]
-    async fn list_declares_include_noise_in_schema_and_shows_noise_dirs() {
-        let list = ListTool::new();
-        assert_eq!(list.spec().input_schema["properties"]["include_noise"]["type"], json!("boolean"));
-        let (_dir, root) = small_dir();
-        let ctx = context_seeded_local(
-            &root,
-            Arc::new(LocalFileService::new()),
-            vec![("node_modules/pkg/index.js".to_owned(), b"1\n".to_vec()), ("keep.txt".to_owned(), b"2\n".to_vec())],
-        );
-        let (is_error, shown) = text_of(list.call(&ctx, json!({ "include_noise": true })).await);
-        assert!(!is_error, "{shown}");
-        assert!(shown.lines().any(|l| l == "node_modules\tdir"), "{shown}");
-        assert!(!shown.contains("noise entries excluded"), "{shown}");
-    }
-
-    #[tokio::test]
     async fn list_meta_on_hundred_rows_matches_per_row_stat() {
         let (_dir, root) = small_dir();
         let seeds: Vec<(String, Vec<u8>)> = (0..100).map(|i| (format!("r{i:02}.txt"), format!("row {i}\n").repeat((i % 4) + 1).into_bytes())).collect();

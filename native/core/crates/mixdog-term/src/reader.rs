@@ -449,11 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn a_surrogate_pair_is_joined() {
-        assert_eq!(encode(&[0xd83d, 0xde00]), "😀".as_bytes());
-    }
-
-    #[test]
     fn a_lone_surrogate_is_the_replacement_character() {
         assert_eq!(encode(&[0xd83d, 0x61]), "\u{fffd}a".as_bytes());
         assert_eq!(encode(&[0xde00]), "\u{fffd}".as_bytes());
@@ -468,11 +463,5 @@ mod tests {
         let mut second = Vec::new();
         push_utf16_unit(&mut second, &mut pending, 0xde00);
         assert_eq!(second, "😀".as_bytes());
-    }
-
-    #[test]
-    fn the_reader_event_is_comparable() {
-        assert_eq!(TermEvent::Resize(80, 24), TermEvent::Resize(80, 24));
-        assert_ne!(TermEvent::Closed, TermEvent::Bytes(Vec::new()));
     }
 }

@@ -232,7 +232,15 @@ pub trait ComputerSessions: Send + Sync {
 
 #[cfg(test)]
 mod tests {
+    use super::ComputerAction;
     use super::CoordinateSpace;
+
+    #[test]
+    fn every_action_is_read_back_from_its_wire_name() {
+        for action in ComputerAction::ALL {
+            assert_eq!(ComputerAction::from_wire(action.wire_name()), Some(action));
+        }
+    }
 
     #[test]
     fn coordinate_space_declares_gemini_models_and_leaves_others_as_frame_pixels() {

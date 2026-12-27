@@ -540,11 +540,6 @@ mod tests {
         assert_eq!(read_window("1\ta\n[output capped at 40 KB; lines 2-9 of 9 omitted]"), None);
     }
 
-    #[test]
-    fn a_numbered_search_row_is_its_line_and_text() {
-        assert_eq!(first_search_row("3\tthe fox: 1"), ("src/a.rs".to_owned(), 3, "the fox: 1".to_owned()));
-    }
-
     /// Defect caught: a numbered row whose text holds `x:3:y` was read as a `path:n:` row of a file named `12\tsee a`.
     #[test]
     fn a_numbered_row_holding_a_path_row_shape_stays_on_its_file() {

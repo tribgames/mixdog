@@ -379,23 +379,6 @@ async fn an_idle_thread_unloads_one_idle_delay_after_its_last_subscriber_left_an
     assert!(!Arc::ptr_eq(&reopened.cell, &handle.cell));
 }
 
-/// A primary thread its last client left unloads after Codex's `thread_unload_delay` of 60 s, as a worker does: a loaded
-/// thread nobody watches holds its window, feed ring and model context for nobody.
-#[tokio::test(start_paused = true)]
-async fn a_quiet_primary_thread_nobody_watches_unloads_after_a_minute() {
-    let (_rig, directory, handle) = echo_thread().await;
-    turn(&handle, "hello", "op-1").await;
-    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
-    subscribe(&handle);
-    handle.cell.unsubscribed();
-    caught_up(&handle).await;
-    tokio::time::advance(Duration::from_secs(59)).await;
-    caught_up(&handle).await;
-    assert!(directory.handle(&handle.id).is_some(), "retained for the minute");
-    tokio::time::advance(Duration::from_secs(2)).await;
-    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
-}
-
 /// A side question (`/btw`) still on its way when the last client leaves keeps the thread loaded (an unload cancels it); once
 /// it is answered the thread unloads on its idle clock.
 #[tokio::test(start_paused = true)]

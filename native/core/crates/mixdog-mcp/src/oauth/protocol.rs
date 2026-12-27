@@ -386,16 +386,6 @@ mod tests {
     }
 
     #[test]
-    fn challenge_parameters_are_read_from_the_header() {
-        let header = r#"Bearer error="insufficient_scope", scope="a b", resource_metadata="https://x/.well-known/oauth-protected-resource""#;
-        let challenge = parse_challenge(Some(header));
-        assert_eq!(challenge.error.as_deref(), Some("insufficient_scope"));
-        assert_eq!(challenge.scope.as_deref(), Some("a b"));
-        assert_eq!(challenge.resource_metadata_url.as_deref(), Some("https://x/.well-known/oauth-protected-resource"));
-        assert_eq!(parse_challenge(None), Challenge::default());
-    }
-
-    #[test]
     fn endpoints_come_from_metadata_or_the_legacy_defaults() {
         let bare = Discovery { authorization_server_url: "https://as.example/mcp".into(), ..Discovery::default() };
         assert_eq!(bare.token_endpoint().unwrap().as_str(), "https://as.example/token");

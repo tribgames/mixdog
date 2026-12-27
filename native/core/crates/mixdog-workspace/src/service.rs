@@ -1338,15 +1338,21 @@ mod serverdownload_calls {
             let begun = call(&service, "transfer/serverDownload/begin", begin_params(&downloads, "s1", "a/report.txt")).await.unwrap();
             assert_eq!((begun["name"].as_str(), begun["size"].as_u64()), (Some("report.txt"), Some(10)));
             let id = begun["downloadId"].as_str().unwrap().to_owned();
+            assert_eq!(parts(&downloads), 1);
+            let early = call(&service, "transfer/serverDownload/finish", json!({ "downloadId": id })).await.unwrap_err();
+            assert!(format!("{early:?}").contains("incomplete"), "{early:?}");
             let stepped = call(&service, "transfer/serverDownload/step", json!({ "downloadId": id })).await.unwrap();
             assert_eq!((stepped["received"].as_u64(), stepped["size"].as_u64(), stepped["done"].as_bool()), (Some(10), Some(10), Some(true)));
+            let again = call(&service, "transfer/serverDownload/step", json!({ "downloadId": id })).await.unwrap();
+            assert_eq!(again["done"], json!(true));
             let finished = call(&service, "transfer/serverDownload/finish", json!({ "downloadId": id })).await.unwrap();
             paths.push(finished["path"].as_str().unwrap().to_owned());
+            assert_eq!(parts(&downloads), 0);
+            assert_eq!(call(&service, "transfer/serverDownload/abort", json!({ "downloadId": id })).await.unwrap(), json!(false));
         }
         assert_eq!(paths[0], downloads.join("report.txt").to_string_lossy());
         assert_eq!(paths[1], downloads.join("report (2).txt").to_string_lossy());
         assert_eq!(std::fs::read(&paths[1]).unwrap(), b"0123456789");
-        assert_eq!(parts(&downloads), 0);
         assert_eq!(call(&service, "transfer/serverDownload/check", json!({ "path": paths[0] })).await.unwrap(), json!(true));
         let other = downloads.join("other.txt").to_string_lossy().into_owned();
         assert_eq!(call(&service, "transfer/serverDownload/check", json!({ "path": other })).await.unwrap(), json!(false));
@@ -1378,6 +1384,8 @@ mod serverdownload_calls {
         })
         .await
         .expect("the part file is still there");
+        assert!(call(&service, "transfer/serverDownload/step", json!({ "downloadId": id })).await.is_err());
+        assert!(call(&service, "transfer/serverDownload/finish", json!({ "downloadId": id })).await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

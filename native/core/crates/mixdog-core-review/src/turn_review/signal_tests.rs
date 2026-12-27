@@ -168,30 +168,6 @@ impl Script {
     }
 }
 
-/// A wait for a delivery that never ends fails by assertion, naming what it waited for, once its deadline passes.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_delivery_that_never_ends_fails_the_wait() {
-    let dir = tempfile::tempdir().unwrap();
-    let world = world(dir.path());
-    let (release, held) = std::sync::mpsc::channel::<()>();
-    let held = Mutex::new(held);
-    world.shadow.on_review_changed(Arc::new(move || {
-        // Held until the test lets go; an error means the test is over.
-        let _ = held.lock().unwrap().recv();
-    }));
-    let shadow = world.shadow.clone();
-    let outcome = tokio::spawn(async move {
-        shadow.raise_review_signal();
-        shadow.review_signal_settled_within(std::time::Duration::from_millis(200)).await;
-    })
-    .await;
-    let failure = outcome.expect_err("the wait must fail while a listener never returns").into_panic();
-    let message = failure.downcast_ref::<String>().expect("the failure names what was awaited");
-    assert!(message.contains("onTurnReviewChanged listeners did not finish within"), "{message}");
-    release.send(()).unwrap();
-    world.shadow.review_signal_settled().await;
-}
-
 /// A burst of signals within one task is one delivery to every listener registered by then, on the multi-thread
 /// runtime production uses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -265,10 +241,11 @@ async fn play(scenario: &Value) -> Vec<Value> {
 }
 
 /// A file edited through the real edit tool inside a turn of a Git workspace tells clients to read the review again: the core's own
-/// listeners are called, and one `reviewDiff` section frame reaches an attached app feed.
+/// listeners are called, and one `reviewDiff` section frame reaches an attached app feed. Once the turn is completed, its change is
+/// listed, undone and applied again, file contents and all, each answering the revision the next must name.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a real directory and a real git")]
-async fn an_edit_inside_a_turn_of_a_git_workspace_calls_the_review_listeners_and_publishes_a_review_diff_frame() {
+async fn an_edit_inside_a_turn_of_a_git_workspace_is_signalled_then_listed_undone_and_applied_again() {
     let dir = tempfile::tempdir().unwrap();
     // The path a person names: the canonical one without Windows' verbatim prefix, which the write guard reads as a share.
     let workspace = std::path::PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("ws");
@@ -283,7 +260,7 @@ async fn an_edit_inside_a_turn_of_a_git_workspace_calls_the_review_listeners_and
         counted.fetch_add(1, Ordering::SeqCst);
     }));
     let cwd = workspace.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-    world.review.begin_turn(&cwd, "s1", mixdog_core_api::turn_review::TurnOpen { checkpoint_id: "c1".into() }).await.expect("a turn");
+    let token = world.review.begin_turn(&cwd, "s1", mixdog_core_api::turn_review::TurnOpen { checkpoint_id: "c1".into() }).await.expect("a turn");
     let ctx = context(&world, &workspace, "s1", 1);
     let outcome = EditTool::new()
         .with_state(world.state.clone())
@@ -295,25 +272,8 @@ async fn an_edit_inside_a_turn_of_a_git_workspace_calls_the_review_listeners_and
     assert!(called.load(Ordering::SeqCst) >= 1, "the edit raised no review signal");
     let frames = tap.notifications_until(|seen| seen.iter().any(|frame| frame.to_string().contains("reviewDiff"))).await;
     assert!(frames.iter().any(|frame| frame.to_string().contains("reviewDiff")), "{frames:?}");
-}
 
-/// A completed turn's change is listed, undone and applied again, file contents and all, each answering the revision the next must name.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test setup: a real directory and a real git")]
-async fn a_completed_turns_change_is_listed_undone_and_applied_again() {
-    let dir = tempfile::tempdir().unwrap();
-    // The path a person names: the canonical one without Windows' verbatim prefix, which the write guard reads as a share.
-    let workspace = std::path::PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("ws");
-    super::tests::copy_tree(&super::tests::plain_empty_git_repo_template().join("repo"), &workspace);
     let file = workspace.join("a.txt");
-    std::fs::write(&file, "one\ntwo\n").unwrap();
-    let world = world(&dir.path().join("data"));
-    let cwd = workspace.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
-    let token = world.review.begin_turn(&cwd, "s1", mixdog_core_api::turn_review::TurnOpen { checkpoint_id: "c1".into() }).await.expect("a turn");
-    let ctx = context(&world, &workspace, "s1", 1);
-    let outcome =
-        EditTool::new().with_state(world.state.clone()).call(&ctx, serde_json::json!({ "file_path": file, "old_string": "one", "new_string": "uno" })).await;
-    assert!(outcome.is_ok(), "{outcome:?}");
     assert!(world.review.complete_turn("s1", Some(&token)).await);
 
     let read = mixdog_core_api::turn_review::ChangesRead { checkpoint_id: "c1".into(), patch: false, file: None };

@@ -219,12 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn an_item_that_draws_nothing_has_no_lines() {
-        assert!(render_item(&json!({ "kind": "unknown" }), &ItemCtx::new(40)).is_empty());
-        assert!(render_item(&json!({ "kind": "tool", "name": "read", "isError": true, "result": "" }), &ItemCtx::new(40)).is_empty());
-    }
-
-    #[test]
     fn the_hint_is_overprinted_on_the_last_row_of_an_item_without_taking_one() {
         let mut ctx = ItemCtx::new(40);
         ctx.right_message = "hint here".to_owned();

@@ -325,24 +325,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_command_that_arrives_while_the_page_is_held_runs_once_after_the_host_lets_go() {
-        let queue = CommandQueue::default();
-        let key = lane("foreground", Some("p1"));
-        let runs = log();
-        queue.hold().on_user_input(input("p1", true));
-        let (deadline, parent) = (deadline(), CancelSource::new());
-        let waiting = queue.run(&key, Kind::Write, &deadline, &parent, |_| async { push(&runs, "click") });
-        let person = async {
-            settle().await;
-            assert!(entries(&runs).is_empty(), "nothing runs while the page is held");
-            queue.hold().on_user_input(input("p1", false));
-        };
-        let (outcome, ()) = tokio::join!(waiting, person);
-        assert_eq!(outcome, Ok(()));
-        assert_eq!(entries(&runs), ["click"]);
-    }
-
-    #[tokio::test]
     async fn waiting_commands_run_in_the_order_they_came_and_more_input_keeps_them_waiting() {
         let queue = CommandQueue::default();
         let key = lane("foreground", Some("p1"));

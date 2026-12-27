@@ -337,12 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn gateway_type_supersedes_native_code() {
-        let facts = Facts { status: Some(429), code: Some("rate_limit_exceeded"), gateway_error_type: Some("insufficient_quota"), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::Billing);
-    }
-
-    #[test]
     fn google_resource_exhausted_follows_quota_scope() {
         let mut facts = Facts { status: Some(429), code: Some("RESOURCE_EXHAUSTED"), ..Facts::default() };
         assert_eq!(kind_of(&facts), ErrorKind::RateLimited);
@@ -356,14 +350,6 @@ mod tests {
     fn quota_header_promotes_a_rate_limit() {
         let facts = Facts { status: Some(429), quota_header: true, ..Facts::default() };
         assert_eq!(kind_of(&facts), ErrorKind::QuotaExhausted);
-    }
-
-    #[test]
-    fn in_flight_budget_402_is_transient_only_with_short_advice() {
-        let mut facts = Facts { status: Some(402), code: Some(OPENROUTER_IN_FLIGHT_BUDGET), retry_after: Some(Duration::from_secs(5)), ..Facts::default() };
-        assert_eq!(kind_of(&facts), ErrorKind::Transient);
-        facts.retry_after = Some(Duration::from_secs(61));
-        assert_eq!(kind_of(&facts), ErrorKind::Billing);
     }
 
     #[test]

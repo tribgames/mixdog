@@ -156,14 +156,4 @@ mod tests {
         let text = list_tabs_text(&pages, None);
         assert!(!text.contains("abc123") && !text.contains(":pw@"), "{text}");
     }
-
-    #[test]
-    fn closing_says_what_was_closed_or_why_not() {
-        assert_eq!(closed_background_tab("p9"), "Closed background tab \"p9\".");
-        assert_eq!(
-            visible_tab_close_refusal("p1"),
-            "\"p1\" is the visible tab, which stays with the browser panel; navigate it elsewhere, or call hide to put the panel away."
-        );
-        assert_eq!(unknown_background_tab("zz"), "unknown background tab \"zz\"; call list_tabs");
-    }
 }

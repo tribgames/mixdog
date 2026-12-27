@@ -212,18 +212,15 @@ mod tests {
 
     /// The session actor's sources name no owner to Node's listener: all loaded threads re-read.
     #[test]
-    fn the_session_actors_signals_reach_every_loaded_thread() {
+    fn the_session_actors_signals_and_a_worker_index_write_reach_every_loaded_thread() {
         use mixdog_core_session::session::agent_activity::AgentSignals;
         let sink = Arc::new(Sink(vec!["a", "b"], Mutex::default()));
         let activity = AgentActivity::new(sink.clone());
         activity.approval_wait("w");
         activity.session_record("w");
         assert_eq!(*sink.1.lock().unwrap(), ["a?", "b?", "a?", "b?"]);
-    }
 
-    /// A worker-index write names no owner: all loaded threads re-read.
-    #[test]
-    fn a_worker_index_write_reaches_every_loaded_thread() {
+        // A worker-index write names no owner: all loaded threads re-read.
         let sink = Arc::new(Sink(vec!["a", "b"], Mutex::default()));
         let signals = AgentActivity::new(sink.clone()).signals();
         signals.worker_rows("w");

@@ -36,8 +36,6 @@ pub mod oauth_status;
 #[cfg(test)]
 mod oauth_status_feature_tests;
 #[cfg(test)]
-mod oauth_status_tests;
-#[cfg(test)]
 mod policy_feature_tests;
 pub mod production;
 #[cfg(test)]

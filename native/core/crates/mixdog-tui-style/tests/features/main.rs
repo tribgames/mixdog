@@ -7,7 +7,6 @@ use mixdog_tui_style::Key;
 use mixdog_tui_style::bridge::{StatuslineColors, normalize_statusline_ansi, statusline_footer_identity_changed};
 use mixdog_tui_style::color::{Style, Styler, rgb_to_ansi256};
 use mixdog_tui_style::color_level::{ColorEnvironment, ink_colorize};
-use mixdog_tui_style::figures;
 use mixdog_tui_style::palette::THEME_ALIASES;
 use mixdog_tui_style::spinner_verbs::{SPINNER_VERBS, mode_override_verb, spinner_verb_for, spinner_verb_in};
 use mixdog_tui_style::theme::{
@@ -209,16 +208,6 @@ fn the_terminal_background_is_osc_11_for_a_colour_and_osc_111_otherwise() {
     assert_eq!(terminal_background_sequence(&palette), "\x1b]111\x07");
 }
 
-#[test]
-fn the_glyphs_are_the_ones_the_transcript_draws() {
-    assert_eq!(figures::UP_ARROW, "\u{2191}");
-    assert_eq!(figures::DOWN_ARROW, "\u{2193}");
-    assert_eq!(figures::LEFT_ARROW, "\u{2190}");
-    assert_eq!(figures::RIGHT_ARROW, "\u{2192}");
-    assert_eq!(figures::BULLET_OPERATOR, "\u{00b7}");
-    assert!(["\u{25cf}", "\u{23fa}"].contains(&figures::BLACK_CIRCLE));
-}
-
 // ---- the footer colour bridge -----------------------------------------------------------------------------------------------
 
 fn colors() -> StatuslineColors {
@@ -314,5 +303,6 @@ fn elapsed_labels_are_empty_under_a_second_and_compact_above() {
     assert_eq!(format_duration(f64::NAN, plain), "");
     assert_eq!(format_elapsed(-5.0), "");
     assert_eq!(format_elapsed(f64::NAN), "");
+    assert_eq!(format_elapsed(f64::INFINITY), "");
     assert_eq!(format_elapsed(61_000.0), "1m 1s");
 }

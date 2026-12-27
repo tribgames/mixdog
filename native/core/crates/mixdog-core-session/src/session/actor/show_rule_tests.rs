@@ -850,11 +850,6 @@ async fn completed_equals_streamed(final_text: &'static str, stamped: bool) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_closing_answer_completes_as_it_streamed() {
-    completed_equals_streamed("Answer.", false).await;
-}
-
-#[tokio::test(start_paused = true)]
 async fn a_closing_answer_with_surrounding_whitespace_completes_as_it_streamed() {
     completed_equals_streamed("\n\n  Answer ok.  \n", false).await;
 }

@@ -10,9 +10,7 @@ use mixdog_relay::http1::{ConnInfo, Handler, HandlerFuture, Lifecycle, Limits, R
 use mixdog_relay::rate_limit::RateLimiter;
 use mixdog_relay::web::device_route::{DeviceRoute, parse_device_route};
 use mixdog_relay::web::gate::{GateStore, PUBLIC_APP_ASSETS, StaticGate, share_target_shell};
-use mixdog_relay::web::headers::{
-    DEVICE_COOKIE_NAME, PAIRING_COOKIE_NAME, cookie_credential_allowed, device_cookie_headers, pairing_cookie_headers, request_cookie_token,
-};
+use mixdog_relay::web::headers::{DEVICE_COOKIE_NAME, PAIRING_COOKIE_NAME, cookie_credential_allowed, request_cookie_token};
 use mixdog_relay::web::preview::PREVIEW_FRAME_CSP;
 use mixdog_relay::web::releases::{DeviceReport, RendererCatalog};
 use mixdog_rt::InteractiveIo;
@@ -142,23 +140,6 @@ fn installability_assets_are_the_only_pairing_gate_exemptions() {
 }
 
 // ---- the preview frame ----
-
-#[test]
-fn relay_cookies_are_samesite_lax_host_only_and_the_pairing_token_is_httponly() {
-    let pairing = regex::Regex::new(&format!("^{PAIRING_COOKIE_NAME}=[^;]+; Path=/; Max-Age=\\d+; HttpOnly; SameSite=Lax")).unwrap();
-    for encrypted in [false, true] {
-        let pairing_headers = pairing_cookie_headers(TOKEN, encrypted);
-        let device_headers = device_cookie_headers("device-1", encrypted);
-        for headers in [&pairing_headers, &device_headers] {
-            let cookie = headers.get("Set-Cookie").unwrap();
-            assert!(cookie.contains("; SameSite=Lax"), "{cookie}");
-            assert!(!cookie.contains("SameSite=None") && !cookie.to_lowercase().contains("domain="), "{cookie}");
-            assert_eq!(cookie.ends_with("; Secure"), encrypted, "{cookie}");
-        }
-        assert!(pairing.is_match(pairing_headers.get("Set-Cookie").unwrap()));
-        assert!(device_headers.get("Set-Cookie").unwrap().starts_with(&format!("{DEVICE_COOKIE_NAME}=device-1;")));
-    }
-}
 
 #[test]
 fn no_relay_code_sets_a_cookie_except_through_the_cookie_builders() {

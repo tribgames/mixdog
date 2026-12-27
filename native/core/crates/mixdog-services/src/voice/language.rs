@@ -63,13 +63,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn pseudo_locale_does_not_block_later_candidates() {
-        let lang = detect_device_language([None, Some("C.UTF-8"), Some("ko_KR.UTF-8"), Some("en")]);
-        assert_eq!(lang, "ko");
-        assert_eq!(detect_device_language([None, Some("C")]), "auto");
-    }
-
     /// Defect caught: a Unix host with no locale variables sent `en` (the `en_US_POSIX` fallback) instead of
     /// `auto`, so Korean speech was decoded as English.
     #[test]

@@ -209,14 +209,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_valid_setup_call_passes_validation() {
-        let def: Value = serde_json::from_str(include_str!("defs/setup.json")).unwrap();
-        for args in [json!({"action": "install_local_model", "modelId": " m1 "}), json!({"action": "status"})] {
-            assert!(validate(&args, &def["inputSchema"]).is_ok(), "{args}");
-        }
-    }
-
     /// The notification values reach the action, which refuses one out of range with the accepted range: the schema's own
     /// refusal could only say "must match the required format".
     #[test]

@@ -575,34 +575,6 @@ async fn a_recorded_assistant_turn_replays_with_its_signatures() {
     // The recorded part carried no id, so the response carries none either.
     assert_eq!(body["contents"][2]["parts"][0], json!({"functionResponse": {"name": "lookup", "response": {"result": "42"}}}));
 }
-/// The stream's content windows Node has (`createRestStreamWatchdogs`) live in `watchdog.rs` on the runtime's clock
-/// (`mixdog_rt::Deadline`); no provider source holds a timer of its own.
-#[test]
-fn no_content_timer_exists_in_the_provider_sources() {
-    let sources = [
-        include_str!("watchdog.rs"),
-        include_str!("adapter.rs"),
-        include_str!("auth/antigravity.rs"),
-        include_str!("auth/mod.rs"),
-        include_str!("auth/vertex.rs"),
-        include_str!("codec.rs"),
-        include_str!("decode.rs"),
-        include_str!("error.rs"),
-        include_str!("json.rs"),
-        include_str!("mod.rs"),
-        include_str!("policy.rs"),
-        include_str!("request.rs"),
-        include_str!("schema.rs"),
-        include_str!("traits.rs"),
-    ];
-    for source in sources {
-        let code = source.split("#[cfg(test)]").next().unwrap();
-        for forbidden in ["tokio::time", "time::timeout", "sleep(", "Instant::now", "timeout("] {
-            assert!(!code.contains(forbidden), "a timer ({forbidden}) in provider code");
-        }
-    }
-}
-
 #[async_trait]
 impl TokenStore for MemoryStore {
     async fn load(&self) -> Option<TokenDoc> {

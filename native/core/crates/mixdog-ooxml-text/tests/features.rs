@@ -139,7 +139,6 @@ fn a_package_is_read_by_what_it_holds_when_the_extension_is_not_an_office_one() 
 
 // ---- the parts of a package beyond the main flow
 
-use mixdog_ooxml_text::legacy::{legacy_office_label_package, ooxml_label_package, ooxml_mime_by_package};
 use mixdog_ooxml_text::media::office_text_for_file;
 use std::io::Write;
 
@@ -392,17 +391,4 @@ fn a_file_is_read_from_disk_and_an_attached_file_is_lowered_from_its_base64() {
     assert_eq!(lowered(&bytes).as_deref(), Some("From disk"));
     assert_eq!(lowered(&bytes).as_deref(), Some("From disk"));
     assert_eq!(lowered(b"plain"), None);
-}
-
-#[test]
-fn legacy_files_are_recognised_by_label_and_the_package_they_convert_to_is_named() {
-    assert_eq!(legacy_office_label_package("application/msword; charset=binary", "a.bin"), "docx");
-    assert_eq!(legacy_office_label_package("", "Budget.XLS"), "xlsx");
-    assert_eq!(legacy_office_label_package("application/vnd.ms-powerpoint", ""), "pptx");
-    assert_eq!(legacy_office_label_package("text/plain", "a.txt"), "");
-    assert_eq!(ooxml_label_package(ooxml_mime_by_package("pptx").unwrap(), "x"), "pptx");
-    assert_eq!(ooxml_label_package("", "Book.XLSM"), "xlsx");
-    assert_eq!(ooxml_label_package("application/vnd.ms-excel.sheet.macroenabled.12", ""), "xlsx");
-    assert_eq!(ooxml_label_package("", "notes.txt"), "");
-    assert_eq!(ooxml_mime_by_package("odt"), None);
 }

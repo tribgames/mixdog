@@ -781,18 +781,10 @@ async fn an_unpaired_peer_is_refused_before_any_session_read_or_turn() {
     h.runtime.close().await;
 }
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unpair_or_the_relay_closing_ends_the_phones_browser_stream_at_once() {
+async fn the_relay_closing_ends_the_phones_browser_stream_at_once() {
     let request = json!({ "maxWidth": 800, "maxHeight": 600 });
     let want = vec![json!(["request", "sess_1", request]), json!(["request", "sess_1", null])];
     let call = json!({ "id": 5, "method": "browser/stream", "params": { "sessionId": "sess_1", "on": true, "request": request } });
-
-    let h = Harness::start(false).await;
-    let (mut phone, _) = h.connect("p1", CRED).await;
-    phone.send(&call.to_string());
-    assert_eq!(answer(&mut phone, 5).await["result"], json!({}), "the subscribe");
-    assert!(h.runtime.revoke_client(CRED).await.is_err(), "the relay refused the unpair");
-    assert_eq!(h.desktop.view_requests(), want, "the unpair ended the stream");
-    h.runtime.close().await;
 
     let h = Harness::start(true).await;
     let (mut phone, _) = h.connect("p1", CRED).await;

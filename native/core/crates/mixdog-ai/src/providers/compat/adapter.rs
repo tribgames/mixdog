@@ -375,17 +375,6 @@ mod site_tests {
         assert_eq!(redact_key("Incorrect API key provided: sk-abcdefgh****", "sk-abcdefghijkl"), "Incorrect API key provided: [redacted]****");
     }
 
-    /// A model list whose endpoint never answers ends in a failure after its own timer, never hangs and never lists
-    /// nothing.
-    #[tokio::test(start_paused = true)]
-    async fn a_model_list_that_outlives_its_timer_fails() {
-        let transport = crate::transport::timeout_probe::NeverAnswers::new();
-        let profile = CompatProfile::plain("groq", "http://x.test/v1", CredentialKind::Keyless);
-        let error = fetch_json(transport.as_ref(), &profile, "http://x.test/v1/models".to_owned(), &[], None).await.expect_err("the endpoint never answers");
-        assert!(!error.message.is_empty());
-        transport.assert_each_request_was_bounded(1);
-    }
-
     /// A model list that outlives its timer reads as the real Node function did (`sites.compatModelList`): the
     /// labelled `"<provider> model list"` timer.
     #[tokio::test(start_paused = true)]

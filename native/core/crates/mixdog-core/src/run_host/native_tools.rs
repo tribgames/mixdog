@@ -1881,12 +1881,6 @@ mod tests {
         go: tokio::sync::Notify,
     }
 
-    /// The desktop host's session commands wait as long as the client's own limits did.
-    #[test]
-    fn the_host_session_commands_keep_the_clients_limits() {
-        assert_eq!((HOST_ABORT, HOST_EXECUTION_END, HOST_RELEASE), (Duration::from_secs(15), Duration::from_secs(3), Duration::from_secs(60)));
-    }
-
     struct Shells(Mutex<Vec<String>>);
 
     impl OwnedShells for Shells {

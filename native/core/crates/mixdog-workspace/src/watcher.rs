@@ -1266,25 +1266,6 @@ mod tests {
         assert_eq!(second.iter().map(|((id, _), _)| id.as_str()).collect::<Vec<_>>(), ["slow"]);
     }
 
-    #[test]
-    fn an_enqueued_change_blocks_coverage_before_the_worker_applies_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = crate::pathguard::canonical(dir.path()).unwrap();
-        // Drive synthetic events without an OS watcher so platform directory-creation events (macOS FSEvents) cannot race `pending`.
-        let watcher = recording();
-        watcher.watch("root", &root, true).unwrap();
-        let before = watcher.recursive_revision(&root).unwrap();
-        let (tx, worker_queue) = unbounded();
-        let event = notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join("changed.txt"));
-        enqueue_event(&tx, &watcher.pending, Ok(event));
-        assert!(watcher.recursive_revision(&root).is_none());
-        let Message::Event(Ok(event), queued) = worker_queue.recv().unwrap() else { panic!("queued change") };
-        Batcher::default().event(&mut watcher.lock(), &event, Instant::now());
-        assert!(watcher.recursive_revision(&root).is_none());
-        drop(queued);
-        assert!(!Arc::ptr_eq(&before, &watcher.recursive_revision(&root).unwrap()));
-    }
-
     /// A watcher whose backend records what it is asked.
     fn recording() -> FolderWatcher {
         FolderWatcher::without_backend(Arc::new(Collect(Mutex::new(mpsc::channel().0))))

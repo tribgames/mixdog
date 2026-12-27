@@ -99,6 +99,7 @@ mod tests {
         assert_eq!(legacy_office_label_package("application/octet-stream", "deck.ppt"), "pptx");
         assert_eq!(legacy_office_label_package("", "deck.pptx"), "");
         assert_eq!(legacy_office_label_package("", ".doc"), "");
+        assert_eq!(legacy_office_label_package("application/vnd.ms-powerpoint", ""), "pptx");
     }
 
     #[test]
@@ -109,6 +110,7 @@ mod tests {
         assert_eq!(ooxml_label_package("", "a.xlsm"), "xlsx");
         assert_eq!(ooxml_label_package("", "a.pptx"), "pptx");
         assert_eq!(ooxml_label_package("text/plain", "a.txt"), "");
+        assert_eq!(ooxml_mime_by_package("odt"), None);
     }
 
     #[test]

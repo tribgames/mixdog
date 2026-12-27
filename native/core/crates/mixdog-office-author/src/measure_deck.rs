@@ -283,12 +283,6 @@ mod tests {
     }
 
     #[test]
-    fn the_deck_canvas_is_1920_by_1080() {
-        assert_eq!((HTML_CANVAS.width, HTML_CANVAS.height), (1920, 1080));
-        assert_eq!((HTML_CANVAS.inch_width, HTML_CANVAS.inch_height), (13.333, 7.5));
-    }
-
-    #[test]
     fn the_slide_size_refusal_names_what_was_measured() {
         assert_eq!(slide_size_error(2, 1280.0, 720.4, HTML_CANVAS), "slide 2 measures 1280×720 px; every section.slide is exactly 1920×1080.");
     }

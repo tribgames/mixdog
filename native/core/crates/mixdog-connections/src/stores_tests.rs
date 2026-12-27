@@ -403,20 +403,16 @@ async fn a_damaged_list_with_no_backup_starts_empty_but_keeps_its_bytes() {
     assert!(!aside(dir.path(), "ssh-hosts.json").is_empty());
 }
 #[tokio::test]
-async fn a_nul_filled_forward_file_loads_none_is_kept_aside_and_later_saves_persist() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path().join("port-forwards.json"), vec![0u8; 90]);
-    let store = PortForwardStore::new(&paths(dir.path()), io());
-    assert!(store.get("box").await.unwrap().is_empty());
-    assert!(!aside(dir.path(), "port-forwards.json").is_empty());
-    store.set("box", &[forward(3000)]).await.unwrap();
-    assert_eq!(PortForwardStore::new(&paths(dir.path()), io()).get("box").await.unwrap(), [forward(3000)]);
-}
-#[tokio::test]
-async fn truncated_forward_json_is_damage_too() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path().join("port-forwards.json"), "{\"version\":1,\"hosts\":{\"box\":[{\"remotePo");
-    assert!(PortForwardStore::new(&paths(dir.path()), io()).get("box").await.unwrap().is_empty());
+async fn a_nul_filled_or_truncated_forward_file_loads_none_is_kept_aside_and_later_saves_persist() {
+    for (damage, bytes) in [("nul-filled", vec![0u8; 90]), ("truncated", b"{\"version\":1,\"hosts\":{\"box\":[{\"remotePo".to_vec())] {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path().join("port-forwards.json"), bytes);
+        let store = PortForwardStore::new(&paths(dir.path()), io());
+        assert!(store.get("box").await.unwrap().is_empty(), "{damage}");
+        assert!(!aside(dir.path(), "port-forwards.json").is_empty(), "{damage}");
+        store.set("box", &[forward(3000)]).await.unwrap();
+        assert_eq!(PortForwardStore::new(&paths(dir.path()), io()).get("box").await.unwrap(), [forward(3000)], "{damage}");
+    }
 }
 #[tokio::test]
 async fn a_forward_save_keeps_the_replaced_list_which_a_damaged_file_is_restored_from() {
@@ -451,23 +447,17 @@ async fn a_forward_read_that_fails_is_not_remembered() {
     assert_eq!(store.get("box").await.unwrap(), [forward(8080)]);
 }
 #[tokio::test]
-async fn a_nul_filled_restore_list_reads_as_the_defaults_and_later_changes_persist() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path().join("server-windows.json"), vec![0u8; 120]);
-    let restore = WindowRestoreStore::new(&paths(dir.path()), io());
-    assert!(restore.enabled().await.unwrap());
-    assert!(!aside(dir.path(), "server-windows.json").is_empty());
-    restore.remember("box").await.unwrap();
-    assert_eq!(stored(dir.path(), "server-windows.json"), json!({ "version": 1, "enabled": true, "open": ["box"] }));
-    assert!(WindowRestoreStore::new(&paths(dir.path()), io()).enabled().await.unwrap());
-}
-#[tokio::test]
-async fn truncated_restore_json_is_damage_too() {
-    let dir = tempfile::tempdir().unwrap();
-    write(dir.path().join("server-windows.json"), "{\"version\":1,\"enabled\":false,\"op");
-    let restore = WindowRestoreStore::new(&paths(dir.path()), io());
-    restore.remember("box").await.unwrap();
-    assert_eq!(stored(dir.path(), "server-windows.json")["open"], json!(["box"]));
+async fn a_nul_filled_or_truncated_restore_list_reads_as_the_defaults_and_later_changes_persist() {
+    for (damage, bytes) in [("nul-filled", vec![0u8; 120]), ("truncated", b"{\"version\":1,\"enabled\":false,\"op".to_vec())] {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path().join("server-windows.json"), bytes);
+        let restore = WindowRestoreStore::new(&paths(dir.path()), io());
+        assert!(restore.enabled().await.unwrap(), "{damage}");
+        assert!(!aside(dir.path(), "server-windows.json").is_empty(), "{damage}");
+        restore.remember("box").await.unwrap();
+        assert_eq!(stored(dir.path(), "server-windows.json"), json!({ "version": 1, "enabled": true, "open": ["box"] }), "{damage}");
+        assert!(WindowRestoreStore::new(&paths(dir.path()), io()).enabled().await.unwrap(), "{damage}");
+    }
 }
 #[tokio::test]
 async fn a_restore_read_that_fails_is_not_remembered() {

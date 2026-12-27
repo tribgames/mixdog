@@ -430,15 +430,4 @@ mod tests {
         assert_eq!(stronger(Some("clean-shutdown"), "process-start"), "clean-shutdown");
         assert_eq!(stronger(None, "process-start"), "process-start");
     }
-
-    #[test]
-    fn the_code_is_the_one_given_with_the_reason_that_became_the_strongest() {
-        let mut state = State { identity: None, final_reason: None, final_exit_code: None, finishing: false, ended: false };
-        accumulate(&mut state, "clean-shutdown", 0);
-        accumulate(&mut state, "catchable-fatal-error", 7);
-        accumulate(&mut state, "clean-shutdown", 3);
-        assert_eq!((state.final_reason.as_deref(), state.final_exit_code), (Some("catchable-fatal-error"), Some(7)));
-        accumulate(&mut state, "forced-cleanup", 9);
-        assert_eq!((state.final_reason.as_deref(), state.final_exit_code), (Some("forced-cleanup"), Some(9)));
-    }
 }

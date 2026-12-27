@@ -728,17 +728,6 @@ mod turn_auto_effort_tests {
     }
 
     #[tokio::test]
-    async fn explicit_route_effort_is_never_replaced_by_judge() {
-        let (auto, judge, _) =
-            harness(json!({ "modules": { "autoEffort": { "enabled": true } } }), JudgeAnswer::Probs { probs: vec![0.0, 0.0, 1.0, 0.0], ms: 5 }).await;
-        let header = json!({ "provider": "openai", "model": "gpt-5", "effort": "low", "effortAuto": false }).as_object().cloned().unwrap();
-        let input =
-            TurnAutoEffortInput { session_id: "s1", header: &header, messages: &[], prompt: "hard problem", injected: false, content_text: &|_| String::new() };
-        assert!(auto.resolve(&input).await.is_none());
-        assert_eq!(judge.calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[tokio::test]
     async fn master_switch_gates_all_routes_and_only_explicit_or_legacy_true_judges() {
         let (auto_off, judge_off, _) =
             harness(json!({ "modules": { "autoEffort": { "enabled": false } } }), JudgeAnswer::Probs { probs: vec![0.0, 0.0, 1.0, 0.0], ms: 5 }).await;

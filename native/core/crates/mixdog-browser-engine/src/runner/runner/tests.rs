@@ -212,15 +212,6 @@ async fn downloads_with_wait_fails_with_the_state_a_download_ended_in() {
 }
 
 #[tokio::test]
-async fn list_tabs_asks_the_host_for_the_sessions_pages_and_carries_its_timing() {
-    let host = Arc::new(FakeHost::scripted(vec![Expect::ok("host/browser/pages/list", json!({"pages": [page_row("p1", "v1")], "activePageId": "p1"}))]));
-    let reply = run(&engine(&host, None), "list_tabs", json!({})).await.expect("lists");
-    assert!(reply.text.contains("p1"), "{}", reply.text);
-    assert!(reply.timing.is_some());
-    host.finish().expect("one call");
-}
-
-#[tokio::test]
 async fn a_command_the_contract_does_not_know_fails_before_it_reaches_the_host() {
     let host = Arc::new(FakeHost::scripted(Vec::new()));
     let error = run(&engine(&host, None), "teleport", json!({})).await.expect_err("unknown");
@@ -1030,7 +1021,10 @@ async fn close_tab_closes_a_background_page_by_its_name_and_refuses_the_visible_
     let closed = run(&engine, "close_tab", json!({"tab": "research"})).await.expect("closes");
     assert_eq!(closed.text, "Closed background tab \"research\".");
     let visible = run(&engine, "close_tab", json!({"tab": "v1"})).await.expect_err("visible");
-    assert!(visible.message_for_model.starts_with("\"v1\" is the visible tab"), "{}", visible.message_for_model);
+    assert_eq!(
+        visible.message_for_model,
+        "\"v1\" is the visible tab, which stays with the browser panel; navigate it elsewhere, or call hide to put the panel away."
+    );
     let unknown = run(&engine, "close_tab", json!({"tab": "nowhere"})).await.expect_err("unknown");
     assert_eq!(unknown.message_for_model, "unknown background tab \"nowhere\"; call list_tabs");
     // The user-opened tab closes by its page id in any case, and by its name.
@@ -1080,6 +1074,7 @@ async fn list_tabs_numbers_only_the_visible_tab_and_names_a_user_opened_one() {
     let user = json!({"pageId": "p3", "tabId": "user-tab-1", "sessionId": "s1", "background": false, "facts": page_facts("p3", 1)});
     let host = Arc::new(FakeHost::scripted(vec![Expect::ok("host/browser/pages/list", json!({"pages": [page_row("p1", "v1"), user], "activePageId": "p3"}))]));
     let reply = run(&engine(&host, None), "list_tabs", json!({})).await.expect("lists");
+    assert!(reply.timing.is_some());
     assert!(
         reply.text.contains("- p1 [v1]:") && reply.text.contains("- p3 [\"user-tab-1\"] (background):") && !reply.text.contains("(active)"),
         "{}",

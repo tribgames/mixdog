@@ -73,7 +73,8 @@ async fn the_held_server_is_unsupported_here() {
 }
 
 /// A fresh install of the official server fetches the held 1.5.2 from Google's own address for this system, checked
-/// against the digest held for it, with the registry not read; Settings shows it held at that version.
+/// against the digest held for it, with the registry not read though it offers another program at a newer version;
+/// Settings shows it held at that version.
 #[tokio::test]
 async fn a_fresh_install_of_the_official_server_fetches_its_held_build() {
     let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
@@ -82,6 +83,7 @@ async fn a_fresh_install_of_the_official_server_fetches_its_held_build() {
     #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
     std::fs::remove_file(builds.join("installed.json")).expect("the install");
     *world.registry.serves.lock().unwrap() = Some(pinned.sha256.clone());
+    world.registry.offer("1.5.29", ARCHIVE);
     within("the install", world.agents.install()).await.expect("the install");
     assert_eq!(world.registry.downloads(), [pinned.archive.clone()]);
     assert!(pinned.archive.starts_with("https://dl.google.com/agy-extensions/releases/") && pinned.archive.contains("/agy-acp-server-1.5.2-"), "{pinned:?}");
@@ -90,22 +92,6 @@ async fn a_fresh_install_of_the_official_server_fetches_its_held_build() {
     let agent = world.agents.status()["agents"][0].clone();
     assert_eq!((&agent["state"], &agent["version"], &agent["lastError"]), (&json!("ready"), &json!("1.5.2"), &Value::Null), "{agent}");
     assert_eq!(agent["heldAt"], "1.5.2", "Settings shows the version it is held at");
-    assert_eq!(world.registry.index_reads.load(Ordering::SeqCst), 0, "the registry is not read");
-}
-
-/// The registry's `antigravity-acp` now names another program at a newer version: an install of the official server
-/// still fetches the held build, never what the registry offers.
-#[tokio::test]
-async fn an_install_of_the_official_server_ignores_the_registrys_offer() {
-    let Some(pinned) = held_build() else { return the_held_server_is_unsupported_here().await };
-    let world = World::of(&["antigravity"], &[], hold);
-    let builds = builds_of(&world);
-    #[allow(clippy::disallowed_methods, reason = "a test removes the build it installed")]
-    std::fs::remove_file(builds.join("installed.json")).expect("the install");
-    world.registry.offer("1.5.29", ARCHIVE);
-    within("the install", world.agents.install()).await.expect("the install");
-    assert_eq!(world.registry.downloads(), [pinned.archive]);
-    assert_eq!(read_json(&builds.join("installed.json"))["version"], "1.5.2");
     assert_eq!(world.registry.index_reads.load(Ordering::SeqCst), 0, "the registry is not read");
 }
 

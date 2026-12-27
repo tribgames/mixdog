@@ -75,10 +75,10 @@ fn retired_and_non_chat_openai_models_cannot_search_and_current_ones_can() {
 
 #[test]
 fn retired_and_non_chat_grok_models_cannot_search() {
-    for id in ["grok-4", "grok-4-fast", "grok-code-fast-1"] {
+    for id in ["grok-4", "grok-4-fast", "grok-code-fast-1", "gpt-5.5"] {
         assert!(capable("grok-oauth", id), "{id}");
     }
-    for id in ["grok-1.5", "grok-2", "grok-2-vision", "grok-3", "grok-3-mini", "grok-build", "grok-composer-1", "grok-imagine-video"] {
+    for id in ["grok-1.5", "grok-2", "grok-2-vision", "grok-3", "grok-3-mini", "grok-build", "grok-composer-1", "grok-imagine-video", "text-embedding-3"] {
         assert!(!capable("xai", id), "{id}");
     }
 }
@@ -101,6 +101,7 @@ fn only_gemini_chat_models_of_the_search_generations_can_search() {
         "imagen-4",
         "veo-3",
         "learnlm-2",
+        "gpt-5.5",
     ] {
         assert!(!capable("antigravity-oauth", id), "{id}");
     }
@@ -108,7 +109,7 @@ fn only_gemini_chat_models_of_the_search_generations_can_search() {
 
 #[test]
 fn retired_claude_generations_cannot_search_and_current_ones_can() {
-    for id in ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-4"] {
+    for id in ["claude-sonnet-4-5", "claude-opus-4-1", "claude-haiku-4-5-20251001", "claude-sonnet-5", "claude-opus-4", "gpt-5.5"] {
         assert!(capable("anthropic-oauth", id), "{id}");
     }
     for id in ["claude-3-5-sonnet-20241022", "claude-instant-1.2", "claude-sonnet-3-7", "claude-haiku-3-5", "claude-opus-3", "claude-2.1"] {
@@ -123,6 +124,7 @@ fn what_a_row_states_about_web_search_overrides_the_id_rules_the_route_row_befor
     assert!(!ask(Some(json!({"supportsWebSearch": false})), None, "gpt-5.5"), "a stated no beats a current id");
     assert!(!ask(Some(json!({"supportsWebSearch": false})), Some(json!({"supportsWebSearch": true})), "gpt-5.5"), "the route row is asked first");
     assert!(ask(Some(json!({"name": "silent"})), Some(json!({"supportsWebSearch": true})), "gpt-4"), "a silent route row leaves the catalog the word");
+    assert!(!ask(None, Some(json!({"supportsWebSearch": false})), "gpt-5.5"), "a catalog row that says no beats a current id");
     assert!(ask(None, Some(json!({"supportedTools": [{"type": "web_search"}]})), "gpt-4"));
     assert!(ask(None, Some(json!({"tools": [{"name": "Web_Search_Preview"}]})), "gpt-4"));
     assert!(ask(None, Some(json!({"capabilities": {"tools": ["web_search"]}})), "gpt-4"), "a tool listed by name only");
@@ -190,6 +192,12 @@ fn the_first_candidate_that_normalizes_is_the_route_and_none_means_follow_the_ma
     let followed = web_search_route_or_default(&[&blank, &Value::Null]).unwrap();
     assert_eq!(followed, json!({"provider": "default", "model": "default"}));
     assert!(is_default_web_search_route(&followed));
+    assert_eq!(route_chain(&followed).unwrap(), [followed.clone()]);
+    assert_eq!(
+        web_search_route_or_default(&[&json!({"provider": "xai", "model": "grok-4.5", "effort": "bogus", "fast": "yes"})]),
+        Ok(json!({"provider": "xai", "model": "grok-4.5"}))
+    );
+    assert_eq!(web_search_route_or_default(&[&json!({"provider": "default", "model": " DEFAULT "})]), Ok(json!({"provider": "default", "model": "DEFAULT"})));
     assert!(is_default_web_search_route(&json!({"provider": " default ", "model": "DEFAULT"})));
     assert!(!is_default_web_search_route(&good));
     assert!(web_search_route_or_default(&[]).is_ok());
@@ -235,10 +243,12 @@ fn a_gpt_model_version_is_major_and_minor_and_only_the_gpt_n_family_has_one() {
         ("gpt-5.4-luna-mini", Some((5, 4))),
         ("gpt-5-luna", Some((5, 0))),
         ("gpt-10.2", Some((10, 2))),
+        ("gpt-40-x", Some((40, 0))),
+        ("gpt-5.10-luna", Some((5, 10))),
     ] {
         assert_eq!(gpt_version(id), version, "{id}");
     }
-    for id in ["gpt-", "gpt-x", "gpt-5x", "gpt-5.x", "o3", "claude-sonnet-4", "gpt-55"] {
+    for id in ["gpt-", "gpt-x", "gpt-5x", "gpt-5.x", "o3", "claude-sonnet-4", "gpt-55", "gpt-5.", "gpt-5.4x", "gpt-5.1.2", "gpt-oss"] {
         assert_eq!(gpt_version(id), None, "{id}");
     }
 }

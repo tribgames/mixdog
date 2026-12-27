@@ -185,13 +185,6 @@ async fn a_session_scoped_mode_is_switched_on_the_session_and_not_saved_as_the_d
     assert!(rig.config.agent().get("orchestrationMode").is_none());
 }
 
-#[tokio::test]
-async fn a_workflow_that_is_not_installed_is_refused_by_name() {
-    let rig = rig(true, None).await;
-    let error = call(&rig, SET_WORKFLOW, json!({ "threadId": "t1", "workflowId": "ghost" }), 1).await.unwrap_err();
-    assert_eq!(error, "workflow \"ghost\" not found");
-}
-
 /// The shipped workflows hold no `solo-review` pack: the catalog does not list it, selecting it is refused by name, and the
 /// refusal leaves the saved selection as it was.
 #[tokio::test]

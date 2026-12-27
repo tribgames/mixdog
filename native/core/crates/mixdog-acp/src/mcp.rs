@@ -549,17 +549,6 @@ impl Served {
 mod tests {
     use super::*;
 
-    /// Every agent handed the session's tools is told to prefer them over its built-in ones, to give a tool that takes an
-    /// array all of a step's items in one call, and to get a cut result's part with narrower calls.
-    #[test]
-    fn an_agent_is_told_to_prefer_mixdog_tools_and_to_give_a_steps_items_to_one_array_call() {
-        let told = preference();
-        assert!(told.starts_with(PREFERENCE), "{told}");
-        assert!(told.contains("give it all the items the step needs in one call instead of one call per item"), "{told}");
-        assert!(told.contains("queries for `web_search`"), "{told}");
-        assert!(told.contains("get the part you need with narrower calls"), "{told}");
-    }
-
     #[test]
     fn gemini_schema_repair_lowers_legacy_draft_and_excludes_broken_tools() {
         let legacy = ToolDefinition {

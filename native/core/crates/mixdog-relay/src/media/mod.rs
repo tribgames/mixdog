@@ -8,7 +8,6 @@
 mod headers;
 mod proxy;
 
-pub use self::headers::media_response_headers;
 pub use self::proxy::{
     MAX_MEDIA_STREAMS, MEDIA_HEAD_TIMEOUT, MEDIA_KILL_BUFFER_BYTES, MEDIA_PAUSE_BUFFER_BYTES, MEDIA_STALL_TIMEOUT, MediaOptions, MediaProxy,
 };

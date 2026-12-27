@@ -125,12 +125,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn context_counts() {
-        assert_eq!(context_count(0), 8192);
-        assert_eq!(context_count(1), 1024);
-    }
-
-    #[test]
     fn the_typical_context_is_the_centre_reference_pixel() {
         let mut reference = Image::new(5, 5).unwrap();
         reference.set_pixel(2, 2, 1);

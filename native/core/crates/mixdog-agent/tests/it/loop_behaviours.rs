@@ -566,23 +566,15 @@ async fn a_capped_turn_that_keeps_calling_tools_after_it_was_told_to_reply_ends_
 }
 
 #[tokio::test]
-async fn an_uncapped_turn_never_limits_its_calls() {
-    let mut script: Vec<Attempt> = (0..6).map(|n| turn(vec![call(&format!("c{n}"), "echo", json!({ "n": n })), done(StopReason::ToolUse)])).collect();
-    script.push(turn(vec![text("fin"), done(StopReason::EndTurn)]));
-    let h = Harness::new(script);
-    let output = finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
-    assert_eq!(output.tool_calls_total, 6);
-    assert!(h.provider.requests().iter().all(|r| r.options.tool_choice.is_none()));
-    assert!(dump(&output.transcript).iter().all(|line| !line.contains("[turn-limit]")));
-}
-
-#[tokio::test]
 async fn productive_work_continues_past_two_hundred_iterations() {
     let mut script: Vec<Attempt> = (0..205).map(|n| turn(vec![call(&format!("c{n}"), "echo", json!({ "n": n })), done(StopReason::ToolUse)])).collect();
     script.push(turn(vec![text("fin"), done(StopReason::EndTurn)]));
     let h = Harness::new(script);
     let output = finish(h.run(config(), vec![Echo::tool()], vec![AgentMessage::user("go")])).await;
     assert_eq!((output.iterations, output.response.content.as_str()), (206, "fin"));
+    assert_eq!(output.tool_calls_total, 205);
+    assert!(h.provider.requests().iter().all(|r| r.options.tool_choice.is_none()));
+    assert!(dump(&output.transcript).iter().all(|line| !line.contains("[turn-limit]")));
 }
 
 #[tokio::test]

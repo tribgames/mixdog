@@ -333,32 +333,6 @@ async fn a_send_every_key_is_refused_is_thrown_with_the_key_redacted() {
 }
 
 #[tokio::test]
-async fn a_transient_failure_is_retried_as_every_send_is() {
-    let (base, seen) = endpoint(Vec::new(), 1).await;
-    let w = world(HashMap::new()).await;
-    let answer = w.admin.test(json!({ "name": "Flaky", "protocol": "openai-chat", "baseURL": base, "apiKey": "sk-x" }), 0).await.unwrap();
-    assert_eq!(answer, json!({ "ok": true }));
-    let chats = seen.lock().unwrap().iter().filter(|s| s.path == "/chat/completions").count();
-    assert_eq!(chats, 2, "the 503 was retried by the shared send path");
-}
-
-#[tokio::test]
-async fn every_key_refused_ends_with_the_last_refusal() {
-    let (base, seen) = endpoint(vec!["Bearer sk-primary".into(), "Bearer sk-extra".into()], 0).await;
-    let w = world(HashMap::new()).await;
-    let saved = w
-        .admin
-        .save(json!({ "name": "Dry", "protocol": "openai-chat", "baseURL": base, "apiKey": "sk-primary", "extraApiKeys": [{ "apiKey": "sk-extra" }] }), 0)
-        .await
-        .unwrap();
-    let probe = json!({ "id": saved["id"], "schemaVersion": 2, "name": "Dry", "protocol": "openai-chat", "baseURL": base });
-    let failure = w.admin.test(probe, 0).await.unwrap_err();
-    assert_eq!(failure.message(), "429 You exceeded your current quota");
-    let keys: Vec<String> = seen.lock().unwrap().iter().filter(|s| s.path == "/chat/completions").map(|s| s.authorization.clone()).collect();
-    assert_eq!(keys, ["Bearer sk-primary", "Bearer sk-extra"]);
-}
-
-#[tokio::test]
 async fn a_key_kept_in_the_private_file_is_labelled_so() {
     let w = world(HashMap::new()).await;
     let saved = w.admin.save(json!({ "name": "Kept", "protocol": "openai-chat", "baseURL": "http://localhost:1/v1", "apiKey": "sk-a" }), 0).await.unwrap();

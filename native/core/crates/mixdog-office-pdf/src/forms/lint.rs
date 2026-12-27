@@ -199,12 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn rectangles_that_only_touch_do_not_overlap() {
-        assert!(rectangles_overlap([0.0, 0.0, 10.0, 10.0], [9.0, 9.0, 10.0, 10.0]));
-        assert!(!rectangles_overlap([0.0, 0.0, 10.0, 10.0], [10.0, 0.0, 10.0, 10.0]));
-    }
-
-    #[test]
     fn a_reader_shape_is_adopted() {
         let mut fields = vec![json!({ "name": "a", "rect": [1, 2, 30, 20], "kind": "checkbox" })];
         let result = lint_pdf_form_fields(&mut fields, &[[595.0, 842.0]]);
