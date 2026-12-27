@@ -27,14 +27,15 @@ import {
 } from './core-inputs.mjs';
 
 // A leg takes about this many tests (about 4,370 s of summed test time over 15,902 tests is 0.27 s a test: a leg of this size is
-// four to five minutes of a four-core runner) and a run has at most `maxLegs` legs per OS. A system whose tests run slower
-// names a smaller share of its own (`testsPerLeg`).
+// four to five minutes of a four-core runner). A run of a part of the crates has at most `maxLegs` legs per OS, a run of all of
+// them exactly that many: coverage/plan.json names those legs. A system whose tests run slower names a smaller share of its own
+// (`testsPerLeg`).
 export const TESTS_PER_LEG = 4000;
 
 // The systems the product ships on. `nextest` is the name get.nexte.st serves the prebuilt binary under. Linux arm64 and
 // macOS x64 are built by mixdogd-build.yml and not tested natively: the code that depends on the architecture is seven files
 // (cfg(target_arch)), none of it a behaviour the x64/arm64 pair of these three systems does not run.
-// Linux builds an archive once and runs test legs up to six (3,000 tests a leg); macOS and Windows each build, list, and test
+// Linux builds an archive once and runs test legs up to six (3,000 tests a leg; six for every crate); macOS and Windows each build, list, and test
 // in one job (`core-tests-macos`, `core-tests-windows`) without packing or transferring a test archive.
 export const SYSTEMS = [
   // The Linux archive is built in the project's own PC's Ubuntu 22.04 (WSL: the hosted runner's release, so its glibc, and its
@@ -544,8 +545,9 @@ function jobMatrices({
     const testReserved = release && testRunner === 'mixdog-pc-linux';
     const testOwn =
       Boolean(testRunner) && !testReserved && ownMachines.includes(testRunner) && !linuxSharesPcWithWindows;
+    const needed = scope === 'all' ? maxLegs : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
     let legs = 0;
-    if (on && maxLegs) legs = testOwn ? 1 : Math.min(maxLegs, Math.max(1, Math.ceil(tests / testsPerLeg)));
+    if (on && maxLegs) legs = testOwn ? 1 : needed;
     test[system.os] = Array.from({ length: legs }, (_, index) => ({
       ...system,
       runner: testOwn ? testRunner : system.runner,

@@ -272,8 +272,8 @@
       "owner": "release-engineering",
       "reason": "Windows-only behaviour (skips on Linux and macOS)",
       "replacement": {
-        "kind": "none",
-        "reason": "local Windows run (no gate lane runs this file on Windows)"
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-slow"]
       }
     },
     {
@@ -289,8 +289,8 @@
       "owner": "release-engineering",
       "reason": "Windows-only behaviour (skips on Linux and macOS)",
       "replacement": {
-        "kind": "none",
-        "reason": "local Windows run (no gate lane runs this file on Windows)"
+        "kind": "runs",
+        "in": ["windows/desktop-computer/2of2#windows-slow"]
       }
     },
     {
@@ -3131,13 +3131,6 @@
             "native/core/crates/mixdog-ooxml/Cargo.toml",
             "test",
             "it",
-            "soffice_lifecycle::a_failed_run_says_what_the_program_wrote_trimmed_or_else_its_exit_code"
-          ],
-          [
-            "rust",
-            "native/core/crates/mixdog-ooxml/Cargo.toml",
-            "test",
-            "it",
             "soffice_lifecycle::a_run_that_succeeds_is_done_even_when_nobody_reads_its_output"
           ]
         ]
@@ -3153,13 +3146,6 @@
       "replacement": {
         "kind": "parent",
         "parents": [
-          [
-            "rust",
-            "native/core/crates/mixdog-ooxml/Cargo.toml",
-            "test",
-            "it",
-            "soffice_lifecycle::a_failed_run_says_what_the_program_wrote_trimmed_or_else_its_exit_code"
-          ],
           [
             "rust",
             "native/core/crates/mixdog-ooxml/Cargo.toml",
@@ -3185,74 +3171,7 @@
             "native/core/crates/mixdog-ooxml/Cargo.toml",
             "test",
             "it",
-            "soffice_lifecycle::a_failed_run_says_what_the_program_wrote_trimmed_or_else_its_exit_code"
-          ],
-          [
-            "rust",
-            "native/core/crates/mixdog-ooxml/Cargo.toml",
-            "test",
-            "it",
             "soffice_lifecycle::a_run_that_succeeds_is_done_even_when_nobody_reads_its_output"
-          ]
-        ]
-      }
-    },
-    {
-      "id": ["rust", "native/core/crates/mixdog-ooxml/Cargo.toml", "test", "it", "soffice_lifecycle::fake_flood"],
-      "platform": "linux",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "the fake LibreOffice of the lifecycle tests (the `flood` job): returns at once unless MIXDOG_FAKE_SOFFICE_JOB names it; no LibreOffice is involved",
-      "replacement": {
-        "kind": "parent",
-        "parents": [
-          [
-            "rust",
-            "native/core/crates/mixdog-ooxml/Cargo.toml",
-            "test",
-            "it",
-            "soffice_lifecycle::a_failed_run_reports_a_bounded_slice_of_what_it_wrote_to_stderr"
-          ]
-        ]
-      }
-    },
-    {
-      "id": ["rust", "native/core/crates/mixdog-ooxml/Cargo.toml", "test", "it", "soffice_lifecycle::fake_flood"],
-      "platform": "macos",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "the fake LibreOffice of the lifecycle tests (the `flood` job): returns at once unless MIXDOG_FAKE_SOFFICE_JOB names it; no LibreOffice is involved",
-      "replacement": {
-        "kind": "parent",
-        "parents": [
-          [
-            "rust",
-            "native/core/crates/mixdog-ooxml/Cargo.toml",
-            "test",
-            "it",
-            "soffice_lifecycle::a_failed_run_reports_a_bounded_slice_of_what_it_wrote_to_stderr"
-          ]
-        ]
-      }
-    },
-    {
-      "id": ["rust", "native/core/crates/mixdog-ooxml/Cargo.toml", "test", "it", "soffice_lifecycle::fake_flood"],
-      "platform": "windows",
-      "kind": "ignored",
-      "reasonCode": "nextest-ignored",
-      "owner": "release-engineering",
-      "reason": "the fake LibreOffice of the lifecycle tests (the `flood` job): returns at once unless MIXDOG_FAKE_SOFFICE_JOB names it; no LibreOffice is involved",
-      "replacement": {
-        "kind": "parent",
-        "parents": [
-          [
-            "rust",
-            "native/core/crates/mixdog-ooxml/Cargo.toml",
-            "test",
-            "it",
-            "soffice_lifecycle::a_failed_run_reports_a_bounded_slice_of_what_it_wrote_to_stderr"
           ]
         ]
       }

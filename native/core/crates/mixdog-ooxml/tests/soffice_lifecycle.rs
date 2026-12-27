@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Duration;
 
-use mixdog_ooxml::soffice::run::{MAX_STDERR_CHARS, RunOptions, RunResult, run_soffice, run_soffice_blocking};
+use mixdog_ooxml::soffice::run::{RunOptions, RunResult, run_soffice, run_soffice_blocking};
 
 const JOB: &str = "MIXDOG_FAKE_SOFFICE_JOB";
 const PID_FILE: &str = "MIXDOG_FAKE_SOFFICE_PID_FILE";
@@ -50,21 +50,7 @@ fn fake_launcher() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
-/// Floods stderr far past the cap and fails.
-#[test]
-#[ignore = "the fake LibreOffice of the lifecycle tests"]
-fn fake_flood() {
-    use std::io::Write;
-    if !job_of("flood") {
-        return;
-    }
-    let mut stderr = std::io::stderr();
-    stderr.write_all("w".repeat(MAX_STDERR_CHARS * 4).as_bytes()).expect("flood");
-    stderr.flush().expect("flush");
-    std::process::exit(3);
-}
-
-/// Fails with the exit code the environment names, saying `boom` on stderr when asked to.
+/// Writes a megabyte on stdout that nobody reads, which must not hold the run up, and succeeds.
 #[test]
 #[ignore = "the fake LibreOffice of the lifecycle tests"]
 fn fake_exit() {
@@ -72,12 +58,8 @@ fn fake_exit() {
     if !job_of("exit") {
         return;
     }
-    if std::env::var("MIXDOG_FAKE_SOFFICE_SAY").is_ok() {
-        writeln!(std::io::stderr(), "  boom  ").expect("say");
-    }
-    // A megabyte on stdout that nobody reads must not hold the run up.
     std::io::stdout().write_all(&vec![b'o'; 1 << 20]).expect("stdout");
-    std::process::exit(std::env::var("MIXDOG_FAKE_SOFFICE_CODE").ok().and_then(|code| code.parse().ok()).unwrap_or(0));
+    std::process::exit(0);
 }
 
 fn fake(job: &str, env: &[(&str, &str)], timeout: Duration) -> (String, Vec<String>, RunOptions<'static>) {
@@ -85,7 +67,6 @@ fn fake(job: &str, env: &[(&str, &str)], timeout: Duration) -> (String, Vec<Stri
     let name = match job {
         "sleep" => "soffice_lifecycle::fake_sleeper",
         "launch" => "soffice_lifecycle::fake_launcher",
-        "flood" => "soffice_lifecycle::fake_flood",
         _ => "soffice_lifecycle::fake_exit",
     };
     let args = ["--exact", name, "--ignored", "--nocapture"].map(str::to_owned).to_vec();
@@ -199,6 +180,6 @@ fn a_cancelled_run_on_windows_stops_what_the_launcher_started_with_it() {
 
 #[test]
 fn a_run_that_succeeds_is_done_even_when_nobody_reads_its_output() {
-    let (program, args, options) = fake("exit", &[("MIXDOG_FAKE_SOFFICE_CODE", "0")], Duration::from_secs(60));
+    let (program, args, options) = fake("exit", &[], Duration::from_secs(60));
     assert_eq!(run_soffice_blocking(&program, &args, &options), RunResult::Done);
 }

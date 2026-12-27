@@ -1166,6 +1166,7 @@
       "owner": "release-engineering",
       "include": [
         "apps/desktop/src/main/browser/profile-import-saved-key.slow.test.mjs",
+        "apps/desktop/scripts/deploy-core-prebuild.slow.test.mjs",
         "apps/desktop/scripts/dev-fast-snapshot.slow.test.mjs",
         "apps/desktop/scripts/dev-isolated-lifecycle.slow.test.mjs"
       ],

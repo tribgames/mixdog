@@ -344,7 +344,7 @@ jobs:
           # reads the desktop's sources, never a test file, and the Windows legs (desktop-computer, and desktop-computer-boot with
           # the Windows mixdogd it boots) run no test file but the suites listed here, their own.
           DESKTOP_TEST_FILE='^apps/desktop/.*\.test\.(mjs|cjs|js|ts|tsx)$'
-          WINDOWS_DESKTOP_TESTS='^apps/desktop/(src/main/computer/|.*\.electron\.test\.|src/main/browser/profile-import-saved-key\.slow\.test\.mjs$|src/main/browser/profile-import-own-cookies\.test\.mjs$|scripts/(direct-e2e-isolation\.test|dev-fast-snapshot\.slow\.test|dev-isolated-lifecycle\.slow\.test)\.mjs$)'
+          WINDOWS_DESKTOP_TESTS='^apps/desktop/(src/main/computer/|.*\.electron\.test\.|src/main/browser/profile-import-saved-key\.slow\.test\.mjs$|src/main/browser/profile-import-own-cookies\.test\.mjs$|scripts/(direct-e2e-isolation\.test|deploy-core-prebuild\.slow\.test|dev-fast-snapshot\.slow\.test|dev-isolated-lifecycle\.slow\.test)\.mjs$)'
           desktop_sources=$desktop_tests
           if [[ "$desktop_tests" == true && "$EVENT_NAME" != workflow_dispatch ]] && ! grep -qvE "$DESKTOP_TEST_FILE" /tmp/changed; then desktop_sources=false; fi
           desktop_windows=$desktop_sources
@@ -1529,7 +1529,7 @@ jobs:
             MIXDOG_SLOT=computer-electron MIXDOG_RECEIPT="$RECEIPTS/computer-electron.json" npm run test:electron --prefix apps/desktop -- --exclude-path src/main/app-start.electron.test.mjs
           else
             MIXDOG_SLOT=computer-slow MIXDOG_RECEIPT="$RECEIPTS/computer-slow.json" npm run test:slow --prefix apps/desktop -- src/main/computer/
-            MIXDOG_SLOT=windows-slow MIXDOG_RECEIPT="$RECEIPTS/windows-slow.json" npm run test:slow --prefix apps/desktop -- src/main/browser/profile-import-saved-key.slow.test.mjs scripts/dev-fast-snapshot.slow.test.mjs scripts/dev-isolated-lifecycle.slow.test.mjs
+            MIXDOG_SLOT=windows-slow MIXDOG_RECEIPT="$RECEIPTS/windows-slow.json" npm run test:slow --prefix apps/desktop -- src/main/browser/profile-import-saved-key.slow.test.mjs scripts/deploy-core-prebuild.slow.test.mjs scripts/dev-fast-snapshot.slow.test.mjs scripts/dev-isolated-lifecycle.slow.test.mjs
             MIXDOG_SLOT=windows-only MIXDOG_RECEIPT="$RECEIPTS/windows-only.json" npm test --prefix apps/desktop -- scripts/direct-e2e-isolation.test.mjs src/main/browser/profile-import-own-cookies.test.mjs
             MIXDOG_SLOT=windows-only-root MIXDOG_RECEIPT="$RECEIPTS/windows-only-root.json" node scripts/test.mjs src/runtime/shared/file-permissions.test.mjs
           fi

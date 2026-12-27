@@ -816,19 +816,24 @@ const legsOf = (result) =>
     ])
   );
 
-test('Linux gets a test matrix with as many legs as the tests need', () => {
-  const small = select(['native/core/crates/delta/src/lib.rs']);
+test('Linux gets as many test legs as a part of the crates needs, and for all of them the legs the coverage plan names', () => {
+  const delta = ['native/core/crates/delta/src/lib.rs'];
+  const small = select(delta);
   assert.equal(small.core_build, true);
   assert.deepEqual(legsOf(small), { linux: ['linux:1/1'] });
-  assert.deepEqual(legsOf(select([], { all: true })), { linux: ['linux:1/1'] });
+  const plan = JSON.parse(readFileSync(new URL('./coverage/plan.json', import.meta.url), 'utf8'));
+  const planned = plan.legs.filter((leg) => leg.job === 'core-tests-linux').map((leg) => leg.id);
+  const whole = legsOf(select([], { all: true })).linux;
+  assert.deepEqual(
+    whole.map((leg) => leg.replace('linux:', 'linux/core-tests/').replace(/\/(\d)$/, 'of$1')),
+    planned
+  );
 
   // Enough tests for three legs (Linux takes 3,000 a leg), and for more than the most a run has (Linux stops at six).
   file('native/core/crates/delta/src/many.rs', tests(TESTS_PER_LEG * 2 + 1));
-  const three = legsOf(select([], { all: true }));
-  assert.equal(three.linux.length, 3);
+  assert.equal(legsOf(select(delta)).linux.length, 3);
   file('native/core/crates/delta/src/more.rs', tests(TESTS_PER_LEG * 5));
-  const big = legsOf(select([], { all: true }));
-  assert.deepEqual(big.linux, ['linux:1/6', 'linux:2/6', 'linux:3/6', 'linux:4/6', 'linux:5/6', 'linux:6/6']);
+  assert.equal(legsOf(select(delta)).linux.length, planned.length);
   rmSync(join(root, 'native/core/crates/delta/src/many.rs'));
   rmSync(join(root, 'native/core/crates/delta/src/more.rs'));
 });

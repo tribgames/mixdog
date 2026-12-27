@@ -608,8 +608,8 @@ consumes it (the test runs the selection over a table of paths).
   rename. Core-real builds the shipping profile in every full run.
   The legs of `core-tests-linux` and `core-tests-macos` each need their own system's archive alone: they
   download it (on Linux over eight connections, `scripts/ci/fetch-artifact.mjs`, unpacked while it arrives and beside the rest of
-  the leg's setup, and checked against the sha256 GitHub recorded at the upload before a test starts) and run `--profile ci --partition slice:k/N` (N from `scripts/ci/core-select.mjs`: on Linux one leg per 3,000
-  tests, at most six; on macOS one per 4,000 tests, at most three, whose five concurrent hosted macOS jobs per account the legs
+  the leg's setup, and checked against the sha256 GitHub recorded at the upload before a test starts) and run `--profile ci --partition slice:k/N` (N from `scripts/ci/core-select.mjs`: on Linux the six legs
+  `plan.json` names when every crate runs, else one per 3,000 tests, at most six; on macOS one per 4,000 tests, at most three, whose five concurrent hosted macOS jobs per account the legs
   share with `core-pg-macos` and `core-lint` with no second queue wave); `core-tests-windows` runs every test of its build in
   one leg (`windows/core-tests/1of1`, slot `ci`). The listings of each build (the unfiltered list and one per profile that runs ignored tests, with their binding,
   and on Linux the lane-filter check) are produced by `core-list-linux` on Linux, `core-tests-windows` on Windows and
