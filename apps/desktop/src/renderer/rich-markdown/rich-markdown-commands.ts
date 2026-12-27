@@ -22,7 +22,7 @@ const heading = (level: 1 | 2 | 3 | 4 | 5 | 6): RichMarkdownBlockCommand => ({
   run: (editor) => editor.chain().focus().setHeading({ level }).run(),
 });
 
-export const RICH_MARKDOWN_BLOCK_COMMANDS: RichMarkdownBlockCommand[] = [
+const RICH_MARKDOWN_BLOCK_COMMANDS: RichMarkdownBlockCommand[] = [
   {
     id: 'paragraph',
     label: 'Text',

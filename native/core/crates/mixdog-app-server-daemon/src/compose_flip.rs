@@ -129,11 +129,15 @@ impl mixdog_core_session::session::terminal_host::AppFeedAudience for OutgoingAu
     }
 }
 
-/// The connection table as the setup requests' view of the Desktop windows.
-struct OutgoingWindows(Arc<mixdog_app_server::Outgoing>);
+/// The connection table and the paired devices as the setup requests' view of the apps.
+struct OutgoingWindows(Arc<mixdog_app_server::Outgoing>, Arc<mixdog_remote::registry::DeviceRegistry>);
 
 fn setup_host_request(request_id: &str) -> serde_json::Value {
-    let params = mixdog_app_protocol::v2::thread::SetupHostRequestParams { id: request_id.to_owned() };
+    setup_request(request_id, None)
+}
+
+fn setup_request(request_id: &str, open: Option<mixdog_app_protocol::v2::thread::SetupOpenPage>) -> serde_json::Value {
+    let params = mixdog_app_protocol::v2::thread::SetupHostRequestParams { id: request_id.to_owned(), open };
     serde_json::to_value(params).expect("setup request params serialize")
 }
 
@@ -148,6 +152,16 @@ impl mixdog_core_session::session::setup_ui::DesktopWindows for OutgoingWindows 
     }
     fn holders(&self, thread: &mixdog_protocol::ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
         self.0.desktop_windows_on(thread)
+    }
+    fn phones(&self, thread: &mixdog_protocol::ThreadId) -> Vec<mixdog_core_api::ids::ConnectionId> {
+        self.1.connections_showing(thread.as_str()).into_iter().map(mixdog_core_api::ids::ConnectionId).collect()
+    }
+    fn terminal(&self, thread: &mixdog_protocol::ThreadId) -> Option<mixdog_core_api::ids::ConnectionId> {
+        self.0.terminal_on(thread)
+    }
+    fn tell_open(&self, to: mixdog_core_api::ids::ConnectionId, request_id: &str, thread: &mixdog_protocol::ThreadId, target: &str) -> bool {
+        let page = mixdog_app_protocol::v2::thread::SetupOpenPage { thread_id: thread.clone(), target: target.to_owned() };
+        self.0.opens_pages(to) && mixdog_core_api::ConnectionNotifier::notify(&*self.0, to, SETUP_HOST_REQUEST, setup_request(request_id, Some(page))).is_ok()
     }
 }
 
@@ -1813,10 +1827,13 @@ impl mixdog_core_session::session::purge::RetiredAgents for RetiredAgentPurge {
     }
 }
 
-/// The worker index's turn starts, and a person's own message in an agent's home: that home's round trips with every target start
-/// over (`AgentHomeDelivery::reset_rounds`). The delivery is built over the sessions, so it binds late.
+/// The worker index's turn starts, and a person's own message: every heartbeat's idle check counts it (`noteUserTurn`), and in an
+/// agent's home that home's round trips with every target start over (`AgentHomeDelivery::reset_rounds`). Before a turn of an
+/// agent's home or a room member, the rows queued for it post. The delivery is built over the sessions, so it binds late.
 struct HomeTurnStarts {
     registry: Arc<dyn mixdog_core_session::session::TurnStarts>,
+    activity: Arc<mixdog_services::bots::beat::UserActivity>,
+    now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     delivery: std::sync::OnceLock<Arc<mixdog_services::bots::delivery::home::AgentHomeDelivery>>,
 }
 
@@ -1833,7 +1850,17 @@ impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
         self.registry.turn_settled(thread);
     }
 
+    fn before_turn(&self, thread: &mixdog_core_api::ids::ThreadId) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> {
+        let delivery = self.delivery.get()?.clone();
+        if !delivery.may_owe_before_turn(thread.as_str()) {
+            return None;
+        }
+        let thread = thread.as_str().to_owned();
+        Some(Box::pin(async move { delivery.post_before_agent_turn(&thread).await }))
+    }
+
     fn person_typed(&self, thread: &mixdog_core_api::ids::ThreadId) {
+        self.activity.note_user_turn((self.now_ms)());
         let home = thread.as_str();
         if mixdog_core_base::rooms::ids::agent_id_of_home_session(home).is_none() {
             return;
@@ -1845,6 +1872,24 @@ impl mixdog_core_session::session::TurnStarts for HomeTurnStarts {
                 mixdog_rt::node_stderr!("resetting the round trips of {home} failed: {error}");
             }
         }));
+    }
+}
+
+/// A user's message into a room, which runs no turn of the room's own thread, counted as the user's activity too.
+struct NotedRoomSend {
+    inner: Arc<dyn mixdog_core_rooms::rooms::user_send::RoomSend>,
+    activity: Arc<mixdog_services::bots::beat::UserActivity>,
+    now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
+}
+
+#[async_trait::async_trait]
+impl mixdog_core_rooms::rooms::user_send::RoomSend for NotedRoomSend {
+    async fn send(&self, message: &mixdog_core_rooms::rooms::user_send::UserMessage) -> Result<bool, mixdog_core_rooms::rooms::RoomError> {
+        let posted = self.inner.send(message).await?;
+        if posted {
+            self.activity.note_user_turn((self.now_ms)());
+        }
+        Ok(posted)
     }
 }
 
@@ -4425,7 +4470,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             compaction_world.clone(),
         ));
     // `onSessionTurnStart(store.clearReleased)`: a turn of any origin clears the owner's release mark and its parked flag in the worker index.
-    let home_turn_starts = Arc::new(HomeTurnStarts { registry: agent_registry.clone(), delivery: std::sync::OnceLock::new() });
+    let home_turn_starts = Arc::new(HomeTurnStarts {
+        registry: agent_registry.clone(),
+        activity: user_activity.clone(),
+        now_ms: now_ms.clone(),
+        delivery: std::sync::OnceLock::new(),
+    });
     let turn_starts: Arc<dyn mixdog_core_session::session::TurnStarts> = home_turn_starts.clone();
     // An idle worker's completion wake is its owner's agent task: the agent tool, assembled after the sessions, takes it.
     let late_worker_wakes = Arc::new(mixdog_core_session::session::LateWorkerWakes::default());
@@ -5020,7 +5070,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         b.log.line_log(),
     ));
     late_setup_ui
-        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(directory.clone(), Arc::new(OutgoingWindows(b.outgoing.clone())))))
+        .bind(Arc::new(mixdog_core_session::session::setup_ui::SessionSetupUi::new(
+            directory.clone(),
+            Arc::new(OutgoingWindows(b.outgoing.clone(), built_remote.registry.clone())),
+        )))
         .map_err(|_| ComposeError::AlreadyBound("setup ui"))?;
     b.outgoing.set_window_hook(Arc::new(SetupWindowHook(pre.setup_requests.clone()))).map_err(|_| ComposeError::AlreadyBound("window hook"))?;
     warmup_schedulers.schedule_provider_warmup(); // the boot's scheduleProviderWarmup() (session.mjs:121)
@@ -5879,7 +5932,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         definition_names.clone(),
         rooms_ready.clone(),
         // A user's message into a room (`room/send`, the composer's `submitToSession` on a room log).
-        Arc::new(mixdog_core_rooms::rooms::user_send::UserSend::new(rooms.clone(), live_rooms.clone(), room_calls.clone())),
+        Arc::new(NotedRoomSend {
+            inner: Arc::new(mixdog_core_rooms::rooms::user_send::UserSend::new(rooms.clone(), live_rooms.clone(), room_calls.clone())),
+            activity: user_activity.clone(),
+            now_ms: now_ms.clone(),
+        }),
     )))?;
     // A room member's tool approval (wp-session-36) is wired through the ports above: `SessionRoomApprovals` is `RoomPorts.approvals` (`answer_member_approval`) and publishes the
     // decorated view (`RoomSummaries::publish_room`, `thread/roomView/updated`), `DirectoryRoomDaemon::read_snapshot` carries `member_approval` as the snapshot's `toolApproval`, and

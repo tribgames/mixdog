@@ -191,7 +191,7 @@ export function browserViewportEmulation(preset: BrowserViewportPreset): Desktop
   };
 }
 
-export function browserAutoFitZoom(width: number): number {
+function browserAutoFitZoom(width: number): number {
   if (!Number.isFinite(width) || width <= 0) return 1;
   return Math.min(1, Math.max(MIN_AUTO_FIT_ZOOM, width / AUTO_FIT_CONTENT_WIDTH));
 }

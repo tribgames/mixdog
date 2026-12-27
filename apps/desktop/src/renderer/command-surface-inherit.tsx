@@ -15,7 +15,7 @@ const INHERIT_REFERENCE_KEYS = [
   'providerSetup',
 ] as const satisfies readonly SidebarReferenceKey[];
 
-export function resolveInheritBlockedReason({
+function resolveInheritBlockedReason({
   sessionId,
   busy,
   spoken,

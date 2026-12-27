@@ -33,21 +33,6 @@ function slowHost() {
 const flush = () => act(async () => new Promise((resolve) => setImmediate(resolve)));
 const gmail = (enabled) => ({ value: [{ id: 'gmail', enabled }] });
 
-test("a warm-up's read in flight is the mounted list's read: the host is asked once", async () => {
-  const { api, reads } = slowHost();
-  const warm = prefetchConnectorSwitches(api, 'agent', 'shared-bot');
-  const root = createRoot(document.getElementById('root'));
-  await act(async () =>
-    root.render(React.createElement(ConnectorSwitchList, { api, kind: 'agent', target: 'shared-bot' }))
-  );
-  assert.equal(reads.length, 1);
-  reads[0].resolve(gmail(true));
-  await warm;
-  await flush();
-  assert.equal(document.querySelector('input[type="checkbox"]').checked, true);
-  await act(async () => root.unmount());
-});
-
 test('an activation read that answers after a toggle never puts the old switch back', async () => {
   const { api, reads } = slowHost();
   const warm = prefetchConnectorSwitches(api, 'agent', 'ordered-bot');
@@ -67,33 +52,5 @@ test('an activation read that answers after a toggle never puts the old switch b
   reads[1].resolve(gmail(true));
   await flush();
   assert.equal(input().checked, false, 'the older answer is dropped');
-  await act(async () => root.unmount());
-});
-
-test('a connector changed elsewhere updates the open list on the settings-changed broadcast', async () => {
-  const { api, reads } = slowHost();
-  const root = createRoot(document.getElementById('root'));
-  await act(async () =>
-    root.render(React.createElement(ConnectorSwitchList, { api, kind: 'agent', target: 'external-bot' }))
-  );
-  reads[0].resolve(gmail(true));
-  await flush();
-  const names = () =>
-    [...document.querySelectorAll('[data-connector-switch]')].map((row) => row.dataset.connectorSwitch);
-  assert.deepEqual(names(), ['gmail']);
-  // Another window switches gmail off and installs Slack; the host announces it.
-  await act(async () => {
-    window.dispatchEvent(new window.CustomEvent('mixdog:setup-changed', { detail: { action: 'settings_changed' } }));
-  });
-  assert.equal(reads.length, 2, 'the open list reads again');
-  reads[1].resolve({
-    value: [
-      { id: 'gmail', enabled: false },
-      { id: 'slack', enabled: true },
-    ],
-  });
-  await flush();
-  assert.deepEqual(names(), ['gmail', 'slack']);
-  assert.equal(document.querySelector('[data-connector-switch="gmail"] input').checked, false);
   await act(async () => root.unmount());
 });

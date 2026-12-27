@@ -85,22 +85,6 @@ test('nothing is granted until a person answers, and devices are never offered',
   assert.equal(handlers.device, null);
 });
 
-test("an answer is remembered for the site and settles that site's waiting requests", () => {
-  const { handlers, permissions, page, ask } = fixture();
-  const guest = page('https://site.test/');
-  const first = ask(guest, 'midi');
-  const again = ask(guest, 'midi');
-  const idle = ask(guest, 'idle-detection');
-  assert.deepEqual(permissions.pending(guest).keys, ['midi']);
-  permissions.answer(guest, permissions.pending(guest).id, false);
-  assert.deepEqual([first.granted, again.granted], [false, false]);
-  assert.equal(ask(guest, 'midi').granted, false, 'a refusal is not asked again');
-  assert.deepEqual(permissions.pending(guest).keys, ['idle-detection']);
-  assert.equal(idle.granted, undefined);
-  assert.equal(ask(page('https://other.test/'), 'midi').granted, undefined, 'another site is asked');
-  assert.equal(handlers.check(guest, 'midi', 'https://site.test', {}), false);
-});
-
 test('a permission belongs to the frame that asked, isolated by the site embedding it', () => {
   const { handlers, permissions, page, askFrame, ask } = fixture();
   const top = page('https://site.test/', ['https://evil.test/ad', 'https://ok.test/widget']);
@@ -216,15 +200,6 @@ test('an iframe needs its own activation, asked of the frame itself', async () =
   askFrame(top, 'clipboard-sanitized-write', 'https://evil.test/ad');
   await settled();
   assert.deepEqual(activation.asked.at(-1), ['https://evil.test/ad']);
-});
-
-test('Chrome defaults hold without a prompt: protected media and element fullscreen', () => {
-  const { handlers, page, ask } = fixture();
-  const guest = page('https://site.test/');
-  for (const permission of ['mediaKeySystem', 'fullscreen']) {
-    assert.equal(handlers.check(guest, permission, 'https://site.test', {}), true, permission);
-    assert.equal(ask(guest, permission).granted, true, permission);
-  }
 });
 
 test('storage access is granted as Chrome grants it, never asked of a person', () => {

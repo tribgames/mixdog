@@ -1,12 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {
-  assertBrowserTaskCleanupContext,
-  browserLocalInputOptions,
-  browserUrlPolicyFromEnvironment,
-  browserViewportEmulation,
-  pendingSessionWork,
-} from './host-policy.ts';
+import { assertBrowserTaskCleanupContext, browserUrlPolicyFromEnvironment } from './host-policy.ts';
 
 test('URL policy reads the private-network flag and trimmed domain list from the environment', (t) => {
   const saved = {
@@ -49,23 +43,6 @@ test('private networks are allowed for a local session and blocked for a remote 
   assert.equal(browserUrlPolicyFromEnvironment({ remote: true }).allowPrivateNetwork, true);
 });
 
-test('a fixed pane viewport emulates fully; a cleared one only resets', () => {
-  const config = { width: 800, height: 600, deviceScaleFactor: 2, mobile: true, touch: true, userAgent: null };
-  assert.deepEqual(browserViewportEmulation(config), {
-    action: 'emulate',
-    reset: true,
-    width: 800,
-    height: 600,
-    deviceScaleFactor: 2,
-    mobile: true,
-    touch: true,
-    userAgent: '',
-    orientation: 'landscape',
-  });
-  assert.equal(browserViewportEmulation({ ...config, width: 400 }).orientation, 'portrait');
-  assert.deepEqual(browserViewportEmulation({ ...config, width: null }), { action: 'emulate', reset: true });
-});
-
 test('task cleanup context needs a session, a positive turn, and only the abort flag', () => {
   assert.doesNotThrow(() => assertBrowserTaskCleanupContext('s', 3, { action: 'finish_turn', aborted: true }));
   for (const [session, turn, input] of [
@@ -76,40 +53,4 @@ test('task cleanup context needs a session, a positive turn, and only the abort 
   ]) {
     assert.throws(() => assertBrowserTaskCleanupContext(session, turn, input), /Invalid browser task cleanup context/);
   }
-});
-
-test('pending session work collects that session prefix only', () => {
-  const a = Promise.resolve(1);
-  const b = Promise.resolve(2);
-  const c = Promise.resolve(3);
-  const chains = new Map([
-    ['session:x:fg', a],
-    ['session:y:fg', c],
-  ]);
-  const reads = new Map([
-    ['session:x:bg', new Set([b])],
-    ['session:y:bg', new Set([c])],
-  ]);
-  assert.deepEqual(pendingSessionWork('session:x:', chains, reads), [a, b]);
-});
-
-test('local input options: hover drops, presses hold, releases and typing never expire', () => {
-  assert.deepEqual(browserLocalInputOptions({ type: 'pointer', phase: 'mouseMoved', buttons: 0 }), {
-    takeover: false,
-    dropIfBusy: true,
-    maxWaitMs: 2000,
-  });
-  assert.deepEqual(browserLocalInputOptions({ type: 'pointer', phase: 'mousePressed', buttons: 1 }), {
-    takeover: true,
-    dropIfBusy: false,
-    held: true,
-    maxWaitMs: 2000,
-  });
-  assert.deepEqual(browserLocalInputOptions({ type: 'pointer', phase: 'mouseReleased', buttons: 0 }), {
-    takeover: true,
-    dropIfBusy: false,
-    held: false,
-    maxWaitMs: undefined,
-  });
-  assert.equal(browserLocalInputOptions({ type: 'text', text: 'a' }).maxWaitMs, undefined);
 });

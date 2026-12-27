@@ -65,10 +65,6 @@ process replacing paths during the final filesystem checks and open.
 
 ```sh
 cargo test --manifest-path native/core/Cargo.toml -p mixdog-core-session project
-npm test --prefix apps/desktop -- src/main/local-page-server.test.mjs src/main/local-page-permissions.test.mjs src/main/local-access-denied.test.mjs
+npm test --prefix apps/desktop -- src/main/local-page-permissions.test.mjs src/main/local-access-denied.test.mjs
 ```
 
-The tests exercise real loopback HTTP and temporary files through the public
-server and IPC registrar. Project/grant lookups and renderer lifecycle use the
-registrar's existing dependency boundaries; the HTTP responses, path checks,
-lease table, permission selection and revocation are production code.

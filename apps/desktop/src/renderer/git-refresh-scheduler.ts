@@ -1,10 +1,12 @@
 import { projectWatchKey, subscribeProjectFileChanges } from './project-file-changes';
-import { sectionStoreFor } from './section-store';
+import { sectionStoreFor, subscribeConnectionReturn } from './section-store';
 
 interface GitRefreshScheduler {
   resume(): void;
   pause(): void;
   signal(): void;
+  /** Whether a run is under way. */
+  running(): boolean;
   dispose(): void;
 }
 
@@ -95,6 +97,7 @@ export function createGitRefreshScheduler(
       dirty = false;
     },
     signal: start,
+    running: () => inFlight,
     dispose() {
       disposed = true;
       enabled = false;
@@ -118,8 +121,9 @@ function namesProject(key: string | null, project: string): boolean {
 }
 
 /** Drives a scheduler from evidence about `projectPath` only: changes under the project folder (the core's folder
- *  watch, which also follows the checkout's git dirs), a pushed `gitStatus` entry of the project's repository, and
- *  the window's own `mixdog:git-changed` after a Git action; a hidden document pauses it. The `reviewDiff` tell names
+ *  watch, which also follows the checkout's git dirs), a pushed `gitStatus` entry of the project's repository,
+ *  the window's own `mixdog:git-changed` after a Git action, and a lost core connection's return (nothing was heard
+ *  meanwhile, and a read it cut has failed); a hidden document pauses it. The `reviewDiff` tell names
  *  no project or session (the core publishes it with no key and an empty body), so it is no evidence for a watcher,
  *  and neither is window focus. The returned teardown disposes the scheduler. */
 export function watchGitRefreshEvidence(projectPath: string, scheduler: GitRefreshScheduler): () => void {
@@ -147,6 +151,11 @@ export function watchGitRefreshEvidence(projectPath: string, scheduler: GitRefre
   const stopStatus = sections?.subscribe('gitStatus', () => {
     if (ownStatus()) signal();
   });
+  // A read made before the connection opened waits for it; one that has ended by then found none.
+  const opened = () => {
+    if (!scheduler.running()) signal();
+  };
+  const stopReturn = sections && subscribeConnectionReturn(sections, signal, opened);
   const stopProject = subscribeProjectFileChanges(projectPath, signal);
   window.addEventListener('mixdog:git-changed', signal);
   document.addEventListener('visibilitychange', visibilityChanged);
@@ -154,6 +163,7 @@ export function watchGitRefreshEvidence(projectPath: string, scheduler: GitRefre
   return () => {
     scheduler.dispose();
     stopStatus?.();
+    stopReturn?.();
     stopProject();
     window.removeEventListener('mixdog:git-changed', signal);
     document.removeEventListener('visibilitychange', visibilityChanged);

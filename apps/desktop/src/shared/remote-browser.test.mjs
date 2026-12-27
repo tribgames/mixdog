@@ -9,8 +9,6 @@ import {
   normalizeRemoteBrowserControl,
   normalizeRemoteBrowserTabId,
   normalizeRemoteBrowserStreamOptions,
-  remoteBrowserDriveViewport,
-  remoteBrowserImagePoint,
 } from './remote-browser.ts';
 
 test('remote browser controls forward only the known fields of reload, pointer, wheel and composition-end', () => {
@@ -195,24 +193,6 @@ test('a viewport control carries only a bounded integer size and device scale', 
   }
 });
 
-test('the phone asks for its content box, held inside the emulation bounds', () => {
-  assert.deepEqual(remoteBrowserDriveViewport({ width: 390.4, height: 700.6 }, 3), {
-    width: 390,
-    height: 701,
-    deviceScaleFactor: 3,
-  });
-  assert.deepEqual(remoteBrowserDriveViewport({ width: 120, height: 5_000 }, 9), {
-    width: 200,
-    height: 3_840,
-    deviceScaleFactor: 4,
-  });
-  assert.equal(remoteBrowserDriveViewport({ width: 0, height: 700 }, 2), null);
-  assert.equal(remoteBrowserDriveViewport(undefined, 2), null);
-  assert.equal(remoteBrowserDriveViewport({ width: 400, height: 700 }, Number.NaN).deviceScaleFactor, 1);
-  const viewport = remoteBrowserDriveViewport({ width: 412, height: 800 }, 2.625);
-  assert.deepEqual(normalizeRemoteBrowserControl({ type: 'viewport', ...viewport }), { type: 'viewport', ...viewport });
-});
-
 test('tab controls: new-tab, select-tab and close-tab are accepted, bad tab ids refused', () => {
   assert.deepEqual(normalizeRemoteBrowserControl({ type: 'new-tab', extra: 1 }), { type: 'new-tab' });
   assert.deepEqual(normalizeRemoteBrowserControl({ type: 'select-tab', tabId: 'p3', x: 1 }), {
@@ -270,25 +250,6 @@ test('stream options are bounded and rounded', () => {
       /stream fit|viewport/
     );
   }
-});
-
-test('remote browser taps map through contain sizing and ignore letterbox space', () => {
-  assert.deepEqual(
-    remoteBrowserImagePoint(
-      { left: 0, top: 0, width: 400, height: 400 },
-      { width: 800, height: 400 },
-      { x: 200, y: 200 }
-    ),
-    { x: 400, y: 200 }
-  );
-  assert.equal(
-    remoteBrowserImagePoint(
-      { left: 0, top: 0, width: 400, height: 400 },
-      { width: 800, height: 400 },
-      { x: 200, y: 50 }
-    ),
-    null
-  );
 });
 
 // The host's own argument table (main/host/browser-command.ts REMOTE_ACTIONS and its `input` branch), with

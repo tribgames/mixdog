@@ -612,7 +612,7 @@ function toolRow(
   if (!live && m.status === 'interrupted' && output === undefined) row.stopped = true;
   const result = output ?? '';
   row.result = result;
-  // `attachRestoredToolResult` -> `assignUiDiffFromMessage`: the result message's diff is the card's.
+  // The result message's diff is the card's.
   Object.assign(row, node.stringUiDiffPatch(run.uiDiff), toolMetaField(run.toolMeta ?? ext.toolMeta));
   if (typeof run.rawResult === 'string') row.rawResult = run.rawResult;
   // A cancel/crash body is not a red failure (restore.mjs): it shows its own non-error tone.

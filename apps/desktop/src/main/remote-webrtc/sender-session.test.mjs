@@ -9,7 +9,6 @@ import { pathToFileURL } from 'node:url';
 import {
   REMOTE_WEBRTC_SENDER_CSP,
   REMOTE_WEBRTC_SENDER_CSP_PLACEHOLDER,
-  remoteWebrtcSenderCspPlugin,
   stampRemoteWebrtcSenderCsp,
 } from '../../../scripts/remote-webrtc-sender-csp.mjs';
 import {
@@ -179,17 +178,4 @@ test('the built sender document carries a closed CSP before its script; the dev 
   for (const directive of ['base-uri', 'object-src', 'form-action']) {
     assert.match(REMOTE_WEBRTC_SENDER_CSP, new RegExp(`${directive} 'none'`, 'u'));
   }
-});
-
-test('the Vite plugin stamps a build and strips the dev server', () => {
-  const html = '<head><!--mixdog-sender-csp--></head>';
-  const stamped = (command, source = html) => {
-    const plugin = remoteWebrtcSenderCspPlugin();
-    plugin.configResolved({ command });
-    // Vite runs this 'pre' hook without a bundle, in a build as in the dev server.
-    return plugin.transformIndexHtml.handler(source, { filename: 'remote-webrtc-sender.html' });
-  };
-  assert.match(stamped('build'), /Content-Security-Policy/u);
-  assert.equal(stamped('serve'), '<head></head>');
-  assert.equal(stamped('build', '<head></head>'), '<head></head>');
 });

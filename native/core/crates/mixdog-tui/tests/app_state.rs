@@ -255,16 +255,19 @@ fn the_theme_stays_in_this_process_and_every_switch_bumps_the_epoch_and_is_mirro
 
 #[test]
 fn a_setup_open_request_runs_its_command_once_per_sequence_number() {
-    let mut h = harness(1, true, false, vec![]);
-    h.app.on_ui_open_request("theme", 1);
+    let mut h = harness(1, true, false, vec![("claimSetupRequest", Ok(json!({ "id": "r" })))]);
+    let opened = |h: &Harness| h.calls_named("completeSetupRequest").last().expect("answered")[2]["result"]["opened"].clone();
+    h.app.on_ui_open_request("r1", "theme", 1);
+    assert_eq!(opened(&h), true);
     let epoch = h.app.surface.epoch().current();
     assert!(h.app.surface.picker().is_some());
     // The same request again is history.
-    h.app.on_ui_open_request("theme", 1);
+    h.app.on_ui_open_request("r1", "theme", 1);
     assert_eq!(h.app.surface.epoch().current(), epoch);
     // A section without a slash command: connection pairing says where it lives, once per sequence number.
-    h.app.on_ui_open_request("connection", 2);
-    h.app.on_ui_open_request("connection", 2);
+    h.app.on_ui_open_request("r2", "connection", 2);
+    assert_eq!(opened(&h), false);
+    h.app.on_ui_open_request("r2", "connection", 2);
     let pairing = ("Web-app pairing lives in the Desktop app: Settings \u{2192} Connection.".to_owned(), "info".to_owned());
     assert_eq!(h.notices.borrow().iter().filter(|notice| **notice == pairing).count(), 1, "{:?}", h.notices.borrow());
 }

@@ -235,7 +235,7 @@ function discardedCell(before, after, match, index) {
 }
 
 /** Where in `before` (shownOf) a character goes from `after` other than as allowed; -1: none. */
-export function lostFrom(before, after) {
+function lostFrom(before, after) {
   const match = new Array(before.length).fill(-1);
   const same = (a, b) => a.ch === b.ch && a.object === b.object;
   // What stayed as it was at either end matches as it stands.
@@ -401,7 +401,7 @@ function openLinkAt(block) {
  *  - a last word (after an open code span's or link's opener) the path grammar reads as a path still being written
  *    (`s://e`): it may yet become a file link.
  *  Everything before it is owed: no other text waits. */
-export function waitingFrom(text) {
+function waitingFrom(text) {
   if (endsInFence(text)) return text.length;
   let blank = 0;
   for (const gap of text.matchAll(/\n[ \t]*\n/g)) blank = gap.index + gap[0].length;

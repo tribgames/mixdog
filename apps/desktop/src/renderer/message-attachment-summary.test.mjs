@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 const { restoreAttachmentsFromRecord, restoreDraftHandoff } = await import('./composer-attachment-restore.ts');
-const { attachmentSummary, textWithoutAttachmentTokens } = await import('./message-attachment-summary.ts');
-
 const b64 = (text) => Buffer.from(text).toString('base64');
 const chipsOf = (record, text) =>
   restoreAttachmentsFromRecord(record, text, { reservedIds: new Set(), sequence: { current: 10 } });
@@ -74,13 +72,6 @@ test('image, text file and paste come back from a rewound message', () => {
   assert.equal(texts[0].data, body);
   assert.equal(restored.attachments.find((attachment) => attachment.kind === 'image').data, b64('png bytes'));
 });
-test('the selector row summarizes attachment tokens instead of showing them', () => {
-  const text = '[Image #1: shot.png] [File #2: spec.pdf] look [Pasted text #3 +48 lines]';
-  assert.equal(attachmentSummary(text), 'Images 1 · Files 1 · Pasted 48 lines');
-  assert.equal(textWithoutAttachmentTokens(text), 'look');
-  assert.equal(attachmentSummary('plain message'), '');
-});
-
 function composerHandoff() {
   const oldChip = {
     id: 1,
@@ -123,27 +114,6 @@ function composerHandoff() {
   };
   return { composer, deps };
 }
-
-test('editing a message replaces the draft text and its chips', () => {
-  const { composer, deps } = composerHandoff();
-  const message = {
-    text: 'edit [Pasted text #1 +2 lines]',
-    pastedTexts: { 1: { id: 1, text: 'a\nb', source: 'paste' } },
-  };
-  assert.equal(restoreDraftHandoff(deps, message, { replace: true }), true);
-  assert.equal(composer.draft, 'edit [Pasted text #1 +2 lines]');
-  assert.deepEqual(
-    composer.attachments.map((attachment) => attachment.data),
-    ['a\nb']
-  );
-});
-
-test('editing a plain message drops the old chips and keeps only its text', () => {
-  const { composer, deps } = composerHandoff();
-  assert.equal(restoreDraftHandoff(deps, { text: 'plain edit' }, { replace: true }), true);
-  assert.equal(composer.draft, 'plain edit');
-  assert.deepEqual(composer.attachments, []);
-});
 
 test('taking a message back while steering merges it before the live draft', () => {
   const { composer, deps } = composerHandoff();

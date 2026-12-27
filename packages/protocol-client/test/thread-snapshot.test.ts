@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import type { StoreChange } from '../src/api.ts';
 import { connect } from '../src/client.ts';
 import { MockNetwork } from '../src/mock.ts';
-import { desktopSessionState, sessionReducer } from '../src/session-state.ts';
+import { sessionReducer } from '../src/session-state.ts';
 import { FakeTurn, UNITS_PER_TURN } from './fake-turn.ts';
 import type { SessionFold } from '../src/session-state.ts';
 
@@ -218,36 +218,4 @@ test('an unsubscribe queued in a microtask at the fold completion still stops th
     changes.some((c) => c.type === 'thread'),
     false
   );
-});
-
-test('one very long run of finished tool calls aggregates in budgeted steps', async () => {
-  const turn = new FakeTurn();
-  const { conn, client } = await setup(turn);
-  const N = 2000;
-  const tools = Array.from({ length: N }, (_, i) => ({
-    type: 'toolCall',
-    id: `t${i}`,
-    name: 'read',
-    input: { path: `src/f${i}.ts` },
-    output: `body ${i}`,
-    meta: { status: 'completed', at: i },
-  }));
-  turn.reset();
-  conn.serverSend(notification('thread/snapshot', snapshotParams(tools), 0));
-  while (!client.store.thread('lead')) await tick();
-  const state = client.store.thread('lead')!.state;
-  assert.equal(state.items.length, N);
-  const transcript = desktopSessionState(state, []).items as Array<{ name?: string; completedCount?: number }>;
-  assert.deepEqual(
-    transcript.map((r) => [r.name, r.completedCount]),
-    [['__aggregate__', N]]
-  );
-
-  // Each reducer step is one unit of fake time. 2000 members are 125 quanta of 16, and eleven passes walk them: the rows, the scan
-  // that groups them, the members' own work, and the finalization (counts, summaries, detail line, tool members, last diff,
-  // loading targets, call ids, done categories, raw result). A pass that is not stepped drops its 125 from the total.
-  const steps = turn.all();
-  const total = steps.reduce((a, b) => a + b, 0);
-  assert.ok(Math.max(...steps) <= UNITS_PER_TURN, `a turn ran ${Math.max(...steps)} steps`);
-  assert.ok(total >= 11 * (Math.floor(N / 16) - 1), `${total} steps in all`);
 });

@@ -97,19 +97,6 @@ async function turnEndReveal(sessionId) {
   );
 }
 
-test('a background session’s turn-end reveal leaves the bot room on screen as it is', async (t) => {
-  const { agentHomeSessionId } = await import(
-    '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs'
-  );
-  const bot = agentHomeSessionId('helper');
-  const { shown, navigation, shell } = await mountShell(t, { tabs: [bot], active: bot });
-  const before = shown(bot);
-  await turnEndReveal('lead-background');
-  assert.deepEqual(navigation, [], 'no pane, tab or session changes');
-  assert.deepEqual(shown(bot), before, 'the bot room’s dock is untouched');
-  assert.equal(shell.surfaces.sessionPanelViews.has(bot), false);
-});
-
 test('a background session’s turn-end reveal leaves another session on screen as it is', async (t) => {
   const { shown, navigation, shell } = await mountShell(t, { tabs: ['lead-viewed'], active: 'lead-viewed' });
   const before = shown('lead-viewed');

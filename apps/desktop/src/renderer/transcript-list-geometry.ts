@@ -143,8 +143,3 @@ export function firstRowEndingFrom(
 export function transcriptThreadInset(thread: Element): number {
   return Number.parseFloat(window.getComputedStyle(thread).paddingTop) || 0;
 }
-
-/** Native reader motion is the only scroll authority until idle. */
-export function shouldDeferTranscriptScrollAdjustment(hasReaderGesture: boolean): boolean {
-  return hasReaderGesture;
-}

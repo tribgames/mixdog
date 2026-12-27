@@ -92,7 +92,7 @@ impl Rig {
         let net = Arc::new(MockNetwork::default());
         let thread = snapshot["thread"]["id"].as_str().expect("a thread id").to_owned();
         let feed = SessionStore::new_feed();
-        let mut connect_with = connect_options(net.clone(), &feed);
+        let mut connect_with = connect_options(net.clone());
         connect_with.clock = Arc::new(ImmediateClock);
         let resuming = options.resume.is_some();
         let opening = tokio::spawn(async move {
@@ -331,12 +331,12 @@ async fn actions_are_routed_and_the_ones_without_a_router_row_have_their_targets
 async fn events_tell_the_ui_open_requests_the_toasts_and_the_handed_back_prompt() {
     let mut rig = Rig::open_default().await;
     let mut events = rig.store.subscribe();
-    rig.feed("thread/notification", json!({ "threadId": "lead", "content": "open", "meta": { "kind": "ui-open", "command": "/Settings" } })).await;
+    rig.conn.server_send(&json!({ "method": "setup/hostRequest", "params": { "id": "r1", "open": { "threadId": "lead", "target": "settings" } } }));
     rig.feed("thread/runtime/updated", json!({ "threadId": "lead", "value": { "toasts": [{ "id": "t1", "text": "hello", "tone": "info" }] } })).await;
     rig.feed("thread/promptRestore", json!({ "threadId": "lead", "value": { "id": "r1", "text": "back", "ids": [], "device": "d", "at": 1 } })).await;
     assert!(rig.store.tick());
     let heard = Rig::pending_events(&mut events);
-    assert!(heard.contains(&StoreEvent::UiOpenRequest { command: "settings".to_owned(), seq: 1 }));
+    assert!(heard.contains(&StoreEvent::UiOpenRequest { id: "r1".to_owned(), command: "settings".to_owned(), seq: 1 }));
     assert!(heard.iter().any(|event| matches!(event, StoreEvent::Toast(toast) if toast["id"] == "t1")));
     assert!(heard.iter().any(|event| matches!(event, StoreEvent::PromptRestore(restore) if restore["id"] == "r1")));
     // Each is told once.

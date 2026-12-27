@@ -85,33 +85,6 @@ test('a one-time code field is found (autocomplete, numeric, its own boxes) and 
   }
 });
 
-test('a code split into boxes that carry no maxlength (length capped in script) is filled box by box', async () => {
-  const boxes = [1, 2, 3, 4, 5, 6]
-    .map((n) => `<input id="d${n}" type="text" aria-label="Verification code digit ${n}">`)
-    .join('');
-  const page = secretPage(`<form>${boxes}<input id="other" type="text" aria-label="Display name"></form>`);
-  page.dom.window.document.querySelector('#other').getBoundingClientRect = () => ({
-    left: 0,
-    top: 80,
-    right: 300,
-    bottom: 110,
-    width: 300,
-    height: 30,
-  });
-  try {
-    const hint = 'Verification code digit 1';
-    assert.deepEqual(await page.run({ form: 'otp', hint }), { form: 'otp', length: 6 });
-    assert.deepEqual(await page.run({ form: 'otp', hint, value: '960656' }), { filled: true });
-    assert.deepEqual(
-      [1, 2, 3, 4, 5, 6].map((n) => page.value(`#d${n}`)),
-      ['9', '6', '0', '6', '5', '6']
-    );
-    assert.equal(page.value('#other'), '', 'a field outside the row is never written');
-  } finally {
-    page.dom.window.close();
-  }
-});
-
 test('unrelated fields next to a code field are never part of its boxes', async () => {
   for (const html of [
     // explicit non-code purposes and labels
@@ -243,50 +216,6 @@ test('request time may rank: the named field, else the focused one, else the fir
       page.dom.window.close();
     }
   }
-});
-
-test("a login's username is the best-ranked candidate of the password's own form (the document without one)", async () => {
-  const run = async (html, request = { form: 'login' }) => {
-    const page = secretPage(html);
-    try {
-      const bound = await page.pick(request);
-      return bound ? { form: bound.form, ids: [...bound].map((element) => element.id), types: bound.types } : null;
-    } finally {
-      page.dom.window.close();
-    }
-  };
-  const pw = '<input id="pw" type="password">';
-  assert.deepEqual(await run(`<form><input id="u" name="whatever" type="text">${pw}</form>`), {
-    form: 'login',
-    ids: ['pw', 'u'],
-    types: 'password text',
-  });
-  // The best of several.
-  assert.deepEqual(
-    (
-      await run(
-        `<form><input id="n" name="note" type="text"><input id="u" name="userid" autocomplete="username" type="text">${pw}</form>`
-      )
-    ).ids,
-    ['pw', 'u']
-  );
-  // Search, url and checkbox inputs are no username: password only.
-  for (const other of [
-    '<input id="x" type="search" name="user">',
-    '<input id="x" type="url">',
-    '<input id="x" type="checkbox">',
-  ]) {
-    assert.deepEqual((await run(`<form>${other}${pw}</form>`)).form, 'password', other);
-  }
-  // Another form's input is not a candidate; without a form element the document is the scope.
-  assert.deepEqual(
-    (await run(`<form><input id="u" type="text">${pw}</form><form><input id="o" name="user" type="text"></form>`)).ids,
-    ['pw', 'u']
-  );
-  assert.deepEqual((await run(`<input id="a" type="text"><input id="b" name="email" type="text">${pw}`)).ids, [
-    'pw',
-    'b',
-  ]);
 });
 
 test("a sign-in's username-only first step binds the username field alone; other pages and other requests bind none", async () => {

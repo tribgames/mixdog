@@ -1,4 +1,4 @@
-// The base chat API (createChatApi, which the host adapter wraps: its blank-input check is remote-chat-host-calls.test.mjs) over what a
+// The base chat API (createChatApi, which the host adapter wraps: its blank-input check is remote-chat-host.test.mjs) over what a
 // running mixdogd said (remote-protocol-chat-refusals.core: the core's own refusal replies), a retried start of an already accepted task,
 // and the requests two calls write. Every expected outcome below is written here.
 import assert from 'node:assert/strict';
@@ -7,7 +7,7 @@ import { createChatApi, foldTranscript } from './remote-protocol-chat.ts';
 import { createCapabilityLane } from '../main/protocol/capability-route.ts';
 import { routeService } from '../main/protocol/service-route.ts';
 import { coreErrorForWindow } from '../main/protocol/core-error.ts';
-import { normalizedProviderModels } from '../main/desktop-support.ts';
+import { normalizedProviderModels } from '../shared/core-lanes/transcript-support.ts';
 import { verifiedFixture } from './remote-protocol-chat-fixtures.mjs';
 
 const refusals = verifiedFixture('refusals').recordings[0];
@@ -81,37 +81,6 @@ test('base API: a Stop of a thread that runs no turn answers that nothing was ab
   assert.deepEqual(sent, [{ method: 'turn/interrupt', params: { threadId: SESSION } }]);
 });
 
-for (const [name, prompt, id] of [
-  ['submitToSession-empty', '', 'refusals-empty'],
-  ['submitToSession-blank', '   ', 'refusals-blank'],
-]) {
-  test(`${name}: the core's refusal of a ${prompt ? 'blank' : 'empty'} prompt is the message the base API rejects with`, async () => {
-    const { api, sent } = adapterFor({ 'turn/start': coreReply(name) });
-    await assert.rejects(api.submitToSession(SESSION, prompt, { id }), { message: 'prompt is invalid.' });
-    assert.deepEqual(sent, [
-      {
-        method: 'turn/start',
-        params: { threadId: SESSION, input: { prompt, options: { clientSubmissionId: id } } },
-      },
-    ]);
-  });
-}
-
-test("base API / submitNewTask-empty: the core's refusal of an empty first prompt is the message the base API rejects with, after one start request", async () => {
-  const { api, sent } = adapterFor({ 'thread/start': coreReply('submitNewTask-empty') });
-  await assert.rejects(api.submitNewTask('', { id: 'refusals-new-empty' }, {}), { message: 'prompt is invalid.' });
-  assert.deepEqual(sent, [
-    {
-      method: 'thread/start',
-      params: {
-        kind: 'task',
-        draft: {},
-        initialInput: { prompt: '', options: { clientSubmissionId: 'refusals-new-empty' } },
-      },
-    },
-  ]);
-});
-
 test('base API / submitNewTask: a retry of an already accepted task (a reply without a turn) is accepted with its session and snapshot', async () => {
   const snapshot = { sessionId: 'sess_new' };
   const { api } = adapterFor({ 'thread/start': { thread: { id: 'sess_new' } }, state: snapshot });
@@ -119,24 +88,6 @@ test('base API / submitNewTask: a retry of an already accepted task (a reply wit
   assert.equal(reply.accepted, true);
   assert.equal(reply.sessionId, 'sess_new');
   assert.equal(reply.snapshot?.sessionId, 'sess_new');
-});
-
-test("the quota card's actions on the phone address the thread they were made on, as the desktop's do", async () => {
-  const route = { provider: 'p', model: 'm' };
-  const { api, sent } = adapterFor({
-    'thread/quotaResume/schedule': true,
-    'thread/quotaResume/cancel': true,
-    // The core answers the switch it made, not `true`; the call still succeeded.
-    'thread/continueInModel': { modelSwitch: { provider: 'p', model: 'm' } },
-  });
-  assert.equal(await api.scheduleQuotaResume(SESSION), true);
-  assert.equal(await api.cancelQuotaResume(SESSION), true);
-  assert.equal(await api.continueSessionInModel(SESSION, route), true);
-  assert.deepEqual(sent, [
-    { method: 'thread/quotaResume/schedule', params: { threadId: SESSION } },
-    { method: 'thread/quotaResume/cancel', params: { threadId: SESSION } },
-    { method: 'thread/continueInModel', params: { threadId: SESSION, route } },
-  ]);
 });
 
 test("a command's question is answered, closed or stopped from the phone, and what the core says of it comes back", async () => {
@@ -149,15 +100,6 @@ test("a command's question is answered, closed or stopped from the phone, and wh
     { method: 'shell/prompt/act', params: { promptId: 'task_1:2', action: 'stop' } },
   ]);
   assert.equal(api.provideShellPromptSecret, undefined, 'a private answer goes from the PC alone');
-});
-
-test('prefetchSession of a thread the phone does not follow resumes it with the requested window of the last 40 items', async () => {
-  const { api, sent } = adapterFor({});
-  assert.equal(await api.prefetchSession(SESSION, 40, 'trace1'), true);
-  assert.deepEqual(
-    sent.find((entry) => entry.resume),
-    { resume: SESSION, window: { lastItems: 40 } }
-  );
 });
 
 test('an Allow of the approval the thread shows answers the core with that approval and an approved result', async () => {

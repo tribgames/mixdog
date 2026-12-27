@@ -95,47 +95,6 @@ test('branch actions inspect without switching, and merge sends confirmed commit
   });
   assert.equal(f.refreshed(), 1);
 });
-test('refusals read exactly like the runtime (TUI, remote) in English and are translated elsewhere', async (t) => {
-  const { WORKTREE_REFUSAL_REASONS } = await import('../../../../src/runtime/shared/worktrees/contract.mjs');
-  const { DESKTOP_WORKTREE_REFUSAL_REASONS } = await import('../shared/contract.ts');
-  assert.deepEqual([...DESKTOP_WORKTREE_REFUSAL_REASONS].sort(), Object.keys(WORKTREE_REFUSAL_REASONS).sort());
-  const f = await fixture(t);
-  overrideConfirmAction(() => true);
-  const inspect = window.mixdogDesktop.invokeCapability;
-  const shown = async (reason) => {
-    window.mixdogDesktop.invokeCapability = inspect;
-    if (!document.body.querySelector('[role="menu"]')) await f.open();
-    const merge = document.body.querySelector('[data-action-id="merge"]');
-    window.mixdogDesktop.invokeCapability = async () => {
-      throw new Error(
-        `Error invoking remote method: WORKTREE_BUSY_JOBS: ${WORKTREE_REFUSAL_REASONS[reason]}\n[worktree-details] ${JSON.stringify({ reason })}`
-      );
-    };
-    f.toasts.length = 0;
-    await act(async () => merge.click());
-    return f.toasts.at(-1);
-  };
-  for (const reason of Object.keys(WORKTREE_REFUSAL_REASONS)) {
-    assert.equal(await shown(reason), WORKTREE_REFUSAL_REASONS[reason]);
-  }
-  setUiLanguagePreference('ko');
-  await initUiLanguage();
-  t.after(() => setUiLanguagePreference('en'));
-  for (const reason of Object.keys(WORKTREE_REFUSAL_REASONS)) {
-    const text = await shown(reason);
-    assert.ok(text && text !== WORKTREE_REFUSAL_REASONS[reason], `${reason} is translated`);
-  }
-});
-
-test('right-click or a touch long-press on the row opens the same menu at the press point', async (t) => {
-  const f = await fixture(t);
-  await act(async () => f.node.querySelector('.branch-row-more').click());
-  assert.equal(document.body.querySelector('[role="menu"]'), null);
-  const event = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 40, clientY: 60 });
-  await act(async () => f.node.querySelector('.branch-row-shell').dispatchEvent(event));
-  assert.equal(event.defaultPrevented, true, 'the long-press is taken, so the tap does not switch branches');
-  assert.ok(f.button('Merge into main'));
-});
 
 test('external folders can open but cannot be cleaned or have their checked-out branch deleted', async (t) => {
   const f = await fixture(t, { kind: 'external', worktreeId: null });

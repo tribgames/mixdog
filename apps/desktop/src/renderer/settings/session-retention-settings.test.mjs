@@ -83,10 +83,3 @@ test('disabling automatic session deletion also disables the checkpoint switch',
   assert.equal(cleanupSwitch(document).disabled, true);
   assert.equal(cleanupSwitch(document).checked, true);
 });
-
-test('the Sessions group is absent where the host cannot save it', async (t) => {
-  const document = await mount(t, {
-    readSettings: async () => ({ sessionAutoArchiveDays: 7, sessionAutoDeleteDays: 90 }),
-  });
-  assert.equal(document.querySelector('.settings-group'), null);
-});

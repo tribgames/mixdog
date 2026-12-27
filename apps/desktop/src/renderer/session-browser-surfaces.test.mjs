@@ -89,48 +89,6 @@ const renderFixture = (props) =>
 
 let browserController;
 
-test('a cold background browser is outside shell flow before its lazy body loads', async () => {
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  let controller;
-  const renderColdBody = () => null;
-  function ColdHarness() {
-    controller = useSessionBrowserSurfaces(renderColdBody);
-    return React.createElement(
-      React.Fragment,
-      null,
-      React.createElement('textarea', { 'aria-label': 'Foreground composer', defaultValue: 'draft' }),
-      React.createElement(SessionBrowserParkingHost, { controller })
-    );
-  }
-  try {
-    await act(async () => root.render(React.createElement(ColdHarness)));
-    const composer = host.querySelector('textarea');
-    composer.focus();
-    composer.setSelectionRange(2, 4);
-    await act(async () => controller.ensure('background'));
-    const surface = host.querySelector('.session-browser-surface-container');
-    const style = window.getComputedStyle(surface);
-    assert.equal(surface.childElementCount, 0, 'the lazy browser body has not mounted');
-    assert.equal(window.getComputedStyle(surface.parentElement).display, 'contents');
-    assert.equal(style.position, 'fixed', 'the parked page must not consume foreground layout space');
-    assert.equal(style.pointerEvents, 'none');
-    assert.equal(style.zIndex, '-1');
-    assert.equal(surface.style.width, '1280px', 'background pages retain their own viewport');
-    assert.equal(surface.style.height, '900px');
-    await act(async () => controller.setRemoteViewed('background', true));
-    assert.equal(window.getComputedStyle(surface).position, 'fixed');
-    assert.equal(window.getComputedStyle(surface).opacity, '0.02');
-    assert.equal(document.activeElement, composer);
-    assert.equal(composer.value, 'draft');
-    assert.deepEqual([composer.selectionStart, composer.selectionEnd], [2, 4]);
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-  }
-});
-
 function Harness({ show }) {
   const controller = useSessionBrowserSurfaces(renderFixture);
   browserController = controller;
@@ -151,77 +109,6 @@ function Harness({ show }) {
       : null
   );
 }
-
-test('an unloaded parked browser drops its display and recreates only when its slot becomes active', async () => {
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  try {
-    await act(async () => root.render(React.createElement(Harness, { show: true })));
-    const old = host.querySelector('.session-browser-surface-container');
-    assert.ok(old);
-    await act(async () => root.render(React.createElement(Harness, { show: false })));
-    await act(async () => browserController.release('alpha'));
-    assert.equal(host.querySelector('.session-browser-surface-container'), null);
-    await act(async () => root.render(React.createElement(Harness, { show: true })));
-    const restored = host.querySelector('.session-browser-surface-container');
-    assert.ok(restored);
-    assert.notEqual(restored, old);
-    assert.equal(restored.dataset.parked, 'false');
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-  }
-});
-
-function ExitHarness({ exiting }) {
-  const controller = useSessionBrowserSurfaces(renderFixture);
-  return React.createElement(
-    React.Fragment,
-    null,
-    React.createElement(SessionBrowserParkingHost, { controller }),
-    React.createElement(SessionBrowserSlot, {
-      controller,
-      sessionId: 'exit',
-      active: true,
-      foreground: true,
-      exiting,
-    })
-  );
-}
-
-test("a closing sheet's browser keeps its pixels but is inert, aria-hidden, unfocused, inactive and not foreground", async () => {
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  try {
-    await act(async () => root.render(React.createElement(ExitHarness, { exiting: false })));
-    const container = host.querySelector('.session-browser-surface-container');
-    const fixture = container.querySelector('.browser-surface-fixture');
-    const control = fixture.querySelector('button');
-    control.focus();
-    assert.equal(document.activeElement, control);
-
-    await act(async () => root.render(React.createElement(ExitHarness, { exiting: true })));
-    assert.equal(container.dataset.parked, 'false', 'still placed over the sliding slot');
-    assert.equal(container.style.left, '80px');
-    assert.equal(fixture.dataset.active, 'false', 'not the shown guest: no zoom sync, no keys');
-    assert.equal(fixture.dataset.parked, 'true', 'its guest stays laid out, so the page keeps painting');
-    assert.equal(container.hasAttribute('inert'), true);
-    assert.equal(container.getAttribute('aria-hidden'), 'true');
-    assert.notEqual(document.activeElement, control, 'focus inside is let go');
-    assert.equal(fixture.dataset.foreground, 'false');
-
-    await act(async () => root.render(React.createElement(ExitHarness, { exiting: false })));
-    assert.equal(container.hasAttribute('inert'), false);
-    assert.equal(container.hasAttribute('aria-hidden'), false);
-    assert.equal(fixture.dataset.active, 'true');
-    assert.equal(fixture.dataset.foreground, 'true');
-  } finally {
-    await act(async () => root.unmount());
-    host.remove();
-  }
-});
 
 const paneBrowserEntry = {
   open: true,

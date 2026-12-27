@@ -100,7 +100,7 @@ interface Watch {
 
 /** A publication that leaves a provider's own row alone still rereads its roster
  *  this long after the last read: accounts changed elsewhere show only there. */
-export const ACCOUNT_REREAD_WINDOW_MS = 30_000;
+const ACCOUNT_REREAD_WINDOW_MS = 30_000;
 const watches = new Map<string, Watch>();
 const generations = new Map<string, number>();
 let watchApi: UsageApi | undefined;

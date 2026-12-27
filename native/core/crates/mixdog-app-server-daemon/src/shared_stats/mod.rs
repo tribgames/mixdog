@@ -1,6 +1,6 @@
 //! The shared statistics (`stats/*`): what the person who takes part shares of each day, and the published figures the
 //! statistics window shows. `mixdog-ledger`'s `share` keeps the consent and the counted requests; here the day is summed
-//! ([`report`]) from the names of the built-in catalogues alone ([`catalogue`]), sent, deleted and fetched ([`house`]) over the
+//! ([`report`]) from the names of the built-in catalogues alone ([`catalogue`]), sent and fetched ([`house`]) over the
 //! server's interface ([`server`]), with what only the running app knows ([`host`]) and what still stands of the code its
 //! agents wrote ([`code`]).
 

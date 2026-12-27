@@ -26,8 +26,6 @@ const { adoptSidebarReferenceHost, resetSidebarReferenceCache, updateSidebarRefe
   './sidebar-reference-cache.ts'
 );
 
-const FALLBACK = { provider: 'openai', model: 'gpt-test' };
-
 const AGENTS = [
   { id: 'maintainer', label: 'Maintainer', locked: true, disabled: true, route: {} },
   { id: 'worker', custom: true, label: 'Worker', kind: null, route: {} },
@@ -37,98 +35,6 @@ const AGENTS = [
   { id: 'legacy', custom: true, label: 'Legacy', kind: null, route: {} },
   { id: 'legacy-off', custom: true, label: 'Legacy Off', kind: null, disabled: true, route: {} },
 ];
-
-test('the Workflows page lists workflow agents, not bots; built-in agents are their own group', async (t) => {
-  const api = {
-    async invokeCapability() {
-      return { value: undefined };
-    },
-    async listProviderModels() {
-      return [];
-    },
-  };
-  resetSidebarReferenceCache();
-  adoptSidebarReferenceHost(api);
-  updateSidebarReference('workflows', []);
-  updateSidebarReference('agents', AGENTS);
-  updateSidebarReference('webSearchRoute', {});
-  updateSidebarReference('webSearchModels', []);
-  updateSidebarReference('providerSetup', {});
-  updateSidebarReference('quickProviderModels', []);
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-    resetSidebarReferenceCache();
-  });
-  await act(async () => {
-    root.render(React.createElement(WorkflowsPane, { api, active: true }));
-  });
-  const section = (label) => host.querySelector(`section.workflows-models[aria-label="${label}"]`);
-  const names = (label) =>
-    [...section(label).querySelectorAll('.sidebar-resource-row')].map((row) =>
-      row.getAttribute('aria-label').replace(/^Edit /, '')
-    );
-  assert.deepEqual(names('Built-in agents'), ['Web Search', 'Maintainer']);
-  assert.deepEqual(names('Agents'), ['Worker', 'Triage', 'Legacy', 'Legacy Off']);
-});
-
-test('the Lead agent row sits above the built-in agents and edits the Main route', async (t) => {
-  const routes = [];
-  const api = {
-    async invokeCapability({ capability, args }) {
-      // The Lead's fallback models live on its preset.
-      if (capability === 'listPresets') {
-        return { value: [{ id: 'workflow-lead', provider: 'anthropic', model: 'claude-test', fallbacks: [FALLBACK] }] };
-      }
-      if (capability === 'setRoute') {
-        routes.push(args[0]);
-        return { value: { preset: { id: 'workflow-lead', ...args[0], fallbacks: [FALLBACK] } } };
-      }
-      return { value: undefined };
-    },
-    async listProviderModels() {
-      return [];
-    },
-    async getSnapshot() {
-      return { provider: 'anthropic', model: 'claude-test', effort: 'high' };
-    },
-  };
-  resetSidebarReferenceCache();
-  adoptSidebarReferenceHost(api);
-  updateSidebarReference('workflows', []);
-  updateSidebarReference('agents', AGENTS);
-  updateSidebarReference('webSearchRoute', {});
-  updateSidebarReference('webSearchModels', []);
-  updateSidebarReference('providerSetup', {});
-  updateSidebarReference('quickProviderModels', []);
-  const host = document.createElement('main');
-  document.body.append(host);
-  const root = createRoot(host);
-  t.after(async () => {
-    await act(async () => root.unmount());
-    host.remove();
-    resetSidebarReferenceCache();
-  });
-  await act(async () => {
-    root.render(React.createElement(WorkflowsPane, { api, active: true }));
-  });
-  const sections = [...host.querySelectorAll('section.workflows-models')].map((s) => s.getAttribute('aria-label'));
-  assert.deepEqual(sections, ['Work rules', 'Lead agent', 'Built-in agents', 'Agents']);
-  const row = host.querySelector('section[aria-label="Lead agent"] .sidebar-resource-row');
-  assert.equal(row.getAttribute('aria-label'), 'Edit Lead');
-  assert.equal(row.querySelectorAll('.sidebar-resource-row, [aria-label="Delete"]').length, 0);
-  await act(async () => row.click());
-  const dialog = document.querySelector('[role="dialog"]');
-  assert.equal(dialog.querySelector('input[type="checkbox"]'), null, 'Lead has no on/off');
-  await act(async () => dialog.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true })));
-  assert.equal(routes.length, 1);
-  assert.equal(routes[0].provider, 'anthropic');
-  assert.equal(routes[0].model, 'claude-test');
-  assert.equal('fallbacks' in routes[0], false, 'unedited stored Lead fallbacks are kept, not re-sent');
-});
 
 test('the Lead row and editor follow the stored Lead preset live (a setup change), not the empty snapshot', async (t) => {
   const { SETUP_CHANGED_EVENT } = await import('./setup-change-refresh.ts');

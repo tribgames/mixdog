@@ -41,6 +41,7 @@ use tokio::sync::broadcast;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
+use self::feed::SetupOpen;
 pub use self::feed::StoreFeed;
 pub use self::intake::Submitted;
 pub use self::intake::TurnStart;
@@ -111,8 +112,10 @@ pub enum StoreEvent {
     /// A toast that appeared in the state's `toasts` (the core owns its lifetime).
     Toast(Value),
     ConnectionStatus(ConnectionState),
-    /// The setup tool asks this UI to run a settings command: `command` without its slash, `seq` rising with every request.
+    /// The setup tool asks this UI to open a page: `command` opens it, `seq` rises with every request. The UI claims the request
+    /// `id` before it opens the page and answers whether it opened (`claimSetupRequest`, `completeSetupRequest`).
     UiOpenRequest {
+        id: String,
         command: String,
         seq: u64,
     },
@@ -292,7 +295,14 @@ impl Inner {
             }
             ClientEvent::BlobUnavailable { error, .. } => self.notice("warn", format!("a stored text could not be read: {error}")),
             ClientEvent::ProtocolViolation(message) => self.notice("warn", format!("the core broke the protocol ({message}); reconnecting")),
-            ClientEvent::Notification(_) => {}
+            ClientEvent::Notification(notification) => {
+                if let Some(open) = SetupOpen::of(&notification)
+                    && !self.feed.observe(&open, self.thread_id().as_deref())
+                {
+                    let client = Arc::clone(&self.client);
+                    tokio::spawn(async move { client.notify("setup/declined", json!({ "id": open.id })).await });
+                }
+            }
         }
     }
 
@@ -341,7 +351,7 @@ pub struct SessionStore {
 }
 
 impl SessionStore {
-    /// The events' channel and thread reducer a client is connected with (`connect::connect_with` makes both).
+    /// The channel the store's events travel on.
     pub fn new_feed() -> Arc<StoreFeed> {
         StoreFeed::new(EVENT_CAPACITY)
     }
@@ -351,7 +361,7 @@ impl SessionStore {
         crate::connect::connect_core(options).await
     }
 
-    /// Opens the session `options` describe on a connected `client` whose thread reducer is `feed`'s.
+    /// Opens the session `options` describe on a connected `client` whose thread reducer is the session fold.
     pub async fn open(client: Arc<dyn ProtocolClient>, feed: Arc<StoreFeed>, options: StoreOptions) -> Result<Self, StoreError> {
         let inner = Arc::new(Inner {
             client,

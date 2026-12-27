@@ -40,13 +40,6 @@ export function fastDirectAsarOptions() {
   };
 }
 
-/** The files whose bytes identify the installed runtime: the real-file package and the record of the closure
- *  the install skipped (the package ships no archive of it). */
-export function fastDirectRuntimeIdentityFiles(installedResources) {
-  const modules = join(installedResources, 'runtime.asar.unpacked', 'node_modules');
-  return [join(modules, 'mixdog', 'package.json'), join(modules, 'mixdog-core-closure.json')];
-}
-
 /** Replaces the old archive-byte hash: cover every real payload file, not just two
  * manifests whose contents stay unchanged when an installed dependency is damaged. */
 export async function hashInstalledRuntime(installedResources) {

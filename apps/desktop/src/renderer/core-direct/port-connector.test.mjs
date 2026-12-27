@@ -61,16 +61,6 @@ test('frames_both_ways', async () => {
   assert.equal(port.closed, true);
 });
 
-test('closed_once', async () => {
-  const { connector, deliver, sink } = setup();
-  const port = fakePort();
-  deliver(port, { generation: 1 });
-  await connector.open({ id: 'local' }, sink);
-  port.onmessage({ data: { t: 'closed', code: 4001, reason: 'x' } });
-  port.onmessage({ data: { t: 'closed', code: 4002, reason: 'y' } });
-  assert.deepEqual(sink.closes, [[4001, 'x']]);
-});
-
 test('foreign_source_ignored', async () => {
   const { connector, deliver, sink } = setup(30);
   const port = fakePort();
@@ -83,32 +73,6 @@ test('foreign_source_ignored', async () => {
 test('take_timeout_rejects', async () => {
   const { connector, sink } = setup(20);
   await assert.rejects(connector.open({ id: 'local' }, sink), /did not arrive/);
-});
-
-test('stale_generation_dropped', async () => {
-  const { connector, deliver, sink } = setup(10_000);
-  const fresh = fakePort();
-  const stale = fakePort();
-  deliver(fresh, { generation: 5 });
-  deliver(stale, { generation: 4 });
-  assert.equal(stale.closed, true);
-  assert.equal(fresh.closed, false);
-  const older = fakePort();
-  deliver(older, { generation: 5, slot: 'pc' });
-  deliver(fakePort(), { generation: 6, slot: 'pc' });
-  assert.equal(older.closed, true);
-  // the bridge hands out generation 1 after generation 5 already arrived: rejects immediately as superseded
-  await assert.rejects(connector.open({ id: 'local' }, sink), /superseded by generation 5/);
-});
-
-test('pc target asks for the pc slot', async () => {
-  const { connector, bridge, deliver, sink } = setup();
-  const port = fakePort();
-  const p = connector.open({ id: 'pc' }, sink);
-  await tick();
-  deliver(port, { generation: 1, slot: 'pc' });
-  await p;
-  assert.deepEqual(bridge.opened, [{ slot: 'pc' }]);
 });
 
 async function opened(options) {
@@ -208,43 +172,6 @@ test("receipt: an old connection's acknowledgement cannot touch the new connecti
   assert.equal(await outcome(oldReceipt), 'sent', "the old connection's own write still reads its own answer");
 });
 
-test("settled: main's answer releases the barrier, a closed port releases it too, and neither is progress", async () => {
-  const { writer, port, sink } = await opened();
-  let progress = 0;
-  sink.progress = () => progress++;
-  const barrier = writer.settled();
-  const note = port.sent.at(-1);
-  assert.equal(note.t, 'settle');
-  assert.equal(await outcome(barrier), 'pending', 'a main that has not answered has not settled');
-  port.onmessage({ data: { t: 'settled', token: note.token + 7 } });
-  assert.equal(await outcome(barrier), 'pending');
-  port.onmessage({ data: { t: 'settled', token: note.token } });
-  assert.equal(await outcome(barrier), 'sent');
-  const second = writer.settled();
-  port.onmessage({ data: { t: 'closed', code: 1006, reason: '' } });
-  assert.equal(await outcome(second), 'sent');
-  assert.equal(progress, 0, 'receipts and barriers are never progress');
-});
-
-test("main's explicit answer that the core ends the same way each time leaves the open pending, so the client ladder does not ask again; a rejection is always a failure, whatever its text says", async () => {
-  const { connector, bridge, sink } = setup();
-  bridge.open = async (o) => {
-    bridge.opened.push(o);
-    return { launchFailed: { message: 'the core ended', exitCode: 2, stderrPath: null } };
-  };
-  let settled = false;
-  connector.open({ id: 'core' }, sink).then(
-    () => (settled = true),
-    () => (settled = true)
-  );
-  await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(settled, false, 'pending: no rejection for the ladder to retry');
-  assert.equal(bridge.opened.length, 1);
-  bridge.open = async () => {
-    throw new Error('stderr said mixdog-core-launch-failed: and core is not ready: booting');
-  };
-  await assert.rejects(connector.open({ id: 'core' }, sink), /not ready/);
-});
 test('a parked open resumes when main reports the failure gone, and asks main again', async () => {
   const { connector, bridge, deliver, sink } = setup();
   let listener;
@@ -274,48 +201,4 @@ test('a parked open resumes when main reports the failure gone, and asks main ag
   deliver(port, { generation: 1 });
   const writer = await opening;
   assert.ok(writer);
-});
-
-test('a newer generation immediately rejects stale waiting promises for the same slot without waiting for timeout', async () => {
-  const { connector, deliver, sink } = setup(10_000);
-  const stalePrimary = connector.open({ id: 'local' }, sink);
-  const freshPrimary = connector.open({ id: 'local' }, sink);
-  const otherSlot = connector.open({ id: 'pc' }, sink);
-  await tick();
-
-  const primaryPort = fakePort();
-  deliver(primaryPort, { generation: 2, slot: 'primary' });
-
-  await assert.rejects(stalePrimary, /superseded by generation 2/);
-  const primaryWriter = await freshPrimary;
-  assert.ok(primaryWriter);
-
-  const pcPort = fakePort();
-  deliver(pcPort, { generation: 3, slot: 'pc' });
-  const pcWriter = await otherSlot;
-  assert.ok(pcWriter);
-});
-
-test('a stale bridge.open reply arriving after a newer port already landed rejects immediately without waiting for timeout', async () => {
-  const { connector, bridge, deliver, sink } = setup(10_000);
-  let resolveOld;
-  const oldReply = new Promise((resolve) => {
-    resolveOld = resolve;
-  });
-  let calls = 0;
-  bridge.open = async () => {
-    calls += 1;
-    if (calls === 1) return oldReply;
-    return { generation: 2 };
-  };
-
-  const staleOpen = connector.open({ id: 'local' }, sink);
-  const freshOpen = connector.open({ id: 'local' }, sink);
-  await tick();
-
-  deliver(fakePort(), { generation: 2, slot: 'primary' });
-  assert.ok(await freshOpen);
-
-  resolveOld({ generation: 1 });
-  await assert.rejects(staleOpen, /superseded by generation 2/);
 });

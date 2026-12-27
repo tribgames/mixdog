@@ -231,10 +231,6 @@ export function setWindowTitleBarBand(window: DesktopTitleBarWindow, light: bool
   window.setTitleBarOverlay(currentTitleBarOverlay(window));
 }
 
-export function _markMicaWindowForTest(window: object): void {
-  micaWindows.add(window);
-}
-
 // Shared by the real entry and the excluded capture harness so evidence uses
 // the same immutable window/chrome/security settings as production.
 export const DESKTOP_WINDOW_OPTIONS = Object.freeze({

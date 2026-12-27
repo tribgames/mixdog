@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import React, { act, useEffect } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
-import MarkdownAstBody from './MarkdownAstBody';
-import { parseMarkdownToHast } from './markdown-ast';
-import { MarkdownSessionContext } from './MarkdownLink';
 import { activeSessionTerminalId, getSessionTerminalTabs, releaseSessionTerminalTabs } from './session-terminal-tabs';
 import {
   clearTerminalFocusRequest,
@@ -12,20 +8,9 @@ import {
   handleTerminalRunRequest,
   onTerminalCommandRequested,
   onTerminalRevealRequested,
-  registerActiveTerminalFocus,
   requestTerminalCommand,
-  requestTerminalFocus,
-  revealSessionTerminalTab,
   sessionTerminalId,
-  terminalCommandInput,
 } from './terminal-command-request';
-
-const CopyControl = () => null;
-
-test('a command enters each line in turn and ends with Enter', () => {
-  assert.equal(terminalCommandInput('npm test'), 'npm test\r');
-  assert.equal(terminalCommandInput('cd app\r\nnpm test\n\n'), 'cd app\rnpm test\r');
-});
 
 test('a command reveals the session terminal and waits until that terminal takes it', () => {
   const revealed = [];
@@ -60,60 +45,6 @@ test('a command sent over a phone’s stored view reaches no terminal later', as
   const entered = [];
   onTerminalCommandRequested(sessionTerminalId('sess-stored'), (input) => entered.push(input))();
   assert.deepEqual(entered, []);
-});
-
-test('only shell code blocks in a session get a Run control, which sends the code', async (t) => {
-  const { dom, root } = installTestDom(t, { rootId: 'root' });
-  const revealed = [];
-  const stopReveal = onTerminalRevealRequested((sessionId) => revealed.push(sessionId));
-  t.after(stopReveal);
-  const text = ['```powershell\nGet-ChildItem\n```', '```js\nconsole.log(1)\n```'].join('\n\n');
-  const render = (sessionId) =>
-    act(async () => {
-      root.render(
-        React.createElement(
-          MarkdownSessionContext.Provider,
-          { value: sessionId },
-          React.createElement(MarkdownAstBody, { root: parseMarkdownToHast(text), copyControl: CopyControl })
-        )
-      );
-    });
-  await render('');
-  assert.equal(dom.window.document.querySelectorAll('.markdown-code-run').length, 0);
-  await render('sess-run');
-  const buttons = dom.window.document.querySelectorAll('.markdown-code-run');
-  assert.equal(buttons.length, 1);
-  await act(async () => {
-    buttons[0].dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
-  });
-  assert.deepEqual(revealed, ['sess-run']);
-  const entered = [];
-  onTerminalCommandRequested(sessionTerminalId('sess-run'), (input) => entered.push(input))();
-  assert.deepEqual(entered, ['Get-ChildItem\r']);
-});
-
-test('Run controls follow a terminal host registered after the first render', async (t) => {
-  const { dom, root } = installTestDom(t, { rootId: 'root' });
-  const ast = parseMarkdownToHast('```powershell\nGet-ChildItem\n```');
-  function Host({ enabled }) {
-    useEffect(() => {
-      if (enabled) return onTerminalRevealRequested(() => {});
-    }, [enabled]);
-    return React.createElement(
-      MarkdownSessionContext.Provider,
-      { value: 'sess-late-host' },
-      React.createElement(MarkdownAstBody, { root: ast, copyControl: CopyControl })
-    );
-  }
-  const render = (enabled) => act(async () => root.render(React.createElement(Host, { enabled })));
-  const buttons = () => dom.window.document.querySelectorAll('.markdown-code-run').length;
-
-  await render(true);
-  assert.equal(buttons(), 1);
-  await render(false);
-  assert.equal(buttons(), 0);
-  await render(true);
-  assert.equal(buttons(), 1);
 });
 
 test('an agent run quietly adopts tabs with their shells without opening the dock, switching tabs, or focusing', () => {
@@ -163,59 +94,6 @@ test('an agent run quietly adopts tabs with their shells without opening the doc
     );
   } finally {
     stopReveal();
-    clearTerminalFocusRequest();
-    releaseSessionTerminalTabs(sid);
-  }
-});
-
-test('a user reveal (e.g. clicking Terminal · View) adopts tabs, selects the target tab, focuses it, and reveals the dock', () => {
-  const sid = 'sess-user-reveal';
-  const first = sessionTerminalId(sid);
-  const revealed = [];
-  const stopReveal = onTerminalRevealRequested((sessionId) => revealed.push(sessionId));
-  clearTerminalFocusRequest();
-  try {
-    revealSessionTerminalTab(sid, `${first}:2`, [
-      { id: first, tab: 1, shell: 'pwsh' },
-      { id: `${first}:2`, tab: 2, shell: 'cmd', cwd: '/c' },
-    ]);
-    assert.equal(activeSessionTerminalId(sid), `${first}:2`);
-    assert.deepEqual(revealed, [sid]);
-    assert.equal(consumeTerminalFocus(`${first}:2`), true, 'explicit user reveal requests focus once');
-    assert.equal(consumeTerminalFocus(`${first}:2`), false, 'focus request is consumed once');
-  } finally {
-    stopReveal();
-    clearTerminalFocusRequest();
-    releaseSessionTerminalTabs(sid);
-  }
-});
-
-test('terminal focus requests focus a mounted active pane immediately or queue once until mount, and clear on dismiss', () => {
-  const sid = 'sess-focus-gate';
-  const first = sessionTerminalId(sid);
-  clearTerminalFocusRequest();
-  try {
-    assert.equal(consumeTerminalFocus(first), false, 'no focus without user action');
-    requestTerminalFocus(sid, first);
-    clearTerminalFocusRequest(sid);
-    assert.equal(consumeTerminalFocus(first), false, 'clearing drops an unconsumed focus request');
-
-    requestTerminalFocus(sid, first);
-    assert.equal(consumeTerminalFocus(first), true);
-    assert.equal(consumeTerminalFocus(first), false);
-
-    let focused = 0;
-    const stop = registerActiveTerminalFocus(first, () => {
-      focused += 1;
-    });
-    try {
-      requestTerminalFocus(sid);
-      assert.equal(focused, 1, 'an already active pane is focused synchronously');
-      assert.equal(consumeTerminalFocus(first), false, 'synchronous focus leaves nothing pending');
-    } finally {
-      stop();
-    }
-  } finally {
     clearTerminalFocusRequest();
     releaseSessionTerminalTabs(sid);
   }

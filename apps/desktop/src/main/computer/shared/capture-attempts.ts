@@ -21,7 +21,6 @@ export interface CaptureAttempt {
 
 // Reserve time for cancellation and native resource release before worker kill.
 export const NATIVE_CAPTURE_TIMEOUT_MS = 2_000;
-export const NATIVE_CAPTURE_WORK_MS = NATIVE_CAPTURE_TIMEOUT_MS - 500;
 
 export function captureCleanup(value: unknown): CaptureCleanup | undefined {
   if (!value || typeof value !== 'object') return;

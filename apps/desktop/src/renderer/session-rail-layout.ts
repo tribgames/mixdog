@@ -83,11 +83,6 @@ export function setSessionRailWidth(width: number, persist: boolean): void {
   for (const listener of [...widthListeners]) listener();
 }
 
-/** For tests: forgets the width read from storage. */
-export function resetSessionRailWidth(): void {
-  railWidthPref = null;
-}
-
 export function useSessionRailWidth(): number {
   return useSyncExternalStore(
     (listener) => {

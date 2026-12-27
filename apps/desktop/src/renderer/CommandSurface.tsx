@@ -21,7 +21,7 @@ import { usageRequestsSupported, useUsageSurfaceMode } from './usage-surface-mod
 import { DialogCloseGlyphs } from './ui/primitives';
 import './settings/settings.css';
 
-export function commandSurfaceTitle(surface: CommandSurfaceName): string {
+function commandSurfaceTitle(surface: CommandSurfaceName): string {
   switch (surface) {
     case 'context':
       return t('Context');

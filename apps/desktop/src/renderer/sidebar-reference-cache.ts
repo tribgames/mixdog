@@ -819,11 +819,7 @@ interface SidebarReferenceState<K extends SidebarReferenceKey> {
   completeMutation: (mutation: string) => Promise<void>;
 }
 
-export function sidebarReferencesLoading(
-  available: boolean,
-  settled: boolean,
-  keys: readonly SidebarReferenceKey[]
-): boolean {
+function sidebarReferencesLoading(available: boolean, settled: boolean, keys: readonly SidebarReferenceKey[]): boolean {
   return available && !settled && keys.some((key) => !hasSidebarReference(key));
 }
 

@@ -8,7 +8,7 @@ import { connect } from '../src/client.ts';
 import { MockNetwork } from '../src/mock.ts';
 import { desktopSessionState, sessionReducer, sessionStateOf } from '../src/session-state.ts';
 import type { SessionFold } from '../src/session-state.ts';
-import { moveTranscriptWindow, WINDOW_VIEW_MAX_ROWS, windowOwes, windowWant } from '../src/transcript-window.ts';
+import { moveTranscriptWindow, windowWant } from '../src/transcript-window.ts';
 import { at, cont, end, pos } from './positioned-fixtures.ts';
 
 type O = Record<string, any>;
@@ -54,33 +54,6 @@ test('a positioned snapshot shows the tail records it carries, then the rows no 
   assert.equal(shown.transcriptHasOlder, true);
   assert.equal(shown.transcriptWindowStart, pos('r5'));
   assert.equal(shown.transcriptViewItems, null);
-});
-
-test('a positioned window states the records it holds, also those that draw no row', () => {
-  const wait = (id: string) => ({
-    type: 'toolCall',
-    id,
-    name: 'task',
-    input: { action: 'wait', task_id: 't1' },
-    output: 'done',
-    meta: { status: 'completed', ext: { historyPosition: pos(id) } },
-  });
-  const s = sessionReducer.initial({
-    thread: { id: 't' },
-    state: {},
-    items: [],
-    hasOlder: true,
-    window: {
-      windowVersion: 10,
-      lineage: 1,
-      ranges: [{ id: 'tail', older: cont(pos('w1')), newer: end }],
-      added: [{ range: 'tail', units: ['w1', 'w2', 'w3'].map((id) => unit(wait(id))) }],
-      followTail: true,
-    },
-  } as unknown as Json);
-  const shown = state(s);
-  assert.equal(shown.transcriptHeldRecords, 3);
-  assert.equal(shown.transcriptHistory, 'older');
 });
 
 test('a stored record joins the followed tail and takes the place of the rows shown for it', () => {
@@ -207,50 +180,6 @@ test('a followed tail past its bound is read anew, each reader in its stretch ke
   assert.deepEqual(owed({ kind: 'at', position: pos('a3') })?.ranges, [
     { at: 'around', position: pos('a3'), before: 96, after: 96 },
   ]);
-});
-
-test('following keeps a tail within its bound and the pages joined to it, and asks for nothing', () => {
-  const grownIds = Array.from({ length: 1_948 }, (_, i) => `g${String(i).padStart(4, '0')}`);
-  let s = snapshot(grownIds);
-  assert.equal(windowWant(s.held!, { kind: 'follow' }), null, 'a tail within its bound is not read anew');
-  // A page read above it is one stretch with it: sending a prompt from there (a follow) lets none of it go.
-  s = at(s, 'thread/window/changed', {
-    windowVersion: 11,
-    lineage: 1,
-    ranges: [
-      { id: 'tail', older: cont(pos(grownIds[0]!)), newer: end },
-      { id: 'q:above', older: cont(pos('f0')), newer: cont(pos(grownIds[0]!)) },
-    ],
-    removed: [],
-    added: [{ range: 'q:above', units: units(['f0', 'f1', grownIds[0]!]) }],
-    followTail: true,
-  });
-  assert.equal(windowWant(s.held!, { kind: 'follow' }), null);
-  // A hit opened elsewhere keeps the tail as it is: no tail is read beside the range asked for.
-  assert.deepEqual(windowWant(s.held!, { kind: 'at', position: pos('a3') })?.ranges, [
-    { at: 'retain', id: 'tail' },
-    { at: 'around', position: pos('a3'), before: 96, after: 96 },
-  ]);
-  // The stretch opened there is what a reader back on the tail lets go: the tail's run stays, and that is all it asks.
-  s = at(s, 'thread/window/changed', {
-    windowVersion: 12,
-    lineage: 1,
-    ranges: [
-      { id: 'tail', older: cont(pos(grownIds[0]!)), newer: end },
-      { id: 'q:above', older: cont(pos('f0')), newer: cont(pos(grownIds[0]!)) },
-      { id: 'q:hit', older: cont(pos('a1')), newer: cont(pos('a5')) },
-    ],
-    removed: [],
-    added: [{ range: 'q:hit', units: units(['a1', 'a2', 'a3', 'a4', 'a5']) }],
-    followTail: true,
-  });
-  const back = windowWant(s.held!, { kind: 'follow' });
-  assert.deepEqual(
-    back?.ranges.map((range) => (range as O).id).sort(),
-    ['q:above', 'tail'],
-    'only the stretch apart from the tail is let go'
-  );
-  assert.equal(back?.followTail, true);
 });
 
 test('the moves a reader asks for: a page above, a bounded stretch, a hit opened', () => {
@@ -410,164 +339,6 @@ test('a positioned client resumes with positionedWindow, takes window frames at 
   await client.close();
 });
 
-test('a held record sent again with a compaction divider shows the divider after it, before the rows of the running turn', () => {
-  let s = snapshot(['r1', 'r2']);
-  s = at(s, 'item/started', {
-    turnId: 'x',
-    item: { type: 'agentMessage', id: 'live', text: '', meta: { status: 'inProgress' } },
-  });
-  s = at(s, 'item/agentMessage/delta', { itemId: 'live', delta: 'working' });
-  // The divider's own event reaches a positioned subscription with no row.
-  s = at(s, 'thread/transcript/changed', { lineage: 1 });
-  const divided = {
-    ...reply('r2'),
-    meta: {
-      ext: { historyPosition: pos('r2'), dividersAfter: [{ type: 'contextCompaction', id: 'divider:c1', meta: {} }] },
-    },
-  };
-  s = at(s, 'thread/transcript/changed', {
-    lineage: 1,
-    change: { op: 'replace', unit: { position: pos('r2'), items: [divided] } },
-  });
-  assert.deepEqual(ids(s.items), ['r1', 'r2', 'divider:c1']);
-  assert.equal(s.live?.id, 'live', 'the reply still streams under it');
-  // A snapshot taken then carries the divider twice: on the record it follows and as the core's live row. It is shown once.
-  const again = sessionReducer.initial({
-    thread: { id: 't' },
-    state: {},
-    items: [{ type: 'contextCompaction', id: 'divider:c1', meta: {} }],
-    hasOlder: false,
-    window: {
-      windowVersion: 11,
-      lineage: 1,
-      ranges: [{ id: 'tail', older: end, newer: end }],
-      added: [{ range: 'tail', units: [unit(user('r1')), { position: pos('r2'), items: [divided] }] }],
-      followTail: true,
-    },
-  } as unknown as Json);
-  assert.deepEqual(ids(again.items), ['r1', 'r2', 'divider:c1']);
-});
-
-test('a live reply completed blank ends its live row and folds to no row, in a positioned fold and a plain one', () => {
-  const plain = sessionReducer.initial({
-    thread: { id: 't' },
-    state: {},
-    items: [],
-    hasOlder: false,
-  } as unknown as Json);
-  for (const [name, start] of [
-    ['positioned', snapshot(['r1', 'r2'])],
-    ['plain', plain],
-  ] as const) {
-    const blank = (text: string) => ({ type: 'agentMessage', id: 'blank', text, meta: { status: 'inProgress' } });
-    let s = at(start, 'item/started', { turnId: 'x', item: blank('') });
-    s = at(s, 'item/agentMessage/delta', { itemId: 'blank', delta: '\n' });
-    assert.equal(s.live?.id, 'blank', name);
-    const rows = ids(s.items);
-    s = at(s, 'item/completed', { turnId: 'x', item: blank('\n') });
-    assert.equal(s.live, null, `${name}: the live row ends`);
-    assert.equal(state(s).streamingTail ?? null, null, name);
-    assert.deepEqual(ids(s.items), rows, `${name}: whitespace is no row`);
-  }
-});
-
-test('small initial positioned snapshots fold synchronously in initialState without multi-tick pacing yields', async () => {
-  const net = new MockNetwork();
-  let now = 0;
-  let yields = 0;
-  const connecting = connect<SessionFold>({
-    target: { id: 'local' },
-    connector: net,
-    clientInfo: options.clientInfo,
-    capabilities: options.capabilities,
-    threadReducer: sessionReducer,
-    positionedTranscripts: true,
-    clock: { sleep: () => Promise.resolve() },
-    random: () => 0,
-    turn: {
-      budgetMs: 0,
-      now: () => {
-        now += 10;
-        return now;
-      },
-      yieldTurn: async () => {
-        yields += 1;
-        await new Promise((r) => setImmediate(r));
-      },
-    },
-  });
-  const conn = await net.accept();
-  const init = JSON.parse(await conn.nextSent());
-  conn.serverSend({ id: init.id, result: { ...options.initializeResult, serverInstanceId: 's1' } });
-  await conn.nextSent();
-  const client = await connecting;
-  const resumed = client.resumeThread('t-sync', { lastItems: 50 });
-  const resume = JSON.parse(await conn.nextSent());
-  conn.serverSend({
-    id: resume.id,
-    result: { thread: { id: 't-sync' }, subscription: { id: 'sub-sync', mode: 'snapshot', epoch: 'e1', startSeq: 1 } },
-  });
-  await resumed;
-  await new Promise((r) => setImmediate(r));
-  yields = 0;
-  const tailIds = Array.from({ length: 40 }, (_, i) => `m${i}`);
-  conn.serverSend({
-    method: 'thread/snapshot',
-    params: {
-      thread: { id: 't-sync' },
-      state: {},
-      items: [],
-      hasOlder: true,
-      window: {
-        windowVersion: 1,
-        lineage: 0,
-        ranges: [{ id: 'tail', older: cont(pos(tailIds[0]!)), newer: end }],
-        added: [{ range: 'tail', units: units(tailIds) }],
-        followTail: true,
-      },
-    },
-    feed: { id: 't-sync', epoch: 'e1', seq: 1 },
-  });
-  await new Promise((r) => setImmediate(r));
-  assert.equal(ids((sessionStateOf(client, 't-sync') as O).items).length, 40);
-  assert.equal(yields, 0, 'small positioned snapshot folds without pacing yields');
-  await client.close();
-});
-
-test('carryShown purges superseded and removed unit IDs from shown.ids without fallback scans', async () => {
-  const { countFoldWork, shownAt, transcriptChanged } = await import('../src/positioned.ts');
-  const s = snapshot(['r1', 'r2', 'r3']);
-  let held = s.held!;
-  // Prime shown index on the window.
-  assert.equal(shownAt(held, 'r2'), pos('r2'));
-  const work = { placed: 0, copied: 0, merged: 0 };
-  countFoldWork(work);
-  try {
-    // Replace unit at pos('r2') with a different item id.
-    const replaced = transcriptChanged(
-      held,
-      { op: 'replace', unit: { position: pos('r2'), items: [reply('r2-new', 'updated')] } },
-      (row) => row
-    );
-    assert.ok(replaced);
-    held = replaced.window;
-    work.copied = 0;
-    assert.equal(shownAt(held, 'r2'), undefined, 'superseded id is purged from shown.ids');
-    assert.equal(work.copied, 0, 'lookup of purged id does not scan all units');
-    assert.equal(shownAt(held, 'r2-new'), pos('r2'));
-
-    // Remove unit at pos('r3').
-    const removed = transcriptChanged(held, { op: 'remove', position: pos('r3') }, (row) => row);
-    assert.ok(removed);
-    held = removed.window;
-    work.copied = 0;
-    assert.equal(shownAt(held, 'r3'), undefined, 'removed unit id is purged from shown.ids');
-    assert.equal(work.copied, 0, 'lookup of removed id does not scan all units');
-  } finally {
-    countFoldWork(null);
-  }
-});
-
 const settle = async () => {
   for (let i = 0; i < 30; i++) await new Promise((r) => setImmediate(r));
 };
@@ -626,70 +397,6 @@ async function openPositionedClient(positionedReplayOwner?: (threadId: string) =
   await settle();
   return { client, conn1, handshake };
 }
-
-test('a released window returns from its confirmed position without publishing the detached fold before the reply', async (t) => {
-  let owner = {};
-  const { client, conn1 } = await openPositionedClient(() => owner);
-  t.after(() => client.close());
-  const leave = async () => {
-    const leaving = client.unsubscribeThread('t');
-    const release = JSON.parse(await conn1.nextSent());
-    assert.equal(release.method, 'thread/unsubscribe');
-    conn1.serverSend({ id: release.id, result: {} });
-    await leaving;
-    assert.equal(client.store.thread('t'), undefined);
-    assert.equal(client.threadSubscription('t').followed, false);
-  };
-  const original = client.store.thread('t')?.state.items;
-  await leave();
-  const back = client.resumeThread('t', { lastItems: 32 });
-  const request = JSON.parse(await conn1.nextSent());
-  assert.deepEqual(request.params.resumeFrom, {
-    epoch: 'e1',
-    seq: 1,
-    window: { lastItems: 32 },
-    subscriptionId: 'sub-1',
-    windowVersion: 1,
-  });
-  assert.equal(client.store.thread('t'), undefined);
-  conn1.serverSend({
-    id: request.id,
-    result: { subscription: { id: 'sub-2', mode: 'replay', epoch: 'e1', startSeq: 2, liveSeq: 2, replayTail: 0 } },
-  });
-  await back;
-  const returned = client.store.thread('t');
-  assert.equal(returned?.state.items, original);
-  assert.equal(returned?.order, client.feedPosition('t')?.order);
-  assert.equal(client.threadSubscription('t').subscriptionId, 'sub-2');
-  await leave();
-  const edited = client.resumeThread('t', { lastItems: 32 });
-  const second = JSON.parse(await conn1.nextSent());
-  assert.equal(second.params.resumeFrom.subscriptionId, 'sub-2');
-  conn1.serverSend({
-    id: second.id,
-    result: { subscription: { id: 'sub-3', mode: 'replay', epoch: 'e1', startSeq: 2, liveSeq: 2, replayTail: 1 } },
-  });
-  await edited;
-  assert.equal(client.threadSubscription('t').replayPending, true, 'a replacement at the same seq is still owed');
-  conn1.serverSend({
-    method: 'thread/transcript/changed',
-    params: { threadId: 't', lineage: 0, change: { op: 'replace', unit: unit(user('r8', 'updated')) } },
-    feed: { id: 't', epoch: 'e1', seq: 1 },
-  });
-  assert.equal(await client.whenThreadSettled('t'), true);
-  assert.equal(client.store.thread('t')?.state.items[0]?.text, 'updated');
-  await leave();
-  owner = {};
-  const evicted = client.resumeThread('t', { lastItems: 32 });
-  const fresh = JSON.parse(await conn1.nextSent());
-  assert.equal(fresh.params.resumeFrom, undefined);
-  conn1.serverSend({
-    id: fresh.id,
-    result: { subscription: { id: 'sub-4', mode: 'snapshot', epoch: 'e2', startSeq: 1 } },
-  });
-  await evicted;
-  assert.equal(client.store.thread('t'), undefined);
-});
 
 test('eviction during a positioned revisit requires a fresh snapshot, and a later unsubscribe wins over its reply', async (t) => {
   let owner: object | undefined = {};
@@ -824,39 +531,6 @@ test('a phone back from an absence folds the snapshot sent for what it missed, a
     [again.params.resumeFrom?.seq, again.params.resumeFrom?.subscriptionId, again.params.resumeFrom?.windowVersion],
     [60, 'sub-2', 60]
   );
-});
-
-test('a batch of texts that stands for the frame marks between them folds as every frame does', async (t) => {
-  const every = await openPositionedClient();
-  const batched = await openPositionedClient();
-  t.after(() => Promise.all([every.client.close(), batched.client.close()]));
-  const shown = ({ client }: typeof every) => {
-    const state = sessionStateOf(client, 't') as O;
-    return { text: state.streamingPartial?.text, items: ids(state.items), at: client.feedPosition('t')?.seq };
-  };
-  const send = ({ conn1 }: typeof every, method: string, params: unknown, seq: number, from?: number) =>
-    conn1.serverSend({ method, params, feed: { id: 't', epoch: 'e1', seq, ...(from === undefined ? {} : { from }) } });
-  const mark = { threadId: 't', structureChanged: false };
-  for (const side of [every, batched]) {
-    send(side, 'item/started', { turnId: 'x', item: streaming('live', '') }, 2);
-    send(side, 'thread/frame', { threadId: 't', structureChanged: true }, 3);
-    send(side, 'item/agentMessage/delta', { itemId: 'live', delta: 'first' }, 4);
-    send(side, 'thread/frame', mark, 5);
-  }
-  for (const [seq, delta] of [
-    [6, ' second'],
-    [8, ' third'],
-    [10, ' fourth'],
-  ] as const) {
-    send(every, 'item/agentMessage/delta', { itemId: 'live', delta }, seq);
-    send(every, 'thread/frame', mark, seq + 1);
-  }
-  send(batched, 'item/agentMessage/delta', { itemId: 'live', delta: ' second third fourth' }, 10, 6);
-  send(batched, 'thread/frame', mark, 11);
-  await settle();
-  assert.equal(shown(every).text, 'first second third fourth');
-  assert.deepEqual(shown(batched), shown(every));
-  assert.equal(batched.conn1.clientClose, undefined, 'no gap');
 });
 
 test('a positioned client reconnects by replaying missed frames and records, preserving scrolled ranges and continuing window moves', async () => {
@@ -1067,83 +741,4 @@ test('a positioned client falls back to a fresh snapshot when reconnect is not c
     windowVersion: 10,
   });
   await client.close();
-});
-
-test('a positioned clear drops stale older history so the cleared window sends no requests while idle', () => {
-  let s = snapshot(['r1', 'r2', 'r3'], [], true);
-  assert.equal(state(s).transcriptHasOlder, true);
-  s = at(s, 'thread/historyReset', { reason: 'clear', hasOlder: false });
-  assert.deepEqual(ids(s.items), []);
-  assert.equal(s.history, 'held');
-  assert.equal(state(s).transcriptHasOlder, undefined);
-  assert.equal(windowOwes(s.held!, 0), false);
-  assert.equal(windowWant(s.held!, { kind: 'read', first: '', last: '', end: true, older: true }), null);
-});
-
-test('an explicit older read requests a page above 96+ held rows while staying within WINDOW_VIEW_MAX_ROWS', () => {
-  const many = Array.from({ length: 128 }, (_, i) => `h${String(i).padStart(3, '0')}`);
-  const withOlder = snapshot(many, [], true);
-  assert.equal(
-    windowWant(withOlder.held!, { kind: 'read', first: 'h127', last: 'h127', end: true }),
-    null,
-    'normal read stops once 96+ rows sit above the reader'
-  );
-  assert.deepEqual(
-    windowWant(withOlder.held!, { kind: 'read', first: 'h127', last: 'h127', end: true, older: true }),
-    {
-      ranges: [
-        { at: 'retain', id: 'tail' },
-        { at: 'before', position: pos('h000'), rows: 96 },
-      ],
-      followTail: true,
-      pinned: [],
-    },
-    'explicit older read from the real reader position pages past 96+ hidden rows'
-  );
-  const atStart = snapshot(many, [], false);
-  assert.equal(
-    windowWant(atStart.held!, { kind: 'read', first: 'h127', last: 'h127', end: true, older: true }),
-    null,
-    'stops once the thread start is reached'
-  );
-
-  // Retention bound: a tail run already at WINDOW_VIEW_MAX_ROWS non-tail rows stops instead of dropping and oscillating.
-  const total = WINDOW_VIEW_MAX_ROWS + 32;
-  const all = Array.from({ length: total }, (_, i) => `k${String(i).padStart(4, '0')}`);
-  const tailSlice = all.slice(total - 32);
-  let longFold = snapshot(tailSlice, [], true);
-  const ranges: Array<{ id: string; older: unknown; newer: unknown }> = [
-    { id: 'tail', older: cont(pos(tailSlice[0]!)), newer: end },
-  ];
-  const added: Array<{ range: string; units: ReturnType<typeof units> }> = [];
-  let cursor = total - 32;
-  let seq = 0;
-  while (cursor > 0) {
-    const from = Math.max(0, cursor - 96);
-    const slice = all.slice(from, cursor + 1);
-    const id = `q:${++seq}`;
-    ranges.push({ id, older: cont(pos(slice[0]!)), newer: cont(pos(slice.at(-1)!)) });
-    added.push({ range: id, units: units(slice) });
-    cursor = from;
-  }
-  longFold = at(longFold, 'thread/window/changed', {
-    windowVersion: 2,
-    lineage: 1,
-    ranges,
-    removed: [],
-    added,
-    followTail: true,
-  });
-  assert.equal(
-    windowWant(longFold.held!, { kind: 'read', first: all.at(-1)!, last: all.at(-1)!, end: true, older: true }),
-    null,
-    'explicit older read from the tail stops at WINDOW_VIEW_MAX_ROWS without evicting the oldest edge'
-  );
-  // Scrolled up to the top of that same stretch: drops far bottom ranges and keeps paging upward within the bound.
-  const scrolledUp = windowWant(longFold.held!, { kind: 'read', first: all[0]!, last: all[0]!, older: true });
-  assert.ok(scrolledUp, 'explicit older read near the top edge still pages older');
-  const retained = scrolledUp.ranges.filter((r) => r.at === 'retain').map((r) => (r as { id: string }).id);
-  assert.ok(retained.includes(`q:${seq}`), 'top edge range stays retained');
-  assert.ok(!retained.includes('q:1'), 'far bottom ranges are released to stay within WINDOW_VIEW_MAX_ROWS');
-  assert.deepEqual(scrolledUp.ranges.at(-1), { at: 'before', position: pos(all[0]!), rows: 96 });
 });

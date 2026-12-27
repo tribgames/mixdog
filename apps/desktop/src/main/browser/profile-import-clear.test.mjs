@@ -37,11 +37,6 @@ test('clearing removes the vault, its .bak and every .corrupt-* copy, and leaves
   assert.deepEqual(readdirSync(dir), ['unrelated.json']);
 });
 
-test('a data directory that does not exist is already clear', async (t) => {
-  const dir = tempDir(t);
-  await service(join(dir, 'missing')).clearImportedData();
-});
-
 test('an enumeration failure other than a missing directory rejects instead of reporting success', async (t) => {
   const dir = tempDir(t);
   // A file where the directory belongs: readdir fails with ENOTDIR, not ENOENT.

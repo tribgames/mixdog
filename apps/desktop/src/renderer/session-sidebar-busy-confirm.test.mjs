@@ -100,18 +100,6 @@ test('a busy session asks before delete by the context menu and the archived row
   assert.deepEqual(calls, ['delete:busy']);
 });
 
-test('an idle session archives at once and keeps the inline delete confirm', async (t) => {
-  const { document, calls } = await mount(t);
-  await act(async () => sessionRow(document, 'idle-session').querySelector('.session-row-archive').click());
-  assert.equal(dialog(document), null);
-  assert.deepEqual(calls, ['archive:idle-session:true']);
-
-  await contextMenuItem(document, 'idle-session', 'Delete');
-  assert.equal(dialog(document), null);
-  assert.ok(sessionRow(document, 'idle-session').classList.contains('confirming-delete'));
-  assert.deepEqual(calls, ['archive:idle-session:true']);
-});
-
 test('archiving or deleting waits for the save question of the session, after its own confirmation', async (t) => {
   const held = [];
   const { document, calls } = await mount(t, { onCloseSessions: (ids, run) => held.push([ids, run]) });

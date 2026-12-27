@@ -96,7 +96,7 @@ export const PaneDockExpandContext = createContext<{ expanded: boolean; toggle()
 
 /** Splits header actions: `inline` ones are buttons, everything else is a ⋯
  *  menu item at every width. */
-export function splitDockActions(actions: readonly DockAction[]): { inline: DockAction[]; menu: DockAction[] } {
+function splitDockActions(actions: readonly DockAction[]): { inline: DockAction[]; menu: DockAction[] } {
   return { inline: actions.filter((action) => action.inline), menu: actions.filter((action) => !action.inline) };
 }
 

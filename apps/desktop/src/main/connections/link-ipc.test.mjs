@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { DESKTOP_IPC } from '../../shared/contract.ts';
-import { forwardConnectionLink } from './link-ipc.ts';
 
 test('the window IPC answers only a routed window: close it, show Connection settings', async () => {
   const { registerConnectionLinkIpc } = await import('./link-ipc.ts');
@@ -37,15 +36,4 @@ test('the window IPC answers only a routed window: close it, show Connection set
   assert.deepEqual(closed, [11]);
   dispose();
   assert.equal(removed.length, 2);
-});
-
-test('the host-lists change reaches only the window it is forwarded to, until it closes', async () => {
-  const { notifyHostListsChanged } = await import('../host-lists-changed.ts');
-  const sent = [];
-  const stop = forwardConnectionLink({ isDestroyed: () => false, send: (...args) => sent.push(args) });
-  notifyHostListsChanged();
-  assert.deepEqual(sent, [[DESKTOP_IPC.hostListsChanged, null]]);
-  stop();
-  notifyHostListsChanged();
-  assert.equal(sent.length, 1);
 });

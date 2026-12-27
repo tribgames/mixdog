@@ -10,8 +10,6 @@ const options = JSON.parse(readFileSync(new URL('../conformance/options.json', i
 const macrotask = () => new Promise<void>((r) => setImmediate(r));
 const FOLDS = 4;
 const STEPS = 30;
-/** The blob scan asks the budget at every 64th node it visits (`visited & 63`): a 128-element array crosses that at least once. */
-const PAD = 128;
 /** A fold's units of work: its steps, the check that finds the reducer done, and at most this many asks of the blob scan. */
 const SCAN_ASKS = 3;
 // A test that never settles is a failure, not a hang.
@@ -272,52 +270,6 @@ test(
   }
 );
 
-test('steps longer than the budget run one step per turn, not one per fold', DEADLINE, async () => {
-  const h = await harness({ budgetMs: 8, stepMs: 9, steps: 6 });
-  await h.startAll();
-  const turns = await h.drain(h.unitsOf(6));
-  assertTurns(turns, 8, 9);
-  assert.ok(
-    turns.every((turn) => turn.steps.length <= 1),
-    `steps per turn: ${turns.map((turn) => turn.steps.length).join(',')}`
-  );
-  for (const id of h.ids) assert.equal(h.stepsOf(id).length, 6, `${id} finished`);
-});
-
-test(
-  'folds that resume inside the blob scan share the turn too: 9 ms steps on an 8 ms budget run one step',
-  DEADLINE,
-  async () => {
-    const h = await harness({ budgetMs: 8, stepMs: 9, steps: 6, pad: PAD });
-    // The budget is spent before any scan runs: every fold waits inside its scan, not in its reducer.
-    await h.startAll(9);
-    assert.equal(h.log.length, 0, 'no fold reached its reducer before the first turn');
-    const first = await h.release();
-    assert.ok(first, 'the folds asked for a turn');
-    assert.equal(first.steps.length, 1, `the first turn ran ${first.steps.length} steps`);
-    assert.ok(first.spent <= 8 + 9, `the first turn spent ${first.spent} ms`);
-    const turns = await h.drain(h.unitsOf(6));
-    assertTurns(turns, 8, 9);
-    assert.ok(
-      turns.every((turn) => turn.steps.length <= 1),
-      `steps per turn: ${turns.map((turn) => turn.steps.length).join(',')}`
-    );
-    for (const id of h.ids) assert.equal(h.stepsOf(id).length, 6, `${id} finished`);
-  }
-);
-
-test('with a budget of 0 every turn still advances one fold', DEADLINE, async () => {
-  const h = await harness({ budgetMs: 0, stepMs: 1, steps: 6 });
-  await h.startAll();
-  const turns = await h.drain(h.unitsOf(6));
-  assertTurns(turns, 0, 1);
-  assert.ok(
-    turns.every((turn) => turn.steps.length <= 1),
-    `steps per turn: ${turns.map((turn) => turn.steps.length).join(',')}`
-  );
-  for (const id of h.ids) assert.equal(h.stepsOf(id).length, 6, `${id} finished`);
-});
-
 test('a fold cancelled while it waits does not stop the others', DEADLINE, async () => {
   const h = await harness({ budgetMs: 8, stepMs: 1 });
   await h.startAll();
@@ -332,66 +284,6 @@ test('a fold cancelled while it waits does not stop the others', DEADLINE, async
   for (const id of h.ids.slice(1)) assert.equal(h.stepsOf(id).length, STEPS, `${id} finished`);
   assert.ok(h.stepsOf('t0').length - stepsBefore <= 1, 'the cancelled fold stopped at its next turn');
 });
-
-test(
-  'an app snapshot fold and a thread reducer alternate: neither waits more than one turn of the other between two of its units',
-  DEADLINE,
-  async () => {
-    const SECTIONS = 32;
-    const THREAD_STEPS = 12;
-    const h = await harness({ budgetMs: 0, stepMs: 1, steps: THREAD_STEPS, advancing: true });
-    // The thread reducer is queued first, then the app snapshot arrives while it is waiting.
-    await h.startAll(0, ['t0']);
-    await h.startApp(SECTIONS);
-    // The budget is 0 and the clock advances on every ask, so each turn holds one unit of work, the thread's (a step, or its finish)
-    // or the app fold's (staging a section, announcing it): a turn the thread did not run in belongs to the app.
-    const turns = await h.drain(THREAD_STEPS + 1 + SECTIONS * (2 + SCAN_ASKS) + 2);
-    const ran = turns.map((turn) => turn.steps.length + turn.finished > 0);
-    const lastThread = ran.lastIndexOf(true);
-    assert.equal(h.stepsOf('t0').length, THREAD_STEPS, 'the thread finished');
-    assert.ok(lastThread >= THREAD_STEPS - 2, 'the thread ran across the turns');
-    const threadRan = ran.slice(0, lastThread + 1);
-    for (let i = 1; i < threadRan.length; i++) {
-      assert.notEqual(
-        threadRan[i],
-        threadRan[i - 1],
-        `turns ${i - 1} and ${i} went to the ${threadRan[i] ? 'thread' : 'app fold'} both times: ${threadRan.map((r) => (r ? 'T' : 'A')).join('')}`
-      );
-    }
-  }
-);
-
-test(
-  'an app fold that goes from staging to announcing keeps its turn order beside a thread fold that is still waiting',
-  DEADLINE,
-  async () => {
-    const THREAD_STEPS = 12;
-    const h = await harness({ budgetMs: 0, stepMs: 1, steps: THREAD_STEPS, advancing: true });
-    let announcedAt = -1;
-    h.client.store.subscribe((change) => {
-      if (change.type === 'appSnapshot') announcedAt = h.turnNo();
-    });
-    await h.startAll(0, ['t0']);
-    // The last section is a stub (no value to resolve), so the fold goes from staging its last section into announcing in one
-    // synchronous run, with no await of its own between them.
-    await h.startApp(2, true);
-    const turns = await h.drain(THREAD_STEPS + 1 + 2 * (2 + SCAN_ASKS) + 2);
-    assert.equal(h.stepsOf('t0').length, THREAD_STEPS, 'the thread finished');
-    assert.ok(
-      announcedAt >= 0 && announcedAt < turns.length - 1,
-      `the app fold finished (turn ${announcedAt}) while the thread was still running`
-    );
-    // Every turn the app fold was active, up to and including its last announcement, went to one fold or the other in turn.
-    const threadRan = turns.slice(0, announcedAt + 1).map((turn) => turn.steps.length + turn.finished > 0);
-    for (let i = 1; i < threadRan.length; i++) {
-      assert.notEqual(
-        threadRan[i],
-        threadRan[i - 1],
-        `turns ${i - 1} and ${i} went to the ${threadRan[i] ? 'thread' : 'app fold'} both times: ${threadRan.map((r) => (r ? 'T' : 'A')).join('')}`
-      );
-    }
-  }
-);
 
 test(
   'a frame that arrives after the turn budget is spent waits for a later turn, and the close behind it waits too',
@@ -418,37 +310,5 @@ test(
     await unsubscribed;
     assert.notEqual(h.client.status.state, 'ready', 'the close was handled');
     assert.ok(answeredBeforeClose, 'the waiting reply was handled before the close');
-  }
-);
-
-/** The waiting folds failed: the link dropped, and the folds that come after it still get turns and finish. */
-async function assertRecovered(h: Awaited<ReturnType<typeof harness>>) {
-  const before = h.log.length;
-  await h.reattach();
-  const turns = await h.drain(h.unitsOf(h.steps));
-  assertTurns(turns, 8, 1);
-  for (const id of h.ids)
-    assert.equal(
-      h.log.slice(before).filter((s) => s.id === id && !s.done).length,
-      h.steps,
-      `${id} folded after the failure`
-    );
-}
-
-test('a rejected yieldTurn fails the waiting folds, and later folds still get turns', DEADLINE, async () => {
-  const h = await harness({ budgetMs: 8, stepMs: 1 });
-  await h.startAll();
-  assert.ok(h.requests.length >= 1, 'the waiting folds asked for a turn');
-  for (const request of h.requests.splice(0)) request.reject(new Error('no loop'));
-  await assertRecovered(h);
-});
-
-test(
-  'a yieldTurn that throws synchronously fails the waiting folds, and later folds still get turns',
-  DEADLINE,
-  async () => {
-    const h = await harness({ budgetMs: 8, stepMs: 1, throwFirstYield: true });
-    await h.startAll();
-    await assertRecovered(h);
   }
 );

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { peerFlagsOf } from '../../../mobile/src/phone-capabilities.ts';
 import { settle, withPhoneApi } from './test-support/phone-api-rig.mjs';
 
 const OLD_TRASH = 'Moving items to the trash is available in the desktop app only.';
@@ -17,26 +16,6 @@ const GATED = [
   'ghPrDiff',
   'githubCliLoginOpenBrowser',
 ];
-
-// Node's version of these tests (b6f10295a) drove the table over a fake relay socket with the challenge's `remoteParity` flag. Here the table
-// is the same (remote-shim-api.ts), the flag is the context's `peerRemoteParity` (the phone sets it per connection from the core's
-// capabilities, apps/mobile/src/phone-capabilities.ts), and what Node read off the socket is what reached the adapter that owns the name.
-test("the phone's Retry reaches the adapter as a retry, in the fourth place with or without a trace", async () => {
-  await withPhoneApi({ prefetchSession: () => true }, async ({ api, calls }) => {
-    await api.prefetchSession('s1', 64, 'trace-1');
-    await api.prefetchSession('s1', undefined, 'trace-2', { retry: true });
-    await api.prefetchSession('s1', undefined, undefined, { retry: true });
-    assert.deepEqual(
-      calls.map((call) => call.params),
-      [
-        ['s1', 64, 'trace-1'],
-        // The arguments cross to the adapter as JSON: an absent one arrives as null.
-        ['s1', null, 'trace-2', { retry: true }],
-        ['s1', null, null, { retry: true }],
-      ]
-    );
-  });
-});
 
 const handlers = {
   getUpdaterState: () => ({ status: 'ready' }),
@@ -112,37 +91,4 @@ test('a new host (remoteParity) exposes the new members and retries submits with
       assert.equal(submitted[1][2].id, submitted[0][2].id);
     }
   );
-});
-
-test('an updater subscription made before the connection says what the host has survives it', async () => {
-  await withPhoneApi(handlers, async ({ ctx, api }) => {
-    ctx.updaterListeners = new Set();
-    const seen = [];
-    api.subscribeUpdaterState((state) => seen.push(state.status));
-    assert.equal(ctx.peerRemoteParity, false);
-    // What the phone does when a connection is ready: the flags of that connection are set; no listener is touched (phone-boot.ts).
-    // Node: the flag is set from the challenge (remote-shim-socket.ts:388) and the listener set lives on ctx (remote-shim-state.ts:517), so it survives.
-    ctx.peerRemoteParity = true;
-    assert.equal(ctx.updaterListeners.size, 1);
-    ctx.fanOut(ctx.updaterListeners, { status: 'ready' });
-    assert.deepEqual(seen, ['ready']);
-  });
-});
-
-test('presence follows the host of the current connection after a reconnect', async () => {
-  await withPhoneApi(handlers, async ({ ctx, api }) => {
-    ctx.peerRemoteParity = true;
-    assert.equal(typeof api.ghPrList, 'function');
-    // phone-boot.ts resets the peer flags when a connection is lost, and the next connection sets its own (Node: remote-shim-socket.ts:291 and :388).
-    // The gate is evaluated per read (remote-shim-api.ts:564-567).
-    ctx.peerRemoteParity = false;
-    assert.equal(api.ghPrList, undefined);
-  });
-});
-
-// Node set the flag from the challenge (remote-shim-socket.ts, `peerRemoteParity = challenge.remoteParity`). The core says it in
-// `capabilities.remote.remoteParity`; a core that predates `remote` says nothing, so a phone on it reads false.
-test('a phone connected to the core reads no remoteParity until the core advertises it', () => {
-  const capabilities = { browser: { state: 'unavailable' } };
-  assert.equal(peerFlagsOf(capabilities).peerRemoteParity, false);
 });

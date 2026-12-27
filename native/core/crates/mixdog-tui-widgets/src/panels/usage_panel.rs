@@ -15,13 +15,14 @@ use serde_json::Value;
 
 use crate::panel_cell_text::{cells, pad_panel_cells, truncate_panel_text};
 use crate::panels::{field, items, paint_frame, put, rows_of, text_or_empty, truthy};
-use crate::{Justify, paint_split, split_row, themed};
+use crate::{Justify, Modes, Split, paint_split, split_row, themed};
 
 /// The widest a provider label is.
 const PROVIDER_LABEL_WIDTH: usize = 28;
 const CREDIT_LABEL: &str = "Credit";
 const STATUS_SEPARATOR: &str = " \u{2502} ";
 const DAY_MS: f64 = 24.0 * 60.0 * 60_000.0;
+const HEADER_MODES: Modes = (TextWrap::Wrap, TextWrap::Wrap);
 
 /// The props of the panel.
 #[derive(Clone, Debug)]
@@ -68,9 +69,26 @@ impl<'a> UsagePanelProps<'a> {
         self.columns.saturating_sub(self.index_width() + self.label_width() + 8)
     }
 
+    /// The title, the keys the panel names (the scroll keys when `hinted`) and how the two share the header.
+    fn header(&self, hinted: bool) -> (String, String, Split) {
+        let title = text_or_empty(field(self.dashboard, "title"));
+        let title = if title.is_empty() { "Provider Quotas".to_owned() } else { title };
+        let scroll = if hinted { "\u{2191}/\u{2193} Scroll \u{b7} PgUp/PgDn Page \u{b7} " } else { "" };
+        let help = format!("{scroll}Esc Back \u{b7} /usage refresh");
+        let split = split_row(&title, &help, self.columns.saturating_sub(4), HEADER_MODES, Justify::Between);
+        (title, help, split)
+    }
+
     /// The provider rows that fit the panel: all of them when the owner did not measure it.
     fn max_provider_rows(&self) -> usize {
-        if self.panel_rows > 0 { 1.max(self.panel_rows.saturating_sub(6)) } else { self.provider_rows().len() }
+        let count = self.provider_rows().len();
+        if self.panel_rows == 0 {
+            return count;
+        }
+        // Beside the header: the border, the description and the blank above and below it.
+        let under = |hinted: bool| self.panel_rows.saturating_sub(5 + usize::from(self.header(hinted).2.rows));
+        let plain = under(false);
+        if count <= plain && !self.is_loading() && !self.is_checking() { plain } else { 1.max(under(true)) }
     }
 
     fn max_scroll_offset(&self) -> usize {
@@ -349,21 +367,16 @@ pub fn paint_usage_panel(painter: &mut Painter, x: i32, y: i32, props: &UsagePan
     let index_width = props.index_width();
     let label_width = props.label_width();
     let status_width = props.status_width();
-    let title = text_or_empty(field(props.dashboard, "title"));
-    let title = if title.is_empty() { "Provider Quotas".to_owned() } else { title };
     let subtitle = text_or_empty(field(props.dashboard, "subtitle"));
     let subtitle = if subtitle.is_empty() { "Statusline-style provider quota windows.".to_owned() } else { subtitle };
     let description = truncate_panel_text(&subtitle, columns.saturating_sub(4));
     let scroll = state.scroll_offset(props);
     let visible: &[Value] = if props.panel_rows > 0 { &rows[scroll.min(rows.len())..(scroll + props.max_provider_rows()).min(rows.len())] } else { rows };
-    let scroll_hint =
-        if props.scrollable() || props.is_loading() || props.is_checking() { "\u{2191}/\u{2193} Scroll \u{b7} PgUp/PgDn Page \u{b7} " } else { "" };
-    let help = format!("{scroll_hint}Esc Back \u{b7} /usage refresh");
-    let modes = (TextWrap::Wrap, TextWrap::Wrap);
-    let header = split_row(&title, &help, inner, modes, Justify::Between);
-    let left = (title.clone(), themed(Key::PanelTitle));
-    let right = (help.clone(), themed(Key::Subtle));
-    let mut used: u16 = 1 + paint_split(painter, cx, y + 1, &header, &left, &right, modes);
+    let hinted = props.scrollable() || props.is_loading() || props.is_checking();
+    let (title, help, header) = props.header(hinted);
+    let left = (title, themed(Key::PanelTitle));
+    let right = (help, themed(Key::Subtle));
+    let mut used: u16 = 1 + paint_split(painter, cx, y + 1, &header, &left, &right, HEADER_MODES);
     if (props.is_loading() || props.is_checking()) && rows.is_empty() {
         used += 1;
         used += put(painter, cx, y + i32::from(used), "Checking providers...", themed(Key::StatusSubtle), inner, TextWrap::Wrap);

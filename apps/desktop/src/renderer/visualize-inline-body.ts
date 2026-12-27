@@ -110,10 +110,3 @@ export function useVisualizeInlinePane(
   if (!deferred) return { pane, error: '', retry };
   return loaded.key === key ? { pane: loaded.pane, error: loaded.error, retry } : { pane: null, error: '', retry };
 }
-
-/** Test seam: forget every read. */
-export function resetVisualizeInlineBodies(): void {
-  reads.clear();
-  sourceChars.clear();
-  keptChars = 0;
-}

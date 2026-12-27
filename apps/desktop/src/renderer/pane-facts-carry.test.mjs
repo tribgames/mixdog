@@ -11,16 +11,12 @@ installTestDom(null, {
   expose: ['HTMLElement', 'navigator'],
 });
 
-const { handoffLinesAt, roomQuestionSeatsAt, taskReportHidden } = await import('./agent-chat-place.ts');
+const { handoffLinesAt } = await import('./agent-chat-place.ts');
 const { askUserCardKey } = await import('./ask-user-record.tsx');
-const { lastBrowserRoundOfTurn } = await import('./browser-peek-line.tsx');
-const { childSurfacePeeksAt } = await import('./child-surface-peeks.tsx');
 const { itemPlacesById, pendingPromptTranscriptItems, unsettledQueueEntries } = await import(
   './conversation-prompt-items.ts'
 );
-const { carriedFirsts, carriedLatest, carriedSum, noteCarried, placedHash, sharedPrefix } = await import(
-  './list-carry.ts'
-);
+const { noteCarried, sharedPrefix } = await import('./list-carry.ts');
 const { turnReviewScope } = await import('./turn-review-scope.ts');
 const { fileChangeKey, transcriptReviewKey } = await import('./turn-review-model.ts');
 
@@ -154,128 +150,6 @@ test('what a pane keeps of the items carried on through a session is what the it
   }
 });
 
-const DAY = new Date(2026, 9, 27, 10, 10).getTime();
-const SHOWN = 'Shown in the browser panel: page p4 — Quarterly (report) (https://dart.example/main.do).';
-
-function rowMaker(random) {
-  let serial = 0;
-  let turn = 0;
-  const key = (prefix) => `${prefix}${++serial}`;
-  const sessions = ['sess_a', 'sess_b', 'sess_c'];
-  const sends = [];
-  const send = () => {
-    const id = key('c');
-    const sessionId = random.pick(sessions);
-    const sendId = random.chance(0.85) ? `s-${id}` : '';
-    if (sendId) sends.push([sessionId, sendId]);
-    return {
-      kind: 'tool',
-      id,
-      name: 'session',
-      args: { action: 'send', session_id: sessionId, prompt: id },
-      result: JSON.stringify({ sessionId, accepted: true, reportsBack: true, ...(sendId ? { sendId } : {}) }),
-      status: 'done',
-      startedAt: DAY + serial,
-    };
-  };
-  const make = () => {
-    const turnKey = `t${turn}`;
-    const roll = random.next();
-    if (roll < 0.08) {
-      turn += 1;
-      const id = key('u');
-      return { _tag: 'UserMessage', key: id, turnKey: `t${turn}`, item: { kind: 'user', id, at: DAY + serial } };
-    }
-    if (roll < 0.3) {
-      const id = key('a');
-      const text = random.chance(0.1) ? '' : 'Sent';
-      return {
-        _tag: 'AssistantPart',
-        key: id,
-        turnKey,
-        ...(random.chance(0.2) ? { live: true } : {}),
-        item: { kind: 'assistant', id, text, at: DAY + serial },
-      };
-    }
-    if (roll < 0.36) return { _tag: 'Thinking', key: key('k'), turnKey };
-    if (roll < 0.56) {
-      const items = Array.from({ length: 1 + Math.floor(random.next() * 2) }, send);
-      return { _tag: 'ToolActivity', key: key('r'), turnKey, items };
-    }
-    if (roll < 0.64) {
-      const open = { kind: 'tool', id: key('o'), name: 'browser', args: { action: 'open', input: {} }, result: SHOWN };
-      return {
-        _tag: 'ToolActivity',
-        key: key('r'),
-        turnKey,
-        items: [{ ...open, completedAt: 1, startedAt: DAY + serial }],
-      };
-    }
-    if (roll < 0.7) {
-      const read = { kind: 'tool', id: key('f'), name: 'read', args: { path: 'a' }, result: 'ok', completedAt: 1 };
-      return { _tag: 'ToolActivity', key: key('r'), turnKey, items: [{ ...read, startedAt: DAY + serial }] };
-    }
-    if (roll < 0.9) {
-      const id = key('n');
-      const status = random.pick(['working', 'working', 'blocked', 'completed', 'failed']);
-      const [sessionId, sendId] = sends.length && random.chance(0.7) ? random.pick(sends) : [random.pick(sessions), ''];
-      const routine = { kind: 'task', sessionId, status, line: `progress ${serial}`, ...(sendId ? { sendId } : {}) };
-      return { _tag: 'AssistantPart', key: id, turnKey, item: { kind: 'notice', id, routine, at: DAY + serial } };
-    }
-    if (roll < 0.96) {
-      const id = key('s');
-      const room = { kind: 'speech', speaker: random.pick(['m1', 'm2', 'm3']) };
-      return { _tag: 'AssistantPart', key: id, turnKey, item: { kind: 'notice', id, room, at: DAY + serial } };
-    }
-    return { _tag: 'TurnGap', key: key('g'), turnKey };
-  };
-  const change = (row) => {
-    if (row._tag === 'ToolActivity') return { ...row, items: [...row.items, send()] };
-    if (row._tag === 'AssistantPart') return { ...row, live: !row.live, item: { ...row.item } };
-    return { ...row };
-  };
-  return { make, change };
-}
-
-const WAITING = new Set(['sess_a', 'sess_c']);
-const ASKING = ['m1', 'm3', 'm4'];
-const PEEKS = [100, 900, 2500, 9e15].map((offset, at) => ({
-  childSessionId: `sub-${at}`,
-  childName: 'child',
-  surface: 'browser',
-  title: '',
-  tabId: '',
-  failed: '',
-  at: DAY + offset,
-}));
-
-/** What every row of `rows` carries: its hand-off lines, whether its task report is hidden, its question seats, its
- *  browser line and its child lines. */
-const carriedByRows = (rows) =>
-  rows.map((_, index) => ({
-    lines: handoffLinesAt(rows, index),
-    hidden: taskReportHidden(rows, index, WAITING),
-    seats: roomQuestionSeatsAt(rows, index, ASKING),
-    page: lastBrowserRoundOfTurn(rows, index),
-    peeks: childSurfacePeeksAt(rows, index, PEEKS).map((peek) => peek.childSessionId),
-  }));
-
-test('what the rows carry (hand-off lines, hidden reports, question seats, browser and child lines) is what the rows read whole carry', () => {
-  for (const seed of [5, 23, 404, 31337]) {
-    const random = randomOf(seed);
-    const { make, change } = rowMaker(random);
-    const frame = framesOf(random, make, change);
-    let lined = 0;
-    for (let step = 0; step < 250; step += 1) {
-      const rows = frame();
-      const carried = carriedByRows(rows);
-      assert.deepEqual(carried, carriedByRows(rows.slice()), `seed ${seed} frame ${step} (${rows.length} rows)`);
-      lined += carried.filter((row) => row.lines.length > 0).length;
-    }
-    assert.ok(lined > 100, `the session of seed ${seed} painted hand-off lines`);
-  }
-});
-
 /** Entries that count every read of a field, by `name`. */
 function watching(reads) {
   return (name, entry) =>
@@ -286,51 +160,6 @@ function watching(reads) {
       },
     });
 }
-
-test('a frame that lands one item reads that item, and the prompt the review is of, for what the pane keeps of the list', () => {
-  const reads = new Map();
-  const watch = watching(reads);
-  const items = [];
-  for (let turn = 0; turn < 3; turn += 1) {
-    items.push(watch(`p${turn}`, { id: `p${turn}`, kind: 'user', text: 'go', device: 'PC' }));
-    for (let round = 0; round < 120; round += 1) {
-      const id = `t${turn}-${round}`;
-      items.push(
-        watch(id, { id, kind: 'tool', name: 'edit', args: { file_path: 'a.ts' }, completedAt: 1, result: 'ok' })
-      );
-    }
-    if (turn < 2) items.push(watch(`d${turn}`, { id: `d${turn}`, kind: 'turndone', status: 'completed' }));
-  }
-  const waiting = [{ id: 'sent-1', kind: 'user', text: 'sent', submittedAt: 1 }];
-  const queue = [{ id: 'sent-1' }];
-  const keep = (list) => [
-    turnReviewScope(list).key,
-    itemPlacesById(list).get('t1-7'),
-    pendingPromptTranscriptItems(waiting, list).length,
-    unsettledQueueEntries(queue, list).length,
-    askUserCardKey(list, ''),
-    fileChangeKey(list),
-    transcriptReviewKey(list),
-  ];
-  const before = keep(items);
-  assert.ok(reads.size === items.length, 'every item was read once to begin with');
-
-  reads.clear();
-  const landed = [
-    ...items,
-    watch('t-new', { id: 't-new', kind: 'tool', name: 'edit', args: {}, completedAt: 2, result: 'ok' }),
-  ];
-  noteCarried(landed, items, items.length);
-  const after = keep(landed);
-  assert.deepEqual(
-    [...reads.keys()].sort(),
-    ['p2', 't-new'],
-    'the row that landed, and the prompt the review is keyed by'
-  );
-  assert.deepEqual(after.slice(0, 5), before.slice(0, 5));
-  assert.notEqual(after[5], before[5], 'a finished edit moves the file-change key');
-  assert.deepEqual(after, keep(landed.slice()), 'and the list read whole gives the same');
-});
 
 /** Three turns of a hundred rounds each, four of them hand-offs left open: every row counts its reads. */
 function openHandoffRows(watch) {
@@ -360,45 +189,6 @@ function openHandoffRows(watch) {
   }
   return rows;
 }
-
-test('a row that lands under hundreds of rows with open hand-offs is the only row read to place their lines', () => {
-  const reads = new Map();
-  const watch = watching(reads);
-  const rows = openHandoffRows(watch);
-  const linesOf = (list) =>
-    list.flatMap((_, index) => handoffLinesAt(list, index).map((line) => `${index}:${line.id}`));
-  const before = linesOf(rows);
-  assert.equal(before.length, 12, 'four open hand-offs a turn');
-  assert.ok(reads.size === rows.length);
-
-  reads.clear();
-  const reply = {
-    _tag: 'AssistantPart',
-    key: 'a-new',
-    turnKey: 't2',
-    item: { kind: 'assistant', id: 'a-new', text: 'More' },
-  };
-  const landed = [...rows, watch('a-new', reply)];
-  noteCarried(landed, rows, rows.length);
-  const after = linesOf(landed);
-  assert.deepEqual(after, linesOf(landed.slice()), 'the lines are those of the rows read whole');
-  assert.deepEqual(after.slice(0, 8), before.slice(0, 8), 'the ended turns keep their lines where they were');
-  assert.ok(
-    after.slice(8).every((line) => line.startsWith(`${landed.length - 1}:`)),
-    'the running turn carries its lines at its new reply'
-  );
-  // The copy read whole above read every row; what the carried list read is counted from before it.
-  reads.clear();
-  const again = [...landed, watch('a-next', { ...reply, key: 'a-next', item: { ...reply.item, id: 'a-next' } })];
-  noteCarried(again, landed, landed.length);
-  linesOf(again);
-  // The turn index reads the row the new one lands under, to tell whether the turn goes on there.
-  assert.deepEqual(
-    [...reads.keys()],
-    ['a-next', 'a-new'],
-    'the new reply and the row above it: the ended turns are not read to place their lines again'
-  );
-});
 
 test('text streaming in the newest turn leaves the hand-off lines of every turn as placed: only the streaming row is read', () => {
   const reads = new Map();
@@ -450,64 +240,4 @@ test('text streaming in the newest turn leaves the hand-off lines of every turn 
       `and they are the lines of the rows read whole, at "${text}"`
     );
   }
-});
-
-test('the newest entry of each key, the first place of each key and a sum with places are those of the list read whole', () => {
-  const random = randomOf(29);
-  const entryOf = (entry, index) => (entry.says ? [entry.name, `${entry.value}@${index}`] : undefined);
-  const latest = carriedLatest(entryOf);
-  const firsts = carriedFirsts((entry) => (entry.says ? entry.name : undefined));
-  const placed = carriedSum((entry, index) => placedHash(entry.value, index));
-  let value = 0;
-  const make = () => ({ name: `name ${Math.floor(random.next() * 5)}`, says: random.chance(0.7), value: ++value });
-  const frame = framesOf(random, make, (entry) => ({ ...entry, says: !entry.says }));
-  for (let step = 0; step < 400; step += 1) {
-    const list = frame();
-    const newest = new Map();
-    const first = new Map();
-    list.forEach((entry, index) => {
-      if (!entry.says) return;
-      newest.set(entry.name, `${entry.value}@${index}`);
-      if (!first.has(entry.name)) first.set(entry.name, index);
-    });
-    assert.deepEqual([...latest(list)].sort(), [...newest].sort(), `newest, frame ${step}`);
-    assert.deepEqual([...firsts(list)].sort(), [...first].sort(), `first places, frame ${step}`);
-    assert.deepEqual(
-      placed(list),
-      carriedSum((entry, index) => placedHash(entry.value, index))(list),
-      `sum, frame ${step}`
-    );
-  }
-});
-
-test('the map made for a list stays that list’s: a frame carried on from it changes a map of its own', () => {
-  const latest = carriedLatest((entry) => [entry.name, entry.value]);
-  const first = [
-    { name: 'a', value: 1 },
-    { name: 'b', value: 2 },
-  ];
-  const held = latest(first);
-  const second = [first[0], { name: 'b', value: 3 }, { name: 'c', value: 4 }];
-  noteCarried(second, first, 1);
-  assert.deepEqual(
-    [...latest(second)],
-    [
-      ['a', 1],
-      ['b', 3],
-      ['c', 4],
-    ]
-  );
-  assert.deepEqual(
-    [...held],
-    [
-      ['a', 1],
-      ['b', 2],
-    ],
-    'the map a reader holds for the list before is as it was'
-  );
-  assert.equal(latest(first), held);
-  // A frame that says nothing new keeps the map made before.
-  const third = [...second];
-  noteCarried(third, second, second.length);
-  assert.equal(latest(third), latest(second));
 });

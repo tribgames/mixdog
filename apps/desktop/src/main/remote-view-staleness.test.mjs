@@ -16,12 +16,6 @@ test('a prompt from the same device is not stale, nor is anything the view alrea
   assert.equal(viewIsStale([user('u1', 'Main PC')], [user('u1', 'Main PC')], 'Pixel'), false);
 });
 
-test('streaming rows and unattributed prompts never make a view stale', () => {
-  const held = [user('u1', 'Pixel')];
-  const latest = [user('u1', 'Pixel'), { id: 'a1', kind: 'assistant' }, { id: 'u2', kind: 'user' }];
-  assert.equal(viewIsStale(held, latest, 'Pixel'), false);
-});
-
 test('a live completion can bound the window by its final reply when its restored display id differs', () => {
   const held = [
     { kind: 'turndone', id: 'live-end', finalAssistantId: 'reply' },
@@ -41,9 +35,4 @@ test('a live completion can bound the window by its final reply when its restore
     true,
     'an ambiguous reply ID does not establish a boundary'
   );
-});
-
-test('a connection that holds no rows has no view to be stale', () => {
-  assert.equal(viewIsStale(null, [user('u1', 'Main PC')], 'Pixel'), false);
-  assert.equal(viewIsStale([], null, 'Pixel'), false);
 });

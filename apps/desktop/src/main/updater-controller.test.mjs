@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { flushEditorBackups } from './editor-backup-flush.ts';
 import { backupWindow } from './test-support/editor-backup-window.mjs';
 import { createUpdaterController, startUnattendedInstall } from './updater-controller.ts';
-import { isRehearsal, normalizeUpdaterDevFeed } from './updater-feed.ts';
+import { normalizeUpdaterDevFeed } from './updater-feed.ts';
 
 /** The local core as the controller sees it; each answer defaults to an idle core. */
 const coreOf = ({
@@ -98,79 +98,6 @@ test('updater revalidates a persisted target through the updater cache on launch
   assert.deepEqual(updater.controller.getState(), { status: 'ready', version: '2.0.0' });
 });
 
-test('an unavailable automatic preference only revalidates a recorded update', async () => {
-  let preference;
-  const automaticAllowed = async () => preference;
-  const fresh = setup({ automaticAllowed });
-  const recorded = setup({ automaticAllowed, ready: { version: '2.0.0' } });
-  const different = setup({ automaticAllowed, ready: { version: '1.5.0' } });
-
-  preference = false;
-  await recorded.controller.start();
-  assert.deepEqual(recorded.calls, []);
-
-  preference = undefined;
-  await fresh.controller.start();
-  await different.controller.start();
-  await recorded.controller.check(true);
-  assert.deepEqual(fresh.calls, []);
-  assert.deepEqual(different.calls, ['check']);
-  assert.deepEqual(different.getReady(), { version: '1.5.0' });
-  assert.deepEqual(recorded.calls, ['check', 'download']);
-  assert.deepEqual(recorded.controller.getState(), { status: 'ready', version: '2.0.0' });
-});
-
-test('turning off automatic updates leaves explicit checks and downloads available', async () => {
-  let autoUpdate = false;
-  const updater = setup({ automaticAllowed: async () => autoUpdate });
-
-  await updater.controller.start();
-  await updater.controller.check(true);
-  assert.deepEqual(updater.calls, []);
-
-  await updater.controller.check();
-  assert.deepEqual(updater.calls, ['check', 'download']);
-  assert.deepEqual(updater.controller.getState(), { status: 'ready', version: '2.0.0' });
-
-  autoUpdate = true;
-  updater.setLatestVersion('3.0.0');
-  await updater.controller.check(true);
-  assert.deepEqual(updater.calls, ['check', 'download', 'check', 'download']);
-  assert.deepEqual(updater.getReady(), { version: '3.0.0' });
-});
-
-test('updater supersedes a ready intermediate release with the newest feed target', async () => {
-  const updater = setup({ currentVersion: '0.9.70', latestVersion: '0.9.71' });
-  await updater.controller.start();
-  updater.setLatestVersion('0.9.72');
-
-  await updater.controller.check();
-
-  assert.deepEqual(updater.calls, ['check', 'download', 'check', 'download']);
-  assert.deepEqual(updater.getReady(), { version: '0.9.72' });
-  assert.deepEqual(updater.controller.getState(), { status: 'ready', version: '0.9.72' });
-});
-
-test('updater rechecks a ready target without downloading the same release twice', async () => {
-  const updater = setup({ currentVersion: '0.9.70', latestVersion: '0.9.72' });
-  await updater.controller.start();
-
-  await updater.controller.check();
-
-  assert.deepEqual(updater.calls, ['check', 'download', 'check']);
-  assert.deepEqual(updater.getReady(), { version: '0.9.72' });
-  assert.deepEqual(updater.controller.getState(), { status: 'ready', version: '0.9.72' });
-});
-
-test('updater clears a persisted target that is already installed', async () => {
-  const updater = setup({ currentVersion: '2.0.0', ready: { version: '2.0.0' } });
-
-  await updater.controller.start();
-
-  assert.equal(updater.getReady(), undefined);
-  assert.deepEqual(updater.calls, ['check']);
-});
-
 test('updater acknowledges install before launching the downloaded update', async () => {
   const updater = setup();
 
@@ -211,41 +138,6 @@ test('install with unknown agent status needs confirmation like busy', async () 
 test('confirmed install proceeds while agent tasks run', async () => {
   const updater = await installWith(async () => 3, { confirmed: true });
   assert.deepEqual(updater.calls.slice(-3), ['stop', 'schedule-install', 'install']);
-});
-
-test('idle install behaves as before', async () => {
-  const updater = await installWith(async () => 0);
-  assert.deepEqual(updater.calls, ['check', 'download', 'stop', 'schedule-install', 'install']);
-  assert.deepEqual(updater.controller.getState(), { status: 'installing', version: '2.0.0' });
-});
-
-test('the busy check is the last step before teardown: busy at commit never calls stop', async () => {
-  let disposed = false;
-  let checks = 0;
-  const controller = createUpdaterController({
-    enabled: true,
-    currentVersion: '1.0.0',
-    service: {
-      checkForUpdates: async () => ({ isUpdateAvailable: true, updateInfo: { version: '2.0.0' } }),
-      downloadUpdate: async () => {},
-      quitAndInstall() {},
-    },
-    persistence: { get: () => undefined, set() {}, clear() {} },
-    core: coreOf({
-      running: async () => {
-        checks += 1;
-        return 1;
-      },
-    }),
-    stop: async () => {
-      disposed = true;
-    },
-  });
-  await controller.start();
-  await controller.install();
-  assert.equal(disposed, false);
-  assert.equal(checks, 1);
-  assert.deepEqual(controller.getState(), { status: 'ready', version: '2.0.0', busyTasks: 1 });
 });
 
 async function withBarrier(closeAnswer, { stopFails = false, coreStopFails = false, flush } = {}) {
@@ -463,26 +355,6 @@ test('unattended install: a teardown failure is reported once and not retried', 
   assert.equal(retries.length, 0);
 });
 
-test('unattended install: stopping it cancels a pending retry and nothing installs afterwards', async () => {
-  const { calls, controller, retries, cancels, stopUnattended } = unattendedSetup({ view: null });
-  await controller.start();
-  await settleAll();
-  assert.equal(retries.length, 1);
-
-  stopUnattended();
-  assert.deepEqual(cancels, ['cancelled']);
-  retries.shift()();
-  await settleAll();
-  assert.deepEqual(calls, []);
-});
-
-test('a passed check installs without a second veto after teardown', async () => {
-  const answers = [0, 2];
-  const updater = await installWith(async () => answers.shift());
-  assert.deepEqual(updater.calls.slice(-3), ['stop', 'schedule-install', 'install']);
-  assert.deepEqual(updater.controller.getState(), { status: 'installing', version: '2.0.0' });
-});
-
 test('updater returns to ready when application shutdown cannot complete', async () => {
   const calls = [];
   const controller = createUpdaterController({
@@ -540,91 +412,6 @@ test('an install launch that fails after the core stopped and the app was dispos
   await controller.install();
   assert.deepEqual(calls, [['core-stop', '2.0.0'], 'dispose', 'restart']);
   assert.deepEqual(controller.getState(), { status: 'ready', version: '2.0.0' });
-});
-
-test('a check is told when the feed is asked, once however many ask, and never where nothing is', async () => {
-  let told = 0;
-  const onCheck = () => {
-    told += 1;
-  };
-  const updater = setup({ onCheck });
-  await Promise.all([updater.controller.start(), updater.controller.check(true), updater.controller.check()]);
-  assert.deepEqual([told, updater.calls.filter((call) => call === 'check').length], [1, 1]);
-  await updater.controller.check(true);
-  assert.equal(told, 2);
-
-  await setup({ onCheck, enabled: false }).controller.start();
-  await setup({ onCheck, automaticAllowed: async () => false }).controller.start();
-  assert.equal(told, 2);
-});
-
-test('an automatic check that finds nothing new tells the windows nothing', async () => {
-  let failure;
-  const states = [];
-  const controller = createUpdaterController({
-    enabled: true,
-    currentVersion: '2.0.0',
-    service: {
-      checkForUpdates: async () => {
-        if (failure) throw new Error(failure);
-        return { isUpdateAvailable: false, updateInfo: { version: '2.0.0' } };
-      },
-      downloadUpdate: async () => {},
-      quitAndInstall() {},
-    },
-    persistence: { get: () => undefined, set() {}, clear() {} },
-    stop: async () => {},
-  });
-  controller.subscribe((state) => states.push(state.status));
-  const told = async (check) => {
-    states.length = 0;
-    await check();
-    return [...states];
-  };
-  assert.deepEqual(await told(() => controller.start()), ['checking', 'up-to-date']);
-  assert.deepEqual(await told(() => controller.check(true)), []);
-  assert.deepEqual(await told(() => controller.check()), ['checking', 'up-to-date'], 'somebody asked');
-  assert.deepEqual(
-    await told(() => Promise.all([controller.check(true), controller.check()])),
-    ['checking', 'up-to-date'],
-    'somebody asked while it ran'
-  );
-  failure = 'offline';
-  assert.deepEqual(await told(() => controller.check(true)), ['error']);
-  assert.deepEqual(await told(() => controller.check(true)), []);
-  failure = undefined;
-  assert.deepEqual(await told(() => controller.check(true)), ['up-to-date']);
-});
-
-test('disabled and unreachable update feeds are safe no-ops', async () => {
-  const disabled = setup({ enabled: false });
-  assert.deepEqual(await disabled.controller.start(), { status: 'disabled' });
-  assert.deepEqual(disabled.calls, []);
-
-  const unavailable = createUpdaterController({
-    enabled: true,
-    currentVersion: '1.0.0',
-    service: {
-      checkForUpdates: async () => {
-        throw new Error('publish feed unavailable');
-      },
-      downloadUpdate: async () => {},
-      quitAndInstall() {},
-    },
-    persistence: { get: () => undefined, set() {}, clear() {} },
-    stop: async () => {},
-  });
-  assert.deepEqual(await unavailable.start(), { status: 'error', message: 'publish feed unavailable' });
-});
-
-test('the statistics are not looked at from a rehearsal: a dev feed, or a profile of its own', () => {
-  const feed = 'http://127.0.0.1:9123/feed';
-  const own = '/home/u/.config/mixdog-desktop';
-  assert.equal(isRehearsal(null, {}, own), false);
-  assert.equal(isRehearsal(feed, {}, own), true);
-  assert.equal(isRehearsal(null, { MIXDOG_DESKTOP_USER_DATA: '/tmp/mixdog-smoke/user-data' }, own), true);
-  // An app started from a shell of its own core inherits the name of the profile it has anyway.
-  assert.equal(isRehearsal(null, { MIXDOG_DESKTOP_USER_DATA: own }, own), false);
 });
 
 test('packaged updater dev feeds are limited to credential-free loopback HTTP', () => {

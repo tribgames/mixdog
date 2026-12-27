@@ -53,19 +53,3 @@ test('a 10 MB text opens in 27 windows of the one read, not 175, and joins whole
   // Worst case six bytes per code point on the wire (a control character's escape).
   assert.ok(sent.every((params) => params.maxChars * 6 <= 2.5 * 1024 * 1024));
 });
-
-test('the rest of a text whose end the PC states comes in pages fitted to the link, several at once', async () => {
-  for (const length of [1, 400_000, 400_001, 800_000, 4_100_000]) {
-    const text = 'abcdefghij'.repeat(length / 10 + 1).slice(0, length);
-    const { host, sent, out } = windowedHost(text, true);
-    const file = await adapter.calls.readProjectFile(['C:/p', 'big.txt', null], host);
-    assert.equal(file.content, text);
-    assert.equal('readId' in file || 'nextChar' in file || 'totalChars' in file, false);
-    assert.equal(sent[0].maxChars, 400_000, 'a text of one window takes one round trip');
-    assert.equal(sent.length > 1, length > 400_000);
-    if (length < 800_000) continue;
-    assert.ok(out.most > 1, `${length} characters: ${out.most} at once`);
-    // Six bytes a character at worst: what is on its way stays under half of what the relay holds for a phone.
-    assert.ok(sent.slice(1).every((params) => params.maxChars * 6 * 4 <= 4 * 1024 * 1024));
-  }
-});

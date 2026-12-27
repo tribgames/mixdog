@@ -378,9 +378,9 @@ impl SlashHost for Fake {
         self.log.push(json!(["btw", question]));
     }
 
-    fn run_doctor(&mut self) -> Result<(), String> {
+    fn run_doctor(&mut self) -> Result<bool, String> {
         self.log.push(json!(["doctor"]));
-        self.doctor_fails.clone().map_or(Ok(()), Err)
+        self.doctor_fails.clone().map_or(Ok(true), Err)
     }
 
     fn request_exit(&mut self) {
@@ -595,7 +595,9 @@ pub fn play(spec: &Value) -> Outcome {
                 };
                 returns.push(json!(workflow_tab_cycle(&mut fake, &mut guard, overlays)));
             }
-            "uiopen" => gate.run(&mut fake, a),
+            "uiopen" => {
+                gate.run(&mut fake, a);
+            }
             other => panic!("unknown step {other}"),
         }
         let shown = if timed { json!([guard.pending, guard.last_at]) } else { Value::Null };

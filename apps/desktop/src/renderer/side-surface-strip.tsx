@@ -75,7 +75,7 @@ export function SideChipStrip({
 
 /** The file header's open-outside button: the OS default app on the host, a
  *  download (and share) on a paired device; dimmed until the editor reports. */
-export function sideFileExternal(chrome: SideFileChrome | null): DockExternalOpen {
+function sideFileExternal(chrome: SideFileChrome | null): DockExternalOpen {
   if (chrome?.download) return { label: t('Download / Share'), onOpen: chrome.download };
   return { label: t('Open in default app'), onOpen: chrome?.openDefault };
 }
@@ -84,7 +84,7 @@ export function sideFileExternal(chrome: SideFileChrome | null): DockExternalOpe
  *  Rich / Source) and the outline, Save, the file's places (reveal, copy
  *  path, main tab, keep open), then formatting and the zoom bar. Status
  *  (problems, cursor, language) lives in the footer row, not here. */
-export function sideFileActions(
+function sideFileActions(
   chrome: SideFileChrome | null,
   /** Absent with a single tab: the pane has no main tab for the file. */
   onOpenInMain: (() => void) | undefined,

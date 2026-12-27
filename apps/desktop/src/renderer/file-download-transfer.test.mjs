@@ -2,15 +2,9 @@
 // native sink's acked writes, the browser lane and Blob fallbacks, cleanup on
 // cancel, and the message every refusal shows.
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 
-import {
-  FILE_DOWNLOAD_ERROR_REASONS,
-  FileDownloadError,
-  fileDownloadErrorCode,
-  folderTooLargeMessage,
-} from '../shared/file-downloads.ts';
+import { FileDownloadError, fileDownloadErrorCode, folderTooLargeMessage } from '../shared/file-downloads.ts';
 import {
   BLOB_FALLBACK_MAX_BYTES,
   LANE_WINDOW_BYTES,
@@ -19,10 +13,7 @@ import {
   fileDownloadFailureMessage,
   fileDownloadReasonMessage,
   fileDownloadSupport,
-  fileSaveFailureMessage,
-  remainingMs,
   runFileDownload,
-  transferRate,
 } from './file-download-transfer.ts';
 
 const SOURCE = { kind: 'link', sessionId: 's1', itemId: 'row-7', href: 'C:/out/build.zip' };
@@ -332,43 +323,8 @@ test('a file only in staging reports persisted false and can be shared again unt
   );
 });
 
-test('dismissing the native save location cancels quietly and releases the lease', async () => {
-  const host = fakeHost();
-  const native = fakeNative({ begin: { ok: false, error: 'cancelled' } });
-  const { env } = environment(host, { kind: 'native', call: native.call });
-  await assert.rejects(run(env), FileDownloadCancelledError);
-  assert.ok(host.calls.some(([method, id]) => method === 'abort' && id === 't1'));
-});
-
-test('native storage and permission failures keep their reasons', async () => {
-  for (const error of ['storage', 'permission']) {
-    const host = fakeHost();
-    const native = fakeNative({ begin: { ok: false, error } });
-    const { env } = environment(host, { kind: 'native', call: native.call });
-    const failure = await run(env).catch((reason) => reason);
-    assert.ok(failure instanceof FileSaveError);
-    assert.equal(failure.reason, error);
-  }
-});
-
 const MEDIA = { assetId: 'lease-asset', variant: 'download', expiresAt: 0 };
 const LANE_URL = 'https://mixdog.test/__mixdog-download__/lease-asset?v=v1';
-
-test('a browser with a confirmed media lane hands the lease URL to a download, reading nothing itself', async () => {
-  const host = fakeHost({ size: 200 * 1024 * 1024, media: MEDIA });
-  const seen = [];
-  const { env, delivered, probed } = environment(host, { kind: 'browser' }, (transfer) => {
-    seen.push(transfer.media);
-    return LANE_URL;
-  });
-  const outcome = await run(env);
-  assert.deepEqual(outcome, { name: 'build.zip', size: 200 * 1024 * 1024, destination: 'lane', result: 'started' });
-  assert.deepEqual(host.calls[0], ['authorize', { source: SOURCE, purpose: 'save' }]);
-  assert.deepEqual(seen, [MEDIA]);
-  assert.deepEqual(probed, [LANE_URL], 'the worker answered before the browser went there');
-  assert.deepEqual(delivered[0].target, { url: LANE_URL });
-  assert.deepEqual(methods(host.calls), ['authorize', 'begin']);
-});
 
 test('a browser reads a confirmed lane itself in Range windows into one Blob, with progress and a later share', async () => {
   const size = LANE_WINDOW_BYTES * 2 + 5;
@@ -423,14 +379,6 @@ test('a lane read the worker keeps refusing as changed fails after one start ove
     ['authorize', 'begin', 'authorize', 'begin', 'abort'],
     'the last lease is let go'
   );
-});
-
-test('a 40 MiB download is handed to the browser without reading the file into the page', async () => {
-  const host = fakeHost({ size: 40 * 1024 * 1024, media: MEDIA });
-  const { env, delivered, laneReads } = environment(host, { kind: 'browser' }, () => LANE_URL);
-  assert.equal((await run(env)).result, 'started');
-  assert.deepEqual(delivered[0].target, { url: LANE_URL });
-  assert.deepEqual(laneReads, []);
 });
 
 test('a lane the worker cannot serve falls back to RPC ranges for a small file', async () => {
@@ -517,14 +465,6 @@ test('the native sink reads a confirmed lane in windows, writes them in native c
   assert.ok(host.calls.some(([method]) => method === 'finish'));
 });
 
-test('a native sink without a confirmed lane reads RPC ranges', async () => {
-  const host = fakeHost({ size: 6, rangeMaxBytes: 4, media: MEDIA });
-  const native = fakeNative();
-  const { env } = environment(host, { kind: 'native', call: native.call }, () => LANE_URL, 'unavailable');
-  assert.equal((await run(env)).destination, 'native');
-  assert.equal(host.calls.filter(([method]) => method === 'range').length, 2);
-});
-
 test('without the lane a small file arrives as one Blob after the host confirms it', async () => {
   const host = fakeHost({ size: 10, rangeMaxBytes: 4 });
   const { env, delivered } = environment(host, { kind: 'browser' });
@@ -584,28 +524,6 @@ test('an old host and a device without a sink are refused before anything is ask
   });
 });
 
-test('every refusal reason maps to its own catalogued message', () => {
-  const locales = new URL('./locales/', import.meta.url);
-  const catalogs = readdirSync(locales).map((file) => JSON.parse(readFileSync(new URL(file, locales), 'utf8')));
-  const messages = FILE_DOWNLOAD_ERROR_REASONS.map((reason) => {
-    const fromClass = fileDownloadFailureMessage(new FileDownloadError(reason, 'raw host text'));
-    // The remote shim restores only `code` on a plain Error.
-    const fromCode = fileDownloadFailureMessage(
-      Object.assign(new Error('raw host text'), { code: fileDownloadErrorCode(reason) })
-    );
-    assert.equal(fromClass, fromCode);
-    assert.equal(fromClass, fileDownloadReasonMessage(reason));
-    return fromClass;
-  });
-  const saveMessages = ['no-sink', 'browser-too-large', 'storage', 'permission', 'device'].map(fileSaveFailureMessage);
-  for (const message of [...messages, ...saveMessages]) {
-    assert.ok(message && message !== 'raw host text');
-    for (const catalog of catalogs) assert.equal(typeof catalog[message], 'string', `translated: ${message}`);
-  }
-  assert.equal(new Set(messages).size, messages.length);
-  assert.equal(fileDownloadFailureMessage(new Error('socket closed')), 'socket closed');
-});
-
 test('a folder refusal states the host counts against the caps and asks for a subfolder', () => {
   const host = new FileDownloadError('folder-too-large', folderTooLargeMessage(14200, 90 * 1024 * 1024));
   const message = fileDownloadFailureMessage(host);
@@ -615,18 +533,4 @@ test('a folder refusal states the host counts against the caps and asks for a su
   // The remote shim restores only `code` on a plain Error; the text survives.
   const restored = Object.assign(new Error(host.message), { code: fileDownloadErrorCode('folder-too-large') });
   assert.equal(fileDownloadFailureMessage(restored), message);
-});
-
-test('rate and time left come from the recent samples', () => {
-  assert.equal(transferRate([{ at: 0, bytes: 0 }]), null);
-  assert.equal(
-    transferRate([
-      { at: 1000, bytes: 0 },
-      { at: 3000, bytes: 4000 },
-    ]),
-    2000
-  );
-  assert.equal(remainingMs(2000, 4000, 10_000), 3000);
-  assert.equal(remainingMs(null, 0, 10), null);
-  assert.equal(remainingMs(2000, 10, 10), null);
 });

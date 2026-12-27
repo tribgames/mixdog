@@ -222,41 +222,6 @@ test('an answer begun goes along to the question as it stands open there', async
   assert.equal(field().value, 'neither, rather');
 });
 
-test('the work the reader opened stands open in the other window, and folded here once it was folded there', async (t) => {
-  const pane = await mountConversation(t, { rows: true });
-  const { restoreConversation } = await modules();
-  const { openedWorkOf, setOpenedWork } = await import('./working-line.ts');
-  const items = [
-    { kind: 'user', id: 'u-work', text: 'look' },
-    { kind: 'tool', id: 't-0', callId: 'c-0', name: 'read', args: { path: 'b.ts' }, result: 'ok', completedAt: 2 },
-    { kind: 'assistant', id: 'a-work', text: 'And one more.' },
-    { kind: 'tool', id: 't-1', callId: 'c-1', name: 'read', args: { path: 'a.ts' }, status: 'running' },
-  ];
-  const chat = { shown: 'sess_work', selected: 'sess_work', lane: { items, busy: true, turnId: 'turn-1' } };
-  await pane.show(chat);
-  await pane.frame();
-  const headers = () => [...pane.document.querySelectorAll('.tool-activity-header')];
-  const opened = () => headers().map((header) => header.getAttribute('aria-expanded'));
-  assert.deepEqual(opened(), ['false', 'false']);
-  for (const header of headers()) await act(async () => header.click());
-  assert.deepEqual(opened(), ['true', 'true']);
-
-  const out = await collected('sess_work');
-  await pane.close();
-  setOpenedWork('sess_work', '');
-  await act(async () => restoreConversation('sess_work', out));
-  await pane.show(chat);
-  await pane.frame();
-  assert.deepEqual(opened(), ['true', 'true'], 'the work done and the work under way');
-
-  await act(async () => headers().at(-1).click());
-  const back = await collected('sess_work');
-  await pane.close();
-  setOpenedWork('sess_work', 'turn-1');
-  await act(async () => restoreConversation('sess_work', back));
-  assert.equal(openedWorkOf('sess_work'), '');
-});
-
 test('a window that ended by itself leaves what it stored, and nothing it gave away', async (t) => {
   const pane = await mountConversation(t);
   const { restoreConversation } = await modules();

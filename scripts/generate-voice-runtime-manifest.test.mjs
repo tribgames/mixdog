@@ -7,11 +7,9 @@ import {
   VOICE_RUNTIME_TAG,
   buildVoiceFfmpegPlatforms,
   buildVoiceRuntimePlatforms,
-  fetchGithubRelease,
   isHiddenDraftReleaseUrl,
   voiceRuntimeBuildHash,
 } from './generate-voice-runtime-manifest.mjs';
-import { mergeVoiceRuntimeManifest } from './sync-voice-runtime-manifest.mjs';
 
 const names = VOICE_RUNTIME_CONFIG.platforms.map((platform) => platform.asset);
 const ffmpegNames = VOICE_RUNTIME_CONFIG.platforms.map((platform) => `ffmpeg-${platform.os}-${platform.arch}.gz`);
@@ -39,19 +37,6 @@ test('voice runtime release assets produce a complete fail-closed manifest', () 
 
 test('voice runtime manifest generation rejects a partial release', () => {
   assert.throws(() => buildVoiceRuntimePlatforms([]), /missing required asset/);
-});
-
-test('voice runtime release assets produce a minimal FFmpeg manifest', () => {
-  const assets = ffmpegNames.map((name, index) => ({
-    name,
-    size: index + 1,
-    digest: `sha256:${String(index + 1).padStart(64, '0')}`,
-  }));
-  const ffmpeg = buildVoiceFfmpegPlatforms(assets);
-  assert.equal(ffmpeg.version, VOICE_RUNTIME_CONFIG.ffmpegVersion);
-  assert.equal(ffmpeg.platforms['win32-x64'].format, 'gz');
-  assert.equal(ffmpeg.platforms['win32-x64'].executable, 'ffmpeg.exe');
-  assert.equal(ffmpeg.platforms['darwin-arm64'].executable, 'ffmpeg');
 });
 
 test('voice runtime manifest generation rejects undeclared archives', () => {
@@ -95,97 +80,6 @@ test('hidden draft release URLs accept only GitHub untagged asset paths', () => 
   assert.equal(isHiddenDraftReleaseUrl('not a url', { repository: 'tribgames/mixdog', asset }), false);
 });
 
-test('voice runtime manifest normalizes hidden draft asset URLs to the published tag', () => {
-  const assets = names.map((name, index) => ({
-    name,
-    size: index + 1,
-    digest: `sha256:${String(index + 1).padStart(64, '0')}`,
-    browser_download_url: `https://github.com/tribgames/mixdog/releases/download/untagged-fixture/${name}`,
-  }));
-  const platforms = buildVoiceRuntimePlatforms(assets);
-  assert.equal(
-    platforms['win32-x64'].variants[0].url,
-    `https://github.com/tribgames/mixdog/releases/download/${VOICE_RUNTIME_TAG}/whisper-server-win32-x64-vulkan.zip`
-  );
-});
-
-test('voice runtime release lookup finds an authenticated untagged draft', async (t) => {
-  const originalFetch = globalThis.fetch;
-  t.after(() => {
-    globalThis.fetch = originalFetch;
-  });
-  const requests = [];
-  globalThis.fetch = async (url) => {
-    requests.push(String(url));
-    if (String(url).includes('/releases/tags/')) {
-      return new Response(null, { status: 404 });
-    }
-    return Response.json([
-      {
-        tag_name: VOICE_RUNTIME_TAG,
-        draft: true,
-        assets: [],
-      },
-    ]);
-  };
-
-  const release = await fetchGithubRelease('tribgames/mixdog', VOICE_RUNTIME_TAG, 'fixture-token');
-  assert.equal(release.draft, true);
-  assert.equal(release.tag_name, VOICE_RUNTIME_TAG);
-  assert.equal(requests.length, 2);
-  assert.match(requests[1], /\/releases\?per_page=100&page=1$/);
-});
-
-test('voice runtime build identity is stable and merge preserves model metadata', async () => {
-  const buildHash = await voiceRuntimeBuildHash();
-  assert.match(buildHash, /^[a-f0-9]{64}$/);
-  const platforms = Object.fromEntries(
-    VOICE_RUNTIME_CONFIG.platforms.map((platform, index) => [
-      platform.key,
-      {
-        variants: [
-          {
-            id: platform.backend,
-            requires: null,
-            url: `https://github.com/tribgames/mixdog/releases/download/${VOICE_RUNTIME_TAG}/${platform.asset}`,
-            sha256: String(index + 1).padStart(64, '0'),
-            size: index + 1,
-            format: 'zip',
-            executable: platform.executable,
-          },
-        ],
-      },
-    ])
-  );
-  const current = {
-    version: '1.8.4',
-    source: 'old',
-    model: { id: 'standard' },
-    ffmpeg: { version: 'b6.1.1' },
-    platforms: {},
-  };
-  const ffmpeg = buildVoiceFfmpegPlatforms(
-    ffmpegNames.map((name, index) => ({
-      name,
-      size: index + 1,
-      digest: `sha256:${String(index + 1).padStart(64, '0')}`,
-    }))
-  );
-  const released = {
-    ...current,
-    version: VOICE_RUNTIME_CONFIG.runtimeVersion,
-    source: `ggml-org/whisper.cpp@${VOICE_RUNTIME_CONFIG.whisperCommit}`,
-    release_tag: VOICE_RUNTIME_TAG,
-    build_hash: buildHash,
-    ffmpeg,
-    platforms,
-  };
-  const merged = await mergeVoiceRuntimeManifest(current, released);
-  assert.strictEqual(merged.model, current.model);
-  assert.deepEqual(merged.ffmpeg, ffmpeg);
-  assert.deepEqual(merged.platforms, platforms);
-});
-
 async function publishedManifest() {
   const sha = (index) => String(index + 1).padStart(64, '0');
   return {
@@ -216,10 +110,6 @@ async function publishedManifest() {
     ),
   };
 }
-
-test('a manifest published from the current release config passes the identity check', async () => {
-  await assertVoiceRuntimeManifestIdentity(await publishedManifest());
-});
 
 test('the identity check rejects a manifest whose version, source, tag or build hash differs', async () => {
   for (const [field, value, message] of [

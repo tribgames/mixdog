@@ -19,7 +19,7 @@ The reason the app exists is **reliable native push**:
   `{ platform, token, publicKey, sandbox? }` to the host with `registerNativePush`
   over the E2EE channel — only if the host advertises `nativePush: 1`.
 - Push payloads are the encrypted `mx` field (`mixdog-native-push-v1`, see
-  `apps/desktop/src/shared/native-push-crypto.ts`). iOS: the Notification Service
+  `native/core/crates/mixdog-remote/src/push/native_crypto.rs`). iOS: the Notification Service
   Extension decrypts and rewrites the alert. Android: `MixdogMessagingService`
   decrypts the FCM data message and posts a local notification.
 - Approval notifications carry **Allow** / **Deny**; they open the app on that
@@ -83,7 +83,7 @@ which calls `openHostPicker` to return to the pairing screen.
 | `src/`                             | Bundled pairing screen (`main.ts`, `hosts.ts`) + tests                                                                           |
 | `android/`                         | Gradle project; `io.mixdog.app` Java sources (`MixdogNativeHost`, `MixdogMessagingService`, `MixdogKeys`, `NativePushCrypto`, …) |
 | `ios/App/`                         | Xcode project (CocoaPods); `App` target, `NotificationService` extension, `Shared/` (compiled into both)                         |
-| `test-vectors/native-push-v1.json` | Cross-check vector for the native decryptors (mirrors `NATIVE_PUSH_TEST_VECTOR`)                                                 |
+| `test-vectors/native-push-v1.json` | Cross-check vector for the native decryptors                                                                                    |
 | `scripts/`                         | `build-web.mjs`, `verify-native-config.mjs` (static native-config checks)                                                        |
 
 ## Commands

@@ -87,7 +87,7 @@ function trimLongName(name: string): string {
 const nameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
 /** Name compare: numeric-aware, case-insensitive first. */
-export function compareExplorerNames(a: string, b: string): number {
+function compareExplorerNames(a: string, b: string): number {
   const result = nameCollator.compare(a, b);
   if (result !== 0) return result;
   if (a < b) return -1;

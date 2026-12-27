@@ -429,6 +429,7 @@ test("control domain: another session's control box never opens here", async () 
   await assert.rejects(() => fresh.server.openControl(foreign, RELAY));
   assert.deepEqual(await other.server.openControl(foreign, RELAY), { stale: false, sequence: 1, value: { n: 9 } });
 });
+
 test('control lanes are authenticated: a box sealed for one lane or epoch never opens on another', async () => {
   const { client, server } = await session();
   const A = lane(1, 'conn-a');

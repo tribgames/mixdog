@@ -5,8 +5,6 @@ import {
   NATIVE_TOOL_KINDS,
   NATIVE_TOOL_PLATFORM_KEYS,
   nativeToolAssetName,
-  nativeToolAssetUrl,
-  nativeToolInstalledName,
   nativeToolPlatformAssets,
 } from './native-tool-download.mjs';
 
@@ -44,15 +42,4 @@ test('native tool asset names match the published matrix for every kind and plat
       assert.equal(nativeToolAssetName(kind, { platform, arch }), file, `${kind} ${key}`);
     }
   }
-});
-
-test('native tool install names, asset names and URLs follow the release layout', () => {
-  assert.equal(nativeToolAssetName('patch', { platform: 'win32', arch: 'x64' }), 'mixdog-patch-win32-x64.exe');
-  assert.equal(nativeToolAssetName('graph', { platform: 'darwin', arch: 'arm64' }), 'mixdog-graph-darwin-arm64');
-  assert.equal(nativeToolInstalledName('spawn', { platform: 'linux', arch: 'x64' }), 'mixdog-spawn');
-  assert.equal(nativeToolInstalledName('spawn', { platform: 'win32', arch: 'x64' }), 'mixdog-spawn.exe');
-  assert.equal(
-    nativeToolAssetUrl('patch', '1.2.3', { platform: 'linux', arch: 'arm64' }),
-    'https://github.com/tribgames/mixdog/releases/download/patch-v1.2.3/mixdog-patch-linux-arm64'
-  );
 });

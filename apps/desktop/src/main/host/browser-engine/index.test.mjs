@@ -11,12 +11,8 @@ import { beginEdit, BrowserGuestStateStore } from '../../browser/host-state.ts';
 import { BrowserSessionRegistry } from '../../browser/session-registry.ts';
 import { createBrowserTaskLifecycle } from '../../browser/task-lifecycle.ts';
 import { createBrowserCommandHost } from '../browser-command.ts';
-import {
-  createBrowserEngine,
-  ENGINE_NOTIFICATION_METHODS,
-  ENGINE_REQUEST_METHODS,
-  serveBrowserEngine,
-} from './index.ts';
+import { serveLazyBrowserEngine } from '../browser-engine-lazy.ts';
+import { createBrowserEngine } from './index.ts';
 import { createInterceptTable } from './session.ts';
 
 function harness() {
@@ -96,36 +92,9 @@ function harness() {
   };
 }
 
-test('a lane registers exactly the methods the connection is told to serve', () => {
-  const h = harness();
-  const engine = createBrowserEngine(h.connection, h.ports);
-  assert.deepEqual([...engine.requests.keys()].sort(), [...ENGINE_REQUEST_METHODS].sort());
-  assert.deepEqual([...engine.notifications.keys()], [...ENGINE_NOTIFICATION_METHODS]);
-  assert.deepEqual([...h.requests.keys()], []);
-  assert.ok(h.bound(), 'the browser holds the lane');
-});
-
-test('every method is served before the browser exists, and the lane is built by the first call', async () => {
-  const h = harness();
-  let built = 0;
-  const served = serveBrowserEngine(h.connection, () => {
-    built += 1;
-    return h.ports;
-  });
-  assert.deepEqual(h.connection.servedMethods(), [...ENGINE_REQUEST_METHODS, ...ENGINE_NOTIFICATION_METHODS].sort());
-  assert.equal(built, 0);
-  assert.equal(served.engineMode(), false);
-  assert.equal(h.bound(), null);
-  await assert.rejects(h.requests.get('host/browser/snapshot')({ pageId: 'p9' }, new AbortController().signal));
-  assert.equal(built, 1);
-  assert.equal(served.engineMode(), true);
-  assert.equal(h.bound().sink.active(), true);
-  assert.equal(h.bound().ctx.isEngineMode(), true);
-});
-
 test('the lane ends with the link and a new link starts a new one', async () => {
   const h = harness();
-  const served = serveBrowserEngine(h.connection, () => h.ports);
+  const served = serveLazyBrowserEngine(h.connection, () => h.ports);
   const call = () =>
     h.requests
       .get('host/browser/snapshot')({ pageId: 'p9' }, new AbortController().signal)
@@ -163,7 +132,7 @@ test("a core link's live turn ends when the link closes, and the next link's tur
   };
   const link = () => {
     const h = harness();
-    serveBrowserEngine(h.connection, () => ({ ...h.ports, signIn }));
+    serveLazyBrowserEngine(h.connection, () => ({ ...h.ports, signIn }));
     const turn = (params) =>
       h.requests.get('host/browser/turn')({ sessionId: 's1', ...params }, new AbortController().signal);
     const close = () => {
@@ -186,22 +155,6 @@ test("a core link's live turn ends when the link closes, and the next link's tur
   assert.doesNotThrow(() => tasks.begin('s1', 1), 'no old turn number is compared with it');
   await next.turn({ op: 'end', turn: 1 });
   assert.equal(held(), false);
-});
-
-test('the lane volunteers nothing before the core uses it', async () => {
-  const h = harness();
-  createBrowserEngine(h.connection, h.ports);
-  const { visibilityChanged } = h.bound();
-  const guest = {
-    pageId: 'p1',
-    isDestroyed: () => false,
-    once: () => {},
-    on: () => {},
-    off: () => {},
-    removeListener: () => {},
-  };
-  visibilityChanged(guest);
-  assert.deepEqual(h.sent, []);
 });
 
 test('host/browser/command runs each action of the table only for the caller that may name it', async () => {
@@ -297,34 +250,4 @@ test('a host console entry recorded for a page that already closed is dropped by
   assert.equal(batches[0][1].pageId, state.pageId(live));
   assert.equal(batches[0][1].events[0].method, 'Mixdog.internalConsole');
   assert.deepEqual(uncaught, []);
-});
-
-test('a command of the core drives the page it leases through the host, and lets go with the lease', async () => {
-  const h = harness();
-  const guest = {
-    pageId: 'p1',
-    isDestroyed: () => false,
-    once: () => {},
-    on: () => {},
-    off: () => {},
-    removeListener: () => {},
-  };
-  h.guests.push(guest);
-  const log = [];
-  h.ports.drivePage = (driven) => {
-    log.push(['drive', driven]);
-    return () => log.push(['release', driven]);
-  };
-  createBrowserEngine(h.connection, h.ports);
-  const { leases } = h.bound();
-  const lease = await leases.acquire('p1', 'c1', 5_000);
-  assert.deepEqual(log, [['drive', guest]], 'the host is told an agent command works on the page');
-  leases.release('p1', lease);
-  assert.deepEqual(log, [
-    ['drive', guest],
-    ['release', guest],
-  ]);
-  // A page that is gone is not leased, and nothing is driven for it.
-  await assert.rejects(leases.acquire('p9', 'c2', 5_000));
-  assert.equal(log.length, 2);
 });

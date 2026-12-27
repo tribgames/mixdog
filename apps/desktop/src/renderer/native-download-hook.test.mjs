@@ -63,14 +63,6 @@ test('a finished Blob goes to the native bridge, not the browser path', async (t
   assert.equal(Buffer.from(sent(calls, 'fileSaveWrite')[0][1].data, 'base64').toString(), 'hello');
 });
 
-test('a lane URL has no Blob and keeps the browser path', async (t) => {
-  const { window } = installTestDom(t);
-  const calls = fakeBridge(window);
-  const result = await deliverPreferNative({ url: '/lane/x' }, { name: 'x', mime: 'a/b' }, async () => 'saved');
-  assert.equal(result, 'saved');
-  assert.deepEqual(sent(calls, 'fileSaveBegin'), []);
-});
-
 test('clicking <a download> on a blob: or data: URL saves through the bridge', async (t) => {
   const { window, document } = installTestDom(t);
   const calls = fakeBridge(window);

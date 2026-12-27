@@ -105,6 +105,10 @@ impl SetupDesktop for Desktop {
         }
         Ok(DesktopAnswer::Unclaimed("setup: no attached Desktop surface; nothing was changed".into()))
     }
+
+    async fn open(&self, _: &ThreadId, _: &str) -> bool {
+        false
+    }
 }
 
 struct Voice(Arc<World>);
@@ -243,11 +247,11 @@ async fn the_quota_switch_going_off_through_the_config_drops_pending_resumes() {
     follow.await.unwrap();
 }
 #[async_trait]
-impl SetupUiSurface for OpenUi {
-    async fn notify(&self, _: &ThreadId, _: &str, _: std::time::Duration) -> bool {
-        false
+impl SetupDesktop for OpenUi {
+    async fn request(&self, thread: &ThreadId, args: &Value) -> Result<DesktopAnswer, PortError> {
+        Desktop.request(thread, args).await
     }
-    async fn settled(&self, _: &ThreadId, _: &str) {}
+
     async fn open(&self, thread: &ThreadId, command: &str) -> bool {
         self.1.lock().unwrap().push((thread.as_str().to_owned(), command.to_owned()));
         self.0
