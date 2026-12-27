@@ -55,7 +55,8 @@ const GUESSED_FLAGS: [&str; 7] = [
 ];
 /// The audio and video flags, whose `false` is a statement too: a signed-in account's list outranks the catalogue both ways.
 const MEDIA_FLAGS: [&str; 2] = ["supportsAudioInput", "supportsVideoInput"];
-const PRICING_FIELDS: [&str; 20] = [
+const PRICING_FIELDS: [&str; 21] = [
+    DATED_PRICING,
     "inputCostPerM",
     "outputCostPerM",
     "cacheReadCostPerM",
@@ -77,6 +78,10 @@ const PRICING_FIELDS: [&str; 20] = [
     "pricingProvider",
     "supportsPromptCaching",
 ];
+
+/// The price of a model's own days beside its rates ([`registry::dated_pricing`], its `rates` in the metadata's fields); what a
+/// request costs on one of them, `price_usage` decides.
+pub const DATED_PRICING: &str = "datedPricing";
 
 fn nn(v: Option<&Value>) -> bool {
     !matches!(v, None | Some(Value::Null))
@@ -577,6 +582,15 @@ impl Lookup<'_> {
                 m.insert("displayName".into(), models_dev_display_name(row));
                 meta = Some(m);
             }
+            let mut dated = registry::dated_pricing(mapped, id);
+            if let Some(meta) = meta.as_mut().filter(|_| !dated.is_empty()) {
+                for days in &mut dated {
+                    if let Some(rates) = normalize(&days["rates"]) {
+                        days["rates"] = Value::Object(pricing_fields(&rates));
+                    }
+                }
+                meta.insert(DATED_PRICING.into(), Value::Array(dated));
+            }
         }
         meta
     }
@@ -689,7 +703,8 @@ impl Lookup<'_> {
         } else if source.as_ref().is_some_and(|s| !s.same_endpoint) {
             guess = mapped.clone();
         }
-        if source.as_ref().is_some_and(|s| s.relay) && !has_rates(meta.as_ref()) && has_rates(guess.as_ref()) {
+        let own_price = cursor_row(source_provider_of(source.as_ref()), &id).is_some_and(rate_set_has_rates);
+        if source.as_ref().is_some_and(|s| s.relay) && !own_price && !has_rates(meta.as_ref()) && has_rates(guess.as_ref()) {
             let lent = pricing_fields(guess.as_ref().expect("has rates"));
             meta = match meta {
                 Some(mut m) => {
@@ -699,7 +714,7 @@ impl Lookup<'_> {
                 None => pricing_only(guess.as_ref()),
             };
         }
-        let source_provider = source.as_ref().map_or("", |s| s.provider.as_str());
+        let source_provider = source_provider_of(source.as_ref());
         meta = self.with_variant_rates(meta, provider, source_provider, &id);
         meta = self.with_vendor_rates(meta, source_provider, &id);
         meta = with_cursor_pricing(meta, source_provider, &id);
@@ -807,6 +822,18 @@ impl Lookup<'_> {
                 m.insert(key.into(), Value::Object(scaled(set)));
             }
         }
+        if let Some(mut dated) = base.get(DATED_PRICING).cloned() {
+            for rates in dated.as_array_mut().into_iter().flatten().filter_map(|days| days["rates"].as_object_mut()) {
+                for key in ["fastPricing", "ultrafastPricing", "flexPricing"] {
+                    if let Some(set) = rates.get_mut(key) {
+                        *set = Value::Object(scaled(set));
+                    }
+                }
+                let standard = scaled(&Value::Object(rates.clone()));
+                rates.extend(standard);
+            }
+            m.insert(DATED_PRICING.into(), dated);
+        }
         put(&mut m, "pricingSource", base.get("pricingSource").cloned());
         put(&mut m, "supportsPromptCaching", base.get("supportsPromptCaching").cloned());
         Some(m)
@@ -824,9 +851,24 @@ impl Lookup<'_> {
     }
 }
 
-/// Cursor's published rates for a model its tables do not price, and its fast-mode rates.
+fn source_provider_of(source: Option<&Entry>) -> &str {
+    source.map_or("", |s| s.provider.as_str())
+}
+
+fn cursor_row(source_provider: &str, id: &str) -> Option<&'static Value> {
+    matches!(source_provider, "cursor-oauth" | "cursor-api").then(|| registry::CURSOR_PRICING.get(id)).flatten()
+}
+
+/// Cursor's published rates for a model its tables do not price, and its fast-mode rates. Cursor asks no other price for a long
+/// prompt (a long context is a mode, a row of its own), and what it reports is the sum of a turn's prompts, not one's size.
 fn with_cursor_pricing(mut meta: Option<Obj>, source_provider: &str, id: &str) -> Option<Obj> {
-    let Some(row) = matches!(source_provider, "cursor-oauth" | "cursor-api").then(|| registry::CURSOR_PRICING.get(id)).flatten() else { return meta };
+    if let Some(m) = meta.as_mut().filter(|_| matches!(source_provider, "cursor-oauth" | "cursor-api")) {
+        for key in ["fastPricing", "ultrafastPricing", "flexPricing"] {
+            m.get_mut(key).and_then(Value::as_object_mut).into_iter().for_each(|set| put(set, "pricingTiers", Some(json!([]))));
+        }
+        put(m, "pricingTiers", Some(json!([])));
+    }
+    let Some(row) = cursor_row(source_provider, id) else { return meta };
     if !has_rates(meta.as_ref()) {
         let mut m = meta.take().unwrap_or_default();
         m.extend(listed_rates(row));

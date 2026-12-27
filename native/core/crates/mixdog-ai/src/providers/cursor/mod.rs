@@ -489,7 +489,7 @@ impl CursorAdapter {
         }
     }
 
-    async fn open(&self, request: &Arc<ModelRequest>, token: &str, asked: Asked) -> Result<Box<CursorStream>, ProviderError> {
+    async fn open(&self, request: &Arc<ModelRequest>, token: &str, asked: Asked, tier: &str) -> Result<Box<CursorStream>, ProviderError> {
         let scope = Self::scope_of(request).map_or_else(|| format!("cursor-call:{}", random_uuid()), str::to_owned);
         let conversation_id = self.conversation_of(&scope);
         let codec = CursorCodec::prepared(
@@ -506,6 +506,7 @@ impl CursorAdapter {
         let wire = codec.encode(request)?;
         let original_request_id = wire.headers.iter().find(|(name, _)| name == "x-request-id").map(|(_, value)| value.clone()).unwrap_or_else(random_uuid);
         let first = wire.body.clone();
+        request.options.send_identity.note_dispatched_speed_tier(tier);
         let (head, sink) = self.bidi.open(wire, first, CURSOR_RUN).await?;
         if !head.is_success() {
             let response = head.read_all().await?;
@@ -571,6 +572,11 @@ struct Asked {
 }
 
 impl Asked {
+    /// The tier this is billed at. A listed id need not name its speed: the selection it stands in for does.
+    fn speed_tier(&self) -> &'static str {
+        if [Some(&self.selection), self.switched.as_ref()].into_iter().flatten().any(models::asks_fast) { "fast" } else { "" }
+    }
+
     fn fingerprint(&self) -> Fingerprint {
         Fingerprint { selection: self.selection.clone(), tools: self.prepared.tools.clone(), cloud_rule: self.prepared.cloud_rule.clone() }
     }
@@ -717,6 +723,7 @@ impl ProviderAdapter for CursorAdapter {
         if let (Ok(asked), Some(waiting), Some(scope)) = (&asked, waiting, Self::scope_of(&request))
             && let Some(mut stream) = self.resume(&request, asked, waiting, scope)
         {
+            request.options.send_identity.note_dispatched_speed_tier(asked.speed_tier());
             stream.prime().await;
             // The run that was given its results answers for itself: a failure is the attempt's, and the retry that
             // follows it finds no run waiting and carries the transcript on a new one.
@@ -735,12 +742,13 @@ impl ProviderAdapter for CursorAdapter {
         loop {
             let opened = match asked {
                 Ok(mut asked) => {
+                    let tier = asked.speed_tier();
                     switched = asked.switched.take();
                     by_listing = asked.listed.take().map(|selection| {
                         let listed = Asked { selection, prepared: asked.prepared.clone(), listed: None, switched: Some(asked.selection.clone()) };
                         (asked.selection.clone(), listed)
                     });
-                    self.open(&request, &access.token, asked).await
+                    self.open(&request, &access.token, asked, tier).await
                 }
                 Err(error) => Err(error),
             };

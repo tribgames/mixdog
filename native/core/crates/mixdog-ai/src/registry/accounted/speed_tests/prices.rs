@@ -202,6 +202,47 @@ async fn web_searches_are_charged_per_call_and_the_rates_say_so() {
 }
 
 #[tokio::test]
+async fn a_request_costs_what_the_vendor_asks_on_its_day() {
+    let flash = json!({ "cost": { "input": 1.5, "output": 7.5, "cache_read": 0.15, "input_audio": 1.5 } });
+    let neon = json!({ "cost": { "input": 3, "output": 15, "cache_read": 0.15, "cache_write": 3.75 } });
+    let google = json!({ "models": { "gemini-3.6-flash": flash, "gemini-3.8-flash": flash, "gemini-4-neon": neon } });
+    let (service, _dir) = catalog_of(json!({}), json!({ "google": google.clone(), "google-vertex": google })).await;
+    let (eve, new_year) = ("2027-01-01T07:59:59Z", "2027-01-01T08:00:00Z");
+    // 1M uncached input, 1M cached, 1M written to the cache where it says so, 1M output.
+    let cases = [
+        ("vertex-ai", "gemini-3.6-flash", "flex", 0, "2026-08-13T06:59:59Z", Some(4.575)),
+        ("gemini", "gemini-3.6-flash", "", 0, "2026-08-13T06:59:59Z", Some(9.15)),
+        ("gemini", "gemini-3.6-flash", "", 0, "2026-08-13T07:00:00Z", Some(4.575)),
+        ("gemini", "gemini-3.8-flash", "", 0, eve, Some(4.575)),
+        ("gemini", "gemini-3.8-flash", "", 0, new_year, Some(9.15)),
+        ("antigravity-oauth", "gemini-3.8-flash", "", 0, eve, Some(4.575)),
+        ("vertex-ai", "gemini-3.8-flash", "flex", 0, eve, Some(2.2875)),
+        ("vertex-ai", "gemini-3.8-flash", "flex", 0, new_year, Some(4.575)),
+        ("vertex-ai", "gemini-3.8-flash@regional", "", 0, eve, Some(5.0325)),
+        ("vertex-ai", "gemini-3.8-flash@regional", "", 0, new_year, Some(10.065)),
+        ("cursor-oauth", "gemini-3.6-flash", "", 0, eve, Some(9.15)),
+        ("cursor-oauth", "gemini-3.8-flash", "", 0, new_year, Some(4.575)),
+        ("cursor-oauth", "composer-2.5", "", 0, eve, Some(3.2)),
+        ("cursor-oauth", "composer-2.5", "fast", 0, eve, Some(18.5)),
+        // A turn's prompts add up to 2M: no long-prompt rate; the long context is a mode of its own.
+        ("cursor-oauth", "grok-4.7", "", 0, eve, Some(8.5)),
+        ("cursor-oauth", "grok-4.7", "fast", 0, eve, Some(17.0)),
+        ("cursor-oauth", "grok-4.7-500k", "", 0, eve, Some(17.0)),
+        ("cursor-oauth", "muse-ember-1.1", "", 1_000_000, eve, Some(0.0)),
+        ("gemini", "gemini-4-neon", "", 1_000_000, "2027-01-12T07:59:59Z", Some(18.15)),
+        ("gemini", "gemini-4-neon", "", 1_000_000, "2027-01-12T08:00:00Z", Some(21.9)),
+        ("vertex-ai", "gemini-4-neon", "", 1_000_000, "2027-01-12T07:59:59Z", Some(18.15)),
+        ("vertex-ai", "gemini-4-neon", "", 1_000_000, "2027-01-12T08:00:00Z", Some(21.9)),
+    ];
+    for (provider, model, tier, written, at, cost) in cases {
+        let args = json!({ "provider": provider, "model": model, "uncachedInputTokens": 1_000_000, "cacheReadTokens": 1_000_000, "cacheWriteTokens": written,
+            "outputTokens": 1_000_000, "requestServiceTier": tier, "ts": chrono::DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis() });
+        let priced = service.pricing_unchecked().price_usage(&serde_json::from_value(args).unwrap());
+        assert_eq!(priced.cost_usd, cost, "{provider} {model} {tier} {at}: {:?}", priced.rates);
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::disallowed_methods, reason = "test fixture write")]
 async fn deepseek_on_opencode_go_costs_the_vendors_peak_and_off_peak_price() {
     let dir = tempfile::tempdir().unwrap();
@@ -214,11 +255,15 @@ async fn deepseek_on_opencode_go_costs_the_vendors_peak_and_off_peak_price() {
     let io = CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
     let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
     let service = Arc::new(CatalogService::cold_start(CatalogSnapshot::default(), Vec::new(), metadata).await);
-    let cost = |provider: &str, model: &str, at: &str| {
-        let args = json!({ "provider": provider, "model": model, "inputTokens": 1_500_000, "cacheReadTokens": 500_000, "outputTokens": 100_000,
+    let priced = |provider: &str, model: &str, at: &str, historical: bool| {
+        let args = json!({ "provider": provider, "model": model, "inputTokens": 1_500_000, "cacheReadTokens": 500_000, "outputTokens": 100_000, "historical": historical,
             "ts": chrono::DateTime::parse_from_rfc3339(at).unwrap().timestamp_millis() });
         service.pricing_unchecked().price_usage(&serde_json::from_value(args).unwrap()).cost_usd
     };
+    let cost = |provider: &str, model: &str, at: &str| priced(provider, model, at, false);
+    for (night, expected) in [("2026-08-11T12:00:00Z", 0.423), ("2026-12-29T12:00:00Z", 0.2115)] {
+        assert_eq!(priced("opencode-go", "deepseek-v4.1-flash", night, true), Some(expected), "an imported record of {night}");
+    }
     let (tuesday_peak, tuesday_night) = ("2026-12-29T02:00:00Z", "2026-12-29T12:00:00Z");
     for provider in ["opencode-go", "opencode-go-oauth"] {
         // 1M * $0.3 + 0.5M * $0.006 + 0.1M * $1.2, and 1M * $1.32 + 0.5M * $0.044 + 0.1M * $3.96; half of it off peak.

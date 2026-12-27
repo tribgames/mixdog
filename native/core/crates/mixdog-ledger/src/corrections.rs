@@ -36,8 +36,11 @@ use crate::repair::note_moved;
 use crate::sums::sums_complete;
 use crate::writer::UsageWriter;
 
-/// The `metadata` row that says the corrections are done, and what they moved.
+/// The `metadata` row that says which corrections are done ([`ALL`]), and what each moved.
 pub const DONE: &str = "usageCorrections";
+
+/// Every [`Correction::name`]. One added later runs on a ledger that is done with the others.
+const ALL: [&str; 6] = ["twinSearches", "priority", "grokLongPrompt", "flashHalfPrice", "peakTwice", "grokOtherModel"];
 
 /// Records one transaction corrects, at most: every other write waits for it.
 pub const STEP: usize = 64;
@@ -72,6 +75,15 @@ const PRIORITY_TIMES: [(&str, f64); 17] = [
     ("gpt-6.2-sol", 2.0),
 ];
 
+/// Google's half price of Gemini 3.6, 3.7 and 3.8 Flash, 2026-08-13 to 2026-12-31, which the catalogues named only for a part
+/// of it: the list input price it halves, and the time from midnight to midnight, US Pacific, in milliseconds.
+const FLASH_LIST_INPUT: f64 = 1.5;
+const FLASH_HALF_PRICE: [i64; 2] = [1_786_604_400_000, 1_798_790_400_000];
+
+/// Models priced at their off-peak rate in peak hours too, which cost twice that, with that input rate and the day since which
+/// they have been sold so.
+const PEAK_TWICE: [(&str, f64, i64); 2] = [("deepseek-v4-flash-vision-exp", 0.15, 1_797_206_400_000), ("deepseek-v4.1-flash-fast", 0.3, 1_797_292_800_000)];
+
 const RATES: [&str; 5] = ["inputCostPerM", "outputCostPerM", "cacheReadCostPerM", "cacheWriteCostPerM", "cacheWrite1hCostPerM"];
 
 /// One record to correct, as it was read.
@@ -99,11 +111,32 @@ enum To {
     },
 }
 
+impl Fault {
+    /// Whether a record of the time `ts` has the fault its route shows.
+    fn at(self, ts: i64) -> bool {
+        match self {
+            Fault::FlashHalfPrice => (FLASH_HALF_PRICE[0]..FLASH_HALF_PRICE[1]).contains(&ts),
+            Fault::PeakTwice(since) => {
+                use chrono::Datelike;
+                use chrono::Timelike;
+                ts >= since
+                    && chrono::DateTime::from_timestamp_millis(ts)
+                        .is_some_and(|at| at.weekday().num_days_from_monday() < 5 && matches!(at.hour(), 1..=3 | 6..=9))
+            }
+            _ => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Fault {
     /// Sent as `priority`, priced as standard: the published multiple of the price it has.
     Priority(f64),
     GrokLongPrompt,
+    /// Priced at the list price in the days of [`FLASH_HALF_PRICE`].
+    FlashHalfPrice,
+    /// One of [`PEAK_TWICE`], sold since the time given.
+    PeakTwice(i64),
     /// Priced by the model that was asked for, which another provider's replaced.
     GrokOtherModel,
 }
@@ -114,6 +147,8 @@ impl Correction {
             To::Twin { .. } => "twinSearches",
             To::Priced { fault: Fault::Priority(_), .. } => "priority",
             To::Priced { fault: Fault::GrokLongPrompt, .. } => "grokLongPrompt",
+            To::Priced { fault: Fault::FlashHalfPrice, .. } => "flashHalfPrice",
+            To::Priced { fault: Fault::PeakTwice(_), .. } => "peakTwice",
             To::Priced { fault: Fault::GrokOtherModel, .. } => "grokOtherModel",
         }
     }
@@ -288,10 +323,29 @@ fn fault_of(route: &Route) -> Option<Fault> {
         }
         return PRIORITY_TIMES.iter().find(|(id, _)| *id == route.rate_text("pricingModel")).map(|(_, times)| Fault::Priority(*times));
     }
+    let [input, output, cache_read, ..] = route.prices();
+    let priced_as = route.rate_text("pricingModel");
+    if let (Some(input), "gemini" | "vertex-ai" | "antigravity-oauth" | "acp-antigravity" | "acp-antigravity-cli") = (input, provider) {
+        let (id, region) = priced_as.strip_suffix("@regional").map_or((priced_as, 1.0), |id| (id, 1.1));
+        let tier = if route.rate_text("serviceTier").is_empty() { route.rate_text("requestServiceTier") } else { route.rate_text("serviceTier") };
+        let list = FLASH_LIST_INPUT
+            * region
+            * if tier == "flex" {
+                0.5
+            } else if tier == "priority" {
+                1.8
+            } else {
+                1.0
+            };
+        let listed = matches!(id, "gemini-3.6-flash" | "gemini-3.7-flash" | "gemini-3.8-flash") && (input - list).abs() < 1e-9;
+        return listed.then_some(Fault::FlashHalfPrice);
+    }
+    if matches!(provider, "deepseek" | "opencode-go" | "opencode-go-oauth") {
+        return PEAK_TWICE.iter().find(|(id, off_peak, _)| *id == priced_as && input == Some(*off_peak)).map(|(_, _, since)| Fault::PeakTwice(*since));
+    }
     if provider != "grok-oauth" || model != "grok-4.7-build-fast" {
         return None;
     }
-    let [input, output, cache_read, ..] = route.prices();
     if source == "subscription" && [input, output, cache_read] == GROK_FAST_LONG_WRONG.map(Some) {
         return Some(Fault::GrokLongPrompt);
     }
@@ -304,8 +358,15 @@ fn right_rates(route: &Route, fault: Fault, long: bool) -> Option<Map<String, Va
     let mut rates = route.rates.clone();
     let grok = if long { GROK_FAST_LONG } else { GROK_FAST };
     match fault {
-        Fault::Priority(times) => {
-            rates.insert("requestServiceTier".into(), "priority".into());
+        Fault::Priority(_) | Fault::FlashHalfPrice | Fault::PeakTwice(_) => {
+            let times = match fault {
+                Fault::Priority(times) => times,
+                Fault::FlashHalfPrice => 0.5,
+                _ => 2.0,
+            };
+            if matches!(fault, Fault::Priority(_)) {
+                rates.insert("requestServiceTier".into(), "priority".into());
+            }
             for (key, rate) in RATES.iter().zip(route.prices()).filter_map(|(key, rate)| Some((key, rate?))) {
                 rates.insert((*key).into(), js_number(rate * times));
             }
@@ -333,7 +394,7 @@ fn wrong_prices(source: &Source<'_>, twins: &HashSet<Vec<u8>>, out: &mut Vec<Cor
             let prices = RATES.map(|key| rates.get(key).and_then(Value::as_f64));
             Some((route.with(source_of_cost, rates), prices))
         });
-        for record in source.records(route, "")?.into_iter().filter(|record| !twins.contains(&record.id)) {
+        for record in source.records(route, "")?.into_iter().filter(|record| fault.at(record.ts) && !twins.contains(&record.id)) {
             // A cost that is not the one of the rates beside it was not made of them.
             let told = match record.cost {
                 Some(cost) => record.cost_at(route.prices()).is_some_and(|at| (at - cost).abs() < 1e-6),
@@ -451,12 +512,15 @@ fn uncount_sessions(tx: &Transaction, uncounted: &BTreeMap<(String, i64), f64>) 
 pub(crate) async fn correct_once(writer: Weak<UsageWriter>, reader: Arc<UsageReader>, now_ms: i64) -> Result<()> {
     let Some(asked) = writer.upgrade().map(|writer| (writer.note(DONE), writer.history_state(), writer.sums_built())) else { return Ok(()) };
     let (done, history, sums) = asked;
-    if done.await?.is_some() || !history.await?.complete() {
+    let noted: Value = done.await?.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let mut moved = noted["moved"].as_object().cloned().unwrap_or_default();
+    let mut report: BTreeMap<&str, (u64, f64)> = ALL.into_iter().filter(|name| !moved.contains_key(*name)).map(|name| (name, (0, 0.0))).collect();
+    if report.is_empty() || !history.await?.complete() {
         return Ok(());
     }
     sums.await?;
     let mut plan = reader.corrections().await?;
-    let mut report: BTreeMap<&str, (u64, f64)> = BTreeMap::new();
+    plan.retain(|correction| !moved.contains_key(correction.name()));
     for correction in &plan {
         let (records, usd) = report.entry(correction.name()).or_default();
         (*records, *usd) = (*records + 1, *usd + correction.moves_usd());
@@ -467,8 +531,7 @@ pub(crate) async fn correct_once(writer: Weak<UsageWriter>, reader: Arc<UsageRea
         applied.await?;
         plan = rest;
     }
-    let moved: Map<String, Value> =
-        report.into_iter().map(|(name, (records, usd))| (name.to_owned(), serde_json::json!({ "records": records, "usd": usd }))).collect();
+    moved.extend(report.into_iter().map(|(name, (records, usd))| (name.to_owned(), serde_json::json!({ "records": records, "usd": usd }))));
     let Some(noted) = writer.upgrade().map(|writer| writer.put_note(DONE, serde_json::json!({ "at": now_ms, "moved": moved }).to_string())) else {
         return Ok(());
     };
